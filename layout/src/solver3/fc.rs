@@ -341,6 +341,7 @@ impl FloatingContext {
     ) -> f32 {
         let mut max_end_offset = 0.0_f32;
 
+        // +spec:floats-p031 - §9.5.2: clear:both checks both left-floating and right-floating boxes
         let check_left = clear == LayoutClear::Left || clear == LayoutClear::Both;
         let check_right = clear == LayoutClear::Right || clear == LayoutClear::Both;
 
@@ -795,7 +796,7 @@ fn position_float(
         if let Some(next) = next_main {
             main_start = next;
         } else {
-            // +spec:block-formatting-context-p043 - no overlapping floats; clamp to containing block edges
+            // +spec:floats-p030 - §9.5.1: clamp float to containing block edges (fallback when no overlapping floats)            // +spec:block-formatting-context-p043 - no overlapping floats; clamp to containing block edges
             if float_type == LayoutFloat::Left {
                 break avail_start.max(0.0) + margin.cross_start(wm);
             } else {
