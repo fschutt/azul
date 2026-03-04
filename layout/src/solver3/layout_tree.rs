@@ -408,6 +408,7 @@ pub struct LayoutNode {
     /// The formatting context this node establishes or participates in.
     /// (30 accesses)
     // +spec:display-property-p025 - formatting context, establishes an independent formatting context, flow layout (terms from CSS-DISPLAY-4 index)
+    // +spec:display-property-p031 - "formatting context" and "establish an independent formatting context" terms defined in CSS-DISPLAY-3 index
     pub formatting_context: FormattingContext,
     /// Parent index (None for root)
     /// (25 accesses)
@@ -1992,6 +1993,7 @@ fn needs_table_parent_wrapper(
 // Delegates to getters::get_display_property which uses the compact cache fast path.
 // +spec:display-property-p021 - "display", "blockify", "block box" terms defined by CSS-DISPLAY-3
 // +spec:display-property-p024 - "display", "blockify", "block box", "block container" terms defined by [CSS-DISPLAY-4]
+// +spec:display-property-p028 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "display", "blockify", "block container", "formatting context" terms
 pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDisplay {
     use crate::solver3::getters::get_display_property;
     let specified = get_display_property(styled_dom, Some(node_id)).unwrap_or(LayoutDisplay::Inline);
@@ -2070,6 +2072,7 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
 // +spec:containing-block-p046 - css-display-3 glossary: "independent formatting context" = new FC established by flow-root, inline-block, table-cell, abs/fixed, overflow!=visible, etc.
 // +spec:display-property-p021 - "establishes an independent formatting context", "formatting context", "in-flow", "flow layout" terms defined by CSS-DISPLAY-3
 // +spec:display-property-p022 - CSS-DISPLAY-4 defines "establishes an independent formatting context", "out-of-flow", "in-flow"
+// +spec:display-property-p024 - "establishes an independent formatting context", "formatting context" terms defined by [CSS-DISPLAY-4]
 fn establishes_new_block_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     let display = get_display_type(styled_dom, node_id);
     if matches!(
