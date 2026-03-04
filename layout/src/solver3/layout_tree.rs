@@ -926,6 +926,7 @@ impl LayoutTreeBuilder {
     // +spec:block-formatting-context-p031 - block container generates anonymous block boxes to ensure only-inline or only-block constraint (CSS2§9.2.1.1)
     // +spec:block-formatting-context-p033 - block container contains only inline-level or only block-level boxes (CSS-DISPLAY-3 glossary)
     // +spec:display-property-p004 - anonymous block boxes: block container with mixed inline/block content wraps inline runs in anonymous block boxes (CSS2§9.2.1.1)
+    // +spec:display-property-p017 - if a block container has a block-level box inside it, force it to have only block-level boxes by wrapping inline runs in anonymous block boxes (CSS2§9.2.1.1)
     /// Handles children of a block-level element, creating anonymous block
     /// wrappers for consecutive runs of inline-level children if necessary.
     fn process_block_children(
@@ -994,6 +995,7 @@ impl LayoutTreeBuilder {
             if is_block_level(styled_dom, child_id) {
                 // End the current inline run — but skip if all nodes are whitespace-only text.
                 // +spec:display-property-p004 - whitespace-only inline runs between block-level boxes do not generate anonymous block boxes
+                // +spec:display-property-p013 - anonymous inline boxes: whitespace content that would be collapsed does not generate anonymous inline boxes (CSS2§9.2.2.1)
                 // CSS 2.1 §9.2.2.1: "White space content that would subsequently be collapsed
                 // away according to the 'white-space' property does not generate any anonymous
                 // inline boxes."
@@ -1246,6 +1248,7 @@ impl LayoutTreeBuilder {
         let index = self.nodes.len();
 
     // +spec:display-property-p004 - anonymous box properties: inherited from enclosing non-anonymous box; non-inherited properties get initial value (CSS2§9.2.1.1)
+    // +spec:display-property-p017 - properties of anonymous boxes inherited from enclosing non-anonymous box; non-inherited properties (e.g. margins) have initial value (CSS2§9.2.1.1)
         // CSS 2.2 Section 17.2.1: Anonymous boxes inherit properties from their
         // enclosing non-anonymous box
         let parent_fc = self.nodes.get(parent).map(|n| n.formatting_context.clone());
@@ -1473,7 +1476,11 @@ pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 /// - Text nodes
 /// - Generated content
 // +spec:display-property-p011 - inline-level boxes: inline, inline-block, inline-table, inline-flex, inline-grid per CSS-DISPLAY-3 glossary
+// +spec:display-property-p019 - anonymous inline boxes: bare text in block-level element without associated inline element generates anonymous inline boxes (CSS2§9.2.2.1)
 // +spec:display-property-p014 - inline box (display:inline non-replaced) vs atomic inline-level box (inline-block, inline-table, replaced inline-level) (CSS2§9.2.2)
+// +spec:display-property-p013 - anonymous inline boxes: text nodes are implicitly inline-level; they inherit inheritable properties from their block parent (CSS2§9.2.2.1)
+// +spec:display-property-p018 - inline-level elements: 'inline', 'inline-table', 'inline-block' make an element inline-level (CSS2§9.2.2)
+// +spec:display-property-p018 - anonymous inline boxes: text directly in a block container is treated as anonymous inline element (CSS2§9.2.2.1)
 fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     // Text nodes are always inline-level
     let node_data = &styled_dom.node_data.as_container()[node_id];
@@ -1953,15 +1960,23 @@ fn needs_table_parent_wrapper(
 // +spec:display-property-p007 - CSS2§9.1: box type determined by display property; governs layout behavior
 // +spec:block-formatting-context-p030 - blockification: inline-grid -> grid when floated/abs-positioned (CSS Grid 5.1)
 // +spec:containing-block-p048 - css-display-3 clarified that blockification and inlinification are computed-value changes
+// +spec:display-property-p008 - automatic box type transformations (blockification) per css-display-3 s2.7
 // Also applies to inline-flex -> flex, inline-table -> table, inline -> block per CSS 2.1 9.7.
 // Delegates to getters::get_display_property which uses the compact cache fast path.
 pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDisplay {
     use crate::solver3::getters::get_display_property;
     let specified = get_display_property(styled_dom, Some(node_id)).unwrap_or(LayoutDisplay::Inline);
 
-    // Blockification per CSS 2.1 9.7 and CSS Grid 5.1:
+    // +spec:display-property-p008 - blockification has no effect on display:none
+    if specified == LayoutDisplay::None {
+        return specified;
+    }
+
+    // Blockification per CSS 2.1 9.7, CSS Display 3 s2.7:
     // If an element is floated or absolutely positioned, inline-level display
     // values are blockified to their block-level equivalents.
+    // Also: layout-internal boxes blockify to block (inner becomes flow),
+    // and run-in flow-root blockifies to block.
     let needs_blockification = matches\!(
         specified,
         LayoutDisplay::Inline
@@ -1969,6 +1984,17 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
             | LayoutDisplay::InlineTable
             | LayoutDisplay::InlineFlex
             | LayoutDisplay::InlineGrid
+            // +spec:display-property-p008 - layout-internal boxes are blockified when floated/abs-pos
+            | LayoutDisplay::TableRowGroup
+            | LayoutDisplay::TableHeaderGroup
+            | LayoutDisplay::TableFooterGroup
+            | LayoutDisplay::TableRow
+            | LayoutDisplay::TableColumnGroup
+            | LayoutDisplay::TableColumn
+            | LayoutDisplay::TableCell
+            | LayoutDisplay::TableCaption
+            // +spec:display-property-p008 - run-in flow-root blockifies to block
+            | LayoutDisplay::RunIn
     );
 
     if needs_blockification {
@@ -1980,10 +2006,26 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
 
             if \!float.is_none() || position.is_absolute_or_fixed() {
                 return match specified {
+                    // +spec:display-property-p008 - inline-grid blockifies to grid
                     LayoutDisplay::InlineGrid => LayoutDisplay::Grid,
+                    // +spec:display-property-p008 - inline-flex blockifies to flex
                     LayoutDisplay::InlineFlex => LayoutDisplay::Flex,
+                    // +spec:display-property-p008 - inline-table blockifies to table
                     LayoutDisplay::InlineTable => LayoutDisplay::Table,
+                    // +spec:display-property-p008 - inline/inline-block blockify to block
+                    // (inline-block loses its flow-root nature per spec)
                     LayoutDisplay::Inline | LayoutDisplay::InlineBlock => LayoutDisplay::Block,
+                    // +spec:display-property-p008 - layout-internal boxes blockify to block (inner becomes flow)
+                    LayoutDisplay::TableRowGroup
+                    | LayoutDisplay::TableHeaderGroup
+                    | LayoutDisplay::TableFooterGroup
+                    | LayoutDisplay::TableRow
+                    | LayoutDisplay::TableColumnGroup
+                    | LayoutDisplay::TableColumn
+                    | LayoutDisplay::TableCell
+                    | LayoutDisplay::TableCaption => LayoutDisplay::Block,
+                    // +spec:display-property-p008 - run-in flow-root blockifies to block
+                    LayoutDisplay::RunIn => LayoutDisplay::Block,
                     _ => specified,
                 };
             }
@@ -2057,6 +2099,7 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
 
     let display_type = get_display_type(styled_dom, node_id);
 
+    // +spec:display-property-p013 - display property values: block, inline, inline-block, list-item, none, table mapped to formatting contexts (CSS2§9.2.4)
     match display_type {
         LayoutDisplay::Inline => FormattingContext::Inline,
 
@@ -2079,6 +2122,7 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
             }
         }
         // +spec:display-property-p011 - atomic inline: inline-block is inline-level box that establishes new FC and cannot split across lines
+        // +spec:display-property-p013 - display:inline-block causes element to generate principal inline-level block container (CSS2§9.2.4)
         LayoutDisplay::InlineBlock => FormattingContext::InlineBlock,
         // +spec:block-formatting-context-p011 - table wrapper box establishes BFC,
         // table box establishes table formatting context (CSS 2.2 § 17.4)
@@ -2095,6 +2139,7 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
         | LayoutDisplay::TableFooterGroup => FormattingContext::TableRowGroup,
         LayoutDisplay::TableRow => FormattingContext::TableRow,
         LayoutDisplay::TableCell => FormattingContext::TableCell,
+        // +spec:display-property-p013 - display:none causes element to generate no boxes; element and content removed from formatting structure entirely
         LayoutDisplay::None => FormattingContext::None,
         LayoutDisplay::Flex | LayoutDisplay::InlineFlex => FormattingContext::Flex,
         LayoutDisplay::TableColumnGroup => FormattingContext::TableColumnGroup,
