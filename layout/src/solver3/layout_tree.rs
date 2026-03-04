@@ -1566,6 +1566,7 @@ fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 // +spec:display-property-p041 - CSS-GRID-1 references CSS-DISPLAY-4 "block layout", "flow layout" terms (block container check)
 // +spec:display-property-p036 - "blockification", "blockify", "containing block", "display", "display type", "flow", "flow layout", "flow-root" terms in CSS-DISPLAY-3 CR exit criteria index
 // +spec:display-property-p033 - "block container", "block container box", "block layout" terms from CSS-DISPLAY-3 CR exit criteria index
+// +spec:display-property-p044 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "block container" and "containing block" terms (block container check here)
 fn has_only_inline_children(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     let hierarchy = styled_dom.node_hierarchy.as_container();
     let node_hier = match hierarchy.get(node_id) {

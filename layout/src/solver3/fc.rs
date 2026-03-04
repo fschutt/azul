@@ -414,6 +414,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         // +spec:block-formatting-context-p018 - grid items are grid-level boxes, not block-level;
         // they participate in their container's grid formatting context, not a BFC
         // +spec:block-formatting-context-p027 - float/clear have no effect on grid items (handled by Taffy, not BFC float logic)
+        // +spec:display-property-p046 - float/clear have no effect on grid items; vertical-align has no effect on grid items (CSS Grid 5.1)
         // +spec:block-formatting-context-p030 - grid container establishes independent formatting context (floats do not intrude)
         // +spec:block-formatting-context-p032 - flex items are flex-level boxes, not block-level;
         // they participate in their container's flex formatting context, not a BFC
