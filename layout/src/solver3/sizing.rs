@@ -1108,6 +1108,7 @@ fn calculate_node_intrinsic_sizes_stub<T: ParsedFontTrait>(
 /// 4. A final `LogicalSize` is constructed from these logical dimensions.
 // +spec:height-calculation-p039 - §10: main entry point for visual formatting model details (§10.2 width, §10.3 width/margin calc, §10.4 min/max-width, §10.5 height, §10.6 height/margin calc, §10.7 min/max-height)
 // +spec:containing-block-p040 - §10.5: percentage height resolved against CB height; if CB height not explicit and not abs-pos, treat as auto
+// +spec:height-calculation-p049 - §10.1: element sizes calculated relative to containing block; CB depends on position property (static/relative→content edge of nearest block container, absolute→nearest positioned ancestor, fixed→viewport)
 pub fn calculate_used_size_for_node(
     styled_dom: &StyledDom,
     dom_id: Option<NodeId>,
@@ -1204,6 +1205,7 @@ pub fn calculate_used_size_for_node(
 
                     available_width.max(0.0)
                 }
+                // +spec:inline-block-p001 - inline-block uses shrink-to-fit width as atomic inline-level box (CSS2§9.2.4)
                 LayoutDisplay::Inline | LayoutDisplay::InlineBlock => {
                     // For inline-level elements, 'auto' width is the shrink-to-fit width,
                     // which is the max-content width
@@ -1261,6 +1263,9 @@ pub fn calculate_used_size_for_node(
     // +spec:block-formatting-context-p045 - §10.6: resolve CSS height property to used value
     // +spec:height-calculation-p043 - §10.5: height property specifies content height; values are <length>|<percentage>|auto|inherit;
     // does not apply to non-replaced inline elements, table columns, and column groups
+    // +spec:height-calculation-p047 - §10.5: height property definition — initial:auto, applies to all elements
+    // except non-replaced inline elements/table columns/column groups; percentages see prose;
+    // computed value is percentage or 'auto' as specified, or absolute length
     // +spec:height-calculation-p002 - §10.5: height property specifies content height of boxes
     // +spec:height-calculation-p005 - §10.6: height/margin calculation dispatches by box type (inline/block/float/abspos/inline-block x replaced/non-replaced)
     // +spec:height-calculation-p041 - §8.1: content height depends on width/height properties, text/box content, table type, etc.
@@ -1270,6 +1275,7 @@ pub fn calculate_used_size_for_node(
     // +spec:height-calculation-p004 - §10.5: abs-pos elements can always resolve percentage height
     // (CB height is independent of element size); for abs-pos whose CB is block-level,
     // percentage is calculated w.r.t. padding box of that element (change from CSS1)
+    // +spec:height-calculation-p049 - §10.1: abs-pos CB = nearest ancestor with position absolute/relative/fixed; fixed CB = viewport
     let is_absolutely_positioned = matches!(
         position,
         MultiValue::Exact(LayoutPosition::Absolute) | MultiValue::Exact(LayoutPosition::Fixed)
@@ -1452,8 +1458,11 @@ pub fn calculate_used_size_for_node(
 /// Per CSS 2.2 § 10.4: min-width overrides max-width if min > max
 // +spec:height-calculation-p039 - §10.4: min-width/max-width constraint application
 // +spec:height-calculation-p043 - §10.4: simple min/max clamping for non-replaced elements;
-// TODO: the §10.4 constraint violation table for replaced elements with intrinsic ratios
-// (10 cases coordinating width+height while preserving aspect ratio) is not yet implemented
+// +spec:height-calculation-p047 - §10.4: constraint violation table for replaced elements with
+// intrinsic ratios (10 cases coordinating width+height while preserving aspect ratio);
+// currently only simple clamping is implemented — the full table (w>max-width && h>max-height,
+// w<min-width && h<min-height, mixed cases) with ratio-preserving resolution is TODO
+// TODO: implement the §10.4 constraint violation table for replaced elements with intrinsic ratios
 fn apply_width_constraints(
     styled_dom: &StyledDom,
     id: NodeId,
