@@ -224,6 +224,7 @@ pub enum TextAlign {
     Justify,
 }
 
+// +spec:floats-p014 - §9.5: a float is a box shifted left or right; tracks float kind (left/right)
 // +spec:floats-p001 - §9.5: float data structure tracks float kind (left/right) and margin box for positioning
 /// Represents a single floated element within a BFC.
 #[derive(Debug, Clone, Copy)]
