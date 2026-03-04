@@ -1373,6 +1373,11 @@ pub fn calculate_used_size_for_node(
     // +spec:block-formatting-context-p044 - §10.7: apply min/max height constraints to tentative height
     // +spec:block-formatting-context-p046 - §10.6: tentative height then constrained by min/max
     // +spec:height-calculation-p006 - §10.6: tentative used height may be recalculated depending on min-height and max-height
+    // +spec:height-calculation-p047 - §10.4: "Then apply the rules under 'Calculating widths and
+    // margins' above, as if 'width' were computed as this value." After constraint resolution,
+    // the resolved width feeds back into margin/width calculations.
+    // NOTE: for replaced elements with intrinsic ratios, the full 10-case constraint violation
+    // table should coordinate width and height together — currently handled independently (TODO).
     // Step 3: Apply min/max constraints (CSS 2.2 § 10.4 and § 10.7)
     // "The tentative used width is calculated (without 'min-width' and 'max-width')
     // ...If the tentative used width is greater than 'max-width', the rules above are
