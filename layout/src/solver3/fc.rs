@@ -976,6 +976,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         let child_dom_id = child_node.dom_node_id;
 
         // +spec:block-formatting-context-p043 - float only applies to non-absolutely-positioned elements
+        // +spec:block-formatting-context-p047 - §10.6.7: absolutely positioned children are ignored for auto height calculation
         let position_type = get_position_type(ctx.styled_dom, child_dom_id);
         if position_type == LayoutPosition::Absolute || position_type == LayoutPosition::Fixed {
             continue;
@@ -2092,7 +2093,27 @@ fn layout_bfc<T: ParsedFontTrait>(
     // (like escaped margins).
 
     // +spec:block-formatting-context-p045 - §10.5: content-box height for auto-height BFC containers
-    let content_box_height = main_pen - total_escaped_top_margin;
+    // +spec:block-formatting-context-p046 - §10.6.3: block-level non-replaced auto height = bottom edge of last in-flow child
+    // +spec:block-formatting-context-p047 - §10.6.7: block-level children auto height = top margin-edge of topmost to bottom margin-edge of bottommost child
+    let mut content_box_height = main_pen - total_escaped_top_margin;
+
+    // +spec:block-formatting-context-p047 - §10.6.7: BFC roots must expand to enclose floating descendants
+    // "if the element has any floating descendants whose bottom margin edge is below
+    // the element's bottom content edge, then the height is increased to include those
+    // edges. Only floats that participate in this block formatting context are taken
+    // into account."
+    let is_bfc_root = node.parent.is_none() || establishes_new_bfc(ctx, &node);
+    if is_bfc_root {
+        for float_box in &float_context.floats {
+            let float_bottom_margin_edge = float_box.rect.origin.main(writing_mode)
+                + float_box.rect.size.main(writing_mode)
+                + float_box.margin.main_end(writing_mode);
+            if float_bottom_margin_edge > content_box_height {
+                content_box_height = float_bottom_margin_edge;
+            }
+        }
+    }
+
     output.overflow_size =
         LogicalSize::from_main_cross(content_box_height, max_cross_size, writing_mode);
 
