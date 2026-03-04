@@ -396,6 +396,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
         let node = &tree.nodes[node_index];
         let position_type = get_position_type(ctx.styled_dom, node.dom_node_id);
 
+        // +spec:floats-p022 - §9.8.4: relative positioning shifts box from normal flow position (used with absolute for change bars example)
         // +spec:containing-block-p023 - §9.3: position:static is normal flow, top/right/bottom/left do not apply (skipped here)
         // Early continue for non-relative positioning
         if position_type != LayoutPosition::Relative {
@@ -517,6 +518,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 // +spec:containing-block-p022 - §9.8.4: containing block for a positioned box is established by the nearest positioned ancestor (or, if none exists, the initial containing block)
 // +spec:containing-block-p030 - §10.1 example: positioning an element makes its CB the nearest positioned ancestor (e.g., positioning "em1" makes its CB "div1")
 // +spec:containing-block-p041 - css-sizing-3 §2: the size of the containing block of an absolutely positioned element is always definite with respect to that element
+// +spec:floats-p022 - §9.8.4: CB for absolutely positioned box = nearest positioned ancestor; if none, initial CB
 fn find_absolute_containing_block_rect(
     tree: &LayoutTree,
     node_index: usize,
@@ -532,6 +534,7 @@ fn find_absolute_containing_block_rect(
         // +spec:floats-p021 - §9.8.4: containing block for positioned box is nearest positioned ancestor (or initial CB if none exists)
         // +spec:containing-block-p030 - §10.1 example: nearest positioned ancestor becomes CB for positioned descendant
         if get_position_type(styled_dom, parent_node.dom_node_id) != LayoutPosition::Static {
+            // +spec:floats-p022 - §9.8.4: setting position:relative means the box may serve as CB for positioned descendants
             // +spec:floats-p021 - §9.8.4: setting position:relative means the box may serve as CB for positioned descendants; if not positioned, CB is initial CB
             // +spec:containing-block-p017 - §9.8.4: position:relative makes a box serve as CB for positioned descendants
             // +spec:containing-block-p022 - §9.8.4: setting position:relative means the box may serve as the containing block for positioned descendants
@@ -574,6 +577,7 @@ fn find_absolute_containing_block_rect(
         current_parent_idx = parent_node.parent;
     }
 
+    // +spec:floats-p022 - §9.8.4: if we do not position the outer box, the CB for inner becomes the initial containing block
     // +spec:floats-p021 - §9.8.4: if outer box is not positioned, CB for inner becomes the initial containing block
     // +spec:containing-block-p018 - §10.1: no positioned ancestor means abs-pos CB = initial containing block
     // +spec:containing-block-p004 - §10.1: if no positioned ancestor, CB = initial containing block

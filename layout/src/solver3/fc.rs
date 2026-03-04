@@ -321,8 +321,11 @@ impl FloatingContext {
     // CSS 2.2 § 9.5.2: clear:left requires below left floats, clear:right below
     // right floats, clear:both below all floats. Does not consider floats inside
     // the element itself or in other BFCs (guaranteed by float context scoping).
+    // +spec:floats-p007 - §9.5.2: clear on floating elements adds constraint #10; clear:left => below earlier left floats, clear:right => below earlier right floats, clear:both => below all
     // +spec:floats-p017 - §9.5.2 Controlling flow next to floats: the 'clear' property
     // +spec:floats-p022 - §9.8.3: clear:right on sibling pushes it below float:right elements
+    // +spec:floats-p008 - §9.5.2: clearance computation (C = max(C1,C2), uses simpler C1-only
+    //   alternative since spec proves C2 < C1); negative clearance supported (e.g. -1em)
     /// Returns the main-axis offset needed to be clear of floats of the given type.
     pub fn clearance_offset(
         &self,
@@ -1092,6 +1095,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 // +spec:containing-block-p027 - §9.5.2 constraint #10: clear on floating elements requires top outer edge below earlier floats of cleared type
                 // +spec:floats-p003 - clear property: "clearance is added above top margin" to push below floats
                 // +spec:floats-p005 - §9.5.2 constraint #10: clear on floating elements adds extra constraint that top outer edge must be below bottom outer edge of all earlier floats of cleared type
+                // +spec:floats-p007 - §9.5.2 constraint #10: when clear is set on a floating element, top outer edge must be below bottom outer edge of all earlier left-floating (clear:left), right-floating (clear:right), or both (clear:both) boxes
                 // +spec:floats-p009 - §9.5.2: constraint #10 for floating elements with clear set;
                 //   top outer edge of float must be below bottom outer edge of earlier floats of cleared type
                 let float_clear = get_clear_property(ctx.styled_dom, Some(node_id));

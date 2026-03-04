@@ -827,6 +827,7 @@ impl LayoutTree {
 }
 
 // +spec:display-property-p007 - CSS2§9.1: each element generates zero or more boxes according to the box model
+// +spec:floats-p019 - §9.1: each element in the document tree generates zero or more boxes according to the box model
 /// Generate layout tree from styled DOM with proper anonymous box generation
 pub fn generate_layout_tree<T: ParsedFontTrait>(
     ctx: &mut LayoutContext<'_, T>,
