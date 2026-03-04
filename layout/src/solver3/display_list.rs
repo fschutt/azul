@@ -1001,11 +1001,21 @@ impl DisplayListBuilder {
 
         // Paint border if present
         // +spec:box-model-p020 - §9.4.2: suppress left/right border at inline box split points
+        // +spec:box-model-p039 - §8.6: in bidi context, render margins/borders/padding in visual order;
+        // LTR: first fragment has left edge, last has right edge
+        // RTL: first fragment has right edge, last has left edge
         if let Some(border) = border {
-            // Suppress left border if this is not the first fragment of a split inline box
-            let effective_left = if border.is_first_fragment { border.left } else { 0.0 };
-            // Suppress right border if this is not the last fragment of a split inline box
-            let effective_right = if border.is_last_fragment { border.right } else { 0.0 };
+            // For LTR: first fragment → left border, last fragment → right border
+            // For RTL: first fragment → right border, last fragment → left border (§8.6)
+            let (effective_left, effective_right) = if border.is_rtl {
+                let eff_left = if border.is_last_fragment { border.left } else { 0.0 };
+                let eff_right = if border.is_first_fragment { border.right } else { 0.0 };
+                (eff_left, eff_right)
+            } else {
+                let eff_left = if border.is_first_fragment { border.left } else { 0.0 };
+                let eff_right = if border.is_last_fragment { border.right } else { 0.0 };
+                (eff_left, eff_right)
+            };
             if border.top > 0.0 || effective_right > 0.0 || border.bottom > 0.0 || effective_left > 0.0 {
                 let border_widths = StyleBorderWidths {
                     top: Some(CssPropertyValue::Exact(LayoutBorderTopWidth {

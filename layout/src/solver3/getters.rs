@@ -4169,6 +4169,7 @@ get_css_property_value!(get_flex_shrink_prop, get_flex_shrink, LayoutFlexShrinkV
 get_css_property_value!(get_flex_basis_prop, get_flex_basis, LayoutFlexBasisValue);
 
 // Alignment properties
+// +spec:box-model-p044 - §8.3 align-items/align-self: flex cross-axis alignment (baseline, stretch) uses margin edge/margin box
 get_css_property_value!(get_align_items_prop, get_align_items, LayoutAlignItemsValue);
 get_css_property_value!(get_align_self_prop, get_align_self, LayoutAlignSelfValue);
 get_css_property_value!(get_align_content_prop, get_align_content, LayoutAlignContentValue);

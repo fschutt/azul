@@ -1539,6 +1539,7 @@ fn process_out_of_flow_children<T: ParsedFontTrait>(
 
         // +spec:box-model-p004 - §10.6.4: static position for abspos = position element would have in normal flow
         // +spec:box-model-p007 - CSS Flexbox §9: auto margins on abs-pos flex children treated as zero for static position
+        // +spec:box-model-p043 - Flexbox §4.1: cross-axis static-position edges = content edges of flex container
         // Set static position to parent's content-box origin
         super::pos_set(calculated_positions, child_index, self_content_box_pos);
 

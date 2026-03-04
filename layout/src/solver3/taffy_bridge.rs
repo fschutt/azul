@@ -168,6 +168,7 @@ pub fn layout_display_to_taffy(val: LayoutDisplayValue) -> taffy::Display {
 
 pub fn layout_position_to_taffy(val: LayoutPositionValue) -> taffy::Position {
     match val.get_property_or_default().unwrap_or_default() {
+        // +spec:box-model-p043 - abspos flex child does not participate in flex layout (Flexbox §4.1)
         LayoutPosition::Absolute => taffy::Position::Absolute,
         LayoutPosition::Fixed => taffy::Position::Absolute, // Taffy kennt kein Fixed
         LayoutPosition::Relative => taffy::Position::Relative,
@@ -239,10 +240,10 @@ pub fn layout_flex_wrap_to_taffy(val: LayoutFlexWrapValue) -> taffy::FlexWrap {
 pub fn layout_align_items_to_taffy(val: LayoutAlignItemsValue) -> taffy::AlignItems {
     match val.get_property_or_default().unwrap_or_default() {
         LayoutAlignItems::Stretch => taffy::AlignItems::Stretch,
-        LayoutAlignItems::Center => taffy::AlignItems::Center,
+        LayoutAlignItems::Center => taffy::AlignItems::Center, // +spec:box-model-p041 - margin box centered in cross axis
         LayoutAlignItems::Start => taffy::AlignItems::FlexStart,
         LayoutAlignItems::End => taffy::AlignItems::FlexEnd,
-        LayoutAlignItems::Baseline => taffy::AlignItems::Baseline,
+        LayoutAlignItems::Baseline => taffy::AlignItems::Baseline, // +spec:box-model-p041 - baseline alignment with cross-start margin edge
     }
 }
 
@@ -2002,6 +2003,7 @@ fn from_layout_position(val: LayoutPosition) -> Position {
     match val {
         LayoutPosition::Static => Position::Relative, // Taffy treats Static as Relative
         LayoutPosition::Relative => Position::Relative,
+        // +spec:box-model-p043 - abspos flex child does not participate in flex layout (Flexbox §4.1)
         LayoutPosition::Absolute => Position::Absolute,
         LayoutPosition::Fixed => Position::Absolute, // Taffy doesn't distinguish Fixed
         LayoutPosition::Sticky => Position::Relative, // Sticky = Relative for Taffy

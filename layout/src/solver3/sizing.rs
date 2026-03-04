@@ -1114,6 +1114,7 @@ pub fn calculate_used_size_for_node(
                     // margin_right - border_left - border_right - padding_left - padding_right
                     // +spec:box-model-p021 - §10.3.3 constraint: margin-left + border-left + padding-left + width + padding-right + border-right + margin-right = containing block width (solved for width when width is auto)
                     // +spec:box-model-p037 - §9.2 line-sizing: flex container available width = containing block width minus flex container margin, border, padding in horizontal dimension
+                    // +spec:box-model-p045 - §9.2 line-length: "subtract the flex container's margin, border, and padding from the space available to the flex container in that dimension"
                     //
                     // Note: Flex/Grid CONTAINERS behave like blocks for sizing purposes.
                     // Flex/Grid ITEMS have different sizing, but that's handled by Taffy

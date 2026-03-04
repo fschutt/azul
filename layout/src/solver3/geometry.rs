@@ -9,6 +9,7 @@ use azul_css::props::{
     layout::LayoutWritingMode,
 };
 
+// +spec:box-model-p046 - css-sizing-3 references: "content box" and "border box" terms defined by css-display-3
 /// Represents the CSS `box-sizing` property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BoxSizing {
@@ -67,6 +68,7 @@ impl EdgeSizes {
         self.main_start(wm) + self.main_end(wm)
     }
 
+    // +spec:box-model-p044 - §8.3 baseline alignment: "cross-start margin edge" used to measure distance from baseline
     /// Returns the size of the edge at the start of the cross/inline axis.
     pub fn cross_start(&self, wm: LayoutWritingMode) -> f32 {
         match wm {
@@ -83,6 +85,7 @@ impl EdgeSizes {
         }
     }
 
+    // +spec:box-model-p044 - §8.3 stretch: cross-axis margin sum used to compute margin box cross size
     /// Returns the sum of the start and end sizes on the cross/inline axis.
     pub fn cross_sum(&self, wm: LayoutWritingMode) -> f32 {
         self.cross_start(wm) + self.cross_end(wm)
