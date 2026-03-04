@@ -6170,6 +6170,7 @@ pub fn perform_fragment_layout<T: ParsedFontTrait>(
                 debug_messages,
             );
 
+            // +spec:floats-p048 - §9.5: if a shortened line box is too small to contain any content, it is shifted downward (and its width recomputed) until content fits or no more floats present
             if line_constraints.segments.is_empty() {
                 empty_segment_count += 1;
                 if let Some(msgs) = debug_messages {
@@ -6238,6 +6239,7 @@ pub fn perform_fragment_layout<T: ParsedFontTrait>(
                     }
                 }
 
+                // +spec:floats-p048 - §9.5: line box shifted downward by one line-height; width will be recomputed via get_line_constraints on next iteration
                 line_top_y += fragment_constraints.line_height;
                 continue;
             }
@@ -6453,6 +6455,7 @@ pub fn break_one_line<T: ParsedFontTrait>(
                 }
             }
 
+            // +spec:floats-p048 - §9.5: if shortened line box too small for any content, force one item (overflow) to prevent infinite loop; line will advance and recompute width
             // 4. Cannot hyphenate or fit. The line is finished.
             // If the line is empty, we must force at least one item to avoid an infinite loop.
             if line_items.is_empty() {

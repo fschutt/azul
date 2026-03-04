@@ -1681,6 +1681,7 @@ fn layout_bfc<T: ParsedFontTrait>(
 
         // +spec:block-formatting-context-p014 - BFC elements must not overlap float margin boxes;
         // if insufficient space, clear below preceding floats
+        // +spec:floats-p047 - §9.5: if necessary, clear element below preceding floats; may place adjacent if sufficient space; may narrow border box
         let (cross_start, cross_end, available_cross) = if avoids_floats {
             // +spec:floats-p043 - §9.4.1 exception: box establishing new BFC may become narrower due to floats
             // New BFC: Must shrink or move down to avoid overlapping floats.
@@ -1700,6 +1701,7 @@ fn layout_bfc<T: ParsedFontTrait>(
 
             // +spec:floats-p004 - if insufficient space adjacent to floats, clear below preceding floats; may place adjacent if sufficient space
             // If there is not enough space next to the floats, move down below all
+            // +spec:floats-p047 - §9.5: if insufficient space, place element below preceding floats and recompute available space
             // overlapping floats and recompute available space.
             if available < child_cross_needed && !float_context.floats.is_empty() {
                 let clear_to = float_context.floats.iter()

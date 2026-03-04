@@ -38,7 +38,7 @@ use crate::{
         geometry::{BoxProps, BoxSizing, IntrinsicSizes},
         getters::{
             get_css_box_sizing, get_css_height, get_css_width, get_display_property,
-            get_float, get_style_properties, get_writing_mode, MultiValue,
+            get_float, get_position, get_style_properties, get_writing_mode, MultiValue,
         },
         layout_tree::{AnonymousBoxType, LayoutNode, LayoutTree, get_display_type},
         positioning::get_position_type,
@@ -1109,6 +1109,7 @@ pub fn calculate_used_size_for_node(
     let writing_mode = get_writing_mode(styled_dom, id, node_state);
     let display = get_display_property(styled_dom, Some(id));
     let float_prop = get_float(styled_dom, id, node_state).unwrap_or(LayoutFloat::None);
+    let position = get_position(styled_dom, id, node_state);
 
     // +spec:containing-block-p018 - §10.2: width property specifies content width; percentages refer to containing block width (padding box for abs-pos per §10.3 note)
     // Step 1: Resolve the CSS `width` property into a concrete pixel value.
@@ -1219,12 +1220,18 @@ pub fn calculate_used_size_for_node(
     };
 
     // +spec:block-formatting-context-p045 - §10.6: resolve CSS height property to used value
+    // +spec:height-calculation-p002 - §10.5: height property specifies content height of boxes
     // Step 2: Resolve the CSS `height` property into a concrete pixel value.
     // Percentage values for `height` are resolved against the containing block's height.
+    let is_absolutely_positioned = matches!(
+        position,
+        MultiValue::Exact(LayoutPosition::Absolute) | MultiValue::Exact(LayoutPosition::Fixed)
+    );
     let resolved_height = match css_height.unwrap_or_default() {
         // +spec:block-formatting-context-p046 - §10.6.2/§10.6.3: auto height uses intrinsic/content height
         // +spec:box-model-p004 - §10.6.2: auto height for replaced elements uses intrinsic height; §10.6.3: auto height for block non-replaced depends on content
         // +spec:containing-block-p025 - §10.6.2/§10.6.3: auto height resolved from intrinsic height (replaced) or content (block non-replaced)
+        // +spec:height-calculation-p002 - §10.5: auto height depends on values of other properties
         LayoutHeight::Auto => {
             // For 'auto' height, we initially use the intrinsic content height.
             // For block containers, this will be updated later in the layout process
@@ -1253,14 +1260,28 @@ pub fn calculate_used_size_for_node(
 
             match pixels_opt {
                 Some(pixels) => pixels,
+                // +spec:height-calculation-p002 - §10.5: percentage height resolved against CB height;
+                // if CB height not explicitly specified and element is not absolutely positioned,
+                // the used height is calculated as if 'auto' was specified.
+                // For abs-pos elements whose CB is block-level, percentage is against padding box (handled by CB setup).
                 None => match px.to_percent() {
-                    Some(p) => resolve_percentage_with_box_model(
-                        containing_block_size.height,
-                        p.get(),
-                        (_box_props.margin.top, _box_props.margin.bottom),
-                        (_box_props.border.top, _box_props.border.bottom),
-                        (_box_props.padding.top, _box_props.padding.bottom),
-                    ),
+                    Some(p) => {
+                        if !containing_block_height_definite && !is_absolutely_positioned {
+                            // §10.5: "If the height of the containing block is not specified
+                            // explicitly (i.e., it depends on content height), and this element
+                            // is not absolutely positioned, the used height is calculated as
+                            // if 'auto' was specified."
+                            intrinsic.max_content_height
+                        } else {
+                            resolve_percentage_with_box_model(
+                                containing_block_size.height,
+                                p.get(),
+                                (_box_props.margin.top, _box_props.margin.bottom),
+                                (_box_props.border.top, _box_props.border.bottom),
+                                (_box_props.padding.top, _box_props.padding.bottom),
+                            )
+                        }
+                    }
                     None => intrinsic.max_content_height,
                 },
             }
@@ -1450,6 +1471,7 @@ fn apply_width_constraints(
 /// Apply min-height and max-height constraints to tentative height
 /// Per CSS 2.2 § 10.7: min-height overrides max-height if min > max
 // +spec:block-formatting-context-p044 - §10.7 min/max height clamping algorithm
+// +spec:height-calculation-p002 - §10.5: negative values for height are illegal (clamped to 0 via min_height default of 0)
 pub(crate) fn apply_height_constraints(
     styled_dom: &StyledDom,
     id: NodeId,
