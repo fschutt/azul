@@ -103,6 +103,7 @@ pub enum UnresolvedMargin {
     #[default]
     Zero,
     /// margin: auto (for centering, CSS 2.2 § 10.3.3)
+    // +spec:box-model-p038 - CSS Flexbox §8.1: auto margins on flex items absorb free space; overflowing boxes ignore auto margins
     Auto,
     /// A length value (px, %, em, vh, etc.)
     Length(PixelValue),
