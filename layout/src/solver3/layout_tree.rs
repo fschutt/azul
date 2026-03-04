@@ -1656,8 +1656,10 @@ pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 // +spec:display-property-p033 - "atomic inline", "atomic inline box", "inline-level" terms from CSS-DISPLAY-3 CR exit criteria index
 // +spec:display-property-p050 - glossary defines "inline-level box": boxes with outer display type "inline" (CSS-DISPLAY-3 property index / glossary)
 // +spec:inline-block-p001 - inline-block is inline-level, formatted as atomic inline-level box (CSS2§9.2.4)
+// +spec:inline-block-p004 - inline-block is inline-level; atomic inline-level boxes participate in IFC as single opaque box (CSS2§9.2.2)
 fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     // +spec:display-property-p015 - text nodes are anonymous inline boxes per CSS2§9.2.2.1
+    // +spec:inline-block-p004 - anonymous inline boxes: text directly in block container treated as anonymous inline element (CSS2§9.2.2.1)
     let node_data = &styled_dom.node_data.as_container()[node_id];
     if matches!(node_data.get_node_type(), NodeType::Text(_)) {
         return true;

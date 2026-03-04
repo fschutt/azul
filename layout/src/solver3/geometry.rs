@@ -133,6 +133,7 @@ impl UnresolvedMargin {
         matches!(self, UnresolvedMargin::Auto)
     }
 
+    // +spec:height-calculation-p048 - §8.3: margin percentages refer to width of containing block (resolved via PropertyContext::Margin)
     /// Resolve this margin value to pixels.
     ///
     /// - `Auto` returns 0.0 (actual auto margin calculation happens in layout)
