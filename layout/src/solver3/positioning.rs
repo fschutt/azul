@@ -164,6 +164,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             };
 
             // Determine containing block FIRST (before calculating size)
+            // +spec:block-formatting-context-p009 - §10.1: fixed position CB = viewport
             let containing_block_rect = if position_type == LayoutPosition::Fixed {
                 viewport
             } else {
@@ -279,7 +280,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
             continue;
         }
 
-        // Determine the containing block size for resolving percentages.
+        // +spec:block-formatting-context-p009 - §10.1: for relative/static, CB is content edge of nearest block container
         // For `position: relative`, this is the parent's content box size.
         let containing_block_size = node.parent
             .and_then(|parent_idx| tree.get(parent_idx))
@@ -371,6 +372,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 /// Helper to find the containing block for an absolutely positioned element.
 /// CSS 2.1 Section 10.1: The containing block for absolutely positioned elements
 /// is the padding box of the nearest positioned ancestor.
+// +spec:block-formatting-context-p009 - §10.1: absolute CB = padding edge of nearest ancestor with position absolute/relative/fixed; fallback to initial CB
 fn find_absolute_containing_block_rect(
     tree: &LayoutTree,
     node_index: usize,

@@ -735,7 +735,7 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
     Ok(display_list)
 }
 
-// STUB: This helper is required by the main loop
+// +spec:block-formatting-context-p009 - §10.1: for relative/static, CB is content edge of nearest block container ancestor; for root, CB is initial containing block (viewport)
 fn get_containing_block_for_node(
     tree: &LayoutTree,
     styled_dom: &StyledDom,
@@ -775,7 +775,7 @@ fn get_containing_block_for_node(
         }
     }
     
-    // For ROOT nodes: the containing block is the viewport.
+    // +spec:block-formatting-context-p009 - §10.1: initial containing block has dimensions of viewport
     // Do NOT subtract margin here - margins are handled in calculate_used_size().
     // The margin creates space between viewport edge and element's border-box,
     // but the available space for calculating width/height percentages
