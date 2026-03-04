@@ -6404,6 +6404,7 @@ fn get_float_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutF
     get_float(styled_dom, id, node_state).unwrap_or(LayoutFloat::None)
 }
 
+// +spec:box-model-p015 - §9.5.2: clear property getter (none/left/right/both, applies to block-level elements)
 fn get_clear_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutClear {
     let Some(id) = dom_id else {
         return LayoutClear::None;

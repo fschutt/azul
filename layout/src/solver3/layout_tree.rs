@@ -1351,13 +1351,30 @@ impl LayoutTreeBuilder {
         let parent_fc =
             parent.and_then(|p| self.nodes.get(p).map(|n| n.formatting_context.clone()));
         let collected = collect_box_props(styled_dom, dom_id, debug_messages, self.viewport_size);
+        let fc = determine_formatting_context(styled_dom, dom_id);
+        // +spec:box-model-p019 - §17.5: internal table elements do not have margins
+        let (resolved_box_props, unresolved_box_props) = match fc {
+            FormattingContext::TableRow
+            | FormattingContext::TableRowGroup
+            | FormattingContext::TableCell
+            | FormattingContext::TableColumnGroup => {
+                // Zero out margins for internal table elements per CSS 2.2 §17.5
+                let mut resolved = collected.resolved;
+                resolved.margin = crate::solver3::geometry::EdgeSizes::default();
+                resolved.margin_auto = crate::solver3::geometry::MarginAuto::default();
+                let mut unresolved = collected.unresolved;
+                unresolved.margin = crate::solver3::geometry::UnresolvedEdge::default();
+                (resolved, unresolved)
+            }
+            _ => (collected.resolved, collected.unresolved),
+        };
         self.nodes.push(LayoutNode {
             // ── HOT ──
-            box_props: collected.resolved,
+            box_props: resolved_box_props,
             dom_node_id: Some(dom_id),
             children: Vec::new(),
             used_size: None,
-            formatting_context: determine_formatting_context(styled_dom, dom_id),
+            formatting_context: fc,
             parent,
             // ── WARM ──
             intrinsic_sizes: None,
