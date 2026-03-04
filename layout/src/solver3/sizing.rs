@@ -1152,6 +1152,7 @@ pub fn calculate_used_size_for_node(
                     // +spec:box-model-p047 - §9.2 line-sizing: for auto-sized flex container, available space = containing block minus container's margin, border, padding
                     //
                     // Note: Flex/Grid CONTAINERS behave like blocks for sizing purposes.
+                    // +spec:display-property-p047 - grid container auto inline size calculated as for non-replaced block boxes (CSS Grid 5.2)
                     // Flex/Grid ITEMS have different sizing, but that's handled by Taffy
                     // during the formatting context layout, not here.
                     let available_width = containing_block_size.width

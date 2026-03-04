@@ -923,6 +923,7 @@ impl LayoutTreeBuilder {
             _ => {
                 // +spec:display-property-p007 - display:none generates zero boxes (CSS2§9.1)
                 // Filter out display: none children - they don't participate in layout
+                // +spec:display-property-p042 - anonymous flex item containing only white space is not rendered (as if display:none)
                 // ALSO filter out whitespace-only text nodes for Flex/Grid/etc containers
                 // to prevent them from becoming unwanted anonymous items.
                 let children: Vec<NodeId> = dom_id
@@ -2039,6 +2040,7 @@ fn needs_table_parent_wrapper(
 // +spec:display-property-p041 - CSS-GRID-1 references CSS-DISPLAY-4 "display", "blockify" terms (defined here)
 // +spec:display-property-p043 - property index: resolves the display property value (all keyword values from css-display-3 section 2)
 // +spec:display-property-p044 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "display", "blockify", "block container" terms (implemented here)
+// +spec:display-property-p046 - float still affects computed display on children of grid container (blockification occurs before grid item determination; CSS Grid 5.1)
 pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDisplay {
     use crate::solver3::getters::get_display_property;
     let specified = get_display_property(styled_dom, Some(node_id)).unwrap_or(LayoutDisplay::Inline);
@@ -2048,6 +2050,7 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
         return specified;
     }
 
+    // +spec:display-property-p042 - float still affects computed display (may trigger box-fixup / blockification rules prior to flex item determination)
     // Blockification per CSS 2.1 9.7, CSS Display 3 s2.7:
     // If an element is floated or absolutely positioned, inline-level display
     // values are blockified to their block-level equivalents.
@@ -2084,6 +2087,7 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
             if \!float.is_none() || position.is_absolute_or_fixed() {
                 return match specified {
                     // +spec:display-property-p008 - inline-grid blockifies to grid
+                    // +spec:display-property-p047 - inline-grid floated/abs-positioned computes to grid (CSS Grid 5.1 table amendment)
                     // +spec:display-property-p046 - inline-grid floated/abs-positioned computes to grid (CSS Grid 5.1)
                     LayoutDisplay::InlineGrid => LayoutDisplay::Grid,
                     // +spec:display-property-p008 - inline-flex blockifies to flex
