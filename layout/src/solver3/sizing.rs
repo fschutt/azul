@@ -1092,6 +1092,7 @@ pub fn calculate_used_size_for_node(
                     // 'auto' width fills the containing block (minus margins, borders, padding).
                     // CSS 2.1 Section 10.3.3: width = containing_block_width - margin_left -
                     // margin_right - border_left - border_right - padding_left - padding_right
+                    // +spec:box-model-p021 - §10.3.3 constraint: margin-left + border-left + padding-left + width + padding-right + border-right + margin-right = containing block width (solved for width when width is auto)
                     //
                     // Note: Flex/Grid CONTAINERS behave like blocks for sizing purposes.
                     // Flex/Grid ITEMS have different sizing, but that's handled by Taffy

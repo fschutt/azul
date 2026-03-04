@@ -1222,6 +1222,7 @@ fn layout_bfc<T: ParsedFontTrait>(
 
         // +spec:box-model-p014 - §9.5.2: clearance inhibits margin collapsing; clearance can be negative
         // +spec:box-model-p015 - §9.5.2: clearance introduction when hypothetical position not past floats
+        // +spec:box-model-p017 - §9.5.2: hypothetical position check and clearance introduction
         // +spec:block-formatting-context-p003 - clearance introduction: if element's
         // hypothetical position is not past relevant floats, introduce clearance.
         // Uses the simpler alternative allowed by CSS 2.2 § 9.5.2: clearance is set
@@ -1635,8 +1636,9 @@ fn layout_bfc<T: ParsedFontTrait>(
         // For normal flow blocks (including IFCs): position at full width (cross_start = 0)
         // For BFC-establishing blocks: position in available space between floats
         //
-        // CSS 2.2 § 10.3.3: If margin-left and margin-right are both auto, 
+        // CSS 2.2 § 10.3.3: If margin-left and margin-right are both auto,
         // their used values are equal, centering the element horizontally.
+        // +spec:box-model-p021 - §10.3.3 constraint: auto margins absorb remaining space after solving margin-left + border-left + padding-left + width + padding-right + border-right + margin-right = containing block width
         
         let (child_cross_pos, mut child_main_pos) = if avoids_floats {
             // BFC: Position in space between floats
