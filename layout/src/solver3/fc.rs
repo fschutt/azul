@@ -1676,6 +1676,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:block-formatting-context-p014 - BFC elements must not overlap float margin boxes;
         // if insufficient space, clear below preceding floats
         let (cross_start, cross_end, available_cross) = if avoids_floats {
+            // +spec:floats-p043 - §9.4.1 exception: box establishing new BFC may become narrower due to floats
             // New BFC: Must shrink or move down to avoid overlapping floats.
             // CSS 2.2 § 9.5: "If necessary, implementations should clear the said element
             // by placing it below any preceding floats, but may place it adjacent to such
