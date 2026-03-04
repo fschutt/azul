@@ -1260,6 +1260,7 @@ pub fn calculate_used_size_for_node(
             // after the children's heights are known.
             intrinsic.max_content_height
         }
+        // +spec:height-calculation-p025 - §10.5 example: height property with pixel value (e.g. "p { height: 100px }") sets content height directly
         LayoutHeight::Px(px) => {
             // Resolve percentage or absolute pixel value
             use azul_css::props::basic::{

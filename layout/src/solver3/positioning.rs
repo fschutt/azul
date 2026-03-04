@@ -308,6 +308,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 // +spec:height-calculation-p015 - §10.6.4: all three auto → set top to static, height from content per 10.6.7, solve for bottom
                 // +spec:height-calculation-p016 - §10.6.4: all three of top/height/bottom auto - set top to static position, apply rule 3
                 // +spec:height-calculation-p011 - §10.6.4: all three auto, top set to static, then height from content per 10.6.7, auto margins to 0, solve for bottom
+                // +spec:height-calculation-p024 - §10.6.5: bottom is auto, so auto margin-top/margin-bottom are replaced with 0 (implicit: position uses static, margins unused)
                 // Rule 3 (top and bottom auto, height not auto) applies after setting top to static,
                 // but height is also auto here so height is content-based (already resolved).
                 // Set top to static position, auto margins to 0, solve for bottom.
