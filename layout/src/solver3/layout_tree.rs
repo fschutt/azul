@@ -897,6 +897,7 @@ impl LayoutTreeBuilder {
 
         // +spec:display-property-p013 - dispatch by display value: block generates principal block box, inline-block generates inline-level block container (CSS2§9.2.4)
         match display_type {
+        // +spec:display-property-p043 - property index: principal box generation dispatched by display keyword
             LayoutDisplay::Block
             | LayoutDisplay::InlineBlock
             | LayoutDisplay::FlowRoot
@@ -1495,6 +1496,8 @@ impl LayoutTreeBuilder {
 // +spec:display-property-p036 - "block", "block box", "block-level", "block-level box", "block layout" terms in CSS-DISPLAY-3 CR exit criteria index
 // +spec:display-property-p034 - "block-level", "block-level box", "block-level content", "block layout" terms from CSS-DISPLAY-3 defined-here index
 // +spec:display-property-p040 - property index references display property; is_block_level classifies block-level display types
+// +spec:display-property-p043 - property index: block-level box classification per display keyword values
+// +spec:display-property-p044 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "block-level" and "block-level box" terms (implemented here)
 pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     matches!(
         get_display_type(styled_dom, node_id),
@@ -1533,6 +1536,7 @@ pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 // +spec:display-property-p031 - "inline-level box", "inline-level content", "inline box" terms defined in CSS-DISPLAY-3 index
 // +spec:display-property-p034 - "inline", "inline box", "inline-level", "atomic inline", "atomic inline box" terms from CSS-DISPLAY-3 defined-here index
 // +spec:display-property-p036 - "atomic inline", "atomic inline box", "inline-level" terms in CSS-DISPLAY-3 CR exit criteria index
+// +spec:display-property-p043 - property index: inline-level box classification per display keyword values
 // +spec:display-property-p033 - "atomic inline", "atomic inline box", "inline-level" terms from CSS-DISPLAY-3 CR exit criteria index
 fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     // +spec:display-property-p015 - text nodes are anonymous inline boxes per CSS2§9.2.2.1
@@ -2032,6 +2036,8 @@ fn needs_table_parent_wrapper(
 // +spec:display-property-p034 - "display", "display type", "blockify", "blockification", "flow", "flow-root", "flex", "grid", "contents", "hidden" terms from CSS-DISPLAY-3 defined-here index
 // +spec:display-property-p040 - property index defines display (#propdef-display) with automatic box type transformations (§2.7) and box generation (§2.5)
 // +spec:display-property-p041 - CSS-GRID-1 references CSS-DISPLAY-4 "display", "blockify" terms (defined here)
+// +spec:display-property-p043 - property index: resolves the display property value (all keyword values from css-display-3 section 2)
+// +spec:display-property-p044 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "display", "blockify", "block container" terms (implemented here)
 pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDisplay {
     use crate::solver3::getters::get_display_property;
     let specified = get_display_property(styled_dom, Some(node_id)).unwrap_or(LayoutDisplay::Inline);
@@ -2077,6 +2083,7 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
             if \!float.is_none() || position.is_absolute_or_fixed() {
                 return match specified {
                     // +spec:display-property-p008 - inline-grid blockifies to grid
+                    // +spec:display-property-p046 - inline-grid floated/abs-positioned computes to grid (CSS Grid 5.1)
                     LayoutDisplay::InlineGrid => LayoutDisplay::Grid,
                     // +spec:display-property-p008 - inline-flex blockifies to flex
                     LayoutDisplay::InlineFlex => LayoutDisplay::Flex,
