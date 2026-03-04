@@ -109,6 +109,7 @@ pub enum UnresolvedMargin {
     Zero,
     /// margin: auto (for centering, CSS 2.2 § 10.3.3)
     // +spec:box-model-p038 - CSS Flexbox §8.1: auto margins on flex items absorb free space; overflowing boxes ignore auto margins
+    // +spec:box-model-p040 - Flexbox §8.1: if free space distributed to auto margins, alignment properties have no effect; auto margins in main axis separate items into groups
     Auto,
     /// A length value (px, %, em, vh, etc.)
     Length(PixelValue),
@@ -233,6 +234,7 @@ impl ResolutionParams {
 // +spec:box-model-p006 - §8.1: each box has content area and optional surrounding padding, border, margin areas
 // +spec:box-model-p046 - css-sizing-3 references: "margin", "margin properties", "padding", "padding properties" from css-box-4
 // +spec:box-model-p049 - css-sizing-3 index: "margin", "margin properties", "padding", "padding properties" from css-box-4
+// +spec:box-model-p048 - §8.1 example: each element stores its own margin/padding/border per-side (UL/LI nesting)
 // +spec:box-model-p050 - css-box-4 margin/padding/border terms stored as unresolved box properties
 /// Box properties with unresolved CSS values.
 ///
@@ -274,6 +276,7 @@ pub struct MarginAuto {
 // +spec:box-model-p002 - §8.1: resolved content-box, padding-box, border-box, margin-box (four concentric rectangles)
 // +spec:box-model-p003 - content/padding/border/margin box layers: margin surrounds border, border surrounds padding, padding surrounds content
 // +spec:box-model-p006 - §8.1: perimeter of each of the four areas is an "edge"; each box has four edges
+// +spec:box-model-p048 - §8.1 example: resolved per-element margin/padding/border for correct parent-child box nesting
 // +spec:box-model-p049 - css-sizing-3 index: "border" from css-backgrounds-3; "border box", "content box", "margin", "padding" from css-box-4
 /// A fully resolved representation of a node's box model properties.
 ///
