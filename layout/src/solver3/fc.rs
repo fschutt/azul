@@ -411,6 +411,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
     );
 
     // +spec:floats-p018 - §9.1: layout governed by positioning scheme (normal flow, floats, absolute); float is one of the three schemes
+    // +spec:floats-p019 - §9.1: layout governed by box dimensions and type — formatting context dispatch by box type
     // +spec:block-formatting-context-p029 - CSS 2.2 § 9.1: layout governed by box dimensions/type and positioning scheme
     // +spec:block-formatting-context-p035 - § 9.1: box type determines formatting context dispatch (BFC, IFC, table, flex, grid)
     // +spec:block-formatting-context-p023 - dispatches "block formatting context", "inline formatting context", "flow layout" terms
@@ -1098,6 +1099,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 // +spec:floats-p007 - §9.5.2 constraint #10: when clear is set on a floating element, top outer edge must be below bottom outer edge of all earlier left-floating (clear:left), right-floating (clear:right), or both (clear:both) boxes
                 // +spec:floats-p009 - §9.5.2: constraint #10 for floating elements with clear set;
                 //   top outer edge of float must be below bottom outer edge of earlier floats of cleared type
+                // +spec:floats-p008 - §9.5.2 constraint #10: clear on floating elements requires top outer edge below bottom outer edge of all earlier floats of cleared type
                 let float_clear = get_clear_property(ctx.styled_dom, Some(node_id));
                 // +spec:floats-p011 - §9.5.1: float positioning subject to the clear property
                 let clear_offset = if float_clear != LayoutClear::None {
@@ -1325,6 +1327,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // exactly to the amount necessary to place border edge even with bottom outer
         // edge of lowest float to be cleared.
         // Apply clearance if needed
+        // +spec:floats-p008 - §9.5.2: clearance introduction for block-level elements with clear property; clearance inhibits margin collapsing
         // +spec:floats-p021 - §9.8.3: clear:right on sibling element prevents accepting position next to right floats; sibling content begins below float
         // CSS 2.2 § 9.5.2: Clearance inhibits margin collapsing
         let clearance_applied = if child_clear != LayoutClear::None {
