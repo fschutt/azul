@@ -170,6 +170,9 @@ pub struct LayoutConstraints<'a> {
     pub available_width_type: Text3AvailableSpace,
     // +spec:containing-block-p040 - §10.5: tracks whether CB height is explicitly specified
     // When false and element is not abs-pos, percentage heights resolve to auto.
+    // +spec:height-calculation-p037 - css-sizing-3 §5.2.1: this flag controls cyclic
+    // percentage resolution — when false, percentage-sized children use auto (content
+    // height) for their intrinsic contribution instead of resolving the percentage
     pub containing_block_height_definite: bool,
 }
 

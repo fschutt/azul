@@ -1809,7 +1809,20 @@ pub fn calculate_layout_for_subtree<T: ParsedFontTrait>(
     // This must be done AFTER content-based height resolution (Phase 2.5) because
     // the initial sizing pass (Phase 1) applied min/max to a pre-layout guess, not the
     // actual content height.
+    // +spec:height-calculation-p029 - §10.7: percentage min/max-height needs to know
+    // if CB height is definite and if element is absolutely positioned
     if let Some(id) = dom_id {
+        let position_type = get_position_type(ctx.styled_dom, Some(id));
+        let is_abs_pos = position_type == LayoutPosition::Absolute || position_type == LayoutPosition::Fixed;
+        // Determine if the containing block's height is explicitly specified.
+        // This is the same check done in prepare_layout_context (cb_height_definite).
+        let node = tree.get(node_index);
+        let parent_height_definite = match node.and_then(|n| n.parent) {
+            None => true, // root: initial CB = viewport, always definite
+            Some(parent_idx) => tree.get(parent_idx)
+                .map(|p| p.computed_style.height.is_some())
+                .unwrap_or(true),
+        };
         let constrained_height = crate::solver3::sizing::apply_height_constraints(
             ctx.styled_dom,
             id,
@@ -1817,6 +1830,8 @@ pub fn calculate_layout_for_subtree<T: ParsedFontTrait>(
             final_used_size.height,
             containing_block_size.height,
             &box_props,
+            parent_height_definite,
+            is_abs_pos,
         );
         final_used_size.height = constrained_height;
     }

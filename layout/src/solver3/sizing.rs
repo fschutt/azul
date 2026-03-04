@@ -537,6 +537,12 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
     // +spec:height-calculation-p036 - css-sizing-3 §5.2.1: block intrinsic height is the
     // sum of children's content-based intrinsic heights. Children with percentage heights
     // contribute their content height (percentage treated as auto) to avoid cyclic dependency.
+    // +spec:height-calculation-p037 - css-sizing-3 §5.2.1: intrinsic contributions of
+    // percentage-sized boxes — children with cyclic percentage heights have their percentage
+    // treated as auto, so this sum reflects content-based heights only.
+    // NOTE: the two-pass min-height:min-content interaction (where min-height clamps CB
+    // height upward and percentages then resolve against the clamped value) is not yet
+    // implemented; this would require re-resolving percentage children after clamping.
     fn calculate_block_intrinsic_sizes(
         &mut self,
         tree: &LayoutTree,
@@ -1090,6 +1096,7 @@ fn calculate_node_intrinsic_sizes_stub<T: ParsedFontTrait>(
 /// 2. The resolved physical `width` is then mapped to the node's logical CROSS size.
 /// 3. The resolved physical `height` is then mapped to the node's logical MAIN size.
 /// 4. A final `LogicalSize` is constructed from these logical dimensions.
+// +spec:height-calculation-p039 - §10: main entry point for visual formatting model details (§10.2 width, §10.3 width/margin calc, §10.4 min/max-width, §10.5 height, §10.6 height/margin calc, §10.7 min/max-height)
 // +spec:containing-block-p040 - §10.5: percentage height resolved against CB height; if CB height not explicit and not abs-pos, treat as auto
 pub fn calculate_used_size_for_node(
     styled_dom: &StyledDom,
@@ -1131,6 +1138,7 @@ pub fn calculate_used_size_for_node(
     let float_prop = get_float(styled_dom, id, node_state).unwrap_or(LayoutFloat::None);
     let position = get_position(styled_dom, id, node_state);
 
+    // +spec:height-calculation-p039 - §10.2/§10.3: resolve CSS width property and calculate widths/margins
     // +spec:containing-block-p018 - §10.2: width property specifies content width; percentages refer to containing block width (padding box for abs-pos per §10.3 note)
     // Step 1: Resolve the CSS `width` property into a concrete pixel value.
     // Percentage values for `width` are resolved against the containing block's width.
@@ -1239,9 +1247,11 @@ pub fn calculate_used_size_for_node(
         LayoutWidth::Calc(_) => intrinsic.max_content_width, // TODO: resolve calc
     };
 
+    // +spec:height-calculation-p039 - §10.5/§10.6: resolve CSS height property and calculate heights/margins
     // +spec:block-formatting-context-p045 - §10.6: resolve CSS height property to used value
     // +spec:height-calculation-p002 - §10.5: height property specifies content height of boxes
     // +spec:height-calculation-p005 - §10.6: height/margin calculation dispatches by box type (inline/block/float/abspos/inline-block x replaced/non-replaced)
+    // +spec:height-calculation-p041 - §8.1: content height depends on width/height properties, text/box content, table type, etc.
     // Step 2: Resolve the CSS `height` property into a concrete pixel value.
     // Percentage values for `height` are resolved against the containing block's height.
     // +spec:height-calculation-p004 - §10.5: abs-pos elements can always resolve percentage height
@@ -1311,6 +1321,9 @@ pub fn calculate_used_size_for_node(
                             // +spec:height-calculation-p033 - §10.5: CB height not explicit + not abs-pos → percentage treated as auto
                             // +spec:height-calculation-p036 - css-sizing-3 §5.2.1: percentage height
                             // treated as auto when CB height is indefinite (cyclic percentage resolution)
+                            // +spec:height-calculation-p037 - css-sizing-3 §5.2.1: cyclic percentage
+                            // contribution — percentage height behaves as auto when CB height is auto,
+                            // so intrinsic contribution uses content height instead of percentage
                             intrinsic.max_content_height
                         } else {
                             // +spec:height-calculation-p004 - §10.5: percentage height resolved
@@ -1421,6 +1434,7 @@ pub fn calculate_used_size_for_node(
 
 /// Apply min-width and max-width constraints to tentative width
 /// Per CSS 2.2 § 10.4: min-width overrides max-width if min > max
+// +spec:height-calculation-p039 - §10.4: min-width/max-width constraint application
 fn apply_width_constraints(
     styled_dom: &StyledDom,
     id: NodeId,

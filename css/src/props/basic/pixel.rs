@@ -602,6 +602,7 @@ impl PixelValue {
                     PropertyContext::Height => context.containing_block_size.height,
 
                     // Margins: ALWAYS containing block WIDTH, even for top/bottom! (CSS 2.1 §8.3)
+                    // +spec:height-calculation-p042 - §8.3: percentage margin-top/margin-bottom calculated w.r.t. containing block width
                     // Padding: ALWAYS containing block WIDTH, even for top/bottom! (CSS 2.1 §8.4)
                     PropertyContext::Margin | PropertyContext::Padding => {
                         context.containing_block_size.width
