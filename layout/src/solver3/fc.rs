@@ -373,6 +373,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         constraints.available_size
     );
 
+    // +spec:block-formatting-context-p023 - dispatches "block formatting context", "inline formatting context", "flow layout" terms
     match node.formatting_context {
         // +spec:block-formatting-context-p017 - normal flow includes block formatting of block-level boxes
         FormattingContext::Block { .. } => {
@@ -718,6 +719,7 @@ fn position_float(
 
 // Block Formatting Context (CSS 2.2 § 9.4.1)
 
+// +spec:block-formatting-context-p023 - "block formatting context" and "block layout" terms referenced here
 /// Lays out a Block Formatting Context (BFC).
 ///
 /// This is the corrected, architecturally-sound implementation. It solves the
@@ -2480,6 +2482,7 @@ pub fn translate_taffy_point_back(point: taffy::Point<f32>) -> LogicalPosition {
 
 /// Checks if a node establishes a new Block Formatting Context (BFC).
 ///
+// +spec:block-formatting-context-p023 - "establishes an independent formatting context" term implemented here
 /// Per CSS 2.2 § 9.4.1, a BFC is established by:
 /// - Floats (elements with float other than 'none')
 /// - Absolutely positioned elements (position: absolute or fixed)
