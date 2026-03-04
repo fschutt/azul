@@ -759,6 +759,7 @@ fn position_float(
     // +spec:floats-p003 - Rule 8: left float may not stick out at right edge unless already as far left as possible
     // +spec:floats-p040 - §9.5.1: left float's right outer edge may not exceed containing block right edge (unless already as far left as possible); analogous for right floats
     // +spec:floats-p004 - several floats may be adjacent; model applies to adjacent floats in the same line
+    // +spec:floats-p042 - §9.5.1: for each earlier left float, current left float's left outer edge must be right of earlier's right outer edge, or its top must be lower than earlier's bottom; analogous for right floats
     // Find a position where the float fits (loop moves down past overlapping floats until space is found)
     let cross_start = loop {
         let (avail_start, avail_end) = float_ctx.available_line_box_space(
@@ -1730,6 +1731,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             (start, end, available)
             // +spec:floats-p034 - §9.3: content may flow along the side of a float (inline content shortens around floats)
         } else {
+            // +spec:floats-p041 - §9.5: normal flow block boxes resume normal (containing block) width; line boxes shorten only where float is present
             // +spec:floats-p010 - §9.5: normal flow block boxes flow vertically as if float did not exist; only line boxes (inline content) shorten around floats
             // Normal flow: Overlaps floats, positioned at full width
             // Only the child's INLINE CONTENT (if any) wraps around floats
