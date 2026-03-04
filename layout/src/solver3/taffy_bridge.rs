@@ -1448,6 +1448,7 @@ impl<'a, 'b, T: ParsedFontTrait> LayoutPartialTree for TaffyBridge<'a, 'b, T> {
                 FormattingContext::Grid => compute_grid_layout(tree, node_id, inputs),
                 // For Block, Inline, Table, InlineBlock - delegate to layout_formatting_context
                 // This ensures proper recursive layout of all formatting contexts
+                // +spec:box-model-p034 - table flex items: wrapper is flex item, flex longhands apply to inner table box
                 _ => tree.compute_non_flex_layout(node_idx, inputs),
             }
         });

@@ -627,6 +627,7 @@ pub enum AnonymousBoxType {
     /// DEPRECATED: Use PseudoElement::Marker instead
     ListItemMarker,
     // +spec:box-model-p007 - CSS Flexbox §3: for flex items with display:table, the table wrapper box becomes the flex item
+    // +spec:box-model-p034 - table wrapper box becomes the flex item; align-self applies to wrapper
     /// Anonymous table wrapper
     TableWrapper,
     /// Anonymous table row group (tbody)
@@ -888,6 +889,9 @@ impl LayoutTreeBuilder {
             }
             // Inline, TableCell, etc., have their children processed as part of their
             // formatting context layout and don't require anonymous box generation at this stage.
+            // +spec:box-model-p034 - TODO: for flex/grid containers, children with display:table
+            // should generate a table wrapper box that becomes the flex item; caption contents
+            // contribute to wrapper's min/max-content sizes; flex longhands apply to inner table box
             _ => {
                 // Filter out display: none children - they don't participate in layout
                 // ALSO filter out whitespace-only text nodes for Flex/Grid/etc containers
