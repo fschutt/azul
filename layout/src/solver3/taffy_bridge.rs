@@ -914,6 +914,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                 .map(layout_flex_wrap_to_taffy)
                 .unwrap_or(taffy::FlexWrap::NoWrap)
         };
+        // +spec:box-model-p041 - §8.3: set align-items on flex container for cross-axis alignment of children
         taffy_style.align_items = match get_align_items(styled_dom, id, node_state) {
             MultiValue::Exact(v) => Some(layout_align_items_to_taffy(CssPropertyValue::Exact(v))),
             _ => None,
@@ -1039,6 +1040,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         } else {
             flex_basis_slow_path(cache, node_data, &id, node_state, &mut taffy_style)
         };
+        // +spec:box-model-p041 - §8.3: set align-self on flex item to override parent's align-items
         taffy_style.align_self = cache
             .get_property(node_data, &id, node_state, &CssPropertyType::AlignSelf)
             .and_then(|p| {
