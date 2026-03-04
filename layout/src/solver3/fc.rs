@@ -977,6 +977,7 @@ fn layout_bfc<T: ParsedFontTrait>(
 
         // +spec:block-formatting-context-p043 - float only applies to non-absolutely-positioned elements
         // +spec:block-formatting-context-p047 - §10.6.7: absolutely positioned children are ignored for auto height calculation
+        // +spec:block-formatting-context-p040 - §10.6.7: absolutely positioned children are ignored for auto height
         let position_type = get_position_type(ctx.styled_dom, child_dom_id);
         if position_type == LayoutPosition::Absolute || position_type == LayoutPosition::Fixed {
             continue;
@@ -2096,6 +2097,7 @@ fn layout_bfc<T: ParsedFontTrait>(
     // +spec:block-formatting-context-p046 - §10.6.3: block-level non-replaced auto height = bottom edge of last in-flow child
     // +spec:block-formatting-context-p040 - §10.6.7: block-level children auto height = top margin-edge to bottom margin-edge
     // +spec:block-formatting-context-p047 - §10.6.7: block-level children auto height = top margin-edge of topmost to bottom margin-edge of bottommost child
+    // +spec:box-model-p004 - §10.6.3: auto height = top content edge to bottom edge of last in-flow child (floats/abspos ignored)
     let mut content_box_height = main_pen - total_escaped_top_margin;
 
     // +spec:block-formatting-context-p040 - §10.6.7: BFC roots must expand height to include floating descendants
@@ -5433,12 +5435,22 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
                 let css_height = get_css_height(ctx.styled_dom, dom_id, &styled_node_state);
 
                 // Determine final border-box height
+                // +spec:block-formatting-context-p044 - §10.7: apply min/max height to inline-block auto height
                 let final_height = match css_height.unwrap_or_default() {
                     LayoutHeight::Auto => {
                         let content_height = layout_result.output.overflow_size.height;
-                        content_height
+                        let tentative = content_height
                             + box_props.padding.main_sum(writing_mode)
-                            + box_props.border.main_sum(writing_mode)
+                            + box_props.border.main_sum(writing_mode);
+                        // Reapply min/max height constraints per §10.7
+                        crate::solver3::sizing::apply_height_constraints(
+                            ctx.styled_dom,
+                            dom_id,
+                            &styled_node_state,
+                            tentative,
+                            constraints.containing_block_size.height,
+                            &box_props,
+                        )
                     }
                     _ => tentative_size.height,
                 };
@@ -5840,13 +5852,23 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
             let css_height = get_css_height(ctx.styled_dom, dom_id, &styled_node_state);
 
             // Determine final border-box height
+            // +spec:block-formatting-context-p044 - §10.7: apply min/max height to inline-block auto height
             let final_height = match css_height.clone().unwrap_or_default() {
                 LayoutHeight::Auto => {
                     // For auto height, add padding and border to the content height
                     let content_height = layout_result.output.overflow_size.height;
-                    content_height
+                    let tentative = content_height
                         + box_props.padding.main_sum(writing_mode)
-                        + box_props.border.main_sum(writing_mode)
+                        + box_props.border.main_sum(writing_mode);
+                    // Reapply min/max height constraints per §10.7
+                    crate::solver3::sizing::apply_height_constraints(
+                        ctx.styled_dom,
+                        dom_id,
+                        &styled_node_state,
+                        tentative,
+                        constraints.containing_block_size.height,
+                        &box_props,
+                    )
                 }
                 // For explicit height, calculate_used_size_for_node already gave us the correct border-box height
                 _ => tentative_size.height,
@@ -6193,7 +6215,18 @@ fn collect_inline_span_recursive<T: ParsedFontTrait>(
                     &child_constraints,
                     &mut empty_float_cache,
                 )?;
-                let final_height = layout_result.output.overflow_size.height;
+                // +spec:block-formatting-context-p044 - §10.7: apply min/max height to inline-block auto height
+                let tentative_height = layout_result.output.overflow_size.height;
+                let child_node_bp = tree.get(child_index).ok_or(LayoutError::InvalidTree)?;
+                let final_height = crate::solver3::sizing::apply_height_constraints(
+                    ctx.styled_dom,
+                    child_dom_id,
+                    &styled_node_state,
+                    tentative_height,
+                    constraints.containing_block_size.height,
+                    &child_node_bp.box_props,
+                );
+                drop(child_node_bp);
                 let final_size = LogicalSize::new(width, final_height);
 
                 tree.get_mut(child_index).unwrap().used_size = Some(final_size);
