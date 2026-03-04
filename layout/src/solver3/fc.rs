@@ -1834,16 +1834,12 @@ fn layout_bfc<T: ParsedFontTrait>(
         main_pen += child_size.main(writing_mode);
         has_content = true;
 
-        // Update last margin for next sibling
-        // CSS 2.2 § 8.3.1: The bottom margin of this box will collapse with the top margin
-        // of the next sibling (if no clearance or blockers intervene)
-        // CSS 2.2 § 9.5.2: If clearance was applied, margin collapsing is inhibited
-        if clearance_applied {
-            // Clearance inhibits collapse - next sibling starts fresh
-            last_margin_bottom = 0.0;
-        } else {
-            last_margin_bottom = child_margin_bottom;
-        }
+        // +spec:block-formatting-context-p003 - clearance only inhibits margin collapsing
+        // ABOVE the cleared element (between prev sibling's bottom and this top margin).
+        // The cleared element's bottom margin is still available for normal collapsing
+        // with the next sibling per CSS 2.2 § 9.5.2: "Clearance inhibits margin
+        // collapsing and acts as spacing above the margin-top of an element."
+        last_margin_bottom = child_margin_bottom;
 
         debug_info!(
             ctx,
