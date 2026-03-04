@@ -3094,6 +3094,7 @@ fn translate_to_text3_constraints<'a, T: ParsedFontTrait>(
         .and_then(|s| s.get_property().copied())
         .unwrap_or_default();
 
+    // +spec:height-calculation-p039 - §10.8: line height calculation (line-height and vertical-align properties)
     // Get font-size for resolving line-height
     // Use helper function which checks dependency chain first
     let font_size = get_element_font_size(styled_dom, id, node_state);

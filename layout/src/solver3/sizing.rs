@@ -1249,6 +1249,8 @@ pub fn calculate_used_size_for_node(
 
     // +spec:height-calculation-p039 - §10.5/§10.6: resolve CSS height property and calculate heights/margins
     // +spec:block-formatting-context-p045 - §10.6: resolve CSS height property to used value
+    // +spec:height-calculation-p043 - §10.5: height property specifies content height; values are <length>|<percentage>|auto|inherit;
+    // does not apply to non-replaced inline elements, table columns, and column groups
     // +spec:height-calculation-p002 - §10.5: height property specifies content height of boxes
     // +spec:height-calculation-p005 - §10.6: height/margin calculation dispatches by box type (inline/block/float/abspos/inline-block x replaced/non-replaced)
     // +spec:height-calculation-p041 - §8.1: content height depends on width/height properties, text/box content, table type, etc.

@@ -178,6 +178,7 @@ impl<T> UnresolvedEdge<T> {
 }
 
 impl UnresolvedEdge<UnresolvedMargin> {
+    // +spec:height-calculation-p042 - §8.3: all four margin edges resolved via PropertyContext::Margin (% always uses CB width)
     /// Resolve all margin edges to pixel values.
     pub fn resolve(&self, ctx: &ResolutionContext) -> EdgeSizes {
         EdgeSizes {
