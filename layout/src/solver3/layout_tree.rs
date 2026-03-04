@@ -2041,6 +2041,10 @@ fn needs_table_parent_wrapper(
 // +spec:display-property-p034 - "display", "display type", "blockify", "blockification", "flow", "flow-root", "flex", "grid", "contents", "hidden" terms from CSS-DISPLAY-3 defined-here index
 // +spec:display-property-p042 - inline-level display on flex children computing to block-level was REVERTED (no blockification of flex children by parent context)
 // +spec:display-property-p042 - ::first-line and ::first-letter pseudo-elements do not apply to flex containers (not block containers)
+// +spec:display-property-p048 - clarified: inline-level→block-level conversion for flex children was reverted; ::first-line/::first-letter don't apply to flex containers (CSS-FLEXBOX-1 changes-2014)
+// +spec:display-property-p048 - clarified: stretch checks computed value of cross-size property being auto, not percentage-that-behaves-as-auto (CSS-FLEXBOX-1 changes-2014)
+// +spec:display-property-p048 - clarified: overflow property applies to flex containers (CSS-FLEXBOX-1 changes-2014)
+// +spec:display-property-p048 - clarified: table anonymous box generation occurs in place of computed value conversion for internal table elements (CSS-FLEXBOX-1 changes-2014)
 // +spec:display-property-p040 - property index defines display (#propdef-display) with automatic box type transformations (§2.7) and box generation (§2.5)
 // +spec:display-property-p041 - CSS-GRID-1 references CSS-DISPLAY-4 "display", "blockify" terms (defined here)
 // +spec:display-property-p043 - property index: resolves the display property value (all keyword values from css-display-3 section 2)

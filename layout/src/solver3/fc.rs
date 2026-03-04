@@ -224,6 +224,7 @@ pub enum TextAlign {
     Justify,
 }
 
+// +spec:floats-p001 - §9.5: float data structure tracks float kind (left/right) and margin box for positioning
 /// Represents a single floated element within a BFC.
 #[derive(Debug, Clone, Copy)]
 struct FloatBox {
@@ -248,6 +249,7 @@ impl FloatingContext {
         self.floats.push(FloatBox { kind, rect, margin });
     }
 
+    // +spec:floats-p001 - §9.5: line boxes next to a float are shortened due to float's presence, resume normal width after the float
     // +spec:block-formatting-context-p041 - §9.5: line boxes next to a float are shortened due to float's presence
     /// Finds the available space on the cross-axis for a line box at a given main-axis range.
     ///
@@ -292,6 +294,7 @@ impl FloatingContext {
         (available_cross_start, available_cross_end)
     }
 
+    // +spec:floats-p001 - §9.5: clear property prevents content from flowing next to a float ("pushed down" below float with clearance)
     // +spec:box-model-p014 - §9.5.2: clearance computation (including negative clearance case)
     // +spec:box-model-p015 - §9.5.2: clear property values (left/right/both/none) and clearance computation
     // +spec:block-formatting-context-p041 - §9.5: clear property prevents content from flowing next to a float
@@ -678,6 +681,7 @@ fn resolve_explicit_dimension_height<T: ParsedFontTrait>(
         .unwrap_or((None, false))
 }
 
+// +spec:floats-p001 - §9.5: float positioning (float:left positions at line-left, content flows to the right)
 // +spec:block-formatting-context-p041 - §9.5: float positioning (float:left positions at line-left, content flows to the right)
 /// Position a float within a BFC, considering existing floats.
 /// Returns the LogicalRect (margin box) for the float.
