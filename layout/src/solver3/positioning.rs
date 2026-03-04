@@ -372,6 +372,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
             continue;
         }
 
+        // +spec:containing-block-p003 - §10.1: for relative/static, CB is content edge of nearest block container or formatting context ancestor
         // +spec:box-model-p009 - §10.1: for relative/static, CB is content edge of nearest block container
         // +spec:block-formatting-context-p009 - §10.1: for relative/static, CB is content edge of nearest block container
         // For `position: relative`, this is the parent's content box size.
@@ -477,6 +478,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 // +spec:containing-block-p003 - §10.1: position:absolute CB = padding edge of nearest ancestor with position absolute/relative/fixed; if none, initial CB
 // +spec:containing-block-p007 - §10.1: containing block for abspos is formed by the padding edge of the ancestor
 // +spec:containing-block-p005 - absolutely positioned element CB = padding edges of closest positioned ancestor (not necessarily parent)
+// +spec:containing-block-p009 - §10.1: walks ancestors to find positioned box; if none found, falls back to initial containing block
 fn find_absolute_containing_block_rect(
     tree: &LayoutTree,
     node_index: usize,
@@ -527,5 +529,6 @@ fn find_absolute_containing_block_rect(
     }
 
     // +spec:containing-block-p004 - §10.1: if no positioned ancestor, CB = initial containing block
+    // +spec:containing-block-p009 - §10.1: when no positioned ancestor boxes exist, CB becomes the initial containing block
     Ok(viewport)
 }
