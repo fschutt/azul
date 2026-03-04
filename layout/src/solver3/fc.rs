@@ -2840,6 +2840,7 @@ fn translate_to_text3_constraints<'a, T: ParsedFontTrait>(
     styled_dom: &StyledDom,
     dom_id: NodeId,
 ) -> UnifiedConstraints {
+    // +spec:floats-p027 - §9.5: content displaced by a float is reflowed; floats become exclusion zones so text reflows around them
     // Convert floats into exclusion zones for text3 to flow around.
     let mut shape_exclusions = if let Some(ref bfc_state) = constraints.bfc_state {
         debug_info!(
