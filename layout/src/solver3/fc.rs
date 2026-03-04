@@ -348,6 +348,7 @@ impl FloatingContext {
     // +spec:floats-p008 - §9.5.2: clearance computation (C = max(C1,C2), uses simpler C1-only
     //   alternative since spec proves C2 < C1); negative clearance supported (e.g. -1em)
     // +spec:floats-p031 - §9.5.2: clear:both requires top border edge below bottom outer edge of all left-floating AND right-floating boxes from earlier in source
+    // +spec:height-calculation-p021 - §9.5.2: clearance_offset computes bottom outer edge of lowest float to be cleared; uses simpler alternative allowed by spec
     /// Returns the main-axis offset needed to be clear of floats of the given type.
     pub fn clearance_offset(
         &self,
@@ -1098,6 +1099,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:block-formatting-context-p047 - §10.6.7: absolutely positioned children are ignored for auto height calculation
         // +spec:block-formatting-context-p040 - §10.6.7: absolutely positioned children are ignored for auto height
         // +spec:height-calculation-p014 - §10.6.3: only children in normal flow taken into account (floating boxes and absolutely positioned boxes ignored)
+        // +spec:height-calculation-p019 - §9.6: absolutely positioned box removed from normal flow entirely (no impact on later siblings)
         let position_type = get_position_type(ctx.styled_dom, child_dom_id);
         // +spec:containing-block-p023 - §9.3: absolutely positioned elements taken out of normal flow, skipped during block positioning
         if position_type == LayoutPosition::Absolute || position_type == LayoutPosition::Fixed {
@@ -1149,7 +1151,9 @@ fn layout_bfc<T: ParsedFontTrait>(
                 //   top outer edge of float must be below bottom outer edge of earlier floats of cleared type
                 // +spec:floats-p008 - §9.5.2 constraint #10: clear on floating elements requires top outer edge below bottom outer edge of all earlier floats of cleared type
                 // +spec:height-calculation-p017 - §9.5.2 constraint #10: clear on floating elements adds extra constraint; top outer edge must be below bottom outer edge of earlier floats of cleared type
+                // +spec:height-calculation-p019 - §9.5.2 constraint #10: clear on floating elements; top outer edge of float must be below bottom outer edge of all earlier floats of cleared type
                 // +spec:height-calculation-p020 - §9.5.2 constraint #10: clear on floating elements; top outer edge must be below bottom outer edge of all earlier floats of cleared type
+                // +spec:height-calculation-p021 - §9.5.2 constraint #10: clear on floating elements modifies float positioning rules; top outer edge below earlier floats of cleared type
                 let float_clear = get_clear_property(ctx.styled_dom, Some(node_id));
                 // +spec:floats-p011 - §9.5.1: float positioning subject to the clear property
                 let clear_offset = if float_clear != LayoutClear::None {
@@ -1384,6 +1388,8 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:floats-p008 - §9.5.2: clearance introduction for block-level elements with clear property; clearance inhibits margin collapsing
         // +spec:floats-p021 - §9.8.3: clear:right on sibling element prevents accepting position next to right floats; sibling content begins below float
         // +spec:height-calculation-p017 - §9.5.2: clearance introduction for non-floating block-level elements; clearance inhibits margin collapsing; negative clearance example (clearance = 2em - 3em = -1em)
+        // +spec:height-calculation-p021 - §9.5.2: hypothetical position check; if not past relevant floats, introduce clearance (uses simpler C1-only alternative; clearance can be negative)
+        // +spec:height-calculation-p019 - §9.5.2: clearance inhibits margin collapsing; margins no longer collapse when clearance is introduced
         // +spec:height-calculation-p020 - §9.5.2: clearance for non-floating blocks; uses C1 (flush with float bottom) since spec proves C2 < C1; clearance inhibits margin collapsing; negative clearance (e.g. 2em - 3em = -1em)
         // CSS 2.2 § 9.5.2: Clearance inhibits margin collapsing
         let clearance_applied = if child_clear != LayoutClear::None {
