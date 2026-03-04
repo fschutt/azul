@@ -618,6 +618,7 @@ pub enum PseudoElement {
     After,
 }
 
+// +spec:display-property-p006 - anonymous box types per CSS2§9.2.1.1 and §9.2.2.1
 /// Types of anonymous boxes that can be generated
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AnonymousBoxType {
@@ -922,6 +923,7 @@ impl LayoutTreeBuilder {
 
     // +spec:block-formatting-context-p031 - block container generates anonymous block boxes to ensure only-inline or only-block constraint (CSS2§9.2.1.1)
     // +spec:block-formatting-context-p033 - block container contains only inline-level or only block-level boxes (CSS-DISPLAY-3 glossary)
+    // +spec:display-property-p004 - anonymous block boxes: block container with mixed inline/block content wraps inline runs in anonymous block boxes (CSS2§9.2.1.1)
     /// Handles children of a block-level element, creating anonymous block
     /// wrappers for consecutive runs of inline-level children if necessary.
     fn process_block_children(
@@ -931,6 +933,7 @@ impl LayoutTreeBuilder {
         parent_idx: usize,
         debug_messages: &mut Option<Vec<LayoutDebugMessage>>,
     ) -> Result<()> {
+        // +spec:display-property-p007 - display:none generates zero boxes (CSS2§9.1)
         // Filter out display: none children - they don't participate in layout
         let children: Vec<NodeId> = parent_dom_id
             .az_children(&styled_dom.node_hierarchy.as_container())
@@ -987,6 +990,7 @@ impl LayoutTreeBuilder {
         for child_id in children {
             if is_block_level(styled_dom, child_id) {
                 // End the current inline run — but skip if all nodes are whitespace-only text.
+                // +spec:display-property-p004 - whitespace-only inline runs between block-level boxes do not generate anonymous block boxes
                 // CSS 2.1 §9.2.2.1: "White space content that would subsequently be collapsed
                 // away according to the 'white-space' property does not generate any anonymous
                 // inline boxes."
@@ -1238,6 +1242,7 @@ impl LayoutTreeBuilder {
     ) -> usize {
         let index = self.nodes.len();
 
+    // +spec:display-property-p004 - anonymous box properties: inherited from enclosing non-anonymous box; non-inherited properties get initial value (CSS2§9.2.1.1)
         // CSS 2.2 Section 17.2.1: Anonymous boxes inherit properties from their
         // enclosing non-anonymous box
         let parent_fc = self.nodes.get(parent).map(|n| n.formatting_context.clone());
@@ -1938,6 +1943,7 @@ fn needs_table_parent_wrapper(
     }
 }
 
+// +spec:display-property-p007 - CSS2§9.1: box type determined by display property; governs layout behavior
 // +spec:block-formatting-context-p030 - blockification: inline-grid -> grid when floated/abs-positioned (CSS Grid 5.1)
 // +spec:containing-block-p048 - css-display-3 clarified that blockification and inlinification are computed-value changes
 // Also applies to inline-flex -> flex, inline-table -> table, inline -> block per CSS 2.1 9.7.
