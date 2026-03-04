@@ -35,6 +35,7 @@ pub struct PositionedRectangle {
 // +spec:box-model-p002 - §8.1: each box has four edges (content, padding, border, margin) with top/right/bottom/left
 // +spec:box-model-p003 - each edge (margin, padding, border) broken down into top, right, bottom, left
 // +spec:box-model-p006 - §8.1: margin, border, padding broken into top, right, bottom, left segments
+// +spec:box-model-p023 - §10.8: empty inline elements still have margins, padding, borders that influence line height
 /// Represents the four edges of a box for properties like margin, padding, border.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EdgeSizes {

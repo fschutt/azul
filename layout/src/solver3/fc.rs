@@ -2299,6 +2299,8 @@ fn layout_ifc<T: ParsedFontTrait>(
         inline_content.len()
     );
 
+    // +spec:box-model-p032 - §9.4.2: when an IFC has no inline content at all,
+    // no line boxes are generated; they are treated as not existing
     if inline_content.is_empty() {
         debug_warning!(ctx, "inline_content is empty, returning default output!");
         return Ok(LayoutOutput::default());
@@ -6173,19 +6175,19 @@ fn collect_inline_span_recursive<T: ParsedFontTrait>(
             .and_then(|v| v.get_property().cloned())
             .map(|v| v.inner.get().to_pixels(DEFAULT_FONT_SIZE))
             .unwrap_or(DEFAULT_FONT_SIZE);
-        let line_height = get_line_height_value(ctx.styled_dom, span_dom_id, &node_state)
+        let line_height = crate::solver3::getters::get_line_height_value(ctx.styled_dom, span_dom_id, &node_state)
             .map(|lh| lh.inner.normalized() * font_size)
             .unwrap_or(font_size * 1.2);
 
         // Get vertical padding + border (these affect the inline box height per spec)
-        let padding_top = get_css_padding_top(ctx.styled_dom, span_dom_id, &node_state)
-            .resolve_or_zero().to_pixels(font_size);
-        let padding_bottom = get_css_padding_bottom(ctx.styled_dom, span_dom_id, &node_state)
-            .resolve_or_zero().to_pixels(font_size);
-        let border_top = get_css_border_top_width(ctx.styled_dom, span_dom_id, &node_state)
-            .resolve_or_zero().to_pixels(font_size);
-        let border_bottom = get_css_border_bottom_width(ctx.styled_dom, span_dom_id, &node_state)
-            .resolve_or_zero().to_pixels(font_size);
+        let padding_top = crate::solver3::getters::get_css_padding_top(ctx.styled_dom, span_dom_id, &node_state)
+            .exact().map(|pv| pv.to_pixels_internal(0.0, font_size)).unwrap_or(0.0);
+        let padding_bottom = crate::solver3::getters::get_css_padding_bottom(ctx.styled_dom, span_dom_id, &node_state)
+            .exact().map(|pv| pv.to_pixels_internal(0.0, font_size)).unwrap_or(0.0);
+        let border_top = crate::solver3::getters::get_css_border_top_width(ctx.styled_dom, span_dom_id, &node_state)
+            .exact().map(|pv| pv.to_pixels_internal(0.0, font_size)).unwrap_or(0.0);
+        let border_bottom = crate::solver3::getters::get_css_border_bottom_width(ctx.styled_dom, span_dom_id, &node_state)
+            .exact().map(|pv| pv.to_pixels_internal(0.0, font_size)).unwrap_or(0.0);
 
         let total_height = line_height + padding_top + padding_bottom + border_top + border_bottom;
 
