@@ -24,6 +24,7 @@ pub enum BoxSizing {
 // +spec:containing-block-p041 - css-sizing-3 §2: outer size = margin-box size of a box
 // +spec:box-model-p006 - §8.1: box dimensions with content, padding, border, margin areas
 // +spec:height-calculation-p013 - §8.1: box has content area plus optional surrounding padding, border, margin areas
+// +spec:height-calculation-p034 - §8.1: each box has content area and optional surrounding padding, border, margin areas
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 pub struct PositionedRectangle {
     /// The outer bounds of the rectangle
@@ -42,6 +43,7 @@ pub struct PositionedRectangle {
 // +spec:box-model-p023 - §10.8: empty inline elements still have margins, padding, borders that influence line height
 // +spec:box-model-p050 - css-box-4 defines the terms: margin, padding, border (referenced by css-text-3)
 // +spec:height-calculation-p013 - §8.1: margin/border/padding broken down into top, right, bottom, left segments
+// +spec:height-calculation-p034 - §8.1: size of each area (margin, padding, border) specified by per-side properties
 /// Represents the four edges of a box for properties like margin, padding, border.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EdgeSizes {
