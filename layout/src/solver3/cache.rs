@@ -1377,6 +1377,7 @@ fn log_child_positioning<T: ParsedFontTrait>(
 /// We only recurse to position their grandchildren.
 /// For Block/Inline/Table, layout_bfc/layout_ifc already laid out children in Pass 1.
 /// We only need to set absolute positions and recurse for positioning grandchildren.
+// +spec:block-formatting-context-p026 - in-flow boxes (not floated, not absolutely positioned) positioned in normal flow
 fn process_inflow_child<T: ParsedFontTrait>(
     ctx: &mut LayoutContext<'_, T>,
     tree: &mut LayoutTree,
@@ -1502,6 +1503,7 @@ fn position_bfc_child_descendants(
 /// Out-of-flow elements don't appear in layout_output.positions but still need
 /// a static position for when no explicit offsets are specified. This sets their
 /// static position to the parent's content-box origin.
+// +spec:block-formatting-context-p026 - out-of-flow boxes (floated or absolutely positioned) laid out separately
 fn process_out_of_flow_children<T: ParsedFontTrait>(
     ctx: &mut LayoutContext<'_, T>,
     tree: &mut LayoutTree,

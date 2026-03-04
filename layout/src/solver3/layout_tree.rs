@@ -1913,6 +1913,7 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
 
 /// **Corrected:** Checks for all conditions that create a new Block Formatting Context.
 /// A BFC contains floats and prevents margin collapse.
+// +spec:block-formatting-context-p026 - block box establishing a new BFC; out-of-flow (float/position) checks below
 fn establishes_new_block_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     let display = get_display_type(styled_dom, node_id);
     if matches!(
