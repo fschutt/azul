@@ -175,6 +175,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             // +spec:block-formatting-context-p010 - §10.1: position:fixed CB established by viewport (continuous media)
             // +spec:block-formatting-context-p049 - §10.1: position:fixed CB = viewport; position:absolute CB = padding edge of nearest positioned ancestor
             // +spec:block-formatting-context-p050 - §10.6.4: for fixed positioned elements, static position CB is initial CB (viewport)
+            // +spec:containing-block-p013 - §9.6.1: fixed positioning CB is established by the viewport
             let containing_block_rect = if position_type == LayoutPosition::Fixed {
                 viewport
             } else {
@@ -478,6 +479,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 // +spec:containing-block-p003 - §10.1: position:absolute CB = padding edge of nearest ancestor with position absolute/relative/fixed; if none, initial CB
 // +spec:containing-block-p007 - §10.1: containing block for abspos is formed by the padding edge of the ancestor
 // +spec:containing-block-p005 - absolutely positioned element CB = padding edges of closest positioned ancestor (not necessarily parent)
+// +spec:containing-block-p006 - glossary: containing block chain = sequence of successive CBs forming ancestor-descendant chain; abspos CB = padding edges of closest positioned ancestor
 // +spec:containing-block-p009 - §10.1: walks ancestors to find positioned box; if none found, falls back to initial containing block
 fn find_absolute_containing_block_rect(
     tree: &LayoutTree,
