@@ -241,6 +241,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             let mut final_pos = LogicalPosition::zero();
 
             // +spec:block-formatting-context-p050 - §10.6.4: vertical constraint for absolutely positioned, non-replaced elements
+            // +spec:box-model-p022 - §10.6.4 constraint: top + margin-top + border-top-width + padding-top + height + padding-bottom + border-bottom-width + margin-bottom + bottom = CB height
             // Constraint: top + margin_top + border_box_height + margin_bottom + bottom = CB_height
             // where border_box_height = element_size.height (already includes border + padding + content height)
             let node_for_margin = &tree.nodes[node_index];
@@ -249,6 +250,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             let margin_top_auto = node_for_margin.box_props.margin_auto.top;
             let margin_bottom_auto = node_for_margin.box_props.margin_auto.bottom;
             let cb_height = containing_block_rect.size.height;
+            // +spec:box-model-p022 - border_box_height = border-top-width + padding-top + height + padding-bottom + border-bottom-width
             let border_box_height = element_size.height;
 
             // Check if CSS height property is auto
