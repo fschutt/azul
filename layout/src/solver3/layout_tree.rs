@@ -1973,6 +1973,7 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
     match display_type {
         LayoutDisplay::Inline => FormattingContext::Inline,
 
+        // +spec:block-formatting-context-p019 - IFC established by block container with no block-level boxes
         // CSS 2.2 Section 9.4.2: "An inline formatting context is established by a
         // block container box that contains no block-level boxes."
         // Check if this block container has only inline-level children.
@@ -1990,6 +1991,8 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
             }
         }
         LayoutDisplay::InlineBlock => FormattingContext::InlineBlock,
+        // +spec:block-formatting-context-p011 - table wrapper box establishes BFC,
+        // table box establishes table formatting context (CSS 2.2 § 17.4)
         // +spec:block-formatting-context-p012 - table wrapper is block-level (table) or inline-level (inline-table),
         // establishes BFC; table box establishes table formatting context (CSS 2.2 § 17.4)
         // +spec:block-formatting-context-p015 - table wrapper box establishes BFC,

@@ -379,6 +379,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
             layout_bfc(ctx, tree, text_cache, node_index, constraints, float_cache)
         }
         // +spec:block-formatting-context-p017 - normal flow includes inline formatting of inline-level boxes
+        // +spec:block-formatting-context-p019 - IFC: boxes laid out horizontally from top of containing block
         FormattingContext::Inline => layout_ifc(ctx, text_cache, tree, node_index, constraints)
             .map(BfcLayoutResult::from_output),
         FormattingContext::InlineBlock => {
