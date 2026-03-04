@@ -1096,7 +1096,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:floats-p039 - §9.7: if position is absolute or fixed, computed value of float is none (enforced by skipping float processing for abs/fixed elements)
         // +spec:block-formatting-context-p047 - §10.6.7: absolutely positioned children are ignored for auto height calculation
         // +spec:block-formatting-context-p040 - §10.6.7: absolutely positioned children are ignored for auto height
-        let position_type = get_position_type(ctx.styled_dom, child_dom_id);
+        // +spec:height-calculation-p014 - §10.6.3: only children in normal flow taken into account (floating boxes and absolutely positioned boxes ignored)        let position_type = get_position_type(ctx.styled_dom, child_dom_id);
         // +spec:containing-block-p023 - §9.3: absolutely positioned elements taken out of normal flow, skipped during block positioning
         if position_type == LayoutPosition::Absolute || position_type == LayoutPosition::Fixed {
             continue;
@@ -2299,7 +2299,7 @@ fn layout_bfc<T: ParsedFontTrait>(
     // +spec:box-model-p025 - §10.6.3: auto height depends on block-level children and padding/borders
     // +spec:height-calculation-p012 - §10.6.3: auto height for block-level non-replaced depends on block-level children and padding/borders
     // +spec:containing-block-p025 - §10.6.3: block non-replaced auto height = bottom edge of last in-flow child; only normal flow children count
-    let mut content_box_height = main_pen - total_escaped_top_margin;
+    // +spec:height-calculation-p014 - §10.6.3: auto height = distance from top content edge to bottom edge of last in-flow child; only normal flow children (floats/abspos ignored, relpos without offset)    let mut content_box_height = main_pen - total_escaped_top_margin;
     // +spec:floats-p001 - §9.5/§10.6.7: BFC roots expand to enclose floating descendants
     // +spec:block-formatting-context-p040 - §10.6.7: BFC roots must expand height to include floating descendants
     // +spec:block-formatting-context-p047 - §10.6.7: BFC roots must expand to enclose floating descendants
@@ -6670,6 +6670,7 @@ fn get_float_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutF
 // +spec:floats-p009 - §9.5.2: clear property values (left/right/both/none) determine which floats to clear
 // +spec:floats-p008 - §9.5.2: clear property only applies to block-level elements in CSS 2.2 (note: CSS1 applied to all elements)
 // +spec:floats-p005 - §9.5.2: clear property only applies to block-level elements in CSS 2.2
+// +spec:height-calculation-p017 - §9.5.2: clear property only applies to block-level elements in CSS 2.2 (CSS1 applied to all elements)
 fn get_clear_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutClear {
     let Some(id) = dom_id else {
         return LayoutClear::None;

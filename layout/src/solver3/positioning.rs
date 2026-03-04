@@ -125,7 +125,9 @@ fn resolve_position_offsets(
 // +spec:box-model-p014 - §9.6/§9.6.1: absolute positioning removes box from normal flow,
 // establishes new containing block; fixed positioning uses viewport as containing block
 // +spec:floats-p007 - §9.6: absolutely positioned box removed from normal flow entirely, establishes new CB for normal flow children and absolutely (but not fixed) positioned descendants
+// +spec:height-calculation-p017 - §9.6: absolutely positioned box removed from normal flow, establishes new CB; contents do not flow around other boxes
 // +spec:floats-p007 - §9.6.1: fixed positioning is subcategory of absolute; CB established by the viewport
+// +spec:height-calculation-p017 - §9.6.1: fixed positioning is subcategory of absolute; CB established by viewport; fixed boxes do not move when scrolled
 // +spec:containing-block-p027 - §9.6: absolutely positioned box removed from normal flow, establishes new CB for normal flow children and absolutely (but not fixed) positioned descendants
 // +spec:containing-block-p027 - §9.6.1: fixed positioning CB is established by the viewport
 /// After the main layout pass, this function iterates through the tree and correctly
@@ -298,7 +300,8 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             // +spec:box-model-p007 - CSS Flexbox: auto margins treated as zero when computing abspos static position
             // +spec:containing-block-p025 - §10.6.4: static position for top = distance from CB top to hypothetical box's top margin edge
             // +spec:floats-p044 - §9.8.4: top:auto positions element at current line (static position), as in change bars example
-            if top_is_auto && height_is_auto && bottom_is_auto {
+            // +spec:height-calculation-p014 - §10.6.4: static position for top = distance from CB top edge to top margin edge of hypothetical box in normal flow            if top_is_auto && height_is_auto && bottom_is_auto {
+                // +spec:height-calculation-p016 - §10.6.4: all three of top/height/bottom auto - set top to static position, apply rule 3
                 // +spec:height-calculation-p011 - §10.6.4: all three auto, top set to static, then height from content per 10.6.7, auto margins to 0, solve for bottom
                 // Rule 3 (top and bottom auto, height not auto) applies after setting top to static,
                 // but height is also auto here so height is content-based (already resolved).
