@@ -351,6 +351,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 // +spec:height-calculation-p015 - §10.6.4 rule 2: top+bottom auto, height not auto → set top to static, solve for bottom
                 // +spec:containing-block-p026 - §10.6.4 rule 2: top+bottom auto, height not auto - set top to static position, solve for bottom
                 // +spec:block-formatting-context-p050 - §10.6.4 rule 2: top and bottom auto, height not auto
+                // +spec:height-calculation-p024 - §10.6.5: bottom is auto, so auto margin-top/margin-bottom are replaced with 0 (implicit in static position)
                 final_pos.y = static_pos.y;
             } else if height_is_auto && bottom_is_auto && !top_is_auto {
                 // +spec:height-calculation-p015 - §10.6.4 rule 3: height+bottom auto, top not auto → height from content per 10.6.7, auto margins to 0, solve for bottom
@@ -358,6 +359,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 // +spec:containing-block-p026 - §10.6.4 rule 3: height+bottom auto, top not auto - height from content, auto margins to 0, solve for bottom
                 // +spec:block-formatting-context-p050 - §10.6.4 rule 3: height and bottom auto, top not auto
                 let top = top_val.unwrap();
+                // +spec:height-calculation-p024 - §10.6.5: bottom is auto, so auto margin-top is replaced with 0
                 let m_top = if margin_top_auto { 0.0 } else { margin_top };
                 final_pos.y = containing_block_rect.origin.y + top + m_top;
             } else if top_is_auto && !height_is_auto && !bottom_is_auto {
@@ -384,6 +386,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 // +spec:height-calculation-p015 - §10.6.4 rule 6: bottom auto, top+height not auto → auto margins to 0, solve for bottom
                 // +spec:containing-block-p026 - §10.6.4 rule 6: bottom auto, top+height not auto - auto margins to 0, solve for bottom
                 // +spec:block-formatting-context-p050 - §10.6.4 rule 6: bottom auto, top and height not auto
+                // +spec:height-calculation-p024 - §10.6.5: bottom is auto, so auto margin-top/margin-bottom are replaced with 0
                 // Auto margins to 0, solve for bottom (position from top)
                 let top = top_val.unwrap();
                 let m_top = if margin_top_auto { 0.0 } else { margin_top };
