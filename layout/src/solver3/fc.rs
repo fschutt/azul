@@ -291,11 +291,13 @@ impl FloatingContext {
                     + float.margin.cross_start(wm) + float.margin.cross_end(wm);
 
                 if float.kind == LayoutFloat::Left {
+                    // +spec:floats-p027 - §9.5: content to the left of a left float is displaced and reflowed down its right side
                     // +spec:floats-p014 - §9.5: content flows down the right side of a left-floated box
                     // +spec:floats-p011 - §9.5.1: content flows on the right side of a left float (cross_start pushed past float)
                     // "line-left", i.e., cross-start
                     available_cross_start = available_cross_start.max(float_cross_end);
                 } else {
+                    // +spec:floats-p028 - §9.5.1: float:right — content flows on the left side of the box, starting at the top
                     // +spec:floats-p014 - §9.5: content flows down the left side of a right-floated box
                     // +spec:floats-p024 - §9.8.3: line boxes to the left of float:right are shortened (cross_end clamped)
                     // Float::Right, i.e., cross-end
@@ -765,6 +767,7 @@ fn position_float(
                 // +spec:block-formatting-context-p043 - left outer edge of left float may not be to the left of containing block left edge
                 break avail_start + margin.cross_start(wm);
             } else {
+                // +spec:floats-p028 - §9.5.1: float:right — box is floated to the right (positioned at right edge of available space)
                 // +spec:floats-p023 - §9.8.3: float:right positions box at right margin of containing block
                 // +spec:floats-p024 - §9.8.3: float:right positions box at right margin of containing block
                 // +spec:floats-p003 - Rule 1 (analogous): "right outer edge of right-floating box may not be to the right of the right edge of its containing block"

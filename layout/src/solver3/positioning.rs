@@ -121,6 +121,7 @@ fn resolve_position_offsets(
 }
 
 // +spec:floats-p022 - §9.8.4: absolute positioning positions box w.r.t. its containing block (nearest positioned ancestor or initial CB)
+// +spec:floats-p024 - §9.8.4: absolute positioning: CB established by nearest positioned ancestor or initial CB; position:relative makes box serve as CB
 // +spec:box-model-p014 - §9.6/§9.6.1: absolute positioning removes box from normal flow,
 // establishes new containing block; fixed positioning uses viewport as containing block
 // +spec:containing-block-p027 - §9.6: absolutely positioned box removed from normal flow, establishes new CB for normal flow children and absolutely (but not fixed) positioned descendants
