@@ -326,6 +326,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 if margin_top_auto && margin_bottom_auto {
                     // +spec:containing-block-p026 - §10.6.4: both margin-top and margin-bottom auto - solve with equal values
                     // +spec:height-calculation-p028 - §10.6.4: both margin-top and margin-bottom auto, solve with equal values
+                    // +spec:height-calculation-p027 - §10.6.5: abs-pos replaced elements, both margin-top and margin-bottom auto, solve with equal values
                     let each_margin = remaining / 2.0;
                     final_pos.y = containing_block_rect.origin.y + top + each_margin;
                 } else if margin_top_auto {
