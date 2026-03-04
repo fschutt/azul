@@ -355,6 +355,7 @@ pub struct LayoutResult {
 /// - CSS 2.2 § 9.4: Formatting contexts
 /// - CSS Flexbox § 3: Flex formatting contexts
 /// - CSS Grid § 5: Grid formatting contexts
+// +spec:block-formatting-context-p025 - dispatches based on CSS-DISPLAY-4 terms: block formatting context, inline formatting context, display, flow layout
 pub fn layout_formatting_context<T: ParsedFontTrait>(
     ctx: &mut LayoutContext<'_, T>,
     tree: &mut LayoutTree,
@@ -721,6 +722,7 @@ fn position_float(
 
 // +spec:block-formatting-context-p023 - "block formatting context" and "block layout" terms referenced here
 /// Lays out a Block Formatting Context (BFC).
+// +spec:block-formatting-context-p025 - implements block formatting context, block layout, containing block, in-flow/out-of-flow, block-level/inline-level per CSS-DISPLAY-4
 ///
 /// This is the corrected, architecturally-sound implementation. It solves the
 /// "chicken-and-egg" problem by performing its own two-pass layout:
