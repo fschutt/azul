@@ -758,6 +758,7 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
 // +spec:containing-block-p044 - css-sizing-3 references "containing block" and "initial containing block" (from css-display-3) for sizing calculations
 // +spec:containing-block-p049 - css-sizing-3 index: "containing block", "initial containing block", "formatting context" terms defined by css-display-3
 // +spec:containing-block-p046 - css-display-3 glossary: "containing block" = rectangle w.r.t. which box positions/sizes are calculated
+// +spec:containing-block-p050 - css-display-3 property index: cross-references "containing block", "initial containing block", and "formatting context" definitions
 fn get_containing_block_for_node(
     tree: &LayoutTree,
     styled_dom: &StyledDom,
@@ -833,6 +834,7 @@ fn get_containing_block_for_node(
     // +spec:containing-block-p031 - §5.1 css-sizing-3: initial CB dimensions used as fallback inline size for replaced elements with aspect ratio but no intrinsic size
     // +spec:containing-block-p041 - css-sizing-3 §2: initial containing block size is definite (a definite size can be determined without performing layout)
     // +spec:containing-block-p048 - css-display-3 changes: clarified root element layout as block-level (§2.8) and definition of initial containing block
+    // +spec:containing-block-p050 - css-display-3 property index: "initial containing block" referenced in §2.8 (root element's principal box)
     // Do NOT subtract margin here - margins are handled in calculate_used_size().
     // The margin creates space between viewport edge and element's border-box,
     // but the available space for calculating width/height percentages
