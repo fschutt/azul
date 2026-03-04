@@ -299,6 +299,7 @@ impl FloatingContext {
         (available_cross_start, available_cross_end)
     }
 
+    // +spec:floats-p012 - §9.5: clear:left causes element to be "pushed down" below the float; clearance added above its top margin
     // +spec:floats-p001 - §9.5: clear property prevents content from flowing next to a float ("pushed down" below float with clearance)
     // +spec:floats-p005 - §9.5.2: clearance computation; C = max(C1, C2) where C1 places border edge below lowest float, C2 keeps hypothetical position; clearance can be negative (e.g. -1em)
     // +spec:box-model-p014 - §9.5.2: clearance computation (including negative clearance case)
@@ -1278,6 +1279,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         }
 
         // From here on: non-empty blocks only (or empty blocks with clear property)
+        // +spec:floats-p012 - §9.5: clear:left pushes element below float; clearance added above top margin
 
         // +spec:box-model-p014 - §9.5.2: clearance inhibits margin collapsing; clearance can be negative
         // +spec:box-model-p015 - §9.5.2: clearance introduction when hypothetical position not past floats
