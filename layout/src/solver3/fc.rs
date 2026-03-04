@@ -237,6 +237,7 @@ struct FloatBox {
     margin: EdgeSizes,
 }
 
+// +spec:floats-p017 - §9.5 Floats: manages float state within a BFC
 /// Manages the state of all floated elements within a Block Formatting Context.
 #[derive(Debug, Default, Clone)]
 pub struct FloatingContext {
@@ -317,6 +318,7 @@ impl FloatingContext {
     // CSS 2.2 § 9.5.2: clear:left requires below left floats, clear:right below
     // right floats, clear:both below all floats. Does not consider floats inside
     // the element itself or in other BFCs (guaranteed by float context scoping).
+    // +spec:floats-p017 - §9.5.2 Controlling flow next to floats: the 'clear' property
     /// Returns the main-axis offset needed to be clear of floats of the given type.
     pub fn clearance_offset(
         &self,
@@ -701,6 +703,7 @@ fn resolve_explicit_dimension_height<T: ParsedFontTrait>(
 // +spec:floats-p002 - §9.5.1: float property (left/right/none), positioning rules
 // +spec:block-formatting-context-p041 - §9.5: float positioning (float:left positions at line-left, content flows to the right)
 // +spec:floats-p010 - §9.5: float shifted left/right until outer edge touches containing block edge or another float; if not enough room, shifted downward
+// +spec:floats-p017 - §9.5.1 Positioning the float: the 'float' property
 /// Position a float within a BFC, considering existing floats.
 /// Returns the LogicalRect (margin box) for the float.
 fn position_float(

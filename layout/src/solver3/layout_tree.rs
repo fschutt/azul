@@ -2158,6 +2158,7 @@ fn needs_table_parent_wrapper(
 // +spec:display-property-p044 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "display", "blockify", "block container" terms (implemented here)
 // +spec:display-property-p046 - float still affects computed display on children of grid container (blockification occurs before grid item determination; CSS Grid 5.1)
 // +spec:display-property-p050 - property index: display property dispatches box generation by keyword (block, inline, run-in, etc.)
+// +spec:floats-p017 - §9.7 Relationships between 'display', 'position', and 'float' (blockification)
 pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDisplay {
     use crate::solver3::getters::get_display_property;
     let specified = get_display_property(styled_dom, Some(node_id)).unwrap_or(LayoutDisplay::Inline);
