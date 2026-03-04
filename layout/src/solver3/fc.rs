@@ -1402,6 +1402,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 cleared_offset,
                 main_pen
             );
+            // +spec:height-calculation-p019 - §9.5.2: clearance applied when hypothetical position is not past floats; clearance = distance_to_clear - margin_top (can be negative, e.g. 2em - 3em = -1em)
             if cleared_offset > main_pen {
                 debug_info!(
                     ctx,
