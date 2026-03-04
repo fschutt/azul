@@ -636,6 +636,7 @@ pub enum PseudoElement {
 // +spec:display-property-p034 - "anonymous", "anonymous box", "block box", "block container", "block container box" terms from CSS-DISPLAY-3 defined-here index
 // +spec:display-property-p038 - CSS-DISPLAY-3 CR index defines "anonymous", "anonymous box", "block box", "block container box" terms (all implemented here)
 // +spec:display-property-p036 - "anonymous", "anonymous box", "block box", "block container", "block container box" terms in CSS-DISPLAY-3 CR exit criteria index
+// +spec:display-property-p040 - property index references "anonymous box" definition (#anonymous) used throughout spec
 /// Types of anonymous boxes that can be generated
 #[derive(Debug, Clone, Copy, PartialEq)]
 // +spec:display-property-p033 - "anonymous", "anonymous box" terms from CSS-DISPLAY-3 CR exit criteria index
@@ -2220,7 +2221,9 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
         // back to block (no browser fully implements run-in reparenting either).
         // +spec:display-property-p039 - run-in box inlinifies contents; run-in sequence
         // reparented into following non-BFC block (or wrapped in anon block if no such
-        // block follows). Unimplemented: falls back to block FC.        LayoutDisplay::TableColumn | LayoutDisplay::RunIn | LayoutDisplay::Marker => {
+        // block follows). Unimplemented: falls back to block FC.
+        // +spec:display-property-p035 - run-in sequence not followed by block generates anonymous block box around run-in + inline content
+        LayoutDisplay::TableColumn | LayoutDisplay::RunIn | LayoutDisplay::Marker => {
             FormattingContext::Block {
                 establishes_new_context: true,
             }
