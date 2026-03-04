@@ -1550,6 +1550,7 @@ fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 // +spec:display-property-p011 - block container contains only inline-level boxes (IFC) or only block-level boxes (BFC)
 // +spec:display-property-p024 - "block container", "in-flow", "flow layout" terms defined by [CSS-DISPLAY-4]
 // +spec:display-property-p031 - "in flow", "in-flow", "flow", "flow layout", "flow-root" terms defined in CSS-DISPLAY-3 index
+// +spec:display-property-p036 - "blockification", "blockify", "containing block", "display", "display type", "flow", "flow layout", "flow-root" terms in CSS-DISPLAY-3 CR exit criteria index
 // +spec:display-property-p033 - "block container", "block container box", "block layout" terms from CSS-DISPLAY-3 CR exit criteria index
 fn has_only_inline_children(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     let hierarchy = styled_dom.node_hierarchy.as_container();
