@@ -1705,6 +1705,11 @@ pub fn get_inline_border_info(
     // +spec:box-model-p020 - §9.4.2: inline box border/padding constructed here;
     // is_first/last_fragment default to true (unsplit). The text layout engine
     // should set these to false at split points where the inline box wraps.
+    // +spec:box-model-p029 - §8.6: detect RTL direction so fragment edge logic is correct
+    let is_rtl = matches!(
+        get_direction_property(styled_dom, node_id, node_state),
+        MultiValue::Exact(StyleDirection::Rtl)
+    );
     Some(InlineBorderInfo {
         top,
         right,
@@ -1721,6 +1726,7 @@ pub fn get_inline_border_info(
         padding_left: p_left,
         is_first_fragment: true,
         is_last_fragment: true,
+        is_rtl,
     })
 }
 
