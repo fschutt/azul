@@ -527,8 +527,10 @@ fn find_absolute_containing_block_rect(
     while let Some(parent_index) = current_parent_idx {
         let parent_node = tree.get(parent_index).ok_or(LayoutError::InvalidTree)?;
 
+        // +spec:floats-p021 - §9.8.4: containing block for positioned box is nearest positioned ancestor (or initial CB if none exists)
         // +spec:containing-block-p030 - §10.1 example: nearest positioned ancestor becomes CB for positioned descendant
         if get_position_type(styled_dom, parent_node.dom_node_id) != LayoutPosition::Static {
+            // +spec:floats-p021 - §9.8.4: setting position:relative means the box may serve as CB for positioned descendants; if not positioned, CB is initial CB
             // +spec:containing-block-p017 - §9.8.4: position:relative makes a box serve as CB for positioned descendants
             // +spec:containing-block-p022 - §9.8.4: setting position:relative means the box may serve as the containing block for positioned descendants
             // +spec:containing-block-p004 - §10.1: if ancestor is inline, CB is bounding box of
@@ -570,6 +572,7 @@ fn find_absolute_containing_block_rect(
         current_parent_idx = parent_node.parent;
     }
 
+    // +spec:floats-p021 - §9.8.4: if outer box is not positioned, CB for inner becomes the initial containing block
     // +spec:containing-block-p018 - §10.1: no positioned ancestor means abs-pos CB = initial containing block
     // +spec:containing-block-p004 - §10.1: if no positioned ancestor, CB = initial containing block
     // +spec:containing-block-p008 - §10.1: if there is no positioned ancestor, the containing block is the initial containing block

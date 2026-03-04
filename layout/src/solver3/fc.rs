@@ -320,6 +320,7 @@ impl FloatingContext {
     // right floats, clear:both below all floats. Does not consider floats inside
     // the element itself or in other BFCs (guaranteed by float context scoping).
     // +spec:floats-p017 - §9.5.2 Controlling flow next to floats: the 'clear' property
+    // +spec:floats-p022 - §9.8.3: clear:right on sibling pushes it below float:right elements
     /// Returns the main-axis offset needed to be clear of floats of the given type.
     pub fn clearance_offset(
         &self,
@@ -1076,6 +1077,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                     }
                 };
                 // Re-borrow after potential mutation
+                // +spec:floats-p021 - §9.8.3: clear property on floated element prevents accepting position next to floats of cleared type
                 let child_node = tree.get(child_index).ok_or(LayoutError::InvalidTree)?;
                 let float_margin = &child_node.box_props.margin;
 
@@ -1307,6 +1309,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:floats-p005 - §9.5.2: clearance introduction for block-level elements; negative clearance possible (spec example: clearance = 2em - 3em = -1em)
         // +spec:floats-p009 - §9.5.2: clearance for non-floating blocks; uses simpler alternative
         //   (clearance = amount to place border edge at float bottom outer edge; can be negative)
+        // +spec:floats-p022 - §9.8.3: non-float sibling with clear:right placed below right floats
         // +spec:block-formatting-context-p003 - clearance introduction: if element's
         // hypothetical position is not past relevant floats, introduce clearance.
         // Uses the simpler alternative allowed by CSS 2.2 § 9.5.2: clearance is set
