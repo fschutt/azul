@@ -619,6 +619,8 @@ pub enum PseudoElement {
 }
 
 // +spec:display-property-p006 - anonymous box types per CSS2§9.2.1.1 and §9.2.2.1
+// +spec:display-property-p021 - "anonymous block box" term defined by CSS-DISPLAY-3
+// +spec:display-property-p024 - "anonymous block box" term defined by [CSS-DISPLAY-4]
 /// Types of anonymous boxes that can be generated
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AnonymousBoxType {
@@ -1459,6 +1461,9 @@ impl LayoutTreeBuilder {
 }
 
 // +spec:display-property-p011 - block-level boxes: block, flow-root, flex, grid, table, list-item per CSS-DISPLAY-3 glossary
+// +spec:display-property-p021 - "block-level" and "block-level box" terms defined by CSS-DISPLAY-3
+// +spec:display-property-p022 - CSS-DISPLAY-4 defines "block-level": generates block-level principal box
+// +spec:display-property-p024 - "block-level" and "block-level box" terms defined by [CSS-DISPLAY-4]
 pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     matches!(
         get_display_type(styled_dom, node_id),
@@ -1481,6 +1486,7 @@ pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 /// - Text nodes
 /// - Generated content
 // +spec:display-property-p011 - inline-level boxes: inline, inline-block, inline-table, inline-flex, inline-grid per CSS-DISPLAY-3 glossary
+// +spec:display-property-p021 - "inline-level", "text node", "non-replaced element", "replaced element" terms defined by CSS-DISPLAY-3
 // +spec:display-property-p019 - anonymous inline boxes: bare text in block-level element without associated inline element generates anonymous inline boxes (CSS2§9.2.2.1)
 // +spec:display-property-p014 - inline box (display:inline non-replaced) vs atomic inline-level box (inline-block, inline-table, replaced inline-level) (CSS2§9.2.2)
 // +spec:display-property-p017 - inline-level elements: inline, inline-table, inline-block make an element inline-level (CSS2§9.2.2)
@@ -1488,6 +1494,7 @@ pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 // +spec:display-property-p018 - inline-level elements: 'inline', 'inline-table', 'inline-block' make an element inline-level (CSS2§9.2.2)
 // +spec:display-property-p018 - anonymous inline boxes: text directly in a block container is treated as anonymous inline element (CSS2§9.2.2.1)
 // +spec:display-property-p015 - anonymous inline boxes: text directly in block container treated as anonymous inline element (CSS2§9.2.2.1)
+// +spec:display-property-p024 - "inline-level" and "text node" terms defined by [CSS-DISPLAY-4]
 fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     // +spec:display-property-p015 - text nodes are anonymous inline boxes per CSS2§9.2.2.1
     let node_data = &styled_dom.node_data.as_container()[node_id];
@@ -1970,6 +1977,7 @@ fn needs_table_parent_wrapper(
 // +spec:display-property-p008 - automatic box type transformations (blockification) per css-display-3 s2.7
 // Also applies to inline-flex -> flex, inline-table -> table, inline -> block per CSS 2.1 9.7.
 // Delegates to getters::get_display_property which uses the compact cache fast path.
+// +spec:display-property-p021 - "display", "blockify", "block box" terms defined by CSS-DISPLAY-3
 pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDisplay {
     use crate::solver3::getters::get_display_property;
     let specified = get_display_property(styled_dom, Some(node_id)).unwrap_or(LayoutDisplay::Inline);
@@ -2046,6 +2054,7 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
 /// A BFC contains floats and prevents margin collapse.
 // +spec:block-formatting-context-p026 - block box establishing a new BFC; out-of-flow (float/position) checks below
 // +spec:containing-block-p046 - css-display-3 glossary: "independent formatting context" = new FC established by flow-root, inline-block, table-cell, abs/fixed, overflow!=visible, etc.
+// +spec:display-property-p021 - "establishes an independent formatting context", "formatting context", "in-flow", "flow layout" terms defined by CSS-DISPLAY-3
 fn establishes_new_block_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     let display = get_display_type(styled_dom, node_id);
     if matches!(
