@@ -766,6 +766,7 @@ fn get_containing_block_for_node(
                 .copied()
                 .unwrap_or_default();
             let size = parent_node.used_size.unwrap_or_default();
+            // +spec:containing-block-p024 - §9.1.2: each box is given a position w.r.t. its containing block, but not confined by it (may overflow)
             // +spec:containing-block-p006 - glossary: CB is a rectangle derived from the dimensions of the generating box; "a box's containing block" = the CB in which the box lives
             // Position in calculated_positions is the margin-box position
             // To get content-box, add: border + padding (NOT margin, that's already in pos)

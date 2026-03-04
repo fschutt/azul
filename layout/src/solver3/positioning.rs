@@ -408,6 +408,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 
         let initial_pos = *current_pos;
 
+        // +spec:containing-block-p023 - §9.3: position:relative offsets box from normal flow position; following boxes calculated as if B were not offset
         // top/bottom/left/right offsets are applied relative to the static position.
         let mut delta_x = 0.0;
         let mut delta_y = 0.0;
