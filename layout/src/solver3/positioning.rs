@@ -265,6 +265,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
 
             let mut final_pos = LogicalPosition::zero();
 
+            // +spec:height-calculation-p009 - §10.6.4: constraint equation for abs-pos non-replaced: top + margin-top + border-top-width + padding-top + height + padding-bottom + border-bottom-width + margin-bottom + bottom = CB height
             // +spec:containing-block-p026 - §10.6.4: vertical constraint for absolutely positioned non-replaced elements (top + margins + borders + padding + height + bottom = CB height)
             // +spec:block-formatting-context-p050 - §10.6.4: vertical constraint for absolutely positioned, non-replaced elements
             // +spec:box-model-p022 - §10.6.4 constraint: top + margin-top + border-top-width + padding-top + height + padding-bottom + border-bottom-width + margin-bottom + bottom = CB height
@@ -276,6 +277,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             let margin_top_auto = node_for_margin.box_props.margin_auto.top;
             let margin_bottom_auto = node_for_margin.box_props.margin_auto.bottom;
             let cb_height = containing_block_rect.size.height;
+            // +spec:height-calculation-p009 - §10.6.4: border_box_height combines border-top-width + padding-top + height + padding-bottom + border-bottom-width
             // +spec:box-model-p022 - border_box_height = border-top-width + padding-top + height + padding-bottom + border-bottom-width
             let border_box_height = element_size.height;
 
@@ -299,6 +301,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 // Set top to static position, auto margins to 0, solve for bottom.
                 final_pos.y = static_pos.y;
             } else if !top_is_auto && !bottom_is_auto && !height_is_auto {
+                // +spec:height-calculation-p009 - §10.6.4: none of top/height/bottom are auto — solve for auto margins or handle over-constrained case
                 // +spec:containing-block-p026 - §10.6.4: none of top/height/bottom are auto - handle auto margins or over-constrained
                 // +spec:block-formatting-context-p050 - §10.6.4: none of top/height/bottom are auto (over-constrained or auto margins)
                 let top = top_val.unwrap();
