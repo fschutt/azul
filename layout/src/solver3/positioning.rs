@@ -474,6 +474,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 // +spec:block-formatting-context-p010 - §10.1: position:absolute CB is padding edge of nearest positioned ancestor; falls back to initial CB
 // +spec:block-formatting-context-p049 - §10.1: position:absolute CB = padding edge of nearest ancestor with position absolute/relative/fixed; if none, initial CB
 // +spec:containing-block-p004 - §10.1: for position:absolute, CB = nearest ancestor with position absolute/relative/fixed
+// +spec:containing-block-p003 - §10.1: position:absolute CB = padding edge of nearest ancestor with position absolute/relative/fixed; if none, initial CB
 // +spec:containing-block-p007 - §10.1: containing block for abspos is formed by the padding edge of the ancestor
 // +spec:containing-block-p005 - absolutely positioned element CB = padding edges of closest positioned ancestor (not necessarily parent)
 fn find_absolute_containing_block_rect(

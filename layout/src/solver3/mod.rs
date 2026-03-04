@@ -207,6 +207,7 @@ pub struct LayoutContext<'a, T: ParsedFontTrait> {
     pub text_selections: &'a BTreeMap<DomId, TextSelection>,
     pub debug_messages: &'a mut Option<Vec<LayoutDebugMessage>>,
     pub counters: &'a mut HashMap<(usize, String), i32>,
+    // +spec:containing-block-p010 - §9.1.1: viewport through which users consult a document
     pub viewport_size: LogicalSize,
     /// Fragmentation context for CSS Paged Media (PDF generation)
     /// When Some, layout respects page boundaries and generates one DisplayList per page
