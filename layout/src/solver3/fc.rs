@@ -1605,6 +1605,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             // +spec:floats-p009 - §9.5.2: clearance inhibits sibling margin collapsing
             // +spec:block-formatting-context-p003 - clearance inhibits sibling margin
             // +spec:floats-p008 - §9.5.2: clearance inhibits sibling margin collapsing
+            // +spec:height-calculation-p021 - §9.5.2: clearance inhibits margin collapsing between siblings (margins no longer collapse when clearance is between them)
             // +spec:height-calculation-p020 - §9.5.2: clearance inhibits margin collapsing between siblings; margins no longer collapse when clearance is introduced
             // collapsing: previous bottom margin does not collapse with this top margin
             if clearance_applied {
@@ -6683,6 +6684,7 @@ fn get_float_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutF
 // +spec:floats-p008 - §9.5.2: clear property only applies to block-level elements in CSS 2.2 (note: CSS1 applied to all elements)
 // +spec:floats-p005 - §9.5.2: clear property only applies to block-level elements in CSS 2.2
 // +spec:height-calculation-p017 - §9.5.2: clear property only applies to block-level elements in CSS 2.2 (CSS1 applied to all elements)
+// +spec:height-calculation-p021 - §9.5.2: clear property (none/left/right/both) determines which floats element must be placed below
 // +spec:height-calculation-p020 - §9.5.2: clear property only applies to block-level elements; CSS1 applied to all elements but CSS 2.2 restricts to block-level
 fn get_clear_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutClear {
     let Some(id) = dom_id else {
