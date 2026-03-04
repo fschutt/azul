@@ -21,6 +21,7 @@ pub enum BoxSizing {
 
 // +spec:box-model-p002 - §8.1: margin edge (outer edge) surrounds the box margin; defines the margin box
 // +spec:box-model-p003 - margin box (outer bounds) with margin, border, padding edges stored separately
+// +spec:containing-block-p041 - css-sizing-3 §2: outer size = margin-box size of a box
 // +spec:box-model-p006 - §8.1: box dimensions with content, padding, border, margin areas
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 pub struct PositionedRectangle {
@@ -300,6 +301,7 @@ impl ResolvedBoxProps {
     // +spec:box-model-p006 - §8.1: content edge (inner edge) = perimeter of content area
     // +spec:box-model-p009 - §10.1: content edge used for containing block of relative/static elements
     // +spec:box-model-p045 - §9.2 line-length: content-box size = border-box minus padding minus border (used to determine definite content-box size for flex available space)
+    // +spec:containing-block-p041 - css-sizing-3 §2: inner size = content-box size of a box
     /// Calculates the inner content-box size from an outer border-box size,
     /// correctly accounting for the specified writing mode.
     pub fn inner_size(&self, outer_size: LogicalSize, wm: LayoutWritingMode) -> LogicalSize {

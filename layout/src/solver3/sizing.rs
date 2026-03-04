@@ -99,6 +99,7 @@ use crate::{
 /// resolution in content-box sizing. They may cause overflow if the total exceeds
 /// the containing block width.
 // +spec:containing-block-p018 - §10.2: percentage width calculated with respect to width of generated box's containing block
+// +spec:containing-block-p044 - css-sizing-3 references "containing block" (from css-display-3) for percentage resolution
 pub fn resolve_percentage_with_box_model(
     containing_block_dimension: f32,
     percentage: f32,
@@ -212,6 +213,7 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
             // +spec:box-model-p004 - §10.6.2: if element has intrinsic height, use that as used height
             // +spec:containing-block-p025 - §10.6.2: if element has intrinsic height, that is the used height
             // +spec:containing-block-p031 - §5.1 css-sizing-3: replaced element with aspect ratio but no intrinsic size uses initial CB inline size
+            // +spec:containing-block-p044 - css-sizing-3 references "initial containing block" (from css-display-3) for fallback sizing
             // Images are replaced elements - get intrinsic size from the ImageRef
             if let NodeType::Image(image_ref) = node_data.get_node_type() {
                 let size = image_ref.get_size();

@@ -753,6 +753,8 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
 // +spec:containing-block-p006 - glossary: in general, edges of a box act as the CB for descendant boxes; box "establishes" CB for its descendants
 // +spec:containing-block-p006 - glossary: in-flow block's CB is formed by its parent block container; properties of CB reference values on the generating box
 // +spec:containing-block-p021 - §10.1 example: without positioning, each box's CB is established by its nearest block container ancestor (e.g., body→html, div1→body, p1→div1)
+// +spec:containing-block-p036 - §10.1: for relative/static, CB = content edge of nearest
+// block container or formatting context ancestor (not just immediate parent)
 fn get_containing_block_for_node(
     tree: &LayoutTree,
     styled_dom: &StyledDom,
@@ -760,38 +762,55 @@ fn get_containing_block_for_node(
     calculated_positions: &PositionVec,
     viewport: LogicalRect,
 ) -> (LogicalPosition, LogicalSize) {
-    if let Some(parent_idx) = tree.get(node_idx).and_then(|n| n.parent) {
-        if let Some(parent_node) = tree.get(parent_idx) {
-            let pos = calculated_positions
-                .get(parent_idx)
-                .copied()
-                .unwrap_or_default();
-            let size = parent_node.used_size.unwrap_or_default();
-            // +spec:containing-block-p024 - §9.1.2: each box is given a position w.r.t. its containing block, but not confined by it (may overflow)
-            // +spec:containing-block-p006 - glossary: CB is a rectangle derived from the dimensions of the generating box; "a box's containing block" = the CB in which the box lives
-            // +spec:containing-block-p039 - glossary: edges of a box act as the CB for descendant boxes; properties of CB reference values on the generating box
-            // Position in calculated_positions is the margin-box position
-            // To get content-box, add: border + padding (NOT margin, that's already in pos)
-            let content_pos = LogicalPosition::new(
-                pos.x + parent_node.box_props.border.left + parent_node.box_props.padding.left,
-                pos.y + parent_node.box_props.border.top + parent_node.box_props.padding.top,
+    // +spec:containing-block-p036 - walk up ancestors to find nearest block container or
+    // formatting context establisher; inline ancestors (e.g. <span>) are skipped per spec
+    let mut ancestor_idx = tree.get(node_idx).and_then(|n| n.parent);
+    while let Some(idx) = ancestor_idx {
+        if let Some(ancestor_node) = tree.get(idx) {
+            use azul_core::dom::FormattingContext;
+            // A block container or FC establisher is anything NOT purely inline/none
+            let is_block_container_or_fc = !matches!(
+                &ancestor_node.formatting_context,
+                FormattingContext::Inline | FormattingContext::None
             );
 
-            if let Some(dom_id) = parent_node.dom_node_id {
-                let styled_node_state = &styled_dom
-                    .styled_nodes
-                    .as_container()
-                    .get(dom_id)
-                    .map(|n| &n.styled_node_state)
-                    .cloned()
+            if is_block_container_or_fc {
+                let pos = calculated_positions
+                    .get(idx)
+                    .copied()
                     .unwrap_or_default();
-                let writing_mode =
-                    get_writing_mode(styled_dom, dom_id, styled_node_state).unwrap_or_default();
-                let content_size = parent_node.box_props.inner_size(size, writing_mode);
-                return (content_pos, content_size);
+                let size = ancestor_node.used_size.unwrap_or_default();
+                // +spec:containing-block-p024 - §9.1.2: each box is given a position w.r.t. its containing block, but not confined by it (may overflow)
+                // +spec:containing-block-p006 - glossary: CB is a rectangle derived from the dimensions of the generating box; "a box's containing block" = the CB in which the box lives
+                // +spec:containing-block-p039 - glossary: edges of a box act as the CB for descendant boxes; properties of CB reference values on the generating box
+                // Position in calculated_positions is the margin-box position
+                // To get content-box, add: border + padding (NOT margin, that's already in pos)
+                let content_pos = LogicalPosition::new(
+                    pos.x + ancestor_node.box_props.border.left + ancestor_node.box_props.padding.left,
+                    pos.y + ancestor_node.box_props.border.top + ancestor_node.box_props.padding.top,
+                );
+
+                if let Some(dom_id) = ancestor_node.dom_node_id {
+                    let styled_node_state = &styled_dom
+                        .styled_nodes
+                        .as_container()
+                        .get(dom_id)
+                        .map(|n| &n.styled_node_state)
+                        .cloned()
+                        .unwrap_or_default();
+                    let writing_mode =
+                        get_writing_mode(styled_dom, dom_id, styled_node_state).unwrap_or_default();
+                    let content_size = ancestor_node.box_props.inner_size(size, writing_mode);
+                    return (content_pos, content_size);
+                }
+
+                return (content_pos, size);
             }
 
-            return (content_pos, size);
+            // This ancestor is inline — keep walking up per spec
+            ancestor_idx = ancestor_node.parent;
+        } else {
+            break;
         }
     }
     
