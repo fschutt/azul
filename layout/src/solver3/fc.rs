@@ -303,6 +303,7 @@ impl FloatingContext {
         (available_cross_start, available_cross_end)
     }
 
+    // +spec:floats-p021 - §9.8.3: clear:right on sibling causes content to begin flowing below the float instead of alongside it
     // +spec:floats-p014 - §9.5: content may be prohibited from flowing alongside a float by the 'clear' property
     // +spec:floats-p012 - §9.5: clear:left causes element to be "pushed down" below the float; clearance added above its top margin
     // +spec:floats-p001 - §9.5: clear property prevents content from flowing next to a float ("pushed down" below float with clearance)
@@ -1035,6 +1036,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         let child_node = tree.get(child_index).ok_or(LayoutError::InvalidTree)?;
         let child_dom_id = child_node.dom_node_id;
 
+        // +spec:floats-p019 - §9.1: positioning scheme dispatch — absolutely positioned elements are out of normal flow
         // +spec:floats-p003 - §9.5.1: "only applies to elements that generate boxes that are not absolutely positioned"
         // +spec:block-formatting-context-p043 - float only applies to non-absolutely-positioned elements
         // +spec:floats-p002 - §9.5.1: float only applies to elements that generate boxes that are not absolutely positioned
@@ -1046,6 +1048,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             continue;
         }
 
+        // +spec:floats-p019 - §9.1: positioning scheme dispatch — float positioning scheme
         // +spec:floats-p011 - §9.5.1: float:left generates a block box floated to the left; content flows on right side starting at top (subject to clear)
         // Check if this child is a float - if so, position it at current main_pen
         let is_float = if let Some(node_id) = child_dom_id {
@@ -1163,6 +1166,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             continue;
         }
 
+        // +spec:floats-p019 - §9.1: positioning scheme dispatch — normal flow for non-float, non-absolute children
         // +spec:block-formatting-context-p035 - § 9.1: positioning scheme (normal flow) - block-level boxes laid out vertically
         // From here: normal flow (non-float) children only
 
