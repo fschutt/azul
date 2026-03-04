@@ -484,6 +484,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 // +spec:containing-block-p006 - glossary: containing block chain = sequence of successive CBs forming ancestor-descendant chain; abspos CB = padding edges of closest positioned ancestor
 // +spec:containing-block-p009 - §10.1: walks ancestors to find positioned box; if none found, falls back to initial containing block
 // +spec:containing-block-p012 - §9.8.4: containing block for positioned box = nearest positioned ancestor; if none, initial containing block
+// +spec:containing-block-p017 - §9.8.4: containing block for a positioned box is established by the nearest positioned ancestor (or initial CB)
 fn find_absolute_containing_block_rect(
     tree: &LayoutTree,
     node_index: usize,
@@ -497,10 +498,12 @@ fn find_absolute_containing_block_rect(
         let parent_node = tree.get(parent_index).ok_or(LayoutError::InvalidTree)?;
 
         if get_position_type(styled_dom, parent_node.dom_node_id) != LayoutPosition::Static {
+            // +spec:containing-block-p017 - §9.8.4: position:relative makes a box serve as CB for positioned descendants
             // +spec:containing-block-p004 - §10.1: if ancestor is inline, CB is bounding box of
             // padding boxes of first and last inline boxes (undefined if split across lines in
             // CSS 2.2). TODO: inline ancestor CB is not yet implemented; we currently treat
             // inline ancestors the same as block ancestors (using padding edge).
+            // +spec:containing-block-p017 - §9.8.4: for inline box split across lines, first inline box's top/left edges serve as 'top'/'left' offset references (TODO: not yet implemented)
 
             // +spec:containing-block-p004 - §10.1: for block-level ancestors, CB = padding edge
             // calculated_positions stores margin-box positions
@@ -537,5 +540,6 @@ fn find_absolute_containing_block_rect(
     // +spec:containing-block-p008 - §10.1: if there is no positioned ancestor, the containing block is the initial containing block
     // +spec:containing-block-p009 - §10.1: when no positioned ancestor boxes exist, CB becomes the initial containing block
     // +spec:containing-block-p012 - §9.8.4: if no positioned ancestor exists, use initial containing block
+    // +spec:containing-block-p017 - §9.8.4: if no positioned ancestor, CB becomes the initial containing block
     Ok(viewport)
 }
