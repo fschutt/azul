@@ -1525,6 +1525,10 @@ fn apply_width_constraints(
         _ => None,
     };
 
+    // +spec:height-calculation-p043 - §10.4: "If the tentative used width is greater than
+    // 'max-width', the rules above are applied again using the computed value of 'max-width'
+    // as the computed value for 'width'. If the resulting width is smaller than 'min-width',
+    // the rules above are applied again using the value of 'min-width' as the computed value for 'width'."
     // Apply constraints: max(min_width, min(tentative, max_width))
     // If min > max, min wins per CSS spec
     let mut result = tentative_width;
