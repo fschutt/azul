@@ -325,17 +325,21 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
 
                 if margin_top_auto && margin_bottom_auto {
                     // +spec:containing-block-p026 - §10.6.4: both margin-top and margin-bottom auto - solve with equal values
+                    // +spec:height-calculation-p028 - §10.6.4: both margin-top and margin-bottom auto, solve with equal values
                     let each_margin = remaining / 2.0;
                     final_pos.y = containing_block_rect.origin.y + top + each_margin;
                 } else if margin_top_auto {
                     // +spec:containing-block-p026 - §10.6.4: one of margin-top/margin-bottom auto - solve for that value
+                    // +spec:height-calculation-p028 - §10.6.4: margin-top auto, solve for margin-top value
                     let solved_margin_top = remaining - margin_bottom;
                     final_pos.y = containing_block_rect.origin.y + top + solved_margin_top;
                 } else if margin_bottom_auto {
                     // +spec:containing-block-p026 - §10.6.4: margin-bottom auto - solve for it (position unaffected)
+                    // +spec:height-calculation-p028 - §10.6.4: margin-bottom auto, solve for margin-bottom value
                     final_pos.y = containing_block_rect.origin.y + top + margin_top;
                 } else {
                     // +spec:containing-block-p026 - §10.6.4: over-constrained - ignore bottom and solve for that value
+                    // +spec:height-calculation-p028 - §10.6.4: over-constrained, ignore bottom and solve for bottom
                     final_pos.y = containing_block_rect.origin.y + top + margin_top;
                 }
             } else if top_is_auto && height_is_auto && !bottom_is_auto {
