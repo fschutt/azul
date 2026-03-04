@@ -413,6 +413,7 @@ pub struct LayoutNode {
 // +spec:display-property-p038 - CSS-DISPLAY-3 CR index defines "BFC", "block formatting context", "block formatting context root", "establish an independent formatting context" terms
     // +spec:display-property-p036 - "BFC", "block formatting context", "block formatting context root", "establish an independent formatting context" terms in CSS-DISPLAY-3 CR exit criteria index
     // +spec:display-property-p033 - "BFC", "block formatting context", "formatting context" terms from CSS-DISPLAY-3 CR exit criteria index
+    // +spec:display-property-p041 - CSS-GRID-1 references CSS-DISPLAY-4 "block formatting context", "flow layout" terms (formatting context field)
     pub formatting_context: FormattingContext,
     /// Parent index (None for root)
     /// (25 accesses)
@@ -1486,6 +1487,7 @@ impl LayoutTreeBuilder {
 // +spec:display-property-p038 - CSS-DISPLAY-3 CR index defines "block-level", "block-level box", "block-level content" terms (implemented here)
 // +spec:display-property-p033 - "block-level", "block-level box", "block-level content", "block box" terms from CSS-DISPLAY-3 CR exit criteria index
 // +spec:display-property-p036 - "block", "block box", "block-level", "block-level box", "block layout" terms in CSS-DISPLAY-3 CR exit criteria index
+// +spec:display-property-p034 - "block-level", "block-level box", "block-level content", "block layout" terms from CSS-DISPLAY-3 defined-here index
 pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     matches!(
         get_display_type(styled_dom, node_id),
@@ -2216,7 +2218,9 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
         // a non-BFC block box should be reparented into that block; otherwise an anonymous block
         // wraps the run-in and following inline content. Currently unimplemented; run-in falls
         // back to block (no browser fully implements run-in reparenting either).
-        LayoutDisplay::TableColumn | LayoutDisplay::RunIn | LayoutDisplay::Marker => {
+        // +spec:display-property-p039 - run-in box inlinifies contents; run-in sequence
+        // reparented into following non-BFC block (or wrapped in anon block if no such
+        // block follows). Unimplemented: falls back to block FC.        LayoutDisplay::TableColumn | LayoutDisplay::RunIn | LayoutDisplay::Marker => {
             FormattingContext::Block {
                 establishes_new_context: true,
             }
