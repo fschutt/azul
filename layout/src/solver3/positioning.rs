@@ -284,6 +284,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             let top_is_auto = top_val.is_none();
             let bottom_is_auto = bottom_val.is_none();
 
+            // +spec:containing-block-p026 - §10.6.4: all three of top, height, bottom are auto - set top to static position and apply rule 3
             // +spec:block-formatting-context-p050 - §10.6.4: if all three of top, height, bottom are auto, set top to static position
             // +spec:box-model-p007 - CSS Flexbox: auto margins treated as zero when computing abspos static position
             // +spec:containing-block-p025 - §10.6.4: static position for top = distance from CB top to hypothetical box's top margin edge
@@ -293,46 +294,47 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 // Set top to static position, auto margins to 0, solve for bottom.
                 final_pos.y = static_pos.y;
             } else if !top_is_auto && !bottom_is_auto && !height_is_auto {
+                // +spec:containing-block-p026 - §10.6.4: none of top/height/bottom are auto - handle auto margins or over-constrained
                 // +spec:block-formatting-context-p050 - §10.6.4: none of top/height/bottom are auto (over-constrained or auto margins)
                 let top = top_val.unwrap();
                 let bottom = bottom_val.unwrap();
                 let remaining = cb_height - top - border_box_height - bottom;
 
                 if margin_top_auto && margin_bottom_auto {
-                    // Both margins auto: equal values (vertical centering)
+                    // +spec:containing-block-p026 - §10.6.4: both margin-top and margin-bottom auto - solve with equal values
                     let each_margin = remaining / 2.0;
                     final_pos.y = containing_block_rect.origin.y + top + each_margin;
                 } else if margin_top_auto {
-                    // Only margin-top auto: solve for it
-                    // margin_top = remaining - margin_bottom
+                    // +spec:containing-block-p026 - §10.6.4: one of margin-top/margin-bottom auto - solve for that value
                     let solved_margin_top = remaining - margin_bottom;
                     final_pos.y = containing_block_rect.origin.y + top + solved_margin_top;
                 } else if margin_bottom_auto {
-                    // Only margin-bottom auto: solve for it (position unaffected)
+                    // +spec:containing-block-p026 - §10.6.4: margin-bottom auto - solve for it (position unaffected)
                     final_pos.y = containing_block_rect.origin.y + top + margin_top;
                 } else {
-                    // Over-constrained: ignore bottom, solve for bottom
+                    // +spec:containing-block-p026 - §10.6.4: over-constrained - ignore bottom and solve for that value
                     final_pos.y = containing_block_rect.origin.y + top + margin_top;
                 }
             } else if top_is_auto && height_is_auto && !bottom_is_auto {
+                // +spec:containing-block-p026 - §10.6.4 rule 1: top+height auto, bottom not auto - height from content, auto margins to 0, solve for top
                 // +spec:block-formatting-context-p050 - §10.6.4 rule 1: top and height auto, bottom not auto
-                // Height from content (already resolved), auto margins to 0, solve for top
                 let bottom = bottom_val.unwrap();
                 let m_top = if margin_top_auto { 0.0 } else { margin_top };
                 let m_bottom = if margin_bottom_auto { 0.0 } else { margin_bottom };
                 let solved_top = cb_height - m_top - border_box_height - m_bottom - bottom;
                 final_pos.y = containing_block_rect.origin.y + solved_top + m_top;
             } else if top_is_auto && bottom_is_auto && !height_is_auto {
+                // +spec:containing-block-p026 - §10.6.4 rule 2: top+bottom auto, height not auto - set top to static position, solve for bottom
                 // +spec:block-formatting-context-p050 - §10.6.4 rule 2: top and bottom auto, height not auto
-                // Set top to static position, auto margins to 0, solve for bottom
                 final_pos.y = static_pos.y;
             } else if height_is_auto && bottom_is_auto && !top_is_auto {
+                // +spec:containing-block-p026 - §10.6.4 rule 3: height+bottom auto, top not auto - height from content, auto margins to 0, solve for bottom
                 // +spec:block-formatting-context-p050 - §10.6.4 rule 3: height and bottom auto, top not auto
-                // Height from content (already resolved), auto margins to 0, solve for bottom
                 let top = top_val.unwrap();
                 let m_top = if margin_top_auto { 0.0 } else { margin_top };
                 final_pos.y = containing_block_rect.origin.y + top + m_top;
             } else if top_is_auto && !height_is_auto && !bottom_is_auto {
+                // +spec:containing-block-p026 - §10.6.4 rule 4: top auto, height+bottom not auto - auto margins to 0, solve for top
                 // +spec:block-formatting-context-p050 - §10.6.4 rule 4: top auto, height and bottom not auto
                 let bottom = bottom_val.unwrap();
                 let m_top = if margin_top_auto { 0.0 } else { margin_top };
@@ -340,12 +342,13 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 let solved_top = cb_height - m_top - border_box_height - m_bottom - bottom;
                 final_pos.y = containing_block_rect.origin.y + solved_top + m_top;
             } else if height_is_auto && !top_is_auto && !bottom_is_auto {
+                // +spec:containing-block-p026 - §10.6.4 rule 5: height auto, top+bottom not auto - auto margins to 0, solve for height
                 // +spec:block-formatting-context-p050 - §10.6.4 rule 5: height auto, top and bottom not auto
-                // Auto margins to 0, solve for height (already content-based, position from top)
                 let top = top_val.unwrap();
                 let m_top = if margin_top_auto { 0.0 } else { margin_top };
                 final_pos.y = containing_block_rect.origin.y + top + m_top;
             } else if bottom_is_auto && !top_is_auto && !height_is_auto {
+                // +spec:containing-block-p026 - §10.6.4 rule 6: bottom auto, top+height not auto - auto margins to 0, solve for bottom
                 // +spec:block-formatting-context-p050 - §10.6.4 rule 6: bottom auto, top and height not auto
                 // Auto margins to 0, solve for bottom (position from top)
                 let top = top_val.unwrap();
