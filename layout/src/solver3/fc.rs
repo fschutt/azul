@@ -265,6 +265,7 @@ impl FloatingContext {
             let float_main_end = float_main_start + float.rect.size.main(wm)
                 + float.margin.main_start(wm) + float.margin.main_end(wm);
 
+            // +spec:block-formatting-context-p016 - float overlap check uses float margin box bounds
             // Check for overlap on the main axis.
             if main_end > float_main_start && main_start < float_main_end {
                 // The float overlaps with the main-axis range of the element we're placing.
@@ -286,6 +287,11 @@ impl FloatingContext {
         (available_cross_start, available_cross_end)
     }
 
+    // +spec:block-formatting-context-p003 - clear property: compute clearance offset
+    // to place top border edge below bottom outer edge of relevant floats.
+    // CSS 2.2 § 9.5.2: clear:left requires below left floats, clear:right below
+    // right floats, clear:both below all floats. Does not consider floats inside
+    // the element itself or in other BFCs (guaranteed by float context scoping).
     /// Returns the main-axis offset needed to be clear of floats of the given type.
     pub fn clearance_offset(
         &self,
@@ -368,9 +374,11 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
     );
 
     match node.formatting_context {
+        // +spec:block-formatting-context-p017 - normal flow includes block formatting of block-level boxes
         FormattingContext::Block { .. } => {
             layout_bfc(ctx, tree, text_cache, node_index, constraints, float_cache)
         }
+        // +spec:block-formatting-context-p017 - normal flow includes inline formatting of inline-level boxes
         FormattingContext::Inline => layout_ifc(ctx, text_cache, tree, node_index, constraints)
             .map(BfcLayoutResult::from_output),
         FormattingContext::InlineBlock => {
@@ -381,6 +389,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
             let mut temp_float_cache = HashMap::new();
             layout_bfc(ctx, tree, text_cache, node_index, constraints, &mut temp_float_cache)
         }
+        // +spec:block-formatting-context-p012 - table box establishes a table formatting context (CSS 2.2 § 17.4)
         FormattingContext::Table => layout_table_fc(ctx, tree, text_cache, node_index, constraints)
             .map(BfcLayoutResult::from_output),
         FormattingContext::Flex | FormattingContext::Grid => {
@@ -777,6 +786,7 @@ fn layout_bfc<T: ParsedFontTrait>(
     // so that subsequent layout passes (for auto-sizing) have access to the positioned floats
     let mut float_context = FloatingContext::default();
 
+    // +spec:block-formatting-context-p010 - §10.1: containing block for in-flow children is content edge of parent
     // Calculate this node's content-box size for use as containing block for children
     // CSS 2.2 § 10.1: The containing block for in-flow children is formed by the
     // content edge of the parent's content box.
@@ -1102,6 +1112,8 @@ fn layout_bfc<T: ParsedFontTrait>(
         let child_has_bottom_blocker =
             has_margin_collapse_blocker(&child_node.box_props, writing_mode, false);
 
+        // +spec:block-formatting-context-p003 - clear property lookup for non-floating
+        // block-level boxes (CSS 2.2 § 9.5.2 applies to block-level elements only)
         // Check for clear property FIRST - clearance affects whether element is considered empty
         // CSS 2.2 § 9.5.2: "Clearance inhibits margin collapsing"
         // An element with clearance is NOT empty even if it has no content
@@ -1158,6 +1170,11 @@ fn layout_bfc<T: ParsedFontTrait>(
 
         // From here on: non-empty blocks only (or empty blocks with clear property)
 
+        // +spec:block-formatting-context-p003 - clearance introduction: if element's
+        // hypothetical position is not past relevant floats, introduce clearance.
+        // Uses the simpler alternative allowed by CSS 2.2 § 9.5.2: clearance is set
+        // exactly to the amount necessary to place border edge even with bottom outer
+        // edge of lowest float to be cleared.
         // Apply clearance if needed
         // CSS 2.2 § 9.5.2: Clearance inhibits margin collapsing
         let clearance_applied = if child_clear != LayoutClear::None {
@@ -1197,6 +1214,8 @@ fn layout_bfc<T: ParsedFontTrait>(
         if is_first_child {
             is_first_child = false;
 
+            // +spec:block-formatting-context-p003 - clearance inhibits margin collapsing
+            // between parent and first child (CSS 2.2 § 9.5.2 + § 8.3.1)
             // Clearance prevents collapse (acts as invisible blocker)
             if clearance_applied {
                 // Clearance inhibits all margin collapsing for this element
@@ -1364,6 +1383,8 @@ fn layout_bfc<T: ParsedFontTrait>(
                 );
             }
 
+            // +spec:block-formatting-context-p003 - clearance inhibits sibling margin
+            // collapsing: previous bottom margin does not collapse with this top margin
             if clearance_applied {
                 // Clearance inhibits collapsing - add full margin
                 main_pen += child_margin_top;
@@ -1424,6 +1445,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                     total_sibling_margins
                 );
             }
+        // +spec:block-formatting-context-p016 - BFC element border box must not overlap float margin boxes
         }
 
         // Position child (non-empty blocks only reach here)
@@ -1442,16 +1464,54 @@ fn layout_bfc<T: ParsedFontTrait>(
         let child_node = tree.get(child_index).ok_or(LayoutError::InvalidTree)?;
         let establishes_bfc = establishes_new_bfc(ctx, child_node);
 
-        // Query available space considering floats ONLY if child establishes new BFC
+        // +spec:block-formatting-context-p014 - BFC elements must not overlap float margin boxes;
+        // if insufficient space, clear below preceding floats
         let (cross_start, cross_end, available_cross) = if establishes_bfc {
-            // New BFC: Must shrink or move down to avoid overlapping floats
-            let (start, end) = float_context.available_line_box_space(
+            // New BFC: Must shrink or move down to avoid overlapping floats.
+            // CSS 2.2 § 9.5: "If necessary, implementations should clear the said element
+            // by placing it below any preceding floats, but may place it adjacent to such
+            // floats if there is sufficient space."
+            let child_cross_needed = child_size.cross(writing_mode);
+            let bfc_cross = constraints.available_size.cross(writing_mode);
+
+            let (mut start, mut end) = float_context.available_line_box_space(
                 main_pen,
                 main_pen + child_size.main(writing_mode),
-                constraints.available_size.cross(writing_mode),
+                bfc_cross,
                 writing_mode,
             );
-            let available = end - start;
+            let mut available = end - start;
+
+            // If there is not enough space next to the floats, move down below all
+            // overlapping floats and recompute available space.
+            if available < child_cross_needed && !float_context.floats.is_empty() {
+                let clear_to = float_context.floats.iter()
+                    .filter(|f| {
+                        let f_main_start = f.rect.origin.main(writing_mode) - f.margin.main_start(writing_mode);
+                        let f_main_end = f_main_start + f.rect.size.main(writing_mode)
+                            + f.margin.main_start(writing_mode) + f.margin.main_end(writing_mode);
+                        f_main_end > main_pen && f_main_start < main_pen + child_size.main(writing_mode)
+                    })
+                    .map(|f| {
+                        f.rect.origin.main(writing_mode) + f.rect.size.main(writing_mode)
+                            + f.margin.main_end(writing_mode)
+                    })
+                    .fold(main_pen, f32::max);
+
+                if clear_to > main_pen {
+                    main_pen = clear_to;
+                    let (s, e) = float_context.available_line_box_space(
+                        main_pen,
+                        main_pen + child_size.main(writing_mode),
+                        bfc_cross,
+                        writing_mode,
+                    );
+                    start = s;
+                    end = e;
+                    available = end - start;
+                }
+            }
+
 
             debug_info!(
                 ctx,
@@ -2432,6 +2492,12 @@ pub fn translate_taffy_point_back(point: taffy::Point<f32>) -> LogicalPosition {
 /// This is critical for correct float interaction: normal blocks should overlap floats
 /// (not shrink around them), while their inline content wraps around floats.
 fn establishes_new_bfc<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, node: &LayoutNode) -> bool {
+    // +spec:block-formatting-context-p013 - table wrapper box establishes a BFC (CSS 2.2 § 17.4)
+    // Anonymous table wrapper boxes have no dom_node_id but must still establish BFC
+    if node.anonymous_type == Some(crate::solver3::layout_tree::AnonymousBoxType::TableWrapper) {
+        return true;
+    }
+
     let Some(dom_id) = node.dom_node_id else {
         return false;
     };
@@ -2487,6 +2553,7 @@ fn establishes_new_bfc<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, node: &La
         return true;
     }
 
+    // +spec:block-formatting-context-p012 - table wrapper box establishes a BFC (CSS 2.2 § 17.4)
     // +spec:block-formatting-context-p015 - table wrapper box establishes a BFC (CSS 2.2 § 17.4)
     // 6. Table, Flex, and Grid containers establish BFC (via FormattingContext)
     if matches!(

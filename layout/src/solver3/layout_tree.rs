@@ -1990,6 +1990,8 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
             }
         }
         LayoutDisplay::InlineBlock => FormattingContext::InlineBlock,
+        // +spec:block-formatting-context-p012 - table wrapper is block-level (table) or inline-level (inline-table),
+        // establishes BFC; table box establishes table formatting context (CSS 2.2 § 17.4)
         // +spec:block-formatting-context-p015 - table wrapper box establishes BFC,
         // table box establishes table formatting context (CSS 2.2 § 17.4)
         // NOTE: currently we do not split into wrapper + table box; the table

@@ -320,6 +320,8 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
         //   - In LTR: if both specified, `left` wins and `right` is ignored
         //   - In RTL: if both specified, `right` wins and `left` is ignored
 
+        // +spec:block-formatting-context-p016 - §9.4.3: top moves boxes down, bottom moves up;
+        // both auto → 0; one auto → negative of other; neither auto → bottom ignored (top wins)
         // Vertical positioning: `top` takes precedence over `bottom`
         if let Some(top) = offsets.top {
             delta_y = top;
