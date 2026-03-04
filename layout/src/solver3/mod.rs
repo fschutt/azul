@@ -795,6 +795,7 @@ fn get_containing_block_for_node(
         }
     }
     
+    // +spec:containing-block-p042 - css-sizing-3 cross-references "initial containing block" term defined in CSS2 §10.1
     // +spec:containing-block-p010 - §9.1.1: initial containing block dimensions derived from viewport; layout changes when viewport is resized
     // +spec:containing-block-p003 - §10.1: initial containing block has dimensions of viewport, anchored at canvas origin
     // +spec:box-model-p011 - §10.1: initial containing block = viewport dimensions, anchored at canvas origin
