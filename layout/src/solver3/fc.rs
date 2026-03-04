@@ -1675,6 +1675,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // BFC-establishing elements must not overlap the margin box of any floats (CSS 2.2 § 9.5)
         // +spec:floats-p010 - §9.5: border box of table, block-level replaced element, or BFC-establishing element must not overlap margin box of any floats
         // +spec:floats-p004 - border box of table, block-level replaced element, or BFC-establishing element must not overlap float margin boxes
+        // +spec:floats-p047 - §9.5: border box of table, block-level replaced element, or BFC-establishing element must not overlap margin box of any floats in same BFC
         let avoids_floats = establishes_new_bfc(ctx, child_node)
             || is_block_level_replaced(ctx, child_node);
 

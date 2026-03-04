@@ -1125,6 +1125,7 @@ impl LayoutTreeBuilder {
     /// - Inter-element whitespace (whitespace-only text) does NOT generate flex items
     /// - Float is ignored on flex items (handled by blockification in get_display_type)
     // +spec:floats-p049 - float and clear do not create floating or clearance of flex item (Flexbox §3)
+    // +spec:floats-p050 - float and clear have no effect on a flex item (Flexbox §3 clarification change-201603)
     /// - Flex items establish independent formatting contexts
     /// - Flex items are flex-level boxes, not block-level boxes
     fn process_flex_children(
