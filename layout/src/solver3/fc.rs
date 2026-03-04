@@ -294,12 +294,14 @@ impl FloatingContext {
                     // +spec:floats-p027 - §9.5: content to the left of a left float is displaced and reflowed down its right side
                     // +spec:floats-p014 - §9.5: content flows down the right side of a left-floated box
                     // +spec:floats-p011 - §9.5.1: content flows on the right side of a left float (cross_start pushed past float)
+                    // +spec:floats-p032 - §9.5.1: left float's right outer edge constrained by narrowing avail_start past existing left floats
                     // "line-left", i.e., cross-start
                     available_cross_start = available_cross_start.max(float_cross_end);
                 } else {
                     // +spec:floats-p028 - §9.5.1: float:right — content flows on the left side of the box, starting at the top
                     // +spec:floats-p014 - §9.5: content flows down the left side of a right-floated box
                     // +spec:floats-p024 - §9.8.3: line boxes to the left of float:right are shortened (cross_end clamped)
+                    // +spec:floats-p032 - §9.5.1: right float's left outer edge constrains avail_end so left floats cannot exceed it
                     // Float::Right, i.e., cross-end
                     available_cross_end = available_cross_end.min(float_cross_start);
                 }
@@ -308,6 +310,7 @@ impl FloatingContext {
         (available_cross_start, available_cross_end)
     }
 
+    // +spec:floats-p035 - §9.8.3: clear:right on sibling means generated box won't accept position next to right floats; sibling content begins below float
     // +spec:floats-p023 - §9.8.3: clear:right on sibling causes sibling content to begin flowing below the float
     // +spec:floats-p024 - §9.8.3: clear:right on sibling prevents position next to right floats; content begins below
     // +spec:floats-p021 - §9.8.3: clear:right on sibling causes content to begin flowing below the float instead of alongside it
@@ -760,6 +763,7 @@ fn position_float(
 
         let available_width = avail_end - avail_start;
 
+        // +spec:floats-p032 - §9.5.1: right outer edge of left float may not exceed left outer edge of adjacent right float (if not enough space, move down)
         if available_width >= total_cross {
             // Found space that fits
             if float_type == LayoutFloat::Left {
@@ -1343,6 +1347,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // exactly to the amount necessary to place border edge even with bottom outer
         // edge of lowest float to be cleared.
         // Apply clearance if needed
+        // +spec:floats-p035 - §9.8.3: clear:right on sibling element means generated box won't accept position next to right floats; content begins below
         // +spec:floats-p008 - §9.5.2: clearance introduction for block-level elements with clear property; clearance inhibits margin collapsing
         // +spec:floats-p021 - §9.8.3: clear:right on sibling element prevents accepting position next to right floats; sibling content begins below float
         // CSS 2.2 § 9.5.2: Clearance inhibits margin collapsing
