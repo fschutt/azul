@@ -5914,6 +5914,7 @@ fn get_item_vertical_align(item: &ShapedItem) -> Option<VerticalAlign> {
 /// for a single item.
 // +spec:box-model-p026 - §10.6.1: inline non-replaced box uses only font ascent/descent for line box height, not vertical padding/border/margin
 // +spec:box-model-p031 - §10.8.1: margins, borders, padding of non-replaced elements do not enter into line box calculation
+// +spec:height-calculation-p030 - §10.8.1: margins, borders, padding of non-replaced inline elements do not enter line box height calculation; only font metrics (ascent/descent) are used for text clusters
 pub fn get_item_vertical_metrics(item: &ShapedItem) -> (f32, f32) {
     // (ascent, descent)
     match item {
@@ -5966,6 +5967,7 @@ pub fn get_item_vertical_metrics(item: &ShapedItem) -> (f32, f32) {
 /// Calculates the maximum ascent and descent for an entire line of items.
 /// This determines the "line box" used for vertical alignment.
 // +spec:box-model-p026 - §10.6.1: only line-height (via font metrics) used for line box height, not vertical padding/border/margin of inline non-replaced boxes
+// +spec:height-calculation-p030 - §10.8.1: line box height derived from item vertical metrics which exclude inline non-replaced margin/border/padding; if line-height < content height, backgrounds may bleed into adjoining line boxes
 fn calculate_line_metrics(items: &[ShapedItem]) -> (f32, f32) {
     // (max_ascent, max_descent)
     items

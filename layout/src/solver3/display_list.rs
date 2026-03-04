@@ -2026,6 +2026,7 @@ where
     }
 
     /// Paints the content and non-stacking-context children.
+    // +spec:height-calculation-p030 - §10.8.1: render inline boxes in document order so that borders on subsequent lines paint over borders/text of previous lines
     fn paint_in_flow_descendants(
         &mut self,
         builder: &mut DisplayListBuilder,
