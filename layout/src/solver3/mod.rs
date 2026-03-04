@@ -444,6 +444,7 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
         text_selections,
         debug_messages,
         counters: &mut counter_values,
+        // +spec:floats-p019 - §9.1: external information (viewport size) governs layout
         viewport_size: viewport.size,
         fragmentation_context: None,
         cursor_is_visible,
