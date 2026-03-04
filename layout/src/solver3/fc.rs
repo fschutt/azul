@@ -434,6 +434,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         // +spec:block-formatting-context-p030 - grid container establishes independent formatting context (floats do not intrude)
         // +spec:block-formatting-context-p032 - flex items are flex-level boxes, not block-level;
         // +spec:display-property-p042 - float and clear have no effect on a flex item (do not take it out-of-flow)
+        // +spec:floats-p016 - float and clear do not create floating or clearance of flex item (Flexbox §3)
         // they participate in their container's flex formatting context, not a BFC
         FormattingContext::Flex | FormattingContext::Grid => {
             layout_flex_grid(ctx, tree, text_cache, node_index, constraints)
@@ -1038,6 +1039,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             continue;
         }
 
+        // +spec:floats-p011 - §9.5.1: float:left generates a block box floated to the left; content flows on right side starting at top (subject to clear)
         // Check if this child is a float - if so, position it at current main_pen
         let is_float = if let Some(node_id) = child_dom_id {
             let float_type = get_float_property(ctx.styled_dom, Some(node_id));
