@@ -33,6 +33,7 @@ pub struct PositionedRectangle {
 
 // +spec:box-model-p002 - §8.1: each box has four edges (content, padding, border, margin) with top/right/bottom/left
 // +spec:box-model-p003 - each edge (margin, padding, border) broken down into top, right, bottom, left
+// +spec:box-model-p006 - §8.1: margin, border, padding broken into top, right, bottom, left segments
 /// Represents the four edges of a box for properties like margin, padding, border.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EdgeSizes {
@@ -122,6 +123,7 @@ impl UnresolvedMargin {
             // +spec:block-formatting-context-p040 - §10.6.6: auto margin-top/margin-bottom used value is 0
             // +spec:block-formatting-context-p045 - §10.6.2/10.6.3: auto margin-top/margin-bottom used value is 0
             // +spec:block-formatting-context-p046 - §10.6.2/§10.6.3: auto vertical margins resolve to 0
+            // +spec:box-model-p004 - §10.6.2/§10.6.3: auto margin-top/margin-bottom used value is 0
             UnresolvedMargin::Auto => 0.0, // Auto is handled separately in layout
             UnresolvedMargin::Length(pv) => pv.resolve_with_context(ctx, PropertyContext::Margin),
         }
