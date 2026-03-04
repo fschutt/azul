@@ -738,6 +738,9 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
     Ok(display_list)
 }
 
+// +spec:containing-block-p024 - §9.1.2: many box positions and sizes are calculated w.r.t. the edges of a containing block
+// +spec:containing-block-p024 - §9.1.2: generated boxes act as containing blocks for descendant boxes; a box "establishes" the CB for its descendants
+// +spec:containing-block-p024 - §9.1.2: "a box's containing block" = the CB in which the box lives, not the one it generates
 // +spec:containing-block-p003 - §10.1: for relative/static, CB is content edge of nearest block container or formatting context ancestor; for root, CB is initial containing block (viewport)
 // +spec:box-model-p009 - §10.1: for relative/static, CB is content edge of nearest block container ancestor; for root, CB is initial containing block (viewport)
 // +spec:box-model-p011 - §10.1: for relative/static, containing block = content edge of nearest block container or formatting context ancestor
@@ -747,6 +750,7 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
 // +spec:containing-block-p005 - containing block chain: inline box CB = content box of closest block container; in-flow block CB = parent block container
 // +spec:containing-block-p006 - glossary: in general, edges of a box act as the CB for descendant boxes; box "establishes" CB for its descendants
 // +spec:containing-block-p006 - glossary: in-flow block's CB is formed by its parent block container; properties of CB reference values on the generating box
+// +spec:containing-block-p021 - §10.1 example: without positioning, each box's CB is established by its nearest block container ancestor (e.g., body→html, div1→body, p1→div1)
 fn get_containing_block_for_node(
     tree: &LayoutTree,
     styled_dom: &StyledDom,
