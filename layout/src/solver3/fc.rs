@@ -796,7 +796,8 @@ fn position_float(
         if let Some(next) = next_main {
             main_start = next;
         } else {
-            // +spec:floats-p030 - §9.5.1: clamp float to containing block edges (fallback when no overlapping floats)            // +spec:block-formatting-context-p043 - no overlapping floats; clamp to containing block edges
+            // +spec:block-formatting-context-p043 - no overlapping floats; clamp to containing block edges
+            // +spec:floats-p030 - §9.5.1: clamp float to containing block edges (fallback when no overlapping floats)
             if float_type == LayoutFloat::Left {
                 break avail_start.max(0.0) + margin.cross_start(wm);
             } else {
