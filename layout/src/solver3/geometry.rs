@@ -38,6 +38,7 @@ pub struct PositionedRectangle {
 // +spec:box-model-p003 - each edge (margin, padding, border) broken down into top, right, bottom, left
 // +spec:box-model-p006 - §8.1: margin, border, padding broken into top, right, bottom, left segments
 // +spec:box-model-p023 - §10.8: empty inline elements still have margins, padding, borders that influence line height
+// +spec:box-model-p050 - css-box-4 defines the terms: margin, padding, border (referenced by css-text-3)
 /// Represents the four edges of a box for properties like margin, padding, border.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EdgeSizes {
@@ -232,6 +233,7 @@ impl ResolutionParams {
 // +spec:box-model-p006 - §8.1: each box has content area and optional surrounding padding, border, margin areas
 // +spec:box-model-p046 - css-sizing-3 references: "margin", "margin properties", "padding", "padding properties" from css-box-4
 // +spec:box-model-p049 - css-sizing-3 index: "margin", "margin properties", "padding", "padding properties" from css-box-4
+// +spec:box-model-p050 - css-box-4 margin/padding/border terms stored as unresolved box properties
 /// Box properties with unresolved CSS values.
 ///
 /// This stores the raw CSS values as parsed, deferring resolution until
