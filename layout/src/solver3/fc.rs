@@ -755,6 +755,7 @@ fn position_float(
     // +spec:floats-p003 - Rule 2: left float must be right of earlier left floats or below them
     // +spec:floats-p003 - Rule 3: right outer edge of left float may not exceed left outer edge of adjacent right float
     // +spec:floats-p003 - Rule 8: left float may not stick out at right edge unless already as far left as possible
+    // +spec:floats-p040 - §9.5.1: left float's right outer edge may not exceed containing block right edge (unless already as far left as possible); analogous for right floats
     // +spec:floats-p004 - several floats may be adjacent; model applies to adjacent floats in the same line
     // Find a position where the float fits (loop moves down past overlapping floats until space is found)
     let cross_start = loop {
@@ -768,6 +769,7 @@ fn position_float(
         let available_width = avail_end - avail_start;
 
         // +spec:floats-p032 - §9.5.1: right outer edge of left float may not exceed left outer edge of adjacent right float (if not enough space, move down)
+        // +spec:floats-p036 - §9.5: outer edge touches containing block edge (avail_start/avail_end) or outer edge of another float (space narrowed by existing floats)
         if available_width >= total_cross {
             // Found space that fits
             if float_type == LayoutFloat::Left {
@@ -791,6 +793,7 @@ fn position_float(
             }
         }
 
+        // +spec:floats-p033 - §9.5.1: higher position preferred over further left/right — only move down when no horizontal space fits
         // Not enough space at this Y, move down past the lowest overlapping float
         let next_main = float_ctx
             .floats
@@ -1073,6 +1076,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:floats-p003 - §9.5.1: "only applies to elements that generate boxes that are not absolutely positioned"
         // +spec:block-formatting-context-p043 - float only applies to non-absolutely-positioned elements
         // +spec:floats-p002 - §9.5.1: float only applies to elements that generate boxes that are not absolutely positioned
+        // +spec:floats-p039 - §9.7: if position is absolute or fixed, computed value of float is none (enforced by skipping float processing for abs/fixed elements)
         // +spec:block-formatting-context-p047 - §10.6.7: absolutely positioned children are ignored for auto height calculation
         // +spec:block-formatting-context-p040 - §10.6.7: absolutely positioned children are ignored for auto height
         let position_type = get_position_type(ctx.styled_dom, child_dom_id);
