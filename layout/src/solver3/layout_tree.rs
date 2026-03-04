@@ -407,6 +407,7 @@ pub struct LayoutNode {
     pub used_size: Option<LogicalSize>,
     /// The formatting context this node establishes or participates in.
     /// (30 accesses)
+    // +spec:display-property-p025 - formatting context, establishes an independent formatting context, flow layout (terms from CSS-DISPLAY-4 index)
     pub formatting_context: FormattingContext,
     /// Parent index (None for root)
     /// (25 accesses)
@@ -552,6 +553,7 @@ impl LayoutNode {
     /// * `viewport_size` - The viewport size for vh/vw units
     /// * `element_font_size` - The element's computed font-size for em units
     /// * `root_font_size` - The root element's font-size for rem units
+    // +spec:display-property-p025 - containing block (term from CSS-DISPLAY-4 index)
     pub fn resolve_box_props_with_containing_block(
         &mut self,
         containing_block: LogicalSize,
@@ -621,6 +623,9 @@ pub enum PseudoElement {
 // +spec:display-property-p006 - anonymous box types per CSS2§9.2.1.1 and §9.2.2.1
 // +spec:display-property-p021 - "anonymous block box" term defined by CSS-DISPLAY-3
 // +spec:display-property-p024 - "anonymous block box" term defined by [CSS-DISPLAY-4]
+// +spec:display-property-p025 - anonymous, block box, block container (terms from CSS-DISPLAY-4 index)
+// +spec:display-property-p028 - CSS-DISPLAY-4 defines "anonymous" and "block box" terms referenced by CSS-FLEXBOX-1
+// +spec:display-property-p022 - CSS-DISPLAY-4 defines "anonymous": boxes not associated with any element
 /// Types of anonymous boxes that can be generated
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AnonymousBoxType {
@@ -1465,6 +1470,7 @@ impl LayoutTreeBuilder {
 // +spec:display-property-p022 - CSS-DISPLAY-4 defines "block-level": generates block-level principal box
 // +spec:display-property-p024 - "block-level" and "block-level box" terms defined by [CSS-DISPLAY-4]
 // +spec:display-property-p025 - block-level, block-level box (terms defined by reference in CSS-DISPLAY-4 index)
+// +spec:display-property-p028 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "block-level" and "block-level box" terms
 pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     matches!(
         get_display_type(styled_dom, node_id),
@@ -1487,6 +1493,7 @@ pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 /// - Text nodes
 /// - Generated content
 // +spec:display-property-p011 - inline-level boxes: inline, inline-block, inline-table, inline-flex, inline-grid per CSS-DISPLAY-3 glossary
+// +spec:display-property-p022 - CSS-DISPLAY-4 defines "inline-level": generates inline-level principal box
 // +spec:display-property-p021 - "inline-level", "text node", "non-replaced element", "replaced element" terms defined by CSS-DISPLAY-3
 // +spec:display-property-p019 - anonymous inline boxes: bare text in block-level element without associated inline element generates anonymous inline boxes (CSS2§9.2.2.1)
 // +spec:display-property-p014 - inline box (display:inline non-replaced) vs atomic inline-level box (inline-block, inline-table, replaced inline-level) (CSS2§9.2.2)
@@ -1496,6 +1503,8 @@ pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 // +spec:display-property-p018 - anonymous inline boxes: text directly in a block container is treated as anonymous inline element (CSS2§9.2.2.1)
 // +spec:display-property-p015 - anonymous inline boxes: text directly in block container treated as anonymous inline element (CSS2§9.2.2.1)
 // +spec:display-property-p024 - "inline-level" and "text node" terms defined by [CSS-DISPLAY-4]
+// +spec:display-property-p025 - inline-level, text node, non-replaced element, replaced element (terms from CSS-DISPLAY-4 index)
+// +spec:display-property-p028 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "inline-level", "text node", "non-replaced element", "replaced element" terms
 fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     // +spec:display-property-p015 - text nodes are anonymous inline boxes per CSS2§9.2.2.1
     let node_data = &styled_dom.node_data.as_container()[node_id];
@@ -1519,6 +1528,7 @@ fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 /// by a block container box that contains no block-level boxes."
 // +spec:block-formatting-context-p031 - block container: contains only inline-level boxes (IFC) or only block-level boxes (BFC)
 // +spec:display-property-p011 - block container contains only inline-level boxes (IFC) or only block-level boxes (BFC)
+// +spec:display-property-p024 - "block container", "in-flow", "flow layout" terms defined by [CSS-DISPLAY-4]
 fn has_only_inline_children(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     let hierarchy = styled_dom.node_hierarchy.as_container();
     let node_hier = match hierarchy.get(node_id) {
@@ -1973,9 +1983,11 @@ fn needs_table_parent_wrapper(
 }
 
 // +spec:display-property-p007 - CSS2§9.1: box type determined by display property; governs layout behavior
+// +spec:display-property-p022 - CSS-DISPLAY-4 defines "display", "blockify", "block box", "block container"
 // +spec:block-formatting-context-p030 - blockification: inline-grid -> grid when floated/abs-positioned (CSS Grid 5.1)
 // +spec:containing-block-p048 - css-display-3 clarified that blockification and inlinification are computed-value changes
 // +spec:display-property-p008 - automatic box type transformations (blockification) per css-display-3 s2.7
+// +spec:display-property-p025 - display, blockify (terms from CSS-DISPLAY-4 index)
 // Also applies to inline-flex -> flex, inline-table -> table, inline -> block per CSS 2.1 9.7.
 // Delegates to getters::get_display_property which uses the compact cache fast path.
 // +spec:display-property-p021 - "display", "blockify", "block box" terms defined by CSS-DISPLAY-3
@@ -2057,6 +2069,7 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
 // +spec:block-formatting-context-p026 - block box establishing a new BFC; out-of-flow (float/position) checks below
 // +spec:containing-block-p046 - css-display-3 glossary: "independent formatting context" = new FC established by flow-root, inline-block, table-cell, abs/fixed, overflow!=visible, etc.
 // +spec:display-property-p021 - "establishes an independent formatting context", "formatting context", "in-flow", "flow layout" terms defined by CSS-DISPLAY-3
+// +spec:display-property-p022 - CSS-DISPLAY-4 defines "establishes an independent formatting context", "out-of-flow", "in-flow"
 fn establishes_new_block_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     let display = get_display_type(styled_dom, node_id);
     if matches!(
@@ -2105,6 +2118,7 @@ fn establishes_new_block_formatting_context(styled_dom: &StyledDom, node_id: Nod
 /// The logic now correctly identifies all BFC roots.
 // +spec:display-property-p007 - CSS2§9.1: positioning scheme (normal flow, floats, absolute) governs box layout
 // +spec:containing-block-p046 - css-display-3 glossary: "formatting context" = layout system (BFC, IFC, table, flex, grid) in which boxes are laid out
+// +spec:display-property-p022 - CSS-DISPLAY-4 defines "block formatting context", "inline formatting context", "flow layout", "text node"
 fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> FormattingContext {
     // Special case: Text nodes should be treated as inline content.
     // They participate in their parent's inline formatting context.
