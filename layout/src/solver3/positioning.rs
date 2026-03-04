@@ -296,6 +296,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             // +spec:containing-block-p025 - §10.6.4: static position for top = distance from CB top to hypothetical box's top margin edge
             // +spec:floats-p044 - §9.8.4: top:auto positions element at current line (static position), as in change bars example
             if top_is_auto && height_is_auto && bottom_is_auto {
+                // +spec:height-calculation-p011 - §10.6.4: all three auto, top set to static, then height from content per 10.6.7, auto margins to 0, solve for bottom
                 // Rule 3 (top and bottom auto, height not auto) applies after setting top to static,
                 // but height is also auto here so height is content-based (already resolved).
                 // Set top to static position, auto margins to 0, solve for bottom.
@@ -336,6 +337,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 // +spec:block-formatting-context-p050 - §10.6.4 rule 2: top and bottom auto, height not auto
                 final_pos.y = static_pos.y;
             } else if height_is_auto && bottom_is_auto && !top_is_auto {
+                // +spec:height-calculation-p011 - §10.6.4 rule 3: height+bottom auto, top not auto - height based on content per 10.6.7, auto margins to 0, solve for bottom
                 // +spec:containing-block-p026 - §10.6.4 rule 3: height+bottom auto, top not auto - height from content, auto margins to 0, solve for bottom
                 // +spec:block-formatting-context-p050 - §10.6.4 rule 3: height and bottom auto, top not auto
                 let top = top_val.unwrap();

@@ -2286,12 +2286,14 @@ fn layout_bfc<T: ParsedFontTrait>(
     // Sibling margins are *between* boxes (part of layout), not *outside* boxes
     // (like escaped margins).
 
+    // +spec:height-calculation-p003 - §10.6.7: block-level children auto height = top margin-edge of topmost to bottom margin-edge of bottommost block-level child; abspos children ignored, relpos considered without offset
     // +spec:block-formatting-context-p045 - §10.5: content-box height for auto-height BFC containers
     // +spec:block-formatting-context-p046 - §10.6.3: block-level non-replaced auto height = bottom edge of last in-flow child
     // +spec:block-formatting-context-p040 - §10.6.7: block-level children auto height = top margin-edge to bottom margin-edge
     // +spec:block-formatting-context-p047 - §10.6.7: block-level children auto height = top margin-edge of topmost to bottom margin-edge of bottommost child
     // +spec:box-model-p004 - §10.6.3: auto height = top content edge to bottom edge of last in-flow child (floats/abspos ignored)
     // +spec:box-model-p025 - §10.6.3: auto height depends on block-level children and padding/borders
+    // +spec:height-calculation-p012 - §10.6.3: auto height for block-level non-replaced depends on block-level children and padding/borders
     // +spec:containing-block-p025 - §10.6.3: block non-replaced auto height = bottom edge of last in-flow child; only normal flow children count
     let mut content_box_height = main_pen - total_escaped_top_margin;
     // +spec:floats-p001 - §9.5/§10.6.7: BFC roots expand to enclose floating descendants

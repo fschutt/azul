@@ -136,8 +136,10 @@ impl UnresolvedMargin {
             // +spec:box-model-p004 - §10.6.2/§10.6.3: auto margin-top/margin-bottom used value is 0
             // +spec:box-model-p008 - CSS Flexbox: auto margins treated as zero for abspos flex child static position
             // +spec:box-model-p025 - §10.6.3: if margin-top or margin-bottom are auto, their used value is 0
+            // +spec:height-calculation-p012 - §10.6.3: if margin-top or margin-bottom are auto, their used value is 0
             // +spec:height-calculation-p005 - §10.6.2: if margin-top or margin-bottom are auto, their used value is 0
             // +spec:height-calculation-p006 - §10.6.2/§10.6.3: auto margin-top/margin-bottom used value is 0
+            // +spec:height-calculation-p003 - §10.6.6: if margin-top or margin-bottom are auto, their used value is 0
             UnresolvedMargin::Auto => 0.0, // Auto is handled separately in layout
             UnresolvedMargin::Length(pv) => pv.resolve_with_context(ctx, PropertyContext::Margin),
         }

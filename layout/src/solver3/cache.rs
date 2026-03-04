@@ -2146,6 +2146,7 @@ fn should_use_content_height(css_height: &MultiValue<LayoutHeight>) -> bool {
 /// by the content. This function computes the border-box height from the content
 /// size. Min/max height constraints (§10.7) are applied separately by the caller.
 // +spec:block-formatting-context-p044 - §10.7: tentative auto height from content (before min/max clamping)
+// +spec:height-calculation-p012 - §10.6.3: block-level non-replaced auto height = content-based height depending on children and padding/borders
 // +spec:box-model-p004 - §10.6.3: block-level non-replaced auto height = content-based height (only normal flow children)
 fn apply_content_based_height(
     mut used_size: LogicalSize,

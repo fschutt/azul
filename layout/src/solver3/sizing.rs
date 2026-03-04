@@ -197,6 +197,7 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
         // +spec:box-model-p004 - §10.6.2: replaced element fallback: 2:1 ratio, height<=150px (300x150 default)
         // +spec:containing-block-p025 - §10.6.2: inline replaced element fallback 2:1 ratio, height<=150px, width<=device width
         // +spec:height-calculation-p006 - §10.6.2: replaced element fallback 2:1 ratio, height<=150px, width<=device width
+        // +spec:height-calculation-p005 - §10.6.2: replaced elements with intrinsic height use that as used height
         // VirtualViews are replaced elements with a default intrinsic size of 300x150px
         // (same as virtualized view elements)
         if let Some(dom_id) = node.dom_node_id {
@@ -218,6 +219,7 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
             // +spec:containing-block-p031 - §5.1 css-sizing-3: replaced element with aspect ratio but no intrinsic size uses initial CB inline size
             // +spec:containing-block-p044 - css-sizing-3 references "initial containing block" (from css-display-3) for fallback sizing
             // +spec:containing-block-p049 - css-sizing-3 index: "initial containing block" term defined by css-display-3, used for replaced element fallback
+            // +spec:height-calculation-p006 - §10.6.2: replaced elements use intrinsic height; intrinsic ratio fallback; 2:1 ratio fallback
             // Images are replaced elements - get intrinsic size from the ImageRef
             if let NodeType::Image(image_ref) = node_data.get_node_type() {
                 let size = image_ref.get_size();
@@ -1110,6 +1112,8 @@ pub fn calculate_used_size_for_node(
     let css_width = get_css_width(styled_dom, id, node_state);
     let css_height = get_css_height(styled_dom, id, node_state);
     let writing_mode = get_writing_mode(styled_dom, id, node_state);
+    // +spec:height-calculation-p008 - §10.6: height/margin calculation distinguishes box kinds
+    // by display (block/inline/inline-block), float, position (absolute), and replaced status
     let display = get_display_property(styled_dom, Some(id));
     let float_prop = get_float(styled_dom, id, node_state).unwrap_or(LayoutFloat::None);
     let position = get_position(styled_dom, id, node_state);
@@ -1224,6 +1228,7 @@ pub fn calculate_used_size_for_node(
 
     // +spec:block-formatting-context-p045 - §10.6: resolve CSS height property to used value
     // +spec:height-calculation-p002 - §10.5: height property specifies content height of boxes
+    // +spec:height-calculation-p005 - §10.6: height/margin calculation dispatches by box type (inline/block/float/abspos/inline-block x replaced/non-replaced)
     // Step 2: Resolve the CSS `height` property into a concrete pixel value.
     // Percentage values for `height` are resolved against the containing block's height.
     // +spec:height-calculation-p004 - §10.5: abs-pos elements can always resolve percentage height
@@ -1238,6 +1243,8 @@ pub fn calculate_used_size_for_node(
         // +spec:box-model-p004 - §10.6.2: auto height for replaced elements uses intrinsic height; §10.6.3: auto height for block non-replaced depends on content
         // +spec:containing-block-p025 - §10.6.2/§10.6.3: auto height resolved from intrinsic height (replaced) or content (block non-replaced)
         // +spec:height-calculation-p002 - §10.5: auto height depends on values of other properties
+        // +spec:height-calculation-p003 - §10.6.6: if height is auto, height depends on element's descendants per §10.6.7
+        // +spec:height-calculation-p006 - §10.6.2: auto height for replaced elements uses intrinsic height; §10.6.3: auto height for block non-replaced uses content height
         LayoutHeight::Auto => {
             // For 'auto' height, we initially use the intrinsic content height.
             // For block containers, this will be updated later in the layout process
@@ -1303,6 +1310,7 @@ pub fn calculate_used_size_for_node(
 
     // +spec:block-formatting-context-p044 - §10.7: apply min/max height constraints to tentative height
     // +spec:block-formatting-context-p046 - §10.6: tentative height then constrained by min/max
+    // +spec:height-calculation-p006 - §10.6: tentative used height may be recalculated depending on min-height and max-height
     // Step 3: Apply min/max constraints (CSS 2.2 § 10.4 and § 10.7)
     // "The tentative used width is calculated (without 'min-width' and 'max-width')
     // ...If the tentative used width is greater than 'max-width', the rules above are
@@ -1484,6 +1492,8 @@ fn apply_width_constraints(
 /// Per CSS 2.2 § 10.7: min-height overrides max-height if min > max
 // +spec:block-formatting-context-p044 - §10.7 min/max height clamping algorithm
 // +spec:height-calculation-p002 - §10.5: negative values for height are illegal (clamped to 0 via min_height default of 0)
+// +spec:height-calculation-p003 - §10.7: min-height/max-height constrain box heights; percentage resolved against CB height; min-height initial=0, max-height initial=none
+// +spec:height-calculation-p006 - §10.6: tentative used height recalculated per min-height/max-height (see "Minimum and maximum heights" section)
 pub(crate) fn apply_height_constraints(
     styled_dom: &StyledDom,
     id: NodeId,
