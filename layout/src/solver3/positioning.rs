@@ -358,6 +358,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 let m_top = if margin_top_auto { 0.0 } else { margin_top };
                 final_pos.y = containing_block_rect.origin.y + top + m_top;
             } else if top_is_auto && !height_is_auto && !bottom_is_auto {
+                // +spec:height-calculation-p016 - §10.6.4 rule 4: top auto, height+bottom not auto - auto margins to 0, solve for top
                 // +spec:height-calculation-p015 - §10.6.4 rule 4: top auto, height+bottom not auto → auto margins to 0, solve for top
                 // +spec:containing-block-p026 - §10.6.4 rule 4: top auto, height+bottom not auto - auto margins to 0, solve for top
                 // +spec:block-formatting-context-p050 - §10.6.4 rule 4: top auto, height and bottom not auto

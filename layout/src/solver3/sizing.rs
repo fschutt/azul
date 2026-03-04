@@ -1247,6 +1247,7 @@ pub fn calculate_used_size_for_node(
         // +spec:box-model-p004 - §10.6.2: auto height for replaced elements uses intrinsic height; §10.6.3: auto height for block non-replaced depends on content
         // +spec:containing-block-p025 - §10.6.2/§10.6.3: auto height resolved from intrinsic height (replaced) or content (block non-replaced)
         // +spec:height-calculation-p002 - §10.5: auto height depends on values of other properties
+        // +spec:height-calculation-p015 - §10.6.6: if height is auto, height depends on element's descendants per §10.6.7
         // +spec:height-calculation-p003 - §10.6.6: if height is auto, height depends on element's descendants per §10.6.7
         // +spec:height-calculation-p012 - §10.6.3: if height is auto, height depends on block-level children and padding/borders
         // +spec:height-calculation-p006 - §10.6.2: auto height for replaced elements uses intrinsic height; §10.6.3: auto height for block non-replaced uses content height

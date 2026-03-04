@@ -343,6 +343,7 @@ impl FloatingContext {
     // +spec:floats-p007 - §9.5.2: clear on floating elements adds constraint #10; clear:left => below earlier left floats, clear:right => below earlier right floats, clear:both => below all
     // +spec:floats-p017 - §9.5.2 Controlling flow next to floats: the 'clear' property
     // +spec:height-calculation-p017 - §9.5.2: clearance computation; C = max(C1,C2), negative clearance supported (e.g. clearance = 2em - 3em = -1em)
+    // +spec:height-calculation-p019 - §9.5.2: clearance computation; clearance + margin-top = distance to clear; can be negative (e.g. clearance = 2em - 3em = -1em)
     // +spec:floats-p022 - §9.8.3: clear:right on sibling pushes it below float:right elements
     // +spec:floats-p008 - §9.5.2: clearance computation (C = max(C1,C2), uses simpler C1-only
     //   alternative since spec proves C2 < C1); negative clearance supported (e.g. -1em)
@@ -6676,6 +6677,7 @@ fn get_float_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutF
 // +spec:floats-p008 - §9.5.2: clear property only applies to block-level elements in CSS 2.2 (note: CSS1 applied to all elements)
 // +spec:floats-p005 - §9.5.2: clear property only applies to block-level elements in CSS 2.2
 // +spec:height-calculation-p017 - §9.5.2: clear property only applies to block-level elements in CSS 2.2 (CSS1 applied to all elements)
+// +spec:height-calculation-p020 - §9.5.2: clear property only applies to block-level elements; CSS1 applied to all elements but CSS 2.2 restricts to block-level
 fn get_clear_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutClear {
     let Some(id) = dom_id else {
         return LayoutClear::None;
