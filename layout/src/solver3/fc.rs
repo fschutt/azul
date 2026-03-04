@@ -387,6 +387,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         // +spec:block-formatting-context-p019 - IFC: boxes laid out horizontally from top of containing block
         FormattingContext::Inline => layout_ifc(ctx, text_cache, tree, node_index, constraints)
             .map(BfcLayoutResult::from_output),
+        // +spec:block-formatting-context-p031 - atomic inline: inline-level box that establishes new formatting context, cannot split across lines
         FormattingContext::InlineBlock => {
             // CSS 2.2 § 9.4.1: "inline-blocks... establish new block formatting contexts"
             // InlineBlock ALWAYS establishes a BFC for its contents.
