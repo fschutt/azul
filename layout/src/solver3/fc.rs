@@ -258,16 +258,21 @@ impl FloatingContext {
         let mut available_cross_start = 0.0_f32;
         let mut available_cross_end = bfc_cross_size;
 
+        // +spec:block-formatting-context-p014 - use float margin box for overlap checks
         for float in &self.floats {
-            // Get the logical main-axis span of the existing float.
-            let float_main_start = float.rect.origin.main(wm);
-            let float_main_end = float_main_start + float.rect.size.main(wm);
+            // Get the logical main-axis span of the existing float (margin box).
+            let float_main_start = float.rect.origin.main(wm) - float.margin.main_start(wm);
+            let float_main_end = float_main_start + float.rect.size.main(wm)
+                + float.margin.main_start(wm) + float.margin.main_end(wm);
 
             // Check for overlap on the main axis.
             if main_end > float_main_start && main_start < float_main_end {
                 // The float overlaps with the main-axis range of the element we're placing.
-                let float_cross_start = float.rect.origin.cross(wm);
-                let float_cross_end = float_cross_start + float.rect.size.cross(wm);
+                // CSS 2.2 § 9.5: border box of BFC element must not overlap MARGIN BOX of floats,
+                // so we include the float's margins in the cross-axis bounds.
+                let float_cross_start = float.rect.origin.cross(wm) - float.margin.cross_start(wm);
+                let float_cross_end = float_cross_start + float.rect.size.cross(wm)
+                    + float.margin.cross_start(wm) + float.margin.cross_end(wm);
 
                 if float.kind == LayoutFloat::Left {
                     // "line-left", i.e., cross-start
@@ -2482,6 +2487,7 @@ fn establishes_new_bfc<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, node: &La
         return true;
     }
 
+    // +spec:block-formatting-context-p015 - table wrapper box establishes a BFC (CSS 2.2 § 17.4)
     // 6. Table, Flex, and Grid containers establish BFC (via FormattingContext)
     if matches!(
         node.formatting_context,

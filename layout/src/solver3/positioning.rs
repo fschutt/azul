@@ -165,6 +165,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
 
             // Determine containing block FIRST (before calculating size)
             // +spec:block-formatting-context-p009 - §10.1: fixed position CB = viewport
+            // +spec:block-formatting-context-p010 - §10.1: position:fixed CB established by viewport (continuous media)
             let containing_block_rect = if position_type == LayoutPosition::Fixed {
                 viewport
             } else {
@@ -373,6 +374,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 /// CSS 2.1 Section 10.1: The containing block for absolutely positioned elements
 /// is the padding box of the nearest positioned ancestor.
 // +spec:block-formatting-context-p009 - §10.1: absolute CB = padding edge of nearest ancestor with position absolute/relative/fixed; fallback to initial CB
+// +spec:block-formatting-context-p010 - §10.1: position:absolute CB is padding edge of nearest positioned ancestor; falls back to initial CB
 fn find_absolute_containing_block_rect(
     tree: &LayoutTree,
     node_index: usize,
