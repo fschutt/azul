@@ -811,7 +811,7 @@ fn position_float(
         } else {
             // +spec:block-formatting-context-p043 - no overlapping floats; clamp to containing block edges
             // +spec:floats-p030 - §9.5.1: clamp float to containing block edges (fallback when no overlapping floats)
-            if float_type == LayoutFloat::Left {
+            // +spec:floats-p040 - §9.5.1: float placed as far left/right as possible; allowed to overflow at opposite edge            if float_type == LayoutFloat::Left {
                 break avail_start.max(0.0) + margin.cross_start(wm);
             } else {
                 break (avail_end.min(bfc_cross_size) - total_cross).max(0.0) + margin.cross_start(wm);
@@ -1076,6 +1076,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:floats-p003 - §9.5.1: "only applies to elements that generate boxes that are not absolutely positioned"
         // +spec:block-formatting-context-p043 - float only applies to non-absolutely-positioned elements
         // +spec:floats-p002 - §9.5.1: float only applies to elements that generate boxes that are not absolutely positioned
+        // +spec:floats-p038 - §9.5.1: float only applies to elements that generate boxes that are not absolutely positioned
         // +spec:floats-p039 - §9.7: if position is absolute or fixed, computed value of float is none (enforced by skipping float processing for abs/fixed elements)
         // +spec:block-formatting-context-p047 - §10.6.7: absolutely positioned children are ignored for auto height calculation
         // +spec:block-formatting-context-p040 - §10.6.7: absolutely positioned children are ignored for auto height
