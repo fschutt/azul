@@ -705,7 +705,10 @@ fn position_float(
     let total_main = size.main(wm) + margin.main_start(wm) + margin.main_end(wm);
     let total_cross = size.cross(wm) + margin.cross_start(wm) + margin.cross_end(wm);
 
-    // Find a position where the float fits
+    // +spec:floats-p003 - Rule 2: left float must be right of earlier left floats or below them
+    // +spec:floats-p003 - Rule 3: right outer edge of left float may not exceed left outer edge of adjacent right float
+    // +spec:floats-p003 - Rule 8: left float may not stick out at right edge unless already as far left as possible
+    // Find a position where the float fits (loop moves down past overlapping floats until space is found)
     let cross_start = loop {
         let (avail_start, avail_end) = float_ctx.available_line_box_space(
             main_start,
@@ -1008,6 +1011,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         let child_node = tree.get(child_index).ok_or(LayoutError::InvalidTree)?;
         let child_dom_id = child_node.dom_node_id;
 
+        // +spec:floats-p003 - §9.5.1: "only applies to elements that generate boxes that are not absolutely positioned"
         // +spec:block-formatting-context-p043 - float only applies to non-absolutely-positioned elements
         // +spec:floats-p002 - §9.5.1: float only applies to elements that generate boxes that are not absolutely positioned
         // +spec:block-formatting-context-p047 - §10.6.7: absolutely positioned children are ignored for auto height calculation
@@ -1061,6 +1065,7 @@ fn layout_bfc<T: ParsedFontTrait>(
 
                 // +spec:floats-p001 - §9.5: margins of floating boxes never collapse with margins of adjacent boxes
                 // +spec:floats-p002 - §9.5: margins of floating boxes never collapse with margins of adjacent boxes
+                // +spec:floats-p004 - §9.5: margins of floating boxes never collapse with margins of adjacent boxes
                 // +spec:block-formatting-context-p041 - §9.5: margins of floating boxes never collapse with margins of adjacent boxes
                 // CSS 2.2 § 9.5: Float margins don't collapse with any other margins.
                 // If there's a previous in-flow element with a bottom margin, we must
@@ -1556,6 +1561,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         let child_node = tree.get(child_index).ok_or(LayoutError::InvalidTree)?;
         // +spec:block-formatting-context-p020 - tables, block-level replaced elements, and
         // BFC-establishing elements must not overlap the margin box of any floats (CSS 2.2 § 9.5)
+        // +spec:floats-p004 - border box of table, block-level replaced element, or BFC-establishing element must not overlap float margin boxes
         let avoids_floats = establishes_new_bfc(ctx, child_node)
             || is_block_level_replaced(ctx, child_node);
 
@@ -2163,7 +2169,7 @@ fn layout_bfc<T: ParsedFontTrait>(
     // +spec:box-model-p025 - §10.6.3: auto height depends on block-level children and padding/borders
     // +spec:containing-block-p025 - §10.6.3: block non-replaced auto height = bottom edge of last in-flow child; only normal flow children count
     let mut content_box_height = main_pen - total_escaped_top_margin;
-
+    // +spec:floats-p001 - §9.5/§10.6.7: BFC roots expand to enclose floating descendants
     // +spec:block-formatting-context-p040 - §10.6.7: BFC roots must expand height to include floating descendants
     // +spec:block-formatting-context-p047 - §10.6.7: BFC roots must expand to enclose floating descendants
     // +spec:box-model-p028 - §10.6.7: auto height increased to include floating descendants whose bottom margin edge exceeds bottom content edge; only floats in this BFC count (not floats inside abspos or nested BFCs)

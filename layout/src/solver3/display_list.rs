@@ -2042,6 +2042,7 @@ where
         // 3. Paint the node's own content (text, images, hit-test areas).
         self.paint_node_content(builder, node_index)?;
 
+        // +spec:floats-p001 - §9.5: floats rendered in front of non-positioned in-flow blocks, but behind in-flow inlines
         // 4. Recursively paint the in-flow children in correct CSS painting order:
         //    - First: Non-float, non-dragging block-level children
         //    - Then: Float, non-dragging children (so they appear on top)
