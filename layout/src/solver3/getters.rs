@@ -1702,6 +1702,9 @@ pub fn get_inline_border_info(
         return None;
     }
 
+    // +spec:box-model-p020 - §9.4.2: inline box border/padding constructed here;
+    // is_first/last_fragment default to true (unsplit). The text layout engine
+    // should set these to false at split points where the inline box wraps.
     Some(InlineBorderInfo {
         top,
         right,
@@ -1716,6 +1719,8 @@ pub fn get_inline_border_info(
         padding_right: p_right,
         padding_bottom: p_bottom,
         padding_left: p_left,
+        is_first_fragment: true,
+        is_last_fragment: true,
     })
 }
 

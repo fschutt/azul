@@ -1518,6 +1518,7 @@ pub enum ObjectFit {
 /// This stores the resolved border properties needed for rendering inline element borders.
 /// Unlike block elements which render borders via paint_node_background_and_border(),
 /// inline element borders must be rendered per glyph-run to handle line breaks correctly.
+// +spec:box-model-p020 - §9.4.2: inline box borders rendered per glyph-run to handle line splits
 #[derive(Debug, Clone, PartialEq)]
 pub struct InlineBorderInfo {
     /// Border widths in pixels for each side
@@ -1537,6 +1538,13 @@ pub struct InlineBorderInfo {
     pub padding_right: f32,
     pub padding_bottom: f32,
     pub padding_left: f32,
+    // +spec:box-model-p020 - §9.4.2: when an inline box is split, margins, borders,
+    // and padding have no visual effect where the split occurs. These flags track
+    // whether this is the first/last fragment of a split inline box.
+    /// True if this is the first fragment of the inline box (draw left border/padding/margin)
+    pub is_first_fragment: bool,
+    /// True if this is the last fragment of the inline box (draw right border/padding/margin)
+    pub is_last_fragment: bool,
 }
 
 impl Default for InlineBorderInfo {
@@ -1555,6 +1563,9 @@ impl Default for InlineBorderInfo {
             padding_right: 0.0,
             padding_bottom: 0.0,
             padding_left: 0.0,
+            // +spec:box-model-p020 - default: single unsplit fragment has both edges
+            is_first_fragment: true,
+            is_last_fragment: true,
         }
     }
 }
@@ -1574,10 +1585,16 @@ impl InlineBorderInfo {
             || self.padding_left > 0.0
     }
 
-    /// Total left inset (border + padding)
-    pub fn left_inset(&self) -> f32 { self.left + self.padding_left }
-    /// Total right inset (border + padding)
-    pub fn right_inset(&self) -> f32 { self.right + self.padding_right }
+    // +spec:box-model-p020 - §9.4.2: suppress left border/padding at split if not first fragment
+    /// Total left inset (border + padding), suppressed at split points per CSS 2.2 §9.4.2
+    pub fn left_inset(&self) -> f32 {
+        if self.is_first_fragment { self.left + self.padding_left } else { 0.0 }
+    }
+    // +spec:box-model-p020 - §9.4.2: suppress right border/padding at split if not last fragment
+    /// Total right inset (border + padding), suppressed at split points per CSS 2.2 §9.4.2
+    pub fn right_inset(&self) -> f32 {
+        if self.is_last_fragment { self.right + self.padding_right } else { 0.0 }
+    }
     /// Total top inset (border + padding)
     pub fn top_inset(&self) -> f32 { self.top + self.padding_top }
     /// Total bottom inset (border + padding)
@@ -5880,6 +5897,7 @@ fn get_item_vertical_align(item: &ShapedItem) -> Option<VerticalAlign> {
 
 /// Gets the ascent (distance from baseline to top) and descent (distance from baseline to bottom)
 /// for a single item.
+// +spec:box-model-p026 - §10.6.1: inline non-replaced box uses only font ascent/descent for line box height, not vertical padding/border/margin
 pub fn get_item_vertical_metrics(item: &ShapedItem) -> (f32, f32) {
     // (ascent, descent)
     match item {
@@ -5931,6 +5949,7 @@ pub fn get_item_vertical_metrics(item: &ShapedItem) -> (f32, f32) {
 
 /// Calculates the maximum ascent and descent for an entire line of items.
 /// This determines the "line box" used for vertical alignment.
+// +spec:box-model-p026 - §10.6.1: only line-height (via font metrics) used for line box height, not vertical padding/border/margin of inline non-replaced boxes
 fn calculate_line_metrics(items: &[ShapedItem]) -> (f32, f32) {
     // (max_ascent, max_descent)
     items
@@ -6255,6 +6274,7 @@ pub fn perform_fragment_layout<T: ParsedFontTrait>(
                 item.position.x += column_start_x;
             }
 
+            // +spec:box-model-p026 - §10.6.1: line box height determined by line-height, not by vertical padding/border/margin of inline non-replaced boxes
             line_top_y += line_height.max(fragment_constraints.line_height);
             line_index += 1;
             positioned_items.extend(line_pos_items);

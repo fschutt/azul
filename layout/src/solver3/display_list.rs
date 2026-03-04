@@ -1000,20 +1000,25 @@ impl DisplayListBuilder {
         }
 
         // Paint border if present
+        // +spec:box-model-p020 - §9.4.2: suppress left/right border at inline box split points
         if let Some(border) = border {
-            if border.top > 0.0 || border.right > 0.0 || border.bottom > 0.0 || border.left > 0.0 {
+            // Suppress left border if this is not the first fragment of a split inline box
+            let effective_left = if border.is_first_fragment { border.left } else { 0.0 };
+            // Suppress right border if this is not the last fragment of a split inline box
+            let effective_right = if border.is_last_fragment { border.right } else { 0.0 };
+            if border.top > 0.0 || effective_right > 0.0 || border.bottom > 0.0 || effective_left > 0.0 {
                 let border_widths = StyleBorderWidths {
                     top: Some(CssPropertyValue::Exact(LayoutBorderTopWidth {
                         inner: PixelValue::px(border.top),
                     })),
                     right: Some(CssPropertyValue::Exact(LayoutBorderRightWidth {
-                        inner: PixelValue::px(border.right),
+                        inner: PixelValue::px(effective_right),
                     })),
                     bottom: Some(CssPropertyValue::Exact(LayoutBorderBottomWidth {
                         inner: PixelValue::px(border.bottom),
                     })),
                     left: Some(CssPropertyValue::Exact(LayoutBorderLeftWidth {
-                        inner: PixelValue::px(border.left),
+                        inner: PixelValue::px(effective_left),
                     })),
                 };
                 let border_colors = StyleBorderColors {
@@ -3404,8 +3409,9 @@ where
                     LogicalSize::new(run_width, font_size),
                 );
 
-                // Expand run_bounds by padding + border so the background/border
-                // rect covers the full inline box, not just the glyph area.
+                // +spec:box-model-p020 - §9.4.2: expand run_bounds by padding + border,
+                // but left_inset/right_inset return 0 at split points (non-first/last fragments)
+                // so margins, borders, padding have no visual effect where the split occurs.
                 if let Some(border) = &glyph_run.border {
                     let left_inset = border.left_inset();
                     let right_inset = border.right_inset();
