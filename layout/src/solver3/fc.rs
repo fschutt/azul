@@ -466,6 +466,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         // +spec:display-property-p042 - float and clear have no effect on a flex item (do not take it out-of-flow)
         // +spec:floats-p049 - float and clear do not create floating or clearance of flex item, do not take it out-of-flow (Flexbox §3)
         // +spec:floats-p016 - float and clear do not create floating or clearance of flex item (Flexbox §3)
+        // +spec:floats-p050 - float and clear have no effect on a flex item; do not create floating or clearance (Flexbox §3 clarification change-201603)
         // they participate in their container's flex formatting context, not a BFC
         FormattingContext::Flex | FormattingContext::Grid => {
             layout_flex_grid(ctx, tree, text_cache, node_index, constraints)
