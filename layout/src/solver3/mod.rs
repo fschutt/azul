@@ -769,6 +769,7 @@ fn get_containing_block_for_node(
             let size = parent_node.used_size.unwrap_or_default();
             // +spec:containing-block-p024 - §9.1.2: each box is given a position w.r.t. its containing block, but not confined by it (may overflow)
             // +spec:containing-block-p006 - glossary: CB is a rectangle derived from the dimensions of the generating box; "a box's containing block" = the CB in which the box lives
+            // +spec:containing-block-p039 - glossary: edges of a box act as the CB for descendant boxes; properties of CB reference values on the generating box
             // Position in calculated_positions is the margin-box position
             // To get content-box, add: border + padding (NOT margin, that's already in pos)
             let content_pos = LogicalPosition::new(
@@ -803,6 +804,7 @@ fn get_containing_block_for_node(
     // +spec:block-formatting-context-p049 - §10.1: initial containing block = viewport dimensions for root element
     // +spec:containing-block-p005 - initial containing block: CB of root element, establishes a BFC, dimensions = viewport
     // +spec:containing-block-p006 - glossary: initial containing block = CB of root element; establishes a BFC; values taken from root element unless otherwise specified
+    // +spec:containing-block-p039 - glossary: for initial containing block, values are taken from the root element unless otherwise specified
     // +spec:containing-block-p008 - §10.1: if there is no ancestor, the containing block is the initial containing block (viewport)
     // +spec:containing-block-p031 - §5.1 css-sizing-3: initial CB dimensions used as fallback inline size for replaced elements with aspect ratio but no intrinsic size
     // Do NOT subtract margin here - margins are handled in calculate_used_size().
