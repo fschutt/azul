@@ -115,6 +115,7 @@ impl UnresolvedMargin {
     pub fn resolve(&self, ctx: &ResolutionContext) -> f32 {
         match self {
             UnresolvedMargin::Zero => 0.0,
+            // +spec:block-formatting-context-p040 - §10.6.6: auto margin-top/margin-bottom used value is 0
             // +spec:block-formatting-context-p045 - §10.6.2/10.6.3: auto margin-top/margin-bottom used value is 0
             // +spec:block-formatting-context-p046 - §10.6.2/§10.6.3: auto vertical margins resolve to 0
             UnresolvedMargin::Auto => 0.0, // Auto is handled separately in layout

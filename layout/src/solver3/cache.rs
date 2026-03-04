@@ -1778,6 +1778,26 @@ pub fn calculate_layout_for_subtree<T: ParsedFontTrait>(
         }
     }
 
+    // +spec:block-formatting-context-p044 - §10.7: reapply min-height/max-height after auto height resolution
+    // CSS 2.2 §10.7: "The tentative used height is calculated... If this tentative height
+    // is greater than 'max-height', the rules above are applied again, but this time using
+    // the value of 'max-height'... If the resulting height is smaller than 'min-height',
+    // the rules above are applied again, but this time using the value of 'min-height'..."
+    // This must be done AFTER content-based height resolution (Phase 2.5) because
+    // the initial sizing pass (Phase 1) applied min/max to a pre-layout guess, not the
+    // actual content height.
+    if let Some(id) = dom_id {
+        let constrained_height = crate::solver3::sizing::apply_height_constraints(
+            ctx.styled_dom,
+            id,
+            &styled_node_state,
+            final_used_size.height,
+            containing_block_size.height,
+            &box_props,
+        );
+        final_used_size.height = constrained_height;
+    }
+
     // Phase 3: Scrollbar handling
     // Anonymous boxes don't have scrollbars
     let skip_scrollbar_check = ctx.fragmentation_context.is_some();
@@ -2100,15 +2120,10 @@ fn should_use_content_height(css_height: &MultiValue<LayoutHeight>) -> bool {
 
 /// Applies content-based height sizing to a node
 ///
-/// **Note**: This function respects min-height/max-height constraints from Phase 1.
-///
-/// According to CSS 2.2 § 10.7, when height is 'auto', the final height must be
-/// max(min_height, min(content_height, max_height)).
-///
-/// The `used_size` parameter already contains the size constrained by
-/// min-height/max-height from the initial sizing pass. We must take the
-/// maximum of this constrained size and the new content-based size to ensure
-/// min-height is not lost.
+/// Per CSS 2.2 § 10.6.3, when height is 'auto', the used height is determined
+/// by the content. This function computes the border-box height from the content
+/// size. Min/max height constraints (§10.7) are applied separately by the caller.
+// +spec:block-formatting-context-p044 - §10.7: tentative auto height from content (before min/max clamping)
 fn apply_content_based_height(
     mut used_size: LogicalSize,
     content_size: LogicalSize,
@@ -2120,15 +2135,9 @@ fn apply_content_based_height(
     let main_axis_padding_border =
         node_props.padding.main_sum(writing_mode) + node_props.border.main_sum(writing_mode);
 
-    // CRITICAL: 'old_main_size' holds the size constrained by min-height/max-height from Phase 1
-    let old_main_size = used_size.main(writing_mode);
     let new_main_size = content_size.main(writing_mode) + main_axis_padding_border;
 
-    // Final size = max(min_height_constrained_size, content_size)
-    // This ensures that min-height is respected even when content is smaller
-    let final_main_size = old_main_size.max(new_main_size);
-
-    used_size = used_size.with_main(writing_mode, final_main_size);
+    used_size = used_size.with_main(writing_mode, new_main_size);
 
     used_size
 }

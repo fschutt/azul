@@ -1206,6 +1206,7 @@ pub fn calculate_used_size_for_node(
         LayoutHeight::Calc(_) => intrinsic.max_content_height, // TODO: resolve calc
     };
 
+    // +spec:block-formatting-context-p044 - §10.7: apply min/max height constraints to tentative height
     // +spec:block-formatting-context-p046 - §10.6: tentative height then constrained by min/max
     // Step 3: Apply min/max constraints (CSS 2.2 § 10.4 and § 10.7)
     // "The tentative used width is calculated (without 'min-width' and 'max-width')
@@ -1384,7 +1385,8 @@ fn apply_width_constraints(
 
 /// Apply min-height and max-height constraints to tentative height
 /// Per CSS 2.2 § 10.7: min-height overrides max-height if min > max
-fn apply_height_constraints(
+// +spec:block-formatting-context-p044 - §10.7 min/max height clamping algorithm
+pub(crate) fn apply_height_constraints(
     styled_dom: &StyledDom,
     id: NodeId,
     node_state: &StyledNodeState,

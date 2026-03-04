@@ -2435,6 +2435,7 @@ fn layout_ifc<T: ParsedFontTrait>(
         }
 
         // Extract the overall size and baseline for the IFC root.
+        // +spec:block-formatting-context-p047 - §10.6.7: inline-level children auto height = top of topmost line box to bottom of bottommost line box
         output.overflow_size = LogicalSize::new(frag_bounds.width, frag_bounds.height);
         output.baseline = main_frag.last_baseline();
         node.baseline = output.baseline;
