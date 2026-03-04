@@ -2488,6 +2488,7 @@ pub fn translate_taffy_point_back(point: taffy::Point<f32>) -> LogicalPosition {
 /// This is critical for correct float interaction: normal blocks should overlap floats
 /// (not shrink around them), while their inline content wraps around floats.
 fn establishes_new_bfc<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, node: &LayoutNode) -> bool {
+    // +spec:block-formatting-context-p011 - anonymous table wrapper establishes a BFC (CSS 2.2 § 17.4)
     // +spec:block-formatting-context-p013 - table wrapper box establishes a BFC (CSS 2.2 § 17.4)
     // Anonymous table wrapper boxes have no dom_node_id but must still establish BFC
     if node.anonymous_type == Some(crate::solver3::layout_tree::AnonymousBoxType::TableWrapper) {
@@ -2549,6 +2550,7 @@ fn establishes_new_bfc<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, node: &La
         return true;
     }
 
+    // +spec:block-formatting-context-p011 - table containers establish BFC (CSS 2.2 § 17.4)
     // +spec:block-formatting-context-p012 - table wrapper box establishes a BFC (CSS 2.2 § 17.4)
     // +spec:block-formatting-context-p015 - table wrapper box establishes a BFC (CSS 2.2 § 17.4)
     // 6. Table, Flex, and Grid containers establish BFC (via FormattingContext)
@@ -3065,6 +3067,7 @@ struct TableLayoutContext {
     border_collapse: StyleBorderCollapse,
     /// Border spacing (only used when border_collapse is Separate)
     border_spacing: LayoutBorderSpacing,
+    // +spec:block-formatting-context-p012 - caption boxes contained in table wrapper (CSS 2.2 § 17.4)
     /// CSS 2.2 Section 17.4: Index of table-caption child, if any
     caption_index: Option<usize>,
     /// CSS 2.2 Section 17.6: Rows with visibility:collapse (dynamic effects)
