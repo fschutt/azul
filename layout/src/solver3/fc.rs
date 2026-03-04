@@ -692,10 +692,10 @@ fn position_float(
         if available_width >= total_cross {
             // Found space that fits
             if float_type == LayoutFloat::Left {
-                // Position at line-left (avail_start)
+                // +spec:block-formatting-context-p043 - left outer edge of left float may not be to the left of containing block left edge
                 break avail_start + margin.cross_start(wm);
             } else {
-                // Position at line-right (avail_end - size)
+                // +spec:block-formatting-context-p043 - analogous rule: right outer edge of right float may not exceed containing block right edge
                 break avail_end - total_cross + margin.cross_start(wm);
             }
         }
@@ -715,11 +715,11 @@ fn position_float(
         if let Some(next) = next_main {
             main_start = next;
         } else {
-            // No overlapping floats found, use current position anyway
+            // +spec:block-formatting-context-p043 - no overlapping floats; clamp to containing block edges
             if float_type == LayoutFloat::Left {
-                break avail_start + margin.cross_start(wm);
+                break avail_start.max(0.0) + margin.cross_start(wm);
             } else {
-                break avail_end - total_cross + margin.cross_start(wm);
+                break (avail_end.min(bfc_cross_size) - total_cross).max(0.0) + margin.cross_start(wm);
             }
         }
     };
@@ -903,6 +903,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             let child_dom_id = child_node.dom_node_id;
 
             // +spec:block-formatting-context-p035 - § 9.1: positioning scheme (absolute) removes element from normal flow
+            // +spec:block-formatting-context-p042 - § 9.3: out-of-flow elements (absolute/fixed) skipped during normal flow layout
             // Skip absolutely/fixed positioned children — they're laid out separately
             let position_type = get_position_type(ctx.styled_dom, child_dom_id);
             if position_type == LayoutPosition::Absolute || position_type == LayoutPosition::Fixed {
@@ -974,6 +975,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         let child_node = tree.get(child_index).ok_or(LayoutError::InvalidTree)?;
         let child_dom_id = child_node.dom_node_id;
 
+        // +spec:block-formatting-context-p043 - float only applies to non-absolutely-positioned elements
         let position_type = get_position_type(ctx.styled_dom, child_dom_id);
         if position_type == LayoutPosition::Absolute || position_type == LayoutPosition::Fixed {
             continue;
@@ -2541,6 +2543,7 @@ fn establishes_new_bfc<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, node: &La
     let node_state = &ctx.styled_dom.styled_nodes.as_container()[dom_id].styled_node_state;
 
     // +spec:block-formatting-context-p026 - out-of-flow: floated boxes (via float) are out-of-flow and establish BFC
+    // +spec:block-formatting-context-p042 - § 9.3: floated element is out-of-flow (laid out per normal flow then shifted left/right)
     // 1. Floats establish BFC
     let float_val = get_float(ctx.styled_dom, dom_id, node_state);
     if matches!(
@@ -2856,6 +2859,7 @@ fn translate_to_text3_constraints<'a, T: ParsedFontTrait>(
 
     let overflow_behaviour = get_overflow_x(styled_dom, id, node_state).unwrap_or_default();
 
+    // +spec:block-formatting-context-p039 - vertical-align property retrieval for inline elements
     // Get vertical-align from CSS property cache (defaults to Baseline per CSS spec)
     let vertical_align = match get_vertical_align_property(styled_dom, id, node_state) {
         MultiValue::Exact(v) => v,
@@ -5420,7 +5424,9 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
                 tree.get_mut(child_index).unwrap().used_size = Some(final_size);
 
                 // +spec:block-formatting-context-p022 - inline-block baseline: use last line box
-                // baseline unless overflow \!= visible or no in-flow line boxes
+                // +spec:block-formatting-context-p039 - inline-block baseline per § 10.8.1:
+                // baseline of last in-flow line box, or bottom margin edge if overflow != visible
+                // or no in-flow line boxes
                 let overflow_x = get_overflow_x(ctx.styled_dom, dom_id, &styled_node_state);
                 let overflow_y = get_overflow_y(ctx.styled_dom, dom_id, &styled_node_state);
                 let overflow_not_visible = \!matches\!(
@@ -5836,7 +5842,7 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
             // Update the node in the tree with its now-known used size.
             tree.get_mut(child_index).unwrap().used_size = Some(final_size);
 
-            // +spec:block-formatting-context-p022 - inline-block baseline: use last line box
+            // +spec:block-formatting-context-p039 - inline-block baseline per § 10.8.1            // +spec:block-formatting-context-p022 - inline-block baseline: use last line box
             // baseline unless overflow \!= visible or no in-flow line boxes (CSS 2.2 § 10.8.1)
             //
             // `layout_result.output.baseline` returns the Y-position of the baseline measured
