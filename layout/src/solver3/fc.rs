@@ -456,6 +456,7 @@ fn layout_flex_grid<T: ParsedFontTrait>(
 ) -> Result<BfcLayoutResult> {
     // +spec:box-model-p037 - §9.2 line-sizing: available space for flex layout derived from containing block minus container's margin/border/padding (already subtracted in sizing.rs)
     // +spec:box-model-p045 - §9.2 line-length: "if that dimension of the flex container's content box is a definite size, use that; otherwise subtract margin, border, padding"
+    // +spec:box-model-p047 - §9.2 line-sizing: available space passed to Taffy; definite container size used directly, otherwise margin/border/padding already subtracted
     // Available space comes directly from constraints - margins are handled by Taffy
     let available_space = TaffySize {
         width: AvailableSpace::Definite(constraints.available_size.width),

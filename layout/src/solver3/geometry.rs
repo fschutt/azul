@@ -10,6 +10,7 @@ use azul_css::props::{
 };
 
 // +spec:box-model-p046 - css-sizing-3 references: "content box" and "border box" terms defined by css-display-3
+// +spec:box-model-p049 - css-sizing-3 index: "border box" and "content box" terms from css-box-4
 /// Represents the CSS `box-sizing` property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BoxSizing {
@@ -230,6 +231,7 @@ impl ResolutionParams {
 // +spec:box-model-p002 - §8.1: box has optional surrounding padding, border, and margin areas
 // +spec:box-model-p006 - §8.1: each box has content area and optional surrounding padding, border, margin areas
 // +spec:box-model-p046 - css-sizing-3 references: "margin", "margin properties", "padding", "padding properties" from css-box-4
+// +spec:box-model-p049 - css-sizing-3 index: "margin", "margin properties", "padding", "padding properties" from css-box-4
 /// Box properties with unresolved CSS values.
 ///
 /// This stores the raw CSS values as parsed, deferring resolution until
@@ -270,6 +272,7 @@ pub struct MarginAuto {
 // +spec:box-model-p002 - §8.1: resolved content-box, padding-box, border-box, margin-box (four concentric rectangles)
 // +spec:box-model-p003 - content/padding/border/margin box layers: margin surrounds border, border surrounds padding, padding surrounds content
 // +spec:box-model-p006 - §8.1: perimeter of each of the four areas is an "edge"; each box has four edges
+// +spec:box-model-p049 - css-sizing-3 index: "border" from css-backgrounds-3; "border box", "content box", "margin", "padding" from css-box-4
 /// A fully resolved representation of a node's box model properties.
 ///
 /// All values are in pixels. This is the result of resolving `UnresolvedBoxProps`
@@ -291,6 +294,7 @@ impl ResolvedBoxProps {
     // +spec:box-model-p003 - content edge = border-box minus padding and border; if padding/border is 0, edges coincide
     // +spec:box-model-p006 - §8.1: content edge (inner edge) = perimeter of content area
     // +spec:box-model-p009 - §10.1: content edge used for containing block of relative/static elements
+    // +spec:box-model-p045 - §9.2 line-length: content-box size = border-box minus padding minus border (used to determine definite content-box size for flex available space)
     /// Calculates the inner content-box size from an outer border-box size,
     /// correctly accounting for the specified writing mode.
     pub fn inner_size(&self, outer_size: LogicalSize, wm: LayoutWritingMode) -> LogicalSize {

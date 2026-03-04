@@ -1547,6 +1547,7 @@ pub struct InlineBorderInfo {
     /// True if this is the last fragment of the inline box (draw right border/padding/margin in LTR)
     pub is_last_fragment: bool,
     // +spec:box-model-p029 - §8.6: in RTL, first fragment has right edge, last fragment has left edge
+    // +spec:box-model-p039 - §8.6: direction flag for visual-order rendering of inline box edges
     /// True if the element's direction is RTL (swaps which fragment gets which physical edge)
     pub is_rtl: bool,
 }
@@ -1593,6 +1594,7 @@ impl InlineBorderInfo {
     // +spec:box-model-p020 - §9.4.2: suppress left border/padding at split if not first fragment
     // +spec:box-model-p029 - §8.6: in RTL, left edge belongs to last fragment, not first
     // +spec:box-model-p033 - §9.4.2: horizontal borders and padding respected between inline boxes
+    // +spec:box-model-p039 - §8.6: render margins/borders/padding in visual order (not logical)
     /// Total left inset (border + padding), suppressed at split points per CSS 2.2 §9.4.2
     /// In LTR: left edge is drawn on first fragment. In RTL: left edge is drawn on last fragment.
     pub fn left_inset(&self) -> f32 {
@@ -1601,6 +1603,7 @@ impl InlineBorderInfo {
     }
     // +spec:box-model-p020 - §9.4.2: suppress right border/padding at split if not last fragment
     // +spec:box-model-p029 - §8.6: in RTL, right edge belongs to first fragment, not last
+    // +spec:box-model-p039 - §8.6: render margins/borders/padding in visual order (not logical)
     /// Total right inset (border + padding), suppressed at split points per CSS 2.2 §9.4.2
     /// In LTR: right edge is drawn on last fragment. In RTL: right edge is drawn on first fragment.
     pub fn right_inset(&self) -> f32 {

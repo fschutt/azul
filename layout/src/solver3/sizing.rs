@@ -1088,6 +1088,7 @@ pub fn calculate_used_size_for_node(
             // shrink-to-fit = min(max(preferred minimum width, available width), preferred width)
             if float_prop != LayoutFloat::None {
                 // +spec:box-model-p035 - available width = CB width - margins - borders - padding
+                // +spec:box-model-p047 - §9.2 line-sizing example: floated auto-sized flex container available width = CB width minus container's margin, border, padding in horizontal dimension
                 let available_width = (containing_block_size.width
                     - _box_props.margin.left
                     - _box_props.margin.right
@@ -1115,6 +1116,7 @@ pub fn calculate_used_size_for_node(
                     // +spec:box-model-p021 - §10.3.3 constraint: margin-left + border-left + padding-left + width + padding-right + border-right + margin-right = containing block width (solved for width when width is auto)
                     // +spec:box-model-p037 - §9.2 line-sizing: flex container available width = containing block width minus flex container margin, border, padding in horizontal dimension
                     // +spec:box-model-p045 - §9.2 line-length: "subtract the flex container's margin, border, and padding from the space available to the flex container in that dimension"
+                    // +spec:box-model-p047 - §9.2 line-sizing: for auto-sized flex container, available space = containing block minus container's margin, border, padding
                     //
                     // Note: Flex/Grid CONTAINERS behave like blocks for sizing purposes.
                     // Flex/Grid ITEMS have different sizing, but that's handled by Taffy

@@ -1706,6 +1706,7 @@ pub fn get_inline_border_info(
     // is_first/last_fragment default to true (unsplit). The text layout engine
     // should set these to false at split points where the inline box wraps.
     // +spec:box-model-p029 - §8.6: detect RTL direction so fragment edge logic is correct
+    // +spec:box-model-p039 - §8.6: detect direction for visual-order border/padding rendering in bidi
     let is_rtl = matches!(
         get_direction_property(styled_dom, node_id, node_state),
         MultiValue::Exact(StyleDirection::Rtl)
