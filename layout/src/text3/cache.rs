@@ -6837,6 +6837,7 @@ pub fn position_one_line<T: ParsedFontTrait>(
             .map(|item| get_item_measure(item, is_vertical))
             .sum();
 
+        // +spec:containing-block-p037 - §6.1 text-align: alignment is w.r.t. line box start/end sides, NOT viewport or containing block
         // 3. Calculate alignment offset *within this segment*.
         let remaining_space = segment.width - final_segment_width;
 

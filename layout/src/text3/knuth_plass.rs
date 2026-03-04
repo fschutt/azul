@@ -422,6 +422,7 @@ fn position_lines_from_breaks(
                             .count() as f32)
         };
 
+        // +spec:containing-block-p037 - §6.1 text-align: alignment is w.r.t. line box start/end sides, NOT viewport or containing block
         // Resolve the physical alignment here, inside the function,
         // just like in position_one_line
         let physical_align = match (constraints.text_align, base_direction) {
