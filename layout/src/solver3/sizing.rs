@@ -1435,6 +1435,9 @@ pub fn calculate_used_size_for_node(
 /// Apply min-width and max-width constraints to tentative width
 /// Per CSS 2.2 § 10.4: min-width overrides max-width if min > max
 // +spec:height-calculation-p039 - §10.4: min-width/max-width constraint application
+// +spec:height-calculation-p043 - §10.4: simple min/max clamping for non-replaced elements;
+// TODO: the §10.4 constraint violation table for replaced elements with intrinsic ratios
+// (10 cases coordinating width+height while preserving aspect ratio) is not yet implemented
 fn apply_width_constraints(
     styled_dom: &StyledDom,
     id: NodeId,
@@ -1535,6 +1538,7 @@ fn apply_width_constraints(
 
 /// Apply min-height and max-height constraints to tentative height
 /// Per CSS 2.2 § 10.7: min-height overrides max-height if min > max
+// +spec:height-calculation-p039 - §10.7: min-height/max-height constraint application
 // +spec:block-formatting-context-p044 - §10.7 min/max height clamping algorithm
 // +spec:height-calculation-p002 - §10.5: negative values for height are illegal (clamped to 0 via min_height default of 0)
 // +spec:height-calculation-p003 - §10.7: min-height/max-height constrain box heights; percentage resolved against CB height; min-height initial=0, max-height initial=none

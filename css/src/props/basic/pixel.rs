@@ -252,6 +252,7 @@ pub enum PropertyContext {
     /// Resolving for the font-size property itself (em refers to parent)
     FontSize,
     /// Resolving for margin properties (% refers to containing block width)
+    // +spec:height-calculation-p042 - §8.3: margin percentages refer to width of containing block
     Margin,
     /// Resolving for padding properties (% refers to containing block width)
     Padding,
