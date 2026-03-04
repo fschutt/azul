@@ -198,6 +198,7 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
         // +spec:containing-block-p025 - §10.6.2: inline replaced element fallback 2:1 ratio, height<=150px, width<=device width
         // +spec:height-calculation-p006 - §10.6.2: replaced element fallback 2:1 ratio, height<=150px, width<=device width
         // +spec:height-calculation-p005 - §10.6.2: replaced elements with intrinsic height use that as used height
+        // +spec:height-calculation-p010 - §10.6.5: abs-pos replaced elements use inline replaced height rules (§10.6.2)
         // VirtualViews are replaced elements with a default intrinsic size of 300x150px
         // (same as virtualized view elements)
         if let Some(dom_id) = node.dom_node_id {
@@ -216,6 +217,7 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
             // +spec:block-formatting-context-p046 - §10.6.2: replaced elements use intrinsic height
             // +spec:box-model-p004 - §10.6.2: if element has intrinsic height, use that as used height
             // +spec:containing-block-p025 - §10.6.2: if element has intrinsic height, that is the used height
+            // +spec:height-calculation-p010 - §10.6.5: abs-pos replaced element height from intrinsic size (same as inline replaced §10.6.2)
             // +spec:containing-block-p031 - §5.1 css-sizing-3: replaced element with aspect ratio but no intrinsic size uses initial CB inline size
             // +spec:containing-block-p044 - css-sizing-3 references "initial containing block" (from css-display-3) for fallback sizing
             // +spec:containing-block-p049 - css-sizing-3 index: "initial containing block" term defined by css-display-3, used for replaced element fallback
@@ -1244,6 +1246,7 @@ pub fn calculate_used_size_for_node(
         // +spec:containing-block-p025 - §10.6.2/§10.6.3: auto height resolved from intrinsic height (replaced) or content (block non-replaced)
         // +spec:height-calculation-p002 - §10.5: auto height depends on values of other properties
         // +spec:height-calculation-p003 - §10.6.6: if height is auto, height depends on element's descendants per §10.6.7
+        // +spec:height-calculation-p012 - §10.6.3: if height is auto, height depends on block-level children and padding/borders
         // +spec:height-calculation-p006 - §10.6.2: auto height for replaced elements uses intrinsic height; §10.6.3: auto height for block non-replaced uses content height
         LayoutHeight::Auto => {
             // For 'auto' height, we initially use the intrinsic content height.

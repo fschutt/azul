@@ -2286,6 +2286,7 @@ fn layout_bfc<T: ParsedFontTrait>(
     // Sibling margins are *between* boxes (part of layout), not *outside* boxes
     // (like escaped margins).
 
+    // +spec:height-calculation-p008 - §10.6: auto height for block-level non-replaced (§10.6.3/§10.6.7) differs from inline/float/abspos/replaced
     // +spec:height-calculation-p003 - §10.6.7: block-level children auto height = top margin-edge of topmost to bottom margin-edge of bottommost block-level child; abspos children ignored, relpos considered without offset
     // +spec:block-formatting-context-p045 - §10.5: content-box height for auto-height BFC containers
     // +spec:block-formatting-context-p046 - §10.6.3: block-level non-replaced auto height = bottom edge of last in-flow child
@@ -2640,6 +2641,7 @@ fn layout_ifc<T: ParsedFontTrait>(
         }
 
         // Extract the overall size and baseline for the IFC root.
+        // +spec:height-calculation-p008 - §10.6: auto height for inline-level children (§10.6.7) uses line box extents
         // +spec:block-formatting-context-p047 - §10.6.7: inline-level children auto height = top of topmost line box to bottom of bottommost line box
         output.overflow_size = LogicalSize::new(frag_bounds.width, frag_bounds.height);
         output.baseline = main_frag.last_baseline();

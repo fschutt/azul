@@ -1782,6 +1782,7 @@ pub fn calculate_layout_for_subtree<T: ParsedFontTrait>(
             || matches!(ov_y, MultiValue::Exact(LayoutOverflow::Scroll) | MultiValue::Exact(LayoutOverflow::Auto))
     });
 
+    // +spec:height-calculation-p012 - §10.6.3: if height is auto, height depends on block-level children and padding/borders
     // +spec:block-formatting-context-p046 - §10.6.3: block-level non-replaced auto height determined by content
     // +spec:block-formatting-context-p047 - §10.6.7: auto heights for BFC roots use content-based height
     if should_use_content_height(&css_height) {
