@@ -98,6 +98,7 @@ use crate::{
 /// Margins, borders, and padding are NOT subtracted from the base for percentage
 /// resolution in content-box sizing. They may cause overflow if the total exceeds
 /// the containing block width.
+// +spec:containing-block-p018 - §10.2: percentage width calculated with respect to width of generated box's containing block
 pub fn resolve_percentage_with_box_model(
     containing_block_dimension: f32,
     percentage: f32,
@@ -1078,6 +1079,7 @@ pub fn calculate_used_size_for_node(
     let display = get_display_property(styled_dom, Some(id));
     let float_prop = get_float(styled_dom, id, node_state).unwrap_or(LayoutFloat::None);
 
+    // +spec:containing-block-p018 - §10.2: width property specifies content width; percentages refer to containing block width (padding box for abs-pos per §10.3 note)
     // Step 1: Resolve the CSS `width` property into a concrete pixel value.
     // Percentage values for `width` are resolved against the containing block's width.
     let resolved_width = match css_width.unwrap_or_default() {

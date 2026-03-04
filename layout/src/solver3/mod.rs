@@ -681,6 +681,7 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
     }
 
     // +spec:block-formatting-context-p017 - normal flow includes relative positioning of block-level and inline-level boxes
+    // +spec:containing-block-p022 - §9.8.4: relative positioning applied first so relatively positioned boxes serve as CB for absolutely positioned descendants
     // --- Step 3: Adjust Relatively Positioned Elements ---
     // This must be done BEFORE positioning out-of-flow elements, because
     // relatively positioned elements establish containing blocks for their
