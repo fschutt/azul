@@ -97,6 +97,7 @@ pub enum ComputeMode {
 /// Definite measurements of the same node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvailableWidthType {
+    // +spec:containing-block-p041 - css-sizing-3 §2: definite size = determined without layout (length, percentage resolved against definite, or initial CB size)
     /// A definite pixel value (or percentage resolved to pixels).
     Definite,
     /// Shrink-to-fit: the smallest size that doesn't cause overflow.

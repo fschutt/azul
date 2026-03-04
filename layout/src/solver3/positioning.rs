@@ -514,6 +514,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 // +spec:containing-block-p021 - §10.1 example: abspos CB = nearest positioned ancestor; if none, initial CB
 // +spec:containing-block-p022 - §9.8.4: containing block for a positioned box is established by the nearest positioned ancestor (or, if none exists, the initial containing block)
 // +spec:containing-block-p030 - §10.1 example: positioning an element makes its CB the nearest positioned ancestor (e.g., positioning "em1" makes its CB "div1")
+// +spec:containing-block-p041 - css-sizing-3 §2: the size of the containing block of an absolutely positioned element is always definite with respect to that element
 fn find_absolute_containing_block_rect(
     tree: &LayoutTree,
     node_index: usize,
