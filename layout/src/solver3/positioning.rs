@@ -371,6 +371,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
         let node = &tree.nodes[node_index];
         let position_type = get_position_type(ctx.styled_dom, node.dom_node_id);
 
+        // +spec:containing-block-p023 - §9.3: position:static is normal flow, top/right/bottom/left do not apply (skipped here)
         // Early continue for non-relative positioning
         if position_type != LayoutPosition::Relative {
             continue;
