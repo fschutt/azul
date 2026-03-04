@@ -251,6 +251,7 @@ impl FloatingContext {
         self.floats.push(FloatBox { kind, rect, margin });
     }
 
+    // +spec:floats-p041 - §9.5: line boxes to the right of a float are shortened due to float's presence, resume normal width after the float
     // +spec:floats-p037 - §9.8.3: line boxes to the left of the float are shortened; remaining text flows into them
     // +spec:floats-p025 - §9.8.3: line boxes to the left of a right float are shortened; remaining text flows into them
     // +spec:floats-p023 - §9.8.3: line boxes to the left of a right float are shortened, remaining text flows into them
@@ -281,6 +282,7 @@ impl FloatingContext {
             let float_main_end = float_main_start + float.rect.size.main(wm)
                 + float.margin.main_start(wm) + float.margin.main_end(wm);
 
+            // +spec:floats-p041 - §9.5: overlap check ensures line boxes resume normal width after the float (no overlap = full containing block width)
             // +spec:block-formatting-context-p016 - float overlap check uses float margin box bounds
             // Check for overlap on the main axis.
             if main_end > float_main_start && main_start < float_main_end {
