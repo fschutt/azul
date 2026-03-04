@@ -805,6 +805,7 @@ impl LayoutTree {
     }
 }
 
+// +spec:display-property-p007 - CSS2§9.1: each element generates zero or more boxes according to the box model
 /// Generate layout tree from styled DOM with proper anonymous box generation
 pub fn generate_layout_tree<T: ParsedFontTrait>(
     ctx: &mut LayoutContext<'_, T>,
@@ -894,6 +895,7 @@ impl LayoutTreeBuilder {
             // should generate a table wrapper box that becomes the flex item; caption contents
             // contribute to wrapper's min/max-content sizes; flex longhands apply to inner table box
             _ => {
+                // +spec:display-property-p007 - display:none generates zero boxes (CSS2§9.1)
                 // Filter out display: none children - they don't participate in layout
                 // ALSO filter out whitespace-only text nodes for Flex/Grid/etc containers
                 // to prevent them from becoming unwanted anonymous items.
@@ -2036,6 +2038,7 @@ fn establishes_new_block_formatting_context(styled_dom: &StyledDom, node_id: Nod
 }
 
 /// The logic now correctly identifies all BFC roots.
+// +spec:display-property-p007 - CSS2§9.1: positioning scheme (normal flow, floats, absolute) governs box layout
 // +spec:containing-block-p046 - css-display-3 glossary: "formatting context" = layout system (BFC, IFC, table, flex, grid) in which boxes are laid out
 fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> FormattingContext {
     // Special case: Text nodes should be treated as inline content.
