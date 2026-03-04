@@ -2091,6 +2091,7 @@ fn layout_bfc<T: ParsedFontTrait>(
     // Sibling margins are *between* boxes (part of layout), not *outside* boxes
     // (like escaped margins).
 
+    // +spec:block-formatting-context-p045 - §10.5: content-box height for auto-height BFC containers
     let content_box_height = main_pen - total_escaped_top_margin;
     output.overflow_size =
         LogicalSize::from_main_cross(content_box_height, max_cross_size, writing_mode);
