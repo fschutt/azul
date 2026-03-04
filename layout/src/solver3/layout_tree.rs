@@ -2204,6 +2204,7 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
             let position = get_position(styled_dom, node_id, node_state);
 
             if \!float.is_none() || position.is_absolute_or_fixed() {
+                // +spec:floats-p039 - §9.7: when position is absolute/fixed, float computes to none and display is set per blockification table
                 return match specified {
                     // +spec:display-property-p008 - inline-grid blockifies to grid
                     // +spec:display-property-p047 - inline-grid floated/abs-positioned computes to grid (CSS Grid 5.1 table amendment)

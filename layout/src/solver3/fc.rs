@@ -811,7 +811,8 @@ fn position_float(
         } else {
             // +spec:block-formatting-context-p043 - no overlapping floats; clamp to containing block edges
             // +spec:floats-p030 - §9.5.1: clamp float to containing block edges (fallback when no overlapping floats)
-            // +spec:floats-p040 - §9.5.1: float placed as far left/right as possible; allowed to overflow at opposite edge            if float_type == LayoutFloat::Left {
+            // +spec:floats-p040 - §9.5.1: float placed as far left/right as possible; allowed to overflow at opposite edge
+            if float_type == LayoutFloat::Left {
                 break avail_start.max(0.0) + margin.cross_start(wm);
             } else {
                 break (avail_end.min(bfc_cross_size) - total_cross).max(0.0) + margin.cross_start(wm);
