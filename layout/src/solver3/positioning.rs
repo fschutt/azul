@@ -183,6 +183,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             // +spec:containing-block-p013 - §9.6.1: fixed positioning CB is established by the viewport
             // +spec:containing-block-p023 - §9.3: position:fixed is fixed with respect to viewport (does not move when scrolled)
             // +spec:containing-block-p027 - §9.6.1: for fixed positioned box, CB is established by the viewport
+            // +spec:containing-block-p025 - §10.6.4: for fixed positioned elements, the containing block is the initial containing block
             let containing_block_rect = if position_type == LayoutPosition::Fixed {
                 viewport
             } else {
@@ -249,6 +250,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
 
             let mut final_pos = LogicalPosition::zero();
 
+            // +spec:containing-block-p026 - §10.6.4: vertical constraint for absolutely positioned non-replaced elements (top + margins + borders + padding + height + bottom = CB height)
             // +spec:block-formatting-context-p050 - §10.6.4: vertical constraint for absolutely positioned, non-replaced elements
             // +spec:box-model-p022 - §10.6.4 constraint: top + margin-top + border-top-width + padding-top + height + padding-bottom + border-bottom-width + margin-bottom + bottom = CB height
             // Constraint: top + margin_top + border_box_height + margin_bottom + bottom = CB_height

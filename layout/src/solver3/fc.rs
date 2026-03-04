@@ -917,6 +917,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             // +spec:block-formatting-context-p035 - § 9.1: positioning scheme (absolute) removes element from normal flow
             // +spec:containing-block-p023 - §9.3: absolutely positioned boxes taken out of normal flow, have no impact on layout of later siblings
             // +spec:block-formatting-context-p042 - § 9.3: out-of-flow elements (absolute/fixed) skipped during normal flow layout
+            // +spec:containing-block-p027 - §9.6: absolutely positioned box removed from normal flow entirely (no impact on later siblings)
             // Skip absolutely/fixed positioned children — they're laid out separately
             let position_type = get_position_type(ctx.styled_dom, child_dom_id);
             if position_type == LayoutPosition::Absolute || position_type == LayoutPosition::Fixed {

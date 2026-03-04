@@ -192,6 +192,7 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
 
         // +spec:block-formatting-context-p046 - §10.6.2: replaced elements use intrinsic height (fallback 150px per spec)
         // +spec:box-model-p004 - §10.6.2: replaced element fallback: 2:1 ratio, height<=150px (300x150 default)
+        // +spec:containing-block-p025 - §10.6.2: inline replaced element fallback 2:1 ratio, height<=150px, width<=device width
         // VirtualViews are replaced elements with a default intrinsic size of 300x150px
         // (same as virtualized view elements)
         if let Some(dom_id) = node.dom_node_id {
@@ -209,6 +210,7 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
             
             // +spec:block-formatting-context-p046 - §10.6.2: replaced elements use intrinsic height
             // +spec:box-model-p004 - §10.6.2: if element has intrinsic height, use that as used height
+            // +spec:containing-block-p025 - §10.6.2: if element has intrinsic height, that is the used height
             // Images are replaced elements - get intrinsic size from the ImageRef
             if let NodeType::Image(image_ref) = node_data.get_node_type() {
                 let size = image_ref.get_size();
@@ -1192,6 +1194,7 @@ pub fn calculate_used_size_for_node(
     let resolved_height = match css_height.unwrap_or_default() {
         // +spec:block-formatting-context-p046 - §10.6.2/§10.6.3: auto height uses intrinsic/content height
         // +spec:box-model-p004 - §10.6.2: auto height for replaced elements uses intrinsic height; §10.6.3: auto height for block non-replaced depends on content
+        // +spec:containing-block-p025 - §10.6.2/§10.6.3: auto height resolved from intrinsic height (replaced) or content (block non-replaced)
         LayoutHeight::Auto => {
             // For 'auto' height, we initially use the intrinsic content height.
             // For block containers, this will be updated later in the layout process
