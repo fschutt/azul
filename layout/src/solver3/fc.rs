@@ -155,6 +155,7 @@ pub struct LayoutConstraints<'a> {
     pub text_align: TextAlign,
     /// The size of the containing block (parent's content box).
     /// This is used for resolving percentage-based sizes and as parent_size for Taffy.
+    // +spec:block-formatting-context-p024 - "containing block" term per CSS-DISPLAY-4/CSS-BOX-4 definitions
     pub containing_block_size: LogicalSize,
     /// The semantic type of the available width constraint.
     ///
@@ -356,6 +357,7 @@ pub struct LayoutResult {
 /// - CSS Flexbox § 3: Flex formatting contexts
 /// - CSS Grid § 5: Grid formatting contexts
 // +spec:block-formatting-context-p025 - dispatches based on CSS-DISPLAY-4 terms: block formatting context, inline formatting context, display, flow layout
+// +spec:block-formatting-context-p024 - references CSS-DISPLAY-4 terms: block formatting context, block layout, block-level, containing block, in-flow, out-of-flow
 pub fn layout_formatting_context<T: ParsedFontTrait>(
     ctx: &mut LayoutContext<'_, T>,
     tree: &mut LayoutTree,
@@ -2575,6 +2577,47 @@ fn establishes_new_bfc<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, node: &La
 
     // Normal flow block boxes do NOT establish BFC
     false
+}
+
+// +spec:block-formatting-context-p020 - block-level replaced elements must not overlap float margin boxes
+/// CSS 2.2 § 9.5: "The border box of a table, a block-level replaced element, or an element
+/// in the normal flow that establishes a new block formatting context [...] must not overlap
+/// the margin box of any floats in the same block formatting context as the element itself."
+///
+/// This function checks whether a node is a block-level replaced element (img, video, canvas,
+/// object, embed, audio, input, textarea, select). Such elements receive the same
+/// float-avoidance treatment as BFC-establishing elements.
+fn is_block_level_replaced<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, node: &LayoutNode) -> bool {
+    let Some(dom_id) = node.dom_node_id else {
+        return false;
+    };
+
+    // Check display is block-level (block, list-item, etc. — not inline)
+    let display = get_display_property(ctx.styled_dom, Some(dom_id));
+    let is_block_level = matches!(
+        display,
+        MultiValue::Exact(LayoutDisplay::Block | LayoutDisplay::ListItem | LayoutDisplay::FlowRoot)
+    );
+
+    if !is_block_level {
+        return false;
+    }
+
+    // Check if the element is a replaced element
+    let node_data = &ctx.styled_dom.node_data.as_container()[dom_id];
+    matches!(
+        node_data.get_node_type(),
+        NodeType::Image(_)
+            | NodeType::Video
+            | NodeType::Canvas
+            | NodeType::Object
+            | NodeType::Embed
+            | NodeType::Audio
+            | NodeType::Input
+            | NodeType::TextArea
+            | NodeType::Select
+            | NodeType::VirtualView
+    )
 }
 
 /// Translates solver3 layout constraints into the text3 engine's unified constraints.
