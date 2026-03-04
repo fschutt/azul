@@ -626,6 +626,7 @@ pub enum AnonymousBoxType {
     /// Anonymous box for a list item marker (bullet or number)
     /// DEPRECATED: Use PseudoElement::Marker instead
     ListItemMarker,
+    // +spec:box-model-p007 - CSS Flexbox §3: for flex items with display:table, the table wrapper box becomes the flex item
     /// Anonymous table wrapper
     TableWrapper,
     /// Anonymous table row group (tbody)

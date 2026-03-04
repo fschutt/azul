@@ -429,6 +429,9 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
 
 // Flex / grid layout (taffy Bridge)
 
+// +spec:box-model-p007 - CSS Flexbox substantive changes: flex layout delegated to Taffy
+// (handles table-as-flex-item wrapper, auto margins as zero for abspos static position,
+// intrinsic size clamping by min/max main size)
 /// Lays out a Flex or Grid formatting context using the Taffy layout engine.
 ///
 /// # CSS Spec References
@@ -3181,8 +3184,10 @@ struct TableLayoutContext {
     use_fixed_layout: bool,
     /// Computed height for each row
     row_heights: Vec<f32>,
+    // +spec:box-model-p010 - §17.6: border-collapse selects separated vs collapsing border model
     /// Border collapse mode
     border_collapse: StyleBorderCollapse,
+    // +spec:box-model-p010 - §17.6.1: border-spacing distance between adjoining cell borders (separated model)
     /// Border spacing (only used when border_collapse is Separate)
     border_spacing: LayoutBorderSpacing,
     // +spec:block-formatting-context-p012 - caption boxes contained in table wrapper (CSS 2.2 § 17.4)
@@ -3562,6 +3567,7 @@ fn get_table_layout_property<T: ParsedFontTrait>(
         .unwrap_or(LayoutTableLayout::Auto)
 }
 
+// +spec:box-model-p010 - §17.6: 'border-collapse' selects table border model (separate/collapse)
 /// Get the border-collapse property for a table node
 fn get_border_collapse_property<T: ParsedFontTrait>(
     ctx: &LayoutContext<'_, T>,
@@ -3587,6 +3593,7 @@ fn get_border_collapse_property<T: ParsedFontTrait>(
         .unwrap_or(StyleBorderCollapse::Separate)
 }
 
+// +spec:box-model-p010 - §17.6.1: border-spacing gives h/v distance between adjoining cell borders
 /// Get the border-spacing property for a table node
 fn get_border_spacing_property<T: ParsedFontTrait>(
     ctx: &LayoutContext<'_, T>,
@@ -3683,6 +3690,7 @@ fn is_visibility_collapsed<T: ParsedFontTrait>(
     false
 }
 
+// +spec:box-model-p010 - §17.6.1.1: empty-cells controls rendering in separated border model
 /// CSS 2.2 Section 17.6.1.1 - Borders and Backgrounds around empty cells
 ///
 /// In the separated borders model, the 'empty-cells' property controls the rendering of
@@ -3900,6 +3908,7 @@ pub fn layout_table_fc<T: ParsedFontTrait>(
         table_ctx.row_heights
     );
 
+    // +spec:box-model-p010 - §17.6.1: table width includes border-spacing (separated model)
     // Add border-spacing to table size if border-collapse is separate
     if table_ctx.border_collapse == StyleBorderCollapse::Separate {
         use get_element_font_size;
@@ -4956,6 +4965,7 @@ fn position_table_cells<T: ParsedFontTrait>(
 
     let mut positions = BTreeMap::new();
 
+    // +spec:box-model-p010 - §17.6.1: cell positioning uses border-spacing in separated model
     // Get border spacing values if border-collapse is separate
     let (h_spacing, v_spacing) = if table_ctx.border_collapse == StyleBorderCollapse::Separate {
         let styled_dom = ctx.styled_dom;

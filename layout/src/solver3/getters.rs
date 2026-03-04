@@ -3631,6 +3631,7 @@ get_css_property!(
     CssPropertyType::TableLayout
 );
 
+// +spec:box-model-p010 - §17.6: border-collapse getter (separate vs collapse model)
 get_css_property!(
     get_border_collapse,
     get_border_collapse,
@@ -3827,6 +3828,7 @@ pub fn get_hyphenation_language(
         .cloned()
 }
 
+// +spec:box-model-p010 - §17.6.1: border-spacing getter (h/v distance between cell borders)
 /// Get border-spacing property.
 pub fn get_border_spacing(
     styled_dom: &StyledDom,

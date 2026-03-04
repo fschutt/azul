@@ -125,6 +125,7 @@ impl UnresolvedMargin {
             // +spec:block-formatting-context-p045 - §10.6.2/10.6.3: auto margin-top/margin-bottom used value is 0
             // +spec:block-formatting-context-p046 - §10.6.2/§10.6.3: auto vertical margins resolve to 0
             // +spec:box-model-p004 - §10.6.2/§10.6.3: auto margin-top/margin-bottom used value is 0
+            // +spec:box-model-p007 - CSS Flexbox: auto margins treated as zero for abspos flex child static position
             UnresolvedMargin::Auto => 0.0, // Auto is handled separately in layout
             UnresolvedMargin::Length(pv) => pv.resolve_with_context(ctx, PropertyContext::Margin),
         }
@@ -278,6 +279,7 @@ pub struct ResolvedBoxProps {
 }
 
 impl ResolvedBoxProps {
+    // +spec:box-model-p009 - §10.1: content edge used for containing block of relative/static elements
     // +spec:box-model-p002 - §8.1: content edge defined by width/height; padding edge = content edge if padding is 0
     // +spec:box-model-p003 - content edge = border-box minus padding and border; if padding/border is 0, edges coincide
     // +spec:box-model-p006 - §8.1: content edge (inner edge) = perimeter of content area
