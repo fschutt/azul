@@ -5702,6 +5702,8 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
                             tentative,
                             constraints.containing_block_size.height,
                             &box_props,
+                            constraints.containing_block_height_definite,
+                            false, // inline-block elements are not absolutely positioned
                         )
                     }
                     _ => tentative_size.height,
@@ -6122,6 +6124,8 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
                         tentative,
                         constraints.containing_block_size.height,
                         &box_props,
+                        constraints.containing_block_height_definite,
+                        false, // inline-block elements are not absolutely positioned
                     )
                 }
                 // For explicit height, calculate_used_size_for_node already gave us the correct border-box height
@@ -6538,6 +6542,8 @@ fn collect_inline_span_recursive<T: ParsedFontTrait>(
                     tentative_height,
                     constraints.containing_block_size.height,
                     &child_node_bp.box_props,
+                    constraints.containing_block_height_definite,
+                    false, // inline-block elements are not absolutely positioned
                 );
                 drop(child_node_bp);
                 let final_size = LogicalSize::new(width, final_height);

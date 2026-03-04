@@ -167,6 +167,11 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
             return Ok(IntrinsicSizes::default());
         }
 
+        // +spec:height-calculation-p036 - css-sizing-3 §5.2.1: when computing intrinsic
+        // contributions, percentage-sized children have their percentage treated as auto
+        // (cyclic percentage resolution). The bottom-up intrinsic pass inherently does this
+        // because children's intrinsic sizes are computed from their own content, not from
+        // the parent's (yet-unknown) size. This breaks the cycle.
         // First, calculate children's intrinsic sizes
         let mut child_intrinsics = BTreeMap::new();
         let children = tree.children(node_index).to_vec();
@@ -1301,6 +1306,8 @@ pub fn calculate_used_size_for_node(
                             // content height), and this element is not absolutely positioned,
                             // the used height is calculated as if 'auto' was specified."
                             // +spec:height-calculation-p033 - §10.5: CB height not explicit + not abs-pos → percentage treated as auto
+                            // +spec:height-calculation-p036 - css-sizing-3 §5.2.1: percentage height
+                            // treated as auto when CB height is indefinite (cyclic percentage resolution)
                             intrinsic.max_content_height
                         } else {
                             // +spec:height-calculation-p004 - §10.5: percentage height resolved
@@ -1353,6 +1360,8 @@ pub fn calculate_used_size_for_node(
         resolved_height,
         containing_block_size.height,
         _box_props,
+        containing_block_height_definite,
+        is_absolutely_positioned,
     );
 
     // +spec:height-calculation-p013 - §8.1: width/height define content edge; padding/border/margin are optional surrounding areas
@@ -1513,6 +1522,9 @@ fn apply_width_constraints(
 // +spec:height-calculation-p002 - §10.5: negative values for height are illegal (clamped to 0 via min_height default of 0)
 // +spec:height-calculation-p003 - §10.7: min-height/max-height constrain box heights; percentage resolved against CB height; min-height initial=0, max-height initial=none
 // +spec:height-calculation-p006 - §10.6: tentative used height recalculated per min-height/max-height (see "Minimum and maximum heights" section)
+// +spec:height-calculation-p029 - §10.7: percentage min-height/max-height resolved against CB height;
+// if CB height not explicitly specified and element is not absolutely positioned,
+// percentage min-height treated as '0', percentage max-height treated as 'none'
 pub(crate) fn apply_height_constraints(
     styled_dom: &StyledDom,
     id: NodeId,
@@ -1520,6 +1532,8 @@ pub(crate) fn apply_height_constraints(
     tentative_height: f32,
     containing_block_height: f32,
     box_props: &BoxProps,
+    containing_block_height_definite: bool,
+    is_absolutely_positioned: bool,
 ) -> f32 {
     use azul_css::props::basic::{
         pixel::{DEFAULT_FONT_SIZE, PT_TO_PX},
@@ -1545,18 +1559,25 @@ pub(crate) fn apply_height_constraints(
 
             match pixels_opt {
                 Some(pixels) => pixels,
-                None => px
-                    .to_percent()
-                    .map(|p| {
-                        resolve_percentage_with_box_model(
-                            containing_block_height,
-                            p.get(),
-                            (box_props.margin.top, box_props.margin.bottom),
-                            (box_props.border.top, box_props.border.bottom),
-                            (box_props.padding.top, box_props.padding.bottom),
-                        )
-                    })
-                    .unwrap_or(0.0),
+                // +spec:height-calculation-p029 - §10.7: if CB height not explicit and not abs-pos,
+                // percentage min-height is treated as '0'
+                None => {
+                    if !containing_block_height_definite && !is_absolutely_positioned {
+                        0.0
+                    } else {
+                        px.to_percent()
+                            .map(|p| {
+                                resolve_percentage_with_box_model(
+                                    containing_block_height,
+                                    p.get(),
+                                    (box_props.margin.top, box_props.margin.bottom),
+                                    (box_props.border.top, box_props.border.bottom),
+                                    (box_props.padding.top, box_props.padding.bottom),
+                                )
+                            })
+                            .unwrap_or(0.0)
+                    }
+                }
             }
         }
         _ => 0.0,
@@ -1583,15 +1604,23 @@ pub(crate) fn apply_height_constraints(
 
                 match pixels_opt {
                     Some(pixels) => Some(pixels),
-                    None => px.to_percent().map(|p| {
-                        resolve_percentage_with_box_model(
-                            containing_block_height,
-                            p.get(),
-                            (box_props.margin.top, box_props.margin.bottom),
-                            (box_props.border.top, box_props.border.bottom),
-                            (box_props.padding.top, box_props.padding.bottom),
-                        )
-                    }),
+                    // +spec:height-calculation-p029 - §10.7: if CB height not explicit and not abs-pos,
+                    // percentage max-height is treated as 'none'
+                    None => {
+                        if !containing_block_height_definite && !is_absolutely_positioned {
+                            None
+                        } else {
+                            px.to_percent().map(|p| {
+                                resolve_percentage_with_box_model(
+                                    containing_block_height,
+                                    p.get(),
+                                    (box_props.margin.top, box_props.margin.bottom),
+                                    (box_props.border.top, box_props.border.bottom),
+                                    (box_props.padding.top, box_props.padding.bottom),
+                                )
+                            })
+                        }
+                    }
                 }
             }
         }

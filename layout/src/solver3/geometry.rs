@@ -115,6 +115,7 @@ pub enum UnresolvedMargin {
     /// margin: auto (for centering, CSS 2.2 § 10.3.3)
     // +spec:box-model-p038 - CSS Flexbox §8.1: auto margins on flex items absorb free space; overflowing boxes ignore auto margins
     // +spec:box-model-p040 - Flexbox §8.1: if free space distributed to auto margins, alignment properties have no effect; auto margins in main axis separate items into groups
+    // +spec:height-calculation-p038 - Flexbox §1.1 overview: auto margin (e.g. margin-top:auto) causes flex item to absorb free space, pushing to opposite edge
     Auto,
     /// A length value (px, %, em, vh, etc.)
     Length(PixelValue),
