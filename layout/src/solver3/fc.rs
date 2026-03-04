@@ -435,6 +435,8 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
 // +spec:box-model-p007 - CSS Flexbox substantive changes: flex layout delegated to Taffy
 // (handles table-as-flex-item wrapper, auto margins as zero for abspos static position,
 // intrinsic size clamping by min/max main size)
+// +spec:box-model-p043 - Flexbox §4.1: abspos flex children excluded from flex layout;
+// main-axis static-position = where margin edges would be if sole flex item (auto margins = 0)
 /// Lays out a Flex or Grid formatting context using the Taffy layout engine.
 ///
 /// # CSS Spec References
