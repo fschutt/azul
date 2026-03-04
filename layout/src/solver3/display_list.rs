@@ -112,6 +112,7 @@ pub struct StyleBorderStyles {
     pub left: Option<CssPropertyValue<StyleBorderLeftStyle>>,
 }
 
+// +spec:box-model-p003 - border edge surrounds the box's border, defines the border box
 /// A rectangle in border-box coordinates (includes padding and border).
 /// This is what layout calculates and stores in `used_size` and absolute positions.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -237,6 +238,8 @@ pub struct ScrollbarDrawInfo {
 }
 
 impl BorderBoxRect {
+    // +spec:box-model-p002 - §8.1: border edge surrounds border; if border is 0, border edge = padding edge
+    // +spec:box-model-p003 - content edge from border edge: subtract padding and border; if both are 0, content edge = border edge
     /// Convert border-box to content-box by subtracting padding and border.
     /// Content-box is where inline layout and text actually render.
     pub fn to_content_box(
@@ -270,6 +273,7 @@ impl BorderBoxRect {
     }
 }
 
+// +spec:box-model-p003 - content edge surrounds the rectangle given by width and height of the box
 /// A rectangle in content-box coordinates (excludes padding and border).
 /// This is where text and inline content is positioned by the inline formatter.
 #[derive(Debug, Clone, Copy, PartialEq)]

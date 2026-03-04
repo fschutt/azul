@@ -17,6 +17,8 @@ pub enum BoxSizing {
     BorderBox,
 }
 
+// +spec:box-model-p002 - §8.1: margin edge (outer edge) surrounds the box margin; defines the margin box
+// +spec:box-model-p003 - margin box (outer bounds) with margin, border, padding edges stored separately
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 pub struct PositionedRectangle {
     /// The outer bounds of the rectangle
@@ -29,6 +31,8 @@ pub struct PositionedRectangle {
     pub padding: ResolvedOffsets,
 }
 
+// +spec:box-model-p002 - §8.1: each box has four edges (content, padding, border, margin) with top/right/bottom/left
+// +spec:box-model-p003 - each edge (margin, padding, border) broken down into top, right, bottom, left
 /// Represents the four edges of a box for properties like margin, padding, border.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EdgeSizes {
@@ -213,6 +217,7 @@ impl ResolutionParams {
 // UNRESOLVED BOX PROPS (new design)
 // ============================================================================
 
+// +spec:box-model-p002 - §8.1: box has optional surrounding padding, border, and margin areas
 /// Box properties with unresolved CSS values.
 ///
 /// This stores the raw CSS values as parsed, deferring resolution until
@@ -250,6 +255,8 @@ pub struct MarginAuto {
     pub bottom: bool,
 }
 
+// +spec:box-model-p002 - §8.1: resolved content-box, padding-box, border-box, margin-box (four concentric rectangles)
+// +spec:box-model-p003 - content/padding/border/margin box layers: margin surrounds border, border surrounds padding, padding surrounds content
 /// A fully resolved representation of a node's box model properties.
 ///
 /// All values are in pixels. This is the result of resolving `UnresolvedBoxProps`
@@ -266,6 +273,8 @@ pub struct ResolvedBoxProps {
 }
 
 impl ResolvedBoxProps {
+    // +spec:box-model-p002 - §8.1: content edge defined by width/height; padding edge = content edge if padding is 0
+    // +spec:box-model-p003 - content edge = border-box minus padding and border; if padding/border is 0, edges coincide
     /// Calculates the inner content-box size from an outer border-box size,
     /// correctly accounting for the specified writing mode.
     pub fn inner_size(&self, outer_size: LogicalSize, wm: LayoutWritingMode) -> LogicalSize {
