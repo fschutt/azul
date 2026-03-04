@@ -298,6 +298,7 @@ impl FloatingContext {
                     // +spec:floats-p014 - §9.5: content flows down the right side of a left-floated box
                     // +spec:floats-p011 - §9.5.1: content flows on the right side of a left float (cross_start pushed past float)
                     // +spec:floats-p032 - §9.5.1: left float's right outer edge constrained by narrowing avail_start past existing left floats
+                    // +spec:floats-p042 - §9.5.1: ensures current left float's left outer edge is to the right of earlier left float's right outer edge (when vertically overlapping)
                     // "line-left", i.e., cross-start
                     available_cross_start = available_cross_start.max(float_cross_end);
                 } else {
@@ -305,6 +306,7 @@ impl FloatingContext {
                     // +spec:floats-p014 - §9.5: content flows down the left side of a right-floated box
                     // +spec:floats-p024 - §9.8.3: line boxes to the left of float:right are shortened (cross_end clamped)
                     // +spec:floats-p032 - §9.5.1: right float's left outer edge constrains avail_end so left floats cannot exceed it
+                    // +spec:floats-p042 - §9.5.1: analogous rule for right floats — ensures current right float's right outer edge is to the left of earlier right float's left outer edge
                     // Float::Right, i.e., cross-end
                     available_cross_end = available_cross_end.min(float_cross_start);
                 }
@@ -797,6 +799,7 @@ fn position_float(
         }
 
         // +spec:floats-p033 - §9.5.1: higher position preferred over further left/right — only move down when no horizontal space fits
+        // +spec:floats-p042 - §9.5.1: when left outer edge cannot be right of earlier float's right outer edge (no horizontal space), top is moved lower than earlier float's bottom
         // Not enough space at this Y, move down past the lowest overlapping float
         let next_main = float_ctx
             .floats
