@@ -1499,6 +1499,7 @@ impl LayoutTreeBuilder {
 // +spec:display-property-p040 - property index references display property; is_block_level classifies block-level display types
 // +spec:display-property-p043 - property index: block-level box classification per display keyword values
 // +spec:display-property-p044 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "block-level" and "block-level box" terms (implemented here)
+// +spec:display-property-p050 - glossary defines "block-level box": boxes with outer display type "block" (CSS-DISPLAY-3 property index / glossary)
 pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     matches!(
         get_display_type(styled_dom, node_id),
@@ -1539,6 +1540,7 @@ pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 // +spec:display-property-p036 - "atomic inline", "atomic inline box", "inline-level" terms in CSS-DISPLAY-3 CR exit criteria index
 // +spec:display-property-p043 - property index: inline-level box classification per display keyword values
 // +spec:display-property-p033 - "atomic inline", "atomic inline box", "inline-level" terms from CSS-DISPLAY-3 CR exit criteria index
+// +spec:display-property-p050 - glossary defines "inline-level box": boxes with outer display type "inline" (CSS-DISPLAY-3 property index / glossary)
 fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     // +spec:display-property-p015 - text nodes are anonymous inline boxes per CSS2§9.2.2.1
     let node_data = &styled_dom.node_data.as_container()[node_id];
@@ -2036,6 +2038,8 @@ fn needs_table_parent_wrapper(
 // +spec:display-property-p028 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "display", "blockify", "block container", "formatting context" terms
 // +spec:display-property-p031 - "display", "display type", "inlinification", "inlinify" terms defined in CSS-DISPLAY-3 index
 // +spec:display-property-p034 - "display", "display type", "blockify", "blockification", "flow", "flow-root", "flex", "grid", "contents", "hidden" terms from CSS-DISPLAY-3 defined-here index
+// +spec:display-property-p042 - inline-level display on flex children computing to block-level was REVERTED (no blockification of flex children by parent context)
+// +spec:display-property-p042 - ::first-line and ::first-letter pseudo-elements do not apply to flex containers (not block containers)
 // +spec:display-property-p040 - property index defines display (#propdef-display) with automatic box type transformations (§2.7) and box generation (§2.5)
 // +spec:display-property-p041 - CSS-GRID-1 references CSS-DISPLAY-4 "display", "blockify" terms (defined here)
 // +spec:display-property-p043 - property index: resolves the display property value (all keyword values from css-display-3 section 2)
