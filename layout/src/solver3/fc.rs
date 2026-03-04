@@ -266,6 +266,7 @@ impl FloatingContext {
         let mut available_cross_end = bfc_cross_size;
 
         // +spec:block-formatting-context-p014 - use float margin box for overlap checks
+        // +spec:floats-p004 - floats with zero outer height do not shorten line boxes (zero-height floats naturally fail the overlap check below)
         for float in &self.floats {
             // Get the logical main-axis span of the existing float (margin box).
             let float_main_start = float.rect.origin.main(wm) - float.margin.main_start(wm);
@@ -682,6 +683,8 @@ fn resolve_explicit_dimension_height<T: ParsedFontTrait>(
 }
 
 // +spec:floats-p001 - §9.5: float positioning (float:left positions at line-left, content flows to the right)
+// +spec:floats-p003 - §9.5.1: implements position_float covering Rules 1-8 for float placement
+// +spec:floats-p002 - §9.5.1: float property (left/right/none), positioning rules
 // +spec:block-formatting-context-p041 - §9.5: float positioning (float:left positions at line-left, content flows to the right)
 /// Position a float within a BFC, considering existing floats.
 /// Returns the LogicalRect (margin box) for the float.
@@ -694,8 +697,9 @@ fn position_float(
     bfc_cross_size: f32,
     wm: LayoutWritingMode,
 ) -> LogicalRect {
-    // Start at the current main-axis position (Y in horizontal-tb)
-    let mut main_start = current_main_offset;
+    // +spec:floats-p003 - Rule 4: "A floating box's outer top may not be higher than the top of its containing block"
+    // Start at the current main-axis position (Y in horizontal-tb), clamped to 0 (containing block top)
+    let mut main_start = current_main_offset.max(0.0);
 
     // Calculate total size including margins
     let total_main = size.main(wm) + margin.main_start(wm) + margin.main_end(wm);
@@ -715,10 +719,14 @@ fn position_float(
         if available_width >= total_cross {
             // Found space that fits
             if float_type == LayoutFloat::Left {
+                // +spec:floats-p003 - Rule 1: "left outer edge of left-floating box may not be to the left of the left edge of its containing block"
+                // +spec:floats-p002 - §9.5.1 Rule 1: left outer edge of left-floating box may not be to the left of containing block left edge
                 // +spec:block-formatting-context-p043 - left outer edge of left float may not be to the left of containing block left edge
                 break avail_start + margin.cross_start(wm);
             } else {
+                // +spec:floats-p003 - Rule 1 (analogous): "right outer edge of right-floating box may not be to the right of the right edge of its containing block"
                 // +spec:block-formatting-context-p043 - analogous rule: right outer edge of right float may not exceed containing block right edge
+                // +spec:floats-p002 - §9.5.1 Rule 1 (analogous): right outer edge of right-floating box may not exceed containing block right edge
                 break avail_end - total_cross + margin.cross_start(wm);
             }
         }
@@ -1001,6 +1009,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         let child_dom_id = child_node.dom_node_id;
 
         // +spec:block-formatting-context-p043 - float only applies to non-absolutely-positioned elements
+        // +spec:floats-p002 - §9.5.1: float only applies to elements that generate boxes that are not absolutely positioned
         // +spec:block-formatting-context-p047 - §10.6.7: absolutely positioned children are ignored for auto height calculation
         // +spec:block-formatting-context-p040 - §10.6.7: absolutely positioned children are ignored for auto height
         let position_type = get_position_type(ctx.styled_dom, child_dom_id);
@@ -1050,6 +1059,8 @@ fn layout_bfc<T: ParsedFontTrait>(
                     main_pen + last_margin_bottom
                 };
 
+                // +spec:floats-p001 - §9.5: margins of floating boxes never collapse with margins of adjacent boxes
+                // +spec:floats-p002 - §9.5: margins of floating boxes never collapse with margins of adjacent boxes
                 // +spec:block-formatting-context-p041 - §9.5: margins of floating boxes never collapse with margins of adjacent boxes
                 // CSS 2.2 § 9.5: Float margins don't collapse with any other margins.
                 // If there's a previous in-flow element with a bottom margin, we must
@@ -1096,6 +1107,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                     main_pen
                 );
 
+                // +spec:floats-p001 - §9.5: floats taken out of normal flow, don't advance block positioning pen
                 // +spec:block-formatting-context-p035 - § 9.1: positioning scheme (float) - floats taken out of normal flow
                 // Floats are taken out of normal flow - DON'T advance main_pen
                 // Continue to next child
