@@ -401,6 +401,8 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         // +spec:block-formatting-context-p018 - grid items are grid-level boxes, not block-level;
         // they participate in their container's grid formatting context, not a BFC
         // +spec:block-formatting-context-p027 - float/clear have no effect on grid items (handled by Taffy, not BFC float logic)
+        // +spec:block-formatting-context-p032 - flex items are flex-level boxes, not block-level;
+        // they participate in their container's flex formatting context, not a BFC
         FormattingContext::Flex | FormattingContext::Grid => {
             layout_flex_grid(ctx, tree, text_cache, node_index, constraints)
         }
@@ -539,7 +541,10 @@ fn layout_flex_grid<T: ParsedFontTrait>(
         run_mode: taffy::RunMode::PerformLayout,
         sizing_mode,
         axis: taffy::RequestedAxis::Both,
+        // +spec:block-formatting-context-p030 - grid container margins do not collapse with contents
         // +spec:block-formatting-context-p018 - grid items establish an independent formatting
+        // +spec:block-formatting-context-p032 - flex items establish an independent formatting
+        // context for their contents (CSS Flexbox § 4)
         // context for their contents (not a block formatting context)
         // Flex and Grid containers establish a new BFC, preventing margin collapse.
         vertical_margins_are_collapsible: Line::FALSE,
@@ -1444,6 +1449,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 // This was wrong because sibling margins are between boxes (part of content),
                 // not outside boxes (like escaped margins).
 
+                // +spec:block-formatting-context-p028 - §9.4.1: vertical margins between adjacent block-level boxes collapse
                 let collapsed = collapse_margins(last_margin_bottom, child_margin_top);
                 main_pen += collapsed;
                 total_sibling_margins += collapsed;
@@ -1540,6 +1546,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 available
             );
 
+            // +spec:block-formatting-context-p028 - §9.4.1: each box's left outer edge touches left edge of containing block, even with floats
             (start, end, available)
         } else {
             // Normal flow: Overlaps floats, positioned at full width
@@ -2577,6 +2584,8 @@ fn establishes_new_bfc<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, node: &La
     // +spec:block-formatting-context-p018 - grid containers establish independent FC (not BFC);
     // grid items are grid-level boxes, not block-level boxes
     // 6. Table, Flex, and Grid containers establish BFC (via FormattingContext)
+    // +spec:block-formatting-context-p032 - flex containers establish independent FC;
+    // flex items are flex-level, not block-level (CSS Flexbox § 4)
     if matches!(
         node.formatting_context,
         FormattingContext::Table | FormattingContext::Flex | FormattingContext::Grid
