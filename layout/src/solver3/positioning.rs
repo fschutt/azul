@@ -139,6 +139,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
 
         let position_type = get_position_type(ctx.styled_dom, Some(dom_id));
 
+        // +spec:containing-block-p013 - §9.6.1: fixed positioning is a subcategory of absolute positioning
         if position_type == LayoutPosition::Absolute || position_type == LayoutPosition::Fixed {
             // Get parent info before any mutable borrows
             let parent_info: Option<(usize, LogicalPosition, f32, f32, f32, f32)> = {
