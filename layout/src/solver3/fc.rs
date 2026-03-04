@@ -5731,12 +5731,12 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
                 // or no in-flow line boxes
                 let overflow_x = get_overflow_x(ctx.styled_dom, dom_id, &styled_node_state);
                 let overflow_y = get_overflow_y(ctx.styled_dom, dom_id, &styled_node_state);
-                let overflow_not_visible = \!matches\!(
+                let overflow_not_visible = !matches!(
                     (&overflow_x, &overflow_y),
                     (MultiValue::Exact(LayoutOverflow::Visible) | MultiValue::Auto, MultiValue::Exact(LayoutOverflow::Visible) | MultiValue::Auto)
                 );
                 let baseline_offset = if overflow_not_visible {
-                    0.0 // overflow \!= visible => baseline is bottom margin edge
+                    0.0 // overflow != visible => baseline is bottom margin edge
                 } else {
                     layout_result.output.baseline.unwrap_or(0.0)
                 };
@@ -6159,19 +6159,19 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
             tree.get_mut(child_index).unwrap().used_size = Some(final_size);
 
             // +spec:block-formatting-context-p039 - inline-block baseline per § 10.8.1            // +spec:block-formatting-context-p022 - inline-block baseline: use last line box
-            // baseline unless overflow \!= visible or no in-flow line boxes (CSS 2.2 § 10.8.1)
+            // baseline unless overflow != visible or no in-flow line boxes (CSS 2.2 § 10.8.1)
             //
             // `layout_result.output.baseline` returns the Y-position of the baseline measured
             // from the TOP of the content box. `baseline_offset` is distance from BOTTOM.
             let overflow_x = get_overflow_x(ctx.styled_dom, dom_id, &styled_node_state);
             let overflow_y = get_overflow_y(ctx.styled_dom, dom_id, &styled_node_state);
-            let overflow_not_visible = \!matches\!(
+            let overflow_not_visible = !matches!(
                 (&overflow_x, &overflow_y),
                 (MultiValue::Exact(LayoutOverflow::Visible) | MultiValue::Auto, MultiValue::Exact(LayoutOverflow::Visible) | MultiValue::Auto)
             );
             let baseline_from_top = layout_result.output.baseline;
             let baseline_offset = if overflow_not_visible {
-                // overflow \!= visible => baseline is bottom margin edge
+                // overflow != visible => baseline is bottom margin edge
                 0.0
             } else {
                 match baseline_from_top {
@@ -6561,15 +6561,15 @@ fn collect_inline_span_recursive<T: ParsedFontTrait>(
 
                 tree.get_mut(child_index).unwrap().used_size = Some(final_size);
                 // +spec:block-formatting-context-p039 - inline-block baseline per § 10.8.1                // +spec:block-formatting-context-p022 - inline-block baseline: use last line box
-                // baseline unless overflow \!= visible or no in-flow line boxes
+                // baseline unless overflow != visible or no in-flow line boxes
                 let overflow_x = get_overflow_x(ctx.styled_dom, child_dom_id, &styled_node_state);
                 let overflow_y = get_overflow_y(ctx.styled_dom, child_dom_id, &styled_node_state);
-                let overflow_not_visible = \!matches\!(
+                let overflow_not_visible = !matches!(
                     (&overflow_x, &overflow_y),
                     (MultiValue::Exact(LayoutOverflow::Visible) | MultiValue::Auto, MultiValue::Exact(LayoutOverflow::Visible) | MultiValue::Auto)
                 );
                 let baseline_offset = if overflow_not_visible {
-                    0.0 // overflow \!= visible => baseline is bottom margin edge
+                    0.0 // overflow != visible => baseline is bottom margin edge
                 } else {
                     layout_result.output.baseline.unwrap_or(0.0)
                 };
