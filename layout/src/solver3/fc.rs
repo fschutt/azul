@@ -766,6 +766,7 @@ fn position_float(
                 break avail_start + margin.cross_start(wm);
             } else {
                 // +spec:floats-p023 - §9.8.3: float:right positions box at right margin of containing block
+                // +spec:floats-p024 - §9.8.3: float:right positions box at right margin of containing block
                 // +spec:floats-p003 - Rule 1 (analogous): "right outer edge of right-floating box may not be to the right of the right edge of its containing block"
                 // +spec:block-formatting-context-p043 - analogous rule: right outer edge of right float may not exceed containing block right edge
                 // +spec:floats-p002 - §9.5.1 Rule 1 (analogous): right outer edge of right-floating box may not exceed containing block right edge
