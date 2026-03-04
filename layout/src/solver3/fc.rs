@@ -417,6 +417,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         // +spec:display-property-p046 - float/clear have no effect on grid items; vertical-align has no effect on grid items (CSS Grid 5.1)
         // +spec:block-formatting-context-p030 - grid container establishes independent formatting context (floats do not intrude)
         // +spec:block-formatting-context-p032 - flex items are flex-level boxes, not block-level;
+        // +spec:display-property-p042 - float and clear have no effect on a flex item (do not take it out-of-flow)
         // they participate in their container's flex formatting context, not a BFC
         FormattingContext::Flex | FormattingContext::Grid => {
             layout_flex_grid(ctx, tree, text_cache, node_index, constraints)
@@ -588,6 +589,7 @@ fn layout_flex_grid<T: ParsedFontTrait>(
 
     // Collect child positions from the tree (Taffy stores results directly on nodes).
     let mut output = LayoutOutput::default();
+    // +spec:display-property-p042 - overflow applies to flex containers
     // Use content_size for overflow detection, not container size.
     // content_size represents the actual size of all children, which may exceed the container.
     //
