@@ -5983,6 +5983,7 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
             };
             child_map.insert(image_content_index, child_index);
         } else {
+            // +spec:block-formatting-context-p031 - inline box: non-replaced inline-level box with inner display type flow, contents participate in same IFC
             // This is a regular inline box (display: inline) - e.g., <span>, <em>, <strong>
             //
             // According to CSS Inline-3 spec §2, inline boxes are "transparent" wrappers
