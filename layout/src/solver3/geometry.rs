@@ -229,6 +229,7 @@ impl ResolutionParams {
 
 // +spec:box-model-p002 - §8.1: box has optional surrounding padding, border, and margin areas
 // +spec:box-model-p006 - §8.1: each box has content area and optional surrounding padding, border, margin areas
+// +spec:box-model-p046 - css-sizing-3 references: "margin", "margin properties", "padding", "padding properties" from css-box-4
 /// Box properties with unresolved CSS values.
 ///
 /// This stores the raw CSS values as parsed, deferring resolution until
@@ -316,6 +317,7 @@ pub type BoxProps = ResolvedBoxProps;
 // Verwende die Typen aus azul_css für float und clear
 pub use azul_css::props::layout::{LayoutClear, LayoutFloat};
 
+// +spec:box-model-p046 - css-sizing-3 references: intrinsic sizes (min-content, max-content) defined by css-sizing-3
 /// Represents the intrinsic sizing information for an element, calculated
 /// without knowledge of the final containing block size.
 #[derive(Debug, Clone, Copy, Default)]
