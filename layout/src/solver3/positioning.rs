@@ -265,6 +265,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
 
             let mut final_pos = LogicalPosition::zero();
 
+            // +spec:height-calculation-p008 - §10.6: absolutely positioned non-replaced elements use §10.6.4 rules
             // +spec:height-calculation-p009 - §10.6.4: constraint equation for abs-pos non-replaced: top + margin-top + border-top-width + padding-top + height + padding-bottom + border-bottom-width + margin-bottom + bottom = CB height
             // +spec:containing-block-p026 - §10.6.4: vertical constraint for absolutely positioned non-replaced elements (top + margins + borders + padding + height + bottom = CB height)
             // +spec:block-formatting-context-p050 - §10.6.4: vertical constraint for absolutely positioned, non-replaced elements
@@ -303,6 +304,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 final_pos.y = static_pos.y;
             } else if !top_is_auto && !bottom_is_auto && !height_is_auto {
                 // +spec:height-calculation-p009 - §10.6.4: none of top/height/bottom are auto — solve for auto margins or handle over-constrained case
+                // +spec:height-calculation-p010 - §10.6.5: abs-pos replaced elements also use this constraint; auto margin-top/margin-bottom resolved here
                 // +spec:containing-block-p026 - §10.6.4: none of top/height/bottom are auto - handle auto margins or over-constrained
                 // +spec:block-formatting-context-p050 - §10.6.4: none of top/height/bottom are auto (over-constrained or auto margins)
                 let top = top_val.unwrap();

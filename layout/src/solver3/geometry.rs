@@ -285,6 +285,7 @@ pub struct MarginAuto {
 // +spec:box-model-p006 - §8.1: perimeter of each of the four areas is an "edge"; each box has four edges
 // +spec:box-model-p048 - §8.1 example: resolved per-element margin/padding/border for correct parent-child box nesting
 // +spec:box-model-p049 - css-sizing-3 index: "border" from css-backgrounds-3; "border box", "content box", "margin", "padding" from css-box-4
+// +spec:height-calculation-p013 - §8.1: perimeter of each of the four areas (content, padding, border, margin) is an "edge"
 /// A fully resolved representation of a node's box model properties.
 ///
 /// All values are in pixels. This is the result of resolving `UnresolvedBoxProps`

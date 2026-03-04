@@ -342,6 +342,7 @@ impl FloatingContext {
     // the element itself or in other BFCs (guaranteed by float context scoping).
     // +spec:floats-p007 - §9.5.2: clear on floating elements adds constraint #10; clear:left => below earlier left floats, clear:right => below earlier right floats, clear:both => below all
     // +spec:floats-p017 - §9.5.2 Controlling flow next to floats: the 'clear' property
+    // +spec:height-calculation-p017 - §9.5.2: clearance computation; C = max(C1,C2), negative clearance supported (e.g. clearance = 2em - 3em = -1em)
     // +spec:floats-p022 - §9.8.3: clear:right on sibling pushes it below float:right elements
     // +spec:floats-p008 - §9.5.2: clearance computation (C = max(C1,C2), uses simpler C1-only
     //   alternative since spec proves C2 < C1); negative clearance supported (e.g. -1em)
