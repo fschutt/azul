@@ -17,7 +17,7 @@ use azul_css::{
     css::CssPropertyValue,
     props::{
         basic::PixelValue,
-        layout::{LayoutDisplay, LayoutHeight, LayoutPosition, LayoutWidth, LayoutWritingMode},
+        layout::{LayoutDisplay, LayoutFloat, LayoutHeight, LayoutPosition, LayoutWidth, LayoutWritingMode},
         property::{CssProperty, CssPropertyType},
     },
     LayoutDebugMessage,
@@ -38,7 +38,7 @@ use crate::{
         geometry::{BoxProps, BoxSizing, IntrinsicSizes},
         getters::{
             get_css_box_sizing, get_css_height, get_css_width, get_display_property,
-            get_style_properties, get_writing_mode, MultiValue,
+            get_float, get_style_properties, get_writing_mode, MultiValue,
         },
         layout_tree::{AnonymousBoxType, LayoutNode, LayoutTree, get_display_type},
         positioning::get_position_type,
@@ -1076,11 +1076,31 @@ pub fn calculate_used_size_for_node(
     let css_height = get_css_height(styled_dom, id, node_state);
     let writing_mode = get_writing_mode(styled_dom, id, node_state);
     let display = get_display_property(styled_dom, Some(id));
+    let float_prop = get_float(styled_dom, id, node_state).unwrap_or(LayoutFloat::None);
 
     // Step 1: Resolve the CSS `width` property into a concrete pixel value.
     // Percentage values for `width` are resolved against the containing block's width.
     let resolved_width = match css_width.unwrap_or_default() {
         LayoutWidth::Auto => {
+            // +spec:box-model-p035 - §10.3.5: floating non-replaced elements with auto width use shrink-to-fit
+            // CSS 2.2 §10.3.5: For floats, the available width for shrink-to-fit is the
+            // containing block width minus used margins, borders, padding (and scrollbars).
+            // shrink-to-fit = min(max(preferred minimum width, available width), preferred width)
+            if float_prop != LayoutFloat::None {
+                // +spec:box-model-p035 - available width = CB width - margins - borders - padding
+                let available_width = (containing_block_size.width
+                    - _box_props.margin.left
+                    - _box_props.margin.right
+                    - _box_props.border.left
+                    - _box_props.border.right
+                    - _box_props.padding.left
+                    - _box_props.padding.right)
+                    .max(0.0);
+                // shrink-to-fit = min(max(preferred_minimum, available), preferred)
+                let preferred_minimum = intrinsic.min_content_width;
+                let preferred = intrinsic.max_content_width;
+                preferred_minimum.max(available_width).min(preferred).max(0.0)
+            } else {
             // 'auto' width resolution depends on the display type.
             match display.unwrap_or_default() {
                 LayoutDisplay::Block
@@ -1093,6 +1113,7 @@ pub fn calculate_used_size_for_node(
                     // CSS 2.1 Section 10.3.3: width = containing_block_width - margin_left -
                     // margin_right - border_left - border_right - padding_left - padding_right
                     // +spec:box-model-p021 - §10.3.3 constraint: margin-left + border-left + padding-left + width + padding-right + border-right + margin-right = containing block width (solved for width when width is auto)
+                    // +spec:box-model-p037 - §9.2 line-sizing: flex container available width = containing block width minus flex container margin, border, padding in horizontal dimension
                     //
                     // Note: Flex/Grid CONTAINERS behave like blocks for sizing purposes.
                     // Flex/Grid ITEMS have different sizing, but that's handled by Taffy
@@ -1114,6 +1135,7 @@ pub fn calculate_used_size_for_node(
                 }
                 // Table and other display types use intrinsic sizing
                 _ => intrinsic.max_content_width,
+            }
             }
         }
         LayoutWidth::Px(px) => {
