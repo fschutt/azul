@@ -139,6 +139,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
 
         let position_type = get_position_type(ctx.styled_dom, Some(dom_id));
 
+            // +spec:containing-block-p023 - §9.3: position:absolute/fixed boxes are out of normal flow, no impact on later siblings
         // +spec:containing-block-p013 - §9.6.1: fixed positioning is a subcategory of absolute positioning
         if position_type == LayoutPosition::Absolute || position_type == LayoutPosition::Fixed {
             // Get parent info before any mutable borrows
@@ -177,6 +178,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             // +spec:block-formatting-context-p049 - §10.1: position:fixed CB = viewport; position:absolute CB = padding edge of nearest positioned ancestor
             // +spec:block-formatting-context-p050 - §10.6.4: for fixed positioned elements, static position CB is initial CB (viewport)
             // +spec:containing-block-p013 - §9.6.1: fixed positioning CB is established by the viewport
+            // +spec:containing-block-p023 - §9.3: position:fixed is fixed with respect to viewport (does not move when scrolled)
             let containing_block_rect = if position_type == LayoutPosition::Fixed {
                 viewport
             } else {
