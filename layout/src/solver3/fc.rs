@@ -2127,6 +2127,7 @@ fn layout_bfc<T: ParsedFontTrait>(
 
     // +spec:block-formatting-context-p040 - §10.6.7: BFC roots must expand height to include floating descendants
     // +spec:block-formatting-context-p047 - §10.6.7: BFC roots must expand to enclose floating descendants
+    // +spec:box-model-p028 - §10.6.7: auto height increased to include floating descendants whose bottom margin edge exceeds bottom content edge; only floats in this BFC count (not floats inside abspos or nested BFCs)
     // "if the element has any floating descendants whose bottom margin edge is below
     // the element's bottom content edge, then the height is increased to include those
     // edges. Only floats that participate in this block formatting context are taken
@@ -2134,6 +2135,7 @@ fn layout_bfc<T: ParsedFontTrait>(
     let is_bfc_root = node.parent.is_none() || establishes_new_bfc(ctx, &node);
     if is_bfc_root {
         for float_box in &float_context.floats {
+            // +spec:box-model-p028 - bottom margin edge = content origin + content height + bottom margin
             let float_bottom_margin_edge = float_box.rect.origin.main(writing_mode)
                 + float_box.rect.size.main(writing_mode)
                 + float_box.margin.main_end(writing_mode);
@@ -6155,6 +6157,63 @@ fn collect_inline_span_recursive<T: ParsedFontTrait>(
         "[collect_inline_span_recursive] Span has {} DOM children",
         span_dom_children.len()
     );
+
+    // +spec:box-model-p023 - §10.8: empty inline elements generate empty inline boxes that
+    // still have margins, padding, borders and a line height, influencing line box calculations
+    if span_dom_children.is_empty() {
+        let node_state = ctx.styled_dom.styled_nodes.as_container()
+            .get(span_dom_id)
+            .map(|n| n.styled_node_state.clone())
+            .unwrap_or_default();
+
+        // Get the element's font size and line height
+        let node_data = &ctx.styled_dom.node_data.as_container()[span_dom_id];
+        let font_size = ctx.styled_dom.css_property_cache.ptr
+            .get_font_size(node_data, &span_dom_id, &node_state)
+            .and_then(|v| v.get_property().cloned())
+            .map(|v| v.inner.get().to_pixels(DEFAULT_FONT_SIZE))
+            .unwrap_or(DEFAULT_FONT_SIZE);
+        let line_height = get_line_height_value(ctx.styled_dom, span_dom_id, &node_state)
+            .map(|lh| lh.inner.normalized() * font_size)
+            .unwrap_or(font_size * 1.2);
+
+        // Get vertical padding + border (these affect the inline box height per spec)
+        let padding_top = get_css_padding_top(ctx.styled_dom, span_dom_id, &node_state)
+            .resolve_or_zero().to_pixels(font_size);
+        let padding_bottom = get_css_padding_bottom(ctx.styled_dom, span_dom_id, &node_state)
+            .resolve_or_zero().to_pixels(font_size);
+        let border_top = get_css_border_top_width(ctx.styled_dom, span_dom_id, &node_state)
+            .resolve_or_zero().to_pixels(font_size);
+        let border_bottom = get_css_border_bottom_width(ctx.styled_dom, span_dom_id, &node_state)
+            .resolve_or_zero().to_pixels(font_size);
+
+        let total_height = line_height + padding_top + padding_bottom + border_top + border_bottom;
+
+        debug_info!(
+            ctx,
+            "[collect_inline_span_recursive] Empty inline element {:?}: \
+             emitting zero-width shape with height={} (line_height={}, padding={}/{}, border={}/{})",
+            span_dom_id, total_height, line_height,
+            padding_top, padding_bottom, border_top, border_bottom
+        );
+
+        content.push(InlineContent::Shape(InlineShape {
+            shape_def: ShapeDefinition::Rectangle {
+                size: crate::text3::cache::Size {
+                    width: 0.0,
+                    height: total_height,
+                },
+                corner_radius: None,
+            },
+            fill: None,
+            stroke: None,
+            baseline_offset: 0.0,
+            alignment: crate::solver3::getters::get_vertical_align_for_node(ctx.styled_dom, span_dom_id),
+            source_node_id: Some(span_dom_id),
+        }));
+
+        return Ok(());
+    }
 
     for &child_dom_id in &span_dom_children {
         let node_data = &ctx.styled_dom.node_data.as_container()[child_dom_id];

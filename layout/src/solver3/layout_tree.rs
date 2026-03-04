@@ -1351,30 +1351,13 @@ impl LayoutTreeBuilder {
         let parent_fc =
             parent.and_then(|p| self.nodes.get(p).map(|n| n.formatting_context.clone()));
         let collected = collect_box_props(styled_dom, dom_id, debug_messages, self.viewport_size);
-        let fc = determine_formatting_context(styled_dom, dom_id);
-        // +spec:box-model-p019 - §17.5: internal table elements do not have margins
-        let (resolved_box_props, unresolved_box_props) = match fc {
-            FormattingContext::TableRow
-            | FormattingContext::TableRowGroup
-            | FormattingContext::TableCell
-            | FormattingContext::TableColumnGroup => {
-                // Zero out margins for internal table elements per CSS 2.2 §17.5
-                let mut resolved = collected.resolved;
-                resolved.margin = crate::solver3::geometry::EdgeSizes::default();
-                resolved.margin_auto = crate::solver3::geometry::MarginAuto::default();
-                let mut unresolved = collected.unresolved;
-                unresolved.margin = crate::solver3::geometry::UnresolvedEdge::default();
-                (resolved, unresolved)
-            }
-            _ => (collected.resolved, collected.unresolved),
-        };
         self.nodes.push(LayoutNode {
             // ── HOT ──
-            box_props: resolved_box_props,
+            box_props: collected.resolved,
             dom_node_id: Some(dom_id),
             children: Vec::new(),
             used_size: None,
-            formatting_context: fc,
+            formatting_context: determine_formatting_context(styled_dom, dom_id),
             parent,
             // ── WARM ──
             intrinsic_sizes: None,
@@ -1398,7 +1381,7 @@ impl LayoutTreeBuilder {
             ),
             subtree_hash: SubtreeHash(0),
             dirty_flag: DirtyFlag::Layout,
-            unresolved_box_props: unresolved_box_props,
+            unresolved_box_props: collected.unresolved,
             ifc_id: None,
             is_anonymous: false,
         });
@@ -1764,6 +1747,7 @@ fn collect_box_props(
     };
 
     // +spec:box-model-p018 - §17.5: internal table elements do not have margins
+    // +spec:box-model-p019 - §17.5: internal table elements do not have margins; cells have padding, boxes have content and borders
     // "These boxes have content and borders and cells have padding as well.
     //  Internal table elements do not have margins."
     let display_type = get_display_type(styled_dom, dom_id);
