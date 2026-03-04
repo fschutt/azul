@@ -7494,6 +7494,7 @@ fn get_line_constraints(
         )));
     }
 
+    // +spec:floats-p048 - §9.5: inline-level boxes already on the line are moved to the other side of the float (exclusions narrow available segments so content reflows around floats)
     for (idx, exclusion) in constraints.shape_exclusions.iter().enumerate() {
         if let Some(msgs) = debug_messages {
             msgs.push(LayoutDebugMessage::info(format!(

@@ -110,6 +110,7 @@ pub fn resolve_percentage_with_box_model(
 ) -> f32 {
     // CSS 2.1 Section 10.2: percentages resolve against containing block,
     // not available space after margins/borders/padding
+    // +spec:height-calculation-p004 - §10.5: negative values for 'height' are illegal; clamp to 0.0
     (containing_block_dimension * percentage).max(0.0)
 }
 
@@ -1082,7 +1083,8 @@ pub fn calculate_used_size_for_node(
     _box_props: &BoxProps,
     viewport_size: LogicalSize,
     // Whether the containing block's height is explicitly specified (not auto/content-dependent).
-    // Per CSS 2.2 §10.5: if false and element is not abs-pos, percentage heights → auto.
+    // +spec:height-calculation-p004 - §10.5: percentage height requires CB height to be explicit;
+    // if CB height depends on content and element is not abs-pos, percentage → auto
     containing_block_height_definite: bool,
 ) -> Result<LogicalSize> {
     let Some(id) = dom_id else {
@@ -1223,6 +1225,9 @@ pub fn calculate_used_size_for_node(
     // +spec:height-calculation-p002 - §10.5: height property specifies content height of boxes
     // Step 2: Resolve the CSS `height` property into a concrete pixel value.
     // Percentage values for `height` are resolved against the containing block's height.
+    // +spec:height-calculation-p004 - §10.5: abs-pos elements can always resolve percentage height
+    // (CB height is independent of element size); for abs-pos whose CB is block-level,
+    // percentage is calculated w.r.t. padding box of that element (change from CSS1)
     let is_absolutely_positioned = matches!(
         position,
         MultiValue::Exact(LayoutPosition::Absolute) | MultiValue::Exact(LayoutPosition::Fixed)
@@ -1264,15 +1269,19 @@ pub fn calculate_used_size_for_node(
                 // if CB height not explicitly specified and element is not absolutely positioned,
                 // the used height is calculated as if 'auto' was specified.
                 // For abs-pos elements whose CB is block-level, percentage is against padding box (handled by CB setup).
+                // +spec:height-calculation-p004 - §10.5: percentage height calculated w.r.t.
+                // containing block height; if CB height not explicit and not abs-pos → auto
                 None => match px.to_percent() {
                     Some(p) => {
                         if !containing_block_height_definite && !is_absolutely_positioned {
-                            // §10.5: "If the height of the containing block is not specified
-                            // explicitly (i.e., it depends on content height), and this element
-                            // is not absolutely positioned, the used height is calculated as
-                            // if 'auto' was specified."
+                            // +spec:height-calculation-p004 - §10.5: "If the height of the
+                            // containing block is not specified explicitly (i.e., it depends on
+                            // content height), and this element is not absolutely positioned,
+                            // the used height is calculated as if 'auto' was specified."
                             intrinsic.max_content_height
                         } else {
+                            // +spec:height-calculation-p004 - §10.5: percentage height resolved
+                            // against CB height; for abs-pos, CB height is always definite
                             resolve_percentage_with_box_model(
                                 containing_block_size.height,
                                 p.get(),
@@ -1309,6 +1318,8 @@ pub fn calculate_used_size_for_node(
         _box_props,
     );
 
+    // +spec:height-calculation-p004 - §10.6: used value of 'height' is tentative; may be
+    // recalculated multiple times depending on 'min-height' and 'max-height'
     let constrained_height = apply_height_constraints(
         styled_dom,
         id,

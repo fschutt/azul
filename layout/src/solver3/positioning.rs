@@ -341,6 +341,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             } else if top_is_auto && !height_is_auto && !bottom_is_auto {
                 // +spec:containing-block-p026 - §10.6.4 rule 4: top auto, height+bottom not auto - auto margins to 0, solve for top
                 // +spec:block-formatting-context-p050 - §10.6.4 rule 4: top auto, height and bottom not auto
+                // +spec:height-calculation-p007 - §10.6.4: top is auto, height and bottom not auto, set auto margins to 0, solve for top
                 let bottom = bottom_val.unwrap();
                 let m_top = if margin_top_auto { 0.0 } else { margin_top };
                 let m_bottom = if margin_bottom_auto { 0.0 } else { margin_bottom };

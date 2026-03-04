@@ -260,6 +260,7 @@ impl FloatingContext {
     // +spec:block-formatting-context-p041 - §9.5: line boxes next to a float are shortened due to float's presence
     // +spec:floats-p004 - line boxes next to a float are shortened; resume normal width after the float
     // +spec:floats-p010 - §9.5: line boxes next to a float are shortened to make room for the margin box of the float
+    // +spec:floats-p048 - §9.5: computes shortened line box width; if too small, caller shifts line downward and recomputes
     /// Finds the available space on the cross-axis for a line box at a given main-axis range.
     ///
     /// Returns a tuple of (`cross_start_offset`, `cross_end_offset`) relative to the
@@ -302,6 +303,7 @@ impl FloatingContext {
                     // +spec:floats-p011 - §9.5.1: content flows on the right side of a left float (cross_start pushed past float)
                     // +spec:floats-p032 - §9.5.1: left float's right outer edge constrained by narrowing avail_start past existing left floats
                     // +spec:floats-p042 - §9.5.1: ensures current left float's left outer edge is to the right of earlier left float's right outer edge (when vertically overlapping)
+                    // +spec:floats-p048 - §9.5: inline-level boxes on the line are moved to the right of the left float
                     // "line-left", i.e., cross-start
                     available_cross_start = available_cross_start.max(float_cross_end);
                 } else {
@@ -310,6 +312,7 @@ impl FloatingContext {
                     // +spec:floats-p024 - §9.8.3: line boxes to the left of float:right are shortened (cross_end clamped)
                     // +spec:floats-p032 - §9.5.1: right float's left outer edge constrains avail_end so left floats cannot exceed it
                     // +spec:floats-p042 - §9.5.1: analogous rule for right floats — ensures current right float's right outer edge is to the left of earlier right float's left outer edge
+                    // +spec:floats-p048 - §9.5: inline-level boxes on the line are moved to the left of the right float (vice versa for rtl)
                     // Float::Right, i.e., cross-end
                     available_cross_end = available_cross_end.min(float_cross_start);
                 }
