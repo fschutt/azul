@@ -1086,6 +1086,8 @@ pub fn calculate_used_size_for_node(
     containing_block_height_definite: bool,
 ) -> Result<LogicalSize> {
     let Some(id) = dom_id else {
+        // +spec:display-property-p015 - anonymous block boxes: percentage values skip anonymous
+        // boxes and resolve against the closest non-anonymous ancestor (CSS2§9.2.1.1)
         // Anonymous boxes:
         // - Width fills the containing block (like block-level elements)
         // - Height is auto (content-based)
