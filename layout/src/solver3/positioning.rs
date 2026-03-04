@@ -120,6 +120,7 @@ fn resolve_position_offsets(
     offsets
 }
 
+// +spec:floats-p022 - §9.8.4: absolute positioning positions box w.r.t. its containing block (nearest positioned ancestor or initial CB)
 // +spec:box-model-p014 - §9.6/§9.6.1: absolute positioning removes box from normal flow,
 // establishes new containing block; fixed positioning uses viewport as containing block
 // +spec:containing-block-p027 - §9.6: absolutely positioned box removed from normal flow, establishes new CB for normal flow children and absolutely (but not fixed) positioned descendants
@@ -359,6 +360,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 final_pos.y = static_pos.y;
             }
 
+            // +spec:floats-p022 - §9.8.4: top side of outer box is 'top' below top of CB, left side is 'left' from left side of CB
             // +spec:containing-block-p012 - §9.8.4: top/left offsets position box relative to its containing block
             // +spec:containing-block-p022 - §9.8.4: top/left offsets position the box relative to its containing block (e.g. top:200px, left:200px from CB edges)
             // Horizontal Positioning

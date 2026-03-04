@@ -251,6 +251,7 @@ impl FloatingContext {
         self.floats.push(FloatBox { kind, rect, margin });
     }
 
+    // +spec:floats-p023 - §9.8.3: line boxes to the left of a right float are shortened, remaining text flows into them
     // +spec:floats-p001 - §9.5: line boxes next to a float are shortened due to float's presence, resume normal width after the float
     // +spec:block-formatting-context-p041 - §9.5: line boxes next to a float are shortened due to float's presence
     // +spec:floats-p004 - line boxes next to a float are shortened; resume normal width after the float
@@ -303,6 +304,7 @@ impl FloatingContext {
         (available_cross_start, available_cross_end)
     }
 
+    // +spec:floats-p023 - §9.8.3: clear:right on sibling causes sibling content to begin flowing below the float
     // +spec:floats-p021 - §9.8.3: clear:right on sibling causes content to begin flowing below the float instead of alongside it
     // +spec:floats-p014 - §9.5: content may be prohibited from flowing alongside a float by the 'clear' property
     // +spec:floats-p012 - §9.5: clear:left causes element to be "pushed down" below the float; clearance added above its top margin
@@ -702,6 +704,7 @@ fn resolve_explicit_dimension_height<T: ParsedFontTrait>(
 }
 
 // +spec:floats-p018 - §9.1: float positioning scheme — float box shifted left/right within containing block
+// +spec:floats-p023 - §9.8.3: float:right pulls box out of flow, floated to right margin; width assigned explicitly
 // +spec:floats-p014 - §9.5: a float is a box shifted to the left or right on the current line
 // +spec:floats-p001 - §9.5: float positioning (float:left positions at line-left, content flows to the right)
 // +spec:floats-p003 - §9.5.1: implements position_float covering Rules 1-8 for float placement
@@ -753,6 +756,7 @@ fn position_float(
                 // +spec:block-formatting-context-p043 - left outer edge of left float may not be to the left of containing block left edge
                 break avail_start + margin.cross_start(wm);
             } else {
+                // +spec:floats-p023 - §9.8.3: float:right positions box at right margin of containing block
                 // +spec:floats-p003 - Rule 1 (analogous): "right outer edge of right-floating box may not be to the right of the right edge of its containing block"
                 // +spec:block-formatting-context-p043 - analogous rule: right outer edge of right float may not exceed containing block right edge
                 // +spec:floats-p002 - §9.5.1 Rule 1 (analogous): right outer edge of right-floating box may not exceed containing block right edge
@@ -1309,6 +1313,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:floats-p005 - §9.5.2: clearance introduction for block-level elements; negative clearance possible (spec example: clearance = 2em - 3em = -1em)
         // +spec:floats-p009 - §9.5.2: clearance for non-floating blocks; uses simpler alternative
         //   (clearance = amount to place border edge at float bottom outer edge; can be negative)
+        // +spec:floats-p023 - §9.8.3: clear:right on sibling element causes content to begin below the float
         // +spec:floats-p022 - §9.8.3: non-float sibling with clear:right placed below right floats
         // +spec:block-formatting-context-p003 - clearance introduction: if element's
         // hypothetical position is not past relevant floats, introduce clearance.
@@ -1316,6 +1321,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // exactly to the amount necessary to place border edge even with bottom outer
         // edge of lowest float to be cleared.
         // Apply clearance if needed
+        // +spec:floats-p021 - §9.8.3: clear:right on sibling element prevents accepting position next to right floats; sibling content begins below float
         // CSS 2.2 § 9.5.2: Clearance inhibits margin collapsing
         let clearance_applied = if child_clear != LayoutClear::None {
             let cleared_offset =
