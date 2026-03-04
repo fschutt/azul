@@ -335,6 +335,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 final_pos.y = static_pos.y;
             }
 
+            // +spec:containing-block-p012 - §9.8.4: top/left offsets position box relative to its containing block
             // Horizontal Positioning
             if let Some(left) = offsets.left {
                 final_pos.x = containing_block_rect.origin.x + left;
@@ -534,5 +535,6 @@ fn find_absolute_containing_block_rect(
     // +spec:containing-block-p004 - §10.1: if no positioned ancestor, CB = initial containing block
     // +spec:containing-block-p008 - §10.1: if there is no positioned ancestor, the containing block is the initial containing block
     // +spec:containing-block-p009 - §10.1: when no positioned ancestor boxes exist, CB becomes the initial containing block
+    // +spec:containing-block-p012 - §9.8.4: if no positioned ancestor exists, use initial containing block
     Ok(viewport)
 }
