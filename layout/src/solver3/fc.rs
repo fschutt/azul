@@ -289,6 +289,8 @@ impl FloatingContext {
         (available_cross_start, available_cross_end)
     }
 
+    // +spec:box-model-p014 - §9.5.2: clearance computation (including negative clearance case)
+    // +spec:box-model-p015 - §9.5.2: clear property values (left/right/both/none) and clearance computation
     // +spec:block-formatting-context-p041 - §9.5: clear property prevents content from flowing next to a float
     // +spec:block-formatting-context-p003 - clear property: compute clearance offset
     // to place top border edge below bottom outer edge of relevant floats.
@@ -1014,11 +1016,21 @@ fn layout_bfc<T: ParsedFontTrait>(
                 let child_node = tree.get(child_index).ok_or(LayoutError::InvalidTree)?;
                 let float_margin = &child_node.box_props.margin;
 
+                // +spec:box-model-p014 - §9.5.2 constraint #10: when clear is set on a float,
+                // the top outer edge must be below the bottom outer edge of all earlier
+                // floats of the cleared type (clear:left => below left floats, etc.)
+                let float_clear = get_clear_property(ctx.styled_dom, Some(node_id));
+                let clear_offset = if float_clear != LayoutClear::None {
+                    float_context.clearance_offset(float_clear, main_pen + last_margin_bottom, writing_mode)
+                } else {
+                    main_pen + last_margin_bottom
+                };
+
                 // +spec:block-formatting-context-p041 - §9.5: margins of floating boxes never collapse with margins of adjacent boxes
                 // CSS 2.2 § 9.5: Float margins don't collapse with any other margins.
                 // If there's a previous in-flow element with a bottom margin, we must
                 // include it in the Y position calculation for this float.
-                let float_y = main_pen + last_margin_bottom;
+                let float_y = clear_offset;
 
                 debug_info!(
                     ctx,
@@ -1207,6 +1219,8 @@ fn layout_bfc<T: ParsedFontTrait>(
 
         // From here on: non-empty blocks only (or empty blocks with clear property)
 
+        // +spec:box-model-p014 - §9.5.2: clearance inhibits margin collapsing; clearance can be negative
+        // +spec:box-model-p015 - §9.5.2: clearance introduction when hypothetical position not past floats
         // +spec:block-formatting-context-p003 - clearance introduction: if element's
         // hypothetical position is not past relevant floats, introduce clearance.
         // Uses the simpler alternative allowed by CSS 2.2 § 9.5.2: clearance is set
@@ -1251,6 +1265,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         if is_first_child {
             is_first_child = false;
 
+            // +spec:box-model-p015 - §9.5.2: clearance inhibits margin collapsing (parent-child)
             // +spec:block-formatting-context-p003 - clearance inhibits margin collapsing
             // between parent and first child (CSS 2.2 § 9.5.2 + § 8.3.1)
             // Clearance prevents collapse (acts as invisible blocker)
@@ -1420,6 +1435,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 );
             }
 
+            // +spec:box-model-p015 - §9.5.2: clearance inhibits margin collapsing (sibling)
             // +spec:block-formatting-context-p003 - clearance inhibits sibling margin
             // collapsing: previous bottom margin does not collapse with this top margin
             if clearance_applied {
@@ -3188,6 +3204,7 @@ struct TableLayoutContext {
     /// Border collapse mode
     border_collapse: StyleBorderCollapse,
     // +spec:box-model-p010 - §17.6.1: border-spacing distance between adjoining cell borders (separated model)
+    // +spec:box-model-p012 - §17.6.1: border-spacing h/v lengths; negative values not allowed
     /// Border spacing (only used when border_collapse is Separate)
     border_spacing: LayoutBorderSpacing,
     // +spec:block-formatting-context-p012 - caption boxes contained in table wrapper (CSS 2.2 § 17.4)
@@ -3594,7 +3611,7 @@ fn get_border_collapse_property<T: ParsedFontTrait>(
 }
 
 // +spec:box-model-p010 - §17.6.1: border-spacing gives h/v distance between adjoining cell borders
-/// Get the border-spacing property for a table node
+// +spec:box-model-p012 - §17.6.1: one length = both h and v; two lengths = first h, second v/// Get the border-spacing property for a table node
 fn get_border_spacing_property<T: ParsedFontTrait>(
     ctx: &LayoutContext<'_, T>,
     node: &LayoutNode,
@@ -3909,6 +3926,9 @@ pub fn layout_table_fc<T: ParsedFontTrait>(
     );
 
     // +spec:box-model-p010 - §17.6.1: table width includes border-spacing (separated model)
+    // +spec:box-model-p012 - §17.6.1: table width = left inner padding edge to right inner padding edge
+    // +spec:box-model-p013 - §17.6.1: table width includes border-spacing but excludes padding and border
+    //   (includes border-spacing but excludes padding and border)
     // Add border-spacing to table size if border-collapse is separate
     if table_ctx.border_collapse == StyleBorderCollapse::Separate {
         use get_element_font_size;
@@ -3940,6 +3960,7 @@ pub fn layout_table_fc<T: ParsedFontTrait>(
             .border_spacing
             .vertical
             .resolve_with_context(&spacing_context, PropertyContext::Other);
+        // +spec:box-model-p013 - §17.6.1: border-spacing separates adjoining cell borders; (n+1) spacings for n columns
 
         // Add spacing: left + (n-1 between columns) + right = n+1 spacings
         let num_cols = table_ctx.columns.len();
@@ -4966,6 +4987,8 @@ fn position_table_cells<T: ParsedFontTrait>(
     let mut positions = BTreeMap::new();
 
     // +spec:box-model-p010 - §17.6.1: cell positioning uses border-spacing in separated model
+    // +spec:box-model-p013 - §17.6.1: edge cell distance from table border = table padding + border-spacing
+    // +spec:box-model-p012 - §17.6.1: distance from table border to edge cell = table padding + border-spacing
     // Get border spacing values if border-collapse is separate
     let (h_spacing, v_spacing) = if table_ctx.border_collapse == StyleBorderCollapse::Separate {
         let styled_dom = ctx.styled_dom;
@@ -5003,6 +5026,11 @@ fn position_table_cells<T: ParsedFontTrait>(
         v_spacing
     );
 
+    // +spec:box-model-p012 - §17.6.1: in separated model, each cell has individual border;
+    //   distance from table edge to edge-cell border = table padding + border-spacing
+    //   (table padding is already accounted for by the containing block; h_spacing is the border-spacing)
+    // +spec:box-model-p013 - §17.6.1: distance from table border to edge cells = padding + border-spacing
+    // (padding already handled by content-box coordinates; x_offset starts at border-spacing)
     // Calculate cumulative column positions (x-offsets) with spacing
     let mut col_positions = vec![0.0; table_ctx.columns.len()];
     let mut x_offset = h_spacing; // Start with spacing on the left

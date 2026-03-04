@@ -120,6 +120,8 @@ fn resolve_position_offsets(
     offsets
 }
 
+// +spec:box-model-p014 - §9.6/§9.6.1: absolute positioning removes box from normal flow,
+// establishes new containing block; fixed positioning uses viewport as containing block
 /// After the main layout pass, this function iterates through the tree and correctly
 /// calculates the final positions of out-of-flow elements (`absolute`, `fixed`).
 pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
@@ -164,6 +166,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 })
             };
 
+            // +spec:box-model-p009 - §10.1: position:fixed CB = viewport; position:absolute CB = padding edge of nearest positioned ancestor
             // Determine containing block FIRST (before calculating size)
             // +spec:box-model-p011 - §10.1: position:fixed CB = viewport; position:absolute CB = padding edge of nearest positioned ancestor
             // +spec:box-model-p009 - §10.1: position:fixed CB = viewport (continuous media)
@@ -458,6 +461,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
     Ok(())
 }
 
+// +spec:box-model-p009 - §10.1: absolute CB = padding edge of nearest positioned ancestor; fallback to initial CB
 /// Helper to find the containing block for an absolutely positioned element.
 /// CSS 2.1 Section 10.1: The containing block for absolutely positioned elements
 /// is the padding box of the nearest positioned ancestor.
