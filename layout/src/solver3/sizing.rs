@@ -196,6 +196,7 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
         // +spec:block-formatting-context-p046 - §10.6.2: replaced elements use intrinsic height (fallback 150px per spec)
         // +spec:box-model-p004 - §10.6.2: replaced element fallback: 2:1 ratio, height<=150px (300x150 default)
         // +spec:containing-block-p025 - §10.6.2: inline replaced element fallback 2:1 ratio, height<=150px, width<=device width
+        // +spec:height-calculation-p006 - §10.6.2: replaced element fallback 2:1 ratio, height<=150px, width<=device width
         // VirtualViews are replaced elements with a default intrinsic size of 300x150px
         // (same as virtualized view elements)
         if let Some(dom_id) = node.dom_node_id {
