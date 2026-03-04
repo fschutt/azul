@@ -970,7 +970,7 @@ impl LayoutTreeBuilder {
         }
 
         // +spec:block-formatting-context-p033 - block container with only inline-level content
-        // establishes a new IFC; root inline box wraps all inline content
+        // +spec:display-property-p011 - block container with only inline-level content establishes new IFC; root inline box wraps all inline content
         if !has_block_child {
             // All children are inline, no anonymous boxes needed.
             if let Some(msgs) = debug_messages.as_mut() {
@@ -986,6 +986,7 @@ impl LayoutTreeBuilder {
         }
 
         // +spec:block-formatting-context-p033 - mixed content: generate anonymous block boxes around inline runs
+        // +spec:display-property-p011 - block container generates anonymous block boxes to ensure only-inline or only-block constraint
         // Mixed block and inline content requires anonymous wrappers.
         let mut inline_run = Vec::new();
 
@@ -1449,6 +1450,7 @@ impl LayoutTreeBuilder {
     }
 }
 
+// +spec:display-property-p011 - block-level boxes: block, flow-root, flex, grid, table, list-item per CSS-DISPLAY-3 glossary
 pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     matches!(
         get_display_type(styled_dom, node_id),
@@ -1470,6 +1472,8 @@ pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 /// - Elements with display: inline, inline-block, inline-table, inline-flex, inline-grid
 /// - Text nodes
 /// - Generated content
+// +spec:display-property-p011 - inline-level boxes: inline, inline-block, inline-table, inline-flex, inline-grid per CSS-DISPLAY-3 glossary
+// +spec:display-property-p014 - inline box (display:inline non-replaced) vs atomic inline-level box (inline-block, inline-table, replaced inline-level) (CSS2§9.2.2)
 fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     // Text nodes are always inline-level
     let node_data = &styled_dom.node_data.as_container()[node_id];
@@ -1492,6 +1496,7 @@ fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 /// According to CSS 2.2 Section 9.4.2: "An inline formatting context is established
 /// by a block container box that contains no block-level boxes."
 // +spec:block-formatting-context-p031 - block container: contains only inline-level boxes (IFC) or only block-level boxes (BFC)
+// +spec:display-property-p011 - block container contains only inline-level boxes (IFC) or only block-level boxes (BFC)
 fn has_only_inline_children(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     let hierarchy = styled_dom.node_hierarchy.as_container();
     let node_hier = match hierarchy.get(node_id) {
@@ -2059,12 +2064,13 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
         // CSS 2.2 Section 9.4.2: "An inline formatting context is established by a
         // block container box that contains no block-level boxes."
         // Check if this block container has only inline-level children.
+        // +spec:display-property-p011 - block box = block-level + block container; establishes IFC if only inline children, else BFC
         LayoutDisplay::Block | LayoutDisplay::FlowRoot | LayoutDisplay::ListItem => {
             if has_only_inline_children(styled_dom, node_id) {
-                // This block container should establish an IFC for its inline children
+                // +spec:display-property-p011 - block container with only inline content establishes new IFC
                 FormattingContext::Inline
             } else {
-                // Normal BFC
+                // +spec:display-property-p011 - block container establishes new BFC if parent FC is not BFC, or based on overflow/position/float
                 FormattingContext::Block {
                     establishes_new_context: establishes_new_block_formatting_context(
                         styled_dom, node_id,
@@ -2072,6 +2078,7 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
                 }
             }
         }
+        // +spec:display-property-p011 - atomic inline: inline-block is inline-level box that establishes new FC and cannot split across lines
         LayoutDisplay::InlineBlock => FormattingContext::InlineBlock,
         // +spec:block-formatting-context-p011 - table wrapper box establishes BFC,
         // table box establishes table formatting context (CSS 2.2 § 17.4)

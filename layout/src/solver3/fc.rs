@@ -168,6 +168,9 @@ pub struct LayoutConstraints<'a> {
     /// to compute the cached result. A layout computed with `MinContent` (width=0)
     /// must not be reused when the actual available width is known.
     pub available_width_type: Text3AvailableSpace,
+    // +spec:containing-block-p040 - §10.5: tracks whether CB height is explicitly specified
+    // When false and element is not abs-pos, percentage heights resolve to auto.
+    pub containing_block_height_definite: bool,
 }
 
 /// Manages all layout state for a single Block Formatting Context.
@@ -1015,6 +1018,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                             intrinsic,
                             &child_node.box_props,
                             ctx.viewport_size,
+                            constraints.containing_block_height_definite,
                         )?;
                         if let Some(node_mut) = tree.get_mut(child_index) {
                             node_mut.used_size = Some(computed_size);
@@ -1122,6 +1126,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                     intrinsic,
                     &child_node.box_props,
                     ctx.viewport_size,
+                    constraints.containing_block_height_definite,
                 )?;
                 // Update the node with computed size (we need to re-borrow mutably)
                 if let Some(node_mut) = tree.get_mut(child_index) {
@@ -1866,6 +1871,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 text_align: constraints.text_align,
                 containing_block_size: constraints.containing_block_size,
                 available_width_type: Text3AvailableSpace::Definite(child_content_size.width),
+                containing_block_height_definite: constraints.containing_block_height_definite,
             };
 
             // Re-layout the IFC with float awareness
@@ -3827,6 +3833,7 @@ pub fn layout_table_fc<T: ParsedFontTrait>(
             intrinsic,
             &table_node.box_props,
             ctx.viewport_size,
+            constraints.containing_block_height_definite,
         )?;
 
         table_size.width
@@ -4024,6 +4031,7 @@ pub fn layout_table_fc<T: ParsedFontTrait>(
             text_align: constraints.text_align,
             containing_block_size: constraints.containing_block_size,
             available_width_type: Text3AvailableSpace::Definite(table_width),
+            containing_block_height_definite: constraints.containing_block_height_definite,
         };
 
         // Layout the caption node
@@ -4340,6 +4348,7 @@ fn measure_cell_min_content_width<T: ParsedFontTrait>(
         // CRITICAL: Mark this as min-content measurement, not definite width!
         // This ensures the cached layout won't be incorrectly reused for final rendering.
         available_width_type: Text3AvailableSpace::MinContent,
+        containing_block_height_definite: constraints.containing_block_height_definite,
     };
 
     let mut temp_positions: super::PositionVec = Vec::new();
@@ -4403,6 +4412,7 @@ fn measure_cell_max_content_width<T: ParsedFontTrait>(
         // CRITICAL: Mark this as max-content measurement, not definite width!
         // This ensures the cached layout won't be incorrectly reused for final rendering.
         available_width_type: Text3AvailableSpace::MaxContent,
+        containing_block_height_definite: constraints.containing_block_height_definite,
     };
 
     let mut temp_positions: super::PositionVec = Vec::new();
@@ -4775,6 +4785,7 @@ fn layout_cell_for_height<T: ParsedFontTrait>(
             // Use definite width for final cell layout!
             // This replaces any previous MinContent/MaxContent measurement.
             available_width_type: Text3AvailableSpace::Definite(content_width),
+            containing_block_height_definite: constraints.containing_block_height_definite,
         };
 
         let output = layout_ifc(ctx, text_cache, tree, cell_index, &cell_constraints)?;
@@ -4801,6 +4812,7 @@ fn layout_cell_for_height<T: ParsedFontTrait>(
             containing_block_size: constraints.containing_block_size,
             // Use Definite width for final cell layout!
             available_width_type: Text3AvailableSpace::Definite(content_width),
+            containing_block_height_definite: constraints.containing_block_height_definite,
         };
 
         let mut temp_positions: super::PositionVec = Vec::new();
@@ -5461,6 +5473,7 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
                     intrinsic_size,
                     &box_props,
                     ctx.viewport_size,
+                    constraints.containing_block_height_definite,
                 )?;
 
                 let writing_mode = get_writing_mode(ctx.styled_dom, dom_id, &styled_node_state)
@@ -5477,6 +5490,7 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
                     text_align: TextAlign::Start,
                     containing_block_size: constraints.containing_block_size,
                     available_width_type: Text3AvailableSpace::Definite(content_box_size.width),
+                    containing_block_height_definite: constraints.containing_block_height_definite,
                 };
 
                 // Drop the immutable borrow before calling layout_formatting_context
@@ -5894,6 +5908,7 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
                 text_align: TextAlign::Start,
                 containing_block_size: constraints.containing_block_size,
                 available_width_type: Text3AvailableSpace::Definite(content_box_size.width),
+                containing_block_height_definite: constraints.containing_block_height_definite,
             };
 
             // Drop the immutable borrow before calling layout_formatting_context
@@ -6321,6 +6336,7 @@ fn collect_inline_span_recursive<T: ParsedFontTrait>(
                     text_align: TextAlign::Start,
                     containing_block_size: constraints.containing_block_size,
                     available_width_type: Text3AvailableSpace::Definite(width),
+                    containing_block_height_definite: constraints.containing_block_height_definite,
                 };
 
                 drop(child_node);

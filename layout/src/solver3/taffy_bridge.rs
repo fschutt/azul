@@ -1613,6 +1613,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
             text_align: fc_text_align,
             containing_block_size: available_size,
             available_width_type,
+            containing_block_height_definite: true, // Taffy containers have definite sizes
         };
 
         // Use a temporary float cache for this subtree

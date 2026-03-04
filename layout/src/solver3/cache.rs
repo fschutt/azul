@@ -1089,6 +1089,8 @@ fn prepare_layout_context<'a, T: ParsedFontTrait>(
     ctx: &LayoutContext<'a, T>,
     node: &LayoutNode,
     containing_block_size: LogicalSize,
+    // +spec:containing-block-p040 - §10.5: whether the containing block has an explicit height
+    containing_block_height_definite: bool,
 ) -> Result<PreparedLayoutContext<'a>> {
     let dom_id = node.dom_node_id; // Can be None for anonymous boxes
 
@@ -1104,6 +1106,7 @@ fn prepare_layout_context<'a, T: ParsedFontTrait>(
         intrinsic,
         &node.box_props,
         ctx.viewport_size,
+        containing_block_height_definite,
     )?;
 
     // Phase 2: Layout children using a formatting context
@@ -1143,6 +1146,10 @@ fn prepare_layout_context<'a, T: ParsedFontTrait>(
     // to avoid double-subtraction (layout_bfc already handles both the used_size
     // and available_size code paths).
 
+    // +spec:containing-block-p040 - §10.5: this node's height definiteness for its children
+    // If this node has an explicit height, its children's CB height is definite.
+    // If this node has auto height, its children's CB height is indefinite.
+    let this_node_height_definite = !height_is_auto;
     let constraints = LayoutConstraints {
         available_size: available_size_for_children,
         bfc_state: None,
@@ -1150,6 +1157,7 @@ fn prepare_layout_context<'a, T: ParsedFontTrait>(
         text_align: style_text_align_to_fc(text_align),
         containing_block_size,
         available_width_type: Text3AvailableSpace::Definite(available_size_for_children.width),
+        containing_block_height_definite: this_node_height_definite,
     };
 
     Ok(PreparedLayoutContext {
@@ -1714,7 +1722,16 @@ pub fn calculate_layout_for_subtree<T: ParsedFontTrait>(
         box_props,
     } = {
         let node = tree.get(node_index).ok_or(LayoutError::InvalidTree)?;
-        prepare_layout_context(ctx, node, containing_block_size)?
+        // +spec:containing-block-p040 - §10.5: check if parent's height is explicitly specified
+        // Root element's CB is the viewport (always definite).
+        // For other elements, check if the parent has an explicit CSS height.
+        let cb_height_definite = match node.parent {
+            None => true, // root: initial containing block = viewport, always definite
+            Some(parent_idx) => tree.get(parent_idx)
+                .map(|p| p.computed_style.height.is_some())
+                .unwrap_or(true),
+        };
+        prepare_layout_context(ctx, node, containing_block_size, cb_height_definite)?
     };
 
     // Phase 1.5: Update used_size BEFORE calling layout_formatting_context.
