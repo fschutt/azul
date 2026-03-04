@@ -1519,6 +1519,7 @@ pub enum ObjectFit {
 /// Unlike block elements which render borders via paint_node_background_and_border(),
 /// inline element borders must be rendered per glyph-run to handle line breaks correctly.
 // +spec:box-model-p020 - §9.4.2: inline box borders rendered per glyph-run to handle line splits
+// +spec:box-model-p033 - §9.4.2: horizontal borders and padding respected between inline boxes
 #[derive(Debug, Clone, PartialEq)]
 pub struct InlineBorderInfo {
     /// Border widths in pixels for each side
@@ -1591,6 +1592,7 @@ impl InlineBorderInfo {
 
     // +spec:box-model-p020 - §9.4.2: suppress left border/padding at split if not first fragment
     // +spec:box-model-p029 - §8.6: in RTL, left edge belongs to last fragment, not first
+    // +spec:box-model-p033 - §9.4.2: horizontal borders and padding respected between inline boxes
     /// Total left inset (border + padding), suppressed at split points per CSS 2.2 §9.4.2
     /// In LTR: left edge is drawn on first fragment. In RTL: left edge is drawn on last fragment.
     pub fn left_inset(&self) -> f32 {
@@ -6246,6 +6248,8 @@ pub fn perform_fragment_layout<T: ParsedFontTrait>(
             // into several fragments, which are partitioned across multiple line boxes."
             let (mut line_items, was_hyphenated) =
                 break_one_line(cursor, &line_constraints, false, hyphenator.as_ref(), fonts);
+            // +spec:box-model-p032 - §9.4.2: empty line boxes (no text, no in-flow content)
+            // are treated as not existing — skip them entirely
             if line_items.is_empty() {
                 if let Some(msgs) = debug_messages {
                     msgs.push(LayoutDebugMessage::info(
@@ -6741,6 +6745,9 @@ pub fn position_one_line<T: ParsedFontTrait>(
         )));
     }
 
+    // +spec:box-model-p032 - §9.4.2: line boxes with no text, no preserved white space,
+    // no inline elements with non-zero margins/padding/borders, and no other in-flow
+    // content must be treated as zero-height (and as not existing for other purposes)
     if line_items.is_empty() {
         return (Vec::new(), 0.0);
     }

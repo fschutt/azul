@@ -390,6 +390,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         }
         // +spec:block-formatting-context-p017 - normal flow includes inline formatting of inline-level boxes
         // +spec:block-formatting-context-p019 - IFC: boxes laid out horizontally from top of containing block
+        // +spec:box-model-p033 - §9.4.2: IFC established by block container with no block-level boxes; boxes laid out horizontally
         FormattingContext::Inline => layout_ifc(ctx, text_cache, tree, node_index, constraints)
             .map(BfcLayoutResult::from_output),
         // +spec:block-formatting-context-p031 - atomic inline: inline-level box that establishes new formatting context, cannot split across lines
@@ -453,6 +454,7 @@ fn layout_flex_grid<T: ParsedFontTrait>(
     node_index: usize,
     constraints: &LayoutConstraints,
 ) -> Result<BfcLayoutResult> {
+    // +spec:box-model-p037 - §9.2 line-sizing: available space for flex layout derived from containing block minus container's margin/border/padding (already subtracted in sizing.rs)
     // Available space comes directly from constraints - margins are handled by Taffy
     let available_space = TaffySize {
         width: AvailableSpace::Definite(constraints.available_size.width),
@@ -1664,6 +1666,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             // CSS 2.2 § 10.3.3: If both margin-left and margin-right are auto,
             // center the element within the available space
             // +spec:box-model-p027 - §10.3.3: if width is not auto and total exceeds containing block, auto margins treated as zero (achieved via .max(0.0) clamp on remaining space)
+            // +spec:box-model-p036 - §8.1 auto margins: positive free space distributed to auto margins; overflowing boxes ignore auto margins (.max(0.0))
             let cross_pos = if child_margin_auto.left && child_margin_auto.right {
                 // Center: (available - child_width) / 2
                 let remaining_space = (available_cross - child_cross_size).max(0.0);
@@ -5524,6 +5527,7 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
                     layout_result.output.baseline.unwrap_or(0.0)
                 };
 
+                // +spec:box-model-p033 - §9.4.2: horizontal margins respected between inline-level boxes
                 // Get margins for inline-block positioning in the inline flow
                 // The margin-box size is used so text3 positions inline-blocks with proper spacing
                 let margin = &box_props.margin;
