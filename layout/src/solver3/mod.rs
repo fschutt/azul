@@ -764,6 +764,7 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
 // +spec:containing-block-p049 - css-sizing-3 index: "containing block", "initial containing block", "formatting context" terms defined by css-display-3
 // +spec:containing-block-p046 - css-display-3 glossary: "containing block" = rectangle w.r.t. which box positions/sizes are calculated
 // +spec:containing-block-p050 - css-display-3 property index: cross-references "containing block", "initial containing block", and "formatting context" definitions
+// +spec:height-calculation-p049 - §10.1: containing block determination (static/relative→content edge of nearest block container; absolute→nearest positioned ancestor; root→initial CB)
 fn get_containing_block_for_node(
     tree: &LayoutTree,
     styled_dom: &StyledDom,
@@ -847,6 +848,7 @@ fn get_containing_block_for_node(
     // +spec:containing-block-p048 - css-display-3 changes: clarified root element layout as block-level (§2.8) and definition of initial containing block
     // +spec:containing-block-p050 - css-display-3 property index: "initial containing block" referenced in §2.8 (root element's principal box)
     // +spec:height-calculation-p033 - §10.5: percentage height on root element is relative to initial containing block (viewport)
+    // +spec:height-calculation-p049 - §10.1: initial containing block has dimensions of viewport, anchored at canvas origin; used for root element or when no block container ancestor found
     // Do NOT subtract margin here - margins are handled in calculate_used_size().
     // The margin creates space between viewport edge and element's border-box,
     // but the available space for calculating width/height percentages

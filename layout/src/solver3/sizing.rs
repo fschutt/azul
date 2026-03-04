@@ -1552,12 +1552,18 @@ fn apply_width_constraints(
     // 'max-width', the rules above are applied again using the computed value of 'max-width'
     // as the computed value for 'width'. If the resulting width is smaller than 'min-width',
     // the rules above are applied again using the value of 'min-width' as the computed value for 'width'."
+    // +spec:height-calculation-p047 - §10.4: constraint violation table "none" row (no violation):
+    // resolved width = w, resolved height = h. Also handles single-axis violations
+    // (w > max-width, w < min-width) via simple clamping. The spec says
+    // "Take the max-width and max-height as max(min, max) so that min ≤ max holds true."
     // Apply constraints: max(min_width, min(tentative, max_width))
     // If min > max, min wins per CSS spec
     let mut result = tentative_width;
 
     if let Some(max) = max_width {
-        result = result.min(max);
+        // +spec:height-calculation-p047 - §10.4: ensure min ≤ max per spec instruction
+        let effective_max = max.max(min_width);
+        result = result.min(effective_max);
     }
 
     result = result.max(min_width);

@@ -194,6 +194,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             // +spec:containing-block-p027 - §9.6.1: for fixed positioned box, CB is established by the viewport
             // +spec:containing-block-p025 - §10.6.4: for fixed positioned elements, the containing block is the initial containing block
             // +spec:containing-block-p033 - §10.1: position:fixed CB = viewport (continuous media) or page area (paged media)
+            // +spec:height-calculation-p049 - §10.1: position:fixed CB = viewport (continuous media) or page area (paged media)
             let containing_block_rect = if position_type == LayoutPosition::Fixed {
                 // For paged media, use the page area instead of the viewport
                 if let Some(ref frag_ctx) = ctx.fragmentation_context {
@@ -554,6 +555,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 // +spec:containing-block-p007 - §10.1: containing block for abspos is formed by the padding edge of the ancestor
 // +spec:containing-block-p005 - absolutely positioned element CB = padding edges of closest positioned ancestor (not necessarily parent)
 // +spec:containing-block-p006 - glossary: containing block chain = sequence of successive CBs forming ancestor-descendant chain; abspos CB = padding edges of closest positioned ancestor
+// +spec:height-calculation-p049 - §10.1: position:absolute CB = padding edge of nearest ancestor with position absolute/relative/fixed; if none, initial CB
 // +spec:containing-block-p009 - §10.1: walks ancestors to find positioned box; if none found, falls back to initial containing block
 // +spec:containing-block-p012 - §9.8.4: containing block for positioned box = nearest positioned ancestor; if none, initial containing block
 // +spec:containing-block-p017 - §9.8.4: containing block for a positioned box is established by the nearest positioned ancestor (or initial CB)
@@ -632,5 +634,6 @@ fn find_absolute_containing_block_rect(
     // +spec:containing-block-p012 - §9.8.4: if no positioned ancestor exists, use initial containing block
     // +spec:containing-block-p017 - §9.8.4: if no positioned ancestor, CB becomes the initial containing block
     // +spec:containing-block-p022 - §9.8.4: if outer box is not positioned, CB for inner becomes the initial containing block
+    // +spec:height-calculation-p049 - §10.1: no positioned ancestor found, abs-pos CB falls back to initial containing block (viewport)
     Ok(viewport)
 }

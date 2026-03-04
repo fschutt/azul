@@ -1892,6 +1892,7 @@ fn collect_box_props(
     let context = create_resolution_context(styled_dom, dom_id, None, viewport_size);
 
     // +spec:box-model-p048 - §8.1 example: read per-side margin/padding/border from CSS (e.g. margin: 12px 12px 12px 12px)
+    // +spec:height-calculation-p048 - §8.3: margin shorthand expanded to individual margin-top/right/bottom/left; initial value 0; negative values allowed
     // Read margin values from styled_dom
     let margin_top_mv = get_css_margin_top(styled_dom, dom_id, &node_state);
     let margin_right_mv = get_css_margin_right(styled_dom, dom_id, &node_state);
@@ -1953,6 +1954,7 @@ fn collect_box_props(
 
     // +spec:box-model-p018 - §17.5: internal table elements do not have margins
     // +spec:box-model-p019 - §17.5: internal table elements do not have margins; cells have padding, boxes have content and borders
+    // +spec:height-calculation-p048 - §8.3: margin properties apply to all elements except internal table display types (not table-caption, table, inline-table)
     // "These boxes have content and borders and cells have padding as well.
     //  Internal table elements do not have margins."
     let display_type = get_display_type(styled_dom, dom_id);
@@ -1970,6 +1972,7 @@ fn collect_box_props(
             left: UnresolvedMargin::Zero,
         },
         // +spec:height-calculation-p032 - §8.3: vertical margins have no effect on non-replaced inline elements
+        // +spec:height-calculation-p048 - §8.3: margin-top/margin-bottom have no effect on non-replaced inline elements
         // "These properties apply to all elements, but vertical margins will not have
         //  any effect on non-replaced inline elements."
         LayoutDisplay::Inline => {
@@ -2184,6 +2187,7 @@ fn needs_table_parent_wrapper(
 // +spec:display-property-p046 - float still affects computed display on children of grid container (blockification occurs before grid item determination; CSS Grid 5.1)
 // +spec:display-property-p050 - property index: display property dispatches box generation by keyword (block, inline, run-in, etc.)
 // +spec:floats-p017 - §9.7 Relationships between 'display', 'position', and 'float' (blockification)
+// +spec:inline-block-p002 - §9.2.4 display property: resolves specified display value to computed value (blockification for float/abspos per §9.7)
 pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDisplay {
     use crate::solver3::getters::get_display_property;
     let specified = get_display_property(styled_dom, Some(node_id)).unwrap_or(LayoutDisplay::Inline);
@@ -2240,6 +2244,7 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
                     LayoutDisplay::InlineTable => LayoutDisplay::Table,
                     // +spec:display-property-p008 - inline/inline-block blockify to block
                     // (inline-block loses its flow-root nature per spec)
+                    // +spec:inline-block-p002 - computed value for positioned/floated elements per §9.7 (CSS2§9.2.4)
                     LayoutDisplay::Inline | LayoutDisplay::InlineBlock => LayoutDisplay::Block,
                     // +spec:display-property-p008 - layout-internal boxes blockify to block (inner becomes flow)
                     LayoutDisplay::TableRowGroup
@@ -2333,6 +2338,7 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
     let display_type = get_display_type(styled_dom, node_id);
 
     // +spec:display-property-p013 - display property values: block, inline, inline-block, list-item, none, table mapped to formatting contexts (CSS2§9.2.4)
+    // +spec:inline-block-p002 - §9.2.4 display property value meanings: block→block box, inline-block→inline-level block container, inline→inline boxes, none→no boxes, etc.
     match display_type {
         LayoutDisplay::Inline => FormattingContext::Inline,
 
@@ -2357,6 +2363,7 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
         // +spec:display-property-p011 - atomic inline: inline-block is inline-level box that establishes new FC and cannot split across lines
         // +spec:display-property-p013 - display:inline-block causes element to generate principal inline-level block container (CSS2§9.2.4)
         // +spec:inline-block-p001 - inline-block element formatted as atomic inline-level box (CSS2§9.2.4)
+        // +spec:inline-block-p002 - inline-block: inside formatted as block box, element itself formatted as atomic inline-level box (CSS2§9.2.4)
         LayoutDisplay::InlineBlock => FormattingContext::InlineBlock,
         // +spec:block-formatting-context-p011 - table wrapper box establishes BFC,
         // table box establishes table formatting context (CSS 2.2 § 17.4)
@@ -2374,6 +2381,7 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
         LayoutDisplay::TableRow => FormattingContext::TableRow,
         LayoutDisplay::TableCell => FormattingContext::TableCell,
         // +spec:display-property-p013 - display:none causes element to generate no boxes; element and content removed from formatting structure entirely
+        // +spec:inline-block-p002 - display:none creates no box at all; descendants do not generate boxes either (CSS2§9.2.4)
         LayoutDisplay::None => FormattingContext::None,
         LayoutDisplay::Flex | LayoutDisplay::InlineFlex => FormattingContext::Flex,
         LayoutDisplay::TableColumnGroup => FormattingContext::TableColumnGroup,
