@@ -1019,6 +1019,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 // +spec:box-model-p014 - §9.5.2 constraint #10: when clear is set on a float,
                 // the top outer edge must be below the bottom outer edge of all earlier
                 // floats of the cleared type (clear:left => below left floats, etc.)
+                // +spec:box-model-p017 - §9.5.2: clear on floats adds constraint #10
                 let float_clear = get_clear_property(ctx.styled_dom, Some(node_id));
                 let clear_offset = if float_clear != LayoutClear::None {
                     float_context.clearance_offset(float_clear, main_pen + last_margin_bottom, writing_mode)

@@ -1398,7 +1398,7 @@ impl LayoutTreeBuilder {
             ),
             subtree_hash: SubtreeHash(0),
             dirty_flag: DirtyFlag::Layout,
-            unresolved_box_props: collected.unresolved,
+            unresolved_box_props: unresolved_box_props,
             ifc_id: None,
             is_anonymous: false,
         });
@@ -1761,6 +1761,26 @@ fn collect_box_props(
         right: to_pixel_value(border_right_mv),
         bottom: to_pixel_value(border_bottom_mv),
         left: to_pixel_value(border_left_mv),
+    };
+
+    // +spec:box-model-p018 - §17.5: internal table elements do not have margins
+    // "These boxes have content and borders and cells have padding as well.
+    //  Internal table elements do not have margins."
+    let display_type = get_display_type(styled_dom, dom_id);
+    let unresolved_margin = match display_type {
+        LayoutDisplay::TableRow
+        | LayoutDisplay::TableRowGroup
+        | LayoutDisplay::TableHeaderGroup
+        | LayoutDisplay::TableFooterGroup
+        | LayoutDisplay::TableCell
+        | LayoutDisplay::TableColumn
+        | LayoutDisplay::TableColumnGroup => UnresolvedEdge {
+            top: UnresolvedMargin::Zero,
+            right: UnresolvedMargin::Zero,
+            bottom: UnresolvedMargin::Zero,
+            left: UnresolvedMargin::Zero,
+        },
+        _ => unresolved_margin,
     };
 
     // Build the UnresolvedBoxProps
