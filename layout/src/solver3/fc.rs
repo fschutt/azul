@@ -2843,6 +2843,7 @@ fn establishes_new_bfc<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, node: &La
 }
 
 // +spec:block-formatting-context-p020 - block-level replaced elements must not overlap float margin boxes
+// +spec:floats-p047 - §9.5: block-level replaced elements must not overlap margin box of any floats (used by avoids_floats check)
 /// CSS 2.2 § 9.5: "The border box of a table, a block-level replaced element, or an element
 /// in the normal flow that establishes a new block formatting context [...] must not overlap
 /// the margin box of any floats in the same block formatting context as the element itself."
