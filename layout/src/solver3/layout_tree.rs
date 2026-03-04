@@ -938,6 +938,7 @@ impl LayoutTreeBuilder {
         debug_messages: &mut Option<Vec<LayoutDebugMessage>>,
     ) -> Result<()> {
         // +spec:display-property-p007 - display:none generates zero boxes (CSS2§9.1)
+        // +spec:display-property-p013 - display:none removes element and its content from formatting structure; descendants do not generate boxes either (CSS2§9.2.4)
         // Filter out display: none children - they don't participate in layout
         let children: Vec<NodeId> = parent_dom_id
             .az_children(&styled_dom.node_hierarchy.as_container())
@@ -2097,7 +2098,7 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
     let node_data = &styled_dom.node_data.as_container()[node_id];
 
     if matches!(node_data.get_node_type(), NodeType::Text(_)) {
-        // Text nodes are inline-level content within their parent's IFC
+        // +spec:display-property-p019 - text nodes are anonymous inline boxes within parent IFC (CSS2§9.2.2.1)
         return FormattingContext::Inline;
     }
 
