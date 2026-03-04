@@ -288,10 +288,12 @@ impl FloatingContext {
                     + float.margin.cross_start(wm) + float.margin.cross_end(wm);
 
                 if float.kind == LayoutFloat::Left {
+                    // +spec:floats-p014 - §9.5: content flows down the right side of a left-floated box
                     // +spec:floats-p011 - §9.5.1: content flows on the right side of a left float (cross_start pushed past float)
                     // "line-left", i.e., cross-start
                     available_cross_start = available_cross_start.max(float_cross_end);
                 } else {
+                    // +spec:floats-p014 - §9.5: content flows down the left side of a right-floated box
                     // Float::Right, i.e., cross-end
                     available_cross_end = available_cross_end.min(float_cross_start);
                 }
@@ -300,6 +302,7 @@ impl FloatingContext {
         (available_cross_start, available_cross_end)
     }
 
+    // +spec:floats-p014 - §9.5: content may be prohibited from flowing alongside a float by the 'clear' property
     // +spec:floats-p012 - §9.5: clear:left causes element to be "pushed down" below the float; clearance added above its top margin
     // +spec:floats-p001 - §9.5: clear property prevents content from flowing next to a float ("pushed down" below float with clearance)
     // +spec:floats-p005 - §9.5.2: clearance computation; C = max(C1, C2) where C1 places border edge below lowest float, C2 keeps hypothetical position; clearance can be negative (e.g. -1em)
@@ -691,6 +694,7 @@ fn resolve_explicit_dimension_height<T: ParsedFontTrait>(
         .unwrap_or((None, false))
 }
 
+// +spec:floats-p014 - §9.5: a float is a box shifted to the left or right on the current line
 // +spec:floats-p001 - §9.5: float positioning (float:left positions at line-left, content flows to the right)
 // +spec:floats-p003 - §9.5.1: implements position_float covering Rules 1-8 for float placement
 // +spec:floats-p002 - §9.5.1: float property (left/right/none), positioning rules
