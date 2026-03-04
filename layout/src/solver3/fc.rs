@@ -2094,9 +2094,11 @@ fn layout_bfc<T: ParsedFontTrait>(
 
     // +spec:block-formatting-context-p045 - §10.5: content-box height for auto-height BFC containers
     // +spec:block-formatting-context-p046 - §10.6.3: block-level non-replaced auto height = bottom edge of last in-flow child
+    // +spec:block-formatting-context-p040 - §10.6.7: block-level children auto height = top margin-edge to bottom margin-edge
     // +spec:block-formatting-context-p047 - §10.6.7: block-level children auto height = top margin-edge of topmost to bottom margin-edge of bottommost child
     let mut content_box_height = main_pen - total_escaped_top_margin;
 
+    // +spec:block-formatting-context-p040 - §10.6.7: BFC roots must expand height to include floating descendants
     // +spec:block-formatting-context-p047 - §10.6.7: BFC roots must expand to enclose floating descendants
     // "if the element has any floating descendants whose bottom margin edge is below
     // the element's bottom content edge, then the height is increased to include those
@@ -6527,6 +6529,9 @@ fn is_empty_block(tree: &LayoutTree, node_index: usize) -> bool {
 
     // Check if node has explicit height > 0
     // CSS 2.2 § 8.3.1: Elements with explicit height are NOT empty
+    // +spec:block-formatting-context-p044 - §10.7: margin collapsing depends on computed
+    // height, not the used value after min/max clamping. An element with height:auto and
+    // min-height > 0 should still be considered "auto height" for margin collapsing purposes.
     if let Some(size) = node.used_size {
         if size.height > 0.0 {
             return false;

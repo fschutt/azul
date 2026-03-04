@@ -1762,6 +1762,7 @@ pub fn calculate_layout_for_subtree<T: ParsedFontTrait>(
     });
 
     // +spec:block-formatting-context-p046 - §10.6.3: block-level non-replaced auto height determined by content
+    // +spec:block-formatting-context-p047 - §10.6.7: auto heights for BFC roots use content-based height
     if should_use_content_height(&css_height) {
         let skip_expansion = is_scroll_container
             && containing_block_size.height.is_finite()
