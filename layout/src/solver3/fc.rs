@@ -331,6 +331,7 @@ impl FloatingContext {
     // +spec:floats-p022 - §9.8.3: clear:right on sibling pushes it below float:right elements
     // +spec:floats-p008 - §9.5.2: clearance computation (C = max(C1,C2), uses simpler C1-only
     //   alternative since spec proves C2 < C1); negative clearance supported (e.g. -1em)
+    // +spec:floats-p031 - §9.5.2: clear:both requires top border edge below bottom outer edge of all left-floating AND right-floating boxes from earlier in source
     /// Returns the main-axis offset needed to be clear of floats of the given type.
     pub fn clearance_offset(
         &self,
@@ -774,6 +775,7 @@ fn position_float(
                 // +spec:floats-p003 - Rule 1 (analogous): "right outer edge of right-floating box may not be to the right of the right edge of its containing block"
                 // +spec:block-formatting-context-p043 - analogous rule: right outer edge of right float may not exceed containing block right edge
                 // +spec:floats-p002 - §9.5.1 Rule 1 (analogous): right outer edge of right-floating box may not exceed containing block right edge
+                // +spec:floats-p030 - §9.5.1 (analogous): right outer edge of right-floating box may not be to the right of containing block right edge
                 break avail_end - total_cross + margin.cross_start(wm);
             }
         }
