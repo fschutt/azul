@@ -251,6 +251,7 @@ impl FloatingContext {
         self.floats.push(FloatBox { kind, rect, margin });
     }
 
+    // +spec:floats-p037 - §9.8.3: line boxes to the left of the float are shortened; remaining text flows into them
     // +spec:floats-p025 - §9.8.3: line boxes to the left of a right float are shortened; remaining text flows into them
     // +spec:floats-p023 - §9.8.3: line boxes to the left of a right float are shortened, remaining text flows into them
     // +spec:floats-p001 - §9.5: line boxes next to a float are shortened due to float's presence, resume normal width after the float
@@ -717,6 +718,7 @@ fn resolve_explicit_dimension_height<T: ParsedFontTrait>(
         .unwrap_or((None, false))
 }
 
+// +spec:floats-p037 - §9.8.3: inner box pulled out of flow and floated to right margin; width assigned explicitly; line boxes shortened and remaining text flows into them
 // +spec:floats-p025 - §9.8.3: float:right pulls inner box out of normal flow, floated to right margin; width assigned explicitly
 // +spec:floats-p024 - §9.8.3: float:right with explicit width pulled out of flow to right margin; line boxes shortened; clear:right pushes sibling below
 // +spec:floats-p018 - §9.1: float positioning scheme — float box shifted left/right within containing block
@@ -727,6 +729,8 @@ fn resolve_explicit_dimension_height<T: ParsedFontTrait>(
 // +spec:floats-p002 - §9.5.1: float property (left/right/none), positioning rules
 // +spec:block-formatting-context-p041 - §9.5: float positioning (float:left positions at line-left, content flows to the right)
 // +spec:floats-p010 - §9.5: float shifted left/right until outer edge touches containing block edge or another float; if not enough room, shifted downward
+// +spec:floats-p034 - §9.3: float box is shifted to the left or right as far as possible
+// +spec:floats-p036 - §9.5: floated box shifted left/right until outer edge touches containing block edge or outer edge of another float
 // +spec:floats-p017 - §9.5.1 Positioning the float: the 'float' property
 // +spec:floats-p020 - §9.1: float is one of three positioning schemes governing box layout
 /// Position a float within a BFC, considering existing floats.
@@ -767,12 +771,14 @@ fn position_float(
         if available_width >= total_cross {
             // Found space that fits
             if float_type == LayoutFloat::Left {
+                // +spec:floats-p033 - §9.5.1: left-floating box put as far to the left as possible (avail_start is leftmost valid position)
                 // +spec:floats-p011 - §9.5.1: float:left generates block box positioned at line-left edge
                 // +spec:floats-p003 - Rule 1: "left outer edge of left-floating box may not be to the left of the left edge of its containing block"
                 // +spec:floats-p002 - §9.5.1 Rule 1: left outer edge of left-floating box may not be to the left of containing block left edge
                 // +spec:block-formatting-context-p043 - left outer edge of left float may not be to the left of containing block left edge
                 // +spec:floats-p030 - §9.5.1: left outer edge of left-floating box may not be to the left of containing block left edge
                 break avail_start + margin.cross_start(wm);
+                // +spec:floats-p033 - §9.5.1: right-floating box put as far to the right as possible (avail_end minus float width)
             } else {
                 // +spec:floats-p028 - §9.5.1: float:right — box is floated to the right (positioned at right edge of available space)
                 // +spec:floats-p023 - §9.8.3: float:right positions box at right margin of containing block
@@ -1178,6 +1184,8 @@ fn layout_bfc<T: ParsedFontTrait>(
                     main_pen
                 );
 
+                // +spec:floats-p037 - §9.8.3: float is pulled out of normal flow (does not advance block pen)
+                // +spec:floats-p034 - §9.3: float is taken out of the flow (does not advance block positioning pen)
                 // +spec:floats-p018 - §9.1: floats are a distinct positioning scheme; floated boxes are out of normal flow
                 // +spec:floats-p001 - §9.5: floats taken out of normal flow, don't advance block positioning pen
                 // +spec:block-formatting-context-p035 - § 9.1: positioning scheme (float) - floats taken out of normal flow
@@ -1712,6 +1720,7 @@ fn layout_bfc<T: ParsedFontTrait>(
 
             // +spec:block-formatting-context-p028 - §9.4.1: each box's left outer edge touches left edge of containing block, even with floats
             (start, end, available)
+            // +spec:floats-p034 - §9.3: content may flow along the side of a float (inline content shortens around floats)
         } else {
             // +spec:floats-p010 - §9.5: normal flow block boxes flow vertically as if float did not exist; only line boxes (inline content) shorten around floats
             // Normal flow: Overlaps floats, positioned at full width
@@ -2732,6 +2741,7 @@ fn establishes_new_bfc<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, node: &La
 
     // +spec:block-formatting-context-p026 - out-of-flow: floated boxes (via float) are out-of-flow and establish BFC
     // +spec:block-formatting-context-p042 - § 9.3: floated element is out-of-flow (laid out per normal flow then shifted left/right)
+    // +spec:floats-p034 - §9.3: floated element is out-of-flow (taken out of the flow after initial layout)
     // 1. Floats establish BFC
     let float_val = get_float(ctx.styled_dom, dom_id, node_state);
     if matches!(
@@ -6607,6 +6617,7 @@ fn position_floated_child(
 
 // CSS Property Getters
 
+// +spec:floats-p038 - §9.5.1: float property specifies whether a box should float left, right, or not at all; may be set for any element
 /// Get the CSS `float` property for a node.
 fn get_float_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutFloat {
     let Some(id) = dom_id else {
