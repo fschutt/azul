@@ -2019,6 +2019,7 @@ fn needs_table_parent_wrapper(
 // +spec:display-property-p024 - "display", "blockify", "block box", "block container" terms defined by [CSS-DISPLAY-4]
 // +spec:display-property-p028 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "display", "blockify", "block container", "formatting context" terms
 // +spec:display-property-p031 - "display", "display type", "inlinification", "inlinify" terms defined in CSS-DISPLAY-3 index
+// +spec:display-property-p034 - "display", "display type", "blockify", "blockification", "flow", "flow-root", "flex", "grid", "contents", "hidden" terms from CSS-DISPLAY-3 defined-here index
 pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDisplay {
     use crate::solver3::getters::get_display_property;
     let specified = get_display_property(styled_dom, Some(node_id)).unwrap_or(LayoutDisplay::Inline);
@@ -2082,6 +2083,7 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
                     | LayoutDisplay::TableCell
                     | LayoutDisplay::TableCaption => LayoutDisplay::Block,
                     // +spec:display-property-p008 - run-in flow-root blockifies to block
+                    // +spec:display-property-p035 - run-in blockifies to block when floated/abs-pos (no run-in sequence merging)
                     LayoutDisplay::RunIn => LayoutDisplay::Block,
                     _ => specified,
                 };
