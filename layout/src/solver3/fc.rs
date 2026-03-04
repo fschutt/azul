@@ -2120,6 +2120,7 @@ fn layout_bfc<T: ParsedFontTrait>(
     // +spec:block-formatting-context-p040 - §10.6.7: block-level children auto height = top margin-edge to bottom margin-edge
     // +spec:block-formatting-context-p047 - §10.6.7: block-level children auto height = top margin-edge of topmost to bottom margin-edge of bottommost child
     // +spec:box-model-p004 - §10.6.3: auto height = top content edge to bottom edge of last in-flow child (floats/abspos ignored)
+    // +spec:box-model-p025 - §10.6.3: auto height depends on block-level children and padding/borders
     let mut content_box_height = main_pen - total_escaped_top_margin;
 
     // +spec:block-formatting-context-p040 - §10.6.7: BFC roots must expand height to include floating descendants
@@ -4018,7 +4019,7 @@ pub fn layout_table_fc<T: ParsedFontTrait>(
         )?;
         caption_height = caption_result.output.overflow_size.height;
 
-        // Position caption based on caption-side property
+        // +spec:box-model-p019 - §17.4.1: caption-side top positions caption above table box, bottom positions below
         let caption_position = match caption_side {
             StyleCaptionSide::Top => {
                 // Caption on top: position at y=0, table starts below caption
