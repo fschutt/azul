@@ -3078,6 +3078,7 @@ fn translate_to_text3_constraints<'a, T: ParsedFontTrait>(
         constraints.available_size.width
     );
 
+    // +spec:floats-p029 - resolve text-indent property value for first-line indentation (CSS Text 3 §8.1)
     // Get text-indent
     let text_indent = styled_dom
         .css_property_cache

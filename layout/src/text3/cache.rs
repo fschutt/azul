@@ -6866,6 +6866,7 @@ pub fn position_one_line<T: ParsedFontTrait>(
             )));
         }
 
+        // +spec:floats-p029 - text-indent applied to first line; adds to start_x which already accounts for float exclusions
         // Apply text-indent only to the very first segment of the first line.
         if is_first_line_of_para && segment_idx == 0 {
             main_axis_pen += constraints.text_indent;
