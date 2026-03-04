@@ -165,6 +165,8 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             };
 
             // Determine containing block FIRST (before calculating size)
+            // +spec:box-model-p011 - §10.1: position:fixed CB = viewport; position:absolute CB = padding edge of nearest positioned ancestor
+            // +spec:box-model-p009 - §10.1: position:fixed CB = viewport (continuous media)
             // +spec:block-formatting-context-p009 - §10.1: fixed position CB = viewport
             // +spec:block-formatting-context-p010 - §10.1: position:fixed CB established by viewport (continuous media)
             // +spec:block-formatting-context-p049 - §10.1: position:fixed CB = viewport; position:absolute CB = padding edge of nearest positioned ancestor
@@ -256,6 +258,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             let bottom_is_auto = bottom_val.is_none();
 
             // +spec:block-formatting-context-p050 - §10.6.4: if all three of top, height, bottom are auto, set top to static position
+            // +spec:box-model-p008 - CSS Flexbox: auto margins treated as zero when computing abspos static position
             if top_is_auto && height_is_auto && bottom_is_auto {
                 // Rule 3 (top and bottom auto, height not auto) applies after setting top to static,
                 // but height is also auto here so height is content-based (already resolved).
@@ -363,6 +366,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
             continue;
         }
 
+        // +spec:box-model-p009 - §10.1: for relative/static, CB is content edge of nearest block container
         // +spec:block-formatting-context-p009 - §10.1: for relative/static, CB is content edge of nearest block container
         // For `position: relative`, this is the parent's content box size.
         let containing_block_size = node.parent
@@ -457,6 +461,8 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 /// Helper to find the containing block for an absolutely positioned element.
 /// CSS 2.1 Section 10.1: The containing block for absolutely positioned elements
 /// is the padding box of the nearest positioned ancestor.
+// +spec:box-model-p011 - §10.1: absolute CB = padding edge of nearest positioned ancestor; if none, initial CB
+// +spec:box-model-p009 - §10.1: absolute CB = padding edge of nearest ancestor with position absolute/relative/fixed; fallback to initial CB
 // +spec:block-formatting-context-p009 - §10.1: absolute CB = padding edge of nearest ancestor with position absolute/relative/fixed; fallback to initial CB
 // +spec:block-formatting-context-p010 - §10.1: position:absolute CB is padding edge of nearest positioned ancestor; falls back to initial CB
 // +spec:block-formatting-context-p049 - §10.1: position:absolute CB = padding edge of nearest ancestor with position absolute/relative/fixed; if none, initial CB
