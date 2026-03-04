@@ -867,12 +867,14 @@ impl LayoutTreeBuilder {
         let node_idx = self.create_node_from_dom(styled_dom, dom_id, parent_idx, debug_messages)?;
         let display_type = get_display_type(styled_dom, dom_id);
 
+        // +spec:display-property-p013 - display:list-item generates a principal block box and a marker box (CSS2§9.2.4)
         // If this is a list-item, inject a ::marker pseudo-element as its first child
         // Per CSS spec, the ::marker is generated as the first child of the list-item
         if display_type == LayoutDisplay::ListItem {
             self.create_marker_pseudo_element(styled_dom, dom_id, node_idx);
         }
 
+        // +spec:display-property-p013 - dispatch by display value: block generates principal block box, inline-block generates inline-level block container (CSS2§9.2.4)
         match display_type {
             LayoutDisplay::Block
             | LayoutDisplay::InlineBlock
