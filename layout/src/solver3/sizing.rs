@@ -534,6 +534,9 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
         })
     }
 
+    // +spec:height-calculation-p036 - css-sizing-3 §5.2.1: block intrinsic height is the
+    // sum of children's content-based intrinsic heights. Children with percentage heights
+    // contribute their content height (percentage treated as auto) to avoid cyclic dependency.
     fn calculate_block_intrinsic_sizes(
         &mut self,
         tree: &LayoutTree,
