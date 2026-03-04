@@ -1254,6 +1254,7 @@ pub fn calculate_used_size_for_node(
         // +spec:height-calculation-p012 - §10.6.3: if height is auto, height depends on block-level children and padding/borders
         // +spec:height-calculation-p006 - §10.6.2: auto height for replaced elements uses intrinsic height; §10.6.3: auto height for block non-replaced uses content height
         // +spec:height-calculation-p014 - §10.6.3: block-level non-replaced auto height depends on children (bottom edge of last in-flow child)
+        // +spec:height-calculation-p023 - §10.6: auto height dispatch; height depends on box type (§10.6.2 replaced, §10.6.3 block non-replaced, §10.6.6 complicated cases)
         LayoutHeight::Auto => {
             // For 'auto' height, we initially use the intrinsic content height.
             // For block containers, this will be updated later in the layout process
