@@ -529,6 +529,7 @@ fn find_absolute_containing_block_rect(
     }
 
     // +spec:containing-block-p004 - §10.1: if no positioned ancestor, CB = initial containing block
+    // +spec:containing-block-p008 - §10.1: if there is no positioned ancestor, the containing block is the initial containing block
     // +spec:containing-block-p009 - §10.1: when no positioned ancestor boxes exist, CB becomes the initial containing block
     Ok(viewport)
 }

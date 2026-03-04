@@ -399,6 +399,7 @@ impl<'a, T: ParsedFontTrait> LayoutContext<'a, T> {
 }
 
 /// Main entry point for the incremental, cached layout engine
+// +spec:containing-block-p010 - §9.1.1: UA may change layout when viewport is resized (re-invokes layout with new viewport)
 #[cfg(feature = "text_layout")]
 pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
     cache: &mut LayoutCache,
@@ -744,6 +745,8 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
 // +spec:block-formatting-context-p010 - §10.1: containing block formed by content edge of nearest block container or formatting context ancestor
 // +spec:block-formatting-context-p049 - §10.1: for relative/static elements, CB = content edge of nearest block container; for root, CB = initial containing block (viewport)
 // +spec:containing-block-p005 - containing block chain: inline box CB = content box of closest block container; in-flow block CB = parent block container
+// +spec:containing-block-p006 - glossary: in general, edges of a box act as the CB for descendant boxes; box "establishes" CB for its descendants
+// +spec:containing-block-p006 - glossary: in-flow block's CB is formed by its parent block container; properties of CB reference values on the generating box
 fn get_containing_block_for_node(
     tree: &LayoutTree,
     styled_dom: &StyledDom,
@@ -758,6 +761,7 @@ fn get_containing_block_for_node(
                 .copied()
                 .unwrap_or_default();
             let size = parent_node.used_size.unwrap_or_default();
+            // +spec:containing-block-p006 - glossary: CB is a rectangle derived from the dimensions of the generating box; "a box's containing block" = the CB in which the box lives
             // Position in calculated_positions is the margin-box position
             // To get content-box, add: border + padding (NOT margin, that's already in pos)
             let content_pos = LogicalPosition::new(
@@ -790,6 +794,7 @@ fn get_containing_block_for_node(
     // +spec:block-formatting-context-p010 - §10.1: initial containing block has viewport dimensions, anchored at canvas origin
     // +spec:block-formatting-context-p049 - §10.1: initial containing block = viewport dimensions for root element
     // +spec:containing-block-p005 - initial containing block: CB of root element, establishes a BFC, dimensions = viewport
+    // +spec:containing-block-p006 - glossary: initial containing block = CB of root element; establishes a BFC; values taken from root element unless otherwise specified
     // Do NOT subtract margin here - margins are handled in calculate_used_size().
     // The margin creates space between viewport edge and element's border-box,
     // but the available space for calculating width/height percentages
