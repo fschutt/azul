@@ -607,6 +607,8 @@ fn find_absolute_containing_block_rect(
             );
 
             // +spec:containing-block-p007 - §10.1: CB size = padding-box size (border-box minus borders)
+            // +spec:height-calculation-p033 - §10.5: for abs-pos elements whose CB is based on a
+            // block-level element, percentage height is calculated w.r.t. padding box (change from CSS1)
             let padding_box_size = LogicalSize::new(
                 border_box_size.width
                     - parent_node.box_props.border.left

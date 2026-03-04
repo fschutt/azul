@@ -846,6 +846,7 @@ fn get_containing_block_for_node(
     // +spec:containing-block-p041 - css-sizing-3 §2: initial containing block size is definite (a definite size can be determined without performing layout)
     // +spec:containing-block-p048 - css-display-3 changes: clarified root element layout as block-level (§2.8) and definition of initial containing block
     // +spec:containing-block-p050 - css-display-3 property index: "initial containing block" referenced in §2.8 (root element's principal box)
+    // +spec:height-calculation-p033 - §10.5: percentage height on root element is relative to initial containing block (viewport)
     // Do NOT subtract margin here - margins are handled in calculate_used_size().
     // The margin creates space between viewport edge and element's border-box,
     // but the available space for calculating width/height percentages

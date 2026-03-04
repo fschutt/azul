@@ -397,7 +397,8 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
                     // We use the resolved box_props (resolved during tree generation).
                     let h_extras = node.box_props.padding.left + node.box_props.padding.right 
                                  + node.box_props.border.left + node.box_props.border.right;
-                    let v_extras = node.box_props.padding.top + node.box_props.padding.bottom 
+                    // +spec:height-calculation-p034 - §8.1: padding and border areas surround content area vertically
+                    let v_extras = node.box_props.padding.top + node.box_props.padding.bottom
                                  + node.box_props.border.top + node.box_props.border.bottom;
                     
                     intrinsic.min_content_width += h_extras;
@@ -1289,6 +1290,9 @@ pub fn calculate_used_size_for_node(
                 // For abs-pos elements whose CB is block-level, percentage is against padding box (handled by CB setup).
                 // +spec:height-calculation-p004 - §10.5: percentage height calculated w.r.t.
                 // containing block height; if CB height not explicit and not abs-pos → auto
+                // +spec:height-calculation-p033 - §10.5: percentage height calculated w.r.t. CB height;
+                // if CB height not explicit and not abs-pos → auto; for abs-pos with block-level CB,
+                // percentage is against padding box (change from CSS1)
                 None => match px.to_percent() {
                     Some(p) => {
                         if !containing_block_height_definite && !is_absolutely_positioned {
@@ -1296,10 +1300,13 @@ pub fn calculate_used_size_for_node(
                             // containing block is not specified explicitly (i.e., it depends on
                             // content height), and this element is not absolutely positioned,
                             // the used height is calculated as if 'auto' was specified."
+                            // +spec:height-calculation-p033 - §10.5: CB height not explicit + not abs-pos → percentage treated as auto
                             intrinsic.max_content_height
                         } else {
                             // +spec:height-calculation-p004 - §10.5: percentage height resolved
                             // against CB height; for abs-pos, CB height is always definite
+                            // +spec:height-calculation-p033 - §10.5: percentage height resolved against CB height
+                            // (for abs-pos with block-level CB, CB = padding box per CSS2.2 change from CSS1)
                             resolve_percentage_with_box_model(
                                 containing_block_size.height,
                                 p.get(),
@@ -1377,6 +1384,7 @@ pub fn calculate_used_size_for_node(
                 + _box_props.padding.right
                 + _box_props.border.left
                 + _box_props.border.right;
+            // +spec:height-calculation-p034 - §8.1: content-box height adds padding and border areas outside content
             let border_box_height = constrained_height
                 + _box_props.padding.top
                 + _box_props.padding.bottom
