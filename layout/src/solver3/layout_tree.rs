@@ -409,6 +409,7 @@ pub struct LayoutNode {
     /// (30 accesses)
     // +spec:display-property-p025 - formatting context, establishes an independent formatting context, flow layout (terms from CSS-DISPLAY-4 index)
     // +spec:display-property-p031 - "formatting context" and "establish an independent formatting context" terms defined in CSS-DISPLAY-3 index
+    // +spec:display-property-p034 - "formatting context", "independent formatting context", "establish an independent formatting context", "BFC", "block formatting context" terms from CSS-DISPLAY-3 defined-here index
     pub formatting_context: FormattingContext,
     /// Parent index (None for root)
     /// (25 accesses)
@@ -2192,6 +2193,10 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
         LayoutDisplay::Grid | LayoutDisplay::InlineGrid => FormattingContext::Grid,
 
         // These less common display types default to block behavior
+        // +spec:display-property-p037 - run-in layout: spec says run-in sequence followed by
+        // a non-BFC block box should be reparented into that block; otherwise an anonymous block
+        // wraps the run-in and following inline content. Currently unimplemented; run-in falls
+        // back to block (no browser fully implements run-in reparenting either).
         LayoutDisplay::TableColumn | LayoutDisplay::RunIn | LayoutDisplay::Marker => {
             FormattingContext::Block {
                 establishes_new_context: true,
