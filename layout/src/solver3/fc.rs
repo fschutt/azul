@@ -388,6 +388,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         FormattingContext::Inline => layout_ifc(ctx, text_cache, tree, node_index, constraints)
             .map(BfcLayoutResult::from_output),
         // +spec:block-formatting-context-p031 - atomic inline: inline-level box that establishes new formatting context, cannot split across lines
+        // +spec:block-formatting-context-p033 - atomic inline: inline-level box whose inner display type is not flow establishes new FC
         FormattingContext::InlineBlock => {
             // CSS 2.2 § 9.4.1: "inline-blocks... establish new block formatting contexts"
             // InlineBlock ALWAYS establishes a BFC for its contents.
@@ -2502,6 +2503,8 @@ pub fn translate_taffy_point_back(point: taffy::Point<f32>) -> LogicalPosition {
 ///
 // +spec:block-formatting-context-p023 - "establishes an independent formatting context" term implemented here
 // +spec:block-formatting-context-p026 - block box establishing a new BFC (glossary definition)
+// +spec:block-formatting-context-p033 - block container establishes new BFC if parent FC is not BFC,
+// or based on overflow/align-content properties (CSS-DISPLAY-3 glossary)
 /// Per CSS 2.2 § 9.4.1, a BFC is established by:
 /// - Floats (elements with float other than 'none')
 /// - Absolutely positioned elements (position: absolute or fixed)

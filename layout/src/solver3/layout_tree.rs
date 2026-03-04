@@ -915,6 +915,8 @@ impl LayoutTreeBuilder {
         Ok(node_idx)
     }
 
+    // +spec:block-formatting-context-p031 - block container generates anonymous block boxes to ensure only-inline or only-block constraint (CSS2§9.2.1.1)
+    // +spec:block-formatting-context-p033 - block container contains only inline-level or only block-level boxes (CSS-DISPLAY-3 glossary)
     /// Handles children of a block-level element, creating anonymous block
     /// wrappers for consecutive runs of inline-level children if necessary.
     fn process_block_children(
@@ -957,6 +959,8 @@ impl LayoutTreeBuilder {
             )));
         }
 
+        // +spec:block-formatting-context-p033 - block container with only inline-level content
+        // establishes a new IFC; root inline box wraps all inline content
         if !has_block_child {
             // All children are inline, no anonymous boxes needed.
             if let Some(msgs) = debug_messages.as_mut() {
@@ -971,6 +975,7 @@ impl LayoutTreeBuilder {
             return Ok(());
         }
 
+        // +spec:block-formatting-context-p033 - mixed content: generate anonymous block boxes around inline runs
         // Mixed block and inline content requires anonymous wrappers.
         let mut inline_run = Vec::new();
 
@@ -1474,6 +1479,7 @@ fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 /// Checks if a block container has only inline-level children.
 /// According to CSS 2.2 Section 9.4.2: "An inline formatting context is established
 /// by a block container box that contains no block-level boxes."
+// +spec:block-formatting-context-p031 - block container: contains only inline-level boxes (IFC) or only block-level boxes (BFC)
 fn has_only_inline_children(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     let hierarchy = styled_dom.node_hierarchy.as_container();
     let node_hier = match hierarchy.get(node_id) {
@@ -1905,11 +1911,45 @@ fn needs_table_parent_wrapper(
     }
 }
 
-// Determines the display type of a node based on its tag and CSS properties.
+// +spec:block-formatting-context-p030 - blockification: inline-grid -> grid when floated/abs-positioned (CSS Grid 5.1)
+// Also applies to inline-flex -> flex, inline-table -> table, inline -> block per CSS 2.1 9.7.
 // Delegates to getters::get_display_property which uses the compact cache fast path.
 pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDisplay {
     use crate::solver3::getters::get_display_property;
-    get_display_property(styled_dom, Some(node_id)).unwrap_or(LayoutDisplay::Inline)
+    let specified = get_display_property(styled_dom, Some(node_id)).unwrap_or(LayoutDisplay::Inline);
+
+    // Blockification per CSS 2.1 9.7 and CSS Grid 5.1:
+    // If an element is floated or absolutely positioned, inline-level display
+    // values are blockified to their block-level equivalents.
+    let needs_blockification = matches\!(
+        specified,
+        LayoutDisplay::Inline
+            | LayoutDisplay::InlineBlock
+            | LayoutDisplay::InlineTable
+            | LayoutDisplay::InlineFlex
+            | LayoutDisplay::InlineGrid
+    );
+
+    if needs_blockification {
+        if let Some(styled_node) = styled_dom.styled_nodes.as_container().get(node_id) {
+            use crate::solver3::getters::{get_float, get_position};
+            let node_state = &styled_node.styled_node_state;
+            let float = get_float(styled_dom, node_id, node_state);
+            let position = get_position(styled_dom, node_id, node_state);
+
+            if \!float.is_none() || position.is_absolute_or_fixed() {
+                return match specified {
+                    LayoutDisplay::InlineGrid => LayoutDisplay::Grid,
+                    LayoutDisplay::InlineFlex => LayoutDisplay::Flex,
+                    LayoutDisplay::InlineTable => LayoutDisplay::Table,
+                    LayoutDisplay::Inline | LayoutDisplay::InlineBlock => LayoutDisplay::Block,
+                    _ => specified,
+                };
+            }
+        }
+    }
+
+    specified
 }
 
 /// **Corrected:** Checks for all conditions that create a new Block Formatting Context.
