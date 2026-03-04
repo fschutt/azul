@@ -27,6 +27,7 @@ pub enum BoxSizing {
 // +spec:height-calculation-p034 - §8.1: each box has content area and optional surrounding padding, border, margin areas
 // +spec:height-calculation-p041 - §8.1: margin edge surrounds margin; if margin is 0, margin edge = border edge; four margin edges define the margin box
 // +spec:height-calculation-p044 - §8.1: each box has content area and optional surrounding padding, border, margin areas; four edges define four boxes
+// +spec:height-calculation-p050 - §8.1: box has content area and optional surrounding padding, border, margin areas; size of each area specified by properties
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 pub struct PositionedRectangle {
     /// The outer bounds of the rectangle
@@ -47,6 +48,7 @@ pub struct PositionedRectangle {
 // +spec:height-calculation-p013 - §8.1: margin/border/padding broken down into top, right, bottom, left segments
 // +spec:height-calculation-p034 - §8.1: size of each area (margin, padding, border) specified by per-side properties
 // +spec:height-calculation-p044 - §8.1: each edge may be broken down into top, right, bottom, left
+// +spec:height-calculation-p050 - §8.1: margin, border, padding broken into top, right, bottom, left segments
 /// Represents the four edges of a box for properties like margin, padding, border.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EdgeSizes {
@@ -325,6 +327,7 @@ impl ResolvedBoxProps {
     // +spec:containing-block-p041 - css-sizing-3 §2: inner size = content-box size of a box
     // +spec:height-calculation-p013 - §8.1: content edge (inner edge) surrounds the rectangle given by width and height
     // +spec:height-calculation-p044 - §8.1: content edge surrounds rectangle given by width and height; padding edge = content edge if padding is 0
+    // +spec:height-calculation-p050 - §8.1: content edge (inner edge) surrounds rectangle given by width and height; padding/border/margin edges nest outward
     /// Calculates the inner content-box size from an outer border-box size,
     /// correctly accounting for the specified writing mode.
     pub fn inner_size(&self, outer_size: LogicalSize, wm: LayoutWritingMode) -> LogicalSize {

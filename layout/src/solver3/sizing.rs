@@ -172,6 +172,10 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
         // (cyclic percentage resolution). The bottom-up intrinsic pass inherently does this
         // because children's intrinsic sizes are computed from their own content, not from
         // the parent's (yet-unknown) size. This breaks the cycle.
+        // +spec:height-calculation-p045 - css-sizing-3 §5.2.1: intrinsic contributions of
+        // percentage-sized boxes — during bottom-up intrinsic sizing, children with percentage
+        // heights (e.g. "height: 50%") have their percentage treated as auto, so their
+        // intrinsic contribution is their content height, not a fraction of the parent.
         // First, calculate children's intrinsic sizes
         let mut child_intrinsics = BTreeMap::new();
         let children = tree.children(node_index).to_vec();
@@ -540,9 +544,15 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
     // +spec:height-calculation-p037 - css-sizing-3 §5.2.1: intrinsic contributions of
     // percentage-sized boxes — children with cyclic percentage heights have their percentage
     // treated as auto, so this sum reflects content-based heights only.
-    // NOTE: the two-pass min-height:min-content interaction (where min-height clamps CB
-    // height upward and percentages then resolve against the clamped value) is not yet
-    // implemented; this would require re-resolving percentage children after clamping.
+    // +spec:height-calculation-p045 - css-sizing-3 §5.2.1: when the parent has an explicit
+    // height (e.g. height:100px) AND min-height:min-content, the min-content calculation
+    // treats percentage children as auto (giving content height). If min-content > explicit
+    // height, the parent is clamped upward, and percentages then resolve against the clamped
+    // value. When the parent has height:auto, percentages behave as auto regardless, so
+    // min-height:min-content doesn't change the result.
+    // NOTE: the two-pass re-resolution (where after clamping by min-height, percentage
+    // children re-resolve against the new larger height) is not yet implemented; this would
+    // require a second layout pass for percentage children after min/max clamping.
     fn calculate_block_intrinsic_sizes(
         &mut self,
         tree: &LayoutTree,
@@ -1254,6 +1264,7 @@ pub fn calculate_used_size_for_node(
     // +spec:height-calculation-p002 - §10.5: height property specifies content height of boxes
     // +spec:height-calculation-p005 - §10.6: height/margin calculation dispatches by box type (inline/block/float/abspos/inline-block x replaced/non-replaced)
     // +spec:height-calculation-p041 - §8.1: content height depends on width/height properties, text/box content, table type, etc.
+    // +spec:height-calculation-p050 - §8.1: content height depends on several factors: width/height property, text/boxes content, table type
     // Step 2: Resolve the CSS `height` property into a concrete pixel value.
     // Percentage values for `height` are resolved against the containing block's height.
     // +spec:height-calculation-p004 - §10.5: abs-pos elements can always resolve percentage height
@@ -1326,6 +1337,9 @@ pub fn calculate_used_size_for_node(
                             // +spec:height-calculation-p037 - css-sizing-3 §5.2.1: cyclic percentage
                             // contribution — percentage height behaves as auto when CB height is auto,
                             // so intrinsic contribution uses content height instead of percentage
+                            // +spec:height-calculation-p045 - css-sizing-3 §5.2.1: percentage height
+                            // on a child (e.g. "height:50%") behaves as auto when the CB height is
+                            // indefinite; the child's used height becomes its content height instead
                             intrinsic.max_content_height
                         } else {
                             // +spec:height-calculation-p004 - §10.5: percentage height resolved
