@@ -1464,6 +1464,7 @@ impl LayoutTreeBuilder {
 // +spec:display-property-p021 - "block-level" and "block-level box" terms defined by CSS-DISPLAY-3
 // +spec:display-property-p022 - CSS-DISPLAY-4 defines "block-level": generates block-level principal box
 // +spec:display-property-p024 - "block-level" and "block-level box" terms defined by [CSS-DISPLAY-4]
+// +spec:display-property-p025 - block-level, block-level box (terms defined by reference in CSS-DISPLAY-4 index)
 pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     matches!(
         get_display_type(styled_dom, node_id),
@@ -1978,6 +1979,7 @@ fn needs_table_parent_wrapper(
 // Also applies to inline-flex -> flex, inline-table -> table, inline -> block per CSS 2.1 9.7.
 // Delegates to getters::get_display_property which uses the compact cache fast path.
 // +spec:display-property-p021 - "display", "blockify", "block box" terms defined by CSS-DISPLAY-3
+// +spec:display-property-p024 - "display", "blockify", "block box", "block container" terms defined by [CSS-DISPLAY-4]
 pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDisplay {
     use crate::solver3::getters::get_display_property;
     let specified = get_display_property(styled_dom, Some(node_id)).unwrap_or(LayoutDisplay::Inline);
