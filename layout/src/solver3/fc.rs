@@ -403,9 +403,11 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         constraints.available_size
     );
 
+    // +spec:floats-p018 - §9.1: layout governed by positioning scheme (normal flow, floats, absolute); float is one of the three schemes
     // +spec:block-formatting-context-p029 - CSS 2.2 § 9.1: layout governed by box dimensions/type and positioning scheme
     // +spec:block-formatting-context-p035 - § 9.1: box type determines formatting context dispatch (BFC, IFC, table, flex, grid)
     // +spec:block-formatting-context-p023 - dispatches "block formatting context", "inline formatting context", "flow layout" terms
+    // +spec:floats-p020 - §9.1: layout governed by positioning scheme including float; float is one of three schemes (normal flow, float, absolute)
     match node.formatting_context {
         // +spec:block-formatting-context-p017 - normal flow includes block formatting of block-level boxes
         FormattingContext::Block { .. } => {
@@ -697,6 +699,7 @@ fn resolve_explicit_dimension_height<T: ParsedFontTrait>(
         .unwrap_or((None, false))
 }
 
+// +spec:floats-p018 - §9.1: float positioning scheme — float box shifted left/right within containing block
 // +spec:floats-p014 - §9.5: a float is a box shifted to the left or right on the current line
 // +spec:floats-p001 - §9.5: float positioning (float:left positions at line-left, content flows to the right)
 // +spec:floats-p003 - §9.5.1: implements position_float covering Rules 1-8 for float placement
@@ -704,6 +707,7 @@ fn resolve_explicit_dimension_height<T: ParsedFontTrait>(
 // +spec:block-formatting-context-p041 - §9.5: float positioning (float:left positions at line-left, content flows to the right)
 // +spec:floats-p010 - §9.5: float shifted left/right until outer edge touches containing block edge or another float; if not enough room, shifted downward
 // +spec:floats-p017 - §9.5.1 Positioning the float: the 'float' property
+// +spec:floats-p020 - §9.1: float is one of three positioning schemes governing box layout
 /// Position a float within a BFC, considering existing floats.
 /// Returns the LogicalRect (margin box) for the float.
 fn position_float(
@@ -1140,9 +1144,11 @@ fn layout_bfc<T: ParsedFontTrait>(
                     main_pen
                 );
 
+                // +spec:floats-p018 - §9.1: floats are a distinct positioning scheme; floated boxes are out of normal flow
                 // +spec:floats-p001 - §9.5: floats taken out of normal flow, don't advance block positioning pen
                 // +spec:block-formatting-context-p035 - § 9.1: positioning scheme (float) - floats taken out of normal flow
                 // +spec:floats-p010 - §9.5: non-positioned block boxes flow vertically as if float did not exist (float does not advance main_pen)
+                // +spec:floats-p020 - §9.1: float positioning scheme takes box out of normal flow
                 // Floats are taken out of normal flow - DON'T advance main_pen
                 // Continue to next child
                 continue;

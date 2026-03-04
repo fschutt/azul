@@ -680,6 +680,7 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
         break;
     }
 
+    // +spec:floats-p019 - §9.1: layout governed by positioning scheme (normal flow, float, absolute positioning)
     // +spec:block-formatting-context-p017 - normal flow includes relative positioning of block-level and inline-level boxes
     // +spec:containing-block-p022 - §9.8.4: relative positioning applied first so relatively positioned boxes serve as CB for absolutely positioned descendants
     // --- Step 3: Adjust Relatively Positioned Elements ---
@@ -697,6 +698,7 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
         viewport,
     )?;
 
+    // +spec:floats-p019 - §9.1: absolute positioning is one of the three positioning schemes
     // --- Step 3.5: Position Out-of-Flow Elements ---
     // This must be done AFTER adjusting relative positions, so that absolutely
     // positioned elements are positioned relative to the final (post-adjustment)
