@@ -768,6 +768,10 @@ fn get_containing_block_for_node(
 ) -> (LogicalPosition, LogicalSize) {
     // +spec:containing-block-p036 - walk up ancestors to find nearest block container or
     // formatting context establisher; inline ancestors (e.g. <span>) are skipped per spec
+    // +spec:display-property-p015 - anonymous block boxes are skipped when resolving percentage
+    // values; the closest non-anonymous ancestor box is used instead (CSS2§9.2.1.1)
+    // +spec:display-property-p017 - anonymous block boxes ignored when resolving percentage values; closest non-anonymous ancestor box used instead (CSS2§9.2.1.1)
+    // +spec:display-property-p018 - anonymous block boxes ignored for percentage resolution; closest non-anonymous ancestor used (CSS2§9.2.1.1)
     let mut ancestor_idx = tree.get(node_idx).and_then(|n| n.parent);
     while let Some(idx) = ancestor_idx {
         if let Some(ancestor_node) = tree.get(idx) {
@@ -778,7 +782,9 @@ fn get_containing_block_for_node(
                 FormattingContext::Inline | FormattingContext::None
             );
 
-            if is_block_container_or_fc {
+            // +spec:display-property-p015 - anonymous block boxes are ignored for percentage
+            // resolution; CSS 2.2 §9.2.1.1: "the closest non-anonymous ancestor box is used"
+            if is_block_container_or_fc && !ancestor_node.is_anonymous {
                 let pos = calculated_positions
                     .get(idx)
                     .copied()

@@ -926,6 +926,7 @@ impl LayoutTreeBuilder {
     // +spec:block-formatting-context-p031 - block container generates anonymous block boxes to ensure only-inline or only-block constraint (CSS2§9.2.1.1)
     // +spec:block-formatting-context-p033 - block container contains only inline-level or only block-level boxes (CSS-DISPLAY-3 glossary)
     // +spec:display-property-p004 - anonymous block boxes: block container with mixed inline/block content wraps inline runs in anonymous block boxes (CSS2§9.2.1.1)
+    // +spec:display-property-p018 - anonymous block boxes: inline content chunks around block-level elements get wrapped in anonymous block boxes (CSS2§9.2.1.1)
     // +spec:display-property-p017 - if a block container has a block-level box inside it, force it to have only block-level boxes by wrapping inline runs in anonymous block boxes (CSS2§9.2.1.1)
     /// Handles children of a block-level element, creating anonymous block
     /// wrappers for consecutive runs of inline-level children if necessary.
@@ -1248,6 +1249,7 @@ impl LayoutTreeBuilder {
         let index = self.nodes.len();
 
     // +spec:display-property-p004 - anonymous box properties: inherited from enclosing non-anonymous box; non-inherited properties get initial value (CSS2§9.2.1.1)
+    // +spec:display-property-p018 - anonymous box properties: inherited from enclosing non-anonymous box; non-inherited have initial value (CSS2§9.2.1.1)
     // +spec:display-property-p017 - properties of anonymous boxes inherited from enclosing non-anonymous box; non-inherited properties (e.g. margins) have initial value (CSS2§9.2.1.1)
         // CSS 2.2 Section 17.2.1: Anonymous boxes inherit properties from their
         // enclosing non-anonymous box
@@ -1478,6 +1480,7 @@ pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 // +spec:display-property-p011 - inline-level boxes: inline, inline-block, inline-table, inline-flex, inline-grid per CSS-DISPLAY-3 glossary
 // +spec:display-property-p019 - anonymous inline boxes: bare text in block-level element without associated inline element generates anonymous inline boxes (CSS2§9.2.2.1)
 // +spec:display-property-p014 - inline box (display:inline non-replaced) vs atomic inline-level box (inline-block, inline-table, replaced inline-level) (CSS2§9.2.2)
+// +spec:display-property-p017 - inline-level elements: inline, inline-table, inline-block make an element inline-level (CSS2§9.2.2)
 // +spec:display-property-p013 - anonymous inline boxes: text nodes are implicitly inline-level; they inherit inheritable properties from their block parent (CSS2§9.2.2.1)
 // +spec:display-property-p018 - inline-level elements: 'inline', 'inline-table', 'inline-block' make an element inline-level (CSS2§9.2.2)
 // +spec:display-property-p018 - anonymous inline boxes: text directly in a block container is treated as anonymous inline element (CSS2§9.2.2.1)
