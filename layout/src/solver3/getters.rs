@@ -3632,6 +3632,7 @@ get_css_property!(
 );
 
 // +spec:box-model-p010 - §17.6: border-collapse getter (separate vs collapse model)
+// +spec:box-model-p013 - §17.6: border-collapse initial value is separate; applies to table/inline-table; inherited
 get_css_property!(
     get_border_collapse,
     get_border_collapse,
@@ -3829,6 +3830,7 @@ pub fn get_hyphenation_language(
 }
 
 // +spec:box-model-p010 - §17.6.1: border-spacing getter (h/v distance between cell borders)
+// +spec:box-model-p013 - §17.6.1: border-spacing gives h/v distance between adjoining cell borders; lengths may not be negative
 /// Get border-spacing property.
 pub fn get_border_spacing(
     styled_dom: &StyledDom,
