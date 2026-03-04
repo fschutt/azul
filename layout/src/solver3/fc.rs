@@ -287,6 +287,7 @@ impl FloatingContext {
                     + float.margin.cross_start(wm) + float.margin.cross_end(wm);
 
                 if float.kind == LayoutFloat::Left {
+                    // +spec:floats-p011 - §9.5.1: content flows on the right side of a left float (cross_start pushed past float)
                     // "line-left", i.e., cross-start
                     available_cross_start = available_cross_start.max(float_cross_end);
                 } else {
@@ -1070,6 +1071,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 // +spec:floats-p009 - §9.5.2: constraint #10 for floating elements with clear set;
                 //   top outer edge of float must be below bottom outer edge of earlier floats of cleared type
                 let float_clear = get_clear_property(ctx.styled_dom, Some(node_id));
+                // +spec:floats-p011 - §9.5.1: float positioning subject to the clear property
                 let clear_offset = if float_clear != LayoutClear::None {
                     float_context.clearance_offset(float_clear, main_pen + last_margin_bottom, writing_mode)
                 } else {
@@ -1650,6 +1652,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             // +spec:block-formatting-context-p028 - §9.4.1: each box's left outer edge touches left edge of containing block, even with floats
             (start, end, available)
         } else {
+            // +spec:floats-p010 - §9.5: normal flow block boxes flow vertically as if float did not exist; only line boxes (inline content) shorten around floats
             // Normal flow: Overlaps floats, positioned at full width
             // Only the child's INLINE CONTENT (if any) wraps around floats
             let start = 0.0;
