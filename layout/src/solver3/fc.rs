@@ -2752,6 +2752,7 @@ fn establishes_new_bfc<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, node: &La
     // +spec:block-formatting-context-p026 - out-of-flow: floated boxes (via float) are out-of-flow and establish BFC
     // +spec:block-formatting-context-p042 - § 9.3: floated element is out-of-flow (laid out per normal flow then shifted left/right)
     // +spec:floats-p034 - §9.3: floated element is out-of-flow (taken out of the flow after initial layout)
+    // +spec:floats-p039 - §9.7: absolute/fixed elements have computed float:none, so float check here cannot match for them
     // 1. Floats establish BFC
     let float_val = get_float(ctx.styled_dom, dom_id, node_state);
     if matches!(
