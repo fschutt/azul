@@ -1114,6 +1114,121 @@ impl LayoutTreeBuilder {
         Ok(())
     }
 
+    // +spec:display-property-p049 - flex item determination and anonymous flex item generation (CSS-FLEXBOX-1 §4)
+    /// Handles children of a flex container (display:flex or display:inline-flex).
+    ///
+    /// Per CSS Flexbox §4:
+    /// - Each in-flow child becomes a flex item
+    /// - Consecutive runs of inline-level content (text, inline elements) are wrapped
+    ///   in anonymous block boxes which become anonymous (unstyleable) flex items
+    /// - Inter-element whitespace (whitespace-only text) does NOT generate flex items
+    /// - Float is ignored on flex items (handled by blockification in get_display_type)
+    /// - Flex items establish independent formatting contexts
+    /// - Flex items are flex-level boxes, not block-level boxes
+    fn process_flex_children(
+        &mut self,
+        styled_dom: &StyledDom,
+        parent_dom_id: NodeId,
+        parent_idx: usize,
+        debug_messages: &mut Option<Vec<LayoutDebugMessage>>,
+    ) -> Result<()> {
+        // +spec:display-property-p049 - filter out display:none children
+        let children: Vec<NodeId> = parent_dom_id
+            .az_children(&styled_dom.node_hierarchy.as_container())
+            .filter(|&child_id| {
+                get_display_type(styled_dom, child_id) != LayoutDisplay::None
+            })
+            .collect();
+
+        if children.is_empty() {
+            return Ok(());
+        }
+
+        // +spec:display-property-p049 - consecutive inline content wrapped in anonymous block box (anonymous flex item)
+        // Check if there are any inline-level children or text nodes that need wrapping
+        let has_inline_content = children.iter().any(|&id| {
+            let node_data = &styled_dom.node_data.as_container()[id];
+            matches!(node_data.get_node_type(), NodeType::Text(_)) || is_inline_level(styled_dom, id)
+        });
+
+        if !has_inline_content {
+            // All children are block-level, each becomes a flex item directly
+            for child_id in children {
+                self.process_node(styled_dom, child_id, Some(parent_idx), debug_messages)?;
+            }
+            return Ok(());
+        }
+
+        // +spec:display-property-p049 - wrap consecutive inline runs in anonymous flex items;
+        // whitespace-only anonymous items are not rendered
+        let mut inline_run: Vec<NodeId> = Vec::new();
+
+        for child_id in children {
+            let node_data = &styled_dom.node_data.as_container()[child_id];
+            let is_text = matches!(node_data.get_node_type(), NodeType::Text(_));
+            let is_inline = is_text || is_inline_level(styled_dom, child_id);
+
+            if is_inline {
+                inline_run.push(child_id);
+            } else {
+                // End current inline run, wrap in anonymous flex item if non-whitespace
+                if !inline_run.is_empty() {
+                    let all_whitespace = inline_run
+                        .iter()
+                        .all(|id| is_whitespace_only_text(styled_dom, *id));
+                    if !all_whitespace {
+                        // +spec:display-property-p049 - anonymous block box around inline content becomes anonymous flex item
+                        let anon_idx = self.create_anonymous_node(
+                            parent_idx,
+                            AnonymousBoxType::InlineWrapper,
+                            FormattingContext::Block {
+                                establishes_new_context: true,
+                            },
+                        );
+                        for inline_child_id in inline_run.drain(..) {
+                            self.process_node(
+                                styled_dom,
+                                inline_child_id,
+                                Some(anon_idx),
+                                debug_messages,
+                            )?;
+                        }
+                    }
+                    inline_run.clear();
+                }
+                // Block-level child becomes a flex item directly
+                self.process_node(styled_dom, child_id, Some(parent_idx), debug_messages)?;
+            }
+        }
+
+        // Handle trailing inline run
+        if !inline_run.is_empty() {
+            let all_whitespace = inline_run
+                .iter()
+                .all(|id| is_whitespace_only_text(styled_dom, *id));
+            if !all_whitespace {
+                // +spec:display-property-p049 - trailing anonymous flex item
+                let anon_idx = self.create_anonymous_node(
+                    parent_idx,
+                    AnonymousBoxType::InlineWrapper,
+                    FormattingContext::Block {
+                        establishes_new_context: true,
+                    },
+                );
+                for inline_child_id in inline_run {
+                    self.process_node(
+                        styled_dom,
+                        inline_child_id,
+                        Some(anon_idx),
+                        debug_messages,
+                    )?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     /// CSS 2.2 Section 17.2.1 - Anonymous box generation for tables:
     /// "Generate missing child wrappers. If a child C of a table-row parent P is not a
     /// table-cell, then generate an anonymous table-cell box around C and all consecutive
