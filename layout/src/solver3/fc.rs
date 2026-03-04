@@ -251,6 +251,7 @@ impl FloatingContext {
 
     // +spec:floats-p001 - §9.5: line boxes next to a float are shortened due to float's presence, resume normal width after the float
     // +spec:block-formatting-context-p041 - §9.5: line boxes next to a float are shortened due to float's presence
+    // +spec:floats-p004 - line boxes next to a float are shortened; resume normal width after the float
     /// Finds the available space on the cross-axis for a line box at a given main-axis range.
     ///
     /// Returns a tuple of (`cross_start_offset`, `cross_end_offset`) relative to the
@@ -296,11 +297,14 @@ impl FloatingContext {
     }
 
     // +spec:floats-p001 - §9.5: clear property prevents content from flowing next to a float ("pushed down" below float with clearance)
+    // +spec:floats-p005 - §9.5.2: clearance computation; C = max(C1, C2) where C1 places border edge below lowest float, C2 keeps hypothetical position; clearance can be negative (e.g. -1em)
     // +spec:box-model-p014 - §9.5.2: clearance computation (including negative clearance case)
     // +spec:box-model-p015 - §9.5.2: clear property values (left/right/both/none) and clearance computation
     // +spec:block-formatting-context-p041 - §9.5: clear property prevents content from flowing next to a float
     // +spec:block-formatting-context-p003 - clear property: compute clearance offset
     // +spec:containing-block-p027 - §9.5.2: clearance computation; clearance = distance_to_clear - margin-top (can be negative, e.g. -1em)
+    // +spec:floats-p009 - §9.5.2: clearance_offset computes bottom outer edge of lowest float to be cleared;
+    //   uses the "simpler alternative" allowed by spec: clearance placed exactly at float bottom outer edge.
     // to place top border edge below bottom outer edge of relevant floats.
     // CSS 2.2 § 9.5.2: clear:left requires below left floats, clear:right below
     // right floats, clear:both below all floats. Does not consider floats inside
@@ -708,6 +712,7 @@ fn position_float(
     // +spec:floats-p003 - Rule 2: left float must be right of earlier left floats or below them
     // +spec:floats-p003 - Rule 3: right outer edge of left float may not exceed left outer edge of adjacent right float
     // +spec:floats-p003 - Rule 8: left float may not stick out at right edge unless already as far left as possible
+    // +spec:floats-p004 - several floats may be adjacent; model applies to adjacent floats in the same line
     // Find a position where the float fits (loop moves down past overlapping floats until space is found)
     let cross_start = loop {
         let (avail_start, avail_end) = float_ctx.available_line_box_space(
@@ -1056,6 +1061,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 // floats of the cleared type (clear:left => below left floats, etc.)
                 // +spec:box-model-p017 - §9.5.2: clear on floats adds constraint #10
                 // +spec:containing-block-p027 - §9.5.2 constraint #10: clear on floating elements requires top outer edge below earlier floats of cleared type
+                // +spec:floats-p003 - clear property: "clearance is added above top margin" to push below floats
                 let float_clear = get_clear_property(ctx.styled_dom, Some(node_id));
                 let clear_offset = if float_clear != LayoutClear::None {
                     float_context.clearance_offset(float_clear, main_pen + last_margin_bottom, writing_mode)
@@ -1070,6 +1076,8 @@ fn layout_bfc<T: ParsedFontTrait>(
                 // CSS 2.2 § 9.5: Float margins don't collapse with any other margins.
                 // If there's a previous in-flow element with a bottom margin, we must
                 // include it in the Y position calculation for this float.
+                // +spec:floats-p003 - Rule 6: outer top may not be higher than outer top of earlier blocks/floats (main_pen tracks this)
+                // +spec:floats-p003 - Rule 5/6: float Y position tracks main_pen ensuring outer top not higher than earlier elements
                 let float_y = clear_offset;
 
                 debug_info!(
@@ -1583,6 +1591,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             );
             let mut available = end - start;
 
+            // +spec:floats-p004 - if insufficient space adjacent to floats, clear below preceding floats; may place adjacent if sufficient space
             // If there is not enough space next to the floats, move down below all
             // overlapping floats and recompute available space.
             if available < child_cross_needed && !float_context.floats.is_empty() {
