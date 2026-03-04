@@ -393,6 +393,8 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         // +spec:block-formatting-context-p012 - table box establishes a table formatting context (CSS 2.2 § 17.4)
         FormattingContext::Table => layout_table_fc(ctx, tree, text_cache, node_index, constraints)
             .map(BfcLayoutResult::from_output),
+        // +spec:block-formatting-context-p018 - grid items are grid-level boxes, not block-level;
+        // they participate in their container's grid formatting context, not a BFC
         FormattingContext::Flex | FormattingContext::Grid => {
             layout_flex_grid(ctx, tree, text_cache, node_index, constraints)
         }
@@ -531,6 +533,8 @@ fn layout_flex_grid<T: ParsedFontTrait>(
         run_mode: taffy::RunMode::PerformLayout,
         sizing_mode,
         axis: taffy::RequestedAxis::Both,
+        // +spec:block-formatting-context-p018 - grid items establish an independent formatting
+        // context for their contents (not a block formatting context)
         // Flex and Grid containers establish a new BFC, preventing margin collapse.
         vertical_margins_are_collapsible: Line::FALSE,
     };
@@ -2554,6 +2558,8 @@ fn establishes_new_bfc<T: ParsedFontTrait>(ctx: &LayoutContext<'_, T>, node: &La
     // +spec:block-formatting-context-p011 - table containers establish BFC (CSS 2.2 § 17.4)
     // +spec:block-formatting-context-p012 - table wrapper box establishes a BFC (CSS 2.2 § 17.4)
     // +spec:block-formatting-context-p015 - table wrapper box establishes a BFC (CSS 2.2 § 17.4)
+    // +spec:block-formatting-context-p018 - grid containers establish independent FC (not BFC);
+    // grid items are grid-level boxes, not block-level boxes
     // 6. Table, Flex, and Grid containers establish BFC (via FormattingContext)
     if matches!(
         node.formatting_context,
