@@ -292,6 +292,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             // +spec:block-formatting-context-p050 - §10.6.4: if all three of top, height, bottom are auto, set top to static position
             // +spec:box-model-p007 - CSS Flexbox: auto margins treated as zero when computing abspos static position
             // +spec:containing-block-p025 - §10.6.4: static position for top = distance from CB top to hypothetical box's top margin edge
+            // +spec:floats-p044 - §9.8.4: top:auto positions element at current line (static position), as in change bars example
             if top_is_auto && height_is_auto && bottom_is_auto {
                 // Rule 3 (top and bottom auto, height not auto) applies after setting top to static,
                 // but height is also auto here so height is content-based (already resolved).
@@ -364,6 +365,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             }
 
             // +spec:floats-p022 - §9.8.4: top side of outer box is 'top' below top of CB, left side is 'left' from left side of CB
+            // +spec:floats-p044 - §9.8.4: left offset positions abs element relative to CB left edge (e.g. left:-1em for change bars)
             // +spec:containing-block-p012 - §9.8.4: top/left offsets position box relative to its containing block
             // +spec:containing-block-p022 - §9.8.4: top/left offsets position the box relative to its containing block (e.g. top:200px, left:200px from CB edges)
             // Horizontal Positioning
@@ -400,6 +402,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
         let position_type = get_position_type(ctx.styled_dom, node.dom_node_id);
 
         // +spec:floats-p022 - §9.8.4: relative positioning shifts box from normal flow position (used with absolute for change bars example)
+        // +spec:floats-p044 - §9.8.4: relative positioning offsets paragraph from left edge of CB (e.g. left:10px shifts it right, reserving margin)
         // +spec:containing-block-p023 - §9.3: position:static is normal flow, top/right/bottom/left do not apply (skipped here)
         // Early continue for non-relative positioning
         if position_type != LayoutPosition::Relative {
@@ -535,6 +538,7 @@ fn find_absolute_containing_block_rect(
         let parent_node = tree.get(parent_index).ok_or(LayoutError::InvalidTree)?;
 
         // +spec:floats-p021 - §9.8.4: containing block for positioned box is nearest positioned ancestor (or initial CB if none exists)
+        // +spec:floats-p044 - §9.8.4: CB for abs-pos change bars is established by the relatively positioned P (in its final position after offset)
         // +spec:containing-block-p030 - §10.1 example: nearest positioned ancestor becomes CB for positioned descendant
         if get_position_type(styled_dom, parent_node.dom_node_id) != LayoutPosition::Static {
             // +spec:floats-p022 - §9.8.4: setting position:relative means the box may serve as CB for positioned descendants

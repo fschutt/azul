@@ -1651,6 +1651,9 @@ fn layout_bfc<T: ParsedFontTrait>(
 
         // Position child (non-empty blocks only reach here)
         //
+        // +spec:floats-p043 - §9.4.1: each box's left outer edge touches containing block left edge,
+        // even with floats (line boxes shrink), unless box establishes new BFC (box narrows for floats)
+        //
         // CSS 2.2 § 9.4.1: "In a block formatting context, each box's left outer edge touches
         // the left edge of the containing block (for right-to-left formatting, right edges touch).
         // This is true even in the presence of floats (although a box's line boxes may shrink
@@ -1737,6 +1740,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             // +spec:floats-p041 - §9.5: normal flow block boxes resume normal (containing block) width; line boxes shorten only where float is present
             // +spec:floats-p010 - §9.5: normal flow block boxes flow vertically as if float did not exist; only line boxes (inline content) shorten around floats
             // Normal flow: Overlaps floats, positioned at full width
+            // +spec:floats-p043 - §9.4.1: normal flow box left outer edge at start=0 (touching containing block left edge even with floats)
             // Only the child's INLINE CONTENT (if any) wraps around floats
             let start = 0.0;
             let end = constraints.available_size.cross(writing_mode);
