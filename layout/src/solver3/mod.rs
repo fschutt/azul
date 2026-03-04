@@ -756,6 +756,7 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
 // +spec:containing-block-p036 - §10.1: for relative/static, CB = content edge of nearest
 // block container or formatting context ancestor (not just immediate parent)
 // +spec:containing-block-p044 - css-sizing-3 references "containing block" and "initial containing block" (from css-display-3) for sizing calculations
+// +spec:containing-block-p049 - css-sizing-3 index: "containing block", "initial containing block", "formatting context" terms defined by css-display-3
 // +spec:containing-block-p046 - css-display-3 glossary: "containing block" = rectangle w.r.t. which box positions/sizes are calculated
 fn get_containing_block_for_node(
     tree: &LayoutTree,
