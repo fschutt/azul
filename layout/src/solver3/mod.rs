@@ -741,6 +741,7 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
 }
 
 // +spec:display-property-p022 - CSS-DISPLAY-4 defines "containing block" term referenced by CSS Grid
+// +spec:display-property-p028 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "containing block" term
 // +spec:containing-block-p024 - §9.1.2: many box positions and sizes are calculated w.r.t. the edges of a containing block
 // +spec:containing-block-p024 - §9.1.2: generated boxes act as containing blocks for descendant boxes; a box "establishes" the CB for its descendants
 // +spec:containing-block-p024 - §9.1.2: "a box's containing block" = the CB in which the box lives, not the one it generates

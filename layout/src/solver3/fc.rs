@@ -366,6 +366,7 @@ pub struct LayoutResult {
 /// - CSS Grid § 5: Grid formatting contexts
 // +spec:block-formatting-context-p025 - dispatches based on CSS-DISPLAY-4 terms: block formatting context, inline formatting context, display, flow layout
 // +spec:block-formatting-context-p024 - references CSS-DISPLAY-4 terms: block formatting context, block layout, block-level, containing block, in-flow, out-of-flow
+// +spec:display-property-p028 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "formatting context", "flow layout", "in-flow", "establishes an independent formatting context" terms
 pub fn layout_formatting_context<T: ParsedFontTrait>(
     ctx: &mut LayoutContext<'_, T>,
     tree: &mut LayoutTree,
