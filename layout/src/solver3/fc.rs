@@ -1146,6 +1146,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 // +spec:floats-p009 - §9.5.2: constraint #10 for floating elements with clear set;
                 //   top outer edge of float must be below bottom outer edge of earlier floats of cleared type
                 // +spec:floats-p008 - §9.5.2 constraint #10: clear on floating elements requires top outer edge below bottom outer edge of all earlier floats of cleared type
+                // +spec:height-calculation-p017 - §9.5.2 constraint #10: clear on floating elements adds extra constraint; top outer edge must be below bottom outer edge of earlier floats of cleared type
                 let float_clear = get_clear_property(ctx.styled_dom, Some(node_id));
                 // +spec:floats-p011 - §9.5.1: float positioning subject to the clear property
                 let clear_offset = if float_clear != LayoutClear::None {
@@ -1379,6 +1380,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:floats-p035 - §9.8.3: clear:right on sibling element means generated box won't accept position next to right floats; content begins below
         // +spec:floats-p008 - §9.5.2: clearance introduction for block-level elements with clear property; clearance inhibits margin collapsing
         // +spec:floats-p021 - §9.8.3: clear:right on sibling element prevents accepting position next to right floats; sibling content begins below float
+        // +spec:height-calculation-p017 - §9.5.2: clearance introduction for non-floating block-level elements; clearance inhibits margin collapsing; negative clearance example (clearance = 2em - 3em = -1em)
         // CSS 2.2 § 9.5.2: Clearance inhibits margin collapsing
         let clearance_applied = if child_clear != LayoutClear::None {
             let cleared_offset =

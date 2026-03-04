@@ -142,6 +142,7 @@ impl UnresolvedMargin {
             // +spec:height-calculation-p005 - §10.6.2: if margin-top or margin-bottom are auto, their used value is 0
             // +spec:height-calculation-p006 - §10.6.2/§10.6.3: auto margin-top/margin-bottom used value is 0
             // +spec:height-calculation-p003 - §10.6.6: if margin-top or margin-bottom are auto, their used value is 0
+            // +spec:height-calculation-p008 - §10.6: auto vertical margins resolve to 0 for most box categories (§10.6.2-§10.6.3, §10.6.6)
             UnresolvedMargin::Auto => 0.0, // Auto is handled separately in layout
             UnresolvedMargin::Length(pv) => pv.resolve_with_context(ctx, PropertyContext::Margin),
         }
@@ -309,6 +310,7 @@ impl ResolvedBoxProps {
     // +spec:box-model-p009 - §10.1: content edge used for containing block of relative/static elements
     // +spec:box-model-p045 - §9.2 line-length: content-box size = border-box minus padding minus border (used to determine definite content-box size for flex available space)
     // +spec:containing-block-p041 - css-sizing-3 §2: inner size = content-box size of a box
+    // +spec:height-calculation-p013 - §8.1: content edge (inner edge) surrounds the rectangle given by width and height
     /// Calculates the inner content-box size from an outer border-box size,
     /// correctly accounting for the specified writing mode.
     pub fn inner_size(&self, outer_size: LogicalSize, wm: LayoutWritingMode) -> LogicalSize {

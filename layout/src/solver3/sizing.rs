@@ -223,6 +223,7 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
             // +spec:containing-block-p044 - css-sizing-3 references "initial containing block" (from css-display-3) for fallback sizing
             // +spec:containing-block-p049 - css-sizing-3 index: "initial containing block" term defined by css-display-3, used for replaced element fallback
             // +spec:height-calculation-p006 - §10.6.2: replaced elements use intrinsic height; intrinsic ratio fallback; 2:1 ratio fallback
+            // +spec:height-calculation-p014 - §10.6.2: height auto + width auto + intrinsic height → use intrinsic height; height auto + intrinsic ratio → (used width)/ratio; fallback 2:1 ≤150px
             // Images are replaced elements - get intrinsic size from the ImageRef
             if let NodeType::Image(image_ref) = node_data.get_node_type() {
                 let size = image_ref.get_size();
@@ -1249,6 +1250,7 @@ pub fn calculate_used_size_for_node(
         // +spec:height-calculation-p003 - §10.6.6: if height is auto, height depends on element's descendants per §10.6.7
         // +spec:height-calculation-p012 - §10.6.3: if height is auto, height depends on block-level children and padding/borders
         // +spec:height-calculation-p006 - §10.6.2: auto height for replaced elements uses intrinsic height; §10.6.3: auto height for block non-replaced uses content height
+        // +spec:height-calculation-p014 - §10.6.3: block-level non-replaced auto height depends on children (bottom edge of last in-flow child)
         LayoutHeight::Auto => {
             // For 'auto' height, we initially use the intrinsic content height.
             // For block containers, this will be updated later in the layout process
@@ -1342,6 +1344,7 @@ pub fn calculate_used_size_for_node(
         _box_props,
     );
 
+    // +spec:height-calculation-p013 - §8.1: width/height define content edge; padding/border/margin are optional surrounding areas
     // Step 4: Convert to border-box dimensions, respecting box-sizing property
     // CSS box-sizing:
     // - content-box (default): width/height set content size, border+padding are added

@@ -184,6 +184,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             // +spec:block-formatting-context-p049 - §10.1: position:fixed CB = viewport; position:absolute CB = padding edge of nearest positioned ancestor
             // +spec:block-formatting-context-p050 - §10.6.4: for fixed positioned elements, static position CB is initial CB (viewport)
             // +spec:containing-block-p026 - §10.6.4: for fixed positioned elements, static position CB is initial CB instead of viewport
+            // +spec:height-calculation-p016 - §10.6.4: for fixed positioned elements, static position CB is the initial containing block
             // +spec:containing-block-p013 - §9.6.1: fixed positioning CB is established by the viewport
             // +spec:containing-block-p023 - §9.3: position:fixed is fixed with respect to viewport (does not move when scrolled)
             // +spec:containing-block-p027 - §9.6.1: for fixed positioned box, CB is established by the viewport
@@ -266,6 +267,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             let mut final_pos = LogicalPosition::zero();
 
             // +spec:height-calculation-p008 - §10.6: absolutely positioned non-replaced elements use §10.6.4 rules
+            // +spec:height-calculation-p016 - §10.6.4: vertical constraint equation: top + margin-top + border-top + padding-top + height + padding-bottom + border-bottom + margin-bottom + bottom = CB height
             // +spec:height-calculation-p009 - §10.6.4: constraint equation for abs-pos non-replaced: top + margin-top + border-top-width + padding-top + height + padding-bottom + border-bottom-width + margin-bottom + bottom = CB height
             // +spec:containing-block-p026 - §10.6.4: vertical constraint for absolutely positioned non-replaced elements (top + margins + borders + padding + height + bottom = CB height)
             // +spec:block-formatting-context-p050 - §10.6.4: vertical constraint for absolutely positioned, non-replaced elements
