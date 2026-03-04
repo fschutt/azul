@@ -534,6 +534,7 @@ fn find_absolute_containing_block_rect(
             // padding boxes of first and last inline boxes (undefined if split across lines in
             // CSS 2.2). TODO: inline ancestor CB is not yet implemented; we currently treat
             // inline ancestors the same as block ancestors (using padding edge).
+            // +spec:containing-block-p038 - §10.1: if ancestor is inline, CB = bounding box of padding boxes of first and last inline boxes; undefined if split across multiple lines in CSS 2.2 (TODO: not yet implemented, treating inline ancestors same as block ancestors)
             // +spec:containing-block-p017 - §9.8.4: for inline box split across lines, first inline box's top/left edges serve as 'top'/'left' offset references (TODO: not yet implemented)
 
             // +spec:containing-block-p018 - §10.1: abs-pos CB based on block container uses padding box for percentage width resolution
