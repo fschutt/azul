@@ -275,6 +275,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
 
             // +spec:block-formatting-context-p050 - §10.6.4: if all three of top, height, bottom are auto, set top to static position
             // +spec:box-model-p007 - CSS Flexbox: auto margins treated as zero when computing abspos static position
+            // +spec:containing-block-p025 - §10.6.4: static position for top = distance from CB top to hypothetical box's top margin edge
             if top_is_auto && height_is_auto && bottom_is_auto {
                 // Rule 3 (top and bottom auto, height not auto) applies after setting top to static,
                 // but height is also auto here so height is content-based (already resolved).
