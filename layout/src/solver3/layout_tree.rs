@@ -635,8 +635,10 @@ pub enum PseudoElement {
 // +spec:display-property-p031 - "box", "box tree", "collapse", "contents" terms defined in CSS-DISPLAY-3 index
 // +spec:display-property-p034 - "anonymous", "anonymous box", "block box", "block container", "block container box" terms from CSS-DISPLAY-3 defined-here index
 // +spec:display-property-p038 - CSS-DISPLAY-3 CR index defines "anonymous", "anonymous box", "block box", "block container box" terms (all implemented here)
+// +spec:display-property-p041 - CSS-GRID-1 references CSS-DISPLAY-4 "anonymous", "block box", "block container" terms (defined here)
 // +spec:display-property-p036 - "anonymous", "anonymous box", "block box", "block container", "block container box" terms in CSS-DISPLAY-3 CR exit criteria index
 // +spec:display-property-p040 - property index references "anonymous box" definition (#anonymous) used throughout spec
+// +spec:display-property-p044 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "anonymous block box" term (implemented as AnonymousBoxType)
 /// Types of anonymous boxes that can be generated
 #[derive(Debug, Clone, Copy, PartialEq)]
 // +spec:display-property-p033 - "anonymous", "anonymous box" terms from CSS-DISPLAY-3 CR exit criteria index
@@ -1485,10 +1487,12 @@ impl LayoutTreeBuilder {
 // +spec:display-property-p025 - block-level, block-level box (terms defined by reference in CSS-DISPLAY-4 index)
 // +spec:display-property-p028 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "block-level" and "block-level box" terms
 // +spec:display-property-p031 - "block-level box" and "block-level content" terms defined in CSS-DISPLAY-3 index
+// +spec:display-property-p041 - CSS-GRID-1 references CSS-DISPLAY-4 "block-level" term (defined here)
 // +spec:display-property-p038 - CSS-DISPLAY-3 CR index defines "block-level", "block-level box", "block-level content" terms (implemented here)
 // +spec:display-property-p033 - "block-level", "block-level box", "block-level content", "block box" terms from CSS-DISPLAY-3 CR exit criteria index
 // +spec:display-property-p036 - "block", "block box", "block-level", "block-level box", "block layout" terms in CSS-DISPLAY-3 CR exit criteria index
 // +spec:display-property-p034 - "block-level", "block-level box", "block-level content", "block layout" terms from CSS-DISPLAY-3 defined-here index
+// +spec:display-property-p040 - property index references display property; is_block_level classifies block-level display types
 pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     matches!(
         get_display_type(styled_dom, node_id),
@@ -1553,6 +1557,7 @@ fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 // +spec:display-property-p011 - block container contains only inline-level boxes (IFC) or only block-level boxes (BFC)
 // +spec:display-property-p024 - "block container", "in-flow", "flow layout" terms defined by [CSS-DISPLAY-4]
 // +spec:display-property-p031 - "in flow", "in-flow", "flow", "flow layout", "flow-root" terms defined in CSS-DISPLAY-3 index
+// +spec:display-property-p041 - CSS-GRID-1 references CSS-DISPLAY-4 "block layout", "flow layout" terms (block container check)
 // +spec:display-property-p036 - "blockification", "blockify", "containing block", "display", "display type", "flow", "flow layout", "flow-root" terms in CSS-DISPLAY-3 CR exit criteria index
 // +spec:display-property-p033 - "block container", "block container box", "block layout" terms from CSS-DISPLAY-3 CR exit criteria index
 fn has_only_inline_children(styled_dom: &StyledDom, node_id: NodeId) -> bool {
@@ -2023,6 +2028,8 @@ fn needs_table_parent_wrapper(
 // +spec:display-property-p028 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "display", "blockify", "block container", "formatting context" terms
 // +spec:display-property-p031 - "display", "display type", "inlinification", "inlinify" terms defined in CSS-DISPLAY-3 index
 // +spec:display-property-p034 - "display", "display type", "blockify", "blockification", "flow", "flow-root", "flex", "grid", "contents", "hidden" terms from CSS-DISPLAY-3 defined-here index
+// +spec:display-property-p040 - property index defines display (#propdef-display) with automatic box type transformations (§2.7) and box generation (§2.5)
+// +spec:display-property-p041 - CSS-GRID-1 references CSS-DISPLAY-4 "display", "blockify" terms (defined here)
 pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDisplay {
     use crate::solver3::getters::get_display_property;
     let specified = get_display_property(styled_dom, Some(node_id)).unwrap_or(LayoutDisplay::Inline);
@@ -2105,6 +2112,7 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
 // +spec:display-property-p022 - CSS-DISPLAY-4 defines "establishes an independent formatting context", "out-of-flow", "in-flow"
 // +spec:display-property-p024 - "establishes an independent formatting context", "formatting context" terms defined by [CSS-DISPLAY-4]
 // +spec:display-property-p032 - non-replaced inlines cannot establish independent FC; only blockified/block-level box types can (CSS-DISPLAY-3 Appendix C)
+// +spec:display-property-p041 - CSS-GRID-1 references CSS-DISPLAY-4 "establishes an independent formatting context", "block formatting context" terms (defined here)
 fn establishes_new_block_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     let display = get_display_type(styled_dom, node_id);
     if matches!(
