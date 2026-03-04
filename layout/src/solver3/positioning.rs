@@ -122,6 +122,8 @@ fn resolve_position_offsets(
 
 // +spec:box-model-p014 - §9.6/§9.6.1: absolute positioning removes box from normal flow,
 // establishes new containing block; fixed positioning uses viewport as containing block
+// +spec:containing-block-p027 - §9.6: absolutely positioned box removed from normal flow, establishes new CB for normal flow children and absolutely (but not fixed) positioned descendants
+// +spec:containing-block-p027 - §9.6.1: fixed positioning CB is established by the viewport
 /// After the main layout pass, this function iterates through the tree and correctly
 /// calculates the final positions of out-of-flow elements (`absolute`, `fixed`).
 pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
@@ -177,8 +179,10 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             // +spec:block-formatting-context-p010 - §10.1: position:fixed CB established by viewport (continuous media)
             // +spec:block-formatting-context-p049 - §10.1: position:fixed CB = viewport; position:absolute CB = padding edge of nearest positioned ancestor
             // +spec:block-formatting-context-p050 - §10.6.4: for fixed positioned elements, static position CB is initial CB (viewport)
+            // +spec:containing-block-p026 - §10.6.4: for fixed positioned elements, static position CB is initial CB instead of viewport
             // +spec:containing-block-p013 - §9.6.1: fixed positioning CB is established by the viewport
             // +spec:containing-block-p023 - §9.3: position:fixed is fixed with respect to viewport (does not move when scrolled)
+            // +spec:containing-block-p027 - §9.6.1: for fixed positioned box, CB is established by the viewport
             let containing_block_rect = if position_type == LayoutPosition::Fixed {
                 viewport
             } else {

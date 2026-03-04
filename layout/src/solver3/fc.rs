@@ -293,6 +293,7 @@ impl FloatingContext {
     // +spec:box-model-p015 - §9.5.2: clear property values (left/right/both/none) and clearance computation
     // +spec:block-formatting-context-p041 - §9.5: clear property prevents content from flowing next to a float
     // +spec:block-formatting-context-p003 - clear property: compute clearance offset
+    // +spec:containing-block-p027 - §9.5.2: clearance computation; clearance = distance_to_clear - margin-top (can be negative, e.g. -1em)
     // to place top border edge below bottom outer edge of relevant floats.
     // CSS 2.2 § 9.5.2: clear:left requires below left floats, clear:right below
     // right floats, clear:both below all floats. Does not consider floats inside
@@ -914,6 +915,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             let child_dom_id = child_node.dom_node_id;
 
             // +spec:block-formatting-context-p035 - § 9.1: positioning scheme (absolute) removes element from normal flow
+            // +spec:containing-block-p023 - §9.3: absolutely positioned boxes taken out of normal flow, have no impact on layout of later siblings
             // +spec:block-formatting-context-p042 - § 9.3: out-of-flow elements (absolute/fixed) skipped during normal flow layout
             // Skip absolutely/fixed positioned children — they're laid out separately
             let position_type = get_position_type(ctx.styled_dom, child_dom_id);
@@ -990,6 +992,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:block-formatting-context-p047 - §10.6.7: absolutely positioned children are ignored for auto height calculation
         // +spec:block-formatting-context-p040 - §10.6.7: absolutely positioned children are ignored for auto height
         let position_type = get_position_type(ctx.styled_dom, child_dom_id);
+        // +spec:containing-block-p023 - §9.3: absolutely positioned elements taken out of normal flow, skipped during block positioning
         if position_type == LayoutPosition::Absolute || position_type == LayoutPosition::Fixed {
             continue;
         }
@@ -1026,6 +1029,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 // the top outer edge must be below the bottom outer edge of all earlier
                 // floats of the cleared type (clear:left => below left floats, etc.)
                 // +spec:box-model-p017 - §9.5.2: clear on floats adds constraint #10
+                // +spec:containing-block-p027 - §9.5.2 constraint #10: clear on floating elements requires top outer edge below earlier floats of cleared type
                 let float_clear = get_clear_property(ctx.styled_dom, Some(node_id));
                 let clear_offset = if float_clear != LayoutClear::None {
                     float_context.clearance_offset(float_clear, main_pen + last_margin_bottom, writing_mode)
@@ -2130,6 +2134,7 @@ fn layout_bfc<T: ParsedFontTrait>(
     // +spec:block-formatting-context-p047 - §10.6.7: block-level children auto height = top margin-edge of topmost to bottom margin-edge of bottommost child
     // +spec:box-model-p004 - §10.6.3: auto height = top content edge to bottom edge of last in-flow child (floats/abspos ignored)
     // +spec:box-model-p025 - §10.6.3: auto height depends on block-level children and padding/borders
+    // +spec:containing-block-p025 - §10.6.3: block non-replaced auto height = bottom edge of last in-flow child; only normal flow children count
     let mut content_box_height = main_pen - total_escaped_top_margin;
 
     // +spec:block-formatting-context-p040 - §10.6.7: BFC roots must expand height to include floating descendants
