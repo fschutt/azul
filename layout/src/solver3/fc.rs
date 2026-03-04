@@ -252,6 +252,7 @@ impl FloatingContext {
     // +spec:floats-p001 - §9.5: line boxes next to a float are shortened due to float's presence, resume normal width after the float
     // +spec:block-formatting-context-p041 - §9.5: line boxes next to a float are shortened due to float's presence
     // +spec:floats-p004 - line boxes next to a float are shortened; resume normal width after the float
+    // +spec:floats-p010 - §9.5: line boxes next to a float are shortened to make room for the margin box of the float
     /// Finds the available space on the cross-axis for a line box at a given main-axis range.
     ///
     /// Returns a tuple of (`cross_start_offset`, `cross_end_offset`) relative to the
@@ -268,6 +269,7 @@ impl FloatingContext {
 
         // +spec:block-formatting-context-p014 - use float margin box for overlap checks
         // +spec:floats-p004 - floats with zero outer height do not shorten line boxes (zero-height floats naturally fail the overlap check below)
+        // +spec:floats-p010 - §9.5: line box "next to" float when vertical overlap exists (conditions a-d); floats with zero/negative outer height do not shorten line boxes
         for float in &self.floats {
             // Get the logical main-axis span of the existing float (margin box).
             let float_main_start = float.rect.origin.main(wm) - float.margin.main_start(wm);
@@ -690,6 +692,7 @@ fn resolve_explicit_dimension_height<T: ParsedFontTrait>(
 // +spec:floats-p003 - §9.5.1: implements position_float covering Rules 1-8 for float placement
 // +spec:floats-p002 - §9.5.1: float property (left/right/none), positioning rules
 // +spec:block-formatting-context-p041 - §9.5: float positioning (float:left positions at line-left, content flows to the right)
+// +spec:floats-p010 - §9.5: float shifted left/right until outer edge touches containing block edge or another float; if not enough room, shifted downward
 /// Position a float within a BFC, considering existing floats.
 /// Returns the LogicalRect (margin box) for the float.
 fn position_float(
@@ -727,6 +730,7 @@ fn position_float(
         if available_width >= total_cross {
             // Found space that fits
             if float_type == LayoutFloat::Left {
+                // +spec:floats-p011 - §9.5.1: float:left generates block box positioned at line-left edge
                 // +spec:floats-p003 - Rule 1: "left outer edge of left-floating box may not be to the left of the left edge of its containing block"
                 // +spec:floats-p002 - §9.5.1 Rule 1: left outer edge of left-floating box may not be to the left of containing block left edge
                 // +spec:block-formatting-context-p043 - left outer edge of left float may not be to the left of containing block left edge
@@ -1062,6 +1066,9 @@ fn layout_bfc<T: ParsedFontTrait>(
                 // +spec:box-model-p017 - §9.5.2: clear on floats adds constraint #10
                 // +spec:containing-block-p027 - §9.5.2 constraint #10: clear on floating elements requires top outer edge below earlier floats of cleared type
                 // +spec:floats-p003 - clear property: "clearance is added above top margin" to push below floats
+                // +spec:floats-p005 - §9.5.2 constraint #10: clear on floating elements adds extra constraint that top outer edge must be below bottom outer edge of all earlier floats of cleared type
+                // +spec:floats-p009 - §9.5.2: constraint #10 for floating elements with clear set;
+                //   top outer edge of float must be below bottom outer edge of earlier floats of cleared type
                 let float_clear = get_clear_property(ctx.styled_dom, Some(node_id));
                 let clear_offset = if float_clear != LayoutClear::None {
                     float_context.clearance_offset(float_clear, main_pen + last_margin_bottom, writing_mode)
@@ -1122,6 +1129,7 @@ fn layout_bfc<T: ParsedFontTrait>(
 
                 // +spec:floats-p001 - §9.5: floats taken out of normal flow, don't advance block positioning pen
                 // +spec:block-formatting-context-p035 - § 9.1: positioning scheme (float) - floats taken out of normal flow
+                // +spec:floats-p010 - §9.5: non-positioned block boxes flow vertically as if float did not exist (float does not advance main_pen)
                 // Floats are taken out of normal flow - DON'T advance main_pen
                 // Continue to next child
                 continue;
@@ -1272,6 +1280,9 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:box-model-p014 - §9.5.2: clearance inhibits margin collapsing; clearance can be negative
         // +spec:box-model-p015 - §9.5.2: clearance introduction when hypothetical position not past floats
         // +spec:box-model-p017 - §9.5.2: hypothetical position check and clearance introduction
+        // +spec:floats-p005 - §9.5.2: clearance introduction for block-level elements; negative clearance possible (spec example: clearance = 2em - 3em = -1em)
+        // +spec:floats-p009 - §9.5.2: clearance for non-floating blocks; uses simpler alternative
+        //   (clearance = amount to place border edge at float bottom outer edge; can be negative)
         // +spec:block-formatting-context-p003 - clearance introduction: if element's
         // hypothetical position is not past relevant floats, introduce clearance.
         // Uses the simpler alternative allowed by CSS 2.2 § 9.5.2: clearance is set
@@ -1312,6 +1323,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // CSS 2.2 § 8.3.1: "The top margin of a box is adjacent to the top margin of its first
         // in-flow child if the box has no top border, no top padding, and the child has no
         // clearance." CSS 2.2 § 9.5.2: "Clearance inhibits margin collapsing"
+        // +spec:floats-p009 - §9.5.2: clearance inhibits margin collapsing per §8.3.1
 
         if is_first_child {
             is_first_child = false;
@@ -1487,6 +1499,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             }
 
             // +spec:box-model-p015 - §9.5.2: clearance inhibits margin collapsing (sibling)
+            // +spec:floats-p009 - §9.5.2: clearance inhibits sibling margin collapsing
             // +spec:block-formatting-context-p003 - clearance inhibits sibling margin
             // collapsing: previous bottom margin does not collapse with this top margin
             if clearance_applied {
@@ -1569,6 +1582,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         let child_node = tree.get(child_index).ok_or(LayoutError::InvalidTree)?;
         // +spec:block-formatting-context-p020 - tables, block-level replaced elements, and
         // BFC-establishing elements must not overlap the margin box of any floats (CSS 2.2 § 9.5)
+        // +spec:floats-p010 - §9.5: border box of table, block-level replaced element, or BFC-establishing element must not overlap margin box of any floats
         // +spec:floats-p004 - border box of table, block-level replaced element, or BFC-establishing element must not overlap float margin boxes
         let avoids_floats = establishes_new_bfc(ctx, child_node)
             || is_block_level_replaced(ctx, child_node);
@@ -6537,6 +6551,8 @@ fn get_float_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutF
 }
 
 // +spec:box-model-p015 - §9.5.2: clear property getter (none/left/right/both, applies to block-level elements)
+// +spec:floats-p009 - §9.5.2: clear property values (left/right/both/none) determine which floats to clear
+// +spec:floats-p005 - §9.5.2: clear property only applies to block-level elements in CSS 2.2
 fn get_clear_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutClear {
     let Some(id) = dom_id else {
         return LayoutClear::None;
