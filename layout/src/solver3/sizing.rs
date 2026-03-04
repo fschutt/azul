@@ -189,6 +189,7 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
     ) -> Result<IntrinsicSizes> {
         let node = tree.get(node_index).ok_or(LayoutError::InvalidTree)?;
 
+        // +spec:block-formatting-context-p046 - §10.6.2: replaced elements use intrinsic height (fallback 150px per spec)
         // VirtualViews are replaced elements with a default intrinsic size of 300x150px
         // (same as virtualized view elements)
         if let Some(dom_id) = node.dom_node_id {
@@ -204,6 +205,7 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
                 });
             }
             
+            // +spec:block-formatting-context-p046 - §10.6.2: replaced elements use intrinsic height
             // Images are replaced elements - get intrinsic size from the ImageRef
             if let NodeType::Image(image_ref) = node_data.get_node_type() {
                 let size = image_ref.get_size();
@@ -1154,9 +1156,11 @@ pub fn calculate_used_size_for_node(
         LayoutWidth::Calc(_) => intrinsic.max_content_width, // TODO: resolve calc
     };
 
+    // +spec:block-formatting-context-p045 - §10.6: resolve CSS height property to used value
     // Step 2: Resolve the CSS `height` property into a concrete pixel value.
     // Percentage values for `height` are resolved against the containing block's height.
     let resolved_height = match css_height.unwrap_or_default() {
+        // +spec:block-formatting-context-p046 - §10.6.2/§10.6.3: auto height uses intrinsic/content height
         LayoutHeight::Auto => {
             // For 'auto' height, we initially use the intrinsic content height.
             // For block containers, this will be updated later in the layout process
@@ -1202,6 +1206,7 @@ pub fn calculate_used_size_for_node(
         LayoutHeight::Calc(_) => intrinsic.max_content_height, // TODO: resolve calc
     };
 
+    // +spec:block-formatting-context-p046 - §10.6: tentative height then constrained by min/max
     // Step 3: Apply min/max constraints (CSS 2.2 § 10.4 and § 10.7)
     // "The tentative used width is calculated (without 'min-width' and 'max-width')
     // ...If the tentative used width is greater than 'max-width', the rules above are

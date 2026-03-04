@@ -6172,7 +6172,7 @@ fn collect_inline_span_recursive<T: ParsedFontTrait>(
                 let final_size = LogicalSize::new(width, final_height);
 
                 tree.get_mut(child_index).unwrap().used_size = Some(final_size);
-                // +spec:block-formatting-context-p022 - inline-block baseline: use last line box
+                // +spec:block-formatting-context-p039 - inline-block baseline per § 10.8.1                // +spec:block-formatting-context-p022 - inline-block baseline: use last line box
                 // baseline unless overflow \!= visible or no in-flow line boxes
                 let overflow_x = get_overflow_x(ctx.styled_dom, child_dom_id, &styled_node_state);
                 let overflow_y = get_overflow_y(ctx.styled_dom, child_dom_id, &styled_node_state);

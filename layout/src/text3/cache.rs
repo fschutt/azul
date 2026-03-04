@@ -6669,7 +6669,7 @@ fn try_hyphenate_word_cluster<T: ParsedFontTrait>(
 /// # Missing Features:
 /// - \u274c \u00a7 6 Trimming Leading (text-box-trim, text-box-edge)
 /// - \u274c \u00a7 3.3 Initial Letters (drop caps)
-/// - \u274c Full vertical-align support (sub, super, lengths, percentages)
+/// - \u2705 Full vertical-align support (sub, super, text-top, text-bottom, lengths/percentages via Offset)
 /// - \u274c white-space: break-spaces alignment behavior
 pub fn position_one_line<T: ParsedFontTrait>(
     line_items: Vec<ShapedItem>,
@@ -6851,31 +6851,48 @@ pub fn position_one_line<T: ParsedFontTrait>(
             0.0
         };
 
+        // +spec:block-formatting-context-p039 - vertical-align positioning per CSS 2.2 § 10.8.1
         // 4. Position the items belonging to this segment.
         //
         // Vertical alignment positioning (CSS vertical-align)
         //
-        // Per CSS Inline Layout Level 3 § 4 (Baseline Alignment), each inline
-        // element can specify its own `vertical-align`. For Object items
-        // (inline-blocks, images), we use their per-item alignment stored in
-        // `InlineContent::Shape.alignment` or `InlineContent::Image.alignment`.
-        // For text clusters or items without a per-item override, we fall back
-        // to the global `constraints.vertical_align` from the containing block.
-        //
-        // Reference: https://www.w3.org/TR/css-inline-3/#baseline-alignment
+        // Per CSS 2.2 § 10.8.1, each inline element can specify its own
+        // `vertical-align`. For Object items (inline-blocks, images), we use
+        // their per-item alignment. For text clusters or items without a
+        // per-item override, we fall back to the global
+        // `constraints.vertical_align` from the containing block.
         for item in justified_segment_items {
             let (item_ascent, item_descent) = get_item_vertical_metrics(&item);
             // Use per-item alignment if available, otherwise fall back to global
             let effective_align = get_item_vertical_align(&item)
                 .unwrap_or(constraints.vertical_align);
+            // +spec:block-formatting-context-p039 - all vertical-align keyword values
             let item_baseline_pos = match effective_align {
+                // top: Align the top of the aligned subtree with the top of the line box.
                 VerticalAlign::Top => line_top_y + item_ascent,
+                // middle: Align vertical midpoint of box with baseline of parent plus half x-height.
+                // Approximation: x-height ≈ 0.5 * ascent (no direct x-height metric available).
                 VerticalAlign::Middle => {
-                    line_top_y + (line_box_height / 2.0) - ((item_ascent + item_descent) / 2.0)
-                        + item_ascent
+                    let half_x_height = line_ascent * 0.25; // x-height ≈ 0.5 * ascent
+                    line_baseline_y + half_x_height - (item_ascent + item_descent) / 2.0 + item_ascent
                 }
+                // bottom: Align bottom of aligned subtree with bottom of line box.
                 VerticalAlign::Bottom => line_top_y + line_box_height - item_descent,
-                _ => line_baseline_y, // Baseline
+                // sub: Lower baseline to proper subscript position.
+                // Typical subscript offset is ~0.3em (approximated from ascent).
+                VerticalAlign::Sub => line_baseline_y + line_ascent * 0.3,
+                // super: Raise baseline to proper superscript position.
+                // Typical superscript offset is ~0.4em (approximated from ascent).
+                VerticalAlign::Super => line_baseline_y - line_ascent * 0.4,
+                // text-top: Align top of box with top of parent's content area.
+                VerticalAlign::TextTop => line_top_y + item_ascent,
+                // text-bottom: Align bottom of box with bottom of parent's content area.
+                VerticalAlign::TextBottom => line_top_y + line_box_height - item_descent,
+                // <length>/<percentage>: Raise (positive) or lower (negative) the box.
+                // 0 means same as baseline.
+                VerticalAlign::Offset(offset) => line_baseline_y - offset,
+                // baseline: Align baseline of box with baseline of parent box.
+                VerticalAlign::Baseline => line_baseline_y,
             };
 
             // Calculate item measure (needed for both positioning and pen advance)

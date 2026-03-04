@@ -1761,6 +1761,7 @@ pub fn calculate_layout_for_subtree<T: ParsedFontTrait>(
             || matches!(ov_y, MultiValue::Exact(LayoutOverflow::Scroll) | MultiValue::Exact(LayoutOverflow::Auto))
     });
 
+    // +spec:block-formatting-context-p046 - §10.6.3: block-level non-replaced auto height determined by content
     if should_use_content_height(&css_height) {
         let skip_expansion = is_scroll_container
             && containing_block_size.height.is_finite()
