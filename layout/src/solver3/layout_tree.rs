@@ -952,6 +952,7 @@ impl LayoutTreeBuilder {
 
     // +spec:block-formatting-context-p031 - block container generates anonymous block boxes to ensure only-inline or only-block constraint (CSS2§9.2.1.1)
     // +spec:block-formatting-context-p033 - block container contains only inline-level or only block-level boxes (CSS-DISPLAY-3 glossary)
+    // +spec:inline-block-p005 - block container generates anonymous block boxes to ensure only-inline or only-block constraint (glossary: "possibly generating anonymous block boxes")
     // +spec:display-property-p004 - anonymous block boxes: block container with mixed inline/block content wraps inline runs in anonymous block boxes (CSS2§9.2.1.1)
     // +spec:display-property-p018 - anonymous block boxes: inline content chunks around block-level elements get wrapped in anonymous block boxes (CSS2§9.2.1.1)
     // +spec:display-property-p017 - if a block container has a block-level box inside it, force it to have only block-level boxes by wrapping inline runs in anonymous block boxes (CSS2§9.2.1.1)
@@ -1618,6 +1619,7 @@ impl LayoutTreeBuilder {
 // +spec:display-property-p043 - property index: block-level box classification per display keyword values
 // +spec:display-property-p044 - CSS-FLEXBOX-1 references CSS-DISPLAY-4 "block-level" and "block-level box" terms (implemented here)
 // +spec:display-property-p050 - glossary defines "block-level box": boxes with outer display type "block" (CSS-DISPLAY-3 property index / glossary)
+// +spec:inline-block-p005 - block-level: content that participates in block layout (block-level boxes) (glossary)
 pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     matches!(
         get_display_type(styled_dom, node_id),
@@ -1686,6 +1688,7 @@ fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 /// by a block container box that contains no block-level boxes."
 // +spec:block-formatting-context-p031 - block container: contains only inline-level boxes (IFC) or only block-level boxes (BFC)
 // +spec:display-property-p011 - block container contains only inline-level boxes (IFC) or only block-level boxes (BFC)
+// +spec:inline-block-p005 - block container: contains only inline-level boxes (IFC) or only block-level boxes (BFC), possibly generating anonymous block boxes (glossary)
 // +spec:display-property-p024 - "block container", "in-flow", "flow layout" terms defined by [CSS-DISPLAY-4]
 // +spec:display-property-p031 - "in flow", "in-flow", "flow", "flow layout", "flow-root" terms defined in CSS-DISPLAY-3 index
 // +spec:display-property-p041 - CSS-GRID-1 references CSS-DISPLAY-4 "block layout", "flow layout" terms (block container check)

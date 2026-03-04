@@ -458,6 +458,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         // +spec:inline-block-p001 - inside of inline-block formatted as block box via BFC (CSS2§9.2.4)
         // +spec:inline-block-p003 - inside of inline-block is formatted as a block box (CSS2§9.2.4)
         // +spec:inline-block-p004 - inside of inline-block formatted as block box; element itself is atomic inline-level box (CSS2§9.2.2/9.2.4)
+        // +spec:inline-block-p006 - atomic inline: inline-block establishes new formatting context and cannot split across lines (CSS-DISPLAY-3 glossary)
         FormattingContext::InlineBlock => {
             // CSS 2.2 § 9.4.1: "inline-blocks... establish new block formatting contexts"
             // InlineBlock ALWAYS establishes a BFC for its contents.

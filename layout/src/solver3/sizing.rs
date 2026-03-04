@@ -544,15 +544,21 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
     // +spec:height-calculation-p037 - css-sizing-3 §5.2.1: intrinsic contributions of
     // percentage-sized boxes — children with cyclic percentage heights have their percentage
     // treated as auto, so this sum reflects content-based heights only.
-    // +spec:height-calculation-p045 - css-sizing-3 §5.2.1: when the parent has an explicit
-    // height (e.g. height:100px) AND min-height:min-content, the min-content calculation
-    // treats percentage children as auto (giving content height). If min-content > explicit
-    // height, the parent is clamped upward, and percentages then resolve against the clamped
-    // value. When the parent has height:auto, percentages behave as auto regardless, so
-    // min-height:min-content doesn't change the result.
-    // NOTE: the two-pass re-resolution (where after clamping by min-height, percentage
-    // children re-resolve against the new larger height) is not yet implemented; this would
-    // require a second layout pass for percentage children after min/max clamping.
+    // +spec:height-calculation-p045 - css-sizing-3 §5.2.1: intrinsic contributions of
+    // percentage-sized boxes. Three cases from the spec:
+    //   Case 1 (height:100px, min-height:min-content, child height:50%): min-content calc
+    //     treats the 50% as auto → child uses content height (150px) → total min-content is
+    //     180px > 100px → parent clamped to 180px → percentage re-resolves: 50% of 180 = 90px.
+    //   Case 2 (height:auto, min-height:min-content, child height:50%): percentage won't
+    //     resolve because CB height is auto → behaves as auto → same result as no min-height.
+    //   Case 3 (height:100px, min-height:min-content, child height:200%): similar to case 1,
+    //     min-content treats 200% as auto → content 150px → total 180px > 100px → clamped to
+    //     180px → 200% of 180 = 360px (overflows parent).
+    // NOTE: the two-pass re-resolution (cases 1 & 3, where after clamping by min-height,
+    // percentage children re-resolve against the new larger height) is not yet implemented;
+    // this would require a second layout pass for percentage children after min/max clamping.
+    // Additionally, min-height:min-content as a keyword is not yet supported in the type
+    // system (LayoutMinHeight is a struct wrapping PixelValue, not an enum with keyword variants).
     fn calculate_block_intrinsic_sizes(
         &mut self,
         tree: &LayoutTree,
@@ -1586,6 +1592,11 @@ fn apply_width_constraints(
 // +spec:height-calculation-p029 - §10.7: percentage min-height/max-height resolved against CB height;
 // if CB height not explicitly specified and element is not absolutely positioned,
 // percentage min-height treated as '0', percentage max-height treated as 'none'
+// +spec:height-calculation-p045 - css-sizing-3 §5.2.1: min-height:min-content keyword is not
+// yet handled here; LayoutMinHeight is a struct (PixelValue), so min-content/max-content
+// keywords cannot be expressed. To support the §5.2.1 examples (where min-height:min-content
+// causes the parent to clamp upward and percentage children to re-resolve), this function
+// would need to accept intrinsic sizes and the min-height type would need keyword support.
 pub(crate) fn apply_height_constraints(
     styled_dom: &StyledDom,
     id: NodeId,
