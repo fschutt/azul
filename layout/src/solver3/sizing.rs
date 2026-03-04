@@ -1071,6 +1071,7 @@ fn calculate_node_intrinsic_sizes_stub<T: ParsedFontTrait>(
 /// 2. The resolved physical `width` is then mapped to the node's logical CROSS size.
 /// 3. The resolved physical `height` is then mapped to the node's logical MAIN size.
 /// 4. A final `LogicalSize` is constructed from these logical dimensions.
+// +spec:containing-block-p040 - §10.5: percentage height resolved against CB height; if CB height not explicit and not abs-pos, treat as auto
 pub fn calculate_used_size_for_node(
     styled_dom: &StyledDom,
     dom_id: Option<NodeId>,
@@ -1078,6 +1079,9 @@ pub fn calculate_used_size_for_node(
     intrinsic: IntrinsicSizes,
     _box_props: &BoxProps,
     viewport_size: LogicalSize,
+    // Whether the containing block's height is explicitly specified (not auto/content-dependent).
+    // Per CSS 2.2 §10.5: if false and element is not abs-pos, percentage heights → auto.
+    containing_block_height_definite: bool,
 ) -> Result<LogicalSize> {
     let Some(id) = dom_id else {
         // Anonymous boxes:

@@ -828,6 +828,7 @@ fn get_containing_block_for_node(
     // +spec:containing-block-p006 - glossary: initial containing block = CB of root element; establishes a BFC; values taken from root element unless otherwise specified
     // +spec:containing-block-p039 - glossary: for initial containing block, values are taken from the root element unless otherwise specified
     // +spec:containing-block-p008 - §10.1: if there is no ancestor, the containing block is the initial containing block (viewport)
+    // +spec:containing-block-p046 - css-display-3 glossary: "initial containing block" = CB of root element, with viewport dimensions
     // +spec:containing-block-p031 - §5.1 css-sizing-3: initial CB dimensions used as fallback inline size for replaced elements with aspect ratio but no intrinsic size
     // +spec:containing-block-p041 - css-sizing-3 §2: initial containing block size is definite (a definite size can be determined without performing layout)
     // Do NOT subtract margin here - margins are handled in calculate_used_size().

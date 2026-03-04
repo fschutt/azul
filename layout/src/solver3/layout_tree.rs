@@ -1982,6 +1982,7 @@ pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDispla
 /// **Corrected:** Checks for all conditions that create a new Block Formatting Context.
 /// A BFC contains floats and prevents margin collapse.
 // +spec:block-formatting-context-p026 - block box establishing a new BFC; out-of-flow (float/position) checks below
+// +spec:containing-block-p046 - css-display-3 glossary: "independent formatting context" = new FC established by flow-root, inline-block, table-cell, abs/fixed, overflow!=visible, etc.
 fn establishes_new_block_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> bool {
     let display = get_display_type(styled_dom, node_id);
     if matches!(
@@ -2027,6 +2028,7 @@ fn establishes_new_block_formatting_context(styled_dom: &StyledDom, node_id: Nod
 }
 
 /// The logic now correctly identifies all BFC roots.
+// +spec:containing-block-p046 - css-display-3 glossary: "formatting context" = layout system (BFC, IFC, table, flex, grid) in which boxes are laid out
 fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> FormattingContext {
     // Special case: Text nodes should be treated as inline content.
     // They participate in their parent's inline formatting context.
