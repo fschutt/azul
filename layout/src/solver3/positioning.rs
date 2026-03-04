@@ -27,6 +27,7 @@ use crate::{
         getters::{
             get_direction_property, get_writing_mode, get_position, MultiValue,
             get_css_top, get_css_bottom, get_css_left, get_css_right,
+            get_css_height,
         },
         layout_tree::LayoutTree,
         LayoutContext, LayoutError, Result,
@@ -167,6 +168,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             // +spec:block-formatting-context-p009 - §10.1: fixed position CB = viewport
             // +spec:block-formatting-context-p010 - §10.1: position:fixed CB established by viewport (continuous media)
             // +spec:block-formatting-context-p049 - §10.1: position:fixed CB = viewport; position:absolute CB = padding edge of nearest positioned ancestor
+            // +spec:block-formatting-context-p050 - §10.6.4: for fixed positioned elements, static position CB is initial CB (viewport)
             let containing_block_rect = if position_type == LayoutPosition::Fixed {
                 viewport
             } else {
@@ -233,14 +235,93 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
 
             let mut final_pos = LogicalPosition::zero();
 
-            // Vertical Positioning
-            if let Some(top) = offsets.top {
-                final_pos.y = containing_block_rect.origin.y + top;
-            } else if let Some(bottom) = offsets.bottom {
-                final_pos.y = containing_block_rect.origin.y + containing_block_rect.size.height
-                    - element_size.height
-                    - bottom;
+            // +spec:block-formatting-context-p050 - §10.6.4: vertical constraint for absolutely positioned, non-replaced elements
+            // Constraint: top + margin_top + border_box_height + margin_bottom + bottom = CB_height
+            // where border_box_height = element_size.height (already includes border + padding + content height)
+            let node_for_margin = &tree.nodes[node_index];
+            let margin_top = node_for_margin.box_props.margin.top;
+            let margin_bottom = node_for_margin.box_props.margin.bottom;
+            let margin_top_auto = node_for_margin.box_props.margin_auto.top;
+            let margin_bottom_auto = node_for_margin.box_props.margin_auto.bottom;
+            let cb_height = containing_block_rect.size.height;
+            let border_box_height = element_size.height;
+
+            // Check if CSS height property is auto
+            let node_state = &ctx.styled_dom.styled_nodes.as_container()[dom_id].styled_node_state;
+            let height_is_auto = get_css_height(ctx.styled_dom, dom_id, node_state).is_auto();
+
+            let top_val = offsets.top;
+            let bottom_val = offsets.bottom;
+            let top_is_auto = top_val.is_none();
+            let bottom_is_auto = bottom_val.is_none();
+
+            // +spec:block-formatting-context-p050 - §10.6.4: if all three of top, height, bottom are auto, set top to static position
+            if top_is_auto && height_is_auto && bottom_is_auto {
+                // Rule 3 (top and bottom auto, height not auto) applies after setting top to static,
+                // but height is also auto here so height is content-based (already resolved).
+                // Set top to static position, auto margins to 0, solve for bottom.
+                final_pos.y = static_pos.y;
+            } else if !top_is_auto && !bottom_is_auto && !height_is_auto {
+                // +spec:block-formatting-context-p050 - §10.6.4: none of top/height/bottom are auto (over-constrained or auto margins)
+                let top = top_val.unwrap();
+                let bottom = bottom_val.unwrap();
+                let remaining = cb_height - top - border_box_height - bottom;
+
+                if margin_top_auto && margin_bottom_auto {
+                    // Both margins auto: equal values (vertical centering)
+                    let each_margin = remaining / 2.0;
+                    final_pos.y = containing_block_rect.origin.y + top + each_margin;
+                } else if margin_top_auto {
+                    // Only margin-top auto: solve for it
+                    // margin_top = remaining - margin_bottom
+                    let solved_margin_top = remaining - margin_bottom;
+                    final_pos.y = containing_block_rect.origin.y + top + solved_margin_top;
+                } else if margin_bottom_auto {
+                    // Only margin-bottom auto: solve for it (position unaffected)
+                    final_pos.y = containing_block_rect.origin.y + top + margin_top;
+                } else {
+                    // Over-constrained: ignore bottom, solve for bottom
+                    final_pos.y = containing_block_rect.origin.y + top + margin_top;
+                }
+            } else if top_is_auto && height_is_auto && !bottom_is_auto {
+                // +spec:block-formatting-context-p050 - §10.6.4 rule 1: top and height auto, bottom not auto
+                // Height from content (already resolved), auto margins to 0, solve for top
+                let bottom = bottom_val.unwrap();
+                let m_top = if margin_top_auto { 0.0 } else { margin_top };
+                let m_bottom = if margin_bottom_auto { 0.0 } else { margin_bottom };
+                let solved_top = cb_height - m_top - border_box_height - m_bottom - bottom;
+                final_pos.y = containing_block_rect.origin.y + solved_top + m_top;
+            } else if top_is_auto && bottom_is_auto && !height_is_auto {
+                // +spec:block-formatting-context-p050 - §10.6.4 rule 2: top and bottom auto, height not auto
+                // Set top to static position, auto margins to 0, solve for bottom
+                final_pos.y = static_pos.y;
+            } else if height_is_auto && bottom_is_auto && !top_is_auto {
+                // +spec:block-formatting-context-p050 - §10.6.4 rule 3: height and bottom auto, top not auto
+                // Height from content (already resolved), auto margins to 0, solve for bottom
+                let top = top_val.unwrap();
+                let m_top = if margin_top_auto { 0.0 } else { margin_top };
+                final_pos.y = containing_block_rect.origin.y + top + m_top;
+            } else if top_is_auto && !height_is_auto && !bottom_is_auto {
+                // +spec:block-formatting-context-p050 - §10.6.4 rule 4: top auto, height and bottom not auto
+                let bottom = bottom_val.unwrap();
+                let m_top = if margin_top_auto { 0.0 } else { margin_top };
+                let m_bottom = if margin_bottom_auto { 0.0 } else { margin_bottom };
+                let solved_top = cb_height - m_top - border_box_height - m_bottom - bottom;
+                final_pos.y = containing_block_rect.origin.y + solved_top + m_top;
+            } else if height_is_auto && !top_is_auto && !bottom_is_auto {
+                // +spec:block-formatting-context-p050 - §10.6.4 rule 5: height auto, top and bottom not auto
+                // Auto margins to 0, solve for height (already content-based, position from top)
+                let top = top_val.unwrap();
+                let m_top = if margin_top_auto { 0.0 } else { margin_top };
+                final_pos.y = containing_block_rect.origin.y + top + m_top;
+            } else if bottom_is_auto && !top_is_auto && !height_is_auto {
+                // +spec:block-formatting-context-p050 - §10.6.4 rule 6: bottom auto, top and height not auto
+                // Auto margins to 0, solve for bottom (position from top)
+                let top = top_val.unwrap();
+                let m_top = if margin_top_auto { 0.0 } else { margin_top };
+                final_pos.y = containing_block_rect.origin.y + top + m_top;
             } else {
+                // Fallback (shouldn't be reached, all cases covered above)
                 final_pos.y = static_pos.y;
             }
 

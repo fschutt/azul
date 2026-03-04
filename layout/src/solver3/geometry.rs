@@ -220,6 +220,7 @@ impl ResolutionParams {
 // ============================================================================
 
 // +spec:box-model-p002 - §8.1: box has optional surrounding padding, border, and margin areas
+// +spec:box-model-p006 - §8.1: each box has content area and optional surrounding padding, border, margin areas
 /// Box properties with unresolved CSS values.
 ///
 /// This stores the raw CSS values as parsed, deferring resolution until

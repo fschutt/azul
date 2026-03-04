@@ -1537,6 +1537,7 @@ fn process_out_of_flow_children<T: ParsedFontTrait>(
             continue;
         }
 
+        // +spec:box-model-p004 - §10.6.4: static position for abspos = position element would have in normal flow
         // Set static position to parent's content-box origin
         super::pos_set(calculated_positions, child_index, self_content_box_pos);
 
@@ -2125,6 +2126,7 @@ fn should_use_content_height(css_height: &MultiValue<LayoutHeight>) -> bool {
 /// by the content. This function computes the border-box height from the content
 /// size. Min/max height constraints (§10.7) are applied separately by the caller.
 // +spec:block-formatting-context-p044 - §10.7: tentative auto height from content (before min/max clamping)
+// +spec:box-model-p004 - §10.6.3: block-level non-replaced auto height = content-based height (only normal flow children)
 fn apply_content_based_height(
     mut used_size: LogicalSize,
     content_size: LogicalSize,
