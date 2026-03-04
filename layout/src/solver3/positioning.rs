@@ -481,6 +481,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 // +spec:containing-block-p005 - absolutely positioned element CB = padding edges of closest positioned ancestor (not necessarily parent)
 // +spec:containing-block-p006 - glossary: containing block chain = sequence of successive CBs forming ancestor-descendant chain; abspos CB = padding edges of closest positioned ancestor
 // +spec:containing-block-p009 - §10.1: walks ancestors to find positioned box; if none found, falls back to initial containing block
+// +spec:containing-block-p012 - §9.8.4: containing block for positioned box = nearest positioned ancestor; if none, initial containing block
 fn find_absolute_containing_block_rect(
     tree: &LayoutTree,
     node_index: usize,
