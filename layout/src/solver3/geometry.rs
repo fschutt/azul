@@ -19,6 +19,7 @@ pub enum BoxSizing {
 
 // +spec:box-model-p002 - §8.1: margin edge (outer edge) surrounds the box margin; defines the margin box
 // +spec:box-model-p003 - margin box (outer bounds) with margin, border, padding edges stored separately
+// +spec:box-model-p006 - §8.1: box dimensions with content, padding, border, margin areas
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 pub struct PositionedRectangle {
     /// The outer bounds of the rectangle
@@ -260,6 +261,7 @@ pub struct MarginAuto {
 
 // +spec:box-model-p002 - §8.1: resolved content-box, padding-box, border-box, margin-box (four concentric rectangles)
 // +spec:box-model-p003 - content/padding/border/margin box layers: margin surrounds border, border surrounds padding, padding surrounds content
+// +spec:box-model-p006 - §8.1: perimeter of each of the four areas is an "edge"; each box has four edges
 /// A fully resolved representation of a node's box model properties.
 ///
 /// All values are in pixels. This is the result of resolving `UnresolvedBoxProps`
@@ -278,6 +280,7 @@ pub struct ResolvedBoxProps {
 impl ResolvedBoxProps {
     // +spec:box-model-p002 - §8.1: content edge defined by width/height; padding edge = content edge if padding is 0
     // +spec:box-model-p003 - content edge = border-box minus padding and border; if padding/border is 0, edges coincide
+    // +spec:box-model-p006 - §8.1: content edge (inner edge) = perimeter of content area
     /// Calculates the inner content-box size from an outer border-box size,
     /// correctly accounting for the specified writing mode.
     pub fn inner_size(&self, outer_size: LogicalSize, wm: LayoutWritingMode) -> LogicalSize {
