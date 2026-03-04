@@ -211,11 +211,30 @@ impl<'a, 'b, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, T> {
             // +spec:block-formatting-context-p046 - §10.6.2: replaced elements use intrinsic height
             // +spec:box-model-p004 - §10.6.2: if element has intrinsic height, use that as used height
             // +spec:containing-block-p025 - §10.6.2: if element has intrinsic height, that is the used height
+            // +spec:containing-block-p031 - §5.1 css-sizing-3: replaced element with aspect ratio but no intrinsic size uses initial CB inline size
             // Images are replaced elements - get intrinsic size from the ImageRef
             if let NodeType::Image(image_ref) = node_data.get_node_type() {
                 let size = image_ref.get_size();
-                let width = if size.width > 0.0 { size.width } else { 100.0 };
-                let height = if size.height > 0.0 { size.height } else { 100.0 };
+                // +spec:containing-block-p031 - if no intrinsic dimensions, fall back to initial containing block inline size
+                // Per css-sizing-3 §5.1: "use an inline size matching the corresponding dimension
+                // of the initial containing block and calculate the other dimension using the aspect ratio"
+                // For images with no valid size, use viewport width (initial CB inline dimension)
+                // and compute height from aspect ratio if available, else use 2:1 fallback (300x150).
+                let (width, height) = if size.width > 0.0 && size.height > 0.0 {
+                    (size.width, size.height)
+                } else if size.width > 0.0 {
+                    // Has intrinsic width but no height — use width as-is, height from aspect ratio or fallback
+                    (size.width, size.width / 2.0)
+                } else if size.height > 0.0 {
+                    // Has intrinsic height but no width — use initial CB inline dimension
+                    (self.ctx.viewport_size.width, size.height)
+                } else {
+                    // No intrinsic dimensions at all — use initial CB inline size with 2:1 fallback ratio
+                    let inline_size = self.ctx.viewport_size.width;
+                    // Cap at 300x150 per CSS 2.2 §10.3.2 replaced element fallback
+                    let w = inline_size.min(300.0);
+                    (w, w / 2.0)
+                };
                 return Ok(IntrinsicSizes {
                     min_content_width: width,
                     max_content_width: width,

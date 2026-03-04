@@ -184,8 +184,19 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
             // +spec:containing-block-p023 - §9.3: position:fixed is fixed with respect to viewport (does not move when scrolled)
             // +spec:containing-block-p027 - §9.6.1: for fixed positioned box, CB is established by the viewport
             // +spec:containing-block-p025 - §10.6.4: for fixed positioned elements, the containing block is the initial containing block
+            // +spec:containing-block-p033 - §10.1: position:fixed CB = viewport (continuous media) or page area (paged media)
             let containing_block_rect = if position_type == LayoutPosition::Fixed {
-                viewport
+                // For paged media, use the page area instead of the viewport
+                if let Some(ref frag_ctx) = ctx.fragmentation_context {
+                    match frag_ctx {
+                        crate::paged::FragmentationContext::Paged { page_size, .. } => {
+                            LogicalRect::new(LogicalPosition::zero(), *page_size)
+                        }
+                        _ => viewport,
+                    }
+                } else {
+                    viewport
+                }
             } else {
                 find_absolute_containing_block_rect(
                     tree,
