@@ -6373,6 +6373,7 @@ fn collect_inline_span_recursive<T: ParsedFontTrait>(
             .map(|n| n.styled_node_state.clone())
             .unwrap_or_default();
 
+        // +spec:height-calculation-p026 - §10.6.1: content area height of inline non-replaced elements determined by font metrics
         // Get the element's font size and line height
         let node_data = &ctx.styled_dom.node_data.as_container()[span_dom_id];
         let font_size = ctx.styled_dom.css_property_cache.ptr

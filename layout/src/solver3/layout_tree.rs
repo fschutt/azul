@@ -168,6 +168,7 @@ pub struct InlineItemMetrics {
     pub source_node_id: Option<NodeId>,
     /// Advance width of this item (glyph run width, inline-block width, etc.)
     pub advance_width: f32,
+    // +spec:height-calculation-p026 - §10.6.1: content area height of inline non-replaced elements is based on font metrics (UA-chosen measure; CSS3 may add a property for this)
     /// Advance height contribution from this item to its line box.
     pub line_height_contribution: f32,
     /// Whether this item can participate in line breaking.
@@ -288,6 +289,7 @@ impl CachedInlineLayout {
             InlineItemMetrics {
                 source_node_id,
                 advance_width: bounds.width,
+                // +spec:height-calculation-p026 - §10.6.1: inline non-replaced content height = ascent + descent (font metric chosen by UA)
                 line_height_contribution: ascent + descent,
                 can_break,
                 line_index: positioned_item.line_index as u32,
