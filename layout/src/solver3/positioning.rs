@@ -472,6 +472,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 // +spec:block-formatting-context-p009 - §10.1: absolute CB = padding edge of nearest ancestor with position absolute/relative/fixed; fallback to initial CB
 // +spec:block-formatting-context-p010 - §10.1: position:absolute CB is padding edge of nearest positioned ancestor; falls back to initial CB
 // +spec:block-formatting-context-p049 - §10.1: position:absolute CB = padding edge of nearest ancestor with position absolute/relative/fixed; if none, initial CB
+// +spec:containing-block-p004 - §10.1: for position:absolute, CB = nearest ancestor with position absolute/relative/fixed
 fn find_absolute_containing_block_rect(
     tree: &LayoutTree,
     node_index: usize,
@@ -485,6 +486,12 @@ fn find_absolute_containing_block_rect(
         let parent_node = tree.get(parent_index).ok_or(LayoutError::InvalidTree)?;
 
         if get_position_type(styled_dom, parent_node.dom_node_id) != LayoutPosition::Static {
+            // +spec:containing-block-p004 - §10.1: if ancestor is inline, CB is bounding box of
+            // padding boxes of first and last inline boxes (undefined if split across lines in
+            // CSS 2.2). TODO: inline ancestor CB is not yet implemented; we currently treat
+            // inline ancestors the same as block ancestors (using padding edge).
+
+            // +spec:containing-block-p004 - §10.1: for block-level ancestors, CB = padding edge
             // calculated_positions stores margin-box positions
             let margin_box_pos = calculated_positions
                 .get(parent_index)
@@ -515,5 +522,6 @@ fn find_absolute_containing_block_rect(
         current_parent_idx = parent_node.parent;
     }
 
-    Ok(viewport) // Fallback to the initial containing block.
+    // +spec:containing-block-p004 - §10.1: if no positioned ancestor, CB = initial containing block
+    Ok(viewport)
 }
