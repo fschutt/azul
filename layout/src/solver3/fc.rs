@@ -3827,6 +3827,7 @@ pub fn layout_table_fc<T: ParsedFontTrait>(
         }
     }
 
+    // +spec:block-formatting-context-p012 - table wrapper contains table box + caption boxes (CSS 2.2 § 17.4)
     // CSS 2.2 Section 17.4: Layout and position the caption if present
     //
     // "The caption box is a block box that retains its own content,
