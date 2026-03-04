@@ -1683,12 +1683,16 @@ pub(crate) fn apply_height_constraints(
         _ => None,
     };
 
+    // +spec:height-calculation-p047 - §10.4: constraint violation table applies symmetrically
+    // to height axis; "Take max-height as max(min-height, max-height) so min ≤ max holds true"
     // Apply constraints: max(min_height, min(tentative, max_height))
     // If min > max, min wins per CSS spec
     let mut result = tentative_height;
 
     if let Some(max) = max_height {
-        result = result.min(max);
+        // +spec:height-calculation-p047 - §10.4: ensure min ≤ max per spec instruction
+        let effective_max = max.max(min_height);
+        result = result.min(effective_max);
     }
 
     result = result.max(min_height);
