@@ -498,6 +498,7 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 // +spec:containing-block-p017 - §9.8.4: containing block for a positioned box is established by the nearest positioned ancestor (or initial CB)
 // +spec:containing-block-p021 - §10.1 example: abspos CB = nearest positioned ancestor; if none, initial CB
 // +spec:containing-block-p022 - §9.8.4: containing block for a positioned box is established by the nearest positioned ancestor (or, if none exists, the initial containing block)
+// +spec:containing-block-p030 - §10.1 example: positioning an element makes its CB the nearest positioned ancestor (e.g., positioning "em1" makes its CB "div1")
 fn find_absolute_containing_block_rect(
     tree: &LayoutTree,
     node_index: usize,
@@ -510,6 +511,7 @@ fn find_absolute_containing_block_rect(
     while let Some(parent_index) = current_parent_idx {
         let parent_node = tree.get(parent_index).ok_or(LayoutError::InvalidTree)?;
 
+        // +spec:containing-block-p030 - §10.1 example: nearest positioned ancestor becomes CB for positioned descendant
         if get_position_type(styled_dom, parent_node.dom_node_id) != LayoutPosition::Static {
             // +spec:containing-block-p017 - §9.8.4: position:relative makes a box serve as CB for positioned descendants
             // +spec:containing-block-p022 - §9.8.4: setting position:relative means the box may serve as the containing block for positioned descendants
