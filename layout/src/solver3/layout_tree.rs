@@ -1939,6 +1939,7 @@ fn needs_table_parent_wrapper(
 }
 
 // +spec:block-formatting-context-p030 - blockification: inline-grid -> grid when floated/abs-positioned (CSS Grid 5.1)
+// +spec:containing-block-p048 - css-display-3 clarified that blockification and inlinification are computed-value changes
 // Also applies to inline-flex -> flex, inline-table -> table, inline -> block per CSS 2.1 9.7.
 // Delegates to getters::get_display_property which uses the compact cache fast path.
 pub fn get_display_type(styled_dom: &StyledDom, node_id: NodeId) -> LayoutDisplay {
@@ -2019,6 +2020,7 @@ fn establishes_new_block_formatting_context(styled_dom: &StyledDom, node_id: Nod
         }
     }
 
+    // +spec:containing-block-p048 - css-display-3 §2.8: root element's principal box is block-level; establishes initial containing block (BFC)
     // The root element (<html>) also establishes a BFC.
     if styled_dom.root.into_crate_internal() == Some(node_id) {
         return true;
