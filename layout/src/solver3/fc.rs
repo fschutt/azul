@@ -1663,6 +1663,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             
             // CSS 2.2 § 10.3.3: If both margin-left and margin-right are auto,
             // center the element within the available space
+            // +spec:box-model-p027 - §10.3.3: if width is not auto and total exceeds containing block, auto margins treated as zero (achieved via .max(0.0) clamp on remaining space)
             let cross_pos = if child_margin_auto.left && child_margin_auto.right {
                 // Center: (available - child_width) / 2
                 let remaining_space = (available_cross - child_cross_size).max(0.0);
@@ -1675,6 +1676,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 );
                 remaining_space / 2.0
             } else if child_margin_auto.left {
+                // +spec:box-model-p027 - §10.3.3: only margin-left auto; .max(0.0) ensures auto margin is zero when over-constrained
                 // Only left is auto: push element to the right
                 let remaining_space = (available_cross - child_cross_size - child_margin.right).max(0.0);
                 debug_info!(
