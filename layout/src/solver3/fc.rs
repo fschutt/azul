@@ -474,6 +474,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         // +spec:floats-p016 - float and clear do not create floating or clearance of flex item (Flexbox §3)
         // +spec:floats-p050 - float and clear have no effect on a flex item; do not create floating or clearance (Flexbox §3 clarification change-201603)
         // they participate in their container's flex formatting context, not a BFC
+        // +spec:height-calculation-p035 - Flexbox §1.1: flex layout dispatch; items get equal height, margin-top:auto absorbs free space (via Taffy)
         FormattingContext::Flex | FormattingContext::Grid => {
             layout_flex_grid(ctx, tree, text_cache, node_index, constraints)
         }
