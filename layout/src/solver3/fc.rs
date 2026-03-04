@@ -376,6 +376,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
         constraints.available_size
     );
 
+    // +spec:block-formatting-context-p029 - CSS 2.2 § 9.1: layout governed by box dimensions/type and positioning scheme
     // +spec:block-formatting-context-p023 - dispatches "block formatting context", "inline formatting context", "flow layout" terms
     match node.formatting_context {
         // +spec:block-formatting-context-p017 - normal flow includes block formatting of block-level boxes
@@ -399,6 +400,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
             .map(BfcLayoutResult::from_output),
         // +spec:block-formatting-context-p018 - grid items are grid-level boxes, not block-level;
         // they participate in their container's grid formatting context, not a BFC
+        // +spec:block-formatting-context-p027 - float/clear have no effect on grid items (handled by Taffy, not BFC float logic)
         FormattingContext::Flex | FormattingContext::Grid => {
             layout_flex_grid(ctx, tree, text_cache, node_index, constraints)
         }
@@ -919,6 +921,7 @@ fn layout_bfc<T: ParsedFontTrait>(
     // - Float positioning and clearance
     // - Normal flow block positioning
 
+    // +spec:block-formatting-context-p028 - §9.4.1: boxes laid out vertically from top of containing block
     let mut main_pen = 0.0f32;
     let mut max_cross_size = 0.0f32;
 
@@ -5393,7 +5396,19 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
                 // Update the node in the tree with its now-known used size.
                 tree.get_mut(child_index).unwrap().used_size = Some(final_size);
 
-                let baseline_offset = layout_result.output.baseline.unwrap_or(final_height);
+                // +spec:block-formatting-context-p022 - inline-block baseline: use last line box
+                // baseline unless overflow \!= visible or no in-flow line boxes
+                let overflow_x = get_overflow_x(ctx.styled_dom, dom_id, &styled_node_state);
+                let overflow_y = get_overflow_y(ctx.styled_dom, dom_id, &styled_node_state);
+                let overflow_not_visible = \!matches\!(
+                    (&overflow_x, &overflow_y),
+                    (MultiValue::Exact(LayoutOverflow::Visible) | MultiValue::Auto, MultiValue::Exact(LayoutOverflow::Visible) | MultiValue::Auto)
+                );
+                let baseline_offset = if overflow_not_visible {
+                    0.0 // overflow \!= visible => baseline is bottom margin edge
+                } else {
+                    layout_result.output.baseline.unwrap_or(0.0)
+                };
 
                 // Get margins for inline-block positioning in the inline flow
                 // The margin-box size is used so text3 positions inline-blocks with proper spacing
@@ -5798,31 +5813,35 @@ fn collect_and_measure_inline_content_impl<T: ParsedFontTrait>(
             // Update the node in the tree with its now-known used size.
             tree.get_mut(child_index).unwrap().used_size = Some(final_size);
 
-            // CSS 2.2 § 10.8.1: For inline-block elements, the baseline is the baseline of the
-            // last line box in the normal flow, unless it has no in-flow line boxes, in which
-            // case the baseline is the bottom margin edge.
+            // +spec:block-formatting-context-p022 - inline-block baseline: use last line box
+            // baseline unless overflow \!= visible or no in-flow line boxes (CSS 2.2 § 10.8.1)
             //
             // `layout_result.output.baseline` returns the Y-position of the baseline measured
-            // from the TOP of the content box. But `get_item_vertical_metrics` expects
-            // `baseline_offset` to be the distance from the BOTTOM to the baseline.
-            //
-            // Conversion: baseline_offset_from_bottom = height - baseline_from_top
-            //
-            // If no baseline is found (e.g., the inline-block has no text), we fall back to
-            // the bottom margin edge (baseline_offset = 0, meaning baseline at bottom).
+            // from the TOP of the content box. `baseline_offset` is distance from BOTTOM.
+            let overflow_x = get_overflow_x(ctx.styled_dom, dom_id, &styled_node_state);
+            let overflow_y = get_overflow_y(ctx.styled_dom, dom_id, &styled_node_state);
+            let overflow_not_visible = \!matches\!(
+                (&overflow_x, &overflow_y),
+                (MultiValue::Exact(LayoutOverflow::Visible) | MultiValue::Auto, MultiValue::Exact(LayoutOverflow::Visible) | MultiValue::Auto)
+            );
             let baseline_from_top = layout_result.output.baseline;
-            let baseline_offset = match baseline_from_top {
-                Some(baseline_y) => {
-                    // baseline_y is measured from top of content box
-                    // We need to add padding and border to get the position within the border-box
-                    let content_box_top = box_props.padding.top + box_props.border.top;
-                    let baseline_from_border_box_top = baseline_y + content_box_top;
-                    // Convert to distance from bottom
-                    (final_height - baseline_from_border_box_top).max(0.0)
-                }
-                None => {
-                    // No baseline found - use bottom margin edge (baseline at bottom)
-                    0.0
+            let baseline_offset = if overflow_not_visible {
+                // overflow \!= visible => baseline is bottom margin edge
+                0.0
+            } else {
+                match baseline_from_top {
+                    Some(baseline_y) => {
+                        // baseline_y is measured from top of content box
+                        // We need to add padding and border to get the position within the border-box
+                        let content_box_top = box_props.padding.top + box_props.border.top;
+                        let baseline_from_border_box_top = baseline_y + content_box_top;
+                        // Convert to distance from bottom
+                        (final_height - baseline_from_border_box_top).max(0.0)
+                    }
+                    None => {
+                        // No baseline found - use bottom margin edge (baseline at bottom)
+                        0.0
+                    }
                 }
             };
             
@@ -6123,7 +6142,19 @@ fn collect_inline_span_recursive<T: ParsedFontTrait>(
                 let final_size = LogicalSize::new(width, final_height);
 
                 tree.get_mut(child_index).unwrap().used_size = Some(final_size);
-                let baseline_offset = layout_result.output.baseline.unwrap_or(final_height);
+                // +spec:block-formatting-context-p022 - inline-block baseline: use last line box
+                // baseline unless overflow \!= visible or no in-flow line boxes
+                let overflow_x = get_overflow_x(ctx.styled_dom, child_dom_id, &styled_node_state);
+                let overflow_y = get_overflow_y(ctx.styled_dom, child_dom_id, &styled_node_state);
+                let overflow_not_visible = \!matches\!(
+                    (&overflow_x, &overflow_y),
+                    (MultiValue::Exact(LayoutOverflow::Visible) | MultiValue::Auto, MultiValue::Exact(LayoutOverflow::Visible) | MultiValue::Auto)
+                );
+                let baseline_offset = if overflow_not_visible {
+                    0.0 // overflow \!= visible => baseline is bottom margin edge
+                } else {
+                    layout_result.output.baseline.unwrap_or(0.0)
+                };
 
                 content.push(InlineContent::Shape(InlineShape {
                     shape_def: ShapeDefinition::Rectangle {
