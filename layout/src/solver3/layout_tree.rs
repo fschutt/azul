@@ -851,6 +851,7 @@ impl LayoutTreeBuilder {
     /// Main entry point for recursively building the layout tree.
     /// This function dispatches to specialized handlers based on the node's
     /// `display` property to correctly generate anonymous boxes.
+    // +spec:block-formatting-context-p029 - CSS 2.2 § 9.1: each element generates zero or more boxes according to the box model
     pub fn process_node(
         &mut self,
         styled_dom: &StyledDom,
@@ -2011,6 +2012,7 @@ fn determine_formatting_context(styled_dom: &StyledDom, node_id: NodeId) -> Form
         LayoutDisplay::Flex | LayoutDisplay::InlineFlex => FormattingContext::Flex,
         LayoutDisplay::TableColumnGroup => FormattingContext::TableColumnGroup,
         LayoutDisplay::TableCaption => FormattingContext::TableCaption,
+        // +spec:block-formatting-context-p027 - inline-grid floated/abs-positioned computes to grid (both map to same FC)
         LayoutDisplay::Grid | LayoutDisplay::InlineGrid => FormattingContext::Grid,
 
         // These less common display types default to block behavior
