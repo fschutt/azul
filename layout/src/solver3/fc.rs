@@ -765,6 +765,7 @@ fn position_float(
                 // +spec:floats-p003 - Rule 1: "left outer edge of left-floating box may not be to the left of the left edge of its containing block"
                 // +spec:floats-p002 - §9.5.1 Rule 1: left outer edge of left-floating box may not be to the left of containing block left edge
                 // +spec:block-formatting-context-p043 - left outer edge of left float may not be to the left of containing block left edge
+                // +spec:floats-p030 - §9.5.1: left outer edge of left-floating box may not be to the left of containing block left edge
                 break avail_start + margin.cross_start(wm);
             } else {
                 // +spec:floats-p028 - §9.5.1: float:right — box is floated to the right (positioned at right edge of available space)
@@ -6606,6 +6607,7 @@ fn get_float_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutF
 }
 
 // +spec:box-model-p015 - §9.5.2: clear property getter (none/left/right/both, applies to block-level elements)
+// +spec:floats-p007 - §9.5.2: clear property only applies to block-level elements in CSS 2.2; CSS1 applied to all elements
 // +spec:floats-p009 - §9.5.2: clear property values (left/right/both/none) determine which floats to clear
 // +spec:floats-p008 - §9.5.2: clear property only applies to block-level elements in CSS 2.2 (note: CSS1 applied to all elements)
 // +spec:floats-p005 - §9.5.2: clear property only applies to block-level elements in CSS 2.2
