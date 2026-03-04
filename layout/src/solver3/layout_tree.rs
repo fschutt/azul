@@ -877,7 +877,7 @@ impl LayoutTreeBuilder {
     /// This function dispatches to specialized handlers based on the node's
     /// `display` property to correctly generate anonymous boxes.
     // +spec:block-formatting-context-p029 - CSS 2.2 § 9.1: each element generates zero or more boxes according to the box model
-    pub fn process_node(
+    // +spec:display-property-p040 - property index: dispatches by display value to generate boxes per §2 box layout modes    pub fn process_node(
         &mut self,
         styled_dom: &StyledDom,
         dom_id: NodeId,
@@ -924,6 +924,7 @@ impl LayoutTreeBuilder {
                 // +spec:display-property-p007 - display:none generates zero boxes (CSS2§9.1)
                 // Filter out display: none children - they don't participate in layout
                 // +spec:display-property-p042 - anonymous flex item containing only white space is not rendered (as if display:none)
+                // +spec:display-property-p048 - clarified: anonymous flex item with only white space (characters affected by white-space property) is not rendered (CSS-FLEXBOX-1 §4)
                 // ALSO filter out whitespace-only text nodes for Flex/Grid/etc containers
                 // to prevent them from becoming unwanted anonymous items.
                 let children: Vec<NodeId> = dom_id
