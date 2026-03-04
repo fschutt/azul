@@ -251,6 +251,7 @@ impl FloatingContext {
         self.floats.push(FloatBox { kind, rect, margin });
     }
 
+    // +spec:floats-p025 - §9.8.3: line boxes to the left of a right float are shortened; remaining text flows into them
     // +spec:floats-p023 - §9.8.3: line boxes to the left of a right float are shortened, remaining text flows into them
     // +spec:floats-p001 - §9.5: line boxes next to a float are shortened due to float's presence, resume normal width after the float
     // +spec:block-formatting-context-p041 - §9.5: line boxes next to a float are shortened due to float's presence
@@ -296,6 +297,7 @@ impl FloatingContext {
                     available_cross_start = available_cross_start.max(float_cross_end);
                 } else {
                     // +spec:floats-p014 - §9.5: content flows down the left side of a right-floated box
+                    // +spec:floats-p024 - §9.8.3: line boxes to the left of float:right are shortened (cross_end clamped)
                     // Float::Right, i.e., cross-end
                     available_cross_end = available_cross_end.min(float_cross_start);
                 }
@@ -305,6 +307,7 @@ impl FloatingContext {
     }
 
     // +spec:floats-p023 - §9.8.3: clear:right on sibling causes sibling content to begin flowing below the float
+    // +spec:floats-p024 - §9.8.3: clear:right on sibling prevents position next to right floats; content begins below
     // +spec:floats-p021 - §9.8.3: clear:right on sibling causes content to begin flowing below the float instead of alongside it
     // +spec:floats-p014 - §9.5: content may be prohibited from flowing alongside a float by the 'clear' property
     // +spec:floats-p012 - §9.5: clear:left causes element to be "pushed down" below the float; clearance added above its top margin
@@ -707,6 +710,8 @@ fn resolve_explicit_dimension_height<T: ParsedFontTrait>(
         .unwrap_or((None, false))
 }
 
+// +spec:floats-p025 - §9.8.3: float:right pulls inner box out of normal flow, floated to right margin; width assigned explicitly
+// +spec:floats-p024 - §9.8.3: float:right with explicit width pulled out of flow to right margin; line boxes shortened; clear:right pushes sibling below
 // +spec:floats-p018 - §9.1: float positioning scheme — float box shifted left/right within containing block
 // +spec:floats-p023 - §9.8.3: float:right pulls box out of flow, floated to right margin; width assigned explicitly
 // +spec:floats-p014 - §9.5: a float is a box shifted to the left or right on the current line
@@ -1057,6 +1062,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             continue;
         }
 
+        // +spec:floats-p025 - §9.8.3: float element is pulled out of normal flow and positioned per float rules
         // +spec:floats-p019 - §9.1: positioning scheme dispatch — float positioning scheme
         // +spec:floats-p011 - §9.5.1: float:left generates a block box floated to the left; content flows on right side starting at top (subject to clear)
         // Check if this child is a float - if so, position it at current main_pen
@@ -1314,6 +1320,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:floats-p012 - §9.5: clear:left pushes element below float; clearance added above top margin
 
         // +spec:box-model-p014 - §9.5.2: clearance inhibits margin collapsing; clearance can be negative
+        // +spec:floats-p007 - §9.5.2: clearance computation; clearance + margin-top = distance to clear (can yield negative clearance, e.g. clearance = 2em - 3em = -1em)
         // +spec:box-model-p015 - §9.5.2: clearance introduction when hypothetical position not past floats
         // +spec:box-model-p017 - §9.5.2: hypothetical position check and clearance introduction
         // +spec:floats-p005 - §9.5.2: clearance introduction for block-level elements; negative clearance possible (spec example: clearance = 2em - 3em = -1em)
@@ -1370,6 +1377,7 @@ fn layout_bfc<T: ParsedFontTrait>(
 
             // +spec:box-model-p015 - §9.5.2: clearance inhibits margin collapsing (parent-child)
             // +spec:block-formatting-context-p003 - clearance inhibits margin collapsing
+                // +spec:floats-p008 - §9.5.2: clearance inhibits parent-child margin collapsing (§8.3.1)
             // between parent and first child (CSS 2.2 § 9.5.2 + § 8.3.1)
             // Clearance prevents collapse (acts as invisible blocker)
             if clearance_applied {
@@ -1541,6 +1549,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             // +spec:box-model-p015 - §9.5.2: clearance inhibits margin collapsing (sibling)
             // +spec:floats-p009 - §9.5.2: clearance inhibits sibling margin collapsing
             // +spec:block-formatting-context-p003 - clearance inhibits sibling margin
+            // +spec:floats-p008 - §9.5.2: clearance inhibits sibling margin collapsing
             // collapsing: previous bottom margin does not collapse with this top margin
             if clearance_applied {
                 // Clearance inhibits collapsing - add full margin
@@ -6593,6 +6602,7 @@ fn get_float_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutF
 
 // +spec:box-model-p015 - §9.5.2: clear property getter (none/left/right/both, applies to block-level elements)
 // +spec:floats-p009 - §9.5.2: clear property values (left/right/both/none) determine which floats to clear
+// +spec:floats-p008 - §9.5.2: clear property only applies to block-level elements in CSS 2.2 (note: CSS1 applied to all elements)
 // +spec:floats-p005 - §9.5.2: clear property only applies to block-level elements in CSS 2.2
 fn get_clear_property(styled_dom: &StyledDom, dom_id: Option<NodeId>) -> LayoutClear {
     let Some(id) = dom_id else {
