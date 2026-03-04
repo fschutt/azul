@@ -245,6 +245,7 @@ impl FloatingContext {
         self.floats.push(FloatBox { kind, rect, margin });
     }
 
+    // +spec:block-formatting-context-p041 - §9.5: line boxes next to a float are shortened due to float's presence
     /// Finds the available space on the cross-axis for a line box at a given main-axis range.
     ///
     /// Returns a tuple of (`cross_start_offset`, `cross_end_offset`) relative to the
@@ -288,6 +289,7 @@ impl FloatingContext {
         (available_cross_start, available_cross_end)
     }
 
+    // +spec:block-formatting-context-p041 - §9.5: clear property prevents content from flowing next to a float
     // +spec:block-formatting-context-p003 - clear property: compute clearance offset
     // to place top border edge below bottom outer edge of relevant floats.
     // CSS 2.2 § 9.5.2: clear:left requires below left floats, clear:right below
@@ -377,6 +379,7 @@ pub fn layout_formatting_context<T: ParsedFontTrait>(
     );
 
     // +spec:block-formatting-context-p029 - CSS 2.2 § 9.1: layout governed by box dimensions/type and positioning scheme
+    // +spec:block-formatting-context-p035 - § 9.1: box type determines formatting context dispatch (BFC, IFC, table, flex, grid)
     // +spec:block-formatting-context-p023 - dispatches "block formatting context", "inline formatting context", "flow layout" terms
     match node.formatting_context {
         // +spec:block-formatting-context-p017 - normal flow includes block formatting of block-level boxes
@@ -656,6 +659,7 @@ fn resolve_explicit_dimension_height<T: ParsedFontTrait>(
         .unwrap_or((None, false))
 }
 
+// +spec:block-formatting-context-p041 - §9.5: float positioning (float:left positions at line-left, content flows to the right)
 /// Position a float within a BFC, considering existing floats.
 /// Returns the LogicalRect (margin box) for the float.
 fn position_float(
@@ -898,6 +902,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             let child_node = tree.get(child_index).ok_or(LayoutError::InvalidTree)?;
             let child_dom_id = child_node.dom_node_id;
 
+            // +spec:block-formatting-context-p035 - § 9.1: positioning scheme (absolute) removes element from normal flow
             // Skip absolutely/fixed positioned children — they're laid out separately
             let position_type = get_position_type(ctx.styled_dom, child_dom_id);
             if position_type == LayoutPosition::Absolute || position_type == LayoutPosition::Fixed {
@@ -1002,6 +1007,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 let child_node = tree.get(child_index).ok_or(LayoutError::InvalidTree)?;
                 let float_margin = &child_node.box_props.margin;
 
+                // +spec:block-formatting-context-p041 - §9.5: margins of floating boxes never collapse with margins of adjacent boxes
                 // CSS 2.2 § 9.5: Float margins don't collapse with any other margins.
                 // If there's a previous in-flow element with a bottom margin, we must
                 // include it in the Y position calculation for this float.
@@ -1047,6 +1053,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                     main_pen
                 );
 
+                // +spec:block-formatting-context-p035 - § 9.1: positioning scheme (float) - floats taken out of normal flow
                 // Floats are taken out of normal flow - DON'T advance main_pen
                 // Continue to next child
                 continue;
@@ -1061,6 +1068,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             continue;
         }
 
+        // +spec:block-formatting-context-p035 - § 9.1: positioning scheme (normal flow) - block-level boxes laid out vertically
         // From here: normal flow (non-float) children only
 
         // Track first and last in-flow children for parent-child collapse
