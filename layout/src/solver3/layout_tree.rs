@@ -914,6 +914,8 @@ impl LayoutTreeBuilder {
             }
             // Inline, TableCell, etc., have their children processed as part of their
             // formatting context layout and don't require anonymous box generation at this stage.
+            // +spec:display-property-p035 - RunIn falls through here; run-in sequence fixup (wrapping
+            // in anonymous block or merging into following block) is not yet implemented (CSS-DISPLAY-3 §5)
             // +spec:box-model-p034 - TODO: for flex/grid containers, children with display:table
             // should generate a table wrapper box that becomes the flex item; caption contents
             // contribute to wrapper's min/max-content sizes; flex longhands apply to inner table box
