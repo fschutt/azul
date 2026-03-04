@@ -1484,8 +1484,9 @@ pub fn is_block_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
 // +spec:display-property-p013 - anonymous inline boxes: text nodes are implicitly inline-level; they inherit inheritable properties from their block parent (CSS2§9.2.2.1)
 // +spec:display-property-p018 - inline-level elements: 'inline', 'inline-table', 'inline-block' make an element inline-level (CSS2§9.2.2)
 // +spec:display-property-p018 - anonymous inline boxes: text directly in a block container is treated as anonymous inline element (CSS2§9.2.2.1)
+// +spec:display-property-p015 - anonymous inline boxes: text directly in block container treated as anonymous inline element (CSS2§9.2.2.1)
 fn is_inline_level(styled_dom: &StyledDom, node_id: NodeId) -> bool {
-    // Text nodes are always inline-level
+    // +spec:display-property-p015 - text nodes are anonymous inline boxes per CSS2§9.2.2.1
     let node_data = &styled_dom.node_data.as_container()[node_id];
     if matches!(node_data.get_node_type(), NodeType::Text(_)) {
         return true;
