@@ -736,11 +736,13 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
     Ok(display_list)
 }
 
+// +spec:containing-block-p003 - §10.1: for relative/static, CB is content edge of nearest block container or formatting context ancestor; for root, CB is initial containing block (viewport)
 // +spec:box-model-p009 - §10.1: for relative/static, CB is content edge of nearest block container ancestor; for root, CB is initial containing block (viewport)
 // +spec:box-model-p011 - §10.1: for relative/static, containing block = content edge of nearest block container or formatting context ancestor
 // +spec:block-formatting-context-p009 - §10.1: for relative/static, CB is content edge of nearest block container ancestor; for root, CB is initial containing block (viewport)
 // +spec:block-formatting-context-p010 - §10.1: containing block formed by content edge of nearest block container or formatting context ancestor
 // +spec:block-formatting-context-p049 - §10.1: for relative/static elements, CB = content edge of nearest block container; for root, CB = initial containing block (viewport)
+// +spec:containing-block-p005 - containing block chain: inline box CB = content box of closest block container; in-flow block CB = parent block container
 fn get_containing_block_for_node(
     tree: &LayoutTree,
     styled_dom: &StyledDom,
@@ -780,11 +782,13 @@ fn get_containing_block_for_node(
         }
     }
     
+    // +spec:containing-block-p003 - §10.1: initial containing block has dimensions of viewport, anchored at canvas origin
     // +spec:box-model-p011 - §10.1: initial containing block = viewport dimensions, anchored at canvas origin
     // +spec:box-model-p009 - §10.1: initial containing block has dimensions of viewport, anchored at canvas origin
     // +spec:block-formatting-context-p009 - §10.1: initial containing block has dimensions of viewport
     // +spec:block-formatting-context-p010 - §10.1: initial containing block has viewport dimensions, anchored at canvas origin
     // +spec:block-formatting-context-p049 - §10.1: initial containing block = viewport dimensions for root element
+    // +spec:containing-block-p005 - initial containing block: CB of root element, establishes a BFC, dimensions = viewport
     // Do NOT subtract margin here - margins are handled in calculate_used_size().
     // The margin creates space between viewport edge and element's border-box,
     // but the available space for calculating width/height percentages

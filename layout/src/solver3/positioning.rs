@@ -166,6 +166,7 @@ pub fn position_out_of_flow_elements<T: ParsedFontTrait>(
                 })
             };
 
+            // +spec:containing-block-p003 - §10.1: position:fixed CB = viewport (continuous media); position:absolute CB = padding edge of nearest positioned ancestor
             // +spec:box-model-p009 - §10.1: position:fixed CB = viewport; position:absolute CB = padding edge of nearest positioned ancestor
             // Determine containing block FIRST (before calculating size)
             // +spec:box-model-p011 - §10.1: position:fixed CB = viewport; position:absolute CB = padding edge of nearest positioned ancestor
@@ -473,6 +474,8 @@ pub fn adjust_relative_positions<T: ParsedFontTrait>(
 // +spec:block-formatting-context-p010 - §10.1: position:absolute CB is padding edge of nearest positioned ancestor; falls back to initial CB
 // +spec:block-formatting-context-p049 - §10.1: position:absolute CB = padding edge of nearest ancestor with position absolute/relative/fixed; if none, initial CB
 // +spec:containing-block-p004 - §10.1: for position:absolute, CB = nearest ancestor with position absolute/relative/fixed
+// +spec:containing-block-p007 - §10.1: containing block for abspos is formed by the padding edge of the ancestor
+// +spec:containing-block-p005 - absolutely positioned element CB = padding edges of closest positioned ancestor (not necessarily parent)
 fn find_absolute_containing_block_rect(
     tree: &LayoutTree,
     node_index: usize,
@@ -500,14 +503,14 @@ fn find_absolute_containing_block_rect(
             // used_size is the border-box size
             let border_box_size = parent_node.used_size.unwrap_or_default();
 
+            // +spec:containing-block-p007 - §10.1: CB formed by padding edge of ancestor (padding-box origin = margin-box + border)
             // Calculate padding-box origin (margin-box + border)
-            // CSS 2.1 § 10.1: containing block is the padding box
             let padding_box_pos = LogicalPosition::new(
                 margin_box_pos.x + parent_node.box_props.border.left,
                 margin_box_pos.y + parent_node.box_props.border.top,
             );
 
-            // Calculate padding-box size (border-box - borders)
+            // +spec:containing-block-p007 - §10.1: CB size = padding-box size (border-box minus borders)
             let padding_box_size = LogicalSize::new(
                 border_box_size.width
                     - parent_node.box_props.border.left

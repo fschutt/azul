@@ -1691,6 +1691,7 @@ fn collect_box_props(
     // This is fine for initial resolution - will be re-resolved during layout
     let context = create_resolution_context(styled_dom, dom_id, None, viewport_size);
 
+    // +spec:box-model-p048 - §8.1 example: read per-side margin/padding/border from CSS (e.g. margin: 12px 12px 12px 12px)
     // Read margin values from styled_dom
     let margin_top_mv = get_css_margin_top(styled_dom, dom_id, &node_state);
     let margin_right_mv = get_css_margin_right(styled_dom, dom_id, &node_state);
