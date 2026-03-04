@@ -1096,7 +1096,8 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:floats-p039 - §9.7: if position is absolute or fixed, computed value of float is none (enforced by skipping float processing for abs/fixed elements)
         // +spec:block-formatting-context-p047 - §10.6.7: absolutely positioned children are ignored for auto height calculation
         // +spec:block-formatting-context-p040 - §10.6.7: absolutely positioned children are ignored for auto height
-        // +spec:height-calculation-p014 - §10.6.3: only children in normal flow taken into account (floating boxes and absolutely positioned boxes ignored)        let position_type = get_position_type(ctx.styled_dom, child_dom_id);
+        // +spec:height-calculation-p014 - §10.6.3: only children in normal flow taken into account (floating boxes and absolutely positioned boxes ignored)
+        let position_type = get_position_type(ctx.styled_dom, child_dom_id);
         // +spec:containing-block-p023 - §9.3: absolutely positioned elements taken out of normal flow, skipped during block positioning
         if position_type == LayoutPosition::Absolute || position_type == LayoutPosition::Fixed {
             continue;
@@ -1147,6 +1148,7 @@ fn layout_bfc<T: ParsedFontTrait>(
                 //   top outer edge of float must be below bottom outer edge of earlier floats of cleared type
                 // +spec:floats-p008 - §9.5.2 constraint #10: clear on floating elements requires top outer edge below bottom outer edge of all earlier floats of cleared type
                 // +spec:height-calculation-p017 - §9.5.2 constraint #10: clear on floating elements adds extra constraint; top outer edge must be below bottom outer edge of earlier floats of cleared type
+                // +spec:height-calculation-p020 - §9.5.2 constraint #10: clear on floating elements; top outer edge must be below bottom outer edge of all earlier floats of cleared type
                 let float_clear = get_clear_property(ctx.styled_dom, Some(node_id));
                 // +spec:floats-p011 - §9.5.1: float positioning subject to the clear property
                 let clear_offset = if float_clear != LayoutClear::None {
@@ -1381,6 +1383,7 @@ fn layout_bfc<T: ParsedFontTrait>(
         // +spec:floats-p008 - §9.5.2: clearance introduction for block-level elements with clear property; clearance inhibits margin collapsing
         // +spec:floats-p021 - §9.8.3: clear:right on sibling element prevents accepting position next to right floats; sibling content begins below float
         // +spec:height-calculation-p017 - §9.5.2: clearance introduction for non-floating block-level elements; clearance inhibits margin collapsing; negative clearance example (clearance = 2em - 3em = -1em)
+        // +spec:height-calculation-p020 - §9.5.2: clearance for non-floating blocks; uses C1 (flush with float bottom) since spec proves C2 < C1; clearance inhibits margin collapsing; negative clearance (e.g. 2em - 3em = -1em)
         // CSS 2.2 § 9.5.2: Clearance inhibits margin collapsing
         let clearance_applied = if child_clear != LayoutClear::None {
             let cleared_offset =
@@ -1595,6 +1598,7 @@ fn layout_bfc<T: ParsedFontTrait>(
             // +spec:floats-p009 - §9.5.2: clearance inhibits sibling margin collapsing
             // +spec:block-formatting-context-p003 - clearance inhibits sibling margin
             // +spec:floats-p008 - §9.5.2: clearance inhibits sibling margin collapsing
+            // +spec:height-calculation-p020 - §9.5.2: clearance inhibits margin collapsing between siblings; margins no longer collapse when clearance is introduced
             // collapsing: previous bottom margin does not collapse with this top margin
             if clearance_applied {
                 // Clearance inhibits collapsing - add full margin
@@ -2299,7 +2303,8 @@ fn layout_bfc<T: ParsedFontTrait>(
     // +spec:box-model-p025 - §10.6.3: auto height depends on block-level children and padding/borders
     // +spec:height-calculation-p012 - §10.6.3: auto height for block-level non-replaced depends on block-level children and padding/borders
     // +spec:containing-block-p025 - §10.6.3: block non-replaced auto height = bottom edge of last in-flow child; only normal flow children count
-    // +spec:height-calculation-p014 - §10.6.3: auto height = distance from top content edge to bottom edge of last in-flow child; only normal flow children (floats/abspos ignored, relpos without offset)    let mut content_box_height = main_pen - total_escaped_top_margin;
+    // +spec:height-calculation-p014 - §10.6.3: auto height = distance from top content edge to bottom edge of last in-flow child; only normal flow children (floats/abspos ignored, relpos without offset)
+    let mut content_box_height = main_pen - total_escaped_top_margin;
     // +spec:floats-p001 - §9.5/§10.6.7: BFC roots expand to enclose floating descendants
     // +spec:block-formatting-context-p040 - §10.6.7: BFC roots must expand height to include floating descendants
     // +spec:block-formatting-context-p047 - §10.6.7: BFC roots must expand to enclose floating descendants
