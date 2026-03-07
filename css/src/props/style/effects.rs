@@ -42,6 +42,7 @@ impl_percentage_value!(StyleOpacity);
 // -- Mix Blend Mode --
 
 /// Represents a `visibility` attribute, controlling element visibility.
+/// +spec:overflow:66d5e6 - visibility property with visible, hidden, and collapse values
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleVisibility {
