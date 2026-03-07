@@ -52,6 +52,7 @@ use crate::{
         getters::{
             get_background_color, get_background_contents, get_border_info, get_border_radius,
             get_break_after, get_break_before, get_caret_style, get_overflow_x, get_overflow_y,
+            get_used_overflow_x, get_used_overflow_y,
             get_scrollbar_info_from_layout, get_scrollbar_style, get_selection_style,
             get_style_border_radius, get_z_index, is_forced_page_break, BorderInfo, CaretStyle,
             ComputedScrollbarStyle, SelectionStyle,
@@ -1914,8 +1915,8 @@ where
         // container regardless of scroll position.
         if let Some(dom_id) = node.dom_node_id {
             let styled_node_state = self.get_styled_node_state(dom_id);
-            let overflow_x = get_overflow_x(self.ctx.styled_dom, dom_id, &styled_node_state);
-            let overflow_y = get_overflow_y(self.ctx.styled_dom, dom_id, &styled_node_state);
+            let overflow_x = get_used_overflow_x(self.ctx.styled_dom, dom_id, &styled_node_state);
+            let overflow_y = get_used_overflow_y(self.ctx.styled_dom, dom_id, &styled_node_state);
             if overflow_x.is_scroll() || overflow_y.is_scroll() {
                 if let Some(tag_id) = get_tag_id(self.ctx.styled_dom, node.dom_node_id) {
                     builder.push_hit_test_area(node_bounds, tag_id);
@@ -2360,8 +2361,9 @@ where
 
         let styled_node_state = self.get_styled_node_state(dom_id);
 
-        let overflow_x = get_overflow_x(self.ctx.styled_dom, dom_id, &styled_node_state);
-        let overflow_y = get_overflow_y(self.ctx.styled_dom, dom_id, &styled_node_state);
+        // +spec:overflow:3f7197 - use used overflow (with html/body propagation) for clip/scroll determination
+        let overflow_x = get_used_overflow_x(self.ctx.styled_dom, dom_id, &styled_node_state);
+        let overflow_y = get_used_overflow_y(self.ctx.styled_dom, dom_id, &styled_node_state);
 
         let paint_rect = self.get_paint_rect(node_index).unwrap_or_default();
         let element_size = PhysicalSizeImport {
@@ -2443,8 +2445,8 @@ where
         };
 
         let styled_node_state = self.get_styled_node_state(dom_id);
-        let overflow_x = get_overflow_x(self.ctx.styled_dom, dom_id, &styled_node_state);
-        let overflow_y = get_overflow_y(self.ctx.styled_dom, dom_id, &styled_node_state);
+        let overflow_x = get_used_overflow_x(self.ctx.styled_dom, dom_id, &styled_node_state);
+        let overflow_y = get_used_overflow_y(self.ctx.styled_dom, dom_id, &styled_node_state);
 
         let paint_rect = self
             .get_paint_rect(

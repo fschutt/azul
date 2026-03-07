@@ -927,6 +927,140 @@ get_css_property!(
     compact = get_overflow_y
 );
 
+/// Returns the effective (used) overflow-x for a node, implementing CSS overflow propagation.
+///
+/// Per CSS Overflow 3, Section 3.3 (overflow-propagation):
+/// - When the root element is an HTML `<html>` element with overflow:visible on both axes,
+///   and it has a `<body>` child with display != none, the body's overflow-x is applied
+///   to the `<html>` element (i.e., to the viewport).
+/// - The `<body>` element from which the value was propagated then has a used overflow = visible.
+///
+/// +spec:overflow:3f7197 - overflow propagation: html gets body's overflow-x when html has overflow:visible
+pub fn get_used_overflow_x(
+    styled_dom: &StyledDom,
+    node_id: NodeId,
+    node_state: &StyledNodeState,
+) -> MultiValue<LayoutOverflow> {
+    let node_data = &styled_dom.node_data.as_container()[node_id];
+    match node_data.node_type {
+        NodeType::Html => {
+            // Check if html has overflow:visible on both axes
+            let html_ov_x = get_overflow_x(styled_dom, node_id, node_state);
+            let html_ov_y = get_overflow_y(styled_dom, node_id, node_state);
+            if html_ov_x.unwrap_or_default() == LayoutOverflow::Visible
+                && html_ov_y.unwrap_or_default() == LayoutOverflow::Visible
+            {
+                // Check for first body child with display != none
+                let first_child = styled_dom
+                    .node_hierarchy
+                    .as_container()
+                    .get(node_id)
+                    .and_then(|node| node.first_child_id(node_id));
+                if let Some(body_id) = first_child {
+                    let body_data = &styled_dom.node_data.as_container()[body_id];
+                    if matches!(body_data.node_type, NodeType::Body) {
+                        let body_state = &styled_dom.styled_nodes.as_container()[body_id].styled_node_state;
+                        let body_display = get_display_property(styled_dom, body_id, body_state);
+                        if body_display != azul_css::props::layout::LayoutDisplay::None {
+                            return get_overflow_x(styled_dom, body_id, body_state);
+                        }
+                    }
+                }
+            }
+            html_ov_x
+        }
+        NodeType::Body => {
+            // If parent is <html> with overflow:visible on both axes, body's used overflow = visible
+            let parent_id = styled_dom
+                .node_hierarchy
+                .as_container()
+                .get(node_id)
+                .and_then(|n| n.parent_id());
+            if let Some(parent_id) = parent_id {
+                let parent_data = &styled_dom.node_data.as_container()[parent_id];
+                if matches!(parent_data.node_type, NodeType::Html) {
+                    let parent_state = &styled_dom.styled_nodes.as_container()[parent_id].styled_node_state;
+                    let html_ov_x = get_overflow_x(styled_dom, parent_id, parent_state);
+                    let html_ov_y = get_overflow_y(styled_dom, parent_id, parent_state);
+                    if html_ov_x.unwrap_or_default() == LayoutOverflow::Visible
+                        && html_ov_y.unwrap_or_default() == LayoutOverflow::Visible
+                    {
+                        // Body's overflow was propagated to html → body's used overflow = visible
+                        return MultiValue::Exact(LayoutOverflow::Visible);
+                    }
+                }
+            }
+            get_overflow_x(styled_dom, node_id, node_state)
+        }
+        _ => get_overflow_x(styled_dom, node_id, node_state),
+    }
+}
+
+/// Returns the effective (used) overflow-y for a node, implementing CSS overflow propagation.
+///
+/// Per CSS Overflow 3, Section 3.3 (overflow-propagation):
+/// - When the root element is an HTML `<html>` element with overflow:visible on both axes,
+///   and it has a `<body>` child with display != none, the body's overflow-y is applied
+///   to the `<html>` element (i.e., to the viewport).
+/// - The `<body>` element from which the value was propagated then has a used overflow = visible.
+///
+/// +spec:overflow:3f7197 - overflow propagation: html gets body's overflow-y when html has overflow:visible
+pub fn get_used_overflow_y(
+    styled_dom: &StyledDom,
+    node_id: NodeId,
+    node_state: &StyledNodeState,
+) -> MultiValue<LayoutOverflow> {
+    let node_data = &styled_dom.node_data.as_container()[node_id];
+    match node_data.node_type {
+        NodeType::Html => {
+            let html_ov_x = get_overflow_x(styled_dom, node_id, node_state);
+            let html_ov_y = get_overflow_y(styled_dom, node_id, node_state);
+            if html_ov_x.unwrap_or_default() == LayoutOverflow::Visible
+                && html_ov_y.unwrap_or_default() == LayoutOverflow::Visible
+            {
+                let first_child = styled_dom
+                    .node_hierarchy
+                    .as_container()
+                    .get(node_id)
+                    .and_then(|node| node.first_child_id(node_id));
+                if let Some(body_id) = first_child {
+                    let body_data = &styled_dom.node_data.as_container()[body_id];
+                    if matches!(body_data.node_type, NodeType::Body) {
+                        let body_state = &styled_dom.styled_nodes.as_container()[body_id].styled_node_state;
+                        let body_display = get_display_property(styled_dom, body_id, body_state);
+                        if body_display != azul_css::props::layout::LayoutDisplay::None {
+                            return get_overflow_y(styled_dom, body_id, body_state);
+                        }
+                    }
+                }
+            }
+            html_ov_y
+        }
+        NodeType::Body => {
+            let parent_id = styled_dom
+                .node_hierarchy
+                .as_container()
+                .get(node_id)
+                .and_then(|n| n.parent_id());
+            if let Some(parent_id) = parent_id {
+                let parent_data = &styled_dom.node_data.as_container()[parent_id];
+                if matches!(parent_data.node_type, NodeType::Html) {
+                    let parent_state = &styled_dom.styled_nodes.as_container()[parent_id].styled_node_state;
+                    let html_ov_x = get_overflow_x(styled_dom, parent_id, parent_state);
+                    let html_ov_y = get_overflow_y(styled_dom, parent_id, parent_state);
+                    if html_ov_x.unwrap_or_default() == LayoutOverflow::Visible
+                        && html_ov_y.unwrap_or_default() == LayoutOverflow::Visible
+                    {
+                        return MultiValue::Exact(LayoutOverflow::Visible);
+                    }
+                }
+            }
+            get_overflow_y(styled_dom, node_id, node_state)
+        }
+        _ => get_overflow_y(styled_dom, node_id, node_state),
+    }
+}
+
 get_css_property!(
     get_position,
     get_position,

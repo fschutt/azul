@@ -2255,9 +2255,8 @@ impl LayoutWindow {
         layout_tree: &LayoutTree,
         styled_dom: &azul_core::styled_dom::StyledDom,
     ) -> (HashMap<usize, u64>, HashMap<u64, NodeId>) {
-        use azul_css::props::layout::LayoutOverflow;
-
-        use crate::solver3::getters::{get_overflow_x, get_overflow_y};
+        // +spec:overflow:3f7197 - use used overflow (with html/body propagation) for scroll ID assignment
+        use crate::solver3::getters::{get_used_overflow_x, get_used_overflow_y};
 
         let mut scroll_ids = HashMap::new();
         let mut scroll_id_to_node_id = HashMap::new();
@@ -2276,9 +2275,9 @@ impl LayoutWindow {
                 .map(|n| n.styled_node_state.clone())
                 .unwrap_or_default();
 
-            // Check if this node has scroll overflow
-            let overflow_x = get_overflow_x(styled_dom, dom_node_id, &styled_node_state);
-            let overflow_y = get_overflow_y(styled_dom, dom_node_id, &styled_node_state);
+            // Check if this node has scroll overflow (using propagation-aware getters)
+            let overflow_x = get_used_overflow_x(styled_dom, dom_node_id, &styled_node_state);
+            let overflow_y = get_used_overflow_y(styled_dom, dom_node_id, &styled_node_state);
 
             let is_scrollable = overflow_x.is_scroll() || overflow_y.is_scroll();
 
