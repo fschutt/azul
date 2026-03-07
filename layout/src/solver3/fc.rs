@@ -3748,6 +3748,7 @@ fn get_caption_side_property<T: ParsedFontTrait>(
 /// Check if a node has visibility:collapse set.
 ///
 /// This is used for table rows and columns to optimize dynamic hiding.
+// +spec:overflow:66d5e6 - visibility:collapse for table rows/columns removes layout space; visibility:hidden still occupies space (layout unaffected)
 fn is_visibility_collapsed<T: ParsedFontTrait>(
     ctx: &LayoutContext<'_, T>,
     node: &LayoutNode,
