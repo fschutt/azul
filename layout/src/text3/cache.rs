@@ -1101,6 +1101,7 @@ impl LayoutFontMetrics {
     ///
     /// Per CSS 2.2 §10.8.1: prefer OS/2 sTypoAscender/sTypoDescender,
     /// fall back to HHEA Ascent/Descent if OS/2 metrics are absent.
+    // +spec:font-metrics:62c659 - font metric source preference (OS/2 sTypo* over HHEA)
     pub fn from_font_metrics(metrics: &azul_css::props::basic::FontMetrics) -> Self {
         let ascent = metrics.s_typo_ascender
             .as_option()
