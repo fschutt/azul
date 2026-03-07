@@ -1435,6 +1435,161 @@ pub fn get_background_contents(
     get_node_backgrounds(first_child, first_child_data)
 }
 
+/// Get the effective overflow-x value for a node, with HTML->body propagation.
+///
+/// # CSS Overflow Propagation (CSS Overflow Module Level 3, Section 3.3)
+///
+/// For HTML documents where the root element is `<html>`, if both overflow-x and overflow-y
+/// are `visible`, and that element has as a child a `<body>` element whose display value is
+/// not `none`, user agents must apply the overflow-* values of that `<body>` element to the
+/// viewport instead. The `<html>` element's overflow must then have a used value of `visible`.
+///
+/// Implementation: When requesting the overflow-x of an `<html>` root element with visible
+/// overflow on both axes, check for a `<body>` child and use its overflow-x if it has a body child.
+/// +spec:overflow:3f7197 - implements HTML/body overflow propagation to viewport
+pub fn get_root_overflow_x(
+    styled_dom: &StyledDom,
+    node_id: NodeId,
+    node_state: &StyledNodeState,
+) -> Option<LayoutOverflow> {
+    let node_data = &styled_dom.node_data.as_container()[node_id];
+
+    // Helper to get overflow-x for a node
+    let get_node_overflow_x = |nid: NodeId, ndata: &azul_core::dom::NodeData| {
+        styled_dom
+            .css_property_cache
+            .ptr
+            .get_overflow_x(ndata, &nid, node_state)
+            .cloned()
+    };
+
+    let own_overflow_x = get_node_overflow_x(node_id, node_data);
+
+    // Only apply propagation for HTML root element
+    if !matches!(node_data.node_type, NodeType::Html) {
+        return own_overflow_x;
+    }
+
+    // Helper to get overflow-y for a node
+    let get_node_overflow_y = |nid: NodeId, ndata: &azul_core::dom::NodeData| {
+        styled_dom
+            .css_property_cache
+            .ptr
+            .get_overflow_y(ndata, &nid, node_state)
+            .cloned()
+    };
+
+    // Check if own overflow is visible on both axes
+    let own_overflow_y = get_node_overflow_y(node_id, node_data);
+    if own_overflow_x != Some(LayoutOverflow::Visible) || own_overflow_y != Some(LayoutOverflow::Visible) {
+        return own_overflow_x;
+    }
+
+    // Html element with visible overflow on both axes - check for body child
+    let first_child = styled_dom
+        .node_hierarchy
+        .as_container()
+        .get(node_id)
+        .and_then(|node| node.first_child_id(node_id));
+
+    let Some(first_child) = first_child else {
+        return own_overflow_x;
+    };
+
+    let first_child_data = &styled_dom.node_data.as_container()[first_child];
+
+    // Check if first child is <body> with display != none
+    if !matches!(first_child_data.node_type, NodeType::Body) {
+        return own_overflow_x;
+    }
+
+    // Check if body's display is not none
+    if let Some(display) = get_display_property(styled_dom, Some(first_child)) {
+        if display == MultiValue::Exact(LayoutDisplay::None) {
+            return own_overflow_x;
+        }
+    }
+
+    // Propagate <body>'s overflow-x to viewport (html inherits visible)
+    get_node_overflow_x(first_child, first_child_data)
+}
+
+/// Get the effective overflow-y value for a node, with HTML->body propagation.
+///
+/// # CSS Overflow Propagation (CSS Overflow Module Level 3, Section 3.3)
+///
+/// For HTML documents where the root element is `<html>`, if both overflow-x and overflow-y
+/// are `visible`, and that element has as a child a `<body>` element whose display value is
+/// not `none`, user agents must apply the overflow-* values of that `<body>` element to the
+/// viewport instead. The `<html>` element's overflow must then have a used value of `visible`.
+/// +spec:overflow:3f7197 - implements HTML/body overflow propagation to viewport
+pub fn get_root_overflow_y(
+    styled_dom: &StyledDom,
+    node_id: NodeId,
+    node_state: &StyledNodeState,
+) -> Option<LayoutOverflow> {
+    let node_data = &styled_dom.node_data.as_container()[node_id];
+
+    // Helper to get overflow-x for a node
+    let get_node_overflow_x = |nid: NodeId, ndata: &azul_core::dom::NodeData| {
+        styled_dom
+            .css_property_cache
+            .ptr
+            .get_overflow_x(ndata, &nid, node_state)
+            .cloned()
+    };
+
+    // Helper to get overflow-y for a node
+    let get_node_overflow_y = |nid: NodeId, ndata: &azul_core::dom::NodeData| {
+        styled_dom
+            .css_property_cache
+            .ptr
+            .get_overflow_y(ndata, &nid, node_state)
+            .cloned()
+    };
+
+    let own_overflow_y = get_node_overflow_y(node_id, node_data);
+
+    // Only apply propagation for HTML root element
+    if !matches!(node_data.node_type, NodeType::Html) {
+        return own_overflow_y;
+    }
+
+    // Check if own overflow is visible on both axes
+    let own_overflow_x = get_node_overflow_x(node_id, node_data);
+    if own_overflow_x != Some(LayoutOverflow::Visible) || own_overflow_y != Some(LayoutOverflow::Visible) {
+        return own_overflow_y;
+    }
+
+    // Html element with visible overflow on both axes - check for body child
+    let first_child = styled_dom
+        .node_hierarchy
+        .as_container()
+        .get(node_id)
+        .and_then(|node| node.first_child_id(node_id));
+
+    let Some(first_child) = first_child else {
+        return own_overflow_y;
+    };
+
+    let first_child_data = &styled_dom.node_data.as_container()[first_child];
+
+    // Check if first child is <body> with display != none
+    if !matches!(first_child_data.node_type, NodeType::Body) {
+        return own_overflow_y;
+    }
+
+    // Check if body's display is not none
+    if let Some(display) = get_display_property(styled_dom, Some(first_child)) {
+        if display == MultiValue::Exact(LayoutDisplay::None) {
+            return own_overflow_y;
+        }
+    }
+
+    // Propagate <body>'s overflow-y to viewport (html inherits visible)
+    get_node_overflow_y(first_child, first_child_data)
+}
+
 /// Information about border rendering
 pub struct BorderInfo {
     pub widths: crate::solver3::display_list::StyleBorderWidths,
