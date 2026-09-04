@@ -125,6 +125,15 @@ pub enum FnClass {
     /// body that bumps `@__az_bump_ptr` by State.X0 and returns the
     /// old value. See `emit_helper_ir` BranchExternKind::RustAlloc.
     BumpAlloc,
+    /// Platform heap wrapper with the `HeapAlloc(heap, flags, dwBytes)`
+    /// argument shape — `std::sys::alloc::windows::process_heap_alloc`,
+    /// which LTO leaves as the surviving allocator call in a statically
+    /// linked binary. Same bump body as [`FnClass::BumpAlloc`] but the
+    /// size is the THIRD argument, not the first: classifying it as
+    /// plain BumpAlloc made the helper read the heap handle as a size,
+    /// so `AzStartup_init` allocated 0 bytes and its EventloopState
+    /// aliased the next allocation.
+    BumpAllocWinHeap,
     /// `__rust_realloc(old_ptr, old_size, align, new_size)`. Helper
     /// IR emits a body that bumps `@__az_bump_ptr` by new_size,
     /// memcpys `min(old_size, new_size)` bytes from old_ptr into the
@@ -164,6 +173,39 @@ pub enum FnClass {
     /// HashMaps hash + probe consistently. The seed needn't be random — only
     /// consistent within the process (no HashDoS threat here).
     HashmapRandomKeys,
+    /// `std::env::var_os(key) -> Option<OsString>` — reads the host process
+    /// environment block, which does NOT exist in wasm. As a plain `Leaf` it
+    /// becomes an env import whose stub returns 0 and, crucially, NEVER WRITES
+    /// THE SRET BUFFER, so the caller reads an uninitialised `Option<OsString>`
+    /// off the guest stack: a garbage `Some(ptr,cap,len)`. The first consumer
+    /// (`OsStr::to_str` → `core::str::from_utf8`) then walks a wild slice and
+    /// traps `memory access out of bounds`. Observed as the REAL
+    /// solveLayoutReal OOB via `ScrollManager::new`'s `AZ_NATURAL_SCROLL`
+    /// override. Helper IR gives it a body that writes `None` (`Option<OsString>`
+    /// uses the null-pointer niche, so all-zero IS `None`) — semantically the
+    /// right answer in a browser: no environment ⇒ variable unset.
+    EnvVarOs,
+    /// MSVC's stack-probe thunk (`__chkstk` / `_alloca_probe` /
+    /// `_chkstk`). EVERY function whose frame is >= one page uses the
+    /// idiom `mov eax, <frame_size>; call __chkstk; sub rsp, rax`. Its
+    /// Win-x64 contract is: RAX in = frame size, and it **returns with
+    /// RAX UNCHANGED** (it only touches guard pages, via
+    /// `mov r11, gs:[0x10]` = TEB StackLimit, and probes downwards).
+    ///
+    /// As a plain `Leaf` its stub RETURNS 0, so `sub rsp, rax` becomes
+    /// `sub rsp, 0` and **the frame is never allocated**: the function's
+    /// locals then overlap every callee's frame, and each call scribbles
+    /// over them. Observed as the real `solveLayoutReal` OOB —
+    /// its `StyledDom` local (0x200(%rsp), frame 0x3698) read back as
+    /// ASCII fragments of font/CSS strings left by `with_memory_fonts` /
+    /// `LayoutWindow::new`, and the FNV loop over `prev_font_hashes` then
+    /// dereferenced `0x2C005B02`. Systemic: it hits EVERY fn with a large
+    /// frame (also pulled in by `LayoutWindow::from_font_manager`).
+    ///
+    /// wasm has no guard pages, so the probing is pointless here; the
+    /// only semantics that matters is "leave RAX alone". Helper IR gives
+    /// it an empty body that does NOT write the return slot.
+    ChkStk,
     /// Known leaf with no real body to lift — typed extern goes to
     /// the WASM as an env import. (System libraries, libc, libdyld,
     /// libpthread, mangled Rust runtime internals like
@@ -220,7 +262,7 @@ impl FnClass {
     /// bump/noop body. The web force-enqueue lifts these so indirect
     /// calls to them (Drop glue) get a dispatcher `switch` case.
     pub fn is_bump_alloc(self) -> bool {
-        matches!(self, FnClass::BumpAlloc)
+        matches!(self, FnClass::BumpAlloc | FnClass::BumpAllocWinHeap)
     }
 
     /// M10-D: whether this symbol ships as its own per-fn wasm shard.
@@ -251,7 +293,7 @@ pub struct SymbolEntry {
     /// image `bl`/`adrp` lifts at `--address=synthetic_addr` produce
     /// correct cross-call / cross-page targets without IR rewriting).
     ///
-    /// **Why it exists (M9-review fix, 2026-05-18)**: passing the
+    /// **Why it exists (M9-review fix)**: passing the
     /// post-ASLR runtime `canonical_addr` to `remill-lift --address=…`
     /// bakes that high value as the PC for every lifted instruction.
     /// ARM64 `adrp x<n>, …` lifts to `(PC & ~0xFFF) | (imm << 12)`,
@@ -315,6 +357,9 @@ pub struct SymbolTable {
     /// (single-threaded wasm ⇒ TLS is just statics). See
     /// `transpiler_remill.rs` `AZ_TLV_MAGIC_PC`.
     tlv_regions: Vec<TlvRegion>,
+    /// Canonical names carried by more than one canonical address
+    /// (duplicate monomorphizations) — see [`Self::name_is_ambiguous`].
+    ambiguous_names: HashSet<String>,
 }
 
 /// One image's `__DATA.__thread_vars` + TLS-image geometry (live, slid
@@ -413,6 +458,21 @@ impl SymbolTable {
     pub fn by_name(&self, name: &str) -> Option<&SymbolEntry> {
         let addr = *self.by_name.get(name)?;
         self.by_addr.get(&addr)
+    }
+
+    /// Whether `name` is carried by more than one canonical address
+    /// (duplicate monomorphizations). `by_name` answers arbitrarily for
+    /// these, so name-based identities must not be minted for them.
+    pub fn name_is_ambiguous(&self, name: &str) -> bool {
+        self.ambiguous_names.contains(name)
+    }
+
+    /// Nearest symbol at-or-below `addr`. Used by the relocation-canonical
+    /// cache to identify anonymous data targets as `<neighbor>+offset`
+    /// (verified by a pointee fingerprint at translate time) — callers
+    /// bound the acceptable offset themselves.
+    pub fn nearest_below(&self, addr: usize) -> Option<&SymbolEntry> {
+        self.by_addr.range(..=addr).next_back().map(|(_, e)| e)
     }
 
     /// Total number of entries (sum of Function + Stub + Data kinds).
@@ -628,6 +688,29 @@ impl SymbolTable {
             chain.entry(addr).or_insert(addr);
         }
 
+        // Names carried by MORE THAN ONE canonical address (duplicate
+        // monomorphizations the linker did not ICF). A name-based identity
+        // for such a target is ambiguous: `by_name` can only answer with one
+        // of the copies, and same-source copies share their first hundreds
+        // of bytes, so a short content fingerprint cannot arbitrate either —
+        // the reloc cache uses this set to refuse name identities outright
+        // for these targets.
+        let mut first_addr: HashMap<&str, usize> = HashMap::new();
+        let mut ambiguous_names: HashSet<String> = HashSet::new();
+        for e in by_addr.values() {
+            match first_addr.entry(e.canonical_name.as_str()) {
+                std::collections::hash_map::Entry::Occupied(o) => {
+                    if *o.get() != e.canonical_addr {
+                        ambiguous_names.insert(e.canonical_name.clone());
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(e.canonical_addr);
+                }
+            }
+        }
+        drop(first_addr);
+
         let mut table = SymbolTable {
             by_addr,
             by_name,
@@ -636,6 +719,7 @@ impl SymbolTable {
             synth_chain: HashMap::new(),
             image_bytes,
             tlv_regions,
+            ambiguous_names,
         };
 
         // Assign per-image synthetic bases so lifted code uses
@@ -648,7 +732,7 @@ impl SymbolTable {
         Ok(table)
     }
 
-    /// M9-review (2026-05-18): walk every loaded image, group
+    /// M9-review : walk every loaded image, group
     /// `SymbolEntry`s by their `canonical_addr`'s containing image,
     /// assign each image a unique `synth_base` in monotonically
     /// increasing order, then fill in `entry.synthetic_addr` =
@@ -715,8 +799,19 @@ impl SymbolTable {
         // ascending order with 1 MiB rounding so different images
         // sit in separate megabyte-aligned bands.
         rebases.sort_by_key(|r| r.native_base);
-        const FIRST_SYNTH_BASE: usize = 0x10000; // 64 KiB
-        const SYNTH_ALIGN: usize = 0x10_0000; // 1 MiB
+        // The first image must start ABOVE the runtime's fixed low region:
+        // the bump cursor (0x40020), its size/count slots, the dispatcher
+        // and missing-block recorders (0x400FC/0x40158/0x40160/0x40900),
+        // the NeverLift recorder (0x40048) and the C stack all
+        // live at hardcoded addresses below 1 MiB. A base of 64 KiB put the
+        // FIRST image's mirrored data straight over them: for a
+        // statically-linked host exe (~18 MiB span starting at 0x10000) the
+        // data segments zeroed the bump cursor, so every allocation
+        // returned null and init died in handle_alloc_error. azul.dll only
+        // escaped because it happened to be the second image, based above
+        // the region.
+        const FIRST_SYNTH_BASE: usize = 0x10_0000; // 1 MiB — past the runtime region
+        const SYNTH_ALIGN: usize = 0x10_0000;       // 1 MiB
         let mut next_synth = FIRST_SYNTH_BASE;
         for r in &mut rebases {
             r.synth_base = next_synth;
@@ -786,6 +881,8 @@ impl SymbolTable {
                     | FnClass::CallIndirectLayout4
                     | FnClass::ResolveCallback
                     | FnClass::HashmapRandomKeys
+                    | FnClass::EnvVarOs
+                    | FnClass::ChkStk
                     | FnClass::NeverLift
                     // LibcMemcpy is *always* out-of-image (it IS a
                     // libsystem symbol) — but it has a synthetic
@@ -980,7 +1077,7 @@ impl SymbolTable {
         false
     }
 
-    /// [WEB-LIFT 2026-06-11] TLV geometry of every loaded image that has
+    /// [WEB-LIFT] TLV geometry of every loaded image that has
     /// thread-locals (see [`TlvRegion`]). Live addresses.
     pub fn tlv_regions(&self) -> &[TlvRegion] {
         &self.tlv_regions
@@ -1791,7 +1888,7 @@ fn ingest_macho(
             }
         };
         let mut classification = classify_for_name(&canonical_name, api);
-        // WEB-LIFT FIX (2026-06-03): SP-restoring machine-outliner epilogues
+        // WEB-LIFT FIX : SP-restoring machine-outliner epilogues
         // (`add sp,sp,#N; ret` or `ldp ...,[sp],#N; ret`) are tail-jumped via INDIRECT `br Xn`
         // in the allsorts shaping path. classify_for_name marks the tiny ones Leaf → they lift as
         // a STUB that returns WITHOUT the `add sp` → SP never restored → downstream `unreachable`
@@ -2364,15 +2461,24 @@ fn classify_for_name(name: &str, api: &HashMap<String, ApiFnClass>) -> FnClass {
     //    macOS-style `___rust_alloc`, Linux-style `__rust_alloc`,
     //    and v0-mangled wrappers.
     let stripped = name.trim_start_matches('_');
-    // Windows x64 stack probe (compendium A2): MSVC emits a `__chkstk`
-    // call in the prologue of every fn with a frame > 4 KiB. On x64
-    // the probe does NOT adjust RSP (RAX carries the size; only guard
-    // pages get touched) — wasm linear memory needs no guard probing,
-    // so a plain no-op Leaf IS "SP as if the probe ran". (The x86-32
-    // `_chkstk` variant DOES move ESP and must never be Leaf'd; this
-    // port targets x64 only.)
-    if stripped == "chkstk" {
-        return FnClass::Leaf;
+    // Windows x64 stack probe (compendium A2): MSVC emits a `__chkstk` /
+    // `_alloca_probe` call in the prologue of every fn with a frame > 4 KiB.
+    //
+    // this used to `return FnClass::Leaf` here, on the reasoning
+    // that "the probe does NOT adjust RSP, and wasm needs no guard probing, so
+    // a no-op Leaf IS 'SP as if the probe ran'". That is HALF RIGHT AND FATAL:
+    // the probe doesn't move RSP, but it DOES return RAX unchanged, and the
+    // caller's very next instruction is `sub rsp, rax`. A Leaf stub RETURNS 0,
+    // so the frame silently collapses to zero bytes and every callee then
+    // overwrites this function's locals. (Observed as the solveLayoutReal OOB:
+    // its `StyledDom` local read back as ASCII fragments of font/CSS strings.)
+    // `FnClass::ChkStk` gets an EMPTY helper body that leaves RAX alone.
+    //
+    // NOTE `stripped` has already had leading underscores trimmed, so the real
+    // symbol `_alloca_probe` arrives here as `alloca_probe` — matching on
+    // `_alloca_probe` would never fire. Variants: `_alloca_probe_16`, `_chkstk`.
+    if stripped == "chkstk" || stripped.starts_with("alloca_probe") {
+        return FnClass::ChkStk;
     }
     // Order matters: `rust_alloc_zeroed` must match BEFORE `rust_alloc`
     // (which is a prefix). Similarly `rust_realloc` is a separate
@@ -2397,6 +2503,37 @@ fn classify_for_name(name: &str, api: &HashMap<String, ApiFnClass>) -> FnClass {
     for variant in ["rust_alloc", "rdl_alloc", "rg_alloc"] {
         if stripped == variant || stripped.ends_with(variant) {
             return FnClass::BumpAlloc;
+        }
+    }
+    // PLATFORM allocator shims. With a statically linked host binary, LTO
+    // inlines the whole __rust_alloc → System.alloc chain down to the raw
+    // OS heap wrapper, so the call target that survives is e.g.
+    // `std::sys::alloc::windows::process_heap_alloc` — which matches none
+    // of the rust_*/rdl_*/rg_* names above and used to land in the
+    // std → Leaf bucket. That stub returns 0, so EVERY allocation in the
+    // lifted binary returned null and init died in handle_alloc_error
+    // (AzWriter's boot). azul.dll escaped it only because the dll build
+    // keeps the __rust_alloc symbol intact. Route the whole family to the
+    // bump helpers, matching the layering of the rules above (free before
+    // realloc before zeroed before alloc, so prefix overlaps can't
+    // mis-bind).
+    {
+        let is_platform_alloc_mod = stripped.contains("sys::alloc::")
+            || stripped.contains("sys..alloc..");
+        if is_platform_alloc_mod || stripped.contains("process_heap") {
+            if stripped.contains("free") || stripped.contains("dealloc") {
+                return FnClass::BumpDealloc;
+            }
+            if stripped.contains("realloc") {
+                return FnClass::BumpRealloc;
+            }
+            if stripped.contains("process_heap_alloc") {
+                // HeapAlloc(heap, flags, dwBytes): size is arg 3.
+                return FnClass::BumpAllocWinHeap;
+            }
+            if stripped.contains("alloc") {
+                return FnClass::BumpAlloc;
+            }
         }
     }
     // libc bulk-copy primitives: `memcpy` / `memmove` (and their
@@ -2441,6 +2578,16 @@ fn classify_for_name(name: &str, api: &HashMap<String, ApiFnClass>) -> FnClass {
     // dedicated helper that returns a FIXED non-zero seed so all lifted HashMaps
     // are internally consistent. (Matched on the std module path, not a one-off
     // mangled-name fragment — this is a known std primitive needing a real stub.)
+    // `std::env::var_os` reads the host process environment block, which does not
+    // exist in wasm. Left as a Leaf, its stub returns 0 and never writes the sret
+    // `Option<OsString>`, so the caller consumes uninitialised guest stack as a
+    // garbage `Some(ptr,cap,len)` and the first `to_str()`/`from_utf8` walks a wild
+    // slice → `memory access out of bounds`. Give it a real "None" body instead.
+    if stripped.contains("env::var_os") || stripped.contains("env..var_os") {
+        return FnClass::EnvVarOs;
+    }
+    // (The MSVC stack-probe thunks __chkstk / _alloca_probe are classified as
+    // FnClass::ChkStk at the very top of this fn, before any other rule.)
     if stripped.contains("hashmap_random_keys") {
         return FnClass::HashmapRandomKeys;
     }
@@ -2453,11 +2600,23 @@ fn classify_for_name(name: &str, api: &HashMap<String, ApiFnClass>) -> FnClass {
     // so the transitive lifter stops at the `generate_display_list` entry
     // and never descends into the painters (~300+ fns: glyph emission,
     // gradients, borders, tables, images, …) — a large lift-surface +
-    // lift-time reduction. The mangled Rust module path contains
-    // lowercase `display_list`; the `Az*` C API uses camelCase
-    // `DisplayList`, so framework symbols are unaffected.
-    if name.contains("display_list") {
-        return FnClass::Leaf;
+    // lift-time reduction.
+    //
+    // The match must stay a MODULE-PATH cut (`display_list::`), never a bare
+    // substring: a substring match once stubbed `set_skip_display_list` (the
+    // setter of the very gate that makes this cut sound) and std/alloc/core
+    // generics that merely mention display-list TYPES as parameters
+    // (`Vec<DisplayListItem>` clone/drop, slice sorts on
+    // `(DomId, Arc<DisplayList>)`) — all of which run on LIVE paths and
+    // trapped or corrupted memory when stubbed. Trait impls on display-list
+    // types still match and stay cut — they are painter surface.
+    {
+        let is_std_generic = name.starts_with("alloc::")
+            || name.starts_with("core::")
+            || name.starts_with("std::");
+        if name.contains("display_list::") && !is_std_generic {
+            return FnClass::Leaf;
+        }
     }
     // M12.7: azul_layout/azul_core `probe` is profiling instrumentation
     // (timing `Span`s). `Span::drop` reads a THREAD-LOCAL event buffer; the
@@ -2670,7 +2829,7 @@ fn classify_for_name(name: &str, api: &HashMap<String, ApiFnClass>) -> FnClass {
                         {
                             return FnClass::NeverLift;
                         }
-                        // MECH-B ROOT-CAUSE FIX (2026-06-12): `alloc` + `core` default to
+                        // MECH-B ROOT-CAUSE FIX : `alloc` + `core` default to
                         // RECURSABLE, not Leaf. Both are no-syscall crates by construction
                         // (no_std): their only external edges are the allocator shims
                         // (matched to BumpAlloc/BumpRealloc/BumpDealloc by name above) and
@@ -2699,7 +2858,7 @@ fn classify_for_name(name: &str, api: &HashMap<String, ApiFnClass>) -> FnClass {
                         if crate_name == "alloc" || crate_name == "core" {
                             return FnClass::Recursable;
                         }
-                        // COLLECT-CHAIN ROOT-CAUSE (2026-06-10): `Vec::from_iter`/`collect()` lowers
+                        // COLLECT-CHAIN ROOT-CAUSE : `Vec::from_iter`/`collect()` lowers
                         // to `alloc::vec::spec_from_iter*::from_iter`, `alloc::vec::in_place_collect::
                         // from_iter_in_place`, and `spec_extend`/`extend_trusted`/`extend_desugared` —
                         // ALL real-work Vec builders that the runtime-crates filter stubbed to Leaf.
@@ -2734,7 +2893,7 @@ fn classify_for_name(name: &str, api: &HashMap<String, ApiFnClass>) -> FnClass {
                             // the node-free + advance logic.
                             return FnClass::Recursable;
                         }
-                        // CSS-apply ROOT-CAUSE (2026-06-01): Vec::resize and the slice
+                        // CSS-apply ROOT-CAUSE : Vec::resize and the slice
                         // sorts do REAL WORK but defaulted to a no-op Leaf stub — same
                         // class as raw_vec/btree above. `Vec::resize` fills/grows per-node
                         // prop Vecs in the cascade (computed_values @prop_cache.rs:5135,
@@ -2750,7 +2909,7 @@ fn classify_for_name(name: &str, api: &HashMap<String, ApiFnClass>) -> FnClass {
                             || (crate_name == "core"
                                 && name.contains("5slice")
                                 && name.contains("4sort"))
-                            // CSS-apply ROOT-CAUSE (2026-06-01, cont.): `core::slice::binary_search*`
+                            // CSS-apply ROOT-CAUSE (cont.): `core::slice::binary_search*`
                             // does REAL WORK (it compares + halves to find an index) but defaulted to a
                             // no-op Leaf stub returning X0=0 = `Ok(0)`. The layout font-size resolver
                             // `resolve_font_size_slow` (getters.rs:233) does
@@ -2767,7 +2926,7 @@ fn classify_for_name(name: &str, api: &HashMap<String, ApiFnClass>) -> FnClass {
                         {
                             return FnClass::Recursable;
                         }
-                        // WEB-LIFT TEXT ROOT-CAUSE (2026-06-03): UTF-8 conversion/validation
+                        // WEB-LIFT TEXT ROOT-CAUSE : UTF-8 conversion/validation
                         // (`String::from_utf8_lossy`, `str::from_utf8`, `run_utf8_validation`,
                         // `from_utf8_unchecked`) do REAL WORK but defaulted to a no-op Leaf stub
                         // returning garbage. `AzString::copy_from_bytes` (the C-API string ctor,
@@ -2825,37 +2984,14 @@ fn classify_for_name(name: &str, api: &HashMap<String, ApiFnClass>) -> FnClass {
                         // lifts to an `unreachable` trap, breaking the cascade (hydrate).
                         return FnClass::Leaf;
                     }
-                    // WEB FONT BOUNDARY (2026-06-01): the web backend NEVER
-                    // parses or shapes fonts in-wasm. Fonts are fetched from
-                    // the browser as resources (the PART 2 RequestResources
-                    // design) and the `FcFontCache` is built natively,
-                    // server-side, then handed to the lifted layout callback.
-                    // `allsorts_azul` (glyph outlines, cmap, GSUB/GPOS shaping,
-                    // woff2 / variable-font table parsing) is therefore DEAD in
-                    // the lifted callback: for a box layout with no text,
-                    // `font_hash_to_families` is empty, so
-                    // `collect_and_resolve_font_chains_with_registration`
-                    // resolves zero chains and never enters allsorts. Lifting it
-                    // anyway dragged 627 transitive deps into the module (1680
-                    // total → bloat + slow lift) AND its large table-parsing
-                    // match/jump-table functions are a runtime-trap surface that
-                    // poisons the whole wasm. Treat the entire font parser as a
-                    // lift boundary (Leaf no-op stub). NOTE: CSS font-SIZE math
-                    // (em/rem/% → px, `compute_all_font_sizes_px`) lives in
-                    // `azul_core`, NOT allsorts, so layout geometry is unaffected.
-                    // PART 2 will swap these stubs for a resource-request emitter.
-                    // 2026-06-02: REMOVED the allsorts Leaf boundary so TEXT can be
-                    // shaped/measured in-wasm (hello-world's label/counter measured to
-                    // height 0 because allsorts was stubbed → no glyphs/metrics). The
-                    // original concern was that allsorts' large table-parsing jump-table
-                    // fns are a runtime-trap surface — but this session's static jump-table
-                    // devirt (azul_remill.cpp exact-decode + extra_data) now resolves those
-                    // jump tables, so lifting allsorts should no longer poison the wasm.
-                    // Cost: ~+627 transitive deps (bigger/slower lift). Re-add the boundary
-                    // (return Leaf) if allsorts traps return.
-                    // if crate_name == "allsorts_azul" {
-                    //     return FnClass::Leaf;
-                    // }
+                    // `allsorts_azul` (glyph outlines, cmap, shaping, font
+                    // table parsing) lifts as Recursable so text can be
+                    // shaped/measured in-wasm. It was once a Leaf boundary —
+                    // its big table-parsing jump tables were a trap surface —
+                    // but the lifter's exact jump-table devirt resolves those
+                    // now. Cost is ~600 extra transitive deps; re-add a
+                    // `crate_name == "allsorts_azul" => Leaf` cut only if
+                    // allsorts traps return.
                     // Our own crates + 3rd party crates we want to lift
                     // into (azul_*, webrender_*, serde_*) → Recursable.
                     return FnClass::Recursable;
@@ -3001,7 +3137,7 @@ pub(crate) fn collect_macho_low32_sections(
     out
 }
 
-/// [WEB-LIFT FIX 2026-06-11] macOS thread-local geometry of one image:
+/// [WEB-LIFT FIX] macOS thread-local geometry of one image:
 /// `__DATA.__thread_vars` (the 24-byte `{thunk, key, offset}` descriptor
 /// array) + `__DATA.__thread_data` (the TLS initial image; descriptor
 /// offsets are relative to its start, with `__thread_bss` contiguous
@@ -3086,7 +3222,7 @@ fn collect_macho_tlv_regions(
     }
 }
 
-/// [WEB-LIFT FIX 2026-06-06] Find hashbrown's `EMPTY_GROUP` static(s) in the
+/// [WEB-LIFT FIX] Find hashbrown's `EMPTY_GROUP` static(s) in the
 /// loaded `libazul` image, returned as NATIVE `(addr, len)` ranges to mirror.
 ///
 /// hashbrown encodes an EMPTY control byte as `0xFF`; an empty `RawTable`'s
@@ -3367,7 +3503,7 @@ mod tests {
             FnClass::NeverLift
         );
         // MECH-B regression: out-of-line alloc/core monomorphizations are
-        // real compute and must be lifted, never no-op stubbed (2026-06-12).
+        // real compute and must be lifted, never no-op stubbed .
         assert_eq!(
             classify_for_name("_ZN5alloc3str17join_generic_copy17h9c9d2f7abfe94f50E", &api),
             FnClass::Recursable
