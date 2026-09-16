@@ -226,6 +226,25 @@ fn configure_dynamic_linking(target: &str, base_dir: &Path, local_dirs: &[PathBu
             println!("cargo:rustc-link-search=native={}", link_dir.display());
             println!("cargo:rustc-link-lib=dylib={dylib_link_name}");
 
+            // ELF does not search the executable's own directory, so copying the
+            // library next to the binary (below) is not enough on its own: the
+            // comment above promised an rpath that was never emitted, and
+            // `cargo run --release` died with "libazul.so: cannot open shared
+            // object file" unless the user set LD_LIBRARY_PATH by hand. $ORIGIN
+            // is resolved by the loader, not the shell, so it stays literal.
+            // Only for a library found in a LOCAL directory - a system one is
+            // already on the loader's path and gets no copy and no rpath.
+            if !target.contains("windows") {
+                let origin = if target.contains("apple") {
+                    "@loader_path"
+                } else {
+                    "$ORIGIN"
+                };
+                println!("cargo:rustc-link-arg-bins=-Wl,-rpath,{origin}");
+                println!("cargo:rustc-link-arg-tests=-Wl,-rpath,{origin}");
+                println!("cargo:rustc-link-arg-examples=-Wl,-rpath,{origin}");
+            }
+
             // Copy the dylib to common output directories so the binary
             // finds it at runtime regardless of where cargo places it.
             if let Some(ref bd) = bin_dir {

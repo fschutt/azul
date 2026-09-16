@@ -126,13 +126,31 @@ fn main() {
         // --release -p azul-dll --features build-dll` puts libazul there).
         let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
         let workspace_root = Path::new(&manifest_dir).parent().unwrap().to_path_buf();
+        // CARGO_MANIFEST_DIR is azul's OWN directory, which for a registry
+        // dependency is ~/.cargo/registry/src/..., so the project doing the
+        // building was never searched - and that is exactly where the install
+        // docs say to drop libazul.so ("curl -O .../libazul.so" next to
+        // Cargo.toml). OUT_DIR always sits under the building project's target
+        // dir, so its grandparent is that project; for an in-repo build it
+        // resolves to the same workspace root as before.
+        let project_root = env::var("OUT_DIR").ok().and_then(|out| {
+            Path::new(&out)
+                .ancestors()
+                .find(|p| p.file_name().map(|n| n == "target").unwrap_or(false))
+                .and_then(|t| t.parent())
+                .map(|p| p.to_path_buf())
+        });
+        let mut local_dirs = vec![
+            workspace_root.join("target/release"),
+            workspace_root.join("target/debug"),
+        ];
+        if let Some(root) = project_root.as_ref() {
+            local_dirs.push(root.clone());
+        }
         configure_dynamic_linking(
             &target,
-            &workspace_root,
-            &[
-                workspace_root.join("target/release"),
-                workspace_root.join("target/debug"),
-            ],
+            project_root.as_ref().unwrap_or(&workspace_root),
+            &local_dirs,
         );
     }
 
