@@ -133,7 +133,12 @@ prepare_limine() {
     log "building limine $LIMINE_VERSION"
     rm -rf "$WORK/limine-src" && mkdir -p "$WORK/limine-src"
     tar -xzf "$CACHE/limine-$LIMINE_VERSION.tar.gz" -C "$WORK/limine-src" --strip-components=1
-    (cd "$WORK/limine-src" && ./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd --prefix="$WORK/limine" > configure.log 2>&1 && make -j"$(nproc)" > make.log 2>&1 && make install > install.log 2>&1) || { tail -30 "$WORK/limine-src/make.log"; exit 1; }
+    (cd "$WORK/limine-src" && ./configure --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd --prefix="$WORK/limine" > configure.log 2>&1 && make -j"$(nproc)" > make.log 2>&1 && make install > install.log 2>&1) || {
+      for l in configure.log make.log install.log; do
+        [ -f "$WORK/limine-src/$l" ] && { echo "== limine $l (tail)"; tail -40 "$WORK/limine-src/$l"; }
+      done
+      exit 1
+    }
   fi
 }
 
