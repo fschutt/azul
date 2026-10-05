@@ -295,6 +295,10 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 node.store.faults.clear();
                 node.cluster.blackhole.store(false, Ordering::Relaxed);
                 crate::util::set_clock_offset(node.cfg.dev.clock_offset_secs);
+                node.control.extra_age.store(0, Ordering::Relaxed);
+            }
+            if let Some(a) = v.get("control_age_secs").and_then(|c| c.as_i64()) {
+                node.control.extra_age.store(a, Ordering::Relaxed);
             }
             if let Some(b) = v.get("blackhole_peers").and_then(|c| c.as_bool()) {
                 node.cluster.blackhole.store(b, Ordering::Relaxed);

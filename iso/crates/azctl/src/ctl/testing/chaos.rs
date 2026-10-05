@@ -644,9 +644,10 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             .await;
         }
         "turso-stale" => {
-            // 25 h of clock on every node: the cache is "older than 24 h", writes stop, reads go on.
+            // the cache looks 25 h old on every node (Turso unreachable for a day): writes stop, reads go
+            // on; the clock itself stays, so credentials remain valid
             for n in &dev.nodes {
-                let _ = dh::set_fault(n, json!({"clock_offset": 25 * 3600})).await;
+                let _ = dh::set_fault(n, json!({"control_age_secs": 25 * 3600})).await;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
             suite
@@ -807,9 +808,9 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     )
                     .await;
             }
-            // paging needs the heartbeats to age past the dev threshold (15 s)
-            tokio::time::sleep(Duration::from_secs(16)).await;
-            let pages = invariants::pages_from_turso_with(dev, 15)
+            // paging needs the heartbeats to age past the dev threshold (30 s, `Ops::new`)
+            tokio::time::sleep(Duration::from_secs(31)).await;
+            let pages = invariants::pages_from_turso_with(dev, 30)
                 .await
                 .unwrap_or_default();
             suite
@@ -857,6 +858,22 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     m,
                     expect_serving: can_serve,
                     expect_page: false,
+                    // without a majority the balancer and the nodes answer plain 503s
+                    allowed_errors: if can_serve {
+                        vec![]
+                    } else {
+                        [
+                            "503",
+                            "put-503",
+                            "get-503",
+                            "head-503",
+                            "list-503",
+                            "delete-503",
+                        ]
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect()
+                    },
                     ..Default::default()
                 },
             )

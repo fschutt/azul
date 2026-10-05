@@ -53,6 +53,8 @@ pub enum ProposeReply {
     NotLeader {
         leader: Option<u64>,
     },
+    /// Refused for now (the delete throttle, D42): the client sees 503 SlowDown.
+    Unavailable(String),
     Error(String),
 }
 

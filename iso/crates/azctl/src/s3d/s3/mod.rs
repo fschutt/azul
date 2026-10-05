@@ -529,10 +529,6 @@ impl S3 for AzlinS3 {
         let cx = self.ctx(&req, "DeleteObject")?;
         let r = async {
             let input = req.input;
-            self.node
-                .delete_throttle(&input.bucket)
-                .await
-                .map_err(|e| self.node_err(&cx, e))?;
             let r = self
                 .propose(
                     &cx,
@@ -577,10 +573,6 @@ impl S3 for AzlinS3 {
             let mut deleted = Vec::new();
             let mut errs = Vec::new();
             for o in input.delete.objects {
-                self.node
-                    .delete_throttle(&input.bucket)
-                    .await
-                    .map_err(|e| self.node_err(&cx, e))?;
                 match self
                     .propose(
                         &cx,

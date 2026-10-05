@@ -9,6 +9,7 @@ use std::sync::RwLock;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DiskFault {
     pub fail_writes: bool,
     pub fail_reads: bool,

@@ -186,6 +186,12 @@ impl Node {
 
     /// Stamps the time and the quota, then proposes locally (this node must be the leader).
     pub async fn propose_local(&self, mut req: RaftRequest) -> Result<RaftResponse, ProposeError> {
+        // the delete throttle counts at the leader, so the limit holds per bucket across the block
+        if let RaftRequest::Delete { bucket, .. } = &req {
+            self.delete_throttle(bucket)
+                .await
+                .map_err(|e| ProposeError::Throttled(e.to_string()))?;
+        }
         req.stamp(now());
         let st = self.control.get();
         match &mut req {
@@ -224,6 +230,7 @@ impl Node {
                 match self.propose_local(req.clone()).await {
                     Ok(r) => return Ok(r),
                     Err(ProposeError::NotLeader(_)) => continue,
+                    Err(ProposeError::Throttled(e)) => return Err(NodeError::Unavailable(e)),
                     Err(ProposeError::Fatal(e)) => return Err(NodeError::Internal(e)),
                 }
             }
@@ -241,6 +248,7 @@ impl Node {
             {
                 Ok(ProposeReply::Applied(r)) => return Ok(r),
                 Ok(ProposeReply::NotLeader { .. }) => continue,
+                Ok(ProposeReply::Unavailable(e)) => return Err(NodeError::Unavailable(e)),
                 Ok(ProposeReply::Error(e)) => return Err(NodeError::Internal(e)),
                 Err(e) => last = e.to_string(),
             }
@@ -544,6 +552,7 @@ impl Node {
                     match self.propose_local(p.request).await {
                         Ok(r) => ProposeReply::Applied(r),
                         Err(ProposeError::NotLeader(l)) => ProposeReply::NotLeader { leader: l },
+                        Err(ProposeError::Throttled(e)) => ProposeReply::Unavailable(e),
                         Err(ProposeError::Fatal(e)) => ProposeReply::Error(e),
                     }
                 };

@@ -28,6 +28,9 @@ pub enum ProposeError {
     /// Not the leader: forward there (`None` while an election is running).
     #[error("not the leader (leader: {0:?})")]
     NotLeader(Option<u64>),
+    /// The leader refused it for now (the per-bucket delete throttle, D42).
+    #[error("throttled: {0}")]
+    Throttled(String),
     #[error("raft: {0}")]
     Fatal(String),
 }

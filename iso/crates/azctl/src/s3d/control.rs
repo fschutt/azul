@@ -73,6 +73,8 @@ pub struct Control {
     state: RwLock<Arc<Unsealed>>,
     pub poll_interval: Duration,
     pub max_age: i64,
+    /// Seconds added to the cache's age (the `control_age_secs` test fault: "Turso unreachable for a day").
+    pub extra_age: std::sync::atomic::AtomicI64,
     /// Last poll error, for `/admin/status`.
     pub last_error: RwLock<Option<String>>,
     last_forced: tokio::sync::Mutex<Option<std::time::Instant>>,
@@ -113,6 +115,7 @@ impl Control {
             state: RwLock::new(Arc::new(empty)),
             poll_interval,
             max_age,
+            extra_age: std::sync::atomic::AtomicI64::new(0),
             last_error: RwLock::new(None),
             last_forced: tokio::sync::Mutex::new(None),
         }
@@ -148,7 +151,8 @@ impl Control {
     /// Fresh enough for writes (§4.6: revocations and read-only flags can't be ignored for long).
     pub fn is_fresh(&self) -> bool {
         let s = self.get();
-        s.snap.fetched_at > 0 && s.age(now()) <= self.max_age
+        let extra = self.extra_age.load(std::sync::atomic::Ordering::Relaxed);
+        s.snap.fetched_at > 0 && s.age(now()) + extra <= self.max_age
     }
 
     pub fn is_loaded(&self) -> bool {
