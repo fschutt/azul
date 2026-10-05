@@ -76,6 +76,14 @@ azctl logs [-f] [--node n2] [--level warn] [--since 24h|30d] [--raw]   events; -
 azctl report [--discord]                            the daily report (§7.8)
 azctl disks | repair b1 | capacity | reports [all|decide <id> <text> --block] | trace <request-id>
 azctl watch [--dry-run] [--interval 300]            the watcher natively (pages to Discord, dead-man's ping)
+azctl secrets init|edit|get|set|list|push|rotate|add-recipient   the age-encrypted secrets repo (D26)
+azctl block order --type sx65-2 --locations fsn1 --count 3 [--uplink-10g] [--dry-run]
+azctl node provision <server> --block b2 --slot 0 | node reset|rescue <node> | node replace <old> <server>
+azctl hetzner status | lb sync | dns rdns             (--dry-run prints the calls; tests replay iso/fixtures)
+azctl release prepare v2 | sign [--offline|--dev] | publish v2 | keygen;  azctl rollout v2 [--dry-run]
+azctl voucher issue --tier 1TB --months 12 --count 10 --pdf vouchers.pdf
+azctl bucket move <name> --to b3 [--finish];  azctl block remote-set --block b2 --endpoint ... (overflow, §7.10)
+azctl verify --bucket d-x [--records hashes.json] [--loop];  azctl trial report
 azctl dev up|down|status|logs  [--fault-proxy] [--canary-release v9] [--layout 4+2 --nodes 6]
 azctl test e2e [--processes] [--no-up] [--keep] [--only azdrive,metadata,multipart,token,aws,rclone]
 azctl test chaos [--list] [--quick] [--scenario kill-leader] [--random --minutes 60 --seed 42] [--replay 42] [--fault-proxy]
@@ -89,6 +97,16 @@ argon2id + XSalsa20-Poly1305 file with `AZLIN_KEYCHAIN_PASSPHRASE` where no keyc
 `<env>/turso-token`, `<env>/jwt-seed`, `<env>/token-master`, `<env>/block/<name>/box-secret`,
 `<env>/node/<name>/admin-token`, `<env>/discord-webhook`. `AZLIN_SECRET_<ENV>_<NAME>` environment variables
 override them (CI).
+
+## Image and kernel (M1)
+
+`azctl build --kernels --images` (Linux, or inside the Debian container on macOS) produces per target the
+kernel with the static `azctl` as its initramfs (`cloud-x86.bzImage`, 8.9 MB), the Limine hybrid ISO
+(`cloud-x86.iso`, 12 MB, BIOS + UEFI), the raw GPT disk image for `dd` (`cloud-x86.img.zst`: BIOS boot
+partition, ESP `AZLINESP` with slots A/B and `limine.conf`) and the blank data disks. `init` (PID 1)
+mounts, logs to kmsg, reads `node.toml` from fw_cfg, the ESP or Hetzner's metadata service, runs DHCP or
+the static /32 setup, SNTP, mounts `azlin-data*` XFS disks, kicks the watchdog and supervises `s3d` as
+uid 1000; the power button or SIGTERM drains and powers off.
 
 ## Layout
 
@@ -143,6 +161,15 @@ out/                 build artifacts (ignored)
 | `azctl test chaos --random --minutes 60 --seed S` | the nemesis; `--replay S` reruns a schedule |
 | `azctl test sim --seeds N` | replication and data path on turmoil with the real state machine and Reed-Solomon code |
 | `cargo +nightly fuzz run <target>` in `fuzz/` | SigV4, S3 XML, needles, Hrana, node.toml, credentials, SHA256SUMS, dates and vouchers |
+| `azctl test kernel [--target cloud-x86]` | boots the built kernel in QEMU: image size, config as specified, DHCP, data disk, s3d, power button |
+| `azctl test e2e --vms` / `test chaos --vms` | the same suites with one QEMU VM per node (`dev up --vms`) |
+| `azctl test providers` | the Hetzner / Cloudflare commands against `iso/fixtures` |
+| `azctl test differential --ops 10000` | our cluster vs s3s-fs and MinIO (`azctl build fetch --only s3s-fs,minio`) |
+| `azctl test s3tests` | the Ceph s3-tests subset of `tests/s3tests-subset.txt` |
+| `azctl test overflow` | the remote-s3 overflow block against s3s-fs, bucket move both ways |
+| `azctl test warp --duration 5m` | MinIO's warp benchmark (`azctl build fetch --only warp`) |
+| `azctl test gui [--account canary]` | AzDrive's AZ_E2E flows against the cluster (needs ../azul built) |
+| `azctl test release v2` | signature, bytes vs the local build, then the suites |
 
 CI: `iso.yml` on every push (unit, e2e, quick chaos, Workers for wasm32, image binaries, kernel, macOS,
 audit), `iso-nightly.yml` (an hour of random faults, 10,000 seeds, fuzzing, the established-tool checks,
