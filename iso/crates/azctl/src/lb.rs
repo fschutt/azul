@@ -74,7 +74,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         i += 1;
     }
     anyhow::ensure!(!backends.is_empty(), "at least one --backend");
-    crate::util::logging::init("[lb] ", crate::util::logging::level_from_env(), true);
+    azinit::util::logging::init("[lb] ", azinit::util::logging::level_from_env(), true);
     let state = Arc::new(State {
         backends,
         healthy: RwLock::new(HashSet::new()),

@@ -189,6 +189,14 @@ pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
 }
 
 /// Sends one monitor command (`system_powerdown`, `stop`, `cont`, `system_reset`).
+#[cfg(not(unix))]
+pub fn monitor(_sock: &Path, _cmd: &str) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "the QEMU monitor socket needs a Unix host",
+    ))
+}
+
+#[cfg(unix)]
 pub fn monitor(sock: &Path, cmd: &str) -> std::io::Result<()> {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;

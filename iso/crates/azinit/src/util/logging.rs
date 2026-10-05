@@ -112,6 +112,11 @@ fn push_ring(line: String) {
 /// network errors next to our own lines (§4.8); kernel warnings and errors also become `node_events`
 /// of kind `kernel`. `/dev/kmsg` records read `<prio>,<seq>,<usec>,<flags>;<message>`.
 pub fn tail_kmsg() {
+    #[cfg(not(target_os = "linux"))]
+    {
+        return;
+    }
+    #[cfg(target_os = "linux")]
     if std::os::unix::process::parent_id() != 1 {
         return;
     }

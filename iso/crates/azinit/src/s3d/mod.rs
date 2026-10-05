@@ -13,6 +13,7 @@ pub mod remote;
 pub mod repair;
 pub mod s3;
 #[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
 pub mod smart;
 pub mod status;
 pub mod store;

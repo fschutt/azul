@@ -79,7 +79,7 @@ fn throwaway_node_toml(dir: &std::path::Path) -> anyhow::Result<(PathBuf, String
         seed: azlin_proto::keys::Seed::generate(),
         control_token: String::new(),
         control_url: None,
-        admin_token_sha256: Some(crate::util::sha256_hex(admin_token.as_bytes())),
+        admin_token_sha256: Some(azinit::util::sha256_hex(admin_token.as_bytes())),
         net: vec![azlin_proto::node_toml::Net {
             iface: "eth0".into(),
             dhcp: true,
@@ -123,7 +123,11 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
         .run("image size under 15 MB", || async {
             expect(
                 size < IMAGE_LIMIT,
-                format!("{} is {}", kernel.display(), crate::util::human_bytes(size)),
+                format!(
+                    "{} is {}",
+                    kernel.display(),
+                    azinit::util::human_bytes(size)
+                ),
             )
         })
         .await;

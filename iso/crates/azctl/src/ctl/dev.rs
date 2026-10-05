@@ -227,6 +227,21 @@ pub fn self_exe() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("azctl"))
 }
 
+/// The node binary for process mode: `$AZLIN_AZINIT`, else `azinit` next to this executable (the same
+/// `cargo build` produces both).
+pub fn azinit_exe() -> anyhow::Result<PathBuf> {
+    if let Ok(p) = std::env::var("AZLIN_AZINIT") {
+        return Ok(PathBuf::from(p));
+    }
+    let p = self_exe().with_file_name("azinit");
+    anyhow::ensure!(
+        p.exists(),
+        "{} not found: `cargo build -p azinit --features dev` (or set AZLIN_AZINIT)",
+        p.display()
+    );
+    Ok(p)
+}
+
 pub async fn wait_http(url: &str, timeout: Duration) -> bool {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
@@ -369,7 +384,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     }
 
     // 2. schema, block, secrets, nodes
-    let admin_jwt = control::mint_jwt(&seed, "rw", crate::util::now() + 365 * 86_400, Some("ctl"));
+    let admin_jwt = control::mint_jwt(&seed, "rw", azinit::util::now() + 365 * 86_400, Some("ctl"));
     std::fs::write(dir.join("admin.jwt"), &admin_jwt)?;
     let ctl = Ctl::with_token(&control_url(), Some(admin_jwt), DEV_ENV);
     let n_stmts = ctl.apply_schema().await?;
@@ -486,7 +501,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         token_url: token_url.clone(),
         test_bucket: "d-devtest".into(),
         canary_bucket: "d-devcanary".into(),
-        created_at: crate::util::now(),
+        created_at: azinit::util::now(),
         fast_raft: opts.fast_raft,
         extra_node_args: opts.extra_node_args.clone(),
         proxy_admin: opts
@@ -701,7 +716,7 @@ pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     if dev.mode == "vms" {
         return spawn_vm(dev, nd);
     }
-    let mut cmd = Command::new(self_exe());
+    let mut cmd = Command::new(azinit_exe()?);
     cmd.arg("s3d")
         .arg("--node-toml")
         .arg(ndir.join("node.toml"))

@@ -374,7 +374,7 @@ pub async fn check_all(
             let cap = 3u64 * 1024 * 1024 * 1024;
             expect(
                 max_rss < cap,
-                format!("RSS reached {}", crate::util::human_bytes(max_rss)),
+                format!("RSS reached {}", azinit::util::human_bytes(max_rss)),
             )?;
             let mut leak = Vec::new();
             for n in &dev.nodes {
@@ -393,7 +393,7 @@ pub async fn check_all(
             Ok(format!(
                 "{} samples, max RSS {}",
                 samples.len(),
-                crate::util::human_bytes(max_rss)
+                azinit::util::human_bytes(max_rss)
             ))
         })
         .await;
@@ -414,7 +414,7 @@ pub async fn pages_from_turso_with(
         .nodes(Some(dev.block_id))
         .await
         .map_err(|e| e.to_string())?;
-    let now = crate::util::now();
+    let now = azinit::util::now();
     let health = BlockHealth {
         block_id: dev.block_id,
         name: dev.block.clone(),

@@ -277,6 +277,7 @@ pub fn edit(cfg: &CtlConfig, file: &str) -> anyhow::Result<()> {
         .prefix(".azlin-secret-")
         .suffix(".yaml")
         .tempfile_in(std::env::temp_dir())?;
+    #[cfg(unix)]
     std::fs::set_permissions(
         tmp.path(),
         std::os::unix::fs::PermissionsExt::from_mode(0o600),

@@ -7,7 +7,7 @@ use azlin_proto::args;
 use azlin_proto::time::rfc3339;
 
 use super::control::Ctl;
-use crate::util::now;
+use azinit::util::now;
 
 fn at(r: &std::collections::BTreeMap<String, String>, col: &str) -> String {
     r.get(col)

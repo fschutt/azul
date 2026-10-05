@@ -2,7 +2,7 @@
 # paging rules of `azlin_proto::paging`, posts pages to the Discord webhook (D55) and pings
 # healthchecks.io (the dead-man's switch); `GET /status.json` serves the status page's data.
 [package]
-name = "azlin-watcher-worker"
+name = "azworker-watcher"
 version = "0.1.0"
 edition = "2021"
 publish = false

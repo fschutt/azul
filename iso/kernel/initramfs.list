@@ -1,4 +1,4 @@
-# The initramfs (CONFIG_INITRAMFS_SOURCE): /init is the static azctl binary; the rest is directories
+# The initramfs (CONFIG_INITRAMFS_SOURCE): /init is the static azinit binary; the rest is directories
 # and the console node. build.sh writes the same list with the binary's path filled in.
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
@@ -9,4 +9,4 @@ dir /tmp 1777 0 0
 dir /data 0755 0 0
 dir /boot 0755 0 0
 dir /etc 0755 0 0
-file /init out/azctl-x86_64 0755 0 0
+file /init out/azinit-x86_64 0755 0 0

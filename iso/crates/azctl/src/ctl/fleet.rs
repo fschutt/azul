@@ -181,6 +181,7 @@ pub async fn provision(
         .join(format!("{name}.toml"));
     std::fs::create_dir_all(toml_path.parent().expect("parent"))?;
     std::fs::write(&toml_path, toml.to_toml())?;
+    #[cfg(unix)]
     std::fs::set_permissions(
         &toml_path,
         std::os::unix::fs::PermissionsExt::from_mode(0o600),
@@ -472,7 +473,7 @@ pub async fn bucket_move(
         .clone();
     let master = ctl.token_master()?;
     let http = super::testing::http_client();
-    let now = crate::util::now;
+    let now = azinit::util::now;
     if finish {
         // the old copy, 7 days after the switch
         let moved_at: i64 = ctl
@@ -490,7 +491,7 @@ pub async fn bucket_move(
         anyhow::ensure!(
             now() - moved_at >= 7 * 86_400 || yes,
             "the old copy is kept for 7 days (moved {} ago); --yes to delete it now",
-            crate::util::human_secs(now() - moved_at)
+            azinit::util::human_secs(now() - moved_at)
         );
         let old_block_id: i64 = ctl
             .rows(
@@ -636,11 +637,11 @@ pub async fn bucket_move(
             "{bucket}: {} -> {} ({copied} objects, {})",
             src.name,
             dst.name,
-            crate::util::human_bytes(bytes)
+            azinit::util::human_bytes(bytes)
         )),
     )
     .await?;
-    println!("moved {bucket}: {copied} objects ({}) copied to {}; the old copy stays 7 days (`azctl bucket move {bucket} --to {} --finish`)", crate::util::human_bytes(bytes), dst.name, dst.name);
+    println!("moved {bucket}: {copied} objects ({}) copied to {}; the old copy stays 7 days (`azctl bucket move {bucket} --to {} --finish`)", azinit::util::human_bytes(bytes), dst.name, dst.name);
     Ok(())
 }
 

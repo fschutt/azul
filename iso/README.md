@@ -1,23 +1,24 @@
 # Azlin Storage: the server side
 
 Everything under `iso/` is the storage node, the operator CLI, the token server and the Workers of
-[PLAN.md](PLAN.md). One binary, `azctl`, has every role (D14):
+[PLAN.md](PLAN.md). Three programs (X23; the core code is shared, `azctl` links `azinit` as a library):
 
-| Role | Build | What |
+| Program | Build | What |
 |---|---|---|
-| `azctl init` as PID 1 | image (musl, static) | the image's init (§4.8) |
-| `azctl s3d` | image and host | the S3 node: control cache, volumes, erasure coding, Raft, the S3 API |
-| `azctl <command>` | host (`--features host`) | the operator CLI (`ctl`); `azctl ctl <command>` is the same |
-| `azctl token` | host | the token server, natively (the production one is the Worker under `workers/token`) |
-| `azctl lb` | host with `dev` | the local load balancer of §10 |
-| `azctl init` on a host | host | the interactive first-time setup (Turso URL, keys, secrets repo), secrets to the OS keychain |
+| `azinit` as PID 1 | image (musl, static, `crates/azinit`) | the image's init (§4.8): mounts, network, disks, watchdog, supervises s3d |
+| `azinit s3d` | image and host | the S3 node: control cache, volumes, erasure coding, Raft, the S3 API (`dev up` starts it as processes) |
+| `azctl <command>` | host (`crates/azctl`, Linux / macOS / Windows) | the operator CLI (`ctl`); `azctl ctl <command>` is the same |
+| `azctl token` | host | the token server, natively (production: the Worker under `azworker/token`) |
+| `azctl lb` / `azctl proxy` | host with `dev` | the local load balancer of §10 and the fault proxy |
+| `azctl init` | host | the interactive first-time setup (Turso URL, keys, secrets repo), secrets to the OS keychain |
+| `azworker/token`, `azworker/watcher` | wasm32 (`worker-build`) | the Cloudflare Workers: token server (D54) and the watcher (§7.8) |
 
 ## Build
 
 ```sh
 cd iso
-cargo build -p azctl --features dev          # the host flavour with the dev extras (lb, fake payments)
-cargo test --workspace --features azctl/dev  # unit tests
+cargo build -p azctl -p azinit --features azctl/dev,azinit/dev   # the host CLI and the node binary with the dev extras
+cargo test --workspace --features azctl/dev,azinit/dev           # unit tests
 ./target/debug/azctl build fetch             # pinned inputs into ~/.cache/azlin/build (kernel, Limine, Zig, sqld, crates)
 ./target/debug/azctl build --all             # every artifact into iso/out/ (D59); --offline builds from the cache (D60)
 ```
@@ -146,12 +147,13 @@ passes every suite (azdrive, metadata repo, multipart, token server, aws, rclone
 crates/azlin-proto   types shared with the token server and the Workers: control rows, Hrana client, credentials,
                      Raft entries, SigV4, the S3 request builder, paging rules, releases, vouchers
 crates/azlin-token   the token server logic (native and Worker)
-crates/azctl         the binary: s3d (control, store, ec, meta, raft, cluster, s3, repair, status), init, ctl, token, lb
+crates/azinit        the node: init (PID 1), s3d (control, store, ec, meta, raft, cluster, s3, repair, status), util
+crates/azctl         the control plane: ctl, the native token server, lb and the fault proxy (dev)
 schema/control.sql   the admin plane (§4.6) plus the token server's tables
 image/               Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, limine.conf
 kernel/              config fragments per target, probes/, initramfs.list
-workers/token        the production token server (workers-rs)
-workers/watcher      paging, dead-man's switch, status.json
+azworker/token       the production token server (workers-rs)
+azworker/watcher     paging, dead-man's switch, status.json
 dev/state/           local state (ignored)
 out/                 build artifacts (ignored)
 ```

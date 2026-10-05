@@ -76,7 +76,7 @@ async fn wait_port(port: u16, secs: u64) -> bool {
 pub async fn references(http: &reqwest::Client, bucket: &str) -> (Vec<Reference>, Vec<String>) {
     let mut refs = Vec::new();
     let mut notes = Vec::new();
-    let now = crate::util::now;
+    let now = azinit::util::now;
     if let Some(bin) = tool("s3s-fs") {
         let dir = tempfile::tempdir().expect("tempdir");
         let child = Command::new(&bin)
@@ -278,7 +278,7 @@ async fn apply(
     op: &Op,
     known_etags: &BTreeMap<String, String>,
 ) -> Result<Answer, String> {
-    let now = crate::util::now;
+    let now = azinit::util::now;
     let mut a = Answer::default();
     let r = match op {
         Op::Put {

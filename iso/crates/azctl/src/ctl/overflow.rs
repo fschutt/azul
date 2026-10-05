@@ -16,7 +16,7 @@ use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::providers::Api;
 use super::{dev, fleet};
-use crate::util::now;
+use azinit::util::now;
 
 pub struct UpOpts {
     pub name: String,
@@ -256,7 +256,7 @@ pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<bool> {
         Ok(format!(
             "ok: {} objects, {} written in {:.1} s, read back in {:.1} s, deleted",
             o.objects,
-            crate::util::human_bytes(bytes),
+            azinit::util::human_bytes(bytes),
             wrote.as_secs_f64(),
             read.as_secs_f64()
         ))

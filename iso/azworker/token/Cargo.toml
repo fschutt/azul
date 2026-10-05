@@ -1,7 +1,7 @@
 # The production token server (D54): `azlin-token` compiled to WebAssembly with workers-rs.
 # Built from this directory with `worker-build --release` (wrangler runs it); not a workspace member.
 [package]
-name = "azlin-token-worker"
+name = "azworker-token"
 version = "0.1.0"
 edition = "2021"
 publish = false

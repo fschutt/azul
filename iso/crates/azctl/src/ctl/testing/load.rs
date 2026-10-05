@@ -39,7 +39,7 @@ impl Default for LoadOpts {
             medium_every: 25,
             with_multipart: true,
             retries: 12,
-            op_timeout: Duration::from_secs(30),
+            op_timeout: Duration::from_secs(20),
             write_budget_bytes: 256 * 1024 * 1024,
             write_rate_bytes: 12 * 1024 * 1024,
         }
@@ -422,7 +422,7 @@ async fn worker(
                 // the ETag is the body's MD5: an unanswered CAS that applied carries a known ETag
                 _ => (
                     Outcome::Unknown,
-                    Some(crate::util::md5_hex(value.as_bytes())),
+                    Some(azinit::util::md5_hex(value.as_bytes())),
                 ),
             };
             let s = (cas_start - t0).as_nanos();

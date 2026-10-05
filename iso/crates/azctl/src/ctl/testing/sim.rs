@@ -22,8 +22,8 @@ use turmoil::net::{TcpListener, TcpStream};
 
 use super::linearizability::{self, Event, Op, Outcome};
 use super::Suite;
-use crate::s3d::ec::{self, Layout};
-use crate::s3d::meta::db::MetaDb;
+use azinit::s3d::ec::{self, Layout};
+use azinit::s3d::meta::db::MetaDb;
 
 const PORT: u16 = 7000;
 const BUCKET: &str = "sim";
@@ -444,7 +444,7 @@ async fn leader_put(
     }
     let meta = ObjectMeta {
         size: body.len() as u64,
-        etag: crate::util::md5_hex(&body),
+        etag: azinit::util::md5_hex(&body),
         created_at: turmoil::elapsed().as_secs() as i64,
         chunks: vec![ChunkRef {
             id,
@@ -683,7 +683,7 @@ async fn worker(w: usize, nodes: usize, seed: u64, ops: usize, ledger: Arc<Ledge
             let hot = format!("hot/{}", rng.below(2));
             let t0 = turmoil::elapsed().as_nanos();
             let expect = match call(&leader, &Msg::Get { key: hot.clone() }).await {
-                Ok(Msg::Body(b)) => Some(crate::util::md5_hex(&b)),
+                Ok(Msg::Body(b)) => Some(azinit::util::md5_hex(&b)),
                 Ok(Msg::NotFound) => None,
                 _ => continue,
             };
@@ -721,7 +721,7 @@ async fn worker(w: usize, nodes: usize, seed: u64, ops: usize, ledger: Arc<Ledge
                 Ok(Msg::PreconditionFailed) => (Outcome::Failed, None),
                 _ => (
                     Outcome::Unknown,
-                    Some(crate::util::md5_hex(value.as_bytes())),
+                    Some(azinit::util::md5_hex(value.as_bytes())),
                 ),
             };
             ledger

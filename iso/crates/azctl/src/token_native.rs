@@ -85,9 +85,9 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
 
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let o = parse(&args)?;
-    crate::util::logging::init("[token] ", crate::util::logging::level_from_env(), true);
+    azinit::util::logging::init("[token] ", azinit::util::logging::level_from_env(), true);
     std::fs::create_dir_all(&o.state)?;
-    let db = crate::util::http::control_client(&o.control_url, o.control_token.clone());
+    let db = azinit::util::http::control_client(&o.control_url, o.control_token.clone());
     let config = azlin_token::Config::load_or_create(&o.state, o.token_master, o.dev, o.long_lived)
         .map_err(|e| anyhow::anyhow!("token config: {e}"))?;
     let service = Arc::new(Service::new(db, config));
@@ -106,7 +106,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            svc_bg.tick(crate::util::now()).await;
+            svc_bg.tick(azinit::util::now()).await;
         }
     });
     loop {
@@ -144,7 +144,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
                                 body,
                                 client_ip: Some(peer.ip().to_string()),
                             },
-                            crate::util::now(),
+                            azinit::util::now(),
                         )
                         .await;
                     let mut b = Response::builder().status(resp.status);

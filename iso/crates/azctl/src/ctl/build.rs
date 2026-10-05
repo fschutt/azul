@@ -261,7 +261,7 @@ pub async fn sync_cache_bucket(dir: &Path) -> anyhow::Result<()> {
             continue;
         }
         let key = format!("inputs/{}", i.file);
-        let head = super::testing::send(&http, s3.head_object(crate::util::now(), &key)).await?;
+        let head = super::testing::send(&http, s3.head_object(azinit::util::now(), &key)).await?;
         if head.0 == 200 {
             continue;
         }
@@ -269,7 +269,7 @@ pub async fn sync_cache_bucket(dir: &Path) -> anyhow::Result<()> {
         let r = super::testing::send(
             &http,
             s3.put_object(
-                crate::util::now(),
+                azinit::util::now(),
                 &key,
                 body,
                 "application/octet-stream",
@@ -375,8 +375,17 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     let profile = if o.release || all { "release" } else { "dev" };
     if all || o.host {
         println!("== host binaries ({profile})");
+        // azctl (dev) plus azinit (dev): `dev up --processes` starts azinit next to azctl
         let mut cmd = Command::new("cargo");
-        cmd.args(["build", "-p", "azctl", "--features", "dev"]);
+        cmd.args([
+            "build",
+            "-p",
+            "azctl",
+            "-p",
+            "azinit",
+            "--features",
+            "azctl/dev,azinit/dev",
+        ]);
         if profile == "release" {
             cmd.arg("--release");
         }
@@ -387,6 +396,10 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
         let bin = iso.join("target").join(profile).join("azctl");
         let suffix = host_suffix();
         std::fs::copy(&bin, out.join(format!("azctl-host-dev-{suffix}")))?;
+        std::fs::copy(
+            iso.join("target").join(profile).join("azinit"),
+            out.join(format!("azinit-host-dev-{suffix}")),
+        )?;
         let mut cmd = Command::new("cargo");
         cmd.args(["build", "-p", "azctl", "--features", "host"]);
         if profile == "release" {
@@ -433,7 +446,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 continue;
             }
             let mut cmd = Command::new("cargo");
-            cmd.args(["zigbuild", "--release", "-p", "azctl", "--target", target]);
+            cmd.args(["zigbuild", "--release", "-p", "azinit", "--target", target]);
             if o.offline {
                 cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
             }
@@ -449,10 +462,10 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 iso.join("target")
                     .join(target)
                     .join("release")
-                    .join("azctl"),
-                out.join(format!("azctl-{arch}")),
+                    .join("azinit"),
+                out.join(format!("azinit-{arch}")),
             )?;
-            println!("   {}", out.join(format!("azctl-{arch}")).display());
+            println!("   {}", out.join(format!("azinit-{arch}")).display());
         }
     }
     if all || o.kernels || o.images {
@@ -605,7 +618,7 @@ pub fn write_sums(out: &Path, iso: &Path, sde: i64) -> anyhow::Result<()> {
     let manifest = azlin_proto::release::Manifest {
         version: azlin_proto::version().into(),
         commit: git_commit(iso),
-        built_at: crate::util::now(),
+        built_at: azinit::util::now(),
         source_date_epoch: sde,
         artifacts,
         signer_key_id: None,

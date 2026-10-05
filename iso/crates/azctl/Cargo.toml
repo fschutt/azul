@@ -5,19 +5,20 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
-description = "Azlin Storage: the one binary (init, s3d; host: ctl, token; dev: lb, fake payments)"
+description = "Azlin Storage control plane: ctl (your laptop), the native token server, the dev load balancer and fault proxy"
 
 [[bin]]
 name = "azctl"
 path = "src/main.rs"
 
 [features]
-default = []
-host = ["dep:clap", "azlin-token", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age"]
-dev = ["host", "dep:turmoil", "dep:reed-solomon-erasure"]
+default = ["host"]
+host = ["dep:clap", "azlin-token", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age"]
+dev = ["host", "azinit/dev", "dep:turmoil"]
 
 [dependencies]
 azlin-proto = { workspace = true }
+azinit = { workspace = true }
 azlin-token = { workspace = true, optional = true }
 tokio = { workspace = true }
 hyper = { workspace = true }
@@ -71,7 +72,6 @@ crypto_secretbox = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 age = { workspace = true, optional = true }
 turmoil = { workspace = true, optional = true }
-reed-solomon-erasure = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

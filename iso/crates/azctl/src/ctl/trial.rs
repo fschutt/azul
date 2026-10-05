@@ -21,7 +21,7 @@ async fn count(ctl: &Ctl, sql: &str, a: Vec<azlin_proto::hrana::Value>) -> i64 {
 }
 
 pub async fn report(ctl: &Ctl) -> anyhow::Result<String> {
-    let t = crate::util::now();
+    let t = azinit::util::now();
     let mut out = String::from("Trial exit checklist (§7.13)\n\n");
     let mut all_ok = true;
     let mut item = |ok: bool, what: &str, evidence: String| {
@@ -95,7 +95,7 @@ pub async fn report(ctl: &Ctl) -> anyhow::Result<String> {
             durations
                 .iter()
                 .max()
-                .map(|d| crate::util::human_secs(*d))
+                .map(|d| azinit::util::human_secs(*d))
                 .unwrap_or_else(|| "-".into())
         ),
     );

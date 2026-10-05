@@ -1156,7 +1156,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             n.public_url,
                             st.and_then(|s| s.release.clone()).unwrap_or("-".into()),
                             st.map(|s| s.ready).unwrap_or(false),
-                            st.and_then(|s| s.reported_at).map(|t| crate::util::human_secs(crate::util::now() - t) + " ago").unwrap_or("never".into())
+                            st.and_then(|s| s.reported_at).map(|t| azinit::util::human_secs(azinit::util::now() - t) + " ago").unwrap_or("never".into())
                         );
                     }
                 }
@@ -1187,7 +1187,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         "bucket {} on block {} quota {} canary {}",
                         bu.name,
                         b.name,
-                        crate::util::human_bytes(bu.quota_bytes as u64),
+                        azinit::util::human_bytes(bu.quota_bytes as u64),
                         bu.canary
                     );
                 }
@@ -1201,7 +1201,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             "{:<30} block {:<3} quota {:<10} ro {} canary {} retention {}d{}",
                             b.name,
                             b.block_id,
-                            crate::util::human_bytes(b.quota_bytes as u64),
+                            azinit::util::human_bytes(b.quota_bytes as u64),
                             b.read_only,
                             b.canary,
                             b.retention_days,
@@ -2029,7 +2029,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 .ok_or_else(|| anyhow::anyhow!("bad duration"))?;
             println!(
                 "{}",
-                control::mint_jwt(&seed, &access, crate::util::now() + secs, sub.as_deref())
+                control::mint_jwt(&seed, &access, azinit::util::now() + secs, sub.as_deref())
             );
         }
         Cmd::Status { block } => {
@@ -2092,7 +2092,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 let o = ops.watch_once(dry_run).await?;
                 println!(
                     "{}: {} open page(s), {} opened, {} cleared; status {}",
-                    azlin_proto::time::rfc3339(crate::util::now()),
+                    azlin_proto::time::rfc3339(azinit::util::now()),
                     o.open.len() + o.opened.len(),
                     o.opened.len(),
                     o.resolved.len(),
@@ -2179,7 +2179,7 @@ fn dev_target(d: &dev::DevJson, drive: &str) -> anyhow::Result<testing::Target> 
         bucket: d.test_bucket.clone(),
         client: azlin_proto::s3req::S3Client::new(&d.endpoint, &d.test_bucket, &creds),
         http: testing::http_client(),
-        now: crate::util::now,
+        now: azinit::util::now,
         token_url: Some(d.token_url.clone()),
     })
 }

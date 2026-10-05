@@ -1,0 +1,77 @@
+[package]
+name = "azinit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Azlin Storage node: init (PID 1 of the image) and s3d; a library for azctl's tests and tools"
+
+[lib]
+name = "azinit"
+path = "src/lib.rs"
+
+[[bin]]
+name = "azinit"
+path = "src/main.rs"
+
+[features]
+default = []
+# helpers azctl needs from util (MD5 hex, human sizes); no extra dependencies
+host = []
+# test hooks (/admin/fault), short intervals, the simulation's state-machine access
+dev = ["host"]
+
+[dependencies]
+azlin-proto = { workspace = true }
+tokio = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+http = { workspace = true }
+http-body = { workspace = true }
+http-body-util = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+reqwest = { workspace = true }
+s3s = { workspace = true }
+openraft = { workspace = true }
+reed-solomon-simd = { workspace = true }
+rustls = { workspace = true }
+aws-lc-rs = { workspace = true }
+tokio-rustls = { workspace = true }
+rcgen = { workspace = true }
+webpki-roots = { workspace = true }
+rustls-pki-types = { workspace = true }
+rusqlite = { workspace = true }
+crypto_box = { workspace = true }
+ed25519-dalek = { workspace = true }
+x25519-dalek = { workspace = true }
+blake3 = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+md-5 = { workspace = true }
+jsonwebtoken = { workspace = true }
+subtle = { workspace = true }
+getrandom = { workspace = true }
+mimalloc = { workspace = true }
+toml = { workspace = true }
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+postcard = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+data-encoding = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+httpdate = { workspace = true }
+log = { workspace = true }
+brotli = { workspace = true }
+async-trait = { workspace = true }
+time = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+roxmltree = { workspace = true }
+# the independent Reed-Solomon witness of the EC property test (§16.5)
+reed-solomon-erasure = { workspace = true }

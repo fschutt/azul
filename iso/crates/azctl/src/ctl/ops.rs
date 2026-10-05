@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use super::config::{secret_name, CtlConfig};
 use super::control::Ctl;
 use super::{dev, keychain};
-use crate::util::{human_bytes, human_secs, now};
+use azinit::util::{human_bytes, human_secs, now};
 
 const DAY: i64 = 86_400;
 

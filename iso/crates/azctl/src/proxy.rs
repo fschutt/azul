@@ -63,7 +63,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         }
         i += 1;
     }
-    crate::util::logging::init("[proxy] ", crate::util::logging::level_from_env(), true);
+    azinit::util::logging::init("[proxy] ", azinit::util::logging::level_from_env(), true);
     let state = Arc::new(State {
         rules: RwLock::new(HashMap::new()),
         routes: routes.clone(),

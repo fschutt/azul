@@ -57,7 +57,7 @@ prepare_kernel() {
   fi
 }
 
-# The initramfs: /init (the static azctl binary), /dev/console, directories. Built from a cpio list
+# The initramfs: /init (the static azinit binary), /dev/console, directories. Built from a cpio list
 # (CONFIG_INITRAMFS_SOURCE), so no root is needed for the device node and the result is reproducible.
 initramfs_list() { # arch-binary out-list
   cat > "$2" <<EOF
@@ -77,9 +77,9 @@ EOF
 build_kernel() { # target
   local target="$1" arch cross image_name image_out
   case "$target" in
-    qemu-arm64) arch=arm64; cross=aarch64-linux-gnu-; image_name=Image; image_out="$OUT/qemu-arm64.Image"; bin="$OUT/azctl-aarch64" ;;
-    cloud-x86)  arch=x86_64; cross=""; image_name=bzImage; image_out="$OUT/cloud-x86.bzImage"; bin="$OUT/azctl-x86_64" ;;
-    sx65)       arch=x86_64; cross=""; image_name=bzImage; image_out="$OUT/sx65.bzImage"; bin="$OUT/azctl-x86_64" ;;
+    qemu-arm64) arch=arm64; cross=aarch64-linux-gnu-; image_name=Image; image_out="$OUT/qemu-arm64.Image"; bin="$OUT/azinit-aarch64" ;;
+    cloud-x86)  arch=x86_64; cross=""; image_name=bzImage; image_out="$OUT/cloud-x86.bzImage"; bin="$OUT/azinit-x86_64" ;;
+    sx65)       arch=x86_64; cross=""; image_name=bzImage; image_out="$OUT/sx65.bzImage"; bin="$OUT/azinit-x86_64" ;;
     *) echo "unknown target $target" >&2; exit 2 ;;
   esac
   [ -f "$bin" ] || { echo "missing $bin: build the image binaries first (azctl build --image-binaries)" >&2; exit 1; }

@@ -61,7 +61,7 @@ pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
         None => BTreeMap::new(),
     };
     let http = super::testing::http_client();
-    let now = crate::util::now;
+    let now = azinit::util::now;
     let started = Instant::now();
     let mut rep = Report::default();
     let mut seen: Vec<String> = Vec::new();
@@ -109,7 +109,7 @@ pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
                 .unwrap_or("")
                 .trim_matches('"')
                 .to_string();
-            if !etag.contains('-') && etag != crate::util::md5_hex(&data) {
+            if !etag.contains('-') && etag != azinit::util::md5_hex(&data) {
                 rep.etag_mismatch
                     .push(format!("{}: etag {etag} != md5", obj.key));
             }
@@ -164,7 +164,7 @@ pub fn text(rep: &Report) -> String {
     let mut s = format!(
         "{} objects, {} read in {:.1} s; {} checked against records\n",
         rep.objects,
-        crate::util::human_bytes(rep.bytes),
+        azinit::util::human_bytes(rep.bytes),
         rep.secs,
         rep.verified_against_records
     );

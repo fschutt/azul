@@ -37,7 +37,7 @@ pub async fn run(duration: &str, mode: &str) -> Suite {
     let out = out_dir().unwrap_or_default().join("warp");
     let _ = std::fs::create_dir_all(&out);
     let host = d.endpoint.trim_start_matches("http://").to_string();
-    let name = format!("warp-{mode}-{}", crate::util::now());
+    let name = format!("warp-{mode}-{}", azinit::util::now());
     let r = Command::new(&bin)
         .args([
             mode,

@@ -12,9 +12,9 @@ use azlin_proto::node_toml::{Dev, NodeToml, Ports};
 
 use super::config::{secret_name, CtlConfig};
 use super::keychain;
-use crate::s3d::control::{row_block, row_bucket, row_node};
-use crate::util::http::{control_client, ControlClient};
-use crate::util::now;
+use azinit::s3d::control::{row_block, row_bucket, row_node};
+use azinit::util::http::{control_client, ControlClient};
+use azinit::util::now;
 use azlin_proto::control::rows::row_status;
 
 pub const SCHEMA_SQL: &str = include_str!("../../../../schema/control.sql");
@@ -243,7 +243,7 @@ impl Ctl {
             seed,
             control_token,
             control_url: control_url_override,
-            admin_token_sha256: Some(crate::util::sha256_hex(admin_token.as_bytes())),
+            admin_token_sha256: Some(azinit::util::sha256_hex(admin_token.as_bytes())),
             net: vec![azlin_proto::node_toml::Net {
                 iface: "eth0".into(),
                 dhcp: true,

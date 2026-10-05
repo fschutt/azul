@@ -99,7 +99,7 @@ pub fn prepare(tag: &str, yes: bool) -> anyhow::Result<()> {
     anyhow::ensure!(sums.exists(), "no local build: `azctl build --all` first");
     let entries = release::parse_sums(&std::fs::read_to_string(&sums)?);
     anyhow::ensure!(
-        entries.iter().any(|e| e.file.starts_with("azctl-")),
+        entries.iter().any(|e| e.file.starts_with("azinit-")),
         "SHA256SUMS has no image binaries"
     );
     let dir = iso.join("releases").join(tag);
@@ -239,7 +239,7 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
             let (st, _, text) = super::testing::send(
                 &http,
                 client.put_object(
-                    crate::util::now(),
+                    azinit::util::now(),
                     &key,
                     body.clone(),
                     "application/octet-stream",
@@ -270,7 +270,7 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
             .rsplit_once('.')
             .map(|(t, _)| t.to_string())
             .unwrap_or_default();
-        stmts.push(azlin_proto::hrana::Stmt::new("insert or replace into releases(version, target, url, sha256, sig, created_at) values(?,?,?,?,?,?)", azlin_proto::args![o.tag.clone(), target, format!("{base}/{}", e.file), e.sha256.clone(), sig.trim().to_string(), crate::util::now()]));
+        stmts.push(azlin_proto::hrana::Stmt::new("insert or replace into releases(version, target, url, sha256, sig, created_at) values(?,?,?,?,?,?)", azlin_proto::args![o.tag.clone(), target, format!("{base}/{}", e.file), e.sha256.clone(), sig.trim().to_string(), azinit::util::now()]));
     }
     if o.dry_run {
         println!("[dry-run] {} release rows", stmts.len());
@@ -343,7 +343,7 @@ pub async fn test_release(ctl: &Ctl, tag: &str, run_suites: bool) -> anyhow::Res
             let (st, _, body) = super::testing::send(
                 &http,
                 c.get_object(
-                    crate::util::now(),
+                    azinit::util::now(),
                     &format!("{tag}/SHA256SUMS"),
                     None,
                     vec![],
