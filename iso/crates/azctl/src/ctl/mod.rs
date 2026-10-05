@@ -1,0 +1,770 @@
+//! `azctl` (the `ctl` role, D14): every operator workflow. `azctl <command>` and `azctl ctl <command>` are
+//! the same; `azctl init` (when not PID 1) is the interactive first-time setup.
+
+pub mod build;
+pub mod config;
+pub mod control;
+pub mod dev;
+pub mod keychain;
+pub mod testing;
+
+use clap::{Parser, Subcommand};
+
+use self::config::CtlConfig;
+use self::control::Ctl;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "azctl",
+    version,
+    about = "Azlin Storage: the operator CLI",
+    disable_help_subcommand = true
+)]
+pub struct Cli {
+    /// Environment: trial | live (dev commands use their own `dev` environment).
+    #[arg(long, global = true)]
+    pub env: Option<String>,
+    /// Answer yes to confirmations (scripted tests against a test account only).
+    #[arg(long, global = true)]
+    pub yes: bool,
+    #[command(subcommand)]
+    pub cmd: Cmd,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Cmd {
+    /// Interactive first-time setup: Turso, keys, secrets repo; secrets go to the OS keychain.
+    Init {
+        /// Non-interactive: take AZLIN_TURSO_URL / AZLIN_TURSO_TOKEN from the environment.
+        #[arg(long)]
+        non_interactive: bool,
+    },
+    /// Show or change ctl's configuration (`config set secrets.repo <url|path>`).
+    Config {
+        #[command(subcommand)]
+        cmd: ConfigCmd,
+    },
+    /// Apply `schema/control.sql` to the environment's database.
+    Schema {
+        #[command(subcommand)]
+        cmd: SchemaCmd,
+    },
+    /// Blocks: create, list, rotate secrets.
+    Block {
+        #[command(subcommand)]
+        cmd: BlockCmd,
+    },
+    /// Nodes: add (seed + node.toml), list.
+    Node {
+        #[command(subcommand)]
+        cmd: NodeCmd,
+    },
+    /// Buckets: create, list, set flags, delete.
+    Bucket {
+        #[command(subcommand)]
+        cmd: BucketCmd,
+    },
+    /// Long-lived S3 keys for third-party tools.
+    Key {
+        #[command(subcommand)]
+        cmd: KeyCmd,
+    },
+    /// Temporary credentials for a bucket, minted by ctl (tests and curl).
+    Creds {
+        #[arg(long)]
+        bucket: String,
+        #[arg(long, default_value = "d_ctl")]
+        drive: String,
+        #[arg(long, default_value = "rw")]
+        perms: String,
+    },
+    /// The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`.
+    Dev {
+        #[command(subcommand)]
+        cmd: DevCmd,
+    },
+    /// The test suites: e2e, chaos, sim, kernel, gui, release, differential.
+    Test {
+        #[command(subcommand)]
+        cmd: TestCmd,
+    },
+    /// Build artifacts (binaries, kernels, images) locally; `build fetch` fills the input cache.
+    Build {
+        #[command(subcommand)]
+        cmd: Option<BuildCmd>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        host: bool,
+        #[arg(long = "image-binaries")]
+        image_binaries: bool,
+        #[arg(long)]
+        kernels: bool,
+        #[arg(long)]
+        images: bool,
+        #[arg(long)]
+        offline: bool,
+        #[arg(long)]
+        release: bool,
+        #[arg(long)]
+        target: Vec<String>,
+    },
+    /// Revoke a drive or a member at once (nodes poll revocations).
+    Revoke {
+        drive: String,
+        #[arg(long)]
+        member: Option<String>,
+    },
+    /// Set a runtime knob nodes read on each poll (§7.7 rule 8), e.g. `delete_rate_per_10s 2000`.
+    NodeConfig { key: String, value: String },
+    /// Mint an sqld / Turso-style JWT from the environment's signing seed (local sqld only).
+    Jwt {
+        #[arg(long, default_value = "rw")]
+        access: String,
+        #[arg(long, default_value = "30d")]
+        expires: String,
+        #[arg(long)]
+        sub: Option<String>,
+        /// Dev environment: take the seed from the dev state dir.
+        #[arg(long)]
+        dev: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ConfigCmd {
+    Show,
+    Set { key: String, value: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SchemaCmd {
+    Apply,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BlockCmd {
+    Create {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        endpoint: String,
+        #[arg(long, default_value = "2+1")]
+        layout: String,
+        #[arg(long, default_value = "local")]
+        backend: String,
+    },
+    List,
+    /// Seal the block secrets for the current and the next epoch (run monthly, or by cron).
+    SecretRotate {
+        #[arg(long)]
+        block: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum NodeCmd {
+    Add {
+        #[arg(long)]
+        block: String,
+        #[arg(long)]
+        slot: u32,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        cluster_addr: String,
+        #[arg(long)]
+        public_url: String,
+        #[arg(long)]
+        ipv4: Option<String>,
+        #[arg(long)]
+        ipv6: Option<String>,
+        /// Where to write node.toml (default: ./node-<name>.toml).
+        #[arg(long)]
+        out: Option<String>,
+        /// Dev builds only: control URL override written into node.toml.
+        #[arg(long)]
+        control_url: Option<String>,
+        #[arg(long)]
+        data_dir: Vec<String>,
+        /// A Turso token for the node (Turso Cloud); local sqld tokens are minted by ctl.
+        #[arg(long)]
+        token: Option<String>,
+    },
+    List,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BucketCmd {
+    Create {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        block: String,
+        #[arg(long, default_value = "100GB")]
+        quota: String,
+        #[arg(long)]
+        canary: bool,
+        #[arg(long, default_value_t = 14)]
+        retention_days: i64,
+    },
+    List {
+        #[arg(long)]
+        block: Option<String>,
+    },
+    Set {
+        name: String,
+        #[arg(long)]
+        read_only: Option<bool>,
+        #[arg(long)]
+        canary: Option<bool>,
+        #[arg(long)]
+        quota: Option<String>,
+        #[arg(long)]
+        retention_days: Option<i64>,
+    },
+    Delete {
+        name: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum KeyCmd {
+    Create {
+        #[arg(long)]
+        bucket: String,
+        #[arg(long, default_value = "rw")]
+        perms: String,
+        #[arg(long, default_value = "365d")]
+        expires: String,
+    },
+    Revoke {
+        id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DevCmd {
+    Up {
+        #[arg(long)]
+        processes: bool,
+        #[arg(long)]
+        vms: bool,
+        #[arg(long, default_value_t = 0)]
+        nodes: u32,
+        #[arg(long, default_value = "2+1")]
+        layout: String,
+        #[arg(long)]
+        no_token: bool,
+        #[arg(long)]
+        fast_raft: bool,
+        #[arg(long, default_value_t = 2)]
+        disks_per_node: u32,
+    },
+    Down {
+        #[arg(long)]
+        wipe: bool,
+    },
+    Status,
+    Logs {
+        #[arg(long)]
+        node: Option<String>,
+        #[arg(long, default_value_t = 40)]
+        lines: usize,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TestCmd {
+    /// up, AzDrive profile, metadata-repo profile, multipart, token server, aws s3api, rclone, down.
+    E2e {
+        #[arg(long)]
+        processes: bool,
+        #[arg(long)]
+        vms: bool,
+        /// Run against an already running environment (no up/down).
+        #[arg(long)]
+        no_up: bool,
+        /// Keep the environment running afterwards.
+        #[arg(long)]
+        keep: bool,
+        /// Only these suites (azdrive, metadata, multipart, token, aws, rclone).
+        #[arg(long)]
+        only: Vec<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BuildCmd {
+    /// Download every pinned input into the cache (vendored crates, kernel, Limine, Zig, sqld, Debian).
+    Fetch {
+        #[arg(long)]
+        only: Option<String>,
+        /// Also mirror the cache into the build-cache bucket.
+        #[arg(long)]
+        sync: bool,
+    },
+}
+
+pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
+    // `azctl ctl <command>` and `azctl <command>` are the same (any number of leading `ctl`).
+    let args: Vec<String> = args.into_iter().skip_while(|a| a == "ctl").collect();
+    let mut argv = vec!["azctl".to_string()];
+    argv.extend(args);
+    let cli = Cli::parse_from(argv);
+    run(cli.cmd, cli.env, cli.yes).await
+}
+
+fn env_of(cfg: &CtlConfig, env: &Option<String>) -> String {
+    env.clone().unwrap_or_else(|| cfg.env.clone())
+}
+
+async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
+    let cfg = CtlConfig::load()?;
+    match cmd {
+        Cmd::Init { non_interactive } => {
+            config::init_interactive(env, non_interactive).await?;
+        }
+        Cmd::Config { cmd } => match cmd {
+            ConfigCmd::Show => {
+                println!("{}", toml::to_string_pretty(&cfg)?);
+                println!("# keychain: {}", keychain::describe());
+            }
+            ConfigCmd::Set { key, value } => {
+                let mut c = cfg;
+                c.set(&key, &value)?;
+                c.save()?;
+                println!("set {key}");
+            }
+        },
+        Cmd::Schema {
+            cmd: SchemaCmd::Apply,
+        } => {
+            let e = env_of(&cfg, &env);
+            let ctl = Ctl::connect(&cfg, &e)?;
+            let n = ctl.apply_schema().await?;
+            println!("applied {n} statements to {} ({e})", ctl.url);
+        }
+        Cmd::Block { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = Ctl::connect(&cfg, &e)?;
+            match cmd {
+                BlockCmd::Create {
+                    name,
+                    endpoint,
+                    layout,
+                    backend,
+                } => {
+                    let (k, m) = control::parse_layout(&layout)?;
+                    if e == "live"
+                        && !config::confirm(
+                            &format!("create block {name} ({k}+{m}) in LIVE?"),
+                            yes,
+                        )?
+                    {
+                        return Ok(1);
+                    }
+                    let (b, _) = ctl.block_create(&name, &endpoint, k, m, &backend).await?;
+                    let master = ctl.token_master()?;
+                    let epochs = ctl.block_secrets_rotate(&b, &master).await?;
+                    println!(
+                        "block {} id {} layout {k}+{m} endpoint {} secrets {:?}",
+                        b.name, b.id, b.endpoint, epochs
+                    );
+                }
+                BlockCmd::List => {
+                    for b in ctl.blocks().await? {
+                        println!(
+                            "{:<6} id {:<3} {}+{} {:<10} {}",
+                            b.name, b.id, b.k, b.m, b.backend, b.endpoint
+                        );
+                    }
+                }
+                BlockCmd::SecretRotate { block } => {
+                    let b = ctl.block_by_name(&block).await?;
+                    let master = ctl.token_master()?;
+                    let epochs = ctl.block_secrets_rotate(&b, &master).await?;
+                    println!("sealed epochs {epochs:?} for {}", b.name);
+                }
+            }
+        }
+        Cmd::Node { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = Ctl::connect(&cfg, &e)?;
+            match cmd {
+                NodeCmd::Add {
+                    block,
+                    slot,
+                    name,
+                    cluster_addr,
+                    public_url,
+                    ipv4,
+                    ipv6,
+                    out,
+                    control_url,
+                    data_dir,
+                    token,
+                } => {
+                    let b = ctl.block_by_name(&block).await?;
+                    let key = ctl.block_key(&block)?;
+                    let (node, toml) = ctl
+                        .node_add(
+                            &b,
+                            &key,
+                            slot,
+                            &name,
+                            &cluster_addr,
+                            &public_url,
+                            ipv4.as_deref(),
+                            ipv6.as_deref(),
+                            token,
+                            Default::default(),
+                            data_dir,
+                            control_url,
+                            Default::default(),
+                        )
+                        .await?;
+                    let path = out.unwrap_or_else(|| format!("node-{name}.toml"));
+                    std::fs::write(&path, toml.to_toml())?;
+                    println!("node {} id {} slot {} -> {path} (keep it secret: it holds the seed and the Turso token)", node.name, node.id, node.slot);
+                }
+                NodeCmd::List => {
+                    let statuses = ctl.statuses().await?;
+                    for n in ctl.nodes(None).await? {
+                        let st = statuses.iter().find(|s| s.node_id == n.id);
+                        println!(
+                            "{:<4} id {:<3} block {:<3} slot {} {:<22} {:<28} release {:<8} ready {} seen {}",
+                            n.name,
+                            n.id,
+                            n.block_id,
+                            n.slot,
+                            n.cluster_addr,
+                            n.public_url,
+                            st.and_then(|s| s.release.clone()).unwrap_or("-".into()),
+                            st.map(|s| s.ready).unwrap_or(false),
+                            st.and_then(|s| s.reported_at).map(|t| crate::util::human_secs(crate::util::now() - t) + " ago").unwrap_or("never".into())
+                        );
+                    }
+                }
+            }
+        }
+        Cmd::Bucket { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = Ctl::connect(&cfg, &e)?;
+            match cmd {
+                BucketCmd::Create {
+                    name,
+                    block,
+                    quota,
+                    canary,
+                    retention_days,
+                } => {
+                    let b = ctl.block_by_name(&block).await?;
+                    let bu = ctl
+                        .bucket_create(
+                            &name,
+                            &b,
+                            control::parse_size(&quota)?,
+                            canary,
+                            retention_days,
+                        )
+                        .await?;
+                    println!(
+                        "bucket {} on block {} quota {} canary {}",
+                        bu.name,
+                        b.name,
+                        crate::util::human_bytes(bu.quota_bytes as u64),
+                        bu.canary
+                    );
+                }
+                BucketCmd::List { block } => {
+                    let bid = match block {
+                        Some(b) => Some(ctl.block_by_name(&b).await?.id),
+                        None => None,
+                    };
+                    for b in ctl.buckets(bid).await? {
+                        println!(
+                            "{:<30} block {:<3} quota {:<10} ro {} canary {} retention {}d{}",
+                            b.name,
+                            b.block_id,
+                            crate::util::human_bytes(b.quota_bytes as u64),
+                            b.read_only,
+                            b.canary,
+                            b.retention_days,
+                            b.deleted_at.map(|_| " DELETED").unwrap_or("")
+                        );
+                    }
+                }
+                BucketCmd::Set {
+                    name,
+                    read_only,
+                    canary,
+                    quota,
+                    retention_days,
+                } => {
+                    let q = quota.map(|q| control::parse_size(&q)).transpose()?;
+                    ctl.bucket_set(&name, read_only, canary, q, retention_days)
+                        .await?;
+                    println!("updated {name}");
+                }
+                BucketCmd::Delete { name } => {
+                    if !config::confirm(
+                        &format!("mark bucket {name} deleted (purged after 30 days)?"),
+                        yes,
+                    )? {
+                        return Ok(1);
+                    }
+                    ctl.bucket_delete(&name).await?;
+                    println!("bucket {name} marked deleted");
+                }
+            }
+        }
+        Cmd::Key { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = Ctl::connect(&cfg, &e)?;
+            match cmd {
+                KeyCmd::Create {
+                    bucket,
+                    perms,
+                    expires,
+                } => {
+                    let bu = ctl
+                        .buckets(None)
+                        .await?
+                        .into_iter()
+                        .find(|b| b.name == bucket)
+                        .ok_or_else(|| anyhow::anyhow!("no bucket {bucket}"))?;
+                    let b = ctl
+                        .blocks()
+                        .await?
+                        .into_iter()
+                        .find(|b| b.id == bu.block_id)
+                        .ok_or_else(|| anyhow::anyhow!("block gone"))?;
+                    let p = azlin_proto::creds::Perms::parse(&perms)
+                        .ok_or_else(|| anyhow::anyhow!("perms rw|ro"))?;
+                    let secs = azlin_proto::time::parse_duration_secs(&expires)
+                        .ok_or_else(|| anyhow::anyhow!("bad duration"))?;
+                    let (akid, secret) = ctl.key_create(&bu, &b, p, secs).await?;
+                    println!("access_key_id={akid}\nsecret_access_key={secret}\n(shown once; nodes accept it after their next poll)");
+                }
+                KeyCmd::Revoke { id } => {
+                    ctl.key_revoke(&id).await?;
+                    println!("revoked {id}");
+                }
+            }
+        }
+        Cmd::Creds {
+            bucket,
+            drive,
+            perms,
+        } => {
+            let e = env_of(&cfg, &env);
+            let (ctl, block_id) = if dev::dev_json_path().exists() && env.is_none() {
+                let d = dev::load_dev()?;
+                (dev::dev_ctl(&d), d.block_id)
+            } else {
+                let ctl = Ctl::connect(&cfg, &e)?;
+                let bu = ctl
+                    .buckets(None)
+                    .await?
+                    .into_iter()
+                    .find(|b| b.name == bucket)
+                    .ok_or_else(|| anyhow::anyhow!("no bucket {bucket}"))?;
+                (ctl, bu.block_id)
+            };
+            let master = ctl.token_master()?;
+            let p = azlin_proto::creds::Perms::parse(&perms)
+                .ok_or_else(|| anyhow::anyhow!("perms rw|ro"))?;
+            let c = ctl.issue_creds(
+                &master,
+                block_id as u32,
+                &bucket,
+                &drive,
+                p,
+                Some("ctl".into()),
+            );
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &serde_json::json!({"access_key_id": c.access_key_id, "secret_access_key": c.secret_access_key, "session_token": c.session_token, "expires_at": azlin_proto::time::rfc3339(c.expires_at)})
+                )?
+            );
+        }
+        Cmd::Dev { cmd } => match cmd {
+            DevCmd::Up {
+                processes,
+                vms,
+                nodes,
+                layout,
+                no_token,
+                fast_raft,
+                disks_per_node,
+            } => {
+                dev::up(dev::UpOpts {
+                    processes: processes || !vms,
+                    nodes,
+                    layout,
+                    no_token,
+                    fast_raft,
+                    disks_per_node,
+                    extra_node_args: vec![],
+                })
+                .await?;
+            }
+            DevCmd::Down { wipe } => dev::down(wipe).await?,
+            DevCmd::Status => dev::status().await?,
+            DevCmd::Logs { node, lines } => dev::logs(node.as_deref(), lines)?,
+        },
+        Cmd::Test { cmd } => match cmd {
+            TestCmd::E2e {
+                processes,
+                vms,
+                no_up,
+                keep,
+                only,
+            } => {
+                return test_e2e(processes || !vms, no_up, keep, only).await;
+            }
+        },
+        Cmd::Build {
+            cmd,
+            all,
+            host,
+            image_binaries,
+            kernels,
+            images,
+            offline,
+            release,
+            target,
+        } => match cmd {
+            Some(BuildCmd::Fetch { only, sync }) => build::fetch(only.as_deref(), sync).await?,
+            None => {
+                build::build(build::BuildOpts {
+                    all,
+                    host,
+                    image_binaries,
+                    kernels,
+                    images,
+                    offline,
+                    targets: target,
+                    release,
+                })
+                .await?
+            }
+        },
+        Cmd::Revoke { drive, member } => {
+            let e = env_of(&cfg, &env);
+            let ctl = Ctl::connect(&cfg, &e)?;
+            ctl.revoke(&drive, member.as_deref()).await?;
+            println!(
+                "revoked {drive}{}",
+                member.map(|m| format!(" member {m}")).unwrap_or_default()
+            );
+        }
+        Cmd::Jwt {
+            access,
+            expires,
+            sub,
+            dev: use_dev,
+        } => {
+            let e = if use_dev {
+                dev::DEV_ENV.to_string()
+            } else {
+                env_of(&cfg, &env)
+            };
+            if use_dev {
+                dev::dev_secret_env_public();
+            }
+            let seed = control::jwt_seed(&e)
+                .ok_or_else(|| anyhow::anyhow!("no jwt-seed for env {e}: run `azctl init`"))?;
+            let secs = azlin_proto::time::parse_duration_secs(&expires)
+                .ok_or_else(|| anyhow::anyhow!("bad duration"))?;
+            println!(
+                "{}",
+                control::mint_jwt(&seed, &access, crate::util::now() + secs, sub.as_deref())
+            );
+        }
+        Cmd::NodeConfig { key, value } => {
+            let e = env_of(&cfg, &env);
+            let ctl = Ctl::connect(&cfg, &e)?;
+            ctl.node_config_set(&key, &value).await?;
+            println!("node_config {key} = {value}");
+        }
+    }
+    Ok(0)
+}
+
+async fn test_e2e(
+    processes: bool,
+    no_up: bool,
+    keep: bool,
+    only: Vec<String>,
+) -> anyhow::Result<i32> {
+    anyhow::ensure!(processes, "only --processes exists until M1");
+    let started_here = !no_up && !dev::dev_json_path().exists();
+    if started_here {
+        dev::up(dev::UpOpts {
+            processes: true,
+            nodes: 0,
+            layout: "2+1".into(),
+            no_token: false,
+            fast_raft: true,
+            disks_per_node: 2,
+            extra_node_args: vec![],
+        })
+        .await?;
+    }
+    let d = dev::load_dev()?;
+    let creds = dev::dev_creds(&d, &d.test_bucket, "d_e2e", azlin_proto::creds::Perms::Rw)?;
+    let t = testing::Target {
+        endpoint: d.endpoint.clone(),
+        nodes: d
+            .nodes
+            .iter()
+            .map(|n| format!("http://127.0.0.1:{}", n.s3))
+            .collect(),
+        bucket: d.test_bucket.clone(),
+        client: azlin_proto::s3req::S3Client::new(&d.endpoint, &d.test_bucket, &creds),
+        http: testing::http_client(),
+        now: crate::util::now,
+        token_url: Some(d.token_url.clone()),
+        admin: d
+            .nodes
+            .iter()
+            .map(|n| {
+                (
+                    format!("http://127.0.0.1:{}", n.admin),
+                    n.admin_token.clone(),
+                )
+            })
+            .collect(),
+    };
+    let want = |name: &str| only.is_empty() || only.iter().any(|o| o == name);
+    let mut suites = Vec::new();
+    println!("== e2e against {} ({} nodes)", t.endpoint, t.nodes.len());
+    if want("azdrive") {
+        suites.push(testing::e2e::azdrive_profile(&t).await);
+    }
+    if want("metadata") {
+        suites.push(testing::e2e::metadata_repo_profile(&t).await);
+    }
+    if want("multipart") {
+        suites.push(testing::e2e::multipart_profile(&t).await);
+    }
+    if want("token") {
+        if let Some(u) = &t.token_url {
+            suites.push(testing::e2e::token_flow(&t, u).await);
+        }
+    }
+    if want("aws") {
+        suites.push(testing::e2e::aws_cli(&t).await);
+    }
+    if want("rclone") {
+        suites.push(testing::e2e::rclone(&t).await);
+    }
+    let code = testing::summary(&suites);
+    if started_here && !keep {
+        dev::down(true).await?;
+    }
+    Ok(code)
+}

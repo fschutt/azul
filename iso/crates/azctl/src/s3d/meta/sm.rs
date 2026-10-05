@@ -1,0 +1,302 @@
+//! openraft's `RaftStateMachine` over `MetaDb`: apply in log order, snapshots by `VACUUM INTO`,
+//! streamed as files (§4.4). A node with a lost `meta.db` rejoins by installing one.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use azlin_proto::raft::{RaftRequest, RaftResponse};
+use openraft::storage::{RaftSnapshotBuilder, RaftStateMachine, Snapshot, SnapshotMeta};
+use openraft::{EntryPayload, LogId, StorageError, StorageIOError, StoredMembership};
+use rusqlite::params;
+
+use super::db::MetaDb;
+use crate::s3d::raft::TypeConfig;
+
+type Entry = openraft::Entry<TypeConfig>;
+
+#[derive(Clone)]
+pub struct StateMachine {
+    pub db: Arc<Mutex<MetaDb>>,
+    pub db_path: PathBuf,
+    pub snap_dir: PathBuf,
+}
+
+fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
+    std::io::Error::other(e.to_string())
+}
+
+fn enc<T: serde::Serialize>(v: &T) -> Vec<u8> {
+    postcard::to_allocvec(v).expect("postcard")
+}
+
+fn dec<T: for<'a> serde::Deserialize<'a>>(b: &[u8]) -> std::io::Result<T> {
+    postcard::from_bytes(b).map_err(io_err)
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct SnapInfo {
+    meta: SnapshotMeta<u64, openraft::BasicNode>,
+    file: String,
+}
+
+impl StateMachine {
+    pub fn open(db_path: &Path, snap_dir: &Path) -> std::io::Result<StateMachine> {
+        let db = MetaDb::open(db_path).map_err(io_err)?;
+        std::fs::create_dir_all(snap_dir)?;
+        Ok(StateMachine {
+            db: Arc::new(Mutex::new(db)),
+            db_path: db_path.to_path_buf(),
+            snap_dir: snap_dir.to_path_buf(),
+        })
+    }
+
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, MetaDb> {
+        self.db.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    async fn blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&MetaDb) -> std::io::Result<T> + Send + 'static,
+    ) -> std::io::Result<T> {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let d = db.lock().unwrap_or_else(|p| p.into_inner());
+            f(&d)
+        })
+        .await
+        .map_err(io_err)?
+    }
+
+    fn read_applied(
+        db: &MetaDb,
+    ) -> std::io::Result<(
+        Option<LogId<u64>>,
+        StoredMembership<u64, openraft::BasicNode>,
+    )> {
+        let applied = db
+            .meta_get("last_applied")
+            .map_err(io_err)?
+            .map(|b| dec::<Option<LogId<u64>>>(&b))
+            .transpose()?
+            .flatten();
+        let membership = db
+            .meta_get("membership")
+            .map_err(io_err)?
+            .map(|b| dec::<StoredMembership<u64, openraft::BasicNode>>(&b))
+            .transpose()?
+            .unwrap_or_default();
+        Ok((applied, membership))
+    }
+
+    pub fn last_applied(&self) -> Option<LogId<u64>> {
+        Self::read_applied(&self.lock()).ok().and_then(|(a, _)| a)
+    }
+
+    fn snapshot_info(&self) -> std::io::Result<Option<SnapInfo>> {
+        let p = self.snap_dir.join("current.json");
+        if !p.exists() {
+            return Ok(None);
+        }
+        let info: SnapInfo = serde_json::from_slice(&std::fs::read(p)?).map_err(io_err)?;
+        if !self.snap_dir.join(&info.file).exists() {
+            return Ok(None);
+        }
+        Ok(Some(info))
+    }
+}
+
+impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
+    async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<u64>> {
+        let me = self.clone();
+        let info = self
+            .blocking(move |db| {
+                let (last_log_id, last_membership) = StateMachine::read_applied(db)?;
+                let snapshot_id = match &last_log_id {
+                    Some(l) => format!("{}-{}", l.leader_id, l.index),
+                    None => "empty".into(),
+                };
+                let file = format!("snap-{snapshot_id}.db");
+                let path = me.snap_dir.join(&file);
+                db.vacuum_into(&path).map_err(io_err)?;
+                let info = SnapInfo {
+                    meta: SnapshotMeta {
+                        last_log_id,
+                        last_membership,
+                        snapshot_id,
+                    },
+                    file,
+                };
+                std::fs::write(
+                    me.snap_dir.join("current.json"),
+                    serde_json::to_vec(&info).map_err(io_err)?,
+                )?;
+                // keep only the current snapshot file
+                for e in std::fs::read_dir(&me.snap_dir)?.flatten() {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    if n.starts_with("snap-") && n != info.file {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+                Ok(info)
+            })
+            .await
+            .map_err(|e| StorageIOError::write_snapshot(None, &e))?;
+        let file = tokio::fs::File::open(self.snap_dir.join(&info.file))
+            .await
+            .map_err(|e| StorageIOError::read_snapshot(None, &e))?;
+        Ok(Snapshot {
+            meta: info.meta,
+            snapshot: Box::new(file),
+        })
+    }
+}
+
+impl RaftStateMachine<TypeConfig> for StateMachine {
+    type SnapshotBuilder = Self;
+
+    async fn applied_state(
+        &mut self,
+    ) -> Result<
+        (
+            Option<LogId<u64>>,
+            StoredMembership<u64, openraft::BasicNode>,
+        ),
+        StorageError<u64>,
+    > {
+        self.blocking(StateMachine::read_applied)
+            .await
+            .map_err(|e| StorageIOError::read_state_machine(&e).into())
+    }
+
+    async fn apply<I>(&mut self, entries: I) -> Result<Vec<RaftResponse>, StorageError<u64>>
+    where
+        I: IntoIterator<Item = Entry> + Send,
+        I::IntoIter: Send,
+    {
+        let entries: Vec<Entry> = entries.into_iter().collect();
+        self.blocking(move |db| {
+            let mut out = Vec::with_capacity(entries.len());
+            for e in entries {
+                let tx = db.conn.unchecked_transaction().map_err(io_err)?;
+                let resp = match &e.payload {
+                    EntryPayload::Blank => RaftResponse::Ok,
+                    EntryPayload::Normal(req) => match MetaDb::apply(&tx, e.log_id.index, req) {
+                        Ok(r) => r,
+                        Err(err) => {
+                            log::error!(target: "azlin::apply", "apply failed at {}: {err} ({})", e.log_id, short(req));
+                            RaftResponse::Error(err.to_string())
+                        }
+                    },
+                    EntryPayload::Membership(m) => {
+                        let sm = StoredMembership::new(Some(e.log_id), m.clone());
+                        tx.execute("insert or replace into sm_meta(key, value) values('membership', ?1)", params![enc(&sm)]).map_err(io_err)?;
+                        RaftResponse::Ok
+                    }
+                };
+                tx.execute("insert or replace into sm_meta(key, value) values('last_applied', ?1)", params![enc(&Some(e.log_id))]).map_err(io_err)?;
+                tx.commit().map_err(io_err)?;
+                out.push(resp);
+            }
+            Ok(out)
+        })
+        .await
+        .map_err(|e| StorageIOError::write_state_machine(&e).into())
+    }
+
+    async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
+        self.clone()
+    }
+
+    async fn begin_receiving_snapshot(
+        &mut self,
+    ) -> Result<Box<tokio::fs::File>, StorageError<u64>> {
+        let path = self.snap_dir.join("incoming.db");
+        let f = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .read(true)
+            .truncate(true)
+            .open(&path)
+            .await
+            .map_err(|e| StorageIOError::write_snapshot(None, &e))?;
+        Ok(Box::new(f))
+    }
+
+    async fn install_snapshot(
+        &mut self,
+        meta: &SnapshotMeta<u64, openraft::BasicNode>,
+        snapshot: Box<tokio::fs::File>,
+    ) -> Result<(), StorageError<u64>> {
+        drop(snapshot);
+        let me = self.clone();
+        let meta = meta.clone();
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let incoming = me.snap_dir.join("incoming.db");
+            let file = format!("snap-{}.db", meta.snapshot_id);
+            let kept = me.snap_dir.join(&file);
+            std::fs::copy(&incoming, &kept)?;
+            // Replace the state machine under the lock: close, swap, reopen.
+            let mut guard = me.db.lock().unwrap_or_else(|p| p.into_inner());
+            let placeholder = MetaDb::open_memory().map_err(io_err)?;
+            let old = std::mem::replace(&mut *guard, placeholder);
+            drop(old);
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", me.db_path.display()));
+            }
+            std::fs::rename(&incoming, &me.db_path)?;
+            let db = MetaDb::open(&me.db_path).map_err(io_err)?;
+            db.meta_set("last_applied", &enc(&meta.last_log_id))
+                .map_err(io_err)?;
+            db.meta_set("membership", &enc(&meta.last_membership))
+                .map_err(io_err)?;
+            *guard = db;
+            let info = SnapInfo {
+                meta: meta.clone(),
+                file,
+            };
+            std::fs::write(
+                me.snap_dir.join("current.json"),
+                serde_json::to_vec(&info).map_err(io_err)?,
+            )?;
+            log::info!(
+                "installed snapshot {} ({})",
+                meta.snapshot_id,
+                meta.last_log_id
+                    .as_ref()
+                    .map(|l| l.to_string())
+                    .unwrap_or_default()
+            );
+            Ok(())
+        })
+        .await
+        .map_err(|e| StorageIOError::write_snapshot(None, &io_err(e)))?
+        .map_err(|e| StorageIOError::write_snapshot(None, &e))?;
+        Ok(())
+    }
+
+    async fn get_current_snapshot(
+        &mut self,
+    ) -> Result<Option<Snapshot<TypeConfig>>, StorageError<u64>> {
+        let Some(info) = self
+            .snapshot_info()
+            .map_err(|e| StorageIOError::read_snapshot(None, &e))?
+        else {
+            return Ok(None);
+        };
+        let file = tokio::fs::File::open(self.snap_dir.join(&info.file))
+            .await
+            .map_err(|e| StorageIOError::read_snapshot(None, &e))?;
+        Ok(Some(Snapshot {
+            meta: info.meta,
+            snapshot: Box::new(file),
+        }))
+    }
+}
+
+fn short(req: &RaftRequest) -> String {
+    match req {
+        RaftRequest::Put { bucket, key, .. } => format!("Put {bucket}/{key}"),
+        RaftRequest::Delete { bucket, key, .. } => format!("Delete {bucket}/{key}"),
+        other => format!("{:?}", std::mem::discriminant(other)),
+    }
+}

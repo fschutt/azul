@@ -1,0 +1,566 @@
+//! `azctl build` (D59, D60): the one build entry point. Rust binaries build natively (`cargo zigbuild` for
+//! the musl image targets); kernels and images run `image/build.sh`, natively on Linux or inside the
+//! pinned Debian container on macOS. `build fetch` fills the input cache; `--offline` builds from it.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+
+use super::config::CtlConfig;
+
+/// Pinned inputs (§8.4), by version and SHA-256. Checked and bumped by the weekly job.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Input {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub file: &'static str,
+}
+
+pub const INPUTS: &[Input] = &[
+    Input {
+        name: "kernel",
+        version: "7.2.9",
+        url: "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.9.tar.xz",
+        sha256: "b4c5dfbe51a364a6c7f03869200f88c8e1f77403539005f14b7fc6bc91b8d8ba",
+        file: "linux-7.2.9.tar.xz",
+    },
+    Input {
+        name: "limine",
+        version: "12.9.2",
+        url: "https://github.com/limine-bootloader/limine/releases/download/v12.9.2/limine-12.9.2.tar.gz",
+        sha256: "416bfd0368a66044bed0060415752377e11b7513190a1b2c62f865f652a5ac9e",
+        file: "limine-12.9.2.tar.gz",
+    },
+    Input {
+        name: "zig",
+        version: "0.17.0",
+        url: "https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz",
+        sha256: "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026",
+        file: "zig-x86_64-linux-0.17.0.tar.xz",
+    },
+    Input {
+        name: "sqld",
+        version: "0.24.32",
+        url: "https://github.com/tursodatabase/libsql/releases/download/libsql-server-v0.24.32/libsql-server-x86_64-unknown-linux-gnu.tar.xz",
+        sha256: "71720fc8648c19efef416efebd47145ef59b62e198770533530a858e1336879f",
+        file: "libsql-server-x86_64-unknown-linux-gnu.tar.xz",
+    },
+];
+
+pub const DEBIAN_IMAGE: &str = "debian:trixie-20260918-slim";
+pub const RUST_VERSION: &str = "1.99.0";
+pub const ZIGBUILD_VERSION: &str = "0.23.4";
+
+pub fn cache_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("AZLIN_BUILD_CACHE") {
+        return PathBuf::from(d);
+    }
+    if let Ok(cfg) = CtlConfig::load() {
+        if let Some(d) = cfg.build.cache_dir {
+            return PathBuf::from(d);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home)
+        .join(".cache")
+        .join("azlin")
+        .join("build")
+}
+
+pub fn iso_dir() -> anyhow::Result<PathBuf> {
+    super::dev::workspace_root()
+        .map(|r| r.join("iso"))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "run inside the repository (iso/PLAN.md not found above the current directory)"
+            )
+        })
+}
+
+pub fn out_dir() -> anyhow::Result<PathBuf> {
+    Ok(iso_dir()?.join("out"))
+}
+
+fn sha256_file(p: &Path) -> anyhow::Result<String> {
+    use sha2::Digest;
+    use std::io::Read;
+    let mut f = std::fs::File::open(p)?;
+    let mut h = sha2::Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(azlin_proto::hex(&h.finalize()))
+}
+
+/// Downloads every pinned input into the cache (and verifies what is already there).
+pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> {
+    let dir = cache_dir();
+    std::fs::create_dir_all(&dir)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(1800))
+        .build()?;
+    for i in INPUTS
+        .iter()
+        .filter(|i| only.map(|o| o == i.name).unwrap_or(true))
+    {
+        let p = dir.join(i.file);
+        if p.exists() && sha256_file(&p)? == i.sha256 {
+            println!("{:<8} {:<10} cached   {}", i.name, i.version, p.display());
+            continue;
+        }
+        println!("{:<8} {:<10} fetching {}", i.name, i.version, i.url);
+        let bytes = client
+            .get(i.url)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let got = azlin_proto::hex(&azlin_proto::sha256(&bytes));
+        anyhow::ensure!(
+            got == i.sha256,
+            "{}: SHA-256 mismatch: expected {} got {got}",
+            i.name,
+            i.sha256
+        );
+        std::fs::write(&p, &bytes)?;
+    }
+    // vendored crates
+    let vendor = dir.join("vendor");
+    if only.map(|o| o == "crates").unwrap_or(true) {
+        println!("crates   vendoring into {}", vendor.display());
+        let st = Command::new("cargo")
+            .args(["vendor", "--locked", "--versioned-dirs"])
+            .arg(&vendor)
+            .current_dir(iso_dir()?)
+            .status()?;
+        anyhow::ensure!(st.success(), "cargo vendor failed");
+    }
+    if only.map(|o| o == "image").unwrap_or(true) {
+        if let Some(rt) = container_runtime() {
+            let oci = dir.join("debian-build-image.tar");
+            if !oci.exists() {
+                println!("image    saving {DEBIAN_IMAGE} as an OCI archive");
+                let _ = Command::new(&rt).args(["pull", DEBIAN_IMAGE]).status();
+                let _ = Command::new(&rt)
+                    .args(["save", "-o"])
+                    .arg(&oci)
+                    .arg(DEBIAN_IMAGE)
+                    .status();
+            }
+        } else {
+            println!("image    no container runtime: the Debian build image is not cached (fine on Linux)");
+        }
+    }
+    if sync_bucket {
+        sync_cache_bucket(&dir).await?;
+    }
+    println!("input cache: {}", dir.display());
+    Ok(())
+}
+
+/// Mirrors the cache into the `azlin-build-cache` bucket (our storage / R2; MinIO in tests).
+pub async fn sync_cache_bucket(dir: &Path) -> anyhow::Result<()> {
+    let cfg = CtlConfig::load()?;
+    let Some(bucket) = cfg.build.cache_bucket.clone() else {
+        println!("no build.cache_bucket configured: skipping the bucket sync");
+        return Ok(());
+    };
+    let endpoint = cfg
+        .build
+        .cache_endpoint
+        .clone()
+        .or_else(|| std::env::var("AZLIN_CACHE_ENDPOINT").ok())
+        .ok_or_else(|| anyhow::anyhow!("build.cache_endpoint"))?;
+    let akid = std::env::var("AZLIN_CACHE_ACCESS_KEY").or_else(|_| {
+        super::keychain::get("build/cache-access-key").ok_or(std::env::VarError::NotPresent)
+    })?;
+    let secret = std::env::var("AZLIN_CACHE_SECRET_KEY").or_else(|_| {
+        super::keychain::get("build/cache-secret-key").ok_or(std::env::VarError::NotPresent)
+    })?;
+    let s3 = azlin_proto::s3req::S3Client::with_static_keys(&endpoint, &bucket, &akid, &secret);
+    let http = reqwest::Client::new();
+    for i in INPUTS {
+        let p = dir.join(i.file);
+        if !p.exists() {
+            continue;
+        }
+        let key = format!("inputs/{}", i.file);
+        let head = super::testing::send(&http, s3.head_object(crate::util::now(), &key)).await?;
+        if head.0 == 200 {
+            continue;
+        }
+        let body = std::fs::read(&p)?;
+        let r = super::testing::send(
+            &http,
+            s3.put_object(
+                crate::util::now(),
+                &key,
+                body,
+                "application/octet-stream",
+                vec![],
+            ),
+        )
+        .await?;
+        anyhow::ensure!(r.0 == 200, "upload {key}: http {}", r.0);
+        println!("synced {key}");
+    }
+    Ok(())
+}
+
+pub fn container_runtime() -> Option<String> {
+    if let Ok(cfg) = CtlConfig::load() {
+        if let Some(r) = cfg.build.container_runtime {
+            return Some(r);
+        }
+    }
+    ["docker", "podman", "nerdctl"]
+        .iter()
+        .find(|b| which(b))
+        .map(|s| s.to_string())
+}
+
+fn which(bin: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone)]
+pub struct BuildOpts {
+    pub all: bool,
+    pub host: bool,
+    pub image_binaries: bool,
+    pub kernels: bool,
+    pub images: bool,
+    pub offline: bool,
+    pub targets: Vec<String>,
+    pub release: bool,
+}
+
+/// `SOURCE_DATE_EPOCH` for reproducibility: the commit time of HEAD (D59).
+pub fn source_date_epoch(iso: &Path) -> i64 {
+    std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| {
+            Command::new("git")
+                .args(["log", "-1", "--format=%ct"])
+                .current_dir(iso)
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+pub fn git_commit(iso: &Path) -> String {
+    Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(iso)
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
+    let iso = iso_dir()?;
+    let out = out_dir()?;
+    std::fs::create_dir_all(&out)?;
+    let sde = source_date_epoch(&iso);
+    let all = o.all || (!o.host && !o.image_binaries && !o.kernels && !o.images);
+    let cache = cache_dir();
+    let mut env: Vec<(String, String)> = vec![
+        ("SOURCE_DATE_EPOCH".into(), sde.to_string()),
+        ("CARGO_INCREMENTAL".into(), "0".into()),
+        (
+            "RUSTFLAGS".into(),
+            format!(
+                "--remap-path-prefix={}=/src --remap-path-prefix={}=/cargo",
+                iso.display(),
+                std::env::var("CARGO_HOME").unwrap_or_else(|_| format!(
+                    "{}/.cargo",
+                    std::env::var("HOME").unwrap_or_default()
+                ))
+            ),
+        ),
+    ];
+    if o.offline {
+        let vendor = cache.join("vendor");
+        anyhow::ensure!(
+            vendor.exists(),
+            "offline build needs the vendored crates: run `azctl build fetch` first"
+        );
+        let cfg = iso.join(".cargo").join("offline.toml");
+        std::fs::write(&cfg, format!("[source.crates-io]\nreplace-with = \"vendored\"\n[source.vendored]\ndirectory = \"{}\"\n[net]\noffline = true\n", vendor.display()))?;
+        env.push(("CARGO_NET_OFFLINE".into(), "true".into()));
+        env.push(("AZLIN_OFFLINE".into(), "1".into()));
+    }
+    let profile = if o.release || all { "release" } else { "dev" };
+    if all || o.host {
+        println!("== host binaries ({profile})");
+        let mut cmd = Command::new("cargo");
+        cmd.args(["build", "-p", "azctl", "--features", "dev"]);
+        if profile == "release" {
+            cmd.arg("--release");
+        }
+        if o.offline {
+            cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
+        }
+        run(&mut cmd, &iso, &env)?;
+        let bin = iso.join("target").join(profile).join("azctl");
+        let suffix = host_suffix();
+        std::fs::copy(&bin, out.join(format!("azctl-host-dev-{suffix}")))?;
+        let mut cmd = Command::new("cargo");
+        cmd.args(["build", "-p", "azctl", "--features", "host"]);
+        if profile == "release" {
+            cmd.arg("--release");
+        }
+        if o.offline {
+            cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
+        }
+        run(&mut cmd, &iso, &env)?;
+        std::fs::copy(&bin, out.join(format!("azctl-host-{suffix}")))?;
+    }
+    if all || o.image_binaries {
+        println!("== image binaries (musl, static)");
+        let zig = ensure_zig(&cache)?;
+        let mut path = format!(
+            "{}:{}",
+            zig.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        if let Some(cargo_home) = std::env::var_os("CARGO_HOME")
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo").into()))
+        {
+            path = format!("{}/bin:{path}", PathBuf::from(cargo_home).display());
+        }
+        let mut env2 = env.clone();
+        env2.push(("PATH".into(), path));
+        if !which_in("cargo-zigbuild", &env2) {
+            println!("installing cargo-zigbuild {ZIGBUILD_VERSION}");
+            let mut cmd = Command::new("cargo");
+            cmd.args([
+                "install",
+                "cargo-zigbuild",
+                "--version",
+                ZIGBUILD_VERSION,
+                "--locked",
+            ]);
+            run(&mut cmd, &iso, &env2)?;
+        }
+        for (target, arch) in [
+            ("x86_64-unknown-linux-musl", "x86_64"),
+            ("aarch64-unknown-linux-musl", "aarch64"),
+        ] {
+            if !o.targets.is_empty() && !o.targets.iter().any(|t| t == arch || t == target) {
+                continue;
+            }
+            let mut cmd = Command::new("cargo");
+            cmd.args(["zigbuild", "--release", "-p", "azctl", "--target", target]);
+            if o.offline {
+                cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
+            }
+            let mut env3 = env2.clone();
+            if let Some(url) = std::env::var("AZLIN_CONTROL_URL")
+                .ok()
+                .filter(|s| !s.is_empty())
+            {
+                env3.push(("AZLIN_CONTROL_URL".into(), url));
+            }
+            run(&mut cmd, &iso, &env3)?;
+            std::fs::copy(
+                iso.join("target")
+                    .join(target)
+                    .join("release")
+                    .join("azctl"),
+                out.join(format!("azctl-{arch}")),
+            )?;
+            println!("   {}", out.join(format!("azctl-{arch}")).display());
+        }
+    }
+    if all || o.kernels || o.images {
+        println!("== kernels and images");
+        let mut args = vec![];
+        if o.kernels && !o.images && !all {
+            args.push("kernels".to_string());
+        } else if o.images && !o.kernels && !all {
+            args.push("images".to_string());
+        } else {
+            args.push("all".to_string());
+        }
+        for t in &o.targets {
+            args.push(format!("--target={t}"));
+        }
+        run_image_build(&iso, &cache, &args, &env)?;
+    }
+    write_sums(&out, &iso, sde)?;
+    println!("done: {}", out.display());
+    Ok(())
+}
+
+fn host_suffix() -> &'static str {
+    match (std::env::consts::ARCH, std::env::consts::OS) {
+        ("x86_64", "linux") => "x86_64-linux",
+        ("aarch64", "linux") => "aarch64-linux",
+        ("aarch64", "macos") => "aarch64-darwin",
+        ("x86_64", "macos") => "x86_64-darwin",
+        _ => "unknown",
+    }
+}
+
+fn which_in(bin: &str, env: &[(String, String)]) -> bool {
+    let path = env
+        .iter()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    std::env::split_paths(&path).any(|d| d.join(bin).is_file())
+}
+
+/// Zig from the cache (extracted next to the tarball) or from the PATH.
+fn ensure_zig(cache: &Path) -> anyhow::Result<PathBuf> {
+    let dir = cache.join("zig-0.17.0");
+    if dir.join("zig").exists() {
+        return Ok(dir);
+    }
+    let tar = cache.join("zig-x86_64-linux-0.17.0.tar.xz");
+    if cfg!(target_os = "linux") && tar.exists() {
+        std::fs::create_dir_all(&dir)?;
+        let st = Command::new("tar")
+            .arg("-xf")
+            .arg(&tar)
+            .arg("-C")
+            .arg(&dir)
+            .arg("--strip-components=1")
+            .status()?;
+        anyhow::ensure!(st.success(), "extracting zig failed");
+        return Ok(dir);
+    }
+    if which("zig") {
+        return Ok(PathBuf::from("."));
+    }
+    anyhow::bail!(
+        "zig 0.17.0 not found: run `azctl build fetch` (Linux) or `brew install zig` (macOS)"
+    )
+}
+
+fn run(cmd: &mut Command, cwd: &Path, env: &[(String, String)]) -> anyhow::Result<()> {
+    cmd.current_dir(cwd);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let st = cmd.status()?;
+    anyhow::ensure!(st.success(), "command failed: {cmd:?}");
+    Ok(())
+}
+
+/// `image/build.sh` natively on Linux; inside the pinned Debian container elsewhere (D59).
+fn run_image_build(
+    iso: &Path,
+    cache: &Path,
+    args: &[String],
+    env: &[(String, String)],
+) -> anyhow::Result<()> {
+    let script = iso.join("image").join("build.sh");
+    if cfg!(target_os = "linux") && std::env::var("AZLIN_BUILD_IN_CONTAINER").is_err() {
+        let mut cmd = Command::new("bash");
+        cmd.arg(&script).args(args).env("AZLIN_BUILD_CACHE", cache);
+        return run(&mut cmd, iso, env);
+    }
+    let rt = container_runtime().ok_or_else(|| anyhow::anyhow!("kernels and images need a Linux container runtime on this OS (Docker, colima or OrbStack)"))?;
+    let image = "azlin-build:local";
+    let mut b = Command::new(&rt);
+    b.args(["build", "-t", image, "-f"])
+        .arg(iso.join("image").join("Dockerfile"))
+        .arg(iso.join("image"));
+    run(&mut b, iso, &[])?;
+    let mut cmd = Command::new(&rt);
+    cmd.args(["run", "--rm", "-v"])
+        .arg(format!("{}:/work/iso", iso.display()))
+        .arg("-v")
+        .arg(format!("{}:/root/.cache/azlin/build", cache.display()))
+        .arg("-e")
+        .arg("AZLIN_BUILD_IN_CONTAINER=1");
+    for (k, v) in env {
+        cmd.arg("-e").arg(format!("{k}={v}"));
+    }
+    cmd.arg(image)
+        .arg("bash")
+        .arg("/work/iso/image/build.sh")
+        .args(args);
+    run(&mut cmd, iso, &[])
+}
+
+/// `SHA256SUMS` over everything in `out/` (sorted, reproducible) and `manifest.json`.
+pub fn write_sums(out: &Path, iso: &Path, sde: i64) -> anyhow::Result<()> {
+    let mut entries = Vec::new();
+    let mut artifacts = Vec::new();
+    let mut names: Vec<_> = std::fs::read_dir(out)?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    for name in names {
+        if name.starts_with("SHA256SUMS") || name == "manifest.json" {
+            continue;
+        }
+        let p = out.join(&name);
+        if !p.is_file() {
+            continue;
+        }
+        let sha = sha256_file(&p)?;
+        entries.push(azlin_proto::release::SumEntry {
+            sha256: sha.clone(),
+            file: name.clone(),
+        });
+        artifacts.push(azlin_proto::release::Artifact {
+            file: name.clone(),
+            target: target_of(&name),
+            sha256: sha,
+            size: p.metadata()?.len(),
+        });
+    }
+    std::fs::write(
+        out.join("SHA256SUMS"),
+        azlin_proto::release::format_sums(&entries),
+    )?;
+    let manifest = azlin_proto::release::Manifest {
+        version: azlin_proto::version().into(),
+        commit: git_commit(iso),
+        built_at: crate::util::now(),
+        source_date_epoch: sde,
+        artifacts,
+        signer_key_id: None,
+    };
+    std::fs::write(
+        out.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest)?,
+    )?;
+    Ok(())
+}
+
+fn target_of(file: &str) -> String {
+    for t in ["qemu-arm64", "cloud-x86", "sx65"] {
+        if file.starts_with(t) {
+            return t.into();
+        }
+    }
+    if file.contains("aarch64") {
+        "aarch64".into()
+    } else if file.contains("x86_64") {
+        "x86_64".into()
+    } else {
+        "any".into()
+    }
+}

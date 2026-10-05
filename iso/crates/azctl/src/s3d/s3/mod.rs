@@ -1,0 +1,1113 @@
+//! The S3 API (§6) on top of the data path and the Raft metadata. Only what §6 lists; everything else
+//! is `NotImplemented` through s3s's defaults.
+
+pub mod auth;
+pub mod errors;
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use azlin_proto::errors::AzlinError;
+use azlin_proto::raft::{ObjectMeta, RaftRequest, RaftResponse, MAX_OBJECT_SIZE, MAX_PARTS};
+use bytes::Bytes;
+use futures::StreamExt;
+use s3s::dto::*;
+use s3s::{s3_error, S3Error, S3ErrorCode, S3Request, S3Response, S3Result, S3};
+
+use self::auth::{Caller, RequestId};
+use crate::s3d::{datapath, Node, NodeError};
+use crate::util::now;
+
+pub struct AzlinS3 {
+    pub node: Arc<Node>,
+}
+
+struct Ctx {
+    rid: String,
+    caller: Caller,
+    started: Instant,
+    op: &'static str,
+}
+
+impl AzlinS3 {
+    fn ctx<T>(&self, req: &S3Request<T>, op: &'static str) -> S3Result<Ctx> {
+        let rid = req
+            .extensions
+            .get::<RequestId>()
+            .map(|r| r.0.clone())
+            .unwrap_or_else(|| self.node.next_request_id());
+        let caller = req
+            .extensions
+            .get::<Caller>()
+            .cloned()
+            .ok_or_else(|| errors::plain(S3ErrorCode::AccessDenied, "no caller", &rid))?;
+        Ok(Ctx {
+            rid,
+            caller,
+            started: Instant::now(),
+            op,
+        })
+    }
+
+    fn done<T>(&self, cx: &Ctx, r: S3Result<S3Response<T>>) -> S3Result<S3Response<T>> {
+        let ms = cx.started.elapsed().as_millis() as u64;
+        match r {
+            Ok(mut resp) => {
+                if let Ok(v) = http::HeaderValue::from_str(&cx.rid) {
+                    resp.headers.insert("x-amz-request-id", v);
+                }
+                self.node.stats.record(cx.op, ms, false);
+                Ok(resp)
+            }
+            Err(e) => {
+                let is_client = e
+                    .status_code()
+                    .map(|s| s.is_client_error())
+                    .unwrap_or(matches!(
+                        e.code(),
+                        S3ErrorCode::NoSuchKey
+                            | S3ErrorCode::PreconditionFailed
+                            | S3ErrorCode::NotModified
+                    ));
+                self.node.stats.record(cx.op, ms, !is_client);
+                if !is_client {
+                    log::warn!(target: "azlin::request_error", "{} {} {}: {} ({})", cx.rid, cx.op, cx.caller.bucket, e.code().as_str(), e.message().unwrap_or(""));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn node_err(&self, cx: &Ctx, e: NodeError) -> S3Error {
+        errors::from_node(e, &self.node.alt_endpoints(), &cx.rid)
+    }
+
+    fn azlin(&self, cx: &Ctx, code: AzlinError, msg: &str) -> S3Error {
+        errors::azlin(code, msg, &self.node.alt_endpoints(), &cx.rid)
+    }
+
+    async fn propose(&self, cx: &Ctx, req: RaftRequest) -> S3Result<RaftResponse> {
+        self.node
+            .propose(req)
+            .await
+            .map_err(|e| self.node_err(cx, e))
+    }
+
+    fn body_stream(
+        body: Option<StreamingBlob>,
+    ) -> impl futures::Stream<Item = Result<Bytes, NodeError>> + Unpin {
+        let inner = body
+            .map(|b| b.boxed())
+            .unwrap_or_else(|| futures::stream::empty().boxed());
+        inner.map(|r| r.map_err(|e| NodeError::Body(e.to_string())))
+    }
+
+    fn quota_precheck(&self, cx: &Ctx, bucket: &str, incoming: u64) -> S3Result<()> {
+        let st = self.node.control.get();
+        let Some(b) = st.bucket(bucket) else {
+            return Ok(());
+        };
+        if b.quota_bytes <= 0 {
+            return Ok(());
+        }
+        let (used, _) = self.node.usage(bucket);
+        if used + incoming > b.quota_bytes as u64 {
+            return Err(self.azlin(cx, AzlinError::QuotaExceeded, "drive is full"));
+        }
+        Ok(())
+    }
+
+    fn written(&self, cx: &Ctx, r: RaftResponse) -> S3Result<(u64, String, i64, u64)> {
+        match r {
+            RaftResponse::Written {
+                version,
+                etag,
+                last_modified,
+                size,
+            } => Ok((version, etag, last_modified, size)),
+            RaftResponse::PreconditionFailed => Err(errors::with_azlin(
+                s3_error!(PreconditionFailed, "a newer version exists"),
+                AzlinError::NameConflict,
+                &[],
+                &cx.rid,
+            )),
+            RaftResponse::QuotaExceeded => {
+                Err(self.azlin(cx, AzlinError::QuotaExceeded, "drive is full"))
+            }
+            RaftResponse::NoSuchUpload => Err(errors::plain(
+                S3ErrorCode::NoSuchUpload,
+                "no such upload",
+                &cx.rid,
+            )),
+            RaftResponse::InvalidPart => Err(errors::plain(
+                S3ErrorCode::InvalidPart,
+                "one or more parts could not be found or do not match",
+                &cx.rid,
+            )),
+            RaftResponse::EntityTooSmall => Err(errors::plain(
+                S3ErrorCode::EntityTooSmall,
+                "each part except the last must be at least 5 MiB",
+                &cx.rid,
+            )),
+            RaftResponse::Error(m) => Err(self.azlin(cx, AzlinError::Internal, &m)),
+            other => Err(self.azlin(
+                cx,
+                AzlinError::Internal,
+                &format!("unexpected apply result {other:?}"),
+            )),
+        }
+    }
+
+    async fn head_meta(&self, cx: &Ctx, bucket: &str, key: &str) -> S3Result<ObjectMeta> {
+        let m = self
+            .node
+            .meta_get(bucket, key, false)
+            .await
+            .map_err(|e| self.node_err(cx, e))?;
+        m.ok_or_else(|| {
+            errors::plain(
+                S3ErrorCode::NoSuchKey,
+                "The specified key does not exist.",
+                &cx.rid,
+            )
+        })
+    }
+}
+
+fn etag_header(etag: &str) -> ETag {
+    ETag::Strong(etag.to_string())
+}
+
+fn ts(unix: i64) -> Timestamp {
+    Timestamp::from(std::time::UNIX_EPOCH + std::time::Duration::from_secs(unix.max(0) as u64))
+}
+
+fn unix_of(t: &Timestamp) -> i64 {
+    let odt: time::OffsetDateTime = t.clone().into();
+    odt.unix_timestamp()
+}
+
+fn cond_matches(cond: &ETagCondition, etag: &str) -> bool {
+    match cond.as_etag() {
+        None => true, // `*`
+        Some(e) => e.value() == etag,
+    }
+}
+
+/// Evaluates the read preconditions of GET / HEAD (RFC 7232 order as S3 applies it).
+fn check_read_conditions(
+    rid: &str,
+    meta: &ObjectMeta,
+    if_match: &Option<IfMatch>,
+    if_none_match: &Option<IfNoneMatch>,
+    if_modified_since: &Option<IfModifiedSince>,
+    if_unmodified_since: &Option<IfUnmodifiedSince>,
+) -> S3Result<()> {
+    if let Some(c) = if_match {
+        if !cond_matches(c, &meta.etag) {
+            return Err(errors::plain(
+                S3ErrorCode::PreconditionFailed,
+                "If-Match failed",
+                rid,
+            ));
+        }
+    }
+    if let Some(t) = if_unmodified_since {
+        if meta.created_at > unix_of(t) && if_match.is_none() {
+            return Err(errors::plain(
+                S3ErrorCode::PreconditionFailed,
+                "If-Unmodified-Since failed",
+                rid,
+            ));
+        }
+    }
+    if let Some(c) = if_none_match {
+        if cond_matches(c, &meta.etag) {
+            return Err(errors::plain(S3ErrorCode::NotModified, "", rid));
+        }
+    }
+    if let Some(t) = if_modified_since {
+        if meta.created_at <= unix_of(t) && if_none_match.is_none() {
+            return Err(errors::plain(S3ErrorCode::NotModified, "", rid));
+        }
+    }
+    Ok(())
+}
+
+fn user_meta(m: &Option<Metadata>) -> Vec<(String, String)> {
+    m.as_ref()
+        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default()
+}
+
+fn meta_map(v: &[(String, String)]) -> Option<Metadata> {
+    if v.is_empty() {
+        return None;
+    }
+    Some(v.iter().cloned().collect())
+}
+
+fn encode_token(key: &str) -> String {
+    azlin_proto::b64url(key.as_bytes())
+}
+
+fn decode_token(t: &str) -> Option<String> {
+    azlin_proto::b64url_decode(t).and_then(|b| String::from_utf8(b).ok())
+}
+
+#[async_trait::async_trait]
+impl S3 for AzlinS3 {
+    async fn put_object(
+        &self,
+        req: S3Request<PutObjectInput>,
+    ) -> S3Result<S3Response<PutObjectOutput>> {
+        let cx = self.ctx(&req, "PutObject")?;
+        let r = async {
+            let input = req.input;
+            let declared = input.content_length.unwrap_or(0).max(0) as u64;
+            if declared > MAX_OBJECT_SIZE {
+                return Err(self.azlin(
+                    &cx,
+                    AzlinError::ObjectTooLarge,
+                    "object too large (max 5 TB)",
+                ));
+            }
+            self.quota_precheck(&cx, &input.bucket, declared)?;
+            let body = Self::body_stream(input.body);
+            let (chunks, md5, sha, size) = datapath::write_body(&self.node, body, MAX_OBJECT_SIZE)
+                .await
+                .map_err(|e| self.node_err(&cx, e))?;
+            if let Some(expected) = req
+                .headers
+                .get("x-amz-content-sha256")
+                .and_then(|v| v.to_str().ok())
+            {
+                if expected.len() == 64 && !expected.eq_ignore_ascii_case(&sha) {
+                    datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
+                    return Err(errors::plain(
+                        S3ErrorCode::from_bytes(b"XAmzContentSHA256Mismatch")
+                            .unwrap_or(S3ErrorCode::BadDigest),
+                        "x-amz-content-sha256 does not match the body",
+                        &cx.rid,
+                    ));
+                }
+            }
+            if let Some(expected) = &input.content_md5 {
+                let want = azlin_proto::b64_decode(expected)
+                    .map(|v| azlin_proto::hex(&v))
+                    .unwrap_or_default();
+                if want != md5 {
+                    datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
+                    return Err(errors::plain(
+                        S3ErrorCode::BadDigest,
+                        "Content-MD5 does not match the body",
+                        &cx.rid,
+                    ));
+                }
+            }
+            let meta = ObjectMeta {
+                version: 0,
+                size,
+                etag: md5,
+                content_type: input.content_type.map(|c| c.to_string()),
+                user_meta: user_meta(&input.metadata),
+                created_at: now(),
+                chunks: chunks.clone(),
+                cache_control: input.cache_control,
+                content_disposition: input.content_disposition,
+                content_encoding: input.content_encoding,
+                deleted_at: None,
+            };
+            let r = self
+                .propose(
+                    &cx,
+                    RaftRequest::Put {
+                        bucket: input.bucket.clone(),
+                        key: input.key.clone(),
+                        meta,
+                        if_match: input.if_match.as_ref().map(|c| {
+                            c.as_etag()
+                                .map(|e| e.value().to_string())
+                                .unwrap_or_else(|| "*".into())
+                        }),
+                        if_none_match_any: input
+                            .if_none_match
+                            .as_ref()
+                            .map(|c| c.is_any())
+                            .unwrap_or(false),
+                        quota_bytes: 0,
+                    },
+                )
+                .await;
+            let r = match r {
+                Ok(r) => r,
+                Err(e) => {
+                    datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
+                    return Err(e);
+                }
+            };
+            if !matches!(r, RaftResponse::Written { .. }) {
+                datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
+            }
+            let (_, etag, _, size) = self.written(&cx, r)?;
+            Ok(S3Response::new(PutObjectOutput {
+                e_tag: Some(etag_header(&etag)),
+                size: Some(size as i64),
+                ..Default::default()
+            }))
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
+    async fn get_object(
+        &self,
+        req: S3Request<GetObjectInput>,
+    ) -> S3Result<S3Response<GetObjectOutput>> {
+        let cx = self.ctx(&req, "GetObject")?;
+        let r = async {
+            let input = req.input;
+            let meta = self.head_meta(&cx, &input.bucket, &input.key).await?;
+            check_read_conditions(
+                &cx.rid,
+                &meta,
+                &input.if_match,
+                &input.if_none_match,
+                &input.if_modified_since,
+                &input.if_unmodified_since,
+            )?;
+            let (start, end, status) = match &input.range {
+                Some(r) => {
+                    let rg = r.check(meta.size).map_err(|_| {
+                        let mut e = errors::plain(
+                            S3ErrorCode::InvalidRange,
+                            "The requested range is not satisfiable",
+                            &cx.rid,
+                        );
+                        e.set_status_code(http::StatusCode::RANGE_NOT_SATISFIABLE);
+                        e
+                    })?;
+                    (rg.start, rg.end, Some(http::StatusCode::PARTIAL_CONTENT))
+                }
+                None => (0, meta.size, None),
+            };
+            let len = end - start;
+            let body = if len == 0 {
+                StreamingBlob::from_bytes(Bytes::new())
+            } else {
+                let rx = datapath::read_stream(self.node.clone(), meta.chunks.clone(), start, end);
+                StreamingBlob::wrap(RecvStream(rx))
+            };
+            let mut out = GetObjectOutput {
+                body: Some(body),
+                content_length: Some(len as i64),
+                e_tag: Some(etag_header(&meta.etag)),
+                last_modified: Some(ts(meta.created_at)),
+                content_type: meta.content_type.as_deref().and_then(|c| c.parse().ok()),
+                metadata: meta_map(&meta.user_meta),
+                accept_ranges: Some("bytes".into()),
+                cache_control: meta.cache_control.clone(),
+                content_disposition: meta.content_disposition.clone(),
+                content_encoding: meta.content_encoding.clone(),
+                ..Default::default()
+            };
+            if status.is_some() {
+                out.content_range = Some(format!("bytes {start}-{}/{}", end - 1, meta.size));
+            }
+            let mut resp = S3Response::new(out);
+            resp.status = status;
+            Ok(resp)
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
+    async fn head_object(
+        &self,
+        req: S3Request<HeadObjectInput>,
+    ) -> S3Result<S3Response<HeadObjectOutput>> {
+        let cx = self.ctx(&req, "HeadObject")?;
+        let r = async {
+            let input = req.input;
+            let meta = self.head_meta(&cx, &input.bucket, &input.key).await?;
+            check_read_conditions(
+                &cx.rid,
+                &meta,
+                &input.if_match,
+                &input.if_none_match,
+                &input.if_modified_since,
+                &input.if_unmodified_since,
+            )?;
+            Ok(S3Response::new(HeadObjectOutput {
+                content_length: Some(meta.size as i64),
+                e_tag: Some(etag_header(&meta.etag)),
+                last_modified: Some(ts(meta.created_at)),
+                content_type: meta.content_type.as_deref().and_then(|c| c.parse().ok()),
+                metadata: meta_map(&meta.user_meta),
+                accept_ranges: Some("bytes".into()),
+                cache_control: meta.cache_control.clone(),
+                content_disposition: meta.content_disposition.clone(),
+                content_encoding: meta.content_encoding.clone(),
+                ..Default::default()
+            }))
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
+    async fn delete_object(
+        &self,
+        req: S3Request<DeleteObjectInput>,
+    ) -> S3Result<S3Response<DeleteObjectOutput>> {
+        let cx = self.ctx(&req, "DeleteObject")?;
+        let r = async {
+            let input = req.input;
+            self.node
+                .delete_throttle(&input.bucket)
+                .await
+                .map_err(|e| self.node_err(&cx, e))?;
+            let r = self
+                .propose(
+                    &cx,
+                    RaftRequest::Delete {
+                        bucket: input.bucket,
+                        key: input.key,
+                        at: now(),
+                        if_match: input.if_match.as_ref().map(|c| {
+                            c.as_etag()
+                                .map(|e| e.value().to_string())
+                                .unwrap_or_else(|| "*".into())
+                        }),
+                    },
+                )
+                .await?;
+            match r {
+                RaftResponse::Deleted { .. } => {
+                    let mut resp = S3Response::new(DeleteObjectOutput::default());
+                    resp.status = Some(http::StatusCode::NO_CONTENT);
+                    Ok(resp)
+                }
+                RaftResponse::PreconditionFailed => Err(errors::plain(
+                    S3ErrorCode::PreconditionFailed,
+                    "If-Match failed",
+                    &cx.rid,
+                )),
+                other => Err(self.azlin(&cx, AzlinError::Internal, &format!("{other:?}"))),
+            }
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
+    async fn delete_objects(
+        &self,
+        req: S3Request<DeleteObjectsInput>,
+    ) -> S3Result<S3Response<DeleteObjectsOutput>> {
+        let cx = self.ctx(&req, "DeleteObjects")?;
+        let r = async {
+            let input = req.input;
+            let quiet = input.delete.quiet.unwrap_or(false);
+            let mut deleted = Vec::new();
+            let mut errs = Vec::new();
+            for o in input.delete.objects {
+                self.node
+                    .delete_throttle(&input.bucket)
+                    .await
+                    .map_err(|e| self.node_err(&cx, e))?;
+                match self
+                    .propose(
+                        &cx,
+                        RaftRequest::Delete {
+                            bucket: input.bucket.clone(),
+                            key: o.key.clone(),
+                            at: now(),
+                            if_match: None,
+                        },
+                    )
+                    .await
+                {
+                    Ok(RaftResponse::Deleted { .. }) => {
+                        if !quiet {
+                            deleted.push(DeletedObject {
+                                key: Some(o.key),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    Ok(other) => errs.push(Error {
+                        code: Some("InternalError".into()),
+                        key: Some(o.key),
+                        message: Some(format!("{other:?}")),
+                        version_id: None,
+                    }),
+                    Err(e) => errs.push(Error {
+                        code: Some(e.code().as_str().to_string()),
+                        key: Some(o.key),
+                        message: e.message().map(String::from),
+                        version_id: None,
+                    }),
+                }
+            }
+            Ok(S3Response::new(DeleteObjectsOutput {
+                deleted: (!deleted.is_empty()).then_some(deleted),
+                errors: (!errs.is_empty()).then_some(errs),
+                ..Default::default()
+            }))
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
+    async fn copy_object(
+        &self,
+        req: S3Request<CopyObjectInput>,
+    ) -> S3Result<S3Response<CopyObjectOutput>> {
+        let cx = self.ctx(&req, "CopyObject")?;
+        let r = async {
+            let input = req.input;
+            let (src_bucket, src_key) = match &input.copy_source {
+                CopySource::Bucket { bucket, key, .. } => (bucket.to_string(), key.to_string()),
+                CopySource::AccessPoint { .. } | CopySource::Outpost { .. } => {
+                    return Err(errors::plain(
+                        S3ErrorCode::InvalidArgument,
+                        "access points are not supported",
+                        &cx.rid,
+                    ))
+                }
+            };
+            if src_bucket != cx.caller.bucket {
+                return Err(errors::plain(
+                    S3ErrorCode::AccessDenied,
+                    "copy source must be in the same bucket",
+                    &cx.rid,
+                ));
+            }
+            let src = self.head_meta(&cx, &src_bucket, &src_key).await?;
+            if let Some(c) = &input.copy_source_if_match {
+                if !cond_matches(c, &src.etag) {
+                    return Err(errors::plain(
+                        S3ErrorCode::PreconditionFailed,
+                        "x-amz-copy-source-if-match failed",
+                        &cx.rid,
+                    ));
+                }
+            }
+            if let Some(c) = &input.copy_source_if_none_match {
+                if cond_matches(c, &src.etag) {
+                    return Err(errors::plain(
+                        S3ErrorCode::PreconditionFailed,
+                        "x-amz-copy-source-if-none-match failed",
+                        &cx.rid,
+                    ));
+                }
+            }
+            if src_key != input.key {
+                self.quota_precheck(&cx, &input.bucket, src.size)?;
+            }
+            let replace = input
+                .metadata_directive
+                .as_ref()
+                .map(|d| d.as_str() == "REPLACE")
+                .unwrap_or(false);
+            let meta = ObjectMeta {
+                version: 0,
+                size: src.size,
+                etag: src.etag.clone(),
+                content_type: if replace {
+                    input.content_type.map(|c| c.to_string())
+                } else {
+                    src.content_type.clone()
+                },
+                user_meta: if replace {
+                    user_meta(&input.metadata)
+                } else {
+                    src.user_meta.clone()
+                },
+                created_at: now(),
+                chunks: src.chunks.clone(),
+                cache_control: if replace {
+                    input.cache_control
+                } else {
+                    src.cache_control.clone()
+                },
+                content_disposition: if replace {
+                    input.content_disposition
+                } else {
+                    src.content_disposition.clone()
+                },
+                content_encoding: if replace {
+                    input.content_encoding
+                } else {
+                    src.content_encoding.clone()
+                },
+                deleted_at: None,
+            };
+            let r = self
+                .propose(
+                    &cx,
+                    RaftRequest::Put {
+                        bucket: input.bucket,
+                        key: input.key,
+                        meta,
+                        if_match: input.if_match.as_ref().map(|c| {
+                            c.as_etag()
+                                .map(|e| e.value().to_string())
+                                .unwrap_or_else(|| "*".into())
+                        }),
+                        if_none_match_any: input
+                            .if_none_match
+                            .as_ref()
+                            .map(|c| c.is_any())
+                            .unwrap_or(false),
+                        quota_bytes: 0,
+                    },
+                )
+                .await?;
+            let (_, etag, lm, _) = self.written(&cx, r)?;
+            Ok(S3Response::new(CopyObjectOutput {
+                copy_object_result: Some(CopyObjectResult {
+                    e_tag: Some(etag_header(&etag)),
+                    last_modified: Some(ts(lm)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }))
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
+    async fn list_objects_v2(
+        &self,
+        req: S3Request<ListObjectsV2Input>,
+    ) -> S3Result<S3Response<ListObjectsV2Output>> {
+        let cx = self.ctx(&req, "ListObjectsV2")?;
+        let r = async {
+            let input = req.input;
+            let max_keys = input.max_keys.unwrap_or(1000).clamp(0, 1000);
+            let prefix = input.prefix.clone().unwrap_or_default();
+            let start_after = match &input.continuation_token {
+                Some(t) => Some(decode_token(t).ok_or_else(|| {
+                    errors::plain(
+                        S3ErrorCode::InvalidArgument,
+                        "bad continuation token",
+                        &cx.rid,
+                    )
+                })?),
+                None => input.start_after.clone(),
+            };
+            let page = if max_keys == 0 {
+                azlin_proto::raft::ListPage::default()
+            } else {
+                self.node
+                    .meta_list(
+                        &input.bucket,
+                        &prefix,
+                        input.delimiter.as_deref(),
+                        start_after.as_deref(),
+                        max_keys as u32,
+                    )
+                    .await
+                    .map_err(|e| self.node_err(&cx, e))?
+            };
+            let url_encode = input
+                .encoding_type
+                .as_ref()
+                .map(|e| e.as_str() == "url")
+                .unwrap_or(false);
+            let enc = |s: &str| {
+                if url_encode {
+                    azlin_proto::sigv4::uri_encode(s, false)
+                } else {
+                    s.to_string()
+                }
+            };
+            let key_count = (page.entries.len() + page.common_prefixes.len()) as i32;
+            let contents: Vec<Object> = page
+                .entries
+                .iter()
+                .map(|e| Object {
+                    key: Some(enc(&e.key)),
+                    size: Some(e.size as i64),
+                    e_tag: Some(etag_header(&e.etag)),
+                    last_modified: Some(ts(e.last_modified)),
+                    storage_class: Some(ObjectStorageClass::from_static(
+                        ObjectStorageClass::STANDARD,
+                    )),
+                    ..Default::default()
+                })
+                .collect();
+            let common: Vec<CommonPrefix> = page
+                .common_prefixes
+                .iter()
+                .map(|p| CommonPrefix {
+                    prefix: Some(enc(p)),
+                })
+                .collect();
+            Ok(S3Response::new(ListObjectsV2Output {
+                name: Some(input.bucket),
+                prefix: Some(enc(&prefix)),
+                delimiter: input.delimiter.clone(),
+                max_keys: Some(max_keys),
+                key_count: Some(key_count),
+                is_truncated: Some(page.is_truncated),
+                continuation_token: input.continuation_token.clone(),
+                next_continuation_token: page.next_token.as_deref().map(encode_token),
+                start_after: input.start_after.clone(),
+                contents: (!contents.is_empty()).then_some(contents),
+                common_prefixes: (!common.is_empty()).then_some(common),
+                encoding_type: input.encoding_type,
+                ..Default::default()
+            }))
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
+    async fn list_buckets(
+        &self,
+        req: S3Request<ListBucketsInput>,
+    ) -> S3Result<S3Response<ListBucketsOutput>> {
+        let cx = self.ctx(&req, "ListBuckets")?;
+        let st = self.node.control.get();
+        let created = st
+            .bucket(&cx.caller.bucket)
+            .map(|b| b.created_at)
+            .unwrap_or(0);
+        let r = Ok(S3Response::new(ListBucketsOutput {
+            buckets: Some(vec![Bucket {
+                name: Some(cx.caller.bucket.clone()),
+                creation_date: Some(ts(created)),
+                ..Default::default()
+            }]),
+            owner: Some(Owner {
+                id: Some("azlin".into()),
+                display_name: Some("azlin".into()),
+            }),
+            ..Default::default()
+        }));
+        self.done(&cx, r)
+    }
+
+    async fn head_bucket(
+        &self,
+        req: S3Request<HeadBucketInput>,
+    ) -> S3Result<S3Response<HeadBucketOutput>> {
+        let cx = self.ctx(&req, "HeadBucket")?;
+        let r = Ok(S3Response::new(HeadBucketOutput {
+            bucket_region: Some("us-east-1".into()),
+            ..Default::default()
+        }));
+        self.done(&cx, r)
+    }
+
+    async fn create_multipart_upload(
+        &self,
+        req: S3Request<CreateMultipartUploadInput>,
+    ) -> S3Result<S3Response<CreateMultipartUploadOutput>> {
+        let cx = self.ctx(&req, "CreateMultipartUpload")?;
+        let r = async {
+            let input = req.input;
+            let upload_id = azlin_proto::random_id("u_");
+            let r = self
+                .propose(
+                    &cx,
+                    RaftRequest::MultipartCreate {
+                        bucket: input.bucket.clone(),
+                        key: input.key.clone(),
+                        upload_id: upload_id.clone(),
+                        content_type: input.content_type.map(|c| c.to_string()),
+                        user_meta: user_meta(&input.metadata),
+                        at: now(),
+                    },
+                )
+                .await?;
+            if !matches!(r, RaftResponse::Ok) {
+                return Err(self.azlin(&cx, AzlinError::Internal, &format!("{r:?}")));
+            }
+            Ok(S3Response::new(CreateMultipartUploadOutput {
+                bucket: Some(input.bucket),
+                key: Some(input.key),
+                upload_id: Some(upload_id),
+                ..Default::default()
+            }))
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
+    async fn upload_part(
+        &self,
+        req: S3Request<UploadPartInput>,
+    ) -> S3Result<S3Response<UploadPartOutput>> {
+        let cx = self.ctx(&req, "UploadPart")?;
+        let r = async {
+            let input = req.input;
+            if input.part_number < 1 || input.part_number > MAX_PARTS as i32 {
+                return Err(errors::plain(
+                    S3ErrorCode::InvalidArgument,
+                    "part number must be between 1 and 10000",
+                    &cx.rid,
+                ));
+            }
+            let declared = input.content_length.unwrap_or(0).max(0) as u64;
+            self.quota_precheck(&cx, &input.bucket, declared)?;
+            let body = Self::body_stream(input.body);
+            let (chunks, md5, sha, size) = datapath::write_body(&self.node, body, MAX_OBJECT_SIZE)
+                .await
+                .map_err(|e| self.node_err(&cx, e))?;
+            if let Some(expected) = req
+                .headers
+                .get("x-amz-content-sha256")
+                .and_then(|v| v.to_str().ok())
+            {
+                if expected.len() == 64 && !expected.eq_ignore_ascii_case(&sha) {
+                    datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
+                    return Err(errors::plain(
+                        S3ErrorCode::from_bytes(b"XAmzContentSHA256Mismatch")
+                            .unwrap_or(S3ErrorCode::BadDigest),
+                        "x-amz-content-sha256 does not match the body",
+                        &cx.rid,
+                    ));
+                }
+            }
+            let part = azlin_proto::raft::PartMeta {
+                number: input.part_number as u32,
+                size,
+                etag: md5.clone(),
+                chunks: chunks.clone(),
+                at: now(),
+            };
+            let r = self
+                .propose(
+                    &cx,
+                    RaftRequest::PartPut {
+                        bucket: input.bucket,
+                        upload_id: input.upload_id,
+                        part,
+                    },
+                )
+                .await;
+            let r = match r {
+                Ok(r) => r,
+                Err(e) => {
+                    datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
+                    return Err(e);
+                }
+            };
+            if !matches!(r, RaftResponse::Written { .. }) {
+                datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
+            }
+            let (_, etag, _, _) = self.written(&cx, r)?;
+            Ok(S3Response::new(UploadPartOutput {
+                e_tag: Some(etag_header(&etag)),
+                ..Default::default()
+            }))
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
+    async fn complete_multipart_upload(
+        &self,
+        req: S3Request<CompleteMultipartUploadInput>,
+    ) -> S3Result<S3Response<CompleteMultipartUploadOutput>> {
+        let cx = self.ctx(&req, "CompleteMultipartUpload")?;
+        let r = async {
+            let input = req.input;
+            let parts: Vec<(u32, String)> = input
+                .multipart_upload
+                .and_then(|m| m.parts)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| {
+                    (
+                        p.part_number.unwrap_or(0).max(0) as u32,
+                        p.e_tag.map(|e| e.value().to_string()).unwrap_or_default(),
+                    )
+                })
+                .collect();
+            if parts.is_empty() {
+                return Err(errors::plain(
+                    S3ErrorCode::InvalidRequest,
+                    "no parts given",
+                    &cx.rid,
+                ));
+            }
+            let r = self
+                .propose(
+                    &cx,
+                    RaftRequest::MultipartComplete {
+                        bucket: input.bucket.clone(),
+                        key: input.key.clone(),
+                        upload_id: input.upload_id,
+                        parts,
+                        at: now(),
+                        if_match: input.if_match.as_ref().map(|c| {
+                            c.as_etag()
+                                .map(|e| e.value().to_string())
+                                .unwrap_or_else(|| "*".into())
+                        }),
+                        if_none_match_any: input
+                            .if_none_match
+                            .as_ref()
+                            .map(|c| c.is_any())
+                            .unwrap_or(false),
+                        quota_bytes: 0,
+                    },
+                )
+                .await?;
+            let (_, etag, _, _) = self.written(&cx, r)?;
+            let location = format!(
+                "{}/{}/{}",
+                self.node.public_url(),
+                input.bucket,
+                azlin_proto::sigv4::uri_encode(&input.key, false)
+            );
+            Ok(S3Response::new(CompleteMultipartUploadOutput {
+                bucket: Some(input.bucket),
+                key: Some(input.key),
+                e_tag: Some(etag_header(&etag)),
+                location: Some(location),
+                ..Default::default()
+            }))
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
+    async fn abort_multipart_upload(
+        &self,
+        req: S3Request<AbortMultipartUploadInput>,
+    ) -> S3Result<S3Response<AbortMultipartUploadOutput>> {
+        let cx = self.ctx(&req, "AbortMultipartUpload")?;
+        let r = async {
+            let input = req.input;
+            match self
+                .propose(
+                    &cx,
+                    RaftRequest::MultipartAbort {
+                        bucket: input.bucket,
+                        upload_id: input.upload_id,
+                        at: now(),
+                    },
+                )
+                .await?
+            {
+                RaftResponse::Ok => {
+                    let mut resp = S3Response::new(AbortMultipartUploadOutput::default());
+                    resp.status = Some(http::StatusCode::NO_CONTENT);
+                    Ok(resp)
+                }
+                RaftResponse::NoSuchUpload => Err(errors::plain(
+                    S3ErrorCode::NoSuchUpload,
+                    "no such upload",
+                    &cx.rid,
+                )),
+                other => Err(self.azlin(&cx, AzlinError::Internal, &format!("{other:?}"))),
+            }
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
+    async fn list_parts(
+        &self,
+        req: S3Request<ListPartsInput>,
+    ) -> S3Result<S3Response<ListPartsOutput>> {
+        let cx = self.ctx(&req, "ListParts")?;
+        let r = async {
+            let input = req.input;
+            let up = self
+                .node
+                .upload_get(&input.bucket, &input.upload_id)
+                .await
+                .map_err(|e| self.node_err(&cx, e))?;
+            let Some(up) = up else {
+                return Err(errors::plain(
+                    S3ErrorCode::NoSuchUpload,
+                    "no such upload",
+                    &cx.rid,
+                ));
+            };
+            let marker = input.part_number_marker.unwrap_or(0);
+            let max = input.max_parts.unwrap_or(1000).clamp(0, 1000) as usize;
+            let mut parts: Vec<Part> = up
+                .parts
+                .iter()
+                .filter(|p| p.number as i32 > marker)
+                .map(|p| Part {
+                    part_number: Some(p.number as i32),
+                    size: Some(p.size as i64),
+                    e_tag: Some(etag_header(&p.etag)),
+                    last_modified: Some(ts(p.at)),
+                    ..Default::default()
+                })
+                .collect();
+            let truncated = parts.len() > max;
+            parts.truncate(max);
+            let next = parts.last().and_then(|p| p.part_number);
+            Ok(S3Response::new(ListPartsOutput {
+                bucket: Some(input.bucket),
+                key: Some(up.key),
+                upload_id: Some(input.upload_id),
+                is_truncated: Some(truncated),
+                max_parts: Some(max as i32),
+                part_number_marker: Some(marker),
+                next_part_number_marker: if truncated { next } else { None },
+                parts: Some(parts),
+                storage_class: Some(StorageClass::from_static(StorageClass::STANDARD)),
+                ..Default::default()
+            }))
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
+    async fn list_multipart_uploads(
+        &self,
+        req: S3Request<ListMultipartUploadsInput>,
+    ) -> S3Result<S3Response<ListMultipartUploadsOutput>> {
+        let cx = self.ctx(&req, "ListMultipartUploads")?;
+        let r = async {
+            let input = req.input;
+            let prefix = input.prefix.clone().unwrap_or_default();
+            let max = input.max_uploads.unwrap_or(1000).clamp(0, 1000) as usize;
+            let rows = self.node.uploads_list(&input.bucket, &prefix, max + 1);
+            let truncated = rows.len() > max;
+            let uploads: Vec<MultipartUpload> = rows
+                .iter()
+                .take(max)
+                .map(|(id, key, at)| MultipartUpload {
+                    upload_id: Some(id.clone()),
+                    key: Some(key.clone()),
+                    initiated: Some(ts(*at)),
+                    ..Default::default()
+                })
+                .collect();
+            Ok(S3Response::new(ListMultipartUploadsOutput {
+                bucket: Some(input.bucket),
+                prefix: Some(prefix),
+                is_truncated: Some(truncated),
+                max_uploads: Some(max as i32),
+                uploads: Some(uploads),
+                ..Default::default()
+            }))
+        }
+        .await;
+        self.done(&cx, r)
+    }
+}
+
+/// An object body: the data path's channel as a `Stream` (`Send + Sync`, as s3s wants).
+struct RecvStream(tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>>);
+
+impl futures::Stream for RecvStream {
+    type Item = Result<Bytes, NodeError>;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}

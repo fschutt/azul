@@ -1,0 +1,430 @@
+//! The data path (§4.2, §4.3): chunk the body, encode k+m pieces, place one piece per node (parity
+//! rotating), need `k + m - 1` fsynced before the chunk counts; reads fetch data pieces first (local
+//! first), verify BLAKE3, and rebuild from parity when a piece is missing or corrupt.
+
+use std::sync::Arc;
+
+use azlin_proto::raft::{ChunkRef, Locator, CHUNK_SIZE};
+use bytes::{Bytes, BytesMut};
+use futures::stream::{FuturesUnordered, StreamExt};
+
+use super::ec;
+use super::store::StoreError;
+use super::{Node, NodeError};
+
+/// At most two chunks in flight per transfer (§11.2).
+pub const CHUNKS_IN_FLIGHT: usize = 2;
+
+pub fn new_chunk_id() -> [u8; 16] {
+    let mut id = [0u8; 16];
+    azlin_proto::random_bytes(&mut id);
+    id
+}
+
+/// Writes one piece to the node in `slot` (local or remote).
+async fn put_piece(
+    node: &Node,
+    slot: usize,
+    chunk_id: [u8; 16],
+    data: Bytes,
+    cold: bool,
+) -> Result<Locator, NodeError> {
+    if slot as u32 == node.my_slot() {
+        return node
+            .store
+            .put_piece(chunk_id, data, cold)
+            .await
+            .map_err(NodeError::Store);
+    }
+    let target = node
+        .node_for_slot(slot as u32)
+        .ok_or_else(|| NodeError::Internal(format!("no node in slot {slot}")))?;
+    node.cluster
+        .put_piece(target, chunk_id, data, cold)
+        .await
+        .map_err(|e| NodeError::Internal(e.to_string()))
+}
+
+/// Encodes and stores one chunk; returns its reference with the locators that made it in time. A chunk
+/// needs `layout.required()` pieces, else the write fails with `unavailable`.
+pub async fn write_chunk(
+    node: &Node,
+    chunk_index: usize,
+    data: Bytes,
+) -> Result<ChunkRef, NodeError> {
+    let layout = node.layout();
+    let n = layout.n();
+    let pieces = ec::encode(layout, &data).map_err(|e| NodeError::Internal(e.to_string()))?;
+    let piece_len = pieces[0].len() as u32;
+    let id = new_chunk_id();
+    let rot = (chunk_index % n) as u8;
+    let mut futs = FuturesUnordered::new();
+    for (piece_idx, piece) in pieces.into_iter().enumerate() {
+        let slot = (piece_idx + rot as usize) % n;
+        futs.push(async move {
+            (
+                slot,
+                put_piece(node, slot, id, Bytes::from(piece), false).await,
+            )
+        });
+    }
+    let mut locators: Vec<Option<Locator>> = vec![None; n];
+    let mut ok = 0usize;
+    while let Some((slot, res)) = futs.next().await {
+        match res {
+            Ok(loc) => {
+                locators[slot] = Some(loc);
+                ok += 1;
+            }
+            Err(e) => {
+                log::warn!(target: "azlin::piece_write", "piece for slot {slot} of chunk {} failed: {e}", azlin_proto::hex(&id))
+            }
+        }
+    }
+    if ok < layout.required() {
+        // Whatever landed is garbage now (D30): tell the owners.
+        for (slot, l) in locators.iter().enumerate() {
+            if let Some(l) = l {
+                node.garbage(slot as u32, l).await;
+            }
+        }
+        return Err(NodeError::Unavailable(format!(
+            "only {ok} of {n} pieces written, need {}",
+            layout.required()
+        )));
+    }
+    Ok(ChunkRef {
+        id,
+        len: data.len() as u32,
+        piece_len,
+        rot,
+        pieces: locators,
+    })
+}
+
+/// Fetches one piece by slot: local store or a peer.
+async fn fetch_piece(node: &Node, chunk: &ChunkRef, slot: usize) -> Result<Bytes, NodeError> {
+    let loc = chunk.pieces[slot].as_ref().ok_or(NodeError::PieceMissing)?;
+    if slot as u32 == node.my_slot() {
+        return node.store.get_piece(loc).await.map_err(|e| match e {
+            StoreError::Corrupt { .. } => NodeError::PieceCorrupt,
+            other => NodeError::Store(other),
+        });
+    }
+    let target = node
+        .node_for_slot(slot as u32)
+        .ok_or(NodeError::PieceMissing)?;
+    let data = node
+        .cluster
+        .get_piece(target, loc)
+        .await
+        .map_err(|e| NodeError::Internal(e.to_string()))?;
+    if blake3::hash(&data).as_bytes() != &loc.blake3 {
+        return Err(NodeError::PieceCorrupt);
+    }
+    Ok(data)
+}
+
+async fn fetch_slot(
+    node: &Node,
+    chunk: &ChunkRef,
+    slot: usize,
+) -> (usize, Result<Bytes, NodeError>) {
+    (slot, fetch_piece(node, chunk, slot).await)
+}
+
+/// Reads one chunk's bytes: data pieces first (local piece first), parity when one is missing (§4.3).
+/// A piece that is corrupt or missing is queued for repair.
+pub async fn read_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeError> {
+    let layout = node.layout();
+    let n = layout.n();
+    let my = node.my_slot() as usize;
+    // Order: my own slot, then the other slots holding data pieces, then parity.
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&slot| {
+        let piece = chunk.piece_for_slot(slot);
+        let data_first = if layout.is_data_piece(piece) { 0 } else { 1 };
+        let local_first = if slot == my { 0 } else { 1 };
+        (data_first, local_first, slot)
+    });
+    let mut have: Vec<(usize, Vec<u8>)> = Vec::with_capacity(layout.k);
+    let mut failed: Vec<(usize, NodeError)> = Vec::new();
+    let mut it = order.into_iter();
+    // Fetch the first k candidates in parallel, then more one by one as needed.
+    let mut inflight = FuturesUnordered::new();
+    for _ in 0..layout.k {
+        if let Some(slot) = it.next() {
+            inflight.push(fetch_slot(node, chunk, slot));
+        }
+    }
+    while have.len() < layout.k {
+        let Some((slot, res)) = inflight.next().await else {
+            break;
+        };
+        match res {
+            Ok(b) => have.push((chunk.piece_for_slot(slot), b.to_vec())),
+            Err(e) => {
+                failed.push((slot, e));
+                if let Some(slot) = it.next() {
+                    inflight.push(fetch_slot(node, chunk, slot));
+                }
+            }
+        }
+    }
+    for (slot, e) in &failed {
+        if matches!(e, NodeError::PieceCorrupt | NodeError::PieceMissing) {
+            node.queue_repair(chunk, *slot as u32).await;
+        }
+    }
+    if have.len() < layout.k {
+        if failed
+            .iter()
+            .any(|(_, e)| matches!(e, NodeError::PieceCorrupt))
+        {
+            return Err(NodeError::Integrity);
+        }
+        return Err(NodeError::Unavailable(format!(
+            "{} of {} pieces readable",
+            have.len(),
+            n
+        )));
+    }
+    let data = ec::decode(layout, chunk.len as usize, &have)
+        .map_err(|e| NodeError::Internal(e.to_string()))?;
+    Ok(Bytes::from(data))
+}
+
+/// Rebuilds the piece for `slot` from the other pieces (repair, §5).
+pub async fn rebuild_piece(node: &Node, chunk: &ChunkRef, slot: u32) -> Result<Bytes, NodeError> {
+    let layout = node.layout();
+    let want = chunk.piece_for_slot(slot as usize);
+    let mut have: Vec<(usize, Vec<u8>)> = Vec::new();
+    for s in 0..layout.n() {
+        if s == slot as usize || chunk.pieces[s].is_none() {
+            continue;
+        }
+        match fetch_piece(node, chunk, s).await {
+            Ok(b) => have.push((chunk.piece_for_slot(s), b.to_vec())),
+            Err(e) => log::debug!("repair: piece in slot {s} unavailable: {e}"),
+        }
+        if have.len() >= layout.k {
+            break;
+        }
+    }
+    let piece =
+        ec::rebuild_piece(layout, chunk.len as usize, &have, want).map_err(|e| match e {
+            ec::EcError::NotEnough { .. } => {
+                NodeError::Unavailable("not enough pieces to rebuild".into())
+            }
+            other => NodeError::Internal(other.to_string()),
+        })?;
+    Ok(Bytes::from(piece))
+}
+
+/// The chunks a byte range touches: `(chunk index, offset within chunk, length)`.
+pub fn chunks_for_range(
+    chunks: &[ChunkRef],
+    start: u64,
+    end_exclusive: u64,
+) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    let mut pos = 0u64;
+    for (i, c) in chunks.iter().enumerate() {
+        let clen = c.len as u64;
+        let cstart = pos;
+        let cend = pos + clen;
+        pos = cend;
+        if cend <= start {
+            continue;
+        }
+        if cstart >= end_exclusive {
+            break;
+        }
+        let from = start.max(cstart) - cstart;
+        let to = end_exclusive.min(cend) - cstart;
+        out.push((i, from as usize, (to - from) as usize));
+    }
+    out
+}
+
+/// Streams `[start, end)` of an object, at most two chunks in flight, in order.
+pub fn read_stream(
+    node: Arc<Node>,
+    chunks: Vec<ChunkRef>,
+    start: u64,
+    end_exclusive: u64,
+) -> tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>> {
+    let (tx, rx) = tokio::sync::mpsc::channel(CHUNKS_IN_FLIGHT);
+    tokio::spawn(async move {
+        let plan = chunks_for_range(&chunks, start, end_exclusive);
+        let mut pending = std::collections::VecDeque::new();
+        let mut plan_it = plan.into_iter();
+        loop {
+            while pending.len() < CHUNKS_IN_FLIGHT {
+                let Some((i, from, len)) = plan_it.next() else {
+                    break;
+                };
+                let node = node.clone();
+                let chunk = chunks[i].clone();
+                pending.push_back(tokio::spawn(async move {
+                    read_chunk(&node, &chunk)
+                        .await
+                        .map(|b| b.slice(from..from + len))
+                }));
+            }
+            let Some(h) = pending.pop_front() else { break };
+            let res = match h.await {
+                Ok(r) => r,
+                Err(e) => Err(NodeError::Internal(e.to_string())),
+            };
+            let failed = res.is_err();
+            if tx.send(res).await.is_err() || failed {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+/// Accumulates a streamed body into 4 MiB chunks, writing each as it completes; computes MD5 and SHA-256
+/// of the whole body. At most two chunks are in flight. Returns `(chunks, md5 hex, sha256 hex, size)`.
+pub async fn write_body<S>(
+    node: &Node,
+    mut body: S,
+    max_size: u64,
+) -> Result<(Vec<ChunkRef>, String, String, u64), NodeError>
+where
+    S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
+{
+    use sha2::Digest;
+    let mut md5 = crate::util::Md5::default();
+    let mut sha = sha2::Sha256::new();
+    let mut buf = BytesMut::with_capacity(CHUNK_SIZE);
+    let mut size = 0u64;
+    let mut index = 0usize;
+    let mut inflight: std::collections::VecDeque<
+        tokio::task::JoinHandle<Result<ChunkRef, NodeError>>,
+    > = Default::default();
+    let mut chunks: Vec<ChunkRef> = Vec::new();
+    let me: Arc<Node> = node.self_arc();
+    let flush =
+        |buf: &mut BytesMut, index: &mut usize, inflight: &mut std::collections::VecDeque<_>| {
+            let data = buf.split().freeze();
+            let n = me.clone();
+            let i = *index;
+            *index += 1;
+            inflight.push_back(tokio::spawn(async move { write_chunk(&n, i, data).await }));
+        };
+    loop {
+        let item = body.next().await;
+        match item {
+            Some(Ok(bytes)) => {
+                size += bytes.len() as u64;
+                if size > max_size {
+                    abort_chunks(node, &chunks, inflight).await;
+                    return Err(NodeError::TooLarge);
+                }
+                md5.update(&bytes);
+                sha.update(&bytes);
+                let mut rest = bytes;
+                while !rest.is_empty() {
+                    let room = CHUNK_SIZE - buf.len();
+                    let take = room.min(rest.len());
+                    buf.extend_from_slice(&rest[..take]);
+                    rest = rest.slice(take..);
+                    if buf.len() == CHUNK_SIZE {
+                        flush(&mut buf, &mut index, &mut inflight);
+                        while inflight.len() >= CHUNKS_IN_FLIGHT {
+                            let h = inflight.pop_front().expect("len checked");
+                            match join_chunk(h).await {
+                                Ok(c) => chunks.push(c),
+                                Err(e) => {
+                                    abort_chunks(node, &chunks, inflight).await;
+                                    return Err(e);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Some(Err(e)) => {
+                // The client closed mid-stream (D30): nothing is committed, written pieces are garbage.
+                abort_chunks(node, &chunks, inflight).await;
+                return Err(e);
+            }
+            None => break,
+        }
+    }
+    if (!buf.is_empty() || (size == 0 && chunks.is_empty() && inflight.is_empty()))
+        && !buf.is_empty()
+    {
+        flush(&mut buf, &mut index, &mut inflight);
+    }
+    while let Some(h) = inflight.pop_front() {
+        match join_chunk(h).await {
+            Ok(c) => chunks.push(c),
+            Err(e) => {
+                abort_chunks(node, &chunks, inflight).await;
+                return Err(e);
+            }
+        }
+    }
+    let md5_hex = azlin_proto::hex(&md5.finish());
+    let sha_hex = azlin_proto::hex(&sha.finalize());
+    Ok((chunks, md5_hex, sha_hex, size))
+}
+
+async fn join_chunk(
+    h: tokio::task::JoinHandle<Result<ChunkRef, NodeError>>,
+) -> Result<ChunkRef, NodeError> {
+    h.await
+        .unwrap_or_else(|e| Err(NodeError::Internal(e.to_string())))
+}
+
+/// Marks every piece of these chunks as garbage (a write that will never be committed).
+pub async fn abort_chunks(
+    node: &Node,
+    chunks: &[ChunkRef],
+    inflight: std::collections::VecDeque<tokio::task::JoinHandle<Result<ChunkRef, NodeError>>>,
+) {
+    let mut all: Vec<ChunkRef> = chunks.to_vec();
+    for h in inflight {
+        if let Ok(Ok(c)) = h.await {
+            all.push(c);
+        }
+    }
+    for c in &all {
+        for (slot, l) in c.pieces.iter().enumerate() {
+            if let Some(l) = l {
+                node.garbage(slot as u32, l).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(len: u32) -> ChunkRef {
+        ChunkRef {
+            id: [0; 16],
+            len,
+            piece_len: 0,
+            rot: 0,
+            pieces: vec![],
+        }
+    }
+
+    #[test]
+    fn range_plan() {
+        let chunks = vec![chunk(10), chunk(10), chunk(5)];
+        assert_eq!(
+            chunks_for_range(&chunks, 0, 25),
+            vec![(0, 0, 10), (1, 0, 10), (2, 0, 5)]
+        );
+        assert_eq!(chunks_for_range(&chunks, 8, 12), vec![(0, 8, 2), (1, 0, 2)]);
+        assert_eq!(chunks_for_range(&chunks, 20, 21), vec![(2, 0, 1)]);
+        assert!(chunks_for_range(&chunks, 25, 30).is_empty());
+    }
+}

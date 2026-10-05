@@ -1,0 +1,369 @@
+//! Temporary S3 credentials verified statelessly against block-secret epochs (§4.9, D25).
+//!
+//! - The access key ID carries the block, the epoch and a nonce: `AZT` + base32.
+//! - The secret is `HMAC(block_secret[epoch], access_key_id)`, so a node needs no per-key lookup.
+//! - The session token (`x-amz-security-token`) carries the signed payload: drive, bucket, perms, prefix,
+//!   expiry, member, issue time, and a MAC under the same epoch secret, bound to the access key ID.
+//!
+//! Nodes accept the current and the previous epoch. Long-lived keys for third-party tools (`AZK...`) are
+//! looked up in the cached `access_keys` rows instead (sealed secret, unsealed with the block key).
+
+use serde::{Deserialize, Serialize};
+
+use crate::{b64url, b64url_decode, ct_eq, hmac_sha256};
+
+pub const TEMP_PREFIX: &str = "AZT";
+pub const LONG_LIVED_PREFIX: &str = "AZK";
+/// Temporary credentials live 12 h (§4.9).
+pub const TEMP_LIFETIME_SECS: i64 = 12 * 3600;
+/// A block-secret epoch lasts 30 days; the next is created 7 days ahead.
+pub const EPOCH_SECS: i64 = 30 * 86_400;
+pub const EPOCH_LEAD_SECS: i64 = 7 * 86_400;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Perms {
+    Rw,
+    Ro,
+}
+
+impl Perms {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Perms::Rw => "rw",
+            Perms::Ro => "ro",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Perms> {
+        match s {
+            "rw" => Some(Perms::Rw),
+            "ro" => Some(Perms::Ro),
+            _ => None,
+        }
+    }
+    pub fn can_write(self) -> bool {
+        self == Perms::Rw
+    }
+}
+
+/// What a credential is allowed to do: the signed part of the session token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Principal {
+    pub v: u8,
+    pub drive: String,
+    pub bucket: String,
+    pub perms: Perms,
+    /// A key prefix the credential is limited to (access links), or `None` for the whole bucket.
+    pub prefix: Option<String>,
+    /// Device / member this credential was issued to (revocations by member).
+    pub member: Option<String>,
+    pub issued_at: i64,
+    pub expires_at: i64,
+    pub block_id: u32,
+    pub epoch: u32,
+    /// Random, also part of the access key ID; binds the token to the key.
+    pub nonce: [u8; 8],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Credentials {
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub session_token: String,
+    pub expires_at: i64,
+}
+
+/// A block secret of one epoch, unsealed in memory.
+#[derive(Clone)]
+pub struct EpochSecret {
+    pub epoch: u32,
+    pub secret: [u8; 32],
+    pub not_before: i64,
+    pub not_after: i64,
+}
+
+impl std::fmt::Debug for EpochSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "EpochSecret(epoch {}, {}..{})",
+            self.epoch, self.not_before, self.not_after
+        )
+    }
+}
+
+/// The block secret of one epoch, derived from the token master secret, so the token server and `ctl`
+/// agree without a push per epoch: `HMAC(master, "azlin-block-secret-v1" || block_id || epoch)`.
+pub fn derive_block_secret(master: &[u8; 32], block_id: u32, epoch: u32) -> [u8; 32] {
+    let mut msg = b"azlin-block-secret-v1".to_vec();
+    msg.extend_from_slice(&block_id.to_be_bytes());
+    msg.extend_from_slice(&epoch.to_be_bytes());
+    hmac_sha256(master, &msg)
+}
+
+/// The epoch number of a unix time (30-day windows since 2026-01-01).
+pub fn epoch_of(now: i64) -> u32 {
+    const BASE: i64 = 1_767_225_600; // 2026-01-01T00:00:00Z
+    ((now - BASE).max(0) / EPOCH_SECS) as u32
+}
+
+pub fn epoch_window(epoch: u32) -> (i64, i64) {
+    const BASE: i64 = 1_767_225_600;
+    let start = BASE + epoch as i64 * EPOCH_SECS;
+    (start, start + EPOCH_SECS)
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum CredError {
+    #[error("malformed credential")]
+    Malformed,
+    #[error("unknown key")]
+    UnknownKey,
+    #[error("unknown or expired epoch")]
+    Epoch,
+    #[error("bad token signature")]
+    Signature,
+    #[error("credential expired")]
+    Expired,
+    #[error("credential revoked")]
+    Revoked,
+}
+
+fn access_key_id(block_id: u32, epoch: u32, nonce: &[u8; 8]) -> String {
+    let mut raw = Vec::with_capacity(16);
+    raw.extend_from_slice(&block_id.to_be_bytes());
+    raw.extend_from_slice(&epoch.to_be_bytes());
+    raw.extend_from_slice(nonce);
+    format!("{TEMP_PREFIX}{}", data_encoding::BASE32_NOPAD.encode(&raw))
+}
+
+/// `(block_id, epoch, nonce)` from an `AZT...` access key ID.
+pub fn parse_access_key_id(akid: &str) -> Result<(u32, u32, [u8; 8]), CredError> {
+    let rest = akid.strip_prefix(TEMP_PREFIX).ok_or(CredError::Malformed)?;
+    let raw = data_encoding::BASE32_NOPAD
+        .decode(rest.as_bytes())
+        .map_err(|_| CredError::Malformed)?;
+    if raw.len() != 16 {
+        return Err(CredError::Malformed);
+    }
+    let block_id = u32::from_be_bytes(raw[0..4].try_into().expect("4"));
+    let epoch = u32::from_be_bytes(raw[4..8].try_into().expect("4"));
+    let nonce: [u8; 8] = raw[8..16].try_into().expect("8");
+    Ok((block_id, epoch, nonce))
+}
+
+pub fn secret_for(epoch_secret: &[u8; 32], akid: &str) -> String {
+    let mut msg = b"azlin-secret-v1".to_vec();
+    msg.extend_from_slice(akid.as_bytes());
+    b64url(&hmac_sha256(epoch_secret, &msg))
+}
+
+fn token_mac(epoch_secret: &[u8; 32], akid: &str, payload: &[u8]) -> [u8; 32] {
+    let mut msg = b"azlin-token-v1".to_vec();
+    msg.extend_from_slice(akid.as_bytes());
+    msg.push(0);
+    msg.extend_from_slice(payload);
+    hmac_sha256(epoch_secret, &msg)
+}
+
+/// Issues credentials for `principal` (whose `nonce`, `epoch` and `block_id` must match the key).
+pub fn issue(epoch_secret: &[u8; 32], principal: &Principal) -> Credentials {
+    let akid = access_key_id(principal.block_id, principal.epoch, &principal.nonce);
+    let payload = postcard::to_allocvec(principal).expect("postcard");
+    let mac = token_mac(epoch_secret, &akid, &payload);
+    Credentials {
+        access_key_id: akid.clone(),
+        secret_access_key: secret_for(epoch_secret, &akid),
+        session_token: format!("v1.{}.{}", b64url(&payload), b64url(&mac)),
+        expires_at: principal.expires_at,
+    }
+}
+
+/// Builds a principal for a new credential set: random nonce, the current epoch, 12 h validity.
+pub fn new_principal(
+    block_id: u32,
+    now: i64,
+    drive: &str,
+    bucket: &str,
+    perms: Perms,
+    prefix: Option<String>,
+    member: Option<String>,
+) -> Principal {
+    let mut nonce = [0u8; 8];
+    crate::random_bytes(&mut nonce);
+    Principal {
+        v: 1,
+        drive: drive.into(),
+        bucket: bucket.into(),
+        perms,
+        prefix,
+        member,
+        issued_at: now,
+        expires_at: now + TEMP_LIFETIME_SECS,
+        block_id,
+        epoch: epoch_of(now),
+        nonce,
+    }
+}
+
+/// Looks up the epoch secret a key was issued under; accepts epochs that are valid at `now`
+/// (current and previous, since each row's window overlaps).
+pub fn find_epoch(secrets: &[EpochSecret], epoch: u32, now: i64) -> Option<&EpochSecret> {
+    secrets
+        .iter()
+        .find(|s| s.epoch == epoch && s.not_before <= now && now < s.not_after)
+}
+
+/// Verifies a session token against its access key ID and the epoch secret. Checks the MAC, the
+/// binding to the key, and expiry; revocations are the caller's (they need the control snapshot).
+pub fn verify(
+    epoch_secret: &[u8; 32],
+    akid: &str,
+    session_token: &str,
+    now: i64,
+) -> Result<Principal, CredError> {
+    let mut parts = session_token.split('.');
+    if parts.next() != Some("v1") {
+        return Err(CredError::Malformed);
+    }
+    let payload = parts
+        .next()
+        .and_then(b64url_decode)
+        .ok_or(CredError::Malformed)?;
+    let mac = parts
+        .next()
+        .and_then(b64url_decode)
+        .ok_or(CredError::Malformed)?;
+    if parts.next().is_some() {
+        return Err(CredError::Malformed);
+    }
+    if !ct_eq(&token_mac(epoch_secret, akid, &payload), &mac) {
+        return Err(CredError::Signature);
+    }
+    let principal: Principal = postcard::from_bytes(&payload).map_err(|_| CredError::Malformed)?;
+    let (block_id, epoch, nonce) = parse_access_key_id(akid)?;
+    if principal.block_id != block_id || principal.epoch != epoch || principal.nonce != nonce {
+        return Err(CredError::Signature);
+    }
+    if now >= principal.expires_at {
+        return Err(CredError::Expired);
+    }
+    Ok(principal)
+}
+
+/// A revocation applies when it names the drive (and the member, if any) and the credential was issued
+/// at or before its `not_before` (whole seconds: credentials issued after a revocation get `now + 1`).
+pub fn is_revoked(principal: &Principal, revocations: &[crate::control::Revocation]) -> bool {
+    revocations.iter().any(|r| {
+        r.drive == principal.drive
+            && principal.issued_at <= r.not_before
+            && r.member
+                .as_ref()
+                .map(|m| Some(m) == principal.member.as_ref())
+                .unwrap_or(true)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secret() -> [u8; 32] {
+        [7u8; 32]
+    }
+
+    #[test]
+    fn issue_and_verify() {
+        let now = 1_759_719_600;
+        let p = new_principal(1, now, "d_x", "d-x", Perms::Rw, None, Some("dev1".into()));
+        let c = issue(&secret(), &p);
+        assert!(c.access_key_id.starts_with("AZT"));
+        assert_eq!(
+            parse_access_key_id(&c.access_key_id).unwrap().1,
+            epoch_of(now)
+        );
+        let back = verify(&secret(), &c.access_key_id, &c.session_token, now + 10).unwrap();
+        assert_eq!(back, p);
+        assert_eq!(secret_for(&secret(), &c.access_key_id), c.secret_access_key);
+        assert_eq!(
+            verify(
+                &secret(),
+                &c.access_key_id,
+                &c.session_token,
+                now + TEMP_LIFETIME_SECS
+            ),
+            Err(CredError::Expired)
+        );
+        assert_eq!(
+            verify(&[8u8; 32], &c.access_key_id, &c.session_token, now),
+            Err(CredError::Signature)
+        );
+        let other = issue(
+            &secret(),
+            &new_principal(1, now, "d_y", "d-y", Perms::Ro, None, None),
+        );
+        assert_eq!(
+            verify(&secret(), &other.access_key_id, &c.session_token, now),
+            Err(CredError::Signature)
+        );
+        let mut tampered = c.session_token.clone();
+        tampered.replace_range(3..4, if &tampered[3..4] == "A" { "B" } else { "A" });
+        assert!(verify(&secret(), &c.access_key_id, &tampered, now).is_err());
+    }
+
+    #[test]
+    fn epoch_rollover() {
+        let (start, end) = epoch_window(5);
+        assert_eq!(epoch_of(start), 5);
+        assert_eq!(epoch_of(end - 1), 5);
+        assert_eq!(epoch_of(end), 6);
+        let secrets = vec![
+            EpochSecret {
+                epoch: 5,
+                secret: [1; 32],
+                not_before: start,
+                not_after: end + EPOCH_SECS,
+            },
+            EpochSecret {
+                epoch: 6,
+                secret: [2; 32],
+                not_before: end - EPOCH_LEAD_SECS,
+                not_after: end + 2 * EPOCH_SECS,
+            },
+        ];
+        assert!(
+            find_epoch(&secrets, 5, end + 100).is_some(),
+            "previous epoch still accepted"
+        );
+        assert!(
+            find_epoch(&secrets, 6, end - 100).is_some(),
+            "next epoch valid 7 days ahead"
+        );
+        assert!(
+            find_epoch(&secrets, 5, end + EPOCH_SECS + 1).is_none(),
+            "two epochs back is gone"
+        );
+    }
+
+    #[test]
+    fn revocation_rules() {
+        let now = 1_000_000;
+        let p = new_principal(1, now, "d_x", "d-x", Perms::Rw, None, Some("m1".into()));
+        let rev = |member: Option<&str>, not_before| crate::control::Revocation {
+            drive: "d_x".into(),
+            member: member.map(String::from),
+            not_before,
+            created_at: 0,
+        };
+        assert!(is_revoked(&p, &[rev(None, now + 1)]));
+        assert!(
+            is_revoked(&p, &[rev(None, now)]),
+            "same second counts as revoked"
+        );
+        assert!(
+            !is_revoked(&p, &[rev(None, now - 1)]),
+            "issued after the revocation"
+        );
+        assert!(is_revoked(&p, &[rev(Some("m1"), now + 1)]));
+        assert!(!is_revoked(&p, &[rev(Some("m2"), now + 1)]));
+    }
+}

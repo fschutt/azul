@@ -1,0 +1,386 @@
+//! `/health`, `/admin/*` (§7.2) and the reports to Turso (§7.8): the heartbeat, warnings and errors,
+//! disk health and block stats.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use azlin_proto::args;
+use azlin_proto::hrana::Stmt;
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::{Request, Response, StatusCode};
+use serde_json::json;
+
+use super::Node;
+use crate::util::now;
+
+/// Request counters and a latency sample ring for `block_stats` (p50 / p99).
+#[derive(Default)]
+pub struct Stats {
+    pub requests: AtomicU64,
+    pub errors: AtomicU64,
+    latencies: Mutex<Vec<u64>>,
+    window_requests: AtomicU64,
+    window_errors: AtomicU64,
+}
+
+impl Stats {
+    pub fn record(&self, _op: &str, ms: u64, error: bool) {
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        self.window_requests.fetch_add(1, Ordering::Relaxed);
+        if error {
+            self.errors.fetch_add(1, Ordering::Relaxed);
+            self.window_errors.fetch_add(1, Ordering::Relaxed);
+        }
+        let mut l = self.latencies.lock().expect("lock");
+        if l.len() >= 8192 {
+            l.remove(0);
+        }
+        l.push(ms);
+    }
+
+    /// `(requests, errors, p50, p99)` for the window since the last call, which resets it.
+    pub fn take_window(&self) -> (u64, u64, u64, u64) {
+        let req = self.window_requests.swap(0, Ordering::Relaxed);
+        let err = self.window_errors.swap(0, Ordering::Relaxed);
+        let mut l = std::mem::take(&mut *self.latencies.lock().expect("lock"));
+        l.sort_unstable();
+        let pct = |p: f64| {
+            if l.is_empty() {
+                0
+            } else {
+                l[((l.len() - 1) as f64 * p) as usize]
+            }
+        };
+        (req, err, pct(0.5), pct(0.99))
+    }
+}
+
+pub fn status_json(node: &Node) -> serde_json::Value {
+    let m = node.raft.metrics();
+    let (ready, reason) = node.is_ready();
+    let st = node.control.get();
+    let (used, total) = node.store.usage();
+    let db = node.sm.lock();
+    let missing = db.missing_count(Some(node.my_slot())).unwrap_or(-1);
+    let missing_all = db.missing_count(None).unwrap_or(-1);
+    let (bytes, objects) = db.totals().unwrap_or((0, 0));
+    let garbage =
+        db.garbage_for_slot(node.my_slot()).unwrap_or(0) as u64 + node.store.garbage_bytes();
+    let tombstones = db.tombstone_count().unwrap_or(0);
+    drop(db);
+    json!({
+        "node_id": node.node_id,
+        "name": node.name,
+        "release": node.release,
+        "ready": ready,
+        "reason": reason,
+        "draining": node.draining.load(Ordering::Relaxed),
+        "uptime_secs": now() - node.started_at,
+        "role": role_of(&m),
+        "term": m.current_term,
+        "leader": m.current_leader,
+        "applied_index": m.last_applied.as_ref().map(|l| l.index),
+        "last_log_index": m.last_log_index,
+        "slot": node.my_slot(),
+        "layout": {"k": st.layout().0, "m": st.layout().1},
+        "peers": st.snap.nodes.iter().map(|n| json!({"id": n.id, "slot": n.slot, "name": n.name, "cluster_addr": n.cluster_addr, "public_url": n.public_url})).collect::<Vec<_>>(),
+        "disks": node.store.disks.iter().map(|d| json!({"label": d.label, "dir": d.dir, "failed": d.failed.load(Ordering::Relaxed)})).collect::<Vec<_>>(),
+        "disk_used": used,
+        "disk_total": total,
+        "stored_bytes": bytes,
+        "objects": objects,
+        "tombstones": tombstones,
+        "garbage_bytes": garbage,
+        "missing_pieces": missing,
+        "missing_pieces_block": missing_all,
+        "repair_bytes_left": node.repair.bytes_left.load(Ordering::Relaxed),
+        "repair_rate": node.repair.rate.load(Ordering::Relaxed),
+        "control_fetched_at": st.snap.fetched_at,
+        "control_fresh": node.control.is_fresh(),
+        "control_error": node.control.last_error.read().expect("lock").clone(),
+        "requests": node.stats.requests.load(Ordering::Relaxed),
+        "errors": node.stats.errors.load(Ordering::Relaxed),
+        "faults": node.store.faults.snapshot(),
+        "clock_offset": node.cfg.dev.clock_offset_secs,
+    })
+}
+
+fn role_of(m: &super::raft::Metrics) -> &'static str {
+    match m.state {
+        openraft::ServerState::Leader => "leader",
+        openraft::ServerState::Follower => "follower",
+        openraft::ServerState::Candidate => "candidate",
+        openraft::ServerState::Learner => "learner",
+        openraft::ServerState::Shutdown => "shutdown",
+    }
+}
+
+fn authorized(node: &Node, req: &Request<Incoming>) -> bool {
+    let Some(want) = &node.cfg.admin_token_sha256 else {
+        return true;
+    };
+    let Some(got) = req
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    else {
+        return false;
+    };
+    azlin_proto::ct_eq(
+        crate::util::sha256_hex(got.as_bytes()).as_bytes(),
+        want.to_ascii_lowercase().as_bytes(),
+    )
+}
+
+fn reply(status: StatusCode, body: String, content_type: &str) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(status)
+        .header("content-type", content_type)
+        .body(Full::new(Bytes::from(body)))
+        .expect("response")
+}
+
+async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>> {
+    let path = req.uri().path().to_string();
+    let method = req.method().clone();
+    if path == "/health" {
+        let (ready, reason) = node.is_ready();
+        return reply(
+            if ready {
+                StatusCode::OK
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            },
+            format!("{reason}\n"),
+            "text/plain",
+        );
+    }
+    if !path.starts_with("/admin/") {
+        return reply(StatusCode::NOT_FOUND, "not found\n".into(), "text/plain");
+    }
+    if !authorized(&node, &req) {
+        return reply(
+            StatusCode::UNAUTHORIZED,
+            "admin token required\n".into(),
+            "text/plain",
+        );
+    }
+    let body = req
+        .into_body()
+        .collect()
+        .await
+        .map(|b| b.to_bytes())
+        .unwrap_or_default();
+    match (method.as_str(), path.as_str()) {
+        ("GET", "/admin/status") => reply(
+            StatusCode::OK,
+            status_json(&node).to_string(),
+            "application/json",
+        ),
+        ("GET", "/admin/logs") => reply(StatusCode::OK, crate::util::logging::ring(), "text/plain"),
+        ("POST", "/admin/drain") => {
+            node.draining.store(true, Ordering::Relaxed);
+            reply(StatusCode::OK, "draining\n".into(), "text/plain")
+        }
+        ("POST", "/admin/undrain") => {
+            node.draining.store(false, Ordering::Relaxed);
+            reply(StatusCode::OK, "serving\n".into(), "text/plain")
+        }
+        ("POST", "/admin/retention") => match super::repair::retention_tick(&node).await {
+            Ok(r) => reply(StatusCode::OK, format!("{r:?}\n"), "text/plain"),
+            Err(e) => reply(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("{e}\n"),
+                "text/plain",
+            ),
+        },
+        ("POST", "/admin/repair-now") => {
+            node.repair.kick.notify_one();
+            reply(StatusCode::OK, "ok\n".into(), "text/plain")
+        }
+        ("POST", "/admin/fault")
+            if cfg!(feature = "dev") || std::env::var("AZLIN_TEST_HOOKS").is_ok() =>
+        {
+            let v: serde_json::Value = match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(e) => return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain"),
+            };
+            if v.get("clear").and_then(|c| c.as_bool()).unwrap_or(false) {
+                node.store.faults.clear();
+                crate::util::set_clock_offset(node.cfg.dev.clock_offset_secs);
+            }
+            if let Some(disk) = v.get("disk").and_then(|d| d.as_str()) {
+                match serde_json::from_value::<super::store::DiskFault>(
+                    v.get("fault").cloned().unwrap_or(json!({})),
+                ) {
+                    Ok(f) => node.store.faults.set(disk, f),
+                    Err(e) => {
+                        return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain")
+                    }
+                }
+            }
+            if let Some(off) = v.get("clock_offset").and_then(|c| c.as_i64()) {
+                crate::util::set_clock_offset(off);
+            }
+            if let Some(r) = v.get("refuse_writes").and_then(|c| c.as_bool()) {
+                node.store.faults.refuse_writes.store(r, Ordering::Relaxed);
+            }
+            if let Some(d) = v.get("mark_disk_failed").and_then(|c| c.as_str()) {
+                if let Some(disk) = node.store.disk(d) {
+                    disk.failed.store(true, Ordering::Relaxed);
+                }
+            }
+            reply(StatusCode::OK, "ok\n".into(), "text/plain")
+        }
+        ("GET", "/admin/events") => {
+            let ev = crate::util::logging::take_events();
+            reply(StatusCode::OK, serde_json::to_string(&ev.iter().map(|e| json!({"at": e.at, "level": e.level.to_string(), "kind": e.kind, "message": e.message})).collect::<Vec<_>>()).unwrap_or_default(), "application/json")
+        }
+        _ => reply(
+            StatusCode::NOT_FOUND,
+            "no such admin endpoint\n".into(),
+            "text/plain",
+        ),
+    }
+}
+
+pub async fn serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
+    loop {
+        let (stream, _) = match listener.accept().await {
+            Ok(x) => x,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
+        let node = node.clone();
+        tokio::spawn(async move {
+            let svc = hyper::service::service_fn(move |req| {
+                let node = node.clone();
+                async move { Ok::<_, std::convert::Infallible>(handle(node, req).await) }
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                .await;
+        });
+    }
+}
+
+/// The heartbeat (every 30 s; 10 s in dev), node events (rate-limited, folded), disk health hourly,
+/// block stats every 5 minutes by the leader (§7.8).
+pub async fn heartbeat_loop(node: Arc<Node>) {
+    let interval = Duration::from_secs(if cfg!(feature = "dev") { 10 } else { 30 });
+    let mut last_disk = 0i64;
+    let mut last_stats = 0i64;
+    let mut events_this_minute = (0i64, 0u32);
+    loop {
+        tokio::time::sleep(interval).await;
+        let Some(client) = node.control.client() else {
+            continue;
+        };
+        let t = now();
+        let m = node.raft.metrics();
+        let (ready, _) = node.is_ready();
+        let (used, total) = node.store.usage();
+        let slot = node.my_slot();
+        let (missing, bytes_left) = {
+            let db = node.sm.lock();
+            (
+                db.missing_count(Some(slot)).unwrap_or(0),
+                db.missing_bytes(slot).unwrap_or(0),
+            )
+        };
+        let rate = node.repair.rate.load(Ordering::Relaxed) as i64;
+        let eta = if rate > 0 { bytes_left / rate } else { 0 };
+        let failed = node.store.failed_disks().join(",");
+        let mut stmts = vec![Stmt::new(
+            "insert into node_status(node_id, release, role, term, applied_index, missing_pieces, repair_bytes_left, repair_rate, repair_eta, last_scrub_at, disk_used, disk_total, started_at, ready, reported_at, failed_disks) \
+             values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) on conflict(node_id) do update set release=excluded.release, role=excluded.role, term=excluded.term, applied_index=excluded.applied_index, \
+             missing_pieces=excluded.missing_pieces, repair_bytes_left=excluded.repair_bytes_left, repair_rate=excluded.repair_rate, repair_eta=excluded.repair_eta, last_scrub_at=excluded.last_scrub_at, \
+             disk_used=excluded.disk_used, disk_total=excluded.disk_total, started_at=excluded.started_at, ready=excluded.ready, reported_at=excluded.reported_at, failed_disks=excluded.failed_disks",
+            args![
+                node.node_id as i64,
+                node.release.clone(),
+                role_of(&m),
+                m.current_term as i64,
+                m.last_applied.as_ref().map(|l| l.index as i64),
+                missing,
+                bytes_left,
+                rate,
+                eta,
+                node.repair.last_scrub_at.load(Ordering::Relaxed) as i64,
+                used as i64,
+                total as i64,
+                node.started_at,
+                ready,
+                t,
+                failed
+            ],
+        )];
+        // events: at most 60 per minute per node, repeats folded (§7.8)
+        let events = crate::util::logging::take_events();
+        if events_this_minute.0 != t / 60 {
+            events_this_minute = (t / 60, 0);
+        }
+        let mut folded: Vec<(String, String, String, i64, i64)> = Vec::new();
+        for e in events {
+            let msg: String = e.message.chars().take(500).collect();
+            if let Some(f) = folded.iter_mut().find(|f| f.1 == e.kind && f.2 == msg) {
+                f.3 += 1;
+                continue;
+            }
+            folded.push((e.level.to_string().to_lowercase(), e.kind, msg, 1, e.at));
+        }
+        for (level, kind, msg, count, at) in folded {
+            if events_this_minute.1 >= 60 {
+                break;
+            }
+            events_this_minute.1 += 1;
+            stmts.push(Stmt::new("insert into node_events(node_id, at, level, kind, message, count) values(?1,?2,?3,?4,?5,?6)", args![node.node_id as i64, at, level, kind, msg, count]));
+        }
+        if t - last_disk >= 3600 {
+            last_disk = t;
+            for d in &node.store.disks {
+                let smart = super::repair::smart_snapshot(&d.dir);
+                stmts.push(Stmt::new(
+                    "insert or replace into disk_health(node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    args![
+                        node.node_id as i64,
+                        d.label.clone(),
+                        t,
+                        !d.failed.load(Ordering::Relaxed) && smart.healthy,
+                        smart.reallocated,
+                        smart.pending,
+                        smart.temp_c,
+                        smart.power_on_hours,
+                        smart.io_errors
+                    ],
+                ));
+            }
+        }
+        if m.state == openraft::ServerState::Leader && t - last_stats >= 300 {
+            last_stats = t;
+            let (req, err, p50, p99) = node.stats.take_window();
+            let (bytes, objects, garbage) = {
+                let db = node.sm.lock();
+                let (b, o) = db.totals().unwrap_or((0, 0));
+                let g: i64 = (0..node.layout().n() as u32)
+                    .map(|s| db.garbage_for_slot(s).unwrap_or(0))
+                    .sum();
+                (b, o, g)
+            };
+            let block_id = node.control.get().block().map(|b| b.id).unwrap_or(0);
+            stmts.push(Stmt::new(
+                "insert or replace into block_stats(block_id, at, stored_bytes, objects, garbage_bytes, requests, errors, p50_ms, p99_ms) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                args![block_id, t, bytes as i64, objects as i64, garbage, req as i64, err as i64, p50 as i64, p99 as i64],
+            ));
+        }
+        if let Err(e) = client.execute_many(&stmts).await {
+            log::debug!("heartbeat: {e}");
+        }
+    }
+}

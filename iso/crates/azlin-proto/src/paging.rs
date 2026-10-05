@@ -1,0 +1,219 @@
+//! The paging rules of §7.8 (D29, D55), shared by the watcher Worker and `ctl`.
+//!
+//! The system tolerates one failure per block on its own; only a *second* risk pages anyone:
+//! - a block with one failure: no page (it heals itself or waits for the daily report);
+//! - a block that has lost its redundancy margin (`failures >= m`) and a second problem appears
+//!   (another node down, a disk failing, SMART pending sectors on a peer during repair): a page;
+//! - a block with two or more failures: a page (for 4+2 that is "down to the last piece of margin";
+//!   for 2+1 it means the block can't serve);
+//! - a block that can't serve (`failures > m`): a page.
+//!
+//! Each page has a stable key, so the watcher sends it once and clears it when the condition ends.
+
+use serde::{Deserialize, Serialize};
+
+/// A heartbeat older than this means the node is down (§7.9: the watcher may reset after 15 min).
+pub const HEARTBEAT_DOWN_SECS: i64 = 120;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct NodeHealth {
+    pub node_id: i64,
+    pub name: String,
+    /// Seconds since the last heartbeat, or `None` if there never was one.
+    pub heartbeat_age: Option<i64>,
+    pub ready: bool,
+    pub missing_pieces: i64,
+    /// Disks the node reports as failed.
+    pub failed_disks: u32,
+    /// Disks with SMART pending or reallocated sectors growing.
+    pub smart_warning_disks: u32,
+}
+
+impl NodeHealth {
+    pub fn is_down(&self) -> bool {
+        self.heartbeat_age
+            .map(|a| a > HEARTBEAT_DOWN_SECS)
+            .unwrap_or(true)
+            || !self.ready
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BlockHealth {
+    pub block_id: i64,
+    pub name: String,
+    pub k: u32,
+    pub m: u32,
+    pub nodes: Vec<NodeHealth>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Page {
+    /// Stable identity of the condition (`block:b1:down`, `block:b1:second-fault`).
+    pub key: String,
+    pub block: String,
+    pub severity: Severity,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Severity {
+    /// Something to look at this week (daily report, highlighted).
+    Warning,
+    /// The only kind that pages (Discord).
+    Page,
+}
+
+/// What a block's state means right now.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BlockVerdict {
+    pub block: String,
+    pub failures: u32,
+    pub secondary_problems: u32,
+    pub can_serve: bool,
+    pub degraded: bool,
+    pub page: Option<Page>,
+}
+
+pub fn assess(block: &BlockHealth) -> BlockVerdict {
+    let down: Vec<&NodeHealth> = block.nodes.iter().filter(|n| n.is_down()).collect();
+    let failed_disks: u32 = block.nodes.iter().map(|n| n.failed_disks).sum();
+    // A node down and a disk failing on another node are independent failures of the stripe.
+    let failures = down.len() as u32
+        + block
+            .nodes
+            .iter()
+            .filter(|n| !n.is_down() && n.failed_disks > 0)
+            .count() as u32;
+    let repairing = block.nodes.iter().any(|n| n.missing_pieces > 0);
+    let smart_on_peers: u32 = block
+        .nodes
+        .iter()
+        .filter(|n| !n.is_down())
+        .map(|n| n.smart_warning_disks)
+        .sum();
+    let secondary_problems = (if repairing { smart_on_peers } else { 0 })
+        + failed_disks.saturating_sub(failures.min(failed_disks));
+    let m = block.m.max(1);
+    let can_serve = failures <= m;
+    let lost_margin = failures >= m;
+    let page = if !can_serve {
+        Some(Page {
+            key: format!("block:{}:down", block.name),
+            block: block.name.clone(),
+            severity: Severity::Page,
+            message: format!(
+                "Block {} can't serve: {} of {} nodes down ({})",
+                block.name,
+                down.len(),
+                block.nodes.len(),
+                down.iter()
+                    .map(|n| n.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        })
+    } else if failures >= 2 || (lost_margin && secondary_problems > 0) {
+        Some(Page {
+            key: format!("block:{}:second-fault", block.name),
+            block: block.name.clone(),
+            severity: Severity::Page,
+            message: format!(
+                "Block {} has lost redundancy and a second problem appeared: {} failure(s), {} secondary problem(s)",
+                block.name, failures, secondary_problems
+            ),
+        })
+    } else {
+        None
+    };
+    BlockVerdict {
+        block: block.name.clone(),
+        failures,
+        secondary_problems,
+        can_serve,
+        degraded: failures > 0,
+        page,
+    }
+}
+
+/// Pages for every block, in block order.
+pub fn pages(blocks: &[BlockHealth]) -> Vec<Page> {
+    blocks.iter().filter_map(|b| assess(b).page).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: i64, down: bool) -> NodeHealth {
+        NodeHealth {
+            node_id: id,
+            name: format!("n{id}"),
+            heartbeat_age: Some(if down { 600 } else { 5 }),
+            ready: !down,
+            ..Default::default()
+        }
+    }
+
+    fn block(k: u32, m: u32, down: &[bool]) -> BlockHealth {
+        BlockHealth {
+            block_id: 1,
+            name: "b1".into(),
+            k,
+            m,
+            nodes: down
+                .iter()
+                .enumerate()
+                .map(|(i, d)| node(i as i64 + 1, *d))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn two_plus_one() {
+        assert!(assess(&block(2, 1, &[false, false, false])).page.is_none());
+        let one = assess(&block(2, 1, &[true, false, false]));
+        assert!(one.page.is_none(), "one failure: no page");
+        assert!(one.degraded);
+        let two = assess(&block(2, 1, &[true, true, false]));
+        assert_eq!(
+            two.page.as_ref().map(|p| p.key.as_str()),
+            Some("block:b1:down")
+        );
+        assert!(!two.can_serve);
+        // one node down plus SMART pending sectors on a peer during repair: a page
+        let mut b = block(2, 1, &[true, false, false]);
+        b.nodes[1].missing_pieces = 10;
+        b.nodes[2].smart_warning_disks = 1;
+        assert_eq!(
+            assess(&b).page.as_ref().map(|p| p.key.as_str()),
+            Some("block:b1:second-fault")
+        );
+        assert_eq!(pages(&[b]).len(), 1, "exactly one page");
+    }
+
+    #[test]
+    fn four_plus_two() {
+        let one = assess(&block(4, 2, &[true, false, false, false, false, false]));
+        assert!(one.page.is_none(), "4+2 tolerates one failure silently");
+        let mut one_smart = block(4, 2, &[true, false, false, false, false, false]);
+        one_smart.nodes[1].missing_pieces = 5;
+        one_smart.nodes[2].smart_warning_disks = 1;
+        assert!(
+            assess(&one_smart).page.is_none(),
+            "still one piece of margin left: no page"
+        );
+        let two = assess(&block(4, 2, &[true, true, false, false, false, false]));
+        assert_eq!(
+            two.page.as_ref().map(|p| p.key.as_str()),
+            Some("block:b1:second-fault")
+        );
+        assert!(two.can_serve);
+        let three = assess(&block(4, 2, &[true, true, true, false, false, false]));
+        assert!(!three.can_serve);
+        assert_eq!(
+            three.page.as_ref().map(|p| p.key.as_str()),
+            Some("block:b1:down")
+        );
+    }
+}

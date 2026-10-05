@@ -1,0 +1,291 @@
+//! `ctl`'s own configuration (`~/.config/azlin/ctl.toml`): environments (trial / live, D46), the secrets
+//! repo location (D60), build settings. Secrets never go in here; they live in the keychain.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use super::keychain;
+
+pub fn config_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("AZLIN_CONFIG_DIR") {
+        return PathBuf::from(d);
+    }
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join(".config").join("azlin")
+}
+
+pub fn config_path() -> PathBuf {
+    config_dir().join("ctl.toml")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CtlConfig {
+    /// The default environment (`trial` unless set otherwise).
+    #[serde(default = "default_env")]
+    pub env: String,
+    #[serde(default)]
+    pub envs: BTreeMap<String, EnvConfig>,
+    #[serde(default)]
+    pub secrets: SecretsConfig,
+    #[serde(default)]
+    pub build: BuildConfig,
+}
+
+fn default_env() -> String {
+    "trial".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct EnvConfig {
+    /// `libsql://<db>-<org>.turso.io`; the token is in the keychain as `<env>/turso-token`.
+    #[serde(default)]
+    pub turso_url: Option<String>,
+    /// Public domain for blocks and nodes (`s3.azlin.io`).
+    #[serde(default)]
+    pub domain: Option<String>,
+    /// The optional second domain at Hetzner DNS (§7.12); empty = skipped.
+    #[serde(default)]
+    pub failover_domain: Option<String>,
+    #[serde(default)]
+    pub hetzner_project: Option<String>,
+    #[serde(default)]
+    pub cloudflare_zone: Option<String>,
+    /// Where the token server runs (for `ctl` calls and tests).
+    #[serde(default)]
+    pub token_server: Option<String>,
+    /// Discord webhook for pages and the daily report lives in the keychain (`<env>/discord-webhook`).
+    #[serde(default)]
+    pub healthchecks_ping: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SecretsConfig {
+    /// Any git remote, a local path or a USB stick (D60). `ctl` keeps a clone under the config dir.
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub clone_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BuildConfig {
+    #[serde(default)]
+    pub cache_dir: Option<String>,
+    #[serde(default)]
+    pub cache_bucket: Option<String>,
+    #[serde(default)]
+    pub cache_endpoint: Option<String>,
+    /// How to run the Linux build container on macOS: `docker`, `podman`, `nerdctl` (colima / OrbStack).
+    #[serde(default)]
+    pub container_runtime: Option<String>,
+}
+
+impl CtlConfig {
+    pub fn load() -> anyhow::Result<CtlConfig> {
+        let p = config_path();
+        if !p.exists() {
+            return Ok(CtlConfig {
+                env: default_env(),
+                ..Default::default()
+            });
+        }
+        let s = std::fs::read_to_string(&p)?;
+        Ok(toml::from_str(&s)?)
+    }
+
+    pub fn save(&self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(config_dir())?;
+        std::fs::write(config_path(), toml::to_string_pretty(self)?)?;
+        Ok(())
+    }
+
+    pub fn env_config(&self, env: &str) -> EnvConfig {
+        self.envs.get(env).cloned().unwrap_or_default()
+    }
+
+    /// `AZLIN_TURSO_URL` wins (CI), then the environment's config.
+    pub fn turso_url(&self, env: &str) -> Option<String> {
+        std::env::var("AZLIN_TURSO_URL")
+            .ok()
+            .or_else(|| self.env_config(env).turso_url)
+    }
+
+    pub fn turso_token(&self, env: &str) -> Option<String> {
+        std::env::var("AZLIN_TURSO_TOKEN")
+            .ok()
+            .or_else(|| keychain::get(&secret_name(env, "turso-token")))
+    }
+
+    /// `key=value` from `ctl config set`: dotted keys `env`, `envs.<env>.<field>`, `secrets.repo`, `build.<field>`.
+    pub fn set(&mut self, key: &str, value: &str) -> anyhow::Result<()> {
+        let parts: Vec<&str> = key.split('.').collect();
+        match parts.as_slice() {
+            ["env"] => self.env = value.into(),
+            ["secrets", "repo"] => self.secrets.repo = some(value),
+            ["secrets", "clone_dir"] => self.secrets.clone_dir = some(value),
+            ["build", "cache_dir"] => self.build.cache_dir = some(value),
+            ["build", "cache_bucket"] => self.build.cache_bucket = some(value),
+            ["build", "cache_endpoint"] => self.build.cache_endpoint = some(value),
+            ["build", "container_runtime"] => self.build.container_runtime = some(value),
+            ["envs", env, field] => {
+                let e = self.envs.entry(env.to_string()).or_default();
+                match *field {
+                    "turso_url" => e.turso_url = some(value),
+                    "domain" => e.domain = some(value),
+                    "failover_domain" => e.failover_domain = some(value),
+                    "hetzner_project" => e.hetzner_project = some(value),
+                    "cloudflare_zone" => e.cloudflare_zone = some(value),
+                    "token_server" => e.token_server = some(value),
+                    "healthchecks_ping" => e.healthchecks_ping = some(value),
+                    other => anyhow::bail!("unknown field envs.{env}.{other}"),
+                }
+            }
+            _ => anyhow::bail!("unknown config key {key}"),
+        }
+        Ok(())
+    }
+}
+
+fn some(v: &str) -> Option<String> {
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+pub fn secret_name(env: &str, name: &str) -> String {
+    format!("{env}/{name}")
+}
+
+pub fn prompt(label: &str, default: Option<&str>) -> anyhow::Result<String> {
+    let mut out = std::io::stdout();
+    match default {
+        Some(d) if !d.is_empty() => write!(out, "{label} [{d}]: ")?,
+        _ => write!(out, "{label}: ")?,
+    }
+    out.flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    let v = line.trim().to_string();
+    Ok(if v.is_empty() {
+        default.unwrap_or("").to_string()
+    } else {
+        v
+    })
+}
+
+pub fn prompt_secret(label: &str) -> anyhow::Result<String> {
+    // Without a terminal crate: read a line; the value never goes to a file, only to the keychain.
+    print!("{label} (input is not hidden; paste and press enter): ");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
+pub fn confirm(question: &str, yes: bool) -> anyhow::Result<bool> {
+    if yes {
+        return Ok(true);
+    }
+    let a = prompt(&format!("{question} [y/N]"), Some("n"))?;
+    Ok(matches!(a.as_str(), "y" | "Y" | "yes"))
+}
+
+/// `azctl init`: the interactive first-time setup. Asks for everything the Turso setup needs and stores
+/// the secrets in the keychain, the rest in `ctl.toml`.
+pub async fn init_interactive(
+    env_arg: Option<String>,
+    non_interactive: bool,
+) -> anyhow::Result<()> {
+    let mut cfg = CtlConfig::load()?;
+    println!("azctl setup. Secrets go to: {}", keychain::describe());
+    println!("Configuration file: {}", config_path().display());
+    let env = match env_arg {
+        Some(e) => e,
+        None if non_interactive => cfg.env.clone(),
+        None => prompt("Environment to set up (trial | live)", Some(&cfg.env))?,
+    };
+    anyhow::ensure!(
+        env == "trial" || env == "live",
+        "environment must be trial or live"
+    );
+    let mut e = cfg.env_config(&env);
+    if non_interactive {
+        e.turso_url = std::env::var("AZLIN_TURSO_URL").ok().or(e.turso_url);
+        if let Ok(t) = std::env::var("AZLIN_TURSO_TOKEN") {
+            keychain::set(&secret_name(&env, "turso-token"), &t).map_err(|m| anyhow::anyhow!(m))?;
+        }
+    } else {
+        println!("\nTurso (the admin plane, §4.6). Create the database with `turso db create azlin-{env}` and a token with\n`turso db tokens create azlin-{env}` (a full-access token for ctl; node tokens are minted by ctl).");
+        e.turso_url = some(&prompt(
+            "Turso URL (libsql://...; for local sqld: libsql://127.0.0.1:8080?tls=0)",
+            e.turso_url.as_deref(),
+        )?);
+        let token = prompt_secret("Turso token for ctl (leave empty to keep the stored one)")?;
+        if !token.is_empty() {
+            keychain::set(&secret_name(&env, "turso-token"), &token)
+                .map_err(|m| anyhow::anyhow!(m))?;
+            println!(
+                "  stored in the keychain as {}",
+                secret_name(&env, "turso-token")
+            );
+        }
+        println!("\nThe JWT signing key for node tokens (Ed25519). sqld takes its public half with --auth-jwt-key-file;\nTurso Cloud mints node tokens itself, so this is only used for local sqld.");
+        if keychain::get(&secret_name(&env, "jwt-seed")).is_none() {
+            let seed = azlin_proto::keys::Seed::generate();
+            keychain::set(&secret_name(&env, "jwt-seed"), &seed.to_b64())
+                .map_err(|m| anyhow::anyhow!(m))?;
+            println!(
+                "  generated and stored as {}",
+                secret_name(&env, "jwt-seed")
+            );
+        } else {
+            println!("  already present");
+        }
+        println!("\nThe token master secret (derives the block secrets that verify temporary credentials, §4.9).");
+        if keychain::get(&secret_name(&env, "token-master")).is_none() {
+            keychain::set(
+                &secret_name(&env, "token-master"),
+                &azlin_proto::b64(&azlin_proto::random_vec(32)),
+            )
+            .map_err(|m| anyhow::anyhow!(m))?;
+            println!(
+                "  generated and stored as {}",
+                secret_name(&env, "token-master")
+            );
+        } else {
+            println!("  already present");
+        }
+        println!("\nOptional, for later commands (enter to skip):");
+        e.domain = some(&prompt(
+            "Public domain for blocks and nodes",
+            e.domain.as_deref().or(Some("s3.azlin.io")),
+        )?);
+        e.failover_domain = some(&prompt(
+            "Failover domain at Hetzner DNS (empty = off)",
+            e.failover_domain.as_deref(),
+        )?);
+        e.token_server = some(&prompt("Token server URL", e.token_server.as_deref())?);
+        cfg.secrets.repo = some(&prompt(
+            "Secrets repo (git URL or path, D60)",
+            cfg.secrets.repo.as_deref(),
+        )?);
+        let discord = prompt_secret("Discord webhook URL for pages (empty to skip)")?;
+        if !discord.is_empty() {
+            keychain::set(&secret_name(&env, "discord-webhook"), &discord)
+                .map_err(|m| anyhow::anyhow!(m))?;
+        }
+        let hc = prompt(
+            "healthchecks.io ping URL (empty to skip)",
+            e.healthchecks_ping.as_deref(),
+        )?;
+        e.healthchecks_ping = some(&hc);
+    }
+    cfg.envs.insert(env.clone(), e);
+    cfg.env = env.clone();
+    cfg.save()?;
+    println!("\nSaved {}. Next: `azctl schema apply --env {env}` to create the tables, then `azctl block create ...`.", config_path().display());
+    Ok(())
+}

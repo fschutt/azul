@@ -1,0 +1,250 @@
+//! openraft's log storage (`raft.db` next to `meta.db`): vote, committed, purged, and the entries.
+//! Kept in its own file so a state-machine snapshot can replace `meta.db` without touching the log.
+
+use std::ops::RangeBounds;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use openraft::storage::{LogFlushed, LogState, RaftLogReader, RaftLogStorage};
+use openraft::{LogId, StorageError, StorageIOError, Vote};
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::s3d::raft::TypeConfig;
+
+type Entry = openraft::Entry<TypeConfig>;
+
+const SCHEMA: &str = r#"
+pragma journal_mode = wal;
+pragma synchronous = full;
+create table if not exists kv(key text primary key, value blob not null);
+create table if not exists log(idx integer primary key, data blob not null);
+"#;
+
+#[derive(Clone)]
+pub struct LogStore {
+    conn: Arc<Mutex<Connection>>,
+}
+
+fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
+    std::io::Error::other(e.to_string())
+}
+
+fn enc<T: serde::Serialize>(v: &T) -> Vec<u8> {
+    postcard::to_allocvec(v).expect("postcard")
+}
+
+fn dec<T: for<'a> serde::Deserialize<'a>>(b: &[u8]) -> std::io::Result<T> {
+    postcard::from_bytes(b).map_err(io_err)
+}
+
+impl LogStore {
+    pub fn open(path: &Path) -> std::io::Result<LogStore> {
+        if let Some(p) = path.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let conn = Connection::open(path).map_err(io_err)?;
+        conn.busy_timeout(std::time::Duration::from_secs(30))
+            .map_err(io_err)?;
+        conn.execute_batch(SCHEMA).map_err(io_err)?;
+        Ok(LogStore {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    fn kv_get<T: for<'a> serde::Deserialize<'a>>(
+        conn: &Connection,
+        key: &str,
+    ) -> std::io::Result<Option<T>> {
+        let v: Option<Vec<u8>> = conn
+            .query_row("select value from kv where key=?1", params![key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(io_err)?;
+        v.map(|b| dec(&b)).transpose()
+    }
+
+    fn kv_set<T: serde::Serialize>(conn: &Connection, key: &str, v: &T) -> std::io::Result<()> {
+        conn.execute(
+            "insert or replace into kv(key, value) values(?1, ?2)",
+            params![key, enc(v)],
+        )
+        .map_err(io_err)?;
+        Ok(())
+    }
+
+    async fn blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection) -> std::io::Result<T> + Send + 'static,
+    ) -> std::io::Result<T> {
+        let conn = self.conn.clone();
+        tokio::task::spawn_blocking(move || {
+            let c = conn.lock().unwrap_or_else(|p| p.into_inner());
+            f(&c)
+        })
+        .await
+        .map_err(io_err)?
+    }
+
+    /// Entries in `[start, end)`, for tests and `ctl`.
+    pub fn entries(&self, start: u64, end: u64) -> std::io::Result<Vec<Entry>> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        read_range(&c, start, end)
+    }
+}
+
+fn read_range(c: &Connection, start: u64, end: u64) -> std::io::Result<Vec<Entry>> {
+    let mut st = c
+        .prepare("select data from log where idx >= ?1 and idx < ?2 order by idx")
+        .map_err(io_err)?;
+    let rows = st
+        .query_map(params![start as i64, end as i64], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })
+        .map_err(io_err)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(dec(&r.map_err(io_err)?)?);
+    }
+    Ok(out)
+}
+
+impl RaftLogReader<TypeConfig> for LogStore {
+    async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + std::fmt::Debug + Send>(
+        &mut self,
+        range: RB,
+    ) -> Result<Vec<Entry>, StorageError<u64>> {
+        let start = match range.start_bound() {
+            std::ops::Bound::Included(s) => *s,
+            std::ops::Bound::Excluded(s) => s + 1,
+            std::ops::Bound::Unbounded => 0,
+        };
+        let end = match range.end_bound() {
+            std::ops::Bound::Included(e) => e + 1,
+            std::ops::Bound::Excluded(e) => *e,
+            std::ops::Bound::Unbounded => u64::MAX,
+        };
+        self.blocking(move |c| read_range(c, start, end))
+            .await
+            .map_err(|e| StorageIOError::read_logs(&e).into())
+    }
+}
+
+impl RaftLogStorage<TypeConfig> for LogStore {
+    type LogReader = Self;
+
+    async fn get_log_state(&mut self) -> Result<LogState<TypeConfig>, StorageError<u64>> {
+        self.blocking(|c| {
+            let last_purged: Option<LogId<u64>> = LogStore::kv_get(c, "purged")?;
+            let last: Option<Vec<u8>> = c
+                .query_row("select data from log order by idx desc limit 1", [], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(io_err)?;
+            let last_log_id = match last {
+                Some(b) => Some(dec::<Entry>(&b)?.log_id),
+                None => last_purged,
+            };
+            Ok(LogState {
+                last_purged_log_id: last_purged,
+                last_log_id,
+            })
+        })
+        .await
+        .map_err(|e| StorageIOError::read_logs(&e).into())
+    }
+
+    async fn get_log_reader(&mut self) -> Self::LogReader {
+        self.clone()
+    }
+
+    async fn save_vote(&mut self, vote: &Vote<u64>) -> Result<(), StorageError<u64>> {
+        let v = *vote;
+        self.blocking(move |c| LogStore::kv_set(c, "vote", &v))
+            .await
+            .map_err(|e| StorageIOError::write_vote(&e).into())
+    }
+
+    async fn read_vote(&mut self) -> Result<Option<Vote<u64>>, StorageError<u64>> {
+        self.blocking(|c| LogStore::kv_get(c, "vote"))
+            .await
+            .map_err(|e| StorageIOError::read_vote(&e).into())
+    }
+
+    async fn save_committed(
+        &mut self,
+        committed: Option<LogId<u64>>,
+    ) -> Result<(), StorageError<u64>> {
+        self.blocking(move |c| LogStore::kv_set(c, "committed", &committed))
+            .await
+            .map_err(|e| StorageIOError::write(&e).into())
+    }
+
+    async fn read_committed(&mut self) -> Result<Option<LogId<u64>>, StorageError<u64>> {
+        self.blocking(|c| Ok(LogStore::kv_get::<Option<LogId<u64>>>(c, "committed")?.flatten()))
+            .await
+            .map_err(|e| StorageIOError::read(&e).into())
+    }
+
+    async fn append<I>(
+        &mut self,
+        entries: I,
+        callback: LogFlushed<TypeConfig>,
+    ) -> Result<(), StorageError<u64>>
+    where
+        I: IntoIterator<Item = Entry> + Send,
+        I::IntoIter: Send,
+    {
+        let rows: Vec<(i64, Vec<u8>)> = entries
+            .into_iter()
+            .map(|e| (e.log_id.index as i64, enc(&e)))
+            .collect();
+        let res = self
+            .blocking(move |c| {
+                let tx = c.unchecked_transaction().map_err(io_err)?;
+                for (idx, data) in rows {
+                    tx.execute(
+                        "insert or replace into log(idx, data) values(?1, ?2)",
+                        params![idx, data],
+                    )
+                    .map_err(io_err)?;
+                }
+                tx.commit().map_err(io_err)
+            })
+            .await;
+        match res {
+            Ok(()) => {
+                callback.log_io_completed(Ok(()));
+                Ok(())
+            }
+            Err(e) => {
+                callback.log_io_completed(Err(std::io::Error::other(e.to_string())));
+                Err(StorageIOError::write_logs(&e).into())
+            }
+        }
+    }
+
+    async fn truncate(&mut self, log_id: LogId<u64>) -> Result<(), StorageError<u64>> {
+        let idx = log_id.index as i64;
+        self.blocking(move |c| {
+            c.execute("delete from log where idx >= ?1", params![idx])
+                .map_err(io_err)?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| StorageIOError::write_logs(&e).into())
+    }
+
+    async fn purge(&mut self, log_id: LogId<u64>) -> Result<(), StorageError<u64>> {
+        let idx = log_id.index as i64;
+        self.blocking(move |c| {
+            LogStore::kv_set(c, "purged", &log_id)?;
+            c.execute("delete from log where idx <= ?1", params![idx])
+                .map_err(io_err)?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| StorageIOError::write_logs(&e).into())
+    }
+}

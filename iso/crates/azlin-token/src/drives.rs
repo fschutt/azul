@@ -1,0 +1,963 @@
+//! Drives on the drive side (§10.1, §4.9, §18.7): signup, drive-token families rotated on every use,
+//! the credential refresh with the endpoint and node list (§7.11, canary order D53), members, long-lived
+//! keys, lockdown and restore. Nothing here knows who paid.
+
+use azlin_proto::control::{semver_key, ControlSnapshot, Node, NodeStatus};
+use azlin_proto::creds::{self, Perms};
+use azlin_proto::hrana::{HttpPost, Stmt, Value};
+use azlin_proto::{args, keys};
+use serde_json::{json, Value as J};
+
+use crate::{db_err, tiers, token_hash, ApiResult, Request, Response, Service};
+
+pub const FAMILY_IDLE_SECS: i64 = 90 * 86_400;
+pub const LOCKDOWN_PENDING_SECS: i64 = 48 * 3600;
+pub const LOCKDOWN_DELETE_PAUSE_SECS: i64 = 24 * 3600;
+const USED_HASHES_KEPT: usize = 20;
+
+#[derive(Debug, Clone)]
+pub struct Drive {
+    pub id: String,
+    pub bucket: String,
+    pub block_id: i64,
+    pub tier: String,
+    pub quota_bytes: i64,
+    pub status: String,
+    pub recovery_pubkey: Option<String>,
+    pub period_until: Option<i64>,
+    pub lockdown_pending_until: Option<i64>,
+}
+
+pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Response> {
+    let r = svc
+        .db
+        .query(
+            "select * from drives where id = ? and deleted_at is null",
+            args![id],
+        )
+        .await
+        .map_err(db_err)?;
+    let row = r
+        .first()
+        .ok_or_else(|| Response::error(404, "no_such_drive", "unknown drive"))?;
+    Ok(Drive {
+        id: row.str("id"),
+        bucket: row.str("bucket"),
+        block_id: row.i64("block_id"),
+        tier: row.str("tier"),
+        quota_bytes: row.i64("quota_bytes"),
+        status: row.str("status"),
+        recovery_pubkey: row.opt_str("recovery_pubkey"),
+        period_until: row.opt_i64("period_until"),
+        lockdown_pending_until: row.opt_i64("lockdown_pending_until"),
+    })
+}
+
+/// Picks the block for a new bucket: the emptiest block below 85 % of its fill target (§7.3), local first.
+pub async fn pick_block<H: HttpPost>(svc: &Service<H>) -> Result<(i64, String), Response> {
+    let blocks = svc
+        .db
+        .query(
+            "select id, endpoint, backend from blocks order by id",
+            vec![],
+        )
+        .await
+        .map_err(db_err)?;
+    let stats = svc
+        .db
+        .query(
+            "select node_id, disk_used, disk_total from node_status",
+            vec![],
+        )
+        .await
+        .map_err(db_err)?;
+    let nodes = svc
+        .db
+        .query("select id, block_id from nodes", vec![])
+        .await
+        .map_err(db_err)?;
+    let mut best: Option<(f64, i64, String)> = None;
+    for b in blocks.iter() {
+        let id = b.i64("id");
+        let (mut used, mut total) = (0i64, 0i64);
+        for n in nodes.iter().filter(|n| n.i64("block_id") == id) {
+            if let Some(s) = stats.iter().find(|s| s.i64("node_id") == n.i64("id")) {
+                used += s.i64("disk_used");
+                total += s.i64("disk_total");
+            }
+        }
+        let fill = if total > 0 {
+            used as f64 / total as f64 / azlin_proto::control::FILL_TARGET
+        } else {
+            0.0
+        };
+        if fill >= azlin_proto::control::CAPACITY_STOP_PLACING {
+            continue;
+        }
+        let penalty = if b.str("backend") == "local" {
+            0.0
+        } else {
+            1.0
+        };
+        let score = fill + penalty;
+        if best.as_ref().map(|(s, _, _)| score < *s).unwrap_or(true) {
+            best = Some((score, id, b.str("endpoint")));
+        }
+    }
+    best.map(|(_, id, e)| (id, e)).ok_or_else(|| {
+        Response::error(
+            503,
+            "no_capacity",
+            "no block can take a new drive right now",
+        )
+    })
+}
+
+fn new_token(family: &str, generation: i64) -> String {
+    format!(
+        "dt_{family}.{generation}.{}",
+        azlin_proto::b64url(&azlin_proto::random_vec(24))
+    )
+}
+
+/// Creates a token family for `member` and returns the first token.
+pub async fn new_family<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    member: &str,
+    now: i64,
+) -> Result<String, Response> {
+    let family = azlin_proto::random_id("f_");
+    let token = new_token(&family, 0);
+    svc.db
+        .execute_many(&[
+            Stmt::new("insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at) values(?,?,?,?,0,'',?,?)", args![family.clone(), drive, member, token_hash(&token), now, now]),
+            Stmt::new("insert or ignore into drive_members(drive, member, role, added_at) values(?,?,'member',?)", args![drive, member, now]),
+        ])
+        .await
+        .map_err(db_err)?;
+    Ok(token)
+}
+
+/// Resolves a bearer drive token: `(family, member)`; a reused old token revokes the family (§4.9).
+pub async fn authenticate<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    req: &Request,
+    now: i64,
+) -> Result<(String, String), Response> {
+    let token = req
+        .bearer()
+        .ok_or_else(|| Response::error(401, "unauthorized", "a drive token is required"))?;
+    let family = token
+        .strip_prefix("dt_")
+        .and_then(|t| t.split('.').next())
+        .ok_or_else(|| Response::error(401, "unauthorized", "malformed drive token"))?;
+    let r = svc
+        .db
+        .query(
+            "select * from drive_tokens where family = ? and drive = ?",
+            args![family, drive],
+        )
+        .await
+        .map_err(db_err)?;
+    let row = r
+        .first()
+        .ok_or_else(|| Response::error(401, "unauthorized", "unknown token"))?;
+    if row.opt_i64("revoked_at").is_some() {
+        return Err(Response::error(
+            401,
+            "credentials_revoked",
+            "this device was removed from the drive",
+        ));
+    }
+    if row.i64("last_used_at") + FAMILY_IDLE_SECS < now {
+        return Err(Response::error(
+            401,
+            "credentials_revoked",
+            "token family expired after 90 days unused",
+        ));
+    }
+    let h = token_hash(token);
+    if row.str("current_hash") == h {
+        return Ok((family.to_string(), row.str("member")));
+    }
+    if row.str("used_hashes").split(',').any(|u| u == h) {
+        // Reuse of a rotated token: it leaked. Revoke the whole family and cut the nodes off.
+        svc.db
+            .execute_many(&[
+                Stmt::new("update drive_tokens set revoked_at = ?, revoked_reason = 'reuse' where family = ?", args![now, family]),
+                Stmt::new("insert into revocations(drive, member, not_before, created_at) values(?,?,?,?)", args![drive, row.str("member"), now, now]),
+                Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'token_reuse',?,?)", args![drive, now, row.str("member"), family]),
+            ])
+            .await
+            .map_err(db_err)?;
+        return Err(Response::error(
+            401,
+            "token_reuse",
+            "an old token was reused: the device must sign in again",
+        ));
+    }
+    Err(Response::error(401, "unauthorized", "unknown token"))
+}
+
+/// Rotates the family's token: the old hash moves to `used_hashes`.
+pub async fn rotate<H: HttpPost>(
+    svc: &Service<H>,
+    family: &str,
+    now: i64,
+) -> Result<String, Response> {
+    let r = svc
+        .db
+        .query(
+            "select generation, current_hash, used_hashes from drive_tokens where family = ?",
+            args![family],
+        )
+        .await
+        .map_err(db_err)?;
+    let row = r
+        .first()
+        .ok_or_else(|| Response::error(401, "unauthorized", "unknown token"))?;
+    let gen = row.i64("generation") + 1;
+    let token = new_token(family, gen);
+    let mut used: Vec<String> = row
+        .str("used_hashes")
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    used.push(row.str("current_hash"));
+    while used.len() > USED_HASHES_KEPT {
+        used.remove(0);
+    }
+    svc.db
+        .execute("update drive_tokens set current_hash = ?, generation = ?, used_hashes = ?, last_used_at = ? where family = ?", args![token_hash(&token), gen, used.join(","), now, family])
+        .await
+        .map_err(db_err)?;
+    Ok(token)
+}
+
+/// The node list for a drive, ordered by release (D53).
+pub async fn node_list<H: HttpPost>(
+    svc: &Service<H>,
+    block_id: i64,
+    canary: bool,
+) -> Result<(Vec<J>, Vec<String>), Response> {
+    let nodes: Vec<Node> = svc
+        .db
+        .query(
+            "select * from nodes where block_id = ? order by slot",
+            args![block_id],
+        )
+        .await
+        .map_err(db_err)?
+        .iter()
+        .map(|r| Node {
+            id: r.i64("id"),
+            block_id: r.i64("block_id"),
+            slot: r.i64("slot") as u32,
+            name: r.str("name"),
+            sign_pubkey: String::new(),
+            box_pubkey: String::new(),
+            cluster_addr: String::new(),
+            public_url: r.str("public_url"),
+            desired_release: None,
+            created_at: 0,
+            ipv4: r.opt_str("ipv4"),
+            ipv6: r.opt_str("ipv6"),
+        })
+        .collect();
+    let statuses: Vec<NodeStatus> = svc
+        .db
+        .query(
+            "select node_id, release, ready, reported_at from node_status",
+            vec![],
+        )
+        .await
+        .map_err(db_err)?
+        .iter()
+        .map(|r| NodeStatus {
+            node_id: r.i64("node_id"),
+            release: r.opt_str("release"),
+            ready: r.bool("ready"),
+            reported_at: r.opt_i64("reported_at"),
+            ..Default::default()
+        })
+        .collect();
+    let ordered = ControlSnapshot::ordered_nodes(&nodes, &statuses, canary);
+    let list: Vec<J> = ordered
+        .iter()
+        .map(|n| {
+            let st = statuses.iter().find(|s| s.node_id == n.id);
+            let host = n
+                .public_url
+                .split("://")
+                .nth(1)
+                .unwrap_or(&n.public_url)
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            json!({
+                "name": n.name,
+                "url": n.public_url,
+                "host": host,
+                "ipv4": n.ipv4,
+                "ipv6": n.ipv6,
+                "release": st.and_then(|s| s.release.clone()),
+                "ready": st.map(|s| s.ready).unwrap_or(false),
+            })
+        })
+        .collect();
+    let urls: Vec<String> = ordered.iter().map(|n| n.public_url.clone()).collect();
+    let _ = semver_key("0");
+    Ok((list, urls))
+}
+
+/// Temporary credentials for a drive from the token master (the same derivation nodes verify).
+pub fn issue_creds(
+    master: &[u8; 32],
+    block_id: i64,
+    drive: &Drive,
+    member: &str,
+    now: i64,
+) -> creds::Credentials {
+    let perms = if drive.status == "read_only" {
+        Perms::Ro
+    } else {
+        Perms::Rw
+    };
+    let p = creds::new_principal(
+        block_id as u32,
+        now,
+        &drive.id,
+        &drive.bucket,
+        perms,
+        None,
+        Some(member.to_string()),
+    );
+    let secret = creds::derive_block_secret(master, block_id as u32, p.epoch);
+    creds::issue(&secret, &p)
+}
+
+/// The response AzDrive stores: `drive` for `drives.json`, `credentials` for the keyring (§10.1).
+pub async fn signup_response<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+    name: &str,
+    member: &str,
+    drive_token: &str,
+    now: i64,
+) -> Result<J, Response> {
+    let cfg = svc.config();
+    let blocks = svc
+        .db
+        .query(
+            "select endpoint, box_pubkey from blocks where id = ?",
+            args![drive.block_id],
+        )
+        .await
+        .map_err(db_err)?;
+    let b = blocks
+        .first()
+        .ok_or_else(|| Response::error(500, "internal", "the drive's block is gone"))?;
+    let endpoint = b.str("endpoint");
+    let canary = svc
+        .db
+        .query(
+            "select canary, read_only from buckets where name = ?",
+            args![drive.bucket.clone()],
+        )
+        .await
+        .map_err(db_err)?;
+    let (is_canary, read_only) = canary
+        .first()
+        .map(|r| (r.bool("canary"), r.bool("read_only")))
+        .unwrap_or((false, false));
+    let (nodes, failover) = node_list(svc, drive.block_id, is_canary).await?;
+    let (auth, credentials) = if cfg.long_lived {
+        // Today's AzDrive (before C5): a long-lived key, shown once (§10.1).
+        let akid = format!(
+            "{}{}",
+            creds::LONG_LIVED_PREFIX,
+            azlin_proto::b32(&azlin_proto::random_vec(10)).to_ascii_uppercase()
+        );
+        let secret = azlin_proto::b64url(&azlin_proto::random_vec(30));
+        let sealed = keys::seal_to_b64(&b.str("box_pubkey"), secret.as_bytes())
+            .map_err(|e| Response::error(500, "internal", e.to_string()))?;
+        svc.db
+            .execute("insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at) values(?,?,?,'rw',?,?)", args![akid.clone(), drive.bucket.clone(), sealed, now, now + 366 * 86_400])
+            .await
+            .map_err(db_err)?;
+        (
+            json!({"type": "keyring"}),
+            json!({"access_key_id": akid, "secret_access_key": secret}),
+        )
+    } else {
+        let c = issue_creds(&cfg.token_master, drive.block_id, drive, member, now);
+        (
+            json!({"type": "azlin", "drive_id": drive.id, "account_url": cfg.base_url}),
+            json!({"access_key_id": c.access_key_id, "secret_access_key": c.secret_access_key, "session_token": c.session_token, "expires_at": azlin_proto::time::rfc3339(c.expires_at)}),
+        )
+    };
+    Ok(json!({
+        "drive": {
+            "id": drive.id,
+            "name": name,
+            "location": {"kind": "s3", "endpoint": endpoint, "region": "us-east-1", "bucket": drive.bucket, "path_style": true, "auth": auth}
+        },
+        "credentials": credentials,
+        "failover": failover,
+        "nodes": nodes,
+        "quota_bytes": drive.quota_bytes,
+        "read_only": read_only || drive.status == "read_only",
+        "period_until": drive.period_until.map(azlin_proto::time::rfc3339),
+        "drive_token": drive_token,
+        "tier": drive.tier,
+    }))
+}
+
+/// Creates the drive, its bucket and the first token family. Used by signup paths and vouchers.
+pub async fn create_drive<H: HttpPost>(
+    svc: &Service<H>,
+    tier_id: &str,
+    canary: bool,
+    months_paid: i64,
+    recovery_pubkey: Option<String>,
+    now: i64,
+) -> Result<(Drive, String), Response> {
+    let tier =
+        tiers::find(tier_id).ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
+    let (block_id, _) = pick_block(svc).await?;
+    let id = azlin_proto::random_id("d_");
+    let bucket = format!("d-{}", &id[2..]);
+    // First month free, then whatever was prepaid (§13.4).
+    let period_until = now + (1 + months_paid) * 30 * 86_400;
+    svc.db
+        .execute_many(&[
+            Stmt::new("insert into buckets(name, block_id, quota_bytes, read_only, canary, retention_days, created_at) values(?,?,?,0,?,14,?)", args![bucket.clone(), block_id, tier.quota_bytes, canary, now]),
+            Stmt::new(
+                "insert into drives(id, bucket, block_id, tier, quota_bytes, status, recovery_pubkey, period_until, created_at) values(?,?,?,?,?,'active',?,?,?)",
+                args![id.clone(), bucket.clone(), block_id, tier.id, tier.quota_bytes, recovery_pubkey.clone(), period_until, now],
+            ),
+        ])
+        .await
+        .map_err(db_err)?;
+    let drive = Drive {
+        id: id.clone(),
+        bucket,
+        block_id,
+        tier: tier.id.into(),
+        quota_bytes: tier.quota_bytes,
+        status: "active".into(),
+        recovery_pubkey,
+        period_until: Some(period_until),
+        lockdown_pending_until: None,
+    };
+    let token = new_family(svc, &id, "owner", now).await?;
+    Ok((drive, token))
+}
+
+/// `POST /v1/drives` (dev only): a drive without payment.
+pub async fn create_dev<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
+    if !svc.config().dev {
+        return Err(Response::error(
+            404,
+            "not_found",
+            "signups go through /v1/checkout",
+        ));
+    }
+    let body = req.json();
+    let tier = body.get("tier").and_then(|t| t.as_str()).unwrap_or("100GB");
+    let name = body
+        .get("name")
+        .and_then(|t| t.as_str())
+        .unwrap_or("Azlin Storage");
+    let canary = body
+        .get("canary")
+        .and_then(|c| c.as_bool())
+        .unwrap_or(false);
+    let recovery = body
+        .get("recovery_pubkey")
+        .and_then(|c| c.as_str())
+        .map(String::from);
+    let (drive, token) = create_drive(svc, tier, canary, 0, recovery, now).await?;
+    Ok(Response::json(
+        201,
+        signup_response(svc, &drive, name, "owner", &token, now).await?,
+    ))
+}
+
+/// `POST /v1/drives/{id}/credentials`: rotate the token, issue 12 h credentials, return the node list.
+pub async fn refresh<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let drive = load_drive(svc, id).await?;
+    let (family, member) = authenticate(svc, id, req, now).await?;
+    let token = rotate(svc, &family, now).await?;
+    let mut d = drive.clone();
+    // Unpaid past the grace period: read-only credentials (§4.9).
+    if d.status == "active"
+        && d.period_until
+            .map(|p| now > p + 14 * 86_400)
+            .unwrap_or(false)
+    {
+        svc.db
+            .execute(
+                "update drives set status = 'read_only' where id = ?",
+                args![id],
+            )
+            .await
+            .map_err(db_err)?;
+        svc.db
+            .execute(
+                "update buckets set read_only = 1 where name = ?",
+                args![d.bucket.clone()],
+            )
+            .await
+            .map_err(db_err)?;
+        d.status = "read_only".into();
+    }
+    let body = req.json();
+    let name = body
+        .get("name")
+        .and_then(|n| n.as_str())
+        .unwrap_or("Azlin Storage");
+    Ok(Response::json(
+        200,
+        signup_response(svc, &d, name, &member, &token, now).await?,
+    ))
+}
+
+pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
+    let drive = load_drive(svc, id).await?;
+    let (_, member) = authenticate(svc, id, req, now).await?;
+    let members = svc.db.query("select member, role, added_at from drive_members where drive = ? and removed_at is null", args![id]).await.map_err(db_err)?;
+    let ro = svc.db.query("select read_only, canary, quota_bytes, retention_days, lockdown_until from buckets where name = ?", args![drive.bucket.clone()]).await.map_err(db_err)?;
+    let b = ro.first();
+    Ok(Response::json(
+        200,
+        json!({
+            "id": drive.id,
+            "tier": drive.tier,
+            "quota_bytes": drive.quota_bytes,
+            "read_only": b.map(|r| r.bool("read_only")).unwrap_or(false) || drive.status == "read_only",
+            "canary": b.map(|r| r.bool("canary")).unwrap_or(false),
+            "retention_days": b.map(|r| r.i64("retention_days")).unwrap_or(14),
+            "status": drive.status,
+            "period_until": drive.period_until.map(azlin_proto::time::rfc3339),
+            "lockdown_pending_until": drive.lockdown_pending_until.map(azlin_proto::time::rfc3339),
+            "you": member,
+            "members": members.iter().map(|m| json!({"member": m.str("member"), "role": m.str("role"), "added_at": azlin_proto::time::rfc3339(m.i64("added_at"))})).collect::<Vec<_>>(),
+            "usage_bytes": J::Null,
+        }),
+    ))
+}
+
+pub async fn add_member<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    load_drive(svc, id).await?;
+    let (_, _) = authenticate(svc, id, req, now).await?;
+    let name = req
+        .json()
+        .get("member")
+        .and_then(|m| m.as_str())
+        .map(String::from)
+        .unwrap_or_else(|| azlin_proto::random_id("m_"));
+    let token = new_family(svc, id, &name, now).await?;
+    Ok(Response::json(
+        201,
+        json!({"member": name, "drive_token": token}),
+    ))
+}
+
+pub async fn create_key<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let drive = load_drive(svc, id).await?;
+    authenticate(svc, id, req, now).await?;
+    let body = req.json();
+    let perms = body.get("perms").and_then(|p| p.as_str()).unwrap_or("rw");
+    let days = body
+        .get("expires_days")
+        .and_then(|d| d.as_i64())
+        .unwrap_or(365)
+        .clamp(1, 366);
+    let blocks = svc
+        .db
+        .query(
+            "select box_pubkey from blocks where id = ?",
+            args![drive.block_id],
+        )
+        .await
+        .map_err(db_err)?;
+    let pk = blocks
+        .first()
+        .map(|r| r.str("box_pubkey"))
+        .ok_or_else(|| Response::error(500, "internal", "block gone"))?;
+    let akid = format!(
+        "{}{}",
+        creds::LONG_LIVED_PREFIX,
+        azlin_proto::b32(&azlin_proto::random_vec(10)).to_ascii_uppercase()
+    );
+    let secret = azlin_proto::b64url(&azlin_proto::random_vec(30));
+    let sealed = keys::seal_to_b64(&pk, secret.as_bytes())
+        .map_err(|e| Response::error(500, "internal", e.to_string()))?;
+    svc.db
+        .execute("insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at) values(?,?,?,?,?,?)", args![akid.clone(), drive.bucket, sealed, perms, now, now + days * 86_400])
+        .await
+        .map_err(db_err)?;
+    Ok(Response::json(
+        201,
+        json!({"access_key_id": akid, "secret_access_key": secret, "perms": perms, "expires_at": azlin_proto::time::rfc3339(now + days * 86_400)}),
+    ))
+}
+
+pub async fn revoke_key<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    key: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let drive = load_drive(svc, id).await?;
+    authenticate(svc, id, req, now).await?;
+    let n = svc
+        .db
+        .execute(
+            "update access_keys set revoked_at = ? where id = ? and bucket = ?",
+            args![now, key, drive.bucket],
+        )
+        .await
+        .map_err(db_err)?;
+    if n == 0 {
+        return Err(Response::error(404, "no_such_key", "unknown key"));
+    }
+    Ok(Response::json(200, json!({"revoked": key})))
+}
+
+pub async fn set_recovery<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    load_drive(svc, id).await?;
+    authenticate(svc, id, req, now).await?;
+    let pk = req
+        .json()
+        .get("recovery_pubkey")
+        .and_then(|p| p.as_str())
+        .map(String::from)
+        .ok_or_else(|| {
+            Response::error(
+                400,
+                "bad_request",
+                "recovery_pubkey (Ed25519, base64) required",
+            )
+        })?;
+    keys::ed::verifying_key_from_b64(&pk)
+        .map_err(|_| Response::error(400, "bad_request", "not an Ed25519 public key"))?;
+    svc.db
+        .execute(
+            "update drives set recovery_pubkey = ? where id = ?",
+            args![pk, id],
+        )
+        .await
+        .map_err(db_err)?;
+    Ok(Response::json(200, json!({"ok": true})))
+}
+
+/// `POST /v1/drives/{id}/lockdown` (§18.7): by a trusted device's token (immediate) or by the recovery
+/// key (`{"nonce", "signature"}` over `lockdown:<drive>:<nonce>`; takes effect after 48 h unless cancelled).
+pub async fn lockdown<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let drive = load_drive(svc, id).await?;
+    let body = req.json();
+    let by_recovery = body.get("signature").is_some();
+    let (keep_family, member) = if by_recovery {
+        let pk = drive
+            .recovery_pubkey
+            .clone()
+            .ok_or_else(|| Response::error(400, "no_recovery_key", "no recovery key registered"))?;
+        let nonce = body.get("nonce").and_then(|n| n.as_str()).unwrap_or("");
+        let sig = body.get("signature").and_then(|n| n.as_str()).unwrap_or("");
+        keys::ed::verify_b64(&pk, format!("lockdown:{id}:{nonce}").as_bytes(), sig)
+            .map_err(|_| Response::error(401, "unauthorized", "bad recovery signature"))?;
+        (None, "recovery".to_string())
+    } else {
+        let (f, m) = authenticate(svc, id, req, now).await?;
+        (Some(f), m)
+    };
+    let new_member = if by_recovery {
+        "recovery-pending".to_string()
+    } else {
+        member.clone()
+    };
+    let token = new_family(svc, id, &new_member, now).await?;
+    let new_family_id = token
+        .strip_prefix("dt_")
+        .and_then(|t| t.split('.').next())
+        .unwrap_or("")
+        .to_string();
+    let mut stmts = vec![Stmt::new(
+        "insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,?,?,?)",
+        args![
+            id,
+            now,
+            if by_recovery {
+                "lockdown_pending"
+            } else {
+                "lockdown"
+            },
+            member.clone(),
+            new_family_id.clone()
+        ],
+    )];
+    if by_recovery {
+        // Frozen for writes, not handed over: existing devices keep their tokens for 48 h and can cancel.
+        stmts.push(Stmt::new("update drives set lockdown_at = ?, lockdown_by = 'recovery', lockdown_pending_until = ? where id = ?", args![now, now + LOCKDOWN_PENDING_SECS, id]));
+        stmts.push(Stmt::new(
+            "update buckets set read_only = 1, lockdown_until = ? where name = ?",
+            args![now + LOCKDOWN_PENDING_SECS, drive.bucket.clone()],
+        ));
+        stmts.push(Stmt::new("insert into node_events(node_id, at, level, kind, message, count) values(0, ?, 'warn', 'lockdown_pending', ?, 1)", args![now, format!("drive {id}: recovery-key lockdown pending 48 h")]));
+    } else {
+        stmts.push(Stmt::new("update drive_tokens set revoked_at = ?, revoked_reason = 'lockdown' where drive = ? and family != ? and revoked_at is null", args![now, id, new_family_id.clone()]));
+        stmts.push(Stmt::new("update drive_tokens set revoked_at = ?, revoked_reason = 'lockdown' where drive = ? and family = ? ", args![now, id, keep_family.unwrap_or_default()]));
+        stmts.push(Stmt::new(
+            "update access_keys set revoked_at = ? where bucket = ? and revoked_at is null",
+            args![now, drive.bucket.clone()],
+        ));
+        stmts.push(Stmt::new(
+            "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
+            args![now, drive.bucket.clone()],
+        ));
+        stmts.push(Stmt::new(
+            "insert into revocations(drive, member, not_before, created_at) values(?, null, ?, ?)",
+            args![id, now, now],
+        ));
+        stmts.push(Stmt::new("update drives set lockdown_at = ?, lockdown_by = ?, lockdown_pending_until = null where id = ?", args![now, member.clone(), id]));
+        stmts.push(Stmt::new(
+            "update buckets set lockdown_until = ? where name = ?",
+            args![now + LOCKDOWN_DELETE_PAUSE_SECS, drive.bucket.clone()],
+        ));
+    }
+    svc.db.execute_many(&stmts).await.map_err(db_err)?;
+    if by_recovery {
+        return Ok(Response::json(
+            202,
+            json!({"pending_until": azlin_proto::time::rfc3339(now + LOCKDOWN_PENDING_SECS), "drive_token": token, "note": "existing devices can cancel within 48 h; the drive is read-only meanwhile"}),
+        ));
+    }
+    let d = load_drive(svc, id).await?;
+    // Issued one second after the revocation row, so the new device is not cut off by it.
+    Ok(Response::json(
+        200,
+        signup_response(svc, &d, "Azlin Storage", &member, &token, now + 1).await?,
+    ))
+}
+
+pub async fn lockdown_cancel<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let drive = load_drive(svc, id).await?;
+    let (_, member) = authenticate(svc, id, req, now).await?;
+    if member == "recovery-pending" {
+        return Err(Response::error(
+            403,
+            "forbidden",
+            "the pending device cannot cancel its own lockdown",
+        ));
+    }
+    if drive.lockdown_pending_until.is_none() {
+        return Err(Response::error(
+            409,
+            "no_pending_lockdown",
+            "no recovery-key lockdown is pending",
+        ));
+    }
+    svc.db
+        .execute_many(&[
+            Stmt::new("update drive_tokens set revoked_at = ?, revoked_reason = 'lockdown_cancelled' where drive = ? and member = 'recovery-pending' and revoked_at is null", args![now, id]),
+            Stmt::new("update drives set lockdown_pending_until = null, lockdown_at = null, lockdown_by = null where id = ?", args![id]),
+            Stmt::new("update buckets set read_only = 0, lockdown_until = null where name = ?", args![drive.bucket.clone()]),
+            Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'lockdown_cancelled',?,null)", args![id, now, member]),
+        ])
+        .await
+        .map_err(db_err)?;
+    Ok(Response::json(200, json!({"cancelled": true})))
+}
+
+/// Recovery-key lockdowns past their 48 h: hand the drive over (revoke every other family).
+pub async fn finish_pending_lockdowns<H: HttpPost>(
+    svc: &Service<H>,
+    now: i64,
+) -> Result<(), Response> {
+    let due = svc.db.query("select id, bucket from drives where lockdown_pending_until is not null and lockdown_pending_until <= ?", args![now]).await.map_err(db_err)?;
+    for r in due.iter() {
+        let id = r.str("id");
+        let bucket = r.str("bucket");
+        svc.db
+            .execute_many(&[
+                Stmt::new("update drive_tokens set revoked_at = ?, revoked_reason = 'lockdown' where drive = ? and member != 'recovery-pending' and revoked_at is null", args![now, id.clone()]),
+                Stmt::new("update drive_tokens set member = 'owner' where drive = ? and member = 'recovery-pending'", args![id.clone()]),
+                Stmt::new("update access_keys set revoked_at = ? where bucket = ? and revoked_at is null", args![now, bucket.clone()]),
+                Stmt::new("update public_links set revoked_at = ? where bucket = ? and revoked_at is null", args![now, bucket.clone()]),
+                Stmt::new("insert into revocations(drive, member, not_before, created_at) values(?, null, ?, ?)", args![id.clone(), now, now]),
+                Stmt::new("update drives set lockdown_pending_until = null where id = ?", args![id.clone()]),
+                Stmt::new("update buckets set read_only = 0, lockdown_until = ? where name = ?", args![now + LOCKDOWN_DELETE_PAUSE_SECS, bucket]),
+                Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'lockdown_completed','recovery',null)", args![id, now]),
+            ])
+            .await
+            .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// `POST /v1/drives/{id}/restore {prefix|key, as_of}` (D38): queued for the block's leader, which applies
+/// it through Raft; `GET .../restore/{req}` polls the result.
+pub async fn restore<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let drive = load_drive(svc, id).await?;
+    authenticate(svc, id, req, now).await?;
+    let body = req.json();
+    let prefix = body
+        .get("prefix")
+        .or_else(|| body.get("key"))
+        .and_then(|p| p.as_str())
+        .unwrap_or("")
+        .to_string();
+    let as_of = match body.get("as_of") {
+        Some(J::Number(n)) => n.as_i64().unwrap_or(now),
+        Some(J::String(s)) => azlin_proto::time::parse_iso(s)
+            .ok_or_else(|| Response::error(400, "bad_request", "as_of must be RFC 3339"))?,
+        _ => return Err(Response::error(400, "bad_request", "as_of required")),
+    };
+    svc.db
+        .execute("create table if not exists restore_requests(id text primary key, bucket text not null, prefix text not null, as_of integer not null, requested_at integer not null, status text not null default 'queued', done_at integer, objects integer, error text)", vec![])
+        .await
+        .map_err(db_err)?;
+    let rid = azlin_proto::random_id("r_");
+    svc.db
+        .execute("insert into restore_requests(id, bucket, prefix, as_of, requested_at) values(?,?,?,?,?)", args![rid.clone(), drive.bucket, prefix, as_of, now])
+        .await
+        .map_err(db_err)?;
+    svc.db.execute("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'restore_requested','device',?)", args![id, now, rid.clone()]).await.map_err(db_err)?;
+    Ok(Response::json(
+        202,
+        json!({"request_id": rid, "status": "queued"}),
+    ))
+}
+
+pub async fn restore_status<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    rid: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let drive = load_drive(svc, id).await?;
+    authenticate(svc, id, req, now).await?;
+    let r = svc
+        .db
+        .query(
+            "select * from restore_requests where id = ? and bucket = ?",
+            args![rid, drive.bucket],
+        )
+        .await
+        .map_err(db_err)?;
+    let row = r
+        .first()
+        .ok_or_else(|| Response::error(404, "not_found", "unknown restore request"))?;
+    Ok(Response::json(
+        200,
+        json!({"request_id": rid, "status": row.str("status"), "objects": row.opt_i64("objects"), "error": row.opt_str("error"), "done_at": row.opt_i64("done_at").map(azlin_proto::time::rfc3339)}),
+    ))
+}
+
+pub async fn set_read_only<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let drive = load_drive(svc, id).await?;
+    if !svc.config().dev {
+        authenticate(svc, id, req, now).await?;
+    }
+    let on = req
+        .json()
+        .get("on")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    svc.db
+        .execute_many(&[
+            Stmt::new(
+                "update buckets set read_only = ? where name = ?",
+                args![on, drive.bucket],
+            ),
+            Stmt::new(
+                "update drives set status = ? where id = ?",
+                args![if on { "read_only" } else { "active" }, id],
+            ),
+        ])
+        .await
+        .map_err(db_err)?;
+    Ok(Response::json(200, json!({"read_only": on})))
+}
+
+/// Opt-in diagnostics (§13.9): counts per day, code, version, OS and block. Never a drive ID or a path.
+pub async fn diagnostics<H: HttpPost>(
+    svc: &Service<H>,
+    _id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let body = req.json();
+    let s = |k: &str| {
+        body.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(64)
+            .collect::<String>()
+    };
+    let (code, ver, os, block) = (s("code"), s("app_version"), s("os"), s("block"));
+    if code.is_empty() {
+        return Err(Response::error(400, "bad_request", "code required"));
+    }
+    svc.db
+        .execute(
+            "insert into client_error_rollups(day, code, app_version, os, block, count) values(?,?,?,?,?,1) on conflict(day, code, app_version, os, block) do update set count = count + 1",
+            args![azlin_proto::time::ymd(now), code, ver, os, block],
+        )
+        .await
+        .map_err(db_err)?;
+    Ok(Response::json(204, J::Null))
+}
+
+pub fn _value(v: Value) -> Value {
+    v
+}

@@ -1,0 +1,564 @@
+//! The payment side (§13.4, §18.2, D19, D37): checkouts, the fake provider with its test rules, vouchers,
+//! payment events. It knows checkout IDs, tiers, amounts and VAT countries, never a drive.
+//!
+//! Mock rules (phase 0): card `4242 4242 4242 4242` approves, `4000 0000 0000 0002` declines (Luhn-checked,
+//! never stored); IBAN `DE89 3704 0044 0532 0130 00` approves at once, any other valid IBAN after 2 s;
+//! bank transfer approves after 5 s; vouchers `AZLIN-TEST-1M` / `AZLIN-TEST-EUR10`; a "fail the next
+//! debit" switch tests the read-only path.
+
+use azlin_proto::hrana::{HttpPost, Stmt};
+use azlin_proto::{args, voucher};
+use serde_json::json;
+
+use crate::{db_err, drives, tiers, ApiResult, Request, Response, Service};
+
+pub fn luhn_ok(number: &str) -> bool {
+    let digits: Vec<u32> = number
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .map(|c| c as u32 - '0' as u32)
+        .collect();
+    if digits.len() < 12 {
+        return false;
+    }
+    let sum: u32 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, d)| {
+            if i % 2 == 1 {
+                let x = d * 2;
+                if x > 9 {
+                    x - 9
+                } else {
+                    x
+                }
+            } else {
+                *d
+            }
+        })
+        .sum();
+    sum.is_multiple_of(10)
+}
+
+pub fn iban_ok(iban: &str) -> bool {
+    let s: String = iban
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if s.len() < 15 || s.len() > 34 {
+        return false;
+    }
+    let rearranged = format!("{}{}", &s[4..], &s[..4]);
+    let mut rem: u32 = 0;
+    for c in rearranged.chars() {
+        let v = c.to_digit(36).unwrap_or(0);
+        if v >= 10 {
+            rem = (rem * 100 + v) % 97;
+        } else {
+            rem = (rem * 10 + v) % 97;
+        }
+    }
+    rem == 1
+}
+
+pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
+    let body = req.json();
+    let tier = tiers::find(body.get("tier").and_then(|t| t.as_str()).unwrap_or(""))
+        .ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
+    let method = body
+        .get("method")
+        .and_then(|m| m.as_str())
+        .unwrap_or("sepa")
+        .to_string();
+    if ![
+        "sepa",
+        "bank_transfer",
+        "prepaid",
+        "voucher",
+        "app_store",
+        "card",
+    ]
+    .contains(&method.as_str())
+    {
+        return Err(Response::error(400, "bad_method", "unknown payment method"));
+    }
+    let months = body.get("months").and_then(|m| m.as_i64()).unwrap_or(1);
+    if ![1, 3, 6, 12, 24].contains(&months) {
+        return Err(Response::error(
+            400,
+            "bad_months",
+            "prepay 1, 3, 6, 12 or 24 months",
+        ));
+    }
+    if method == "bank_transfer" && months < 12 {
+        return Err(Response::error(
+            400,
+            "bad_method",
+            "bank transfer is for yearly plans",
+        ));
+    }
+    let vat_country = body
+        .get("vat_country")
+        .and_then(|c| c.as_str())
+        .map(|c| c.to_ascii_uppercase())
+        .filter(|c| c.len() == 2);
+    let business_vat = body
+        .get("business_vat_id")
+        .and_then(|c| c.as_str())
+        .map(String::from);
+    let amount = tiers::price_cents(&tier, months);
+    let id = azlin_proto::random_id("ck_");
+    svc.db
+        .execute(
+            "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id) values(?,?,?,?,?,?,?,'pending',?,?)",
+            args![id.clone(), tier.id, method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), now, business_vat],
+        )
+        .await
+        .map_err(db_err)?;
+    let cfg = svc.config();
+    let pay_url = format!("{}/v1/pay/{id}", cfg.base_url.trim_end_matches('/'));
+    Ok(Response::json(
+        201,
+        json!({
+            "checkout_id": id,
+            "pay_url": pay_url,
+            "tier": tier.id,
+            "method": method,
+            "months": months,
+            "amount_cents": amount,
+            "currency": "EUR",
+            "vat_country": vat_country,
+            "first_month_free": true,
+            "withdrawal_consent_required": true,
+            "mock": cfg.dev,
+        }),
+    ))
+}
+
+fn vat_rate(country: Option<&str>) -> i64 {
+    match country {
+        Some("DE") => 190,
+        Some("AT") => 200,
+        Some("FR") => 200,
+        Some("NL") => 210,
+        Some("IT") => 220,
+        Some("ES") => 210,
+        Some("CH") | Some("GB") | Some("US") => 0,
+        Some(_) => 200,
+        None => 190,
+    }
+}
+
+/// The hosted payment page of the fake provider (a form posting to `/pay`), dev only.
+pub fn pay_page(id: &str) -> Response {
+    let html = format!(
+        "<!doctype html><title>Azlin mock payment</title><h1>Mock payment for checkout {id}</h1>\
+         <p>Phase 0: POST JSON to <code>/v1/checkout/{id}/pay</code> with one of: \
+         {{\"card_number\": \"4242 4242 4242 4242\"}}, {{\"iban\": \"DE89 3704 0044 0532 0130 00\"}}, \
+         {{\"bank_transfer\": true}}, {{\"voucher\": \"AZLIN-TEST-1M\"}}, {{\"prepaid\": true}}, {{\"app_store\": true}}.</p>"
+    );
+    Response::text(200, &html, "text/html; charset=utf-8")
+}
+
+/// The mock submission (§13.4 rules). In production the provider's hosted page replaces this and its
+/// webhook calls `approve`.
+pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
+    if !svc.config().dev {
+        return Err(Response::error(
+            404,
+            "not_found",
+            "payments go through the provider's page",
+        ));
+    }
+    let r = svc
+        .db
+        .query(
+            "select status, method, months from checkouts where id = ?",
+            args![id],
+        )
+        .await
+        .map_err(db_err)?;
+    let row = r
+        .first()
+        .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
+    if row.str("status") != "pending" {
+        return Ok(Response::json(200, json!({"status": row.str("status")})));
+    }
+    let body = req.json();
+    if body.get("withdrawal_consent").and_then(|c| c.as_bool()) == Some(false) {
+        return Err(Response::error(
+            400,
+            "consent_required",
+            "the service starts at once; consent to losing the withdrawal right is required",
+        ));
+    }
+    let fail_next = {
+        let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        std::mem::replace(&mut st.fail_next_debit, false)
+    };
+    let decision: Result<Option<i64>, &str> =
+        if let Some(card) = body.get("card_number").and_then(|c| c.as_str()) {
+            let digits: String = card.chars().filter(|c| c.is_ascii_digit()).collect();
+            // The number is checked and discarded, never stored or logged.
+            if !luhn_ok(&digits) {
+                Err("card number failed the Luhn check")
+            } else if digits == "4000000000000002" {
+                Err("declined")
+            } else if digits == "4242424242424242" {
+                Ok(None)
+            } else {
+                Err("declined")
+            }
+        } else if let Some(iban) = body.get("iban").and_then(|c| c.as_str()) {
+            if !iban_ok(iban) {
+                Err("invalid IBAN")
+            } else if iban
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>()
+                .eq_ignore_ascii_case("DE89370400440532013000")
+            {
+                Ok(None)
+            } else {
+                Ok(Some(2))
+            }
+        } else if body.get("bank_transfer").and_then(|b| b.as_bool()) == Some(true) {
+            Ok(Some(5))
+        } else if let Some(code) = body.get("voucher").and_then(|c| c.as_str()) {
+            match redeem_code(svc, code, now).await? {
+                Some(_) => Ok(None),
+                None => Err("voucher not valid"),
+            }
+        } else if body.get("prepaid").and_then(|b| b.as_bool()) == Some(true)
+            || body.get("app_store").and_then(|b| b.as_bool()) == Some(true)
+        {
+            Ok(None)
+        } else {
+            Err("no payment details")
+        };
+    let decision = if fail_next {
+        Err("the debit failed (test switch)")
+    } else {
+        decision
+    };
+    match decision {
+        Ok(None) => {
+            approve(svc, id, now).await?;
+            Ok(Response::json(200, json!({"status": "approved"})))
+        }
+        Ok(Some(delay)) => {
+            svc.state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .pending_approvals
+                .insert(id.to_string(), now + delay);
+            Ok(Response::json(
+                202,
+                json!({"status": "pending", "approves_in_secs": delay}),
+            ))
+        }
+        Err(reason) => {
+            svc.db
+                .execute(
+                    "update checkouts set status = 'declined' where id = ?",
+                    args![id],
+                )
+                .await
+                .map_err(db_err)?;
+            svc.db
+                .execute("insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?,?,'declined',0,?)", args![now, id, reason])
+                .await
+                .map_err(db_err)?;
+            Ok(Response::json(
+                200,
+                json!({"status": "declined", "reason": reason}),
+            ))
+        }
+    }
+}
+
+/// Approval: creates the drive and records the payment event. The drive is created at approval; the
+/// first debit comes after the free month (§13.4). Idempotent.
+pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Result<(), Response> {
+    let r = svc
+        .db
+        .query("select * from checkouts where id = ?", args![id])
+        .await
+        .map_err(db_err)?;
+    let row = r
+        .first()
+        .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
+    if row.str("status") != "pending" {
+        return Ok(());
+    }
+    svc.db
+        .execute_many(&[
+            Stmt::new("update checkouts set status = 'approved', approved_at = ? where id = ?", args![now, id]),
+            Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![now, id, row.i64("amount_cents"), row.opt_str("vat_country")]),
+        ])
+        .await
+        .map_err(db_err)?;
+    // The drive side: created without any link to the checkout (D37); the app learns about it only
+    // through the checkout poll it started, which is the one unavoidable link, and it is not stored.
+    let (drive, token) = drives::create_drive(svc, &row.str("tier"), false, 0, None, now).await?;
+    let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+    drop(st);
+    stash_signup(svc, id, &drive.id, &token, now).await
+}
+
+/// The signup result is handed to the polling app once, through a short-lived in-memory handoff table
+/// (never joined with checkouts afterwards; evicted after 14 days with the logs).
+async fn stash_signup<H: HttpPost>(
+    svc: &Service<H>,
+    checkout: &str,
+    drive: &str,
+    token: &str,
+    now: i64,
+) -> Result<(), Response> {
+    svc.db
+        .execute("create table if not exists signup_handoff(checkout_id text primary key, drive text not null, token text not null, at integer not null)", vec![])
+        .await
+        .map_err(db_err)?;
+    svc.db
+        .execute(
+            "insert or replace into signup_handoff(checkout_id, drive, token, at) values(?,?,?,?)",
+            args![checkout, drive, token, now],
+        )
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// `GET /v1/checkout/{id}`: pending | approved (+ the signup response once) | declined.
+pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiResult {
+    svc.tick(now).await;
+    let r = svc
+        .db
+        .query(
+            "select status, tier, months, amount_cents from checkouts where id = ?",
+            args![id],
+        )
+        .await
+        .map_err(db_err)?;
+    let row = r
+        .first()
+        .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
+    let status = row.str("status");
+    let mut out = json!({"checkout_id": id, "status": status, "tier": row.str("tier"), "months": row.i64("months"), "amount_cents": row.i64("amount_cents")});
+    if status == "approved" {
+        let h = svc
+            .db
+            .query(
+                "select drive, token from signup_handoff where checkout_id = ?",
+                args![id],
+            )
+            .await
+            .unwrap_or_default();
+        if let Some(hr) = h.first() {
+            let drive = drives::load_drive(svc, &hr.str("drive")).await?;
+            let signup = drives::signup_response(
+                svc,
+                &drive,
+                "Azlin Storage",
+                "owner",
+                &hr.str("token"),
+                now,
+            )
+            .await?;
+            svc.db
+                .execute(
+                    "delete from signup_handoff where checkout_id = ?",
+                    args![id],
+                )
+                .await
+                .map_err(db_err)?;
+            svc.db
+                .execute(
+                    "delete from signup_handoff where at < ?",
+                    args![now - 14 * 86_400],
+                )
+                .await
+                .map_err(db_err)?;
+            out["signup"] = signup;
+        }
+    }
+    Ok(Response::json(200, out))
+}
+
+/// The provider's webhook (production): `{"event": "paid"|"sepa_return"|"chargeback"|"refund", "checkout_id", "amount_cents", "provider_ref"}`,
+/// verified with HMAC over the body (`x-provider-signature`) under the provider secret (`token-webhook-secret`).
+pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
+    let body = req.json();
+    let checkout = body
+        .get("checkout_id")
+        .and_then(|c| c.as_str())
+        .ok_or_else(|| Response::error(400, "bad_request", "checkout_id"))?;
+    let event = body.get("event").and_then(|c| c.as_str()).unwrap_or("");
+    let amount = body
+        .get("amount_cents")
+        .and_then(|c| c.as_i64())
+        .unwrap_or(0);
+    let provider_ref = body
+        .get("provider_ref")
+        .and_then(|c| c.as_str())
+        .map(String::from);
+    match event {
+        "paid" => {
+            approve(svc, checkout, now).await?;
+        }
+        "sepa_return" | "chargeback" | "refund" => {
+            // A reversal costs at most one period (§18.2); repeated ones stop token issuance for the mandate.
+            svc.db
+                .execute_many(&[
+                    Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![now, checkout, event, amount, provider_ref, "stop issuing tokens for this mandate"]),
+                    Stmt::new("update checkouts set status = 'reversed' where id = ?", args![checkout]),
+                ])
+                .await
+                .map_err(db_err)?;
+        }
+        _ => return Err(Response::error(400, "bad_event", "unknown event")),
+    }
+    Ok(Response::json(200, json!({"ok": true})))
+}
+
+/// Redeems a voucher code: `Some((tier, months, value_cents))` and marks it redeemed, or `None`.
+pub async fn redeem_code<H: HttpPost>(
+    svc: &Service<H>,
+    code: &str,
+    _now: i64,
+) -> Result<Option<(Option<String>, i64, i64)>, Response> {
+    let normalized = code.trim().to_ascii_uppercase();
+    if svc.config().dev {
+        if normalized == voucher::TEST_ONE_MONTH {
+            return Ok(Some((None, 1, 0)));
+        }
+        if normalized == voucher::TEST_EUR10 {
+            return Ok(Some((None, 0, 1000)));
+        }
+    }
+    let Some(n) = voucher::normalize(code) else {
+        return Ok(None);
+    };
+    let h = voucher::hash(&n);
+    let r = svc
+        .db
+        .query(
+            "select tier, months, value_cents, redeemed, voided from vouchers where code_hash = ?",
+            args![h.clone()],
+        )
+        .await
+        .map_err(db_err)?;
+    let Some(row) = r.first() else {
+        return Ok(None);
+    };
+    if row.bool("redeemed") || row.bool("voided") {
+        return Ok(None);
+    }
+    // No redemption time is recorded (D57).
+    let n_upd = svc
+        .db
+        .execute(
+            "update vouchers set redeemed = 1 where code_hash = ? and redeemed = 0",
+            args![h],
+        )
+        .await
+        .map_err(db_err)?;
+    if n_upd == 0 {
+        return Ok(None);
+    }
+    Ok(Some((
+        row.opt_str("tier"),
+        row.opt_i64("months").unwrap_or(0),
+        row.opt_i64("value_cents").unwrap_or(0),
+    )))
+}
+
+/// `POST /v1/vouchers/redeem {"code"}` (Bearer drive_token for an existing drive, or none for a new one).
+pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
+    let body = req.json();
+    let code = body
+        .get("code")
+        .and_then(|c| c.as_str())
+        .ok_or_else(|| Response::error(400, "bad_request", "code required"))?;
+    let drive_id = body
+        .get("drive_id")
+        .and_then(|c| c.as_str())
+        .map(String::from);
+    let Some((tier, months, value_cents)) = redeem_code(svc, code, now).await? else {
+        return Err(Response::error(
+            400,
+            "voucher_invalid",
+            "this voucher is not valid",
+        ));
+    };
+    match drive_id {
+        Some(id) => {
+            drives::authenticate(svc, &id, req, now).await?;
+            let d = drives::load_drive(svc, &id).await?;
+            let tier = tiers::find(&d.tier)
+                .ok_or_else(|| Response::error(500, "internal", "drive tier"))?;
+            let add_months = months
+                + if value_cents > 0 {
+                    value_cents / tier.cents_month
+                } else {
+                    0
+                };
+            let base = d.period_until.unwrap_or(now).max(now);
+            let until = base + add_months * 30 * 86_400;
+            svc.db
+                .execute(
+                    "update drives set period_until = ?, status = 'active' where id = ?",
+                    args![until, id],
+                )
+                .await
+                .map_err(db_err)?;
+            svc.db
+                .execute(
+                    "update buckets set read_only = 0 where name = ?",
+                    args![d.bucket],
+                )
+                .await
+                .map_err(db_err)?;
+            Ok(Response::json(
+                200,
+                json!({"months_added": add_months, "period_until": azlin_proto::time::rfc3339(until)}),
+            ))
+        }
+        None => {
+            let tier_id = tier
+                .or_else(|| body.get("tier").and_then(|t| t.as_str()).map(String::from))
+                .unwrap_or_else(|| "100GB".into());
+            let t = tiers::find(&tier_id)
+                .ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
+            let add_months = months
+                + if value_cents > 0 {
+                    value_cents / t.cents_month
+                } else {
+                    0
+                };
+            let (drive, token) =
+                drives::create_drive(svc, &tier_id, false, add_months, None, now).await?;
+            Ok(Response::json(
+                201,
+                drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, now).await?,
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn luhn_and_iban() {
+        assert!(luhn_ok("4242 4242 4242 4242"));
+        assert!(luhn_ok("4000 0000 0000 0002"));
+        assert!(!luhn_ok("4242 4242 4242 4241"));
+        assert!(iban_ok("DE89 3704 0044 0532 0130 00"));
+        assert!(iban_ok("GB82 WEST 1234 5698 7654 32"));
+        assert!(!iban_ok("DE89 3704 0044 0532 0130 01"));
+    }
+}

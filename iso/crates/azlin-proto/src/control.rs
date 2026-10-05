@@ -1,0 +1,463 @@
+//! Rows of the control database (§4.6) and the snapshot a node caches (`control-cache.json`).
+//!
+//! Secrets stay sealed in these structs; unsealing happens in the node, in memory only.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Block {
+    pub id: i64,
+    pub name: String,
+    pub endpoint: String,
+    pub box_pubkey: String,
+    pub k: u32,
+    pub m: u32,
+    pub created_at: i64,
+    /// `local` (volumes + erasure coding) or `remote-s3` (the B2 overflow backend, §7.10).
+    #[serde(default = "default_backend")]
+    pub backend: String,
+}
+
+fn default_backend() -> String {
+    "local".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Node {
+    pub id: i64,
+    pub block_id: i64,
+    pub slot: u32,
+    pub name: String,
+    pub sign_pubkey: String,
+    pub box_pubkey: String,
+    pub cluster_addr: String,
+    pub public_url: String,
+    #[serde(default)]
+    pub desired_release: Option<String>,
+    pub created_at: i64,
+    /// Public IPs for the credential refresh's node list (§7.11 layer 4).
+    #[serde(default)]
+    pub ipv4: Option<String>,
+    #[serde(default)]
+    pub ipv6: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BlockKey {
+    pub block_id: i64,
+    pub node_id: i64,
+    pub sealed_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Bucket {
+    pub name: String,
+    pub block_id: i64,
+    pub quota_bytes: i64,
+    pub read_only: bool,
+    pub canary: bool,
+    pub created_at: i64,
+    #[serde(default)]
+    pub deleted_at: Option<i64>,
+    /// Retention add-on in days (14 included; 60 / 90; 365+ cold), D48/D58.
+    #[serde(default = "default_retention")]
+    pub retention_days: i64,
+    /// Lockdown (§18.7): deletes and overwrites refused for everyone else until this time.
+    #[serde(default)]
+    pub lockdown_until: Option<i64>,
+}
+
+fn default_retention() -> i64 {
+    14
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BlockSecret {
+    pub block_id: i64,
+    pub epoch: i64,
+    pub sealed: String,
+    pub not_before: i64,
+    pub not_after: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Revocation {
+    pub drive: String,
+    #[serde(default)]
+    pub member: Option<String>,
+    pub not_before: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccessKey {
+    pub id: String,
+    pub bucket: String,
+    pub secret_sealed: String,
+    pub perms: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    #[serde(default)]
+    pub revoked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TlsCert {
+    pub block_id: i64,
+    pub cert_pem: String,
+    pub key_sealed: String,
+    pub not_after: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub target: String,
+    pub url: String,
+    pub sha256: String,
+    pub sig: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PublicLink {
+    pub id: String,
+    pub bucket: String,
+    pub object_key: String,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub max_downloads: Option<i64>,
+    #[serde(default)]
+    pub bandwidth_cap_bytes: Option<i64>,
+    pub downloads: i64,
+    pub created_at: i64,
+    #[serde(default)]
+    pub revoked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinkBlock {
+    pub id: i64,
+    pub bucket: String,
+    #[serde(default)]
+    pub link_id: Option<String>,
+    #[serde(default)]
+    pub object_key: Option<String>,
+    pub reason: String,
+    #[serde(default)]
+    pub report_id: Option<i64>,
+    pub created_at: i64,
+    #[serde(default)]
+    pub lifted_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Report {
+    pub id: i64,
+    pub received_at: i64,
+    pub url: String,
+    pub reason: String,
+    pub category: String,
+    #[serde(default)]
+    pub reporter_name: Option<String>,
+    #[serde(default)]
+    pub reporter_email: Option<String>,
+    #[serde(default)]
+    pub key_material: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub decided_at: Option<i64>,
+    #[serde(default)]
+    pub decision: Option<String>,
+    #[serde(default)]
+    pub statement_sent_at: Option<i64>,
+    #[serde(default)]
+    pub appeal_at: Option<i64>,
+    #[serde(default)]
+    pub appeal_decision: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NodeEvent {
+    pub id: i64,
+    pub node_id: i64,
+    pub at: i64,
+    pub level: String,
+    pub kind: String,
+    pub message: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct DiskHealth {
+    pub node_id: i64,
+    pub disk: String,
+    pub at: i64,
+    pub healthy: bool,
+    #[serde(default)]
+    pub reallocated: Option<i64>,
+    #[serde(default)]
+    pub pending: Option<i64>,
+    #[serde(default)]
+    pub temp_c: Option<i64>,
+    #[serde(default)]
+    pub power_on_hours: Option<i64>,
+    #[serde(default)]
+    pub io_errors: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EventRollup {
+    pub day: String,
+    pub node_id: i64,
+    pub level: String,
+    pub kind: String,
+    pub count: i64,
+    #[serde(default)]
+    pub first_at: Option<i64>,
+    #[serde(default)]
+    pub last_at: Option<i64>,
+    #[serde(default)]
+    pub sample: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct BlockStats {
+    pub block_id: i64,
+    pub at: i64,
+    pub stored_bytes: i64,
+    pub objects: i64,
+    pub garbage_bytes: i64,
+    pub requests: i64,
+    pub errors: i64,
+    pub p50_ms: i64,
+    pub p99_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct StatsRollup {
+    pub block_id: i64,
+    pub period: String,
+    pub at: i64,
+    pub stored_bytes: i64,
+    pub objects: i64,
+    pub garbage_bytes: i64,
+    pub requests: i64,
+    pub errors: i64,
+    pub p99_ms_max: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthorityRequest {
+    pub id: i64,
+    pub received_at: i64,
+    pub authority: String,
+    pub legal_basis: String,
+    pub scope: String,
+    #[serde(default)]
+    pub deadline: Option<i64>,
+    pub gag_order: bool,
+    #[serde(default)]
+    pub decision: Option<String>,
+    #[serde(default)]
+    pub provided: Option<String>,
+    #[serde(default)]
+    pub responded_at: Option<i64>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PaymentEvent {
+    pub id: i64,
+    pub at: i64,
+    pub checkout_id: String,
+    pub kind: String,
+    pub amount_cents: i64,
+    #[serde(default)]
+    pub vat_country: Option<String>,
+    #[serde(default)]
+    pub provider_ref: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Voucher {
+    pub code_hash: String,
+    #[serde(default)]
+    pub tier: Option<String>,
+    #[serde(default)]
+    pub months: Option<i64>,
+    #[serde(default)]
+    pub value_cents: Option<i64>,
+    pub channel: String,
+    pub redeemed: bool,
+    #[serde(default)]
+    pub voided: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RolloutLog {
+    pub id: i64,
+    pub at: i64,
+    pub actor: String,
+    pub action: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct NodeStatus {
+    pub node_id: i64,
+    #[serde(default)]
+    pub release: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub term: Option<i64>,
+    #[serde(default)]
+    pub applied_index: Option<i64>,
+    #[serde(default)]
+    pub missing_pieces: Option<i64>,
+    #[serde(default)]
+    pub repair_bytes_left: Option<i64>,
+    #[serde(default)]
+    pub repair_rate: Option<i64>,
+    #[serde(default)]
+    pub repair_eta: Option<i64>,
+    #[serde(default)]
+    pub last_scrub_at: Option<i64>,
+    #[serde(default)]
+    pub disk_used: Option<i64>,
+    #[serde(default)]
+    pub disk_total: Option<i64>,
+    #[serde(default)]
+    pub started_at: Option<i64>,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub reported_at: Option<i64>,
+    /// Disks the node considers failed, comma-separated labels.
+    #[serde(default)]
+    pub failed_disks: Option<String>,
+}
+
+/// Everything a node reads from Turso, in one struct, written to `control-cache.json` (§4.6).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ControlSnapshot {
+    /// When this snapshot was fetched (unix seconds, the node's clock).
+    pub fetched_at: i64,
+    pub block: Option<Block>,
+    pub nodes: Vec<Node>,
+    pub block_key_sealed: Option<String>,
+    pub block_secrets: Vec<BlockSecret>,
+    pub buckets: Vec<Bucket>,
+    pub revocations: Vec<Revocation>,
+    pub access_keys: Vec<AccessKey>,
+    pub link_blocks: Vec<LinkBlock>,
+    pub tls_cert: Option<TlsCert>,
+    pub node_config: std::collections::BTreeMap<String, String>,
+}
+
+impl ControlSnapshot {
+    pub fn bucket(&self, name: &str) -> Option<&Bucket> {
+        self.buckets.iter().find(|b| b.name == name)
+    }
+
+    pub fn node(&self, id: i64) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+
+    pub fn node_by_slot(&self, slot: u32) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.slot == slot)
+    }
+
+    /// The node list (hostnames + IPs) the credential refresh returns, ordered for canary routing (D53):
+    /// test drives get the newest release first, normal drives the oldest stable release first.
+    pub fn ordered_nodes<'a>(
+        nodes: &'a [Node],
+        statuses: &[NodeStatus],
+        canary: bool,
+    ) -> Vec<&'a Node> {
+        let release_of = |n: &Node| {
+            statuses
+                .iter()
+                .find(|s| s.node_id == n.id)
+                .and_then(|s| s.release.clone())
+                .unwrap_or_default()
+        };
+        let mut v: Vec<&Node> = nodes.iter().collect();
+        v.sort_by(|a, b| {
+            let (ra, rb) = (semver_key(&release_of(a)), semver_key(&release_of(b)));
+            let ord = if canary { rb.cmp(&ra) } else { ra.cmp(&rb) };
+            ord.then(a.slot.cmp(&b.slot))
+        });
+        v
+    }
+}
+
+/// `v1.2.3` / `1.2.3` -> `(1, 2, 3)`; anything unparsable sorts first (oldest).
+pub fn semver_key(s: &str) -> (u64, u64, u64) {
+    let s = s.trim_start_matches('v');
+    let mut it = s
+        .split(['.', '-', '+'])
+        .map(|p| p.parse::<u64>().unwrap_or(0));
+    (
+        it.next().unwrap_or(0),
+        it.next().unwrap_or(0),
+        it.next().unwrap_or(0),
+    )
+}
+
+/// Shares of the 80 % fill target that trigger capacity actions (§7.3).
+pub const FILL_TARGET: f64 = 0.80;
+pub const CAPACITY_WARN: f64 = 0.40;
+pub const CAPACITY_ORDER: f64 = 0.50;
+pub const CAPACITY_STOP_PLACING: f64 = 0.85;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: i64, slot: u32) -> Node {
+        Node {
+            id,
+            block_id: 1,
+            slot,
+            name: format!("n{id}"),
+            sign_pubkey: String::new(),
+            box_pubkey: String::new(),
+            cluster_addr: String::new(),
+            public_url: String::new(),
+            desired_release: None,
+            created_at: 0,
+            ipv4: None,
+            ipv6: None,
+        }
+    }
+
+    #[test]
+    fn canary_ordering() {
+        let nodes = vec![node(1, 0), node(2, 1), node(3, 2)];
+        let st = |id, r: &str| NodeStatus {
+            node_id: id,
+            release: Some(r.into()),
+            ..Default::default()
+        };
+        let statuses = vec![st(1, "0.1.0"), st(2, "0.2.0"), st(3, "0.1.0")];
+        let canary: Vec<i64> = ControlSnapshot::ordered_nodes(&nodes, &statuses, true)
+            .iter()
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(canary, vec![2, 1, 3]);
+        let normal: Vec<i64> = ControlSnapshot::ordered_nodes(&nodes, &statuses, false)
+            .iter()
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(normal, vec![1, 3, 2]);
+    }
+}

@@ -1,0 +1,915 @@
+//! `s3d`: the service (§4.1). One tokio runtime: the control poller, the volume store, Raft, the
+//! cluster RPC, the S3 server and the admin server.
+
+pub mod cluster;
+pub mod control;
+pub mod datapath;
+pub mod ec;
+pub mod meta;
+pub mod raft;
+pub mod repair;
+pub mod s3;
+#[cfg(target_os = "linux")]
+pub mod smart;
+pub mod status;
+pub mod store;
+
+use std::collections::{BTreeMap, HashSet};
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
+
+use azlin_proto::node_toml::NodeToml;
+use azlin_proto::raft::{ChunkRef, ListPage, Locator, ObjectMeta, RaftRequest, RaftResponse};
+use azlin_proto::rpc::{self, ProposeReply};
+use bytes::Bytes;
+use http::StatusCode;
+use openraft::BasicNode;
+
+use self::cluster::{Client as ClusterClient, Pins, RpcHandler};
+use self::control::Control;
+use self::ec::Layout;
+use self::raft::{ProposeError, RaftNode};
+use self::store::{Store, StoreError};
+use crate::util::now;
+
+/// The control URL compiled into the image (§4.6, D3). Dev builds may override it from `node.toml`.
+pub const CONTROL_URL: Option<&str> = option_env!("AZLIN_CONTROL_URL");
+
+#[derive(Debug, thiserror::Error)]
+pub enum NodeError {
+    #[error("unavailable: {0}")]
+    Unavailable(String),
+    #[error("control cache is stale")]
+    StaleControl,
+    #[error("draining")]
+    Draining,
+    #[error("integrity")]
+    Integrity,
+    #[error("object too large")]
+    TooLarge,
+    #[error("body: {0}")]
+    Body(String),
+    #[error("store: {0}")]
+    Store(StoreError),
+    #[error("internal: {0}")]
+    Internal(String),
+    #[error("piece missing")]
+    PieceMissing,
+    #[error("piece corrupt")]
+    PieceCorrupt,
+}
+
+pub struct Node {
+    pub cfg: NodeToml,
+    pub node_id: u64,
+    pub name: String,
+    pub release: String,
+    pub control: Arc<Control>,
+    pub store: Arc<Store>,
+    pub raft: Arc<RaftNode>,
+    pub sm: meta::StateMachine,
+    pub cluster: Arc<ClusterClient>,
+    pub pins: Arc<Pins>,
+    pub draining: AtomicBool,
+    pub started_at: i64,
+    pub req_seq: AtomicU64,
+    pub stats: status::Stats,
+    pub repair: repair::RepairState,
+    me: OnceLock<Weak<Node>>,
+    repair_queued: Mutex<HashSet<([u8; 16], u32)>>,
+    delete_window: Mutex<(i64, std::collections::HashMap<String, u32>)>,
+    pub s3_addr: SocketAddr,
+}
+
+impl Node {
+    pub fn self_arc(&self) -> Arc<Node> {
+        self.me
+            .get()
+            .and_then(|w| w.upgrade())
+            .expect("node is set up through Arc")
+    }
+
+    pub fn layout(&self) -> Layout {
+        let (k, m) = self.control.get().layout();
+        Layout::new(k, m)
+    }
+
+    pub fn my_slot(&self) -> u32 {
+        self.control.get().my_slot.unwrap_or(0)
+    }
+
+    pub fn node_for_slot(&self, slot: u32) -> Option<u64> {
+        self.control
+            .get()
+            .snap
+            .node_by_slot(slot)
+            .map(|n| n.id as u64)
+    }
+
+    pub fn next_request_id(&self) -> String {
+        azlin_proto::errors::request_id(&self.name, self.req_seq.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub fn public_url(&self) -> String {
+        self.control
+            .get()
+            .my_node
+            .as_ref()
+            .map(|n| n.public_url.clone())
+            .unwrap_or_else(|| format!("http://{}", self.s3_addr))
+    }
+
+    /// Other nodes of the block, for `x-azlin-alt-endpoints` (§7.11 layer 2).
+    pub fn alt_endpoints(&self) -> Vec<String> {
+        self.control
+            .get()
+            .peers()
+            .iter()
+            .map(|n| n.public_url.clone())
+            .collect()
+    }
+
+    pub fn usage(&self, bucket: &str) -> (u64, u64) {
+        self.sm.lock().usage(bucket).unwrap_or((0, 0))
+    }
+
+    pub fn uploads_list(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        max: usize,
+    ) -> Vec<(String, String, i64)> {
+        self.sm
+            .lock()
+            .uploads(bucket, prefix, max)
+            .unwrap_or_default()
+    }
+
+    /// Deletes above 2,000 per bucket per 10 s answer `SlowDown` (D42).
+    pub async fn delete_throttle(&self, bucket: &str) -> Result<(), NodeError> {
+        let limit: u32 = self
+            .control
+            .get()
+            .config("delete_rate_per_10s")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2000);
+        let mut w = self.delete_window.lock().expect("lock");
+        let t = now() / 10;
+        if w.0 != t {
+            *w = (t, Default::default());
+        }
+        let n = w.1.entry(bucket.to_string()).or_insert(0);
+        *n += 1;
+        if *n > limit {
+            return Err(NodeError::Unavailable("delete rate limit".into()));
+        }
+        Ok(())
+    }
+
+    // ---- metadata through the leader -----------------------------------------------------------------
+
+    async fn leader_or_wait(&self) -> Option<u64> {
+        for _ in 0..30 {
+            if let Some(l) = self.raft.leader().await {
+                return Some(l);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        None
+    }
+
+    /// Stamps the time and the quota, then proposes locally (this node must be the leader).
+    pub async fn propose_local(&self, mut req: RaftRequest) -> Result<RaftResponse, ProposeError> {
+        req.stamp(now());
+        let st = self.control.get();
+        match &mut req {
+            RaftRequest::Put {
+                bucket,
+                quota_bytes,
+                ..
+            }
+            | RaftRequest::MultipartComplete {
+                bucket,
+                quota_bytes,
+                ..
+            } => {
+                *quota_bytes = st
+                    .bucket(bucket)
+                    .map(|b| b.quota_bytes.max(0) as u64)
+                    .unwrap_or(0);
+            }
+            _ => {}
+        }
+        self.raft.propose(req).await
+    }
+
+    /// Proposes here when leader, else forwards to the leader; retries once over an election.
+    pub async fn propose(&self, req: RaftRequest) -> Result<RaftResponse, NodeError> {
+        let mut last = String::new();
+        for attempt in 0..4 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(200 * attempt)).await;
+            }
+            let Some(leader) = self.leader_or_wait().await else {
+                last = "no leader".into();
+                continue;
+            };
+            if leader == self.node_id {
+                match self.propose_local(req.clone()).await {
+                    Ok(r) => return Ok(r),
+                    Err(ProposeError::NotLeader(_)) => continue,
+                    Err(ProposeError::Fatal(e)) => return Err(NodeError::Internal(e)),
+                }
+            }
+            match self
+                .cluster
+                .post::<_, ProposeReply>(
+                    leader,
+                    "/rpc/propose",
+                    &rpc::Propose {
+                        request: req.clone(),
+                    },
+                    Duration::from_secs(30),
+                )
+                .await
+            {
+                Ok(ProposeReply::Applied(r)) => return Ok(r),
+                Ok(ProposeReply::NotLeader { .. }) => continue,
+                Ok(ProposeReply::Error(e)) => return Err(NodeError::Internal(e)),
+                Err(e) => last = e.to_string(),
+            }
+        }
+        Err(NodeError::Unavailable(format!("no majority: {last}")))
+    }
+
+    async fn at_leader<T, F, Fut>(
+        &self,
+        path: &str,
+        body: &impl serde::Serialize,
+        local: F,
+    ) -> Result<T, NodeError>
+    where
+        T: serde::de::DeserializeOwned,
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<T, NodeError>>,
+    {
+        let mut last = String::new();
+        for attempt in 0..4 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(200 * attempt)).await;
+            }
+            let Some(leader) = self.leader_or_wait().await else {
+                last = "no leader".into();
+                continue;
+            };
+            if leader == self.node_id {
+                match self.raft.ensure_linearizable().await {
+                    Ok(()) => return local().await,
+                    Err(ProposeError::NotLeader(_)) => continue,
+                    Err(ProposeError::Fatal(e)) => return Err(NodeError::Internal(e)),
+                }
+            }
+            match self
+                .cluster
+                .post::<_, Option<T>>(leader, path, body, Duration::from_secs(15))
+                .await
+            {
+                Ok(Some(v)) => return Ok(v),
+                Ok(None) => continue, // the peer stopped being leader
+                Err(e) => last = e.to_string(),
+            }
+        }
+        Err(NodeError::Unavailable(format!("no majority: {last}")))
+    }
+
+    /// Linearizable read of an object's metadata (§4.3).
+    pub async fn meta_get(
+        &self,
+        bucket: &str,
+        key: &str,
+        include_deleted: bool,
+    ) -> Result<Option<ObjectMeta>, NodeError> {
+        let req = rpc::MetaGet {
+            bucket: bucket.into(),
+            key: key.into(),
+            include_deleted,
+        };
+        let reply: rpc::MetaReply = self
+            .at_leader("/rpc/meta/get", &req, || async {
+                self.local_meta_get(&req)
+            })
+            .await?;
+        Ok(reply.meta)
+    }
+
+    fn local_meta_get(&self, req: &rpc::MetaGet) -> Result<rpc::MetaReply, NodeError> {
+        let meta = self
+            .sm
+            .lock()
+            .object(&req.bucket, &req.key, req.include_deleted)
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
+        let deleted_at = meta.as_ref().and_then(|m| m.deleted_at);
+        Ok(rpc::MetaReply { meta, deleted_at })
+    }
+
+    pub async fn meta_list(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        delimiter: Option<&str>,
+        start_after: Option<&str>,
+        max_keys: u32,
+    ) -> Result<ListPage, NodeError> {
+        let req = rpc::MetaList {
+            bucket: bucket.into(),
+            prefix: prefix.into(),
+            delimiter: delimiter.map(String::from),
+            start_after: start_after.map(String::from),
+            max_keys,
+        };
+        let reply: rpc::ListReply = self
+            .at_leader("/rpc/meta/list", &req, || async {
+                self.local_meta_list(&req)
+            })
+            .await?;
+        Ok(reply.page)
+    }
+
+    fn local_meta_list(&self, req: &rpc::MetaList) -> Result<rpc::ListReply, NodeError> {
+        let page = self
+            .sm
+            .lock()
+            .list(
+                &req.bucket,
+                &req.prefix,
+                req.delimiter.as_deref(),
+                req.start_after.as_deref(),
+                req.max_keys,
+            )
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
+        Ok(rpc::ListReply { page })
+    }
+
+    pub async fn upload_get(
+        &self,
+        bucket: &str,
+        upload_id: &str,
+    ) -> Result<Option<rpc::UploadMeta>, NodeError> {
+        let req = rpc::UploadGet {
+            bucket: bucket.into(),
+            upload_id: upload_id.into(),
+        };
+        let reply: Option<rpc::UploadMeta> = self
+            .at_leader("/rpc/meta/upload", &req, || async {
+                self.local_upload_get(&req)
+            })
+            .await?;
+        Ok(reply)
+    }
+
+    fn local_upload_get(&self, req: &rpc::UploadGet) -> Result<Option<rpc::UploadMeta>, NodeError> {
+        self.sm
+            .lock()
+            .upload(&req.bucket, &req.upload_id)
+            .map_err(|e| NodeError::Internal(e.to_string()))
+    }
+
+    // ---- pieces ------------------------------------------------------------------------------------
+
+    /// Records a piece as garbage on its owner (a write that was never committed, D30).
+    pub async fn garbage(&self, slot: u32, loc: &Locator) {
+        if slot == self.my_slot() {
+            self.store.add_garbage(loc);
+            return;
+        }
+        if let Some(n) = self.node_for_slot(slot) {
+            let _ = self
+                .cluster
+                .post::<_, ()>(n, "/rpc/piece/garbage", loc, Duration::from_secs(5))
+                .await;
+        }
+    }
+
+    /// A piece was found missing or corrupt while reading: record it for repair (§5), once.
+    pub async fn queue_repair(&self, chunk: &ChunkRef, slot: u32) {
+        {
+            let mut q = self.repair_queued.lock().expect("lock");
+            if q.len() > 100_000 {
+                q.clear();
+            }
+            if !q.insert((chunk.id, slot)) {
+                return;
+            }
+        }
+        log::warn!(target: "azlin::piece_lost", "piece of chunk {} in slot {slot} missing or corrupt; queued for repair", azlin_proto::hex(&chunk.id));
+        let _ = self
+            .propose(RaftRequest::PieceRelocated {
+                chunk_id: chunk.id,
+                slot,
+                locator: None,
+            })
+            .await;
+    }
+
+    pub fn is_ready(&self) -> (bool, String) {
+        if !self.control.is_loaded() {
+            return (false, "control plane not loaded".into());
+        }
+        if self.draining.load(Ordering::Relaxed) {
+            return (false, "draining".into());
+        }
+        let m = self.raft.metrics();
+        if m.current_leader.is_none() {
+            return (false, "no raft leader".into());
+        }
+        let caught_up = match (m.last_log_index, m.last_applied.as_ref()) {
+            (Some(l), Some(a)) => a.index + 64 >= l,
+            (None, _) => true,
+            _ => false,
+        };
+        if !caught_up {
+            return (false, "raft log not caught up".into());
+        }
+        if !self.control.is_fresh() {
+            return (false, "control cache stale".into());
+        }
+        (true, "ok".into())
+    }
+}
+
+impl RpcHandler for Node {
+    fn handle(
+        &self,
+        method: String,
+        path: String,
+        headers: http::HeaderMap,
+        body: Bytes,
+    ) -> Pin<Box<dyn Future<Output = (StatusCode, Bytes)> + Send + '_>> {
+        Box::pin(async move {
+            match self.dispatch(&method, &path, &headers, body).await {
+                Ok(b) => (StatusCode::OK, b),
+                Err((st, msg)) => (st, Bytes::from(msg)),
+            }
+        })
+    }
+}
+
+type RpcResult = Result<Bytes, (StatusCode, String)>;
+
+fn bad(e: impl std::fmt::Display) -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, e.to_string())
+}
+
+fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
+    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+impl Node {
+    async fn dispatch(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &http::HeaderMap,
+        body: Bytes,
+    ) -> RpcResult {
+        match (method, path) {
+            ("POST", "/raft/append") => {
+                let req = rpc::decode(&body).map_err(bad)?;
+                let r = self.raft.raft.append_entries(req).await.map_err(internal)?;
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
+            ("POST", "/raft/vote") => {
+                let req = rpc::decode(&body).map_err(bad)?;
+                let r = self.raft.raft.vote(req).await.map_err(internal)?;
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
+            ("POST", "/raft/snapshot") => {
+                let req = rpc::decode(&body).map_err(bad)?;
+                #[allow(deprecated)]
+                let r = self
+                    .raft
+                    .raft
+                    .install_snapshot(req)
+                    .await
+                    .map_err(internal)?;
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
+            ("PUT", "/rpc/piece") => {
+                let id = headers
+                    .get("x-chunk")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(azlin_proto::hex_decode)
+                    .and_then(|v| <[u8; 16]>::try_from(v).ok())
+                    .ok_or_else(|| bad("x-chunk"))?;
+                let cold = headers.get("x-cold").map(|v| v == "1").unwrap_or(false);
+                let loc = self
+                    .store
+                    .put_piece(id, body, cold)
+                    .await
+                    .map_err(internal)?;
+                Ok(Bytes::from(rpc::encode(&loc)))
+            }
+            ("POST", "/rpc/piece/get") => {
+                let loc: Locator = rpc::decode(&body).map_err(bad)?;
+                match self.store.get_piece(&loc).await {
+                    Ok(b) => Ok(b),
+                    Err(StoreError::Corrupt { .. }) => {
+                        Err((StatusCode::UNPROCESSABLE_ENTITY, "corrupt".into()))
+                    }
+                    Err(e) => Err(internal(e)),
+                }
+            }
+            ("POST", "/rpc/piece/garbage") => {
+                let loc: Locator = rpc::decode(&body).map_err(bad)?;
+                self.store.add_garbage(&loc);
+                Ok(Bytes::from(rpc::encode(&())))
+            }
+            ("POST", "/rpc/propose") => {
+                let p: rpc::Propose = rpc::decode(&body).map_err(bad)?;
+                let reply = if self.raft.leader().await != Some(self.node_id) {
+                    ProposeReply::NotLeader {
+                        leader: self.raft.leader().await,
+                    }
+                } else {
+                    match self.propose_local(p.request).await {
+                        Ok(r) => ProposeReply::Applied(r),
+                        Err(ProposeError::NotLeader(l)) => ProposeReply::NotLeader { leader: l },
+                        Err(ProposeError::Fatal(e)) => ProposeReply::Error(e),
+                    }
+                };
+                Ok(Bytes::from(rpc::encode(&reply)))
+            }
+            ("POST", "/rpc/meta/get") => {
+                let req: rpc::MetaGet = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => Some(self.local_meta_get(&req).map_err(internal)?),
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
+            ("POST", "/rpc/meta/list") => {
+                let req: rpc::MetaList = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => Some(self.local_meta_list(&req).map_err(internal)?),
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
+            ("POST", "/rpc/meta/upload") => {
+                let req: rpc::UploadGet = rpc::decode(&body).map_err(bad)?;
+                let r: Option<Option<rpc::UploadMeta>> = match self.raft.ensure_linearizable().await
+                {
+                    Ok(()) => Some(self.local_upload_get(&req).map_err(internal)?),
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
+            ("GET", "/rpc/ping") => {
+                let m = self.raft.metrics();
+                let (ready, _) = self.is_ready();
+                let p = rpc::Ping {
+                    node_id: self.node_id,
+                    release: self.release.clone(),
+                    leader: m.current_leader,
+                    term: m.current_term,
+                    applied: m.last_applied.map(|l| l.index).unwrap_or(0),
+                    ready,
+                    draining: self.draining.load(Ordering::Relaxed),
+                };
+                Ok(Bytes::from(rpc::encode(&p)))
+            }
+            _ => Err((StatusCode::NOT_FOUND, "no such rpc".into())),
+        }
+    }
+}
+
+// ---- startup --------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct Args {
+    pub node_toml: PathBuf,
+    pub data_dirs: Vec<PathBuf>,
+    pub fast_raft: bool,
+    pub max_volume_bytes: u64,
+}
+
+fn parse_args(args: &[String]) -> anyhow::Result<Args> {
+    let mut out = Args {
+        node_toml: PathBuf::from("/boot/azlin/node.toml"),
+        data_dirs: vec![],
+        fast_raft: false,
+        max_volume_bytes: store::DEFAULT_MAX_VOLUME,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--node-toml" => {
+                out.node_toml = PathBuf::from(
+                    args.get(i + 1)
+                        .ok_or_else(|| anyhow::anyhow!("--node-toml needs a path"))?,
+                );
+                i += 1;
+            }
+            "--data-dir" => {
+                out.data_dirs.push(PathBuf::from(
+                    args.get(i + 1)
+                        .ok_or_else(|| anyhow::anyhow!("--data-dir needs a path"))?,
+                ));
+                i += 1;
+            }
+            "--fast-raft" => out.fast_raft = true,
+            "--max-volume-bytes" => {
+                out.max_volume_bytes = args
+                    .get(i + 1)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| anyhow::anyhow!("--max-volume-bytes needs a number"))?;
+                i += 1;
+            }
+            other => anyhow::bail!("unknown argument {other}"),
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
+    let a = parse_args(&args)?;
+    let cfg = NodeToml::parse(
+        &std::fs::read_to_string(&a.node_toml)
+            .map_err(|e| anyhow::anyhow!("{}: {e}", a.node_toml.display()))?,
+    )?;
+    let name = format!("n{}", cfg.node_id);
+    crate::util::logging::init(
+        &format!("[{name}] "),
+        crate::util::logging::level_from_env(),
+        true,
+    );
+    crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
+    let node = start(cfg, a).await?;
+    log::info!("ready on s3 {} (release {})", node.s3_addr, node.release);
+    wait_for_shutdown().await;
+    log::info!("shutting down: draining");
+    node.draining.store(true, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    node.raft.shutdown().await;
+    Ok(0)
+}
+
+async fn wait_for_shutdown() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("signal");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Builds and starts every part of the node. Used by `main` and by the in-process test clusters.
+pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
+    let dirs: Vec<PathBuf> = if a.data_dirs.is_empty() {
+        cfg.data_dirs.iter().map(PathBuf::from).collect()
+    } else {
+        a.data_dirs.clone()
+    };
+    anyhow::ensure!(
+        !dirs.is_empty(),
+        "no data directories (node.toml data_dirs or --data-dir)"
+    );
+    for d in &dirs {
+        std::fs::create_dir_all(d)?;
+    }
+    let release = cfg
+        .dev
+        .release_override
+        .clone()
+        .unwrap_or_else(|| azlin_proto::version().to_string());
+    let node_id = cfg.node_id;
+    let name = format!("n{node_id}");
+
+    // control plane
+    let control_url = if cfg!(feature = "dev") {
+        cfg.control_url
+            .clone()
+            .or_else(|| CONTROL_URL.map(String::from))
+    } else {
+        CONTROL_URL.map(String::from)
+    };
+    let client = control_url
+        .as_deref()
+        .map(|u| crate::util::http::control_client(u, Some(cfg.control_token.clone())));
+    if client.is_none() {
+        log::warn!(target: "azlin::control", "no control URL: serving from the cache only");
+    }
+    let poll = Duration::from_secs(cfg.dev.poll_interval_secs.unwrap_or(10));
+    let max_age = cfg.dev.cache_max_age_secs.unwrap_or(24 * 3600) as i64;
+    let control = Arc::new(Control::new(
+        node_id as i64,
+        client,
+        Some(dirs[0].join("control-cache.json")),
+        azlin_proto::keys::BoxKey(cfg.seed.box_secret()),
+        poll,
+        max_age,
+    ));
+    control.start().await;
+    for i in 0..600 {
+        if control.is_loaded() && control.get().my_node.is_some() {
+            break;
+        }
+        if i % 10 == 0 {
+            log::warn!(target: "azlin::control", "waiting for the control plane (block and node rows)...");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    anyhow::ensure!(
+        control.is_loaded() && control.get().my_node.is_some(),
+        "control plane never answered: is node {node_id} registered?"
+    );
+
+    // store
+    let store = Arc::new(Store::open(&dirs, a.max_volume_bytes)?);
+
+    // cluster transport
+    let pins = Arc::new(Pins::default());
+    refresh_pins(&control, &pins);
+    let identity = cfg.seed.identity();
+    let (cert, key) = cluster::tls::node_identity(&identity, &name)
+        .map_err(|e| anyhow::anyhow!("tls identity: {e}"))?;
+    let server_tls = cluster::tls::server_config(cert.clone(), key.clone_key(), pins.clone())
+        .map_err(|e| anyhow::anyhow!("tls server: {e}"))?;
+    let client_tls = cluster::tls::client_config(cert, key, pins.clone())
+        .map_err(|e| anyhow::anyhow!("tls client: {e}"))?;
+    let cluster_client = Arc::new(ClusterClient::new(control.clone(), Some(client_tls)));
+    let bind_ip = cfg.bind.clone().unwrap_or_else(|| "0.0.0.0".into());
+    let cluster_listener =
+        cluster::bind(format!("{bind_ip}:{}", cfg.ports.cluster).parse()?).await?;
+    let s3_listener = tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.s3)).await?;
+    let admin_listener =
+        tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.admin)).await?;
+    let s3_addr = s3_listener.local_addr()?;
+
+    // raft
+    let meta_dir = dirs[0].join("meta");
+    let log = meta::LogStore::open(&meta_dir.join("raft.db"))?;
+    let sm = meta::StateMachine::open(&meta_dir.join("meta.db"), &meta_dir.join("snapshots"))?;
+    let raft = RaftNode::start(
+        node_id,
+        RaftNode::config(a.fast_raft),
+        raft::network::Factory {
+            client: cluster_client.clone(),
+        },
+        log,
+        sm.clone(),
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("raft: {e}"))?;
+
+    let node = Arc::new(Node {
+        node_id,
+        name: name.clone(),
+        release,
+        control: control.clone(),
+        store,
+        raft: raft.clone(),
+        sm,
+        cluster: cluster_client,
+        pins: pins.clone(),
+        draining: AtomicBool::new(false),
+        started_at: now(),
+        req_seq: AtomicU64::new(1),
+        stats: status::Stats::default(),
+        repair: repair::RepairState::default(),
+        me: OnceLock::new(),
+        repair_queued: Mutex::new(HashSet::new()),
+        delete_window: Mutex::new((0, Default::default())),
+        s3_addr,
+        cfg,
+    });
+    let _ = node.me.set(Arc::downgrade(&node));
+
+    // serve
+    let handler: Arc<dyn RpcHandler> = node.clone();
+    tokio::spawn(cluster::serve(cluster_listener, Some(server_tls), handler));
+    tokio::spawn(s3_serve(node.clone(), s3_listener));
+    tokio::spawn(status::serve(node.clone(), admin_listener));
+
+    // membership: every node of the block is a voter (§4.4)
+    let members: BTreeMap<u64, BasicNode> = control
+        .get()
+        .snap
+        .nodes
+        .iter()
+        .map(|n| {
+            (
+                n.id as u64,
+                BasicNode {
+                    addr: n.cluster_addr.clone(),
+                },
+            )
+        })
+        .collect();
+    if let Err(e) = raft.initialize(members).await {
+        log::warn!("raft initialize: {e}");
+    }
+
+    // background work
+    tokio::spawn(pins_loop(node.clone()));
+    tokio::spawn(repair::run(node.clone()));
+    tokio::spawn(status::heartbeat_loop(node.clone()));
+    tokio::spawn(repair::retention_loop(node.clone()));
+    Ok(node)
+}
+
+fn refresh_pins(control: &Control, pins: &Pins) {
+    let keys: Vec<[u8; 32]> = control
+        .get()
+        .snap
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            azlin_proto::keys::ed::verifying_key_from_b64(&n.sign_pubkey)
+                .ok()
+                .map(|k| k.to_bytes())
+        })
+        .collect();
+    pins.set(keys);
+}
+
+async fn pins_loop(node: Arc<Node>) {
+    loop {
+        tokio::time::sleep(node.control.poll_interval).await;
+        refresh_pins(&node.control, &node.pins);
+    }
+}
+
+/// `/health` on the S3 port too (the load balancer's check, §7.1).
+struct HealthRoute {
+    node: Arc<Node>,
+}
+
+#[async_trait::async_trait]
+impl s3s::route::S3Route for HealthRoute {
+    fn is_match(
+        &self,
+        method: &http::Method,
+        uri: &http::Uri,
+        _: &http::HeaderMap,
+        _: &mut http::Extensions,
+    ) -> bool {
+        method == http::Method::GET && uri.path() == "/health"
+    }
+    async fn check_access(&self, _req: &mut s3s::S3Request<s3s::Body>) -> s3s::S3Result<()> {
+        Ok(())
+    }
+    async fn call(
+        &self,
+        _req: s3s::S3Request<s3s::Body>,
+    ) -> s3s::S3Result<s3s::S3Response<s3s::Body>> {
+        let (ready, reason) = self.node.is_ready();
+        let mut resp = s3s::S3Response::new(s3s::Body::from(format!("{reason}\n")));
+        resp.status = Some(if ready {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        });
+        Ok(resp)
+    }
+}
+
+async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
+    let mut b = s3s::service::S3ServiceBuilder::new(s3::AzlinS3 { node: node.clone() });
+    b.set_auth(s3::auth::Auth { node: node.clone() });
+    b.set_access(s3::auth::Auth { node: node.clone() });
+    b.set_route(HealthRoute { node: node.clone() });
+    let service = b.build();
+    loop {
+        let (stream, _peer) = match listener.accept().await {
+            Ok(x) => x,
+            Err(e) => {
+                log::warn!("s3 accept: {e}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
+        let service = service.clone();
+        tokio::spawn(async move {
+            let io = hyper_util::rt::TokioIo::new(stream);
+            let conn =
+                hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+            if let Err(e) = conn.serve_connection_with_upgrades(io, service).await {
+                log::debug!("s3 conn: {e}");
+            }
+        });
+    }
+}

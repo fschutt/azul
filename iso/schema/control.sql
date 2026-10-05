@@ -1,0 +1,158 @@
+-- schema/control.sql: the admin plane (§4.6). Applied by `azctl ctl init`. Nodes only read,
+-- except their own rows in node_status, node_events, disk_health and block_stats.
+-- Every statement is idempotent (`if not exists`), so re-applying is safe; new columns are added
+-- with `alter table` guarded by ctl (schema changes only add, §7.7 rule 1).
+
+create table if not exists blocks (
+  id integer primary key, name text unique not null,
+  endpoint text not null,               -- public base URL, e.g. https://b1.s3.azlin.io (phase 0: http://127.0.0.1:9000)
+  box_pubkey text not null,             -- X25519, base64; secrets are sealed to this
+  k integer not null default 2, m integer not null default 1,
+  backend text not null default 'local',  -- 'local' (volumes + EC) | 'remote-s3' (B2 overflow, §7.10)
+  created_at integer not null);
+create table if not exists nodes (
+  id integer primary key, block_id integer not null references blocks(id),
+  slot integer not null,                -- 0..k+m-1
+  name text not null,
+  sign_pubkey text not null,            -- Ed25519 (identity, internal mTLS)
+  box_pubkey text not null,             -- X25519 (receives the sealed block key)
+  cluster_addr text not null,           -- host:port for internal RPC
+  public_url text not null,             -- direct URL for client-side failover
+  ipv4 text, ipv6 text,                 -- for the node list of §7.11 (layer 4)
+  desired_release text,                 -- M7
+  created_at integer not null, unique(block_id, slot));
+create table if not exists block_keys (
+  block_id integer not null, node_id integer not null,
+  sealed_key text not null,             -- block X25519 secret, sealed to the node's box_pubkey
+  primary key (block_id, node_id));
+create table if not exists buckets (
+  name text primary key, block_id integer not null references blocks(id),
+  quota_bytes integer not null, read_only integer not null default 0,
+  canary integer not null default 0,    -- test drives prefer the newest release (D53)
+  retention_days integer not null default 14,   -- D48 / D58: 14 included, 60 / 90, 365+ cold
+  lockdown_until integer,               -- §18.7: deletes and overwrites refused for everyone else
+  created_at integer not null, deleted_at integer);
+create table if not exists block_secrets (   -- verify 12 h temporary credentials (§4.9)
+  block_id integer not null, epoch integer not null,
+  sealed text not null,                 -- 32-byte secret, sealed to the block's box_pubkey
+  not_before integer not null, not_after integer not null,
+  primary key (block_id, epoch));
+create table if not exists revocations (     -- immediate cut-off of a drive or member, polled by nodes
+  id integer primary key,
+  drive text not null, member text, not_before integer not null, created_at integer not null);
+create table if not exists access_keys (     -- optional long-lived keys for third-party tools only
+  id text primary key,                  -- the S3 access key ID
+  bucket text not null references buckets(name),
+  secret_sealed text not null,          -- S3 secret, sealed to the block's box_pubkey
+  perms text not null default 'rw',     -- 'rw' | 'ro'
+  created_at integer not null, expires_at integer not null, revoked_at integer);
+create table if not exists tls_certs (
+  block_id integer primary key, cert_pem text not null,
+  key_sealed text not null, not_after integer not null);
+create table if not exists releases (
+  version text not null, target text not null, url text not null,
+  sha256 text not null, sig text not null, created_at integer not null,
+  primary key (version, target));
+create table if not exists public_links (
+  id text primary key, bucket text not null, object_key text not null,
+  expires_at integer, max_downloads integer, bandwidth_cap_bytes integer,
+  downloads integer not null default 0, created_at integer not null, revoked_at integer);
+-- moderation (DSA Art. 16-18); nodes poll link_blocks and refuse the listed links / objects
+create table if not exists link_blocks (
+  id integer primary key, bucket text not null, link_id text,   -- a public link, or
+  object_key text,                                             -- one object (when the link maps to it)
+  reason text not null, report_id integer, created_at integer not null, lifted_at integer);
+create table if not exists reports (
+  id integer primary key, received_at integer not null,
+  url text not null, reason text not null, category text not null,   -- e.g. 'csam', 'copyright', 'other'
+  reporter_name text, reporter_email text,                           -- optional for csam reports (Art. 16)
+  key_material text,                                                 -- optional: the link key, to prove content
+  status text not null default 'open',                               -- open | actioned | rejected
+  decided_at integer, decision text, statement_sent_at integer,      -- Art. 17 statement of reasons
+  appeal_at integer, appeal_decision text);                           -- internal complaint handling
+create table if not exists node_events (       -- warnings, errors, notable info (§7.8); raw for 3 days
+  id integer primary key, node_id integer not null, at integer not null,
+  level text not null, kind text not null, message text not null, count integer not null default 1);
+create index if not exists node_events_at on node_events(at);
+create table if not exists disk_health (       -- hourly SMART snapshot per disk
+  node_id integer not null, disk text not null, at integer not null, healthy integer not null,
+  reallocated integer, pending integer, temp_c integer, power_on_hours integer, io_errors integer,
+  primary key (node_id, disk, at));
+create table if not exists event_rollups (     -- one row per day, node, level and kind; kept 1 year
+  day text not null, node_id integer not null, level text not null, kind text not null,
+  count integer not null, first_at integer, last_at integer, sample text,
+  primary key (day, node_id, level, kind));
+create table if not exists stats_rollups (     -- hourly (90 days) and daily (forever) block stats
+  block_id integer not null, period text not null, at integer not null,  -- period: 'hour' | 'day'
+  stored_bytes integer, objects integer, garbage_bytes integer, requests integer, errors integer,
+  p99_ms_max integer, primary key (block_id, period, at));
+create table if not exists block_stats (       -- every 5 min; raw for 3 days
+  block_id integer not null, at integer not null, stored_bytes integer, objects integer,
+  garbage_bytes integer, requests integer, errors integer, p50_ms integer, p99_ms integer,
+  primary key (block_id, at));
+create table if not exists disk_health_daily (  -- one row per disk per day, forever (SMART trends)
+  day text not null, node_id integer not null, disk text not null, healthy integer not null,
+  reallocated integer, pending integer, temp_c_max integer, power_on_hours integer, io_errors integer,
+  primary key (day, node_id, disk));
+create table if not exists event_archives (     -- the brotli NDJSON archive of a day's raw events (§7.8)
+  block_id integer not null, day text not null, object_key text not null, bytes integer not null,
+  events integer not null, primary key (block_id, day));
+create table if not exists authority_requests (   -- law enforcement / court orders (D50)
+  id integer primary key, received_at integer not null, authority text not null,
+  legal_basis text not null, scope text not null,         -- what was asked for (drive / link / object ids)
+  deadline integer, gag_order integer not null default 0,
+  decision text, provided text,                            -- what we handed over (only what we have, §18.2)
+  responded_at integer, notes text);
+create table if not exists payment_events (       -- payment side only; never joined with drives (D37)
+  id integer primary key, at integer not null, checkout_id text not null,
+  kind text not null,                                      -- 'paid' | 'sepa_return' | 'chargeback' | 'refund'
+  amount_cents integer not null, vat_country text, provider_ref text, reason text,
+  action text);                                            -- e.g. 'stop issuing tokens for this mandate'
+create table if not exists vouchers (            -- D57; never the code itself, never a buyer or a time
+  code_hash text primary key, tier text, months integer, value_cents integer,
+  channel text not null,                                   -- 'site' | 'reseller:<name>' | 'cash'
+  redeemed integer not null default 0, voided integer not null default 0);
+create table if not exists rollout_log (
+  id integer primary key, at integer not null, actor text not null, action text not null, detail text);
+create table if not exists node_status (       -- the heartbeat, every 30 s
+  node_id integer primary key, release text, role text, term integer,
+  applied_index integer, missing_pieces integer, repair_bytes_left integer, repair_rate integer,
+  repair_eta integer, last_scrub_at integer, disk_used integer, disk_total integer,
+  started_at integer, ready integer, reported_at integer, failed_disks text);
+create table if not exists node_config (       -- changes that need no reboot (§7.7 rule 8), read on each poll
+  key text primary key, value text not null);
+
+-- The token server's tables (§10.1, §18.2). Drive side and payment side are never joined (D37).
+create table if not exists drives (            -- drive side: no payer information, ever
+  id text primary key, bucket text not null, block_id integer not null, tier text not null,
+  quota_bytes integer not null, status text not null default 'active',   -- active | read_only | cancelled
+  recovery_pubkey text,                                    -- Ed25519 derived from the recovery code (§18.7)
+  period_until integer,                                    -- paid until (extended by redeemed period tokens)
+  lockdown_at integer, lockdown_by text, lockdown_pending_until integer,   -- §18.7
+  created_at integer not null, deleted_at integer);
+create table if not exists drive_tokens (      -- refresh-token families (§4.9): rotated on every use
+  family text primary key, drive text not null references drives(id), member text not null,
+  current_hash text not null, generation integer not null default 0,
+  used_hashes text not null default '',                    -- recent previous hashes, reuse means a leak
+  created_at integer not null, last_used_at integer, revoked_at integer, revoked_reason text);
+create table if not exists drive_members (
+  drive text not null references drives(id), member text not null, role text not null default 'member',
+  added_at integer not null, removed_at integer, primary key (drive, member));
+create table if not exists checkouts (         -- payment side: §18.2 fields only, kept 10 years for tax
+  id text primary key, tier text not null, method text not null, months integer not null,
+  amount_cents integer not null, vat_country text, vat_rate_permille integer,
+  status text not null default 'pending',                  -- pending | approved | declined | reversed
+  created_at integer not null, approved_at integer, tokens_issued integer not null default 0,
+  provider_ref text, mandate_ref text, business_vat_id text);
+create table if not exists period_tokens (     -- redeemed blind tokens (D37): the nonce hash and the tier, nothing else
+  nonce_hash text primary key, tier text not null);
+create table if not exists issuer_keys (       -- one blind-RSA issuer key per tier and year (public half here)
+  tier text not null, year integer not null, pubkey_pem text not null, primary key (tier, year));
+create table if not exists client_error_rollups (  -- opt-in diagnostics (§13.9): per day, code and version
+  day text not null, code text not null, app_version text not null, os text not null, block text,
+  count integer not null default 0, primary key (day, code, app_version, os, block));
+create table if not exists lockdown_log (      -- `ctl incident drive <id>` reads this (§18.7)
+  id integer primary key, drive text not null, at integer not null, action text not null,
+  authorized_by text not null, detail text);
+create table if not exists token_rate_limits ( -- per-IP windows for signups (S1), never kept past the window
+  bucket text primary key, window_start integer not null, count integer not null);

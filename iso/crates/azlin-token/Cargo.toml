@@ -1,0 +1,23 @@
+[package]
+name = "azlin-token"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Azlin Storage token server logic, shared by `azctl token` and the Cloudflare Worker"
+
+[dependencies]
+azlin-proto = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+data-encoding = { workspace = true }
+thiserror = { workspace = true }
+blake3 = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+ed25519-dalek = { workspace = true }
+getrandom = { workspace = true }
+blind-rsa-signatures = { workspace = true }

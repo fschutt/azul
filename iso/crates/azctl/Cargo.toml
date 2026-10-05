@@ -1,0 +1,77 @@
+[package]
+name = "azctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Azlin Storage: the one binary (init, s3d; host: ctl, token; dev: lb, fake payments)"
+
+[[bin]]
+name = "azctl"
+path = "src/main.rs"
+
+[features]
+default = []
+host = ["dep:clap", "azlin-token", "dep:qrcode", "dep:brotli", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile"]
+dev = ["host"]
+
+[dependencies]
+azlin-proto = { workspace = true }
+azlin-token = { workspace = true, optional = true }
+tokio = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+http = { workspace = true }
+http-body = { workspace = true }
+http-body-util = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+reqwest = { workspace = true }
+s3s = { workspace = true }
+openraft = { workspace = true }
+reed-solomon-simd = { workspace = true }
+rustls = { workspace = true }
+aws-lc-rs = { workspace = true }
+tokio-rustls = { workspace = true }
+rcgen = { workspace = true }
+webpki-roots = { workspace = true }
+rustls-pki-types = { workspace = true }
+rusqlite = { workspace = true }
+crypto_box = { workspace = true }
+ed25519-dalek = { workspace = true }
+x25519-dalek = { workspace = true }
+blake3 = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+md-5 = { workspace = true }
+jsonwebtoken = { workspace = true }
+subtle = { workspace = true }
+getrandom = { workspace = true }
+mimalloc = { workspace = true }
+toml = { workspace = true }
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+postcard = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+data-encoding = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+clap = { workspace = true, optional = true }
+httpdate = { workspace = true }
+log = { workspace = true }
+brotli = { workspace = true, optional = true }
+qrcode = { workspace = true, optional = true }
+async-trait = { workspace = true }
+time = { workspace = true }
+argon2 = { workspace = true, optional = true }
+crypto_secretbox = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+roxmltree = { workspace = true }
+turmoil = { workspace = true }
+reed-solomon-erasure = { workspace = true }

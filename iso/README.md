@@ -1,0 +1,123 @@
+# Azlin Storage: the server side
+
+Everything under `iso/` is the storage node, the operator CLI, the token server and the Workers of
+[PLAN.md](PLAN.md). One binary, `azctl`, has every role (D14):
+
+| Role | Build | What |
+|---|---|---|
+| `azctl init` as PID 1 | image (musl, static) | the image's init (§4.8) |
+| `azctl s3d` | image and host | the S3 node: control cache, volumes, erasure coding, Raft, the S3 API |
+| `azctl <command>` | host (`--features host`) | the operator CLI (`ctl`); `azctl ctl <command>` is the same |
+| `azctl token` | host | the token server, natively (the production one is the Worker under `workers/token`) |
+| `azctl lb` | host with `dev` | the local load balancer of §10 |
+| `azctl init` on a host | host | the interactive first-time setup (Turso URL, keys, secrets repo), secrets to the OS keychain |
+
+## Build
+
+```sh
+cd iso
+cargo build -p azctl --features dev          # the host flavour with the dev extras (lb, fake payments)
+cargo test --workspace --features azctl/dev  # unit tests
+./target/debug/azctl build fetch             # pinned inputs into ~/.cache/azlin/build (kernel, Limine, Zig, sqld, crates)
+./target/debug/azctl build --all             # every artifact into iso/out/ (D59); --offline builds from the cache (D60)
+```
+
+`azctl build` is the one build entry point: on Linux it runs natively, on macOS the kernels and images run
+inside the pinned Debian container (`image/Dockerfile`, Docker / colima / OrbStack). CI calls the same
+commands (`.github/workflows/iso.yml`).
+
+Pinned versions (§8.4): Rust 1.99.0 (`rust-toolchain.toml`), kernel 7.2.9, Limine 12.9.2, Zig 0.17.0 /
+cargo-zigbuild 0.23.4, sqld 0.24.32, Debian trixie-20260918-slim. The SHA-256 of every input is in
+`crates/azctl/src/ctl/build.rs` and `image/build.sh`.
+
+## Run locally (phase 0, §10)
+
+```sh
+./target/debug/azctl dev up --processes      # sqld (fake Turso, JWT auth), 3 x s3d, the token server, the load balancer
+./target/debug/azctl dev status
+./target/debug/azctl test e2e --processes --no-up   # the acceptance suites against the running cluster
+./target/debug/azctl dev logs --node n2
+./target/debug/azctl dev down --wipe
+```
+
+`azctl test e2e --processes` on its own brings the environment up, runs every suite and tears it down. It
+needs `sqld` (`AZLIN_SQLD=/path/to/sqld`, or `azctl build fetch --only sqld`, or `turso dev` in `PATH`).
+State lives in `iso/dev/state/` (never committed).
+
+Create a drive the way AzDrive does:
+
+```sh
+curl -s -X POST 127.0.0.1:8081/v1/drives -H 'content-type: application/json' -d '{"tier":"100GB","name":"Azlin Storage"}'
+```
+
+The answer carries `drive` (for `drives.json`), `credentials` (for the keyring), `failover`, `nodes` and the
+`drive_token`. `azctl token --long-lived` returns a long-lived key with `{"type":"keyring"}` instead, for
+today's AzDrive (§10.1).
+
+## The CLI
+
+```
+azctl init [--non-interactive]                      first-time setup (prompts; secrets to the keychain)
+azctl config show | set <key> <value>               e.g. config set secrets.repo git@...:azlin-secrets.git
+azctl --env trial|live schema apply                 apply schema/control.sql
+azctl block create --name b1 --endpoint URL --layout 2+1|4+2 [--backend local|remote-s3]
+azctl block list | block secret-rotate --block b1
+azctl node add --block b1 --slot 0 --name n1 --cluster-addr host:7000 --public-url https://n1.s3.azlin.io [--out node.toml]
+azctl node list
+azctl bucket create --name d-x --block b1 --quota 1TB [--canary] [--retention-days 90]
+azctl bucket list | set <name> --read-only true | delete <name>
+azctl key create --bucket d-x --perms rw --expires 365d | key revoke <id>
+azctl creds --bucket d-x                            temporary credentials minted by ctl (tests, curl)
+azctl revoke <drive> [--member <m>]                 immediate cut-off (nodes poll revocations)
+azctl node-config <key> <value>                     runtime knobs read on every poll (delete_rate_per_10s, retention_interval_secs)
+azctl jwt --access rw|ro [--dev]                    an sqld-style JWT from the environment's signing seed
+azctl dev up|down|status|logs
+azctl test e2e [--processes] [--no-up] [--keep] [--only azdrive,metadata,multipart,token,aws,rclone]
+azctl build [--all|--host|--image-binaries|--kernels|--images] [--offline] [--target cloud-x86]
+azctl build fetch [--only kernel|limine|zig|sqld|crates|image] [--sync]
+```
+
+Secrets `ctl` keeps in the OS keychain (macOS Keychain, Secret Service, Windows Credential Manager; an
+argon2id + XSalsa20-Poly1305 file with `AZLIN_KEYCHAIN_PASSPHRASE` where no keychain exists):
+`<env>/turso-token`, `<env>/jwt-seed`, `<env>/token-master`, `<env>/block/<name>/box-secret`,
+`<env>/node/<name>/admin-token`, `<env>/discord-webhook`. `AZLIN_SECRET_<ENV>_<NAME>` environment variables
+override them (CI).
+
+## Layout
+
+```
+crates/azlin-proto   types shared with the token server and the Workers: control rows, Hrana client, credentials,
+                     Raft entries, SigV4, the S3 request builder, paging rules, releases, vouchers
+crates/azlin-token   the token server logic (native and Worker)
+crates/azctl         the binary: s3d (control, store, ec, meta, raft, cluster, s3, repair, status), init, ctl, token, lb
+schema/control.sql   the admin plane (§4.6) plus the token server's tables
+image/               Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, limine.conf
+kernel/              config fragments per target, probes/, initramfs.list
+workers/token        the production token server (workers-rs)
+workers/watcher      paging, dead-man's switch, status.json
+dev/state/           local state (ignored)
+out/                 build artifacts (ignored)
+```
+
+## What the node does
+
+- **Control plane** (§4.6): polls Turso every 10 s (2 s in dev), caches `control-cache.json` on the first
+  data disk, unseals the block key and the block-secret epochs in memory, serves from the cache when Turso
+  is down and refuses writes once the cache is older than 24 h.
+- **Store** (§4.5): append-only volume files per disk, 64-byte needle headers with BLAKE3, one writer thread
+  per disk with group commit (5 ms / 8 MiB), torn tails truncated on open, cold volumes numbered from
+  `0x8000_0000`, fault hooks for the chaos tests.
+- **Erasure coding** (§4.2): 4 MiB chunks, k+m Reed-Solomon (`reed-solomon-simd`), parity rotating over the
+  slots, a write needs k+m-1 fsynced pieces (2 of 3, 5 of 6).
+- **Metadata** (§4.4): one Raft group per block (openraft 0.9); the state machine is `meta.db` (SQLite, WAL)
+  with every version kept as a tombstone for the retention window, refcounted chunks shared by copies;
+  the log in `raft.db`; snapshots by `VACUUM INTO`, streamed as files.
+- **S3** (§6): s3s 0.17 with temporary credentials verified statelessly against the block-secret epochs,
+  long-lived keys from the cache, revocations, read-only and blocked objects; conditional PUT/GET,
+  multipart, copy by reference, ListObjectsV2 with delimiters and tokens; `x-azlin-error`, `Retry-After`,
+  `x-azlin-alt-endpoints`, `x-amz-request-id` on every error.
+- **Health and admin** (§7.2): `/health` on the S3 and the admin port, `/admin/status`, `/admin/logs`,
+  `/admin/fault` (dev), `/admin/retention`, `/admin/drain`.
+- **Repair** (§5): a node rebuilds its missing or corrupt pieces from its peers at 50 MB/s; the leader's
+  retention tick flags, cools and purges tombstones per bucket window (D48) and executes restore
+  requests queued by the token server (D38).

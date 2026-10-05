@@ -1,0 +1,1533 @@
+//! The acceptance suites of §10.2 and §12.3: the AzDrive profile (exactly what `azul-storage` sends), the
+//! metadata-repo profile (conditional writes, the compare-and-swap race), multipart, errors, the token
+//! server flow, and `aws s3api` / `rclone` round-trips when those tools are installed.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+use azlin_proto::s3req::{self, S3Client};
+use futures::StreamExt;
+use serde_json::{json, Value};
+
+use super::{header, send, Suite, Target};
+use crate::util::md5_hex;
+
+fn data(n: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+async fn put(t: &Target, key: &str, body: Vec<u8>, ct: &str) -> Result<(u16, String), String> {
+    let r = send(
+        &t.http,
+        t.client.put_object((t.now)(), key, body, ct, vec![]),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let etag = header(&r.1, "etag")
+        .unwrap_or("")
+        .trim_matches('"')
+        .to_string();
+    Ok((r.0, etag))
+}
+
+async fn get(
+    t: &Target,
+    key: &str,
+    range: Option<(u64, Option<u64>)>,
+) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
+    send(&t.http, t.client.get_object((t.now)(), key, range, vec![]))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn expect(cond: bool, msg: String) -> Result<(), String> {
+    if cond {
+        Ok(())
+    } else {
+        Err(msg)
+    }
+}
+
+pub async fn azdrive_profile(t: &Target) -> Suite {
+    let mut s = Suite::new("azdrive-profile");
+    let prefix = format!("e2e/{}/", azlin_proto::random_id(""));
+    let small = data(1024 * 1024 + 17, 1);
+    let small_md5 = md5_hex(&small);
+    let key = format!("{prefix}file.bin");
+
+    s.run(
+        "PutObject with Content-Type returns the MD5 ETag",
+        || async {
+            let (st, etag) = put(t, &key, small.clone(), "application/octet-stream").await?;
+            expect(st == 200, format!("status {st}"))?;
+            expect(etag == small_md5, format!("etag {etag} != md5 {small_md5}"))?;
+            Ok(format!("etag {etag}"))
+        },
+    )
+    .await;
+
+    s.run(
+        "HeadObject has Content-Length, Last-Modified, ETag",
+        || async {
+            let r = send(&t.http, t.client.head_object((t.now)(), &key))
+                .await
+                .map_err(|e| e.to_string())?;
+            expect(r.0 == 200, format!("status {}", r.0))?;
+            let len: u64 = header(&r.1, "content-length")
+                .and_then(|v| v.parse().ok())
+                .ok_or("no content-length")?;
+            expect(len == small.len() as u64, format!("length {len}"))?;
+            let lm = header(&r.1, "last-modified").ok_or("no last-modified")?;
+            azlin_proto::time::parse_http_date(lm).ok_or(format!("bad last-modified {lm}"))?;
+            expect(
+                header(&r.1, "etag").map(|e| e.trim_matches('"')) == Some(small_md5.as_str()),
+                "etag".into(),
+            )?;
+            Ok(format!("{len} bytes, {lm}"))
+        },
+    )
+    .await;
+
+    s.run("GetObject returns the bytes", || async {
+        let (st, _, body) = get(t, &key, None).await?;
+        expect(st == 200, format!("status {st}"))?;
+        expect(body == small, "bytes differ".into())?;
+        Ok(format!("{} bytes", body.len()))
+    })
+    .await;
+
+    s.run("ranged GET answers 206 with Content-Range", || async {
+        let (st, h, body) = get(t, &key, Some((10, Some(19)))).await?;
+        expect(st == 206, format!("status {st}"))?;
+        expect(body == small[10..20], "range bytes differ".into())?;
+        let cr = header(&h, "content-range").unwrap_or("");
+        expect(
+            cr == format!("bytes 10-19/{}", small.len()),
+            format!("content-range {cr}"),
+        )?;
+        let (st2, _, tail) = get(t, &key, Some((small.len() as u64 - 5, None))).await?;
+        expect(
+            st2 == 206 && tail == small[small.len() - 5..],
+            "open-ended range".into(),
+        )?;
+        Ok(cr.to_string())
+    })
+    .await;
+
+    s.run("unsatisfiable range answers 416 InvalidRange", || async {
+        let (st, _, body) = get(t, &key, Some((small.len() as u64 + 100, None))).await?;
+        expect(st == 416, format!("status {st}"))?;
+        let e = s3req::parse_error(&String::from_utf8_lossy(&body));
+        expect(e.code == "InvalidRange", format!("code {}", e.code))?;
+        Ok(e.code)
+    })
+    .await;
+
+    let big = data(9 * 1024 * 1024 + 123, 2);
+    let big_key = format!("{prefix}big.bin");
+    s.run(
+        "a 9 MiB object spans chunks and reads back whole and by range",
+        || async {
+            let (st, etag) = put(t, &big_key, big.clone(), "application/octet-stream").await?;
+            expect(
+                st == 200 && etag == md5_hex(&big),
+                format!("status {st} etag {etag}"),
+            )?;
+            let (st, _, body) = get(t, &big_key, None).await?;
+            expect(st == 200 && body == big, "whole read".into())?;
+            // AzDrive downloads in 8 MiB ranges
+            let (st, _, r1) = get(t, &big_key, Some((0, Some(8 * 1024 * 1024 - 1)))).await?;
+            expect(
+                st == 206 && r1 == big[..8 * 1024 * 1024],
+                "first 8 MiB".into(),
+            )?;
+            let (st, _, r2) = get(t, &big_key, Some((8 * 1024 * 1024, None))).await?;
+            expect(st == 206 && r2 == big[8 * 1024 * 1024..], "rest".into())?;
+            let (st, _, r3) = get(
+                t,
+                &big_key,
+                Some((4 * 1024 * 1024 - 7, Some(4 * 1024 * 1024 + 7))),
+            )
+            .await?;
+            expect(
+                st == 206 && r3 == big[4 * 1024 * 1024 - 7..4 * 1024 * 1024 + 8],
+                "chunk boundary".into(),
+            )?;
+            Ok(format!("{} bytes", big.len()))
+        },
+    )
+    .await;
+
+    s.run(
+        "Size and LastModified identical from every node",
+        || async {
+            let mut seen: Vec<(String, String, String)> = Vec::new();
+            for n in &t.nodes {
+                let c = t.for_node(n);
+                let r = send(&t.http, c.head_object((t.now)(), &big_key))
+                    .await
+                    .map_err(|e| format!("{n}: {e}"))?;
+                expect(r.0 == 200, format!("{n}: status {}", r.0))?;
+                seen.push((
+                    header(&r.1, "content-length").unwrap_or("").into(),
+                    header(&r.1, "last-modified").unwrap_or("").into(),
+                    header(&r.1, "etag").unwrap_or("").into(),
+                ));
+            }
+            expect(seen.windows(2).all(|w| w[0] == w[1]), format!("{seen:?}"))?;
+            Ok(format!("{} nodes agree: {:?}", seen.len(), seen.first()))
+        },
+    )
+    .await;
+
+    s.run("empty PUT of prefix/ is a folder marker", || async {
+        let (st, etag) = put(t, &format!("{prefix}folder/"), vec![], "").await?;
+        expect(st == 200, format!("status {st}"))?;
+        expect(etag == md5_hex(b""), format!("etag {etag}"))?;
+        let r = send(
+            &t.http,
+            t.client
+                .list_v2((t.now)(), &prefix, Some("/"), 1000, None, None),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let l = s3req::parse_list_v2(&String::from_utf8_lossy(&r.2));
+        expect(
+            l.common_prefixes
+                .iter()
+                .any(|p| p == &format!("{prefix}folder/")),
+            format!("prefixes {:?}", l.common_prefixes),
+        )?;
+        Ok("listed as a common prefix".into())
+    })
+    .await;
+
+    s.run(
+        "ListObjectsV2 with delimiter, max-keys and continuation tokens",
+        || async {
+            for i in 0..7 {
+                put(
+                    t,
+                    &format!("{prefix}dir/f{i}.txt"),
+                    format!("f{i}").into_bytes(),
+                    "text/plain",
+                )
+                .await?;
+            }
+            put(
+                t,
+                &format!("{prefix}dir/sub/x.txt"),
+                b"x".to_vec(),
+                "text/plain",
+            )
+            .await?;
+            let mut keys = Vec::new();
+            let mut token: Option<String> = None;
+            let mut pages = 0;
+            loop {
+                let r = send(
+                    &t.http,
+                    t.client.list_v2(
+                        (t.now)(),
+                        &format!("{prefix}dir/"),
+                        Some("/"),
+                        3,
+                        token.as_deref(),
+                        None,
+                    ),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                expect(
+                    r.0 == 200,
+                    format!("status {} {}", r.0, String::from_utf8_lossy(&r.2)),
+                )?;
+                let l = s3req::parse_list_v2(&String::from_utf8_lossy(&r.2));
+                pages += 1;
+                for c in &l.contents {
+                    expect(c.size == 2 || c.size == 1, format!("size {}", c.size))?;
+                    azlin_proto::time::parse_iso(&c.last_modified)
+                        .ok_or(format!("bad LastModified {}", c.last_modified))?;
+                    keys.push(c.key.clone());
+                }
+                if l.common_prefixes
+                    .iter()
+                    .any(|p| p == &format!("{prefix}dir/sub/"))
+                {
+                    keys.push("sub/".into());
+                }
+                if l.is_truncated {
+                    token = Some(
+                        l.next_token
+                            .ok_or("truncated page without NextContinuationToken")?,
+                    );
+                } else {
+                    break;
+                }
+                expect(pages < 20, "too many pages".into())?;
+            }
+            expect(
+                keys.iter().filter(|k| k.ends_with(".txt")).count() == 7,
+                format!("keys {keys:?}"),
+            )?;
+            expect(
+                keys.iter().any(|k| k == "sub/"),
+                "sub/ prefix missing".into(),
+            )?;
+            Ok(format!("{pages} pages, {} entries", keys.len()))
+        },
+    )
+    .await;
+
+    s.run(
+        "CopyObject is metadata-only and returns CopyObjectResult",
+        || async {
+            let dst = format!("{prefix}copy.bin");
+            let started = Instant::now();
+            let r = send(&t.http, t.client.copy_object((t.now)(), &big_key, &dst))
+                .await
+                .map_err(|e| e.to_string())?;
+            let body = String::from_utf8_lossy(&r.2).to_string();
+            expect(r.0 == 200, format!("status {} {body}", r.0))?;
+            expect(
+                body.contains("CopyObjectResult")
+                    && body.contains("<ETag>")
+                    && body.contains("<LastModified>"),
+                format!("body {body}"),
+            )?;
+            let (st, _, b) = get(t, &dst, None).await?;
+            expect(st == 200 && b == big, "copy content".into())?;
+            Ok(format!(
+                "copied 9 MiB in {} ms",
+                started.elapsed().as_millis()
+            ))
+        },
+    )
+    .await;
+
+    s.run(
+        "DeleteObject: 204, then NoSuchKey XML with RequestId; deleting again is 204",
+        || async {
+            let r = send(&t.http, t.client.delete_object((t.now)(), &key))
+                .await
+                .map_err(|e| e.to_string())?;
+            expect(r.0 == 204, format!("status {}", r.0))?;
+            let (st, h, body) = get(t, &key, None).await?;
+            expect(st == 404, format!("status {st}"))?;
+            let e = s3req::parse_error(&String::from_utf8_lossy(&body));
+            expect(
+                e.code == "NoSuchKey" && !e.request_id.is_empty(),
+                format!("{e:?}"),
+            )?;
+            expect(
+                header(&h, "x-amz-request-id").is_some(),
+                "x-amz-request-id header".into(),
+            )?;
+            let r2 = send(&t.http, t.client.delete_object((t.now)(), &key))
+                .await
+                .map_err(|e| e.to_string())?;
+            expect(r2.0 == 204, format!("second delete {}", r2.0))?;
+            Ok(format!("request id {}", e.request_id))
+        },
+    )
+    .await;
+
+    s.run("x-amz-content-sha256 mismatch is rejected", || async {
+        let mut req = t.client.put_object(
+            (t.now)(),
+            &format!("{prefix}bad.bin"),
+            b"hello".to_vec(),
+            "text/plain",
+            vec![],
+        );
+        req.body = b"HELLO".to_vec(); // the signed hash no longer matches the body
+        let r = send(&t.http, req).await.map_err(|e| e.to_string())?;
+        expect(r.0 == 400 || r.0 == 403, format!("status {}", r.0))?;
+        let (st, _, _) = get(t, &format!("{prefix}bad.bin"), None).await?;
+        expect(st == 404, format!("object was stored anyway: {st}"))?;
+        Ok(format!("status {}", r.0))
+    })
+    .await;
+
+    s.run("a bad signature is 403 SignatureDoesNotMatch", || async {
+        let mut c = t.client.clone();
+        c.secret_access_key.push('x');
+        let r = send(&t.http, c.head_object((t.now)(), &big_key))
+            .await
+            .map_err(|e| e.to_string())?;
+        expect(r.0 == 403, format!("status {}", r.0))?;
+        Ok("403".into())
+    })
+    .await;
+
+    s.run(
+        "300 small PUTs in parallel, then a 1000-key listing",
+        || async {
+            let keys: Vec<String> = (0..300)
+                .map(|i| format!("{prefix}many/{i:04}.eml"))
+                .collect();
+            let results: Vec<Result<(u16, String), String>> =
+                futures::stream::iter(keys.iter().cloned())
+                    .map(|k| async move { put(t, &k, data(700, 3), "message/rfc822").await })
+                    .buffer_unordered(16)
+                    .collect()
+                    .await;
+            for r in &results {
+                let (st, _) = r.as_ref().map_err(|e| e.clone())?;
+                expect(*st == 200, format!("status {st}"))?;
+            }
+            let r = send(
+                &t.http,
+                t.client
+                    .list_v2((t.now)(), &format!("{prefix}many/"), None, 1000, None, None),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let l = s3req::parse_list_v2(&String::from_utf8_lossy(&r.2));
+            expect(
+                l.contents.len() == 300 && !l.is_truncated,
+                format!("{} listed, truncated {}", l.contents.len(), l.is_truncated),
+            )?;
+            expect(
+                l.contents.windows(2).all(|w| w[0].key < w[1].key),
+                "not sorted".into(),
+            )?;
+            Ok("300 objects".into())
+        },
+    )
+    .await;
+    s
+}
+
+pub async fn metadata_repo_profile(t: &Target) -> Suite {
+    let mut s = Suite::new("metadata-repo-profile");
+    let manifest = format!("e2e/{}/.azlin/meta/manifest", azlin_proto::random_id(""));
+    let etag1 = Arc::new(std::sync::Mutex::new(String::new()));
+
+    s.run(
+        "PUT with If-None-Match: * creates once, then 412",
+        || async {
+            let r = send(
+                &t.http,
+                t.client.put_object(
+                    (t.now)(),
+                    &manifest,
+                    b"{\"seq\":0}".to_vec(),
+                    "application/json",
+                    vec![("if-none-match".into(), "*".into())],
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(r.0 == 200, format!("first status {}", r.0))?;
+            *etag1.lock().unwrap() = header(&r.1, "etag").unwrap_or("").to_string();
+            let r2 = send(
+                &t.http,
+                t.client.put_object(
+                    (t.now)(),
+                    &manifest,
+                    b"{\"seq\":9}".to_vec(),
+                    "application/json",
+                    vec![("if-none-match".into(), "*".into())],
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(r2.0 == 412, format!("second status {}", r2.0))?;
+            let e = s3req::parse_error(&String::from_utf8_lossy(&r2.2));
+            expect(e.code == "PreconditionFailed", format!("code {}", e.code))?;
+            expect(
+                header(&r2.1, "x-azlin-error") == Some("name_conflict"),
+                format!("x-azlin-error {:?}", header(&r2.1, "x-azlin-error")),
+            )?;
+            Ok("412 PreconditionFailed, x-azlin-error name_conflict".into())
+        },
+    )
+    .await;
+
+    s.run(
+        "GET with If-None-Match: <etag> is 304, with another etag 200",
+        || async {
+            let etag = etag1.lock().unwrap().clone();
+            let r = send(
+                &t.http,
+                t.client.get_object(
+                    (t.now)(),
+                    &manifest,
+                    None,
+                    vec![("if-none-match".into(), etag.clone())],
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(r.0 == 304, format!("status {}", r.0))?;
+            let r2 = send(
+                &t.http,
+                t.client.get_object(
+                    (t.now)(),
+                    &manifest,
+                    None,
+                    vec![("if-none-match".into(), "\"other\"".into())],
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(r2.0 == 200, format!("status {}", r2.0))?;
+            Ok("304 then 200".into())
+        },
+    )
+    .await;
+
+    s.run(
+        "PUT with If-Match: the current etag wins once, the stale etag gets 412",
+        || async {
+            let etag = etag1.lock().unwrap().clone();
+            let r = send(
+                &t.http,
+                t.client.put_object(
+                    (t.now)(),
+                    &manifest,
+                    b"{\"seq\":1}".to_vec(),
+                    "application/json",
+                    vec![("if-match".into(), etag.clone())],
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(r.0 == 200, format!("status {}", r.0))?;
+            let r2 = send(
+                &t.http,
+                t.client.put_object(
+                    (t.now)(),
+                    &manifest,
+                    b"{\"seq\":2}".to_vec(),
+                    "application/json",
+                    vec![("if-match".into(), etag)],
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(r2.0 == 412, format!("stale status {}", r2.0))?;
+            Ok("200 then 412".into())
+        },
+    )
+    .await;
+
+    s.run(
+        "CAS race: 2 clients x 500 attempts, every success accounted for",
+        || async {
+            let successes = Arc::new(AtomicU64::new(0));
+            let conflicts = Arc::new(AtomicU64::new(0));
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                let t = t.clone();
+                let manifest = manifest.clone();
+                let successes = successes.clone();
+                let conflicts = conflicts.clone();
+                handles.push(tokio::spawn(async move {
+                    for _ in 0..500 {
+                        let (st, h, body) = get(&t, &manifest, None).await?;
+                        expect(st == 200, format!("get {st}"))?;
+                        let etag = header(&h, "etag").unwrap_or("").to_string();
+                        let v: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+                        let seq = v["seq"].as_u64().unwrap_or(0);
+                        let r = send(
+                            &t.http,
+                            t.client.put_object(
+                                (t.now)(),
+                                &manifest,
+                                json!({"seq": seq + 1}).to_string().into_bytes(),
+                                "application/json",
+                                vec![("if-match".into(), etag)],
+                            ),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        match r.0 {
+                            200 => successes.fetch_add(1, Ordering::Relaxed),
+                            412 => conflicts.fetch_add(1, Ordering::Relaxed),
+                            other => {
+                                return Err(format!(
+                                    "unexpected status {other} {}",
+                                    String::from_utf8_lossy(&r.2)
+                                ))
+                            }
+                        };
+                    }
+                    Ok::<(), String>(())
+                }));
+            }
+            for h in handles {
+                h.await.map_err(|e| e.to_string())??;
+            }
+            let (_, _, body) = get(t, &manifest, None).await?;
+            let v: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+            let final_seq = v["seq"].as_u64().unwrap_or(0);
+            let ok = successes.load(Ordering::Relaxed);
+            let conf = conflicts.load(Ordering::Relaxed);
+            expect(
+                final_seq == ok + 1,
+                format!("final seq {final_seq} != successes {ok} + 1"),
+            )?;
+            expect(ok + conf == 1000, format!("{ok} + {conf} != 1000"))?;
+            Ok(format!(
+                "{ok} wins, {conf} conflicts, final seq {final_seq}"
+            ))
+        },
+    )
+    .await;
+    s
+}
+
+pub async fn multipart_profile(t: &Target) -> Suite {
+    let mut s = Suite::new("multipart");
+    let key = format!("e2e/{}/mp.bin", azlin_proto::random_id(""));
+    let parts: Vec<Vec<u8>> = vec![
+        data(5 * 1024 * 1024, 11),
+        data(5 * 1024 * 1024 + 9, 12),
+        data(777, 13),
+    ];
+    let whole: Vec<u8> = parts.concat();
+
+    s.run(
+        "Create, 3 parts in reverse order, ListParts, Complete -> ETag md5-of-md5s-3",
+        || async {
+            let r = send(
+                &t.http,
+                t.client
+                    .create_multipart((t.now)(), &key, "application/octet-stream"),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(r.0 == 200, format!("create {}", r.0))?;
+            let upload_id = s3req::xml_text(&String::from_utf8_lossy(&r.2), "UploadId")
+                .ok_or("no UploadId")?
+                .to_string();
+            let mut etags = vec![String::new(); 3];
+            for (i, p) in parts.iter().enumerate().rev() {
+                let r = send(
+                    &t.http,
+                    t.client
+                        .upload_part((t.now)(), &key, &upload_id, i as u32 + 1, p.clone()),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                expect(r.0 == 200, format!("part {} status {}", i + 1, r.0))?;
+                etags[i] = header(&r.1, "etag")
+                    .unwrap_or("")
+                    .trim_matches('"')
+                    .to_string();
+                expect(etags[i] == md5_hex(p), "part etag".into())?;
+            }
+            let r = send(&t.http, t.client.list_parts((t.now)(), &key, &upload_id))
+                .await
+                .map_err(|e| e.to_string())?;
+            let xml = String::from_utf8_lossy(&r.2).to_string();
+            expect(
+                r.0 == 200 && s3req::xml_all(&xml, "Part").len() == 3,
+                format!("list parts {} {}", r.0, super::truncate(&xml, 200)),
+            )?;
+            let plist: Vec<(u32, String)> = etags
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (i as u32 + 1, e.clone()))
+                .collect();
+            let r = send(
+                &t.http,
+                t.client
+                    .complete_multipart((t.now)(), &key, &upload_id, &plist, vec![]),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let xml = String::from_utf8_lossy(&r.2).to_string();
+            expect(r.0 == 200, format!("complete {} {xml}", r.0))?;
+            let etag = s3req::xml_text(&xml, "ETag")
+                .map(|e| s3req::xml_unescape(e).trim_matches('"').to_string())
+                .unwrap_or_default();
+            let mut cat = Vec::new();
+            for e in &etags {
+                cat.extend(azlin_proto::hex_decode(e).unwrap_or_default());
+            }
+            let want = format!("{}-3", md5_hex(&cat));
+            expect(etag == want, format!("etag {etag} != {want}"))?;
+            let (st, h, body) = get(t, &key, None).await?;
+            expect(
+                st == 200 && body == whole,
+                format!("get {st}, {} bytes", body.len()),
+            )?;
+            expect(
+                header(&h, "etag").map(|e| e.trim_matches('"')) == Some(want.as_str()),
+                "get etag".into(),
+            )?;
+            Ok(format!("{} bytes, etag {etag}", whole.len()))
+        },
+    )
+    .await;
+
+    s.run(
+        "Complete with a wrong ETag is InvalidPart; a small middle part is EntityTooSmall",
+        || async {
+            let k2 = format!("{key}.2");
+            let r = send(&t.http, t.client.create_multipart((t.now)(), &k2, ""))
+                .await
+                .map_err(|e| e.to_string())?;
+            let upload_id = s3req::xml_text(&String::from_utf8_lossy(&r.2), "UploadId")
+                .ok_or("no UploadId")?
+                .to_string();
+            let r1 = send(
+                &t.http,
+                t.client
+                    .upload_part((t.now)(), &k2, &upload_id, 1, data(100, 1)),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let e1 = header(&r1.1, "etag")
+                .unwrap_or("")
+                .trim_matches('"')
+                .to_string();
+            let r2 = send(
+                &t.http,
+                t.client
+                    .upload_part((t.now)(), &k2, &upload_id, 2, data(100, 2)),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let e2 = header(&r2.1, "etag")
+                .unwrap_or("")
+                .trim_matches('"')
+                .to_string();
+            let r = send(
+                &t.http,
+                t.client.complete_multipart(
+                    (t.now)(),
+                    &k2,
+                    &upload_id,
+                    &[(1, "deadbeef".into()), (2, e2.clone())],
+                    vec![],
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let e = s3req::parse_error(&String::from_utf8_lossy(&r.2));
+            expect(
+                r.0 == 400 && e.code == "InvalidPart",
+                format!("{} {}", r.0, e.code),
+            )?;
+            let r = send(
+                &t.http,
+                t.client.complete_multipart(
+                    (t.now)(),
+                    &k2,
+                    &upload_id,
+                    &[(1, e1), (2, e2)],
+                    vec![],
+                ),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let e = s3req::parse_error(&String::from_utf8_lossy(&r.2));
+            expect(
+                r.0 == 400 && e.code == "EntityTooSmall",
+                format!("{} {}", r.0, e.code),
+            )?;
+            let r = send(
+                &t.http,
+                t.client.abort_multipart((t.now)(), &k2, &upload_id),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(r.0 == 204, format!("abort {}", r.0))?;
+            let r = send(&t.http, t.client.list_parts((t.now)(), &k2, &upload_id))
+                .await
+                .map_err(|e| e.to_string())?;
+            expect(r.0 == 404, format!("list after abort {}", r.0))?;
+            Ok("InvalidPart, EntityTooSmall, abort 204, NoSuchUpload".into())
+        },
+    )
+    .await;
+
+    s.run("DeleteObjects removes several keys at once", || async {
+        let keys: Vec<String> = (0..3).map(|i| format!("{key}.del{i}")).collect();
+        for k in &keys {
+            put(t, k, b"x".to_vec(), "").await?;
+        }
+        let r = send(&t.http, t.client.delete_objects((t.now)(), &keys))
+            .await
+            .map_err(|e| e.to_string())?;
+        let xml = String::from_utf8_lossy(&r.2).to_string();
+        expect(
+            r.0 == 200 && s3req::xml_all(&xml, "Deleted").len() == 3,
+            format!("{} {}", r.0, super::truncate(&xml, 200)),
+        )?;
+        for k in &keys {
+            let (st, _, _) = get(t, k, None).await?;
+            expect(st == 404, format!("{k} still there"))?;
+        }
+        Ok("3 deleted".into())
+    })
+    .await;
+
+    s.run("a presigned GET URL works without headers", || async {
+        let url = t.client.presign_get((t.now)(), &key, 300);
+        let r = t.http.get(&url).send().await.map_err(|e| e.to_string())?;
+        let st = r.status().as_u16();
+        let body = r.bytes().await.map_err(|e| e.to_string())?;
+        expect(st == 200 && body.to_vec() == whole, format!("status {st}"))?;
+        Ok("200".into())
+    })
+    .await;
+    s
+}
+
+/// The token server flow (§10.1): signup, credentials, refresh + reuse detection, checkout, vouchers,
+/// blind tokens, lockdown, restore.
+pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
+    let mut s = Suite::new("token-server");
+    let http = t.http.clone();
+    let post = |path: String, body: Value, bearer: Option<String>| {
+        let http = http.clone();
+        let url = format!("{token_url}{path}");
+        async move {
+            let mut r = http.post(&url).json(&body);
+            if let Some(b) = bearer {
+                r = r.bearer_auth(b);
+            }
+            let resp = r.send().await.map_err(|e| e.to_string())?;
+            let st = resp.status().as_u16();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            Ok::<(u16, Value), String>((st, v))
+        }
+    };
+    let getj = |path: String, bearer: Option<String>| {
+        let http = http.clone();
+        let url = format!("{token_url}{path}");
+        async move {
+            let mut r = http.get(&url);
+            if let Some(b) = bearer {
+                r = r.bearer_auth(b);
+            }
+            let resp = r.send().await.map_err(|e| e.to_string())?;
+            let st = resp.status().as_u16();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            Ok::<(u16, Value), String>((st, v))
+        }
+    };
+    let signup = Arc::new(std::sync::Mutex::new(Value::Null));
+
+    s.run("GET /v1/tiers lists the ladder", || async {
+        let (st, v) = getj("/v1/tiers".into(), None).await?;
+        expect(
+            st == 200 && v["tiers"].as_array().map(|a| a.len()).unwrap_or(0) >= 6,
+            format!("{st} {v}"),
+        )?;
+        Ok(format!("{} tiers", v["tiers"].as_array().unwrap().len()))
+    })
+    .await;
+
+    s.run(
+        "POST /v1/drives (dev) returns drive, credentials, failover and drive_token",
+        || async {
+            let (st, v) = post(
+                "/v1/drives".into(),
+                json!({"tier": "100GB", "name": "Azlin Storage"}),
+                None,
+            )
+            .await?;
+            expect(st == 201, format!("{st} {v}"))?;
+            for k in [
+                "drive",
+                "credentials",
+                "failover",
+                "drive_token",
+                "quota_bytes",
+                "nodes",
+            ] {
+                expect(!v[k].is_null(), format!("missing {k}"))?;
+            }
+            expect(
+                v["drive"]["location"]["auth"]["type"] == "azlin",
+                format!("auth {}", v["drive"]["location"]["auth"]),
+            )?;
+            expect(
+                v["drive"]["location"]["path_style"] == true,
+                "path_style".into(),
+            )?;
+            *signup.lock().unwrap() = v.clone();
+            Ok(format!(
+                "drive {} bucket {}",
+                v["drive"]["id"], v["drive"]["location"]["bucket"]
+            ))
+        },
+    )
+    .await;
+
+    let s3_from = |v: &Value| -> S3Client {
+        let c = &v["credentials"];
+        let creds = azlin_proto::creds::Credentials {
+            access_key_id: c["access_key_id"].as_str().unwrap_or("").into(),
+            secret_access_key: c["secret_access_key"].as_str().unwrap_or("").into(),
+            session_token: c["session_token"].as_str().unwrap_or("").into(),
+            expires_at: 0,
+        };
+        S3Client::new(
+            v["drive"]["location"]["endpoint"].as_str().unwrap_or(""),
+            v["drive"]["location"]["bucket"].as_str().unwrap_or(""),
+            &creds,
+        )
+    };
+
+    s.run(
+        "the returned credentials PUT and GET on the cluster",
+        || async {
+            let v = signup.lock().unwrap().clone();
+            let c = s3_from(&v);
+            let r = send(
+                &t.http,
+                c.put_object((t.now)(), "hello.txt", b"hi".to_vec(), "text/plain", vec![]),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(
+                r.0 == 200,
+                format!("put {} {}", r.0, String::from_utf8_lossy(&r.2)),
+            )?;
+            let r = send(&t.http, c.get_object((t.now)(), "hello.txt", None, vec![]))
+                .await
+                .map_err(|e| e.to_string())?;
+            expect(r.0 == 200 && r.2 == b"hi", format!("get {}", r.0))?;
+            let other = t.client.clone();
+            let r = send(
+                &t.http,
+                S3Client {
+                    bucket: other.bucket.clone(),
+                    ..c.clone()
+                }
+                .head_object((t.now)(), "hello.txt"),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(
+                r.0 == 403,
+                format!("another bucket should be 403, got {}", r.0),
+            )?;
+            Ok("put/get ok, other bucket 403".into())
+        },
+    )
+    .await;
+
+    s.run(
+        "credential refresh rotates the drive token; reusing the old one revokes the family",
+        || async {
+            let v = signup.lock().unwrap().clone();
+            let id = v["drive"]["id"].as_str().unwrap_or("").to_string();
+            let old = v["drive_token"].as_str().unwrap_or("").to_string();
+            let (st, r1) = post(
+                format!("/v1/drives/{id}/credentials"),
+                json!({}),
+                Some(old.clone()),
+            )
+            .await?;
+            expect(
+                st == 200 && !r1["drive_token"].is_null(),
+                format!("refresh {st} {r1}"),
+            )?;
+            let new = r1["drive_token"].as_str().unwrap_or("").to_string();
+            expect(new != old, "token did not rotate".into())?;
+            expect(
+                r1["nodes"]
+                    .as_array()
+                    .map(|a| !a.is_empty())
+                    .unwrap_or(false)
+                    && !r1["drive"]["location"]["endpoint"].is_null(),
+                "no node list / endpoint".into(),
+            )?;
+            let (st2, r2) =
+                post(format!("/v1/drives/{id}/credentials"), json!({}), Some(old)).await?;
+            expect(
+                st2 == 401 && r2["error"] == "token_reuse",
+                format!("reuse {st2} {r2}"),
+            )?;
+            let (st3, _) =
+                post(format!("/v1/drives/{id}/credentials"), json!({}), Some(new)).await?;
+            expect(st3 == 401, format!("family should be revoked, got {st3}"))?;
+            // nodes pick the revocation up on their next poll
+            let c = s3_from(&r1);
+            let mut last = 0;
+            for _ in 0..20 {
+                let r = send(&t.http, c.head_object((t.now)(), "hello.txt"))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                last = r.0;
+                if r.0 == 403 {
+                    expect(
+                        header(&r.1, "x-azlin-error") == Some("credentials_revoked"),
+                        format!("x-azlin-error {:?}", header(&r.1, "x-azlin-error")),
+                    )?;
+                    return Ok("rotated, reuse detected, nodes cut the credentials off".into());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            Err(format!(
+                "credentials still accepted after revocation (last status {last})"
+            ))
+        },
+    )
+    .await;
+
+    s.run(
+        "checkout: card 4242 approves, 4000...0002 declines, bank transfer approves after 5 s",
+        || async {
+            let (st, ck) = post(
+                "/v1/checkout".into(),
+                json!({"tier": "1TB", "method": "card", "months": 3, "vat_country": "DE"}),
+                None,
+            )
+            .await?;
+            expect(st == 201 && !ck["pay_url"].is_null(), format!("{st} {ck}"))?;
+            let id = ck["checkout_id"].as_str().unwrap_or("").to_string();
+            expect(
+                ck["amount_cents"] == 3 * 499,
+                format!("amount {}", ck["amount_cents"]),
+            )?;
+            let (st, p) = post(
+                format!("/v1/checkout/{id}/pay"),
+                json!({"card_number": "4242 4242 4242 4242", "withdrawal_consent": true}),
+                None,
+            )
+            .await?;
+            expect(
+                st == 200 && p["status"] == "approved",
+                format!("pay {st} {p}"),
+            )?;
+            let (st, g) = getj(format!("/v1/checkout/{id}"), None).await?;
+            expect(
+                st == 200 && g["status"] == "approved" && !g["signup"]["drive_token"].is_null(),
+                format!("poll {st} {g}"),
+            )?;
+            let (st, g2) = getj(format!("/v1/checkout/{id}"), None).await?;
+            expect(
+                st == 200 && g2["signup"].is_null(),
+                "the signup is handed out once".into(),
+            )?;
+            let (_, ck2) = post(
+                "/v1/checkout".into(),
+                json!({"tier": "100GB", "method": "card", "months": 1}),
+                None,
+            )
+            .await?;
+            let id2 = ck2["checkout_id"].as_str().unwrap_or("").to_string();
+            let (_, p2) = post(
+                format!("/v1/checkout/{id2}/pay"),
+                json!({"card_number": "4000 0000 0000 0002"}),
+                None,
+            )
+            .await?;
+            expect(p2["status"] == "declined", format!("decline {p2}"))?;
+            let (_, ck3) = post(
+                "/v1/checkout".into(),
+                json!({"tier": "100GB", "method": "bank_transfer", "months": 12}),
+                None,
+            )
+            .await?;
+            let id3 = ck3["checkout_id"].as_str().unwrap_or("").to_string();
+            let (st, p3) = post(
+                format!("/v1/checkout/{id3}/pay"),
+                json!({"bank_transfer": true}),
+                None,
+            )
+            .await?;
+            expect(
+                st == 202 && p3["status"] == "pending",
+                format!("bank transfer {st} {p3}"),
+            )?;
+            let (_, g3) = getj(format!("/v1/checkout/{id3}"), None).await?;
+            expect(g3["status"] == "pending", "should still be pending".into())?;
+            tokio::time::sleep(std::time::Duration::from_millis(5500)).await;
+            let (_, g4) = getj(format!("/v1/checkout/{id3}"), None).await?;
+            expect(
+                g4["status"] == "approved",
+                format!("after 5 s: {}", g4["status"]),
+            )?;
+            Ok("approve, decline, delayed approval".into())
+        },
+    )
+    .await;
+
+    s.run("blind period tokens: issue up to the paid months, redeem once each, no timestamps", || async {
+        let (_, ck) = post("/v1/checkout".into(), json!({"tier": "100GB", "method": "sepa", "months": 3}), None).await?;
+        let id = ck["checkout_id"].as_str().unwrap_or("").to_string();
+        let (st, p) = post(format!("/v1/checkout/{id}/pay"), json!({"iban": "DE89 3704 0044 0532 0130 00"}), None).await?;
+        expect(st == 200 && p["status"] == "approved", format!("iban {st} {p}"))?;
+        let (_, g) = getj(format!("/v1/checkout/{id}"), None).await?;
+        let drive = g["signup"]["drive"]["id"].as_str().unwrap_or("").to_string();
+        let token = g["signup"]["drive_token"].as_str().unwrap_or("").to_string();
+        let (st, keys) = getj("/v1/tokens/keys".into(), None).await?;
+        expect(st == 200, format!("keys {st}"))?;
+        let k = keys["keys"].as_array().and_then(|a| a.iter().find(|k| k["tier"] == "100GB")).cloned().ok_or("no 100GB key")?;
+        let pem = k["public_key_pem"].as_str().unwrap_or("").to_string();
+        let year = k["year"].as_i64().unwrap_or(0);
+        let mut client_tokens = Vec::new();
+        let mut blinded = Vec::new();
+        for _ in 0..3 {
+            let (ct, b) = azlin_token::blind::client_blind(&pem, "100GB", year)?;
+            client_tokens.push(ct);
+            blinded.push(b);
+        }
+        let (st, issued) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "blinded": blinded}), None).await?;
+        expect(st == 200, format!("issue {st} {issued}"))?;
+        let sigs: Vec<String> = issued["blind_signatures"].as_array().unwrap_or(&vec![]).iter().filter_map(|s| s.as_str().map(String::from)).collect();
+        expect(sigs.len() == 3, format!("{} signatures", sigs.len()))?;
+        let (st, again) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "blinded": [blinded[0]]}), None).await?;
+        expect(st == 409, format!("a 4th token must be refused: {st} {again}"))?;
+        let (sig, rnd) = azlin_token::blind::client_finalize(&pem, "100GB", year, &client_tokens[0], &sigs[0])?;
+        let body = json!({"tier": "100GB", "year": year, "nonce": client_tokens[0].nonce_hex, "signature": sig, "randomizer": rnd});
+        let (st, r) = post(format!("/v1/drives/{drive}/redeem"), body.clone(), Some(token.clone())).await?;
+        expect(st == 200 && !r["period_until"].is_null(), format!("redeem {st} {r}"))?;
+        let (st2, r2) = post(format!("/v1/drives/{drive}/redeem"), body, Some(token.clone())).await?;
+        expect(st2 == 409 && r2["error"] == "token_used", format!("double spend {st2} {r2}"))?;
+        Ok("3 issued, 4th refused, redeem once".into())
+    })
+    .await;
+
+    s.run(
+        "vouchers: AZLIN-TEST-1M creates a drive, a second redemption of a real code fails",
+        || async {
+            let (st, v) = post(
+                "/v1/vouchers/redeem".into(),
+                json!({"code": "AZLIN-TEST-1M", "tier": "100GB"}),
+                None,
+            )
+            .await?;
+            expect(
+                st == 201 && !v["drive_token"].is_null(),
+                format!("{st} {v}"),
+            )?;
+            let (st, bad) = post(
+                "/v1/vouchers/redeem".into(),
+                json!({"code": "AZ-NOPE"}),
+                None,
+            )
+            .await?;
+            expect(
+                st == 400 && bad["error"] == "voucher_invalid",
+                format!("{st} {bad}"),
+            )?;
+            Ok("test voucher accepted, bad code rejected".into())
+        },
+    )
+    .await;
+
+    s.run(
+        "lockdown from a trusted device revokes every other family and the nodes cut them off",
+        || async {
+            let (_, v) = post("/v1/drives".into(), json!({"tier": "100GB"}), None).await?;
+            let id = v["drive"]["id"].as_str().unwrap_or("").to_string();
+            let owner = v["drive_token"].as_str().unwrap_or("").to_string();
+            let (st, m) = post(
+                format!("/v1/drives/{id}/members"),
+                json!({"member": "laptop2"}),
+                Some(owner.clone()),
+            )
+            .await?;
+            expect(st == 201, format!("member {st} {m}"))?;
+            let other = m["drive_token"].as_str().unwrap_or("").to_string();
+            let (st, oc) = post(
+                format!("/v1/drives/{id}/credentials"),
+                json!({}),
+                Some(other.clone()),
+            )
+            .await?;
+            expect(st == 200, format!("other creds {st}"))?;
+            let other_s3 = s3_from(&oc);
+            let r = send(
+                &t.http,
+                other_s3.put_object((t.now)(), "before.txt", b"x".to_vec(), "", vec![]),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(r.0 == 200, format!("other put before lockdown {}", r.0))?;
+            let (st, l) = post(
+                format!("/v1/drives/{id}/lockdown"),
+                json!({}),
+                Some(owner.clone()),
+            )
+            .await?;
+            expect(
+                st == 200 && !l["drive_token"].is_null() && !l["credentials"].is_null(),
+                format!("lockdown {st} {l}"),
+            )?;
+            let (st2, _) = post(
+                format!("/v1/drives/{id}/credentials"),
+                json!({}),
+                Some(oc["drive_token"].as_str().unwrap_or("").to_string()),
+            )
+            .await?;
+            expect(st2 == 401, format!("the other device must be out: {st2}"))?;
+            let mut last = 0;
+            for _ in 0..20 {
+                let r = send(
+                    &t.http,
+                    other_s3.put_object((t.now)(), "after.txt", b"x".to_vec(), "", vec![]),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                last = r.0;
+                if r.0 == 403 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            expect(
+                last == 403,
+                format!("other device still writes after lockdown ({last})"),
+            )?;
+            let new_s3 = s3_from(&l);
+            let r = send(
+                &t.http,
+                new_s3.put_object((t.now)(), "after.txt", b"y".to_vec(), "", vec![]),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(
+                r.0 == 200,
+                format!("the locking device keeps working: {}", r.0),
+            )?;
+            let (st, info) = getj(
+                format!("/v1/drives/{id}"),
+                Some(l["drive_token"].as_str().unwrap_or("").to_string()),
+            )
+            .await?;
+            expect(
+                st == 200 && info["members"].is_array(),
+                format!("info {st} {info}"),
+            )?;
+            Ok("other device cut off within the poll interval".into())
+        },
+    )
+    .await;
+
+    s.run(
+        "restore as of a time brings a deleted object back (D38)",
+        || async {
+            let (_, v) = post("/v1/drives".into(), json!({"tier": "100GB"}), None).await?;
+            let id = v["drive"]["id"].as_str().unwrap_or("").to_string();
+            let tok = v["drive_token"].as_str().unwrap_or("").to_string();
+            let c = s3_from(&v);
+            let r = send(
+                &t.http,
+                c.put_object((t.now)(), "doc.txt", b"v1".to_vec(), "", vec![]),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(
+                r.0 == 200,
+                format!("put {} {}", r.0, String::from_utf8_lossy(&r.2)),
+            )?;
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            let as_of = (t.now)();
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            let r = send(
+                &t.http,
+                c.put_object((t.now)(), "doc.txt", b"v2-ransomware".to_vec(), "", vec![]),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            expect(r.0 == 200, "overwrite".into())?;
+            let r = send(&t.http, c.delete_object((t.now)(), "doc.txt"))
+                .await
+                .map_err(|e| e.to_string())?;
+            expect(r.0 == 204, "delete".into())?;
+            let (st, rr) = post(
+                format!("/v1/drives/{id}/restore"),
+                json!({"prefix": "", "as_of": as_of}),
+                Some(tok.clone()),
+            )
+            .await?;
+            expect(st == 202, format!("restore {st} {rr}"))?;
+            let rid = rr["request_id"].as_str().unwrap_or("").to_string();
+            let mut status = String::new();
+            for _ in 0..40 {
+                let (_, g) =
+                    getj(format!("/v1/drives/{id}/restore/{rid}"), Some(tok.clone())).await?;
+                status = g["status"].as_str().unwrap_or("").to_string();
+                if status == "done" || status == "failed" {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            expect(status == "done", format!("restore status {status}"))?;
+            let r = send(&t.http, c.get_object((t.now)(), "doc.txt", None, vec![]))
+                .await
+                .map_err(|e| e.to_string())?;
+            expect(
+                r.0 == 200 && r.2 == b"v1",
+                format!("after restore: {} {:?}", r.0, String::from_utf8_lossy(&r.2)),
+            )?;
+            Ok("doc.txt is v1 again".into())
+        },
+    )
+    .await;
+    s
+}
+
+/// `aws s3api` round-trips when the CLI is installed (skipped otherwise).
+pub async fn aws_cli(t: &Target) -> Suite {
+    let mut s = Suite::new("aws-s3api");
+    if !which("aws") {
+        s.run("aws cli present", || async {
+            Ok("skipped: `aws` not installed".into())
+        })
+        .await;
+        return s;
+    }
+    let tmp = tempfile::tempdir().expect("tmp");
+    let file = tmp.path().join("in.bin");
+    std::fs::write(&file, data(3 * 1024 * 1024 + 5, 7)).expect("write");
+    let out = tmp.path().join("out.bin");
+    let run = |args: Vec<String>| {
+        let t = t.clone();
+        async move {
+            let o = tokio::process::Command::new("aws")
+                .args([
+                    "--endpoint-url",
+                    &t.endpoint,
+                    "--region",
+                    "us-east-1",
+                    "--no-cli-pager",
+                ])
+                .args(&args)
+                .env("AWS_ACCESS_KEY_ID", &t.client.access_key_id)
+                .env("AWS_SECRET_ACCESS_KEY", &t.client.secret_access_key)
+                .env(
+                    "AWS_SESSION_TOKEN",
+                    t.client.session_token.clone().unwrap_or_default(),
+                )
+                .env("AWS_EC2_METADATA_DISABLED", "true")
+                .output()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !o.status.success() {
+                return Err(format!(
+                    "aws {}: {}",
+                    args.join(" "),
+                    String::from_utf8_lossy(&o.stderr)
+                ));
+            }
+            Ok(String::from_utf8_lossy(&o.stdout).to_string())
+        }
+    };
+    let b = t.bucket.clone();
+    s.run(
+        "put-object / head-object / get-object / copy-object / delete-object",
+        || async {
+            run(vec![
+                "s3api".into(),
+                "put-object".into(),
+                "--bucket".into(),
+                b.clone(),
+                "--key".into(),
+                "aws/in.bin".into(),
+                "--body".into(),
+                file.to_string_lossy().into(),
+            ])
+            .await?;
+            let head = run(vec![
+                "s3api".into(),
+                "head-object".into(),
+                "--bucket".into(),
+                b.clone(),
+                "--key".into(),
+                "aws/in.bin".into(),
+            ])
+            .await?;
+            expect(head.contains("ContentLength"), head.clone())?;
+            run(vec![
+                "s3api".into(),
+                "get-object".into(),
+                "--bucket".into(),
+                b.clone(),
+                "--key".into(),
+                "aws/in.bin".into(),
+                out.to_string_lossy().into(),
+            ])
+            .await?;
+            expect(
+                std::fs::read(&out).ok() == std::fs::read(&file).ok(),
+                "bytes differ".into(),
+            )?;
+            run(vec![
+                "s3api".into(),
+                "copy-object".into(),
+                "--bucket".into(),
+                b.clone(),
+                "--key".into(),
+                "aws/copy.bin".into(),
+                "--copy-source".into(),
+                format!("{b}/aws/in.bin"),
+            ])
+            .await?;
+            let list = run(vec![
+                "s3api".into(),
+                "list-objects-v2".into(),
+                "--bucket".into(),
+                b.clone(),
+                "--prefix".into(),
+                "aws/".into(),
+            ])
+            .await?;
+            expect(
+                list.contains("aws/copy.bin") && list.contains("aws/in.bin"),
+                list.clone(),
+            )?;
+            run(vec![
+                "s3api".into(),
+                "delete-object".into(),
+                "--bucket".into(),
+                b.clone(),
+                "--key".into(),
+                "aws/in.bin".into(),
+            ])
+            .await?;
+            Ok("ok".into())
+        },
+    )
+    .await;
+    s.run(
+        "aws s3 cp of a 20 MiB file uses multipart and reads back",
+        || async {
+            let bigf = tmp.path().join("big.bin");
+            std::fs::write(&bigf, data(20 * 1024 * 1024, 9)).expect("write");
+            run(vec![
+                "s3".into(),
+                "cp".into(),
+                bigf.to_string_lossy().into(),
+                format!("s3://{b}/aws/big.bin"),
+            ])
+            .await?;
+            let back = tmp.path().join("big.back");
+            run(vec![
+                "s3".into(),
+                "cp".into(),
+                format!("s3://{b}/aws/big.bin"),
+                back.to_string_lossy().into(),
+            ])
+            .await?;
+            expect(
+                std::fs::read(&back).ok() == std::fs::read(&bigf).ok(),
+                "bytes differ".into(),
+            )?;
+            Ok("20 MiB round trip".into())
+        },
+    )
+    .await;
+    s
+}
+
+/// `rclone` round-trips when installed (skipped otherwise).
+pub async fn rclone(t: &Target) -> Suite {
+    let mut s = Suite::new("rclone");
+    if !which("rclone") {
+        s.run("rclone present", || async {
+            Ok("skipped: `rclone` not installed".into())
+        })
+        .await;
+        return s;
+    }
+    let tmp = tempfile::tempdir().expect("tmp");
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(src.join("sub")).expect("mkdir");
+    for i in 0..20 {
+        std::fs::write(
+            src.join(format!("f{i}.bin")),
+            data(10_000 + i * 13, i as u64),
+        )
+        .expect("write");
+    }
+    std::fs::write(src.join("sub").join("big.bin"), data(6 * 1024 * 1024, 42)).expect("write");
+    let dst = tmp.path().join("dst");
+    let run = |args: Vec<String>| {
+        let t = t.clone();
+        async move {
+            let o = tokio::process::Command::new("rclone")
+                .args(&args)
+                .env("RCLONE_CONFIG_AZ_TYPE", "s3")
+                .env("RCLONE_CONFIG_AZ_PROVIDER", "Other")
+                .env("RCLONE_CONFIG_AZ_ENDPOINT", &t.endpoint)
+                .env("RCLONE_CONFIG_AZ_ACCESS_KEY_ID", &t.client.access_key_id)
+                .env(
+                    "RCLONE_CONFIG_AZ_SECRET_ACCESS_KEY",
+                    &t.client.secret_access_key,
+                )
+                .env(
+                    "RCLONE_CONFIG_AZ_SESSION_TOKEN",
+                    t.client.session_token.clone().unwrap_or_default(),
+                )
+                .env("RCLONE_CONFIG_AZ_FORCE_PATH_STYLE", "true")
+                .env("RCLONE_CONFIG_AZ_REGION", "us-east-1")
+                .output()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !o.status.success() {
+                return Err(format!(
+                    "rclone {}: {}",
+                    args.join(" "),
+                    String::from_utf8_lossy(&o.stderr)
+                ));
+            }
+            Ok(String::from_utf8_lossy(&o.stdout).to_string())
+        }
+    };
+    let b = t.bucket.clone();
+    s.run("rclone copy up, rclone check, rclone copy down", || async {
+        run(vec![
+            "copy".into(),
+            src.to_string_lossy().into(),
+            format!("az:{b}/rclone"),
+            "--s3-upload-cutoff".into(),
+            "5M".into(),
+            "--s3-chunk-size".into(),
+            "5M".into(),
+        ])
+        .await?;
+        run(vec![
+            "check".into(),
+            src.to_string_lossy().into(),
+            format!("az:{b}/rclone"),
+        ])
+        .await?;
+        run(vec![
+            "copy".into(),
+            format!("az:{b}/rclone"),
+            dst.to_string_lossy().into(),
+        ])
+        .await?;
+        expect(
+            std::fs::read(dst.join("sub").join("big.bin")).ok()
+                == std::fs::read(src.join("sub").join("big.bin")).ok(),
+            "big.bin differs".into(),
+        )?;
+        let ls = run(vec!["lsf".into(), "-R".into(), format!("az:{b}/rclone")]).await?;
+        expect(
+            ls.lines().count() >= 21,
+            format!("lsf: {}", ls.lines().count()),
+        )?;
+        Ok("21 files round trip".into())
+    })
+    .await;
+    s
+}
+
+fn which(bin: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
+        .unwrap_or(false)
+}

@@ -1,0 +1,132 @@
+//! `node.toml`: the node's identity and network configuration, provisioned once, never in the image (§4.8).
+
+use serde::{Deserialize, Serialize};
+
+use crate::keys::Seed;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeToml {
+    pub node_id: u64,
+    pub seed: Seed,
+    /// Turso JWT for this node.
+    pub control_token: String,
+    /// Dev builds only (cargo feature `dev`): overrides the compiled-in control URL (§10).
+    #[serde(default)]
+    pub control_url: Option<String>,
+    /// SHA-256 (hex) of the admin bearer token (§7.2).
+    #[serde(default)]
+    pub admin_token_sha256: Option<String>,
+    #[serde(default)]
+    pub net: Vec<Net>,
+    #[serde(default)]
+    pub dns: Vec<String>,
+    #[serde(default)]
+    pub ntp: Vec<String>,
+    #[serde(default)]
+    pub ports: Ports,
+    /// Process mode only: directories that stand in for the data disks (one per "disk").
+    #[serde(default)]
+    pub data_dirs: Vec<String>,
+    /// Process mode only: bind address for the listeners (default `0.0.0.0` in the image, `127.0.0.1` locally).
+    #[serde(default)]
+    pub bind: Option<String>,
+    #[serde(default)]
+    pub dev: Dev,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Net {
+    pub iface: String,
+    #[serde(default)]
+    pub dhcp: bool,
+    #[serde(default)]
+    pub addr: Vec<String>,
+    #[serde(default)]
+    pub gateway4: Option<String>,
+    #[serde(default)]
+    pub gateway6: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Ports {
+    pub s3: u16,
+    pub cluster: u16,
+    pub admin: u16,
+}
+
+impl Default for Ports {
+    fn default() -> Self {
+        Ports {
+            s3: 9000,
+            cluster: 7000,
+            admin: 9100,
+        }
+    }
+}
+
+/// Knobs that exist only in `dev` builds and in tests (§16.4: clocks, faults).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Dev {
+    /// Report this release instead of the binary's version (canary routing tests, D53).
+    #[serde(default)]
+    pub release_override: Option<String>,
+    /// Seconds added to the node's clock (chaos: clock skew).
+    #[serde(default)]
+    pub clock_offset_secs: i64,
+    /// Poll interval for Turso in seconds (10 in phase 0, 30 in production).
+    #[serde(default)]
+    pub poll_interval_secs: Option<u64>,
+    /// How old the control cache may be before writes are refused (default 24 h).
+    #[serde(default)]
+    pub cache_max_age_secs: Option<u64>,
+    /// Repair rate cap in bytes per second (default 50 MB/s).
+    #[serde(default)]
+    pub repair_rate_bytes: Option<u64>,
+    /// Shortened retention for tests (seconds): flagged -> cold, cold -> purge.
+    #[serde(default)]
+    pub delete_flag_secs: Option<i64>,
+    #[serde(default)]
+    pub delete_purge_secs: Option<i64>,
+}
+
+impl NodeToml {
+    pub fn parse(s: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(s)
+    }
+
+    pub fn to_toml(&self) -> String {
+        toml::to_string_pretty(self).expect("node.toml serializes")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip() {
+        let n = NodeToml {
+            node_id: 1,
+            seed: Seed::generate(),
+            control_token: "eyJ".into(),
+            control_url: Some("libsql://127.0.0.1:8080?tls=0".into()),
+            admin_token_sha256: None,
+            net: vec![Net {
+                iface: "eth0".into(),
+                dhcp: true,
+                ..Default::default()
+            }],
+            dns: vec!["185.12.64.1".into()],
+            ntp: vec![],
+            ports: Ports::default(),
+            data_dirs: vec!["/tmp/d0".into()],
+            bind: None,
+            dev: Dev::default(),
+        };
+        let s = n.to_toml();
+        let back = NodeToml::parse(&s).unwrap();
+        assert_eq!(back.node_id, 1);
+        assert_eq!(back.seed.0, n.seed.0);
+        assert_eq!(back.ports.s3, 9000);
+    }
+}

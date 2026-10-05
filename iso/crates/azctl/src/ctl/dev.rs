@@ -1,0 +1,671 @@
+//! `azctl dev up | down | status | logs` (§10): a local block of 3 (or 6) `s3d` processes, a local `sqld`
+//! standing in for Turso with JWT auth, the token server and the load balancer. State lives in
+//! `iso/dev/state/` (or `$AZLIN_DEV_STATE`), never committed.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use azlin_proto::creds::Perms;
+use azlin_proto::node_toml::{Dev, Ports};
+use serde::{Deserialize, Serialize};
+
+use super::config::{secret_name, CtlConfig};
+use super::control::{self, Ctl};
+use super::keychain;
+
+pub const DEV_ENV: &str = "dev";
+pub const SQLD_PORT: u16 = 8080;
+pub const TOKEN_PORT: u16 = 8081;
+pub const LB_PORT: u16 = 9000;
+pub const LB_ADMIN_PORT: u16 = 9090;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DevJson {
+    pub mode: String,
+    pub nodes: Vec<DevNode>,
+    pub layout: String,
+    pub block: String,
+    pub block_id: i64,
+    pub endpoint: String,
+    pub control_url: String,
+    pub token_url: String,
+    pub test_bucket: String,
+    pub canary_bucket: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DevNode {
+    pub id: i64,
+    pub name: String,
+    pub slot: u32,
+    pub s3: u16,
+    pub cluster: u16,
+    pub admin: u16,
+    pub dir: String,
+    pub admin_token: String,
+}
+
+/// Where the state lives: `$AZLIN_DEV_STATE`, else `<workspace>/iso/dev/state`, else `~/.local/share/azlin/dev`.
+pub fn state_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("AZLIN_DEV_STATE") {
+        return PathBuf::from(d);
+    }
+    if let Some(ws) = workspace_root() {
+        return ws.join("iso").join("dev").join("state");
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home)
+        .join(".local")
+        .join("share")
+        .join("azlin")
+        .join("dev")
+}
+
+/// The repository root (the directory holding `iso/PLAN.md`), found from the current dir or the binary.
+pub fn workspace_root() -> Option<PathBuf> {
+    let mut candidates = vec![std::env::current_dir().ok()?];
+    if let Ok(exe) = std::env::current_exe() {
+        candidates.push(exe);
+    }
+    for start in candidates {
+        let mut p = Some(start.as_path());
+        while let Some(d) = p {
+            if d.join("iso").join("PLAN.md").exists() {
+                return Some(d.to_path_buf());
+            }
+            p = d.parent();
+        }
+    }
+    None
+}
+
+pub fn dev_json_path() -> PathBuf {
+    state_dir().join("dev.json")
+}
+
+pub fn load_dev() -> anyhow::Result<DevJson> {
+    let p = dev_json_path();
+    anyhow::ensure!(
+        p.exists(),
+        "no running dev environment: run `azctl dev up` first"
+    );
+    Ok(serde_json::from_slice(&std::fs::read(p)?)?)
+}
+
+pub fn control_url() -> String {
+    format!("libsql://127.0.0.1:{SQLD_PORT}?tls=0")
+}
+
+/// The sqld binary: `$AZLIN_SQLD`, `sqld` in PATH, or the cached download (`ctl build fetch`).
+pub fn sqld_binary() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("AZLIN_SQLD") {
+        return Some(PathBuf::from(p));
+    }
+    for p in [
+        "/opt/sqld/libsql-server-x86_64-unknown-linux-gnu/sqld",
+        "/opt/sqld/sqld",
+    ] {
+        if Path::new(p).exists() {
+            return Some(PathBuf::from(p));
+        }
+    }
+    let cache = super::build::cache_dir().join("sqld").join("sqld");
+    if cache.exists() {
+        return Some(cache);
+    }
+    std::env::var_os("PATH").and_then(|p| {
+        std::env::split_paths(&p)
+            .map(|d| d.join("sqld"))
+            .find(|f| f.is_file())
+    })
+}
+
+fn pid_path(dir: &Path, what: &str) -> PathBuf {
+    dir.join(format!("{what}.pid"))
+}
+
+fn spawn(dir: &Path, what: &str, mut cmd: Command) -> anyhow::Result<u32> {
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(format!("{what}.log")))?;
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log))
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("spawn {what}: {e}"))?;
+    std::fs::write(pid_path(dir, what), child.id().to_string())?;
+    // The child outlives this process; detach without waiting (the pid file is the handle).
+    std::mem::forget(child);
+    Ok(0)
+}
+
+#[cfg(unix)]
+pub fn kill_pid(pid: u32, hard: bool) {
+    let sig = if hard { "-KILL" } else { "-TERM" };
+    let _ = Command::new("kill")
+        .args([sig, &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(unix))]
+pub fn kill_pid(pid: u32, _hard: bool) {
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .status();
+}
+
+#[cfg(unix)]
+pub fn pid_alive(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+pub fn pid_alive(_pid: u32) -> bool {
+    true
+}
+
+pub fn read_pid(dir: &Path, what: &str) -> Option<u32> {
+    std::fs::read_to_string(pid_path(dir, what))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+pub fn stop(dir: &Path, what: &str) {
+    if let Some(pid) = read_pid(dir, what) {
+        kill_pid(pid, false);
+        for _ in 0..40 {
+            if !pid_alive(pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if pid_alive(pid) {
+            kill_pid(pid, true);
+        }
+        let _ = std::fs::remove_file(pid_path(dir, what));
+    }
+}
+
+pub fn self_exe() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("azctl"))
+}
+
+pub async fn wait_http(url: &str, timeout: Duration) -> bool {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .expect("client");
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if let Ok(r) = client.get(url).send().await {
+            if r.status().is_success() {
+                return true;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct UpOpts {
+    pub processes: bool,
+    pub nodes: u32,
+    pub layout: String,
+    pub no_token: bool,
+    pub fast_raft: bool,
+    pub disks_per_node: u32,
+    pub extra_node_args: Vec<String>,
+}
+
+/// The dev environment's own keychain-free secrets: everything is throwaway and lives in the state dir.
+fn dev_secret_env(dir: &Path) {
+    // The keychain module reads AZLIN_SECRET_<NAME>; point the dev env's secrets at files in the state dir.
+    let seed_path = dir.join("jwt-seed");
+    if !seed_path.exists() {
+        std::fs::write(&seed_path, azlin_proto::keys::Seed::generate().to_b64()).expect("write");
+    }
+    let master_path = dir.join("token-master");
+    if !master_path.exists() {
+        std::fs::write(&master_path, azlin_proto::b64(&azlin_proto::random_vec(32)))
+            .expect("write");
+    }
+    for (name, path) in [("jwt-seed", seed_path), ("token-master", master_path)] {
+        let v = std::fs::read_to_string(path)
+            .expect("read")
+            .trim()
+            .to_string();
+        std::env::set_var(
+            format!(
+                "AZLIN_SECRET_{}_{}",
+                DEV_ENV.to_ascii_uppercase(),
+                name.to_ascii_uppercase().replace('-', "_")
+            ),
+            v,
+        );
+    }
+    // Block box secrets and admin tokens of the dev env also go to files, through the same env override.
+    std::env::set_var("AZLIN_KEYCHAIN", "file");
+    std::env::set_var("AZLIN_CONFIG_DIR", dir.join("config"));
+    if std::env::var("AZLIN_KEYCHAIN_PASSPHRASE").is_err() {
+        std::env::set_var("AZLIN_KEYCHAIN_PASSPHRASE", "dev");
+    }
+}
+
+pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        opts.processes,
+        "only --processes is available until M1 adds the VM mode"
+    );
+    let dir = state_dir();
+    std::fs::create_dir_all(&dir)?;
+    if dev_json_path().exists() {
+        println!(
+            "dev environment already up ({}); run `azctl dev down` first",
+            dev_json_path().display()
+        );
+        return Ok(());
+    }
+    dev_secret_env(&dir);
+    let (k, m) = control::parse_layout(&opts.layout)?;
+    let n = if opts.nodes == 0 { k + m } else { opts.nodes };
+    anyhow::ensure!(n == k + m, "a {}-node block needs layout k+m = {}", n, n);
+
+    // 1. sqld with JWT auth
+    let seed = control::jwt_seed(DEV_ENV).ok_or_else(|| anyhow::anyhow!("dev jwt seed"))?;
+    std::fs::write(dir.join("jwt.pub.pem"), control::jwt_public_pem(&seed))?;
+    let sqld = sqld_binary().ok_or_else(|| {
+        anyhow::anyhow!(
+            "sqld not found: set AZLIN_SQLD, run `azctl build fetch`, or install `turso`"
+        )
+    })?;
+    stop(&dir, "sqld");
+    let mut cmd = Command::new(&sqld);
+    cmd.args([
+        "--db-path",
+        &dir.join("sqld").to_string_lossy(),
+        "--http-listen-addr",
+        &format!("127.0.0.1:{SQLD_PORT}"),
+        "--auth-jwt-key-file",
+        &dir.join("jwt.pub.pem").to_string_lossy(),
+    ])
+    .env("RUST_LOG", "warn");
+    spawn(&dir, "sqld", cmd)?;
+    println!("sqld: starting on 127.0.0.1:{SQLD_PORT}");
+    if !wait_http(
+        &format!("http://127.0.0.1:{SQLD_PORT}/health"),
+        Duration::from_secs(30),
+    )
+    .await
+    {
+        anyhow::bail!(
+            "sqld did not come up; see {}",
+            dir.join("sqld.log").display()
+        );
+    }
+
+    // 2. schema, block, secrets, nodes
+    let admin_jwt = control::mint_jwt(&seed, "rw", crate::util::now() + 365 * 86_400, Some("ctl"));
+    std::fs::write(dir.join("admin.jwt"), &admin_jwt)?;
+    let ctl = Ctl::with_token(&control_url(), Some(admin_jwt), DEV_ENV);
+    let n_stmts = ctl.apply_schema().await?;
+    println!("schema: {n_stmts} statements applied");
+    let endpoint = format!("http://127.0.0.1:{LB_PORT}");
+    let (block, box_key) = ctl.block_create("b1", &endpoint, k, m, "local").await?;
+    let master = ctl.token_master()?;
+    let epochs = ctl.block_secrets_rotate(&block, &master).await?;
+    println!(
+        "block b1: id {} layout {}+{} secrets for epochs {:?}",
+        block.id, k, m, epochs
+    );
+    let mut nodes = Vec::new();
+    for slot in 0..n {
+        let name = format!("n{}", slot + 1);
+        let ndir = dir.join("nodes").join(&name);
+        let data_dirs: Vec<String> = (0..opts.disks_per_node.max(1))
+            .map(|i| {
+                ndir.join(format!("azlin-data{i}"))
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .collect();
+        std::fs::create_dir_all(&ndir)?;
+        let ports = Ports {
+            s3: 9001 + slot as u16,
+            cluster: 17001 + slot as u16,
+            admin: 9101 + slot as u16,
+        };
+        let (node, mut toml) = ctl
+            .node_add(
+                &block,
+                &box_key,
+                slot,
+                &name,
+                &format!("127.0.0.1:{}", ports.cluster),
+                &format!("http://127.0.0.1:{}", ports.s3),
+                Some("127.0.0.1"),
+                None,
+                None,
+                ports.clone(),
+                data_dirs,
+                Some(control_url()),
+                Dev {
+                    poll_interval_secs: Some(2),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        toml.bind = Some("127.0.0.1".into());
+        std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
+        nodes.push(DevNode {
+            id: node.id,
+            name: name.clone(),
+            slot,
+            s3: ports.s3,
+            cluster: ports.cluster,
+            admin: ports.admin,
+            dir: ndir.to_string_lossy().to_string(),
+            admin_token: ctl.node_admin_token(&name).unwrap_or_default(),
+        });
+    }
+    // test drives: one normal, one canary
+    let quota = control::parse_size("100GB")?;
+    ctl.bucket_create("d-devtest", &block, quota, false, 14)
+        .await?;
+    ctl.bucket_create("d-devcanary", &block, quota, true, 14)
+        .await?;
+
+    // 3. the nodes
+    for nd in &nodes {
+        let ndir = PathBuf::from(&nd.dir);
+        let mut cmd = Command::new(self_exe());
+        cmd.arg("s3d")
+            .arg("--node-toml")
+            .arg(ndir.join("node.toml"))
+            .arg("--max-volume-bytes")
+            .arg((256u64 * 1024 * 1024).to_string());
+        if opts.fast_raft {
+            cmd.arg("--fast-raft");
+        }
+        cmd.args(&opts.extra_node_args);
+        cmd.env("AZLIN_TEST_HOOKS", "1");
+        spawn(&ndir, "s3d", cmd)?;
+    }
+    println!("nodes: {} started", nodes.len());
+
+    // 4. the load balancer
+    let mut cmd = Command::new(self_exe());
+    cmd.arg("lb")
+        .arg("--listen")
+        .arg(format!("127.0.0.1:{LB_PORT}"))
+        .arg("--admin")
+        .arg(format!("127.0.0.1:{LB_ADMIN_PORT}"));
+    for nd in &nodes {
+        cmd.arg("--backend").arg(format!("127.0.0.1:{}", nd.s3));
+    }
+    spawn(&dir, "lb", cmd)?;
+
+    // 5. the token server
+    let token_url = format!("http://127.0.0.1:{TOKEN_PORT}");
+    if !opts.no_token {
+        let mut cmd = Command::new(self_exe());
+        cmd.arg("token")
+            .arg("--listen")
+            .arg(format!("127.0.0.1:{TOKEN_PORT}"))
+            .arg("--state")
+            .arg(dir.join("token"))
+            .arg("--control-url")
+            .arg(control_url())
+            .arg("--control-token")
+            .arg(dir.join("admin.jwt"))
+            .arg("--token-master")
+            .arg(dir.join("token-master"))
+            .arg("--dev");
+        spawn(&dir, "token", cmd)?;
+    }
+
+    // 6. wait for health
+    let mut ok = true;
+    for nd in &nodes {
+        let url = format!("http://127.0.0.1:{}/health", nd.admin);
+        if wait_http(&url, Duration::from_secs(90)).await {
+            println!("{}: healthy (s3 :{}, admin :{})", nd.name, nd.s3, nd.admin);
+        } else {
+            println!(
+                "{}: NOT healthy after 90 s; see {}/s3d.log",
+                nd.name, nd.dir
+            );
+            ok = false;
+        }
+    }
+    if !opts.no_token && !wait_http(&format!("{token_url}/v1/tiers"), Duration::from_secs(30)).await
+    {
+        println!(
+            "token server: NOT healthy; see {}",
+            dir.join("token.log").display()
+        );
+    }
+    // the load balancer must see every node healthy before anyone uses the endpoint
+    let lb_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()?;
+    for _ in 0..60 {
+        if let Ok(r) = lb_client
+            .get(format!("http://127.0.0.1:{LB_ADMIN_PORT}/status"))
+            .send()
+            .await
+        {
+            if let Ok(v) = r.json::<serde_json::Value>().await {
+                if v["healthy"].as_array().map(|a| a.len()).unwrap_or(0) == nodes.len() {
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let dev = DevJson {
+        mode: "processes".into(),
+        nodes,
+        layout: opts.layout.clone(),
+        block: "b1".into(),
+        block_id: block.id,
+        endpoint: endpoint.clone(),
+        control_url: control_url(),
+        token_url,
+        test_bucket: "d-devtest".into(),
+        canary_bucket: "d-devcanary".into(),
+        created_at: crate::util::now(),
+    };
+    std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
+    println!(
+        "\nendpoint {endpoint} (load balancer), control {}, token server {}",
+        dev.control_url, dev.token_url
+    );
+    println!("next: `azctl test e2e --processes`, or `curl -X POST {}/v1/drives -d '{{\"tier\":\"100GB\"}}'`", dev.token_url);
+    anyhow::ensure!(ok, "some nodes did not become healthy");
+    Ok(())
+}
+
+pub async fn down(wipe: bool) -> anyhow::Result<()> {
+    let dir = state_dir();
+    if !dir.exists() {
+        println!("nothing to stop");
+        return Ok(());
+    }
+    if let Ok(dev) = load_dev() {
+        for nd in &dev.nodes {
+            stop(Path::new(&nd.dir), "s3d");
+        }
+    } else if let Ok(rd) = std::fs::read_dir(dir.join("nodes")) {
+        for e in rd.flatten() {
+            stop(&e.path(), "s3d");
+        }
+    }
+    stop(&dir, "lb");
+    stop(&dir, "token");
+    stop(&dir, "sqld");
+    let _ = std::fs::remove_file(dev_json_path());
+    if wipe {
+        std::fs::remove_dir_all(&dir)?;
+        println!("stopped and wiped {}", dir.display());
+    } else {
+        println!(
+            "stopped; data kept in {} (use --wipe to delete)",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+pub async fn status() -> anyhow::Result<()> {
+    let dev = load_dev()?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()?;
+    println!(
+        "mode {} layout {} block {} endpoint {}",
+        dev.mode, dev.layout, dev.block, dev.endpoint
+    );
+    for nd in &dev.nodes {
+        let pid = read_pid(Path::new(&nd.dir), "s3d");
+        let alive = pid.map(pid_alive).unwrap_or(false);
+        let status = client
+            .get(format!("http://127.0.0.1:{}/admin/status", nd.admin))
+            .bearer_auth(&nd.admin_token)
+            .send()
+            .await;
+        let line = match status {
+            Ok(r) if r.status().is_success() => {
+                let v: serde_json::Value = r.json().await.unwrap_or_default();
+                format!(
+                    "{} ready={} leader={} applied={} missing={} objects={}",
+                    v["role"].as_str().unwrap_or("?"),
+                    v["ready"],
+                    v["leader"],
+                    v["applied_index"],
+                    v["missing_pieces"],
+                    v["objects"]
+                )
+            }
+            Ok(r) => format!("admin http {}", r.status()),
+            Err(e) => format!("unreachable ({e})"),
+        };
+        println!(
+            "{:<4} pid {:<7} {} {}",
+            nd.name,
+            pid.map(|p| p.to_string()).unwrap_or("-".into()),
+            if alive { "up  " } else { "down" },
+            line
+        );
+    }
+    for what in ["sqld", "lb", "token"] {
+        let pid = read_pid(&state_dir(), what);
+        println!(
+            "{:<6} pid {:<7} {}",
+            what,
+            pid.map(|p| p.to_string()).unwrap_or("-".into()),
+            if pid.map(pid_alive).unwrap_or(false) {
+                "up"
+            } else {
+                "down"
+            }
+        );
+    }
+    Ok(())
+}
+
+pub fn logs(node: Option<&str>, lines: usize) -> anyhow::Result<()> {
+    let dev = load_dev()?;
+    let targets: Vec<(String, PathBuf)> = match node {
+        Some(n) => {
+            let nd = dev
+                .nodes
+                .iter()
+                .find(|x| x.name == n)
+                .ok_or_else(|| anyhow::anyhow!("no node {n}"))?;
+            vec![(nd.name.clone(), PathBuf::from(&nd.dir).join("s3d.log"))]
+        }
+        None => {
+            let mut v: Vec<(String, PathBuf)> = dev
+                .nodes
+                .iter()
+                .map(|nd| (nd.name.clone(), PathBuf::from(&nd.dir).join("s3d.log")))
+                .collect();
+            v.push(("lb".into(), state_dir().join("lb.log")));
+            v.push(("token".into(), state_dir().join("token.log")));
+            v
+        }
+    };
+    for (name, path) in targets {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        println!("==> {name} ({}) <==", path.display());
+        for l in text
+            .lines()
+            .rev()
+            .take(lines)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            println!("{l}");
+        }
+    }
+    Ok(())
+}
+
+/// Temporary credentials for a dev bucket, minted by ctl (no token server needed).
+pub fn dev_creds(
+    dev: &DevJson,
+    bucket: &str,
+    drive: &str,
+    perms: Perms,
+) -> anyhow::Result<azlin_proto::creds::Credentials> {
+    dev_secret_env(&state_dir());
+    let ctl = Ctl::with_token(&dev.control_url, None, DEV_ENV);
+    let master = ctl.token_master()?;
+    Ok(ctl.issue_creds(
+        &master,
+        dev.block_id as u32,
+        bucket,
+        drive,
+        perms,
+        Some("ctl".into()),
+    ))
+}
+
+/// Exposes the dev state's secrets to the keychain module (for `azctl jwt --dev` etc.).
+pub fn dev_secret_env_public() {
+    dev_secret_env(&state_dir());
+}
+
+pub fn dev_ctl(dev: &DevJson) -> Ctl {
+    dev_secret_env(&state_dir());
+    let jwt = std::fs::read_to_string(state_dir().join("admin.jwt")).ok();
+    Ctl::with_token(&dev.control_url, jwt, DEV_ENV)
+}
+
+pub fn dev_env_secret(name: &str) -> Option<String> {
+    keychain::get(&secret_name(DEV_ENV, name))
+}
+
+impl CtlConfig {
+    pub fn is_dev_env(env: &str) -> bool {
+        env == DEV_ENV
+    }
+}

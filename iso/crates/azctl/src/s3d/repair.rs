@@ -1,0 +1,284 @@
+//! Repair (§5): this node rebuilds its missing or corrupt pieces from its peers, rate-capped (50 MB/s
+//! by default). Also the leader's retention tick (D48: flag -> cold -> purge, never early) and the cold
+//! mover that copies pieces of cold tombstones into cold volumes.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use azlin_proto::raft::{
+    RaftRequest, RaftResponse, CANCELLED_BUCKET_SECS, DELETE_FLAG_SECS, UPLOAD_EXPIRY_SECS,
+};
+
+use super::{datapath, Node, NodeError};
+use crate::util::now;
+
+#[derive(Default)]
+pub struct RepairState {
+    pub bytes_left: AtomicU64,
+    pub rate: AtomicU64,
+    pub running: AtomicBool,
+    pub last_scrub_at: AtomicU64,
+    pub repaired: AtomicU64,
+    pub kick: tokio::sync::Notify,
+}
+
+pub async fn run(node: Arc<Node>) {
+    let cap = node
+        .cfg
+        .dev
+        .repair_rate_bytes
+        .unwrap_or(50 * 1024 * 1024)
+        .max(1024);
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = node.repair.kick.notified() => {}
+        }
+        let (ready, _) = node.is_ready();
+        if !ready {
+            continue;
+        }
+        let slot = node.my_slot();
+        let ids = match node.sm.lock().missing_for_slot(slot, 64) {
+            Ok(v) => v,
+            Err(e) => {
+                log::warn!("repair: {e}");
+                continue;
+            }
+        };
+        if ids.is_empty() {
+            node.repair.running.store(false, Ordering::Relaxed);
+            node.repair.rate.store(0, Ordering::Relaxed);
+            continue;
+        }
+        if !node.repair.running.swap(true, Ordering::Relaxed) {
+            log::warn!(target: "azlin::repair_started", "repair started: {} chunks to rebuild for slot {slot}", ids.len());
+        }
+        node.repair.bytes_left.store(
+            node.sm.lock().missing_bytes(slot).unwrap_or(0) as u64,
+            Ordering::Relaxed,
+        );
+        let started = Instant::now();
+        let mut done_bytes = 0u64;
+        for id in ids {
+            let chunk = match node.sm.lock().chunk(&id) {
+                Ok(Some(c)) => c,
+                _ => continue,
+            };
+            match datapath::rebuild_piece(&node, &chunk, slot).await {
+                Ok(piece) => {
+                    let len = piece.len() as u64;
+                    match node.store.put_piece(id, piece, false).await {
+                        Ok(loc) => {
+                            if let Err(e) = node
+                                .propose(RaftRequest::PieceRelocated {
+                                    chunk_id: id,
+                                    slot,
+                                    locator: Some(loc),
+                                })
+                                .await
+                            {
+                                log::warn!("repair: could not record piece: {e}");
+                            } else {
+                                node.repair.repaired.fetch_add(1, Ordering::Relaxed);
+                                done_bytes += len;
+                            }
+                        }
+                        Err(e) => log::warn!("repair: store: {e}"),
+                    }
+                }
+                Err(e) => log::debug!(
+                    "repair: chunk {} not rebuildable yet: {e}",
+                    azlin_proto::hex(&id)
+                ),
+            }
+            // rate cap
+            let elapsed = started.elapsed().as_secs_f64().max(0.001);
+            let want = done_bytes as f64 / cap as f64;
+            if want > elapsed {
+                tokio::time::sleep(Duration::from_secs_f64(want - elapsed)).await;
+            }
+            node.repair.rate.store(
+                (done_bytes as f64 / started.elapsed().as_secs_f64().max(0.001)) as u64,
+                Ordering::Relaxed,
+            );
+        }
+        if node.sm.lock().missing_count(Some(slot)).unwrap_or(0) == 0 {
+            log::warn!(target: "azlin::repair_finished", "repair finished for slot {slot}");
+            node.repair.running.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
+/// One retention tick proposed by the leader: windows from the bucket's retention days (dev builds can
+/// shorten them through `node.toml`). Returns the apply result.
+pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
+    let t = now();
+    let flag = node.cfg.dev.delete_flag_secs.unwrap_or(DELETE_FLAG_SECS);
+    let st = node.control.get();
+    let purge: Vec<(String, i64)> = st
+        .snap
+        .buckets
+        .iter()
+        .map(|b| {
+            let window = node
+                .cfg
+                .dev
+                .delete_purge_secs
+                .unwrap_or(b.retention_days.max(14) * 86_400);
+            (b.name.clone(), t - window)
+        })
+        .collect();
+    let r = node
+        .propose(RaftRequest::Retention {
+            at: t,
+            uploads_before: t - UPLOAD_EXPIRY_SECS,
+            cold_before: t - flag,
+            purge,
+        })
+        .await?;
+    for b in st.snap.buckets.iter().filter(|b| {
+        b.deleted_at
+            .map(|d| t - d > CANCELLED_BUCKET_SECS)
+            .unwrap_or(false)
+    }) {
+        let _ = node
+            .propose(RaftRequest::BucketPurge {
+                bucket: b.name.clone(),
+                at: t,
+            })
+            .await;
+    }
+    Ok(r)
+}
+
+/// Restore requests queued by the token server (D38, §18.7): the leader applies them through Raft.
+pub async fn restore_requests(node: &Node) {
+    let Some(client) = node.control.client() else {
+        return;
+    };
+    let st = node.control.get();
+    let buckets: Vec<String> = st.snap.buckets.iter().map(|b| b.name.clone()).collect();
+    if buckets.is_empty() {
+        return;
+    }
+    let rows = match client.query("select id, bucket, prefix, as_of from restore_requests where status = 'queued' order by requested_at limit 20", vec![]).await {
+        Ok(r) => r,
+        Err(_) => return, // the table only exists once a restore was requested
+    };
+    for r in rows.iter() {
+        let bucket = r.str("bucket");
+        if !buckets.contains(&bucket) {
+            continue;
+        }
+        let id = r.str("id");
+        let t = now();
+        let res = node
+            .propose(RaftRequest::Restore {
+                bucket,
+                prefix: r.str("prefix"),
+                as_of: r.i64("as_of"),
+                at: t,
+            })
+            .await;
+        let (status, objects, error) = match res {
+            Ok(RaftResponse::Restored { objects }) => ("done", Some(objects as i64), None),
+            Ok(other) => ("failed", None, Some(format!("{other:?}"))),
+            Err(e) => ("failed", None, Some(e.to_string())),
+        };
+        let _ = client
+            .execute("update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?", azlin_proto::args![status, t, objects, error, id.clone()])
+            .await;
+        log::warn!(target: "azlin::restore", "restore {id}: {status} {}", objects.map(|o| format!("{o} objects")).unwrap_or_default());
+    }
+}
+
+/// The leader runs retention hourly and restore requests every few seconds; every node moves its own
+/// cold pieces.
+pub async fn retention_loop(node: Arc<Node>) {
+    let interval = Duration::from_secs(
+        node.control
+            .get()
+            .config("retention_interval_secs")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(3600),
+    );
+    let restore_every = Duration::from_secs(3);
+    let mut last_retention = Instant::now();
+    loop {
+        tokio::time::sleep(restore_every).await;
+        if node.raft.is_leader().await {
+            restore_requests(&node).await;
+        }
+        if last_retention.elapsed() < interval {
+            continue;
+        }
+        last_retention = Instant::now();
+        if node.raft.is_leader().await {
+            match retention_tick(&node).await {
+                Ok(RaftResponse::Purged { objects, bytes }) if objects > 0 => {
+                    log::info!("retention: purged {objects} versions ({bytes} bytes)")
+                }
+                Ok(_) => {}
+                Err(e) => log::warn!("retention: {e}"),
+            }
+        }
+        cold_move(&node).await;
+    }
+}
+
+/// Copies pieces of cold tombstones into cold volumes (D48: live volumes stay dense).
+pub async fn cold_move(node: &Node) {
+    let slot = node.my_slot();
+    let pending = match node.sm.lock().cold_pending(slot, 256) {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!("cold mover: {e}");
+            return;
+        }
+    };
+    let mut moves = Vec::new();
+    for (chunk, loc) in pending {
+        match node.store.get_piece(&loc).await {
+            Ok(data) => match node.store.put_piece(chunk.id, data, true).await {
+                Ok(new_loc) => moves.push((chunk.id, new_loc)),
+                Err(e) => log::warn!("cold mover: write: {e}"),
+            },
+            Err(e) => log::debug!("cold mover: read: {e}"),
+        }
+    }
+    if !moves.is_empty() {
+        let n = moves.len();
+        if let Err(e) = node.propose(RaftRequest::ColdMoved { slot, moves }).await {
+            log::warn!("cold mover: record: {e}");
+        } else {
+            log::info!("cold mover: moved {n} pieces to cold volumes");
+        }
+    }
+}
+
+/// SMART values of the disk behind a data directory (ATA PASS-THROUGH over `SG_IO`, Linux only, §7.8).
+#[derive(Debug, Clone, Default)]
+pub struct Smart {
+    pub healthy: bool,
+    pub reallocated: Option<i64>,
+    pub pending: Option<i64>,
+    pub temp_c: Option<i64>,
+    pub power_on_hours: Option<i64>,
+    pub io_errors: Option<i64>,
+}
+
+pub fn smart_snapshot(dir: &std::path::Path) -> Smart {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(s) = super::smart::read_for_mount(dir) {
+            return s;
+        }
+    }
+    let _ = dir;
+    Smart {
+        healthy: true,
+        ..Default::default()
+    }
+}

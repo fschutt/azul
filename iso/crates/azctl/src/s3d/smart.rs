@@ -1,0 +1,175 @@
+//! SMART over `SG_IO` ATA PASS-THROUGH (16) (§7.8): no smartctl in the image. Linux only; the only
+//! `unsafe` in `s3d`, confined to the ioctl and a `#[repr(C)]` header. Returns `None` on anything that is
+//! not a SATA disk (virtio in VMs), which the caller treats as "no data".
+
+#![allow(unsafe_code)]
+
+use std::fs::File;
+use std::os::fd::AsRawFd;
+use std::path::Path;
+
+use super::repair::Smart;
+
+const SG_IO: libc::c_ulong = 0x2285;
+const SG_DXFER_FROM_DEV: libc::c_int = -3;
+const ATA_PASS_THROUGH_16: u8 = 0x85;
+const ATA_SMART: u8 = 0xB0;
+const SMART_READ_DATA: u8 = 0xD0;
+const SMART_RETURN_STATUS: u8 = 0xDA;
+
+#[repr(C)]
+struct SgIoHdr {
+    interface_id: libc::c_int,
+    dxfer_direction: libc::c_int,
+    cmd_len: u8,
+    mx_sb_len: u8,
+    iovec_count: u16,
+    dxfer_len: u32,
+    dxferp: *mut libc::c_void,
+    cmdp: *mut u8,
+    sbp: *mut u8,
+    timeout: u32,
+    flags: u32,
+    pack_id: libc::c_int,
+    usr_ptr: *mut libc::c_void,
+    status: u8,
+    masked_status: u8,
+    msg_status: u8,
+    sb_len_wr: u8,
+    host_status: u16,
+    driver_status: u16,
+    resid: libc::c_int,
+    duration: u32,
+    info: u32,
+}
+
+/// Issues one SMART command; `data` receives 512 bytes for READ DATA. Returns the sense buffer.
+fn ata_smart(dev: &File, feature: u8, data: Option<&mut [u8; 512]>) -> Option<[u8; 32]> {
+    let mut cdb = [0u8; 16];
+    cdb[0] = ATA_PASS_THROUGH_16;
+    let has_data = data.is_some();
+    // protocol: PIO data-in (4) with data, non-data (3) without; byte 2: CK_COND | T_DIR | BYT_BLOK | T_LENGTH
+    cdb[1] = if has_data { 4 << 1 } else { 3 << 1 };
+    cdb[2] = if has_data {
+        0x20 | 0x10 | 0x08 | 0x02
+    } else {
+        0x20
+    };
+    cdb[4] = feature;
+    cdb[6] = if has_data { 1 } else { 0 };
+    cdb[10] = 0x4F;
+    cdb[12] = 0xC2;
+    cdb[14] = ATA_SMART;
+    let mut sense = [0u8; 32];
+    let (ptr, len) = match data {
+        Some(d) => (d.as_mut_ptr() as *mut libc::c_void, 512u32),
+        None => (std::ptr::null_mut(), 0),
+    };
+    let mut hdr = SgIoHdr {
+        interface_id: b'S' as libc::c_int,
+        dxfer_direction: if has_data { SG_DXFER_FROM_DEV } else { -1 },
+        cmd_len: 16,
+        mx_sb_len: 32,
+        iovec_count: 0,
+        dxfer_len: len,
+        dxferp: ptr,
+        cmdp: cdb.as_mut_ptr(),
+        sbp: sense.as_mut_ptr(),
+        timeout: 5000,
+        flags: 0,
+        pack_id: 0,
+        usr_ptr: std::ptr::null_mut(),
+        status: 0,
+        masked_status: 0,
+        msg_status: 0,
+        sb_len_wr: 0,
+        host_status: 0,
+        driver_status: 0,
+        resid: 0,
+        duration: 0,
+        info: 0,
+    };
+    // SAFETY: `hdr` and every buffer it points to live for the duration of the call; the kernel only
+    // writes within `dxfer_len` and `mx_sb_len`.
+    let rc = unsafe { libc::ioctl(dev.as_raw_fd(), SG_IO, &mut hdr as *mut SgIoHdr) };
+    if rc != 0 || hdr.host_status != 0 {
+        return None;
+    }
+    Some(sense)
+}
+
+fn attr_raw(data: &[u8; 512], id: u8) -> Option<i64> {
+    (0..30)
+        .map(|i| &data[2 + i * 12..2 + i * 12 + 12])
+        .find(|a| a[0] == id)
+        .map(|a| {
+            a[5..11]
+                .iter()
+                .rev()
+                .fold(0i64, |acc, b| (acc << 8) | *b as i64)
+        })
+}
+
+/// Reads SMART from a raw disk device (`/dev/sda`).
+pub fn read_device(path: &Path) -> Option<Smart> {
+    let dev = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let mut data = [0u8; 512];
+    ata_smart(&dev, SMART_READ_DATA, Some(&mut data))?;
+    let sense = ata_smart(&dev, SMART_RETURN_STATUS, None);
+    // The ATA return descriptor (type 0x09) in descriptor-format sense: LBA mid at +9, LBA high at +11.
+    let healthy = match sense {
+        Some(s) if s[0] & 0x7f == 0x72 && s[8] == 0x09 => !(s[17] == 0xF4 && s[19] == 0x2C),
+        _ => true,
+    };
+    Some(Smart {
+        healthy,
+        reallocated: attr_raw(&data, 5),
+        pending: attr_raw(&data, 197),
+        temp_c: attr_raw(&data, 194).map(|v| v & 0xff),
+        power_on_hours: attr_raw(&data, 9).map(|v| v & 0xffff_ffff),
+        io_errors: attr_raw(&data, 199),
+    })
+}
+
+/// The disk behind a mounted data directory, from `/proc/self/mountinfo` (partition -> whole disk).
+pub fn device_for_mount(dir: &Path) -> Option<std::path::PathBuf> {
+    let info = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let want = dir.canonicalize().ok()?;
+    let mut best: Option<(usize, String)> = None;
+    for line in info.lines() {
+        let f: Vec<&str> = line.split(' ').collect();
+        if f.len() < 10 {
+            continue;
+        }
+        let mount_point = f[4];
+        let Some(sep) = f.iter().position(|x| *x == "-") else {
+            continue;
+        };
+        let source = f.get(sep + 2).copied().unwrap_or("");
+        if want.starts_with(mount_point) && source.starts_with("/dev/") {
+            let len = mount_point.len();
+            if best.as_ref().map(|b| len > b.0).unwrap_or(true) {
+                best = Some((len, source.to_string()));
+            }
+        }
+    }
+    let src = best?.1;
+    let name = src.trim_start_matches("/dev/");
+    let whole = if name.starts_with("nvme") {
+        name.split('p').next().unwrap_or(name).to_string()
+    } else {
+        name.trim_end_matches(|c: char| c.is_ascii_digit())
+            .to_string()
+    };
+    Some(std::path::PathBuf::from(format!("/dev/{whole}")))
+}
+
+pub fn read_for_mount(dir: &Path) -> Option<Smart> {
+    read_device(&device_for_mount(dir)?)
+}
+
+use std::os::unix::fs::OpenOptionsExt;

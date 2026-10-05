@@ -1,0 +1,264 @@
+//! S3 authentication and authorization (§4.9, D25): temporary credentials verified statelessly against
+//! the block-secret epochs, long-lived keys from the cached `access_keys`, revocations, bucket checks,
+//! read-only and blocked objects. The verified `Principal` is handed to the operations through the
+//! request extensions.
+
+use std::sync::Arc;
+
+use azlin_proto::creds::{self, Perms, Principal, LONG_LIVED_PREFIX, TEMP_PREFIX};
+use azlin_proto::errors::AzlinError;
+use s3s::access::{S3Access, S3AccessContext};
+use s3s::auth::{S3Auth, SecretKey};
+use s3s::path::S3Path;
+use s3s::{S3Error, S3ErrorCode, S3Result};
+
+use super::errors;
+use crate::s3d::Node;
+use crate::util::now;
+
+pub struct Auth {
+    pub node: Arc<Node>,
+}
+
+/// Who is calling, as the operations see it.
+#[derive(Debug, Clone)]
+pub struct Caller {
+    pub principal: Option<Principal>,
+    /// Long-lived key: bucket and perms from the row.
+    pub bucket: String,
+    pub perms: Perms,
+    pub access_key: String,
+}
+
+#[async_trait::async_trait]
+impl S3Auth for Auth {
+    async fn get_secret_key(&self, access_key: &str) -> S3Result<SecretKey> {
+        let st = self.node.control.get();
+        if access_key.starts_with(TEMP_PREFIX) {
+            let (_, epoch, _) = creds::parse_access_key_id(access_key)
+                .map_err(|_| S3Error::new(S3ErrorCode::InvalidAccessKeyId))?;
+            let secret = st.epoch_secret(epoch, now()).ok_or_else(|| {
+                S3Error::with_message(S3ErrorCode::InvalidAccessKeyId, "unknown or expired epoch")
+            })?;
+            return Ok(SecretKey::from(creds::secret_for(
+                &secret.secret,
+                access_key,
+            )));
+        }
+        if access_key.starts_with(LONG_LIVED_PREFIX) {
+            if let Some((secret, row)) = st.access_keys.get(access_key) {
+                if row.revoked_at.is_none() && row.expires_at > now() {
+                    return Ok(SecretKey::from(secret.as_str()));
+                }
+            }
+        }
+        Err(S3Error::new(S3ErrorCode::InvalidAccessKeyId))
+    }
+}
+
+fn is_write(op: &str) -> bool {
+    matches!(
+        op,
+        "PutObject"
+            | "DeleteObject"
+            | "DeleteObjects"
+            | "CopyObject"
+            | "CreateMultipartUpload"
+            | "UploadPart"
+            | "UploadPartCopy"
+            | "CompleteMultipartUpload"
+            | "AbortMultipartUpload"
+            | "PutObjectTagging"
+            | "DeleteObjectTagging"
+    )
+}
+
+fn session_token(cx: &S3AccessContext<'_>) -> Option<String> {
+    if let Some(v) = cx
+        .headers()
+        .get("x-amz-security-token")
+        .and_then(|v| v.to_str().ok())
+    {
+        return Some(v.to_string());
+    }
+    // Presigned URLs carry it in the query.
+    cx.uri().query().and_then(|q| {
+        q.split('&').find_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            (k == "X-Amz-Security-Token")
+                .then(|| azlin_proto::sigv4::uri_decode(v).unwrap_or_default())
+        })
+    })
+}
+
+#[async_trait::async_trait]
+impl S3Access for Auth {
+    async fn check(&self, cx: &mut S3AccessContext<'_>) -> S3Result<()> {
+        let node = self.node.clone();
+        let rid = node.next_request_id();
+        let alt = node.alt_endpoints();
+        let Some(creds) = cx.credentials() else {
+            return Err(errors::plain(
+                S3ErrorCode::AccessDenied,
+                "anonymous access is not allowed",
+                &rid,
+            ));
+        };
+        let st = node.control.get();
+        let t = now();
+        let caller = if creds.access_key.starts_with(TEMP_PREFIX) {
+            let (_, epoch, _) = creds::parse_access_key_id(&creds.access_key).map_err(|_| {
+                errors::plain(S3ErrorCode::InvalidAccessKeyId, "malformed key", &rid)
+            })?;
+            let secret = st.epoch_secret(epoch, t).ok_or_else(|| {
+                errors::azlin(AzlinError::CredentialsRevoked, "expired epoch", &alt, &rid)
+            })?;
+            let token = session_token(cx).ok_or_else(|| {
+                errors::plain(
+                    S3ErrorCode::AccessDenied,
+                    "x-amz-security-token is required",
+                    &rid,
+                )
+            })?;
+            let principal = creds::verify(&secret.secret, &creds.access_key, &token, t).map_err(
+                |e| match e {
+                    creds::CredError::Expired => errors::azlin(
+                        AzlinError::CredentialsRevoked,
+                        "credentials expired",
+                        &alt,
+                        &rid,
+                    ),
+                    _ => errors::plain(
+                        S3ErrorCode::AccessDenied,
+                        format!("invalid session token: {e}"),
+                        &rid,
+                    ),
+                },
+            )?;
+            if creds::is_revoked(&principal, &st.snap.revocations) {
+                return Err(errors::azlin(
+                    AzlinError::CredentialsRevoked,
+                    "this device was removed from the drive",
+                    &alt,
+                    &rid,
+                ));
+            }
+            Caller {
+                bucket: principal.bucket.clone(),
+                perms: principal.perms,
+                access_key: creds.access_key.clone(),
+                principal: Some(principal),
+            }
+        } else {
+            let (_, row) = st.access_keys.get(&creds.access_key).ok_or_else(|| {
+                errors::plain(S3ErrorCode::InvalidAccessKeyId, "unknown key", &rid)
+            })?;
+            Caller {
+                principal: None,
+                bucket: row.bucket.clone(),
+                perms: Perms::parse(&row.perms).unwrap_or(Perms::Ro),
+                access_key: creds.access_key.clone(),
+            }
+        };
+        let op = cx.s3_op().name().to_string();
+        let (bucket, key) = match cx.s3_path() {
+            S3Path::Root => (None, None),
+            S3Path::Bucket { bucket } => (Some(bucket.to_string()), None),
+            S3Path::Object { bucket, key } => (Some(bucket.to_string()), Some(key.to_string())),
+        };
+        if let Some(b) = &bucket {
+            if *b != caller.bucket {
+                // Not this key's bucket. A bucket that lives on another block gets a redirect hint.
+                return Err(errors::plain(
+                    S3ErrorCode::AccessDenied,
+                    "this key does not grant access to that bucket",
+                    &rid,
+                ));
+            }
+            // A bucket this node does not know yet is usually a fresh signup: re-poll once before saying no.
+            let st = if st.bucket(b).is_none() {
+                node.control.refresh_now().await;
+                node.control.get()
+            } else {
+                st
+            };
+            let Some(row) = st.bucket(b) else {
+                return Err(errors::azlin(
+                    AzlinError::WrongBlock,
+                    "bucket is not on this block",
+                    &alt,
+                    &rid,
+                ));
+            };
+            if row.deleted_at.is_some() {
+                return Err(errors::plain(
+                    S3ErrorCode::NoSuchBucket,
+                    "bucket was deleted",
+                    &rid,
+                ));
+            }
+            if is_write(&op) {
+                if row.read_only {
+                    return Err(errors::azlin(
+                        AzlinError::ReadOnlyUnpaid,
+                        "drive is read-only",
+                        &alt,
+                        &rid,
+                    ));
+                }
+                if !caller.perms.can_write() {
+                    return Err(errors::plain(
+                        S3ErrorCode::AccessDenied,
+                        "read-only credentials",
+                        &rid,
+                    ));
+                }
+            }
+            if let Some(k) = &key {
+                if let Some(p) = caller.principal.as_ref().and_then(|p| p.prefix.as_deref()) {
+                    if !k.starts_with(p) {
+                        return Err(errors::plain(
+                            S3ErrorCode::AccessDenied,
+                            "key outside the granted prefix",
+                            &rid,
+                        ));
+                    }
+                }
+                if st.snap.link_blocks.iter().any(|lb| {
+                    lb.bucket == *b && lb.object_key.as_deref() == Some(k) && lb.lifted_at.is_none()
+                }) {
+                    return Err(errors::azlin(
+                        AzlinError::LinkBlocked,
+                        "this object was disabled after a report",
+                        &alt,
+                        &rid,
+                    ));
+                }
+            }
+        }
+        if is_write(&op) {
+            if !node.control.is_fresh() {
+                return Err(errors::azlin(
+                    AzlinError::Unavailable,
+                    "control cache too old, writes refused",
+                    &alt,
+                    &rid,
+                ));
+            }
+            if node.draining.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(errors::azlin(
+                    AzlinError::Maintenance,
+                    "node is draining",
+                    &alt,
+                    &rid,
+                ));
+            }
+        }
+        cx.extensions_mut().insert(caller);
+        cx.extensions_mut().insert(RequestId(rid));
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RequestId(pub String);

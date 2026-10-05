@@ -1,0 +1,605 @@
+//! A hand-rolled Hrana-over-HTTP client (libSQL / Turso wire protocol, `POST /v2/pipeline`, JSON), §4.6.
+//!
+//! The HTTP transport is pluggable (`HttpPost`): reqwest on the node and in `ctl`, `fetch` in a Worker.
+//! Every call is one self-contained pipeline that ends with `close`, so no baton is carried between
+//! requests. Transactions use Hrana's `batch` with step conditions, so a failed statement rolls back.
+
+use std::future::Future;
+use std::pin::Pin;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::{b64, b64_decode};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Null,
+    Integer(i64),
+    Float(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+impl Value {
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            Value::Null => json!({"type": "null"}),
+            Value::Integer(i) => json!({"type": "integer", "value": i.to_string()}),
+            Value::Float(f) => json!({"type": "float", "value": f}),
+            Value::Text(s) => json!({"type": "text", "value": s}),
+            Value::Blob(b) => json!({"type": "blob", "base64": b64(b)}),
+        }
+    }
+
+    pub fn from_json(v: &serde_json::Value) -> Value {
+        match v.get("type").and_then(|t| t.as_str()) {
+            Some("integer") => v
+                .get("value")
+                .and_then(|x| {
+                    x.as_str()
+                        .and_then(|s| s.parse().ok())
+                        .or_else(|| x.as_i64())
+                })
+                .map(Value::Integer)
+                .unwrap_or(Value::Null),
+            Some("float") => v
+                .get("value")
+                .and_then(|x| x.as_f64())
+                .map(Value::Float)
+                .unwrap_or(Value::Null),
+            Some("text") => v
+                .get("value")
+                .and_then(|x| x.as_str())
+                .map(|s| Value::Text(s.to_string()))
+                .unwrap_or(Value::Null),
+            Some("blob") => v
+                .get("base64")
+                .and_then(|x| x.as_str())
+                .and_then(b64_decode)
+                .map(Value::Blob)
+                .unwrap_or(Value::Null),
+            _ => Value::Null,
+        }
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Value::Integer(i) => Some(*i),
+            Value::Float(f) => Some(*f as i64),
+            Value::Text(s) => s.parse().ok(),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::Text(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> bool {
+        self.as_i64().unwrap_or(0) != 0
+    }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, Value::Null)
+    }
+}
+
+impl From<i64> for Value {
+    fn from(v: i64) -> Self {
+        Value::Integer(v)
+    }
+}
+impl From<u32> for Value {
+    fn from(v: u32) -> Self {
+        Value::Integer(v as i64)
+    }
+}
+impl From<u64> for Value {
+    fn from(v: u64) -> Self {
+        Value::Integer(v as i64)
+    }
+}
+impl From<bool> for Value {
+    fn from(v: bool) -> Self {
+        Value::Integer(v as i64)
+    }
+}
+impl From<f64> for Value {
+    fn from(v: f64) -> Self {
+        Value::Float(v)
+    }
+}
+impl From<&str> for Value {
+    fn from(v: &str) -> Self {
+        Value::Text(v.to_string())
+    }
+}
+impl From<String> for Value {
+    fn from(v: String) -> Self {
+        Value::Text(v)
+    }
+}
+impl From<Vec<u8>> for Value {
+    fn from(v: Vec<u8>) -> Self {
+        Value::Blob(v)
+    }
+}
+impl<T: Into<Value>> From<Option<T>> for Value {
+    fn from(v: Option<T>) -> Self {
+        v.map(Into::into).unwrap_or(Value::Null)
+    }
+}
+
+/// `args!["a", 1, None::<i64>]`
+#[macro_export]
+macro_rules! args {
+    ($($x:expr),* $(,)?) => { vec![$($crate::hrana::Value::from($x)),*] };
+}
+
+#[derive(Debug, Clone)]
+pub struct Stmt {
+    pub sql: String,
+    pub args: Vec<Value>,
+}
+
+impl Stmt {
+    pub fn new(sql: impl Into<String>, args: Vec<Value>) -> Self {
+        Stmt {
+            sql: sql.into(),
+            args,
+        }
+    }
+    fn to_json(&self) -> serde_json::Value {
+        json!({"sql": self.sql, "args": self.args.iter().map(Value::to_json).collect::<Vec<_>>()})
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Rows {
+    pub cols: Vec<String>,
+    pub rows: Vec<Vec<Value>>,
+    pub affected_rows: u64,
+    pub last_insert_rowid: Option<i64>,
+}
+
+impl Rows {
+    pub fn col(&self, name: &str) -> Option<usize> {
+        self.cols.iter().position(|c| c == name)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = Row<'_>> {
+        self.rows.iter().map(move |r| Row {
+            cols: &self.cols,
+            values: r,
+        })
+    }
+    pub fn first(&self) -> Option<Row<'_>> {
+        self.iter().next()
+    }
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Row<'a> {
+    pub cols: &'a [String],
+    pub values: &'a [Value],
+}
+
+impl<'a> Row<'a> {
+    pub fn get(&self, name: &str) -> &'a Value {
+        static NULL: Value = Value::Null;
+        self.cols
+            .iter()
+            .position(|c| c == name)
+            .and_then(|i| self.values.get(i))
+            .unwrap_or(&NULL)
+    }
+    pub fn i64(&self, name: &str) -> i64 {
+        self.get(name).as_i64().unwrap_or(0)
+    }
+    pub fn opt_i64(&self, name: &str) -> Option<i64> {
+        self.get(name).as_i64()
+    }
+    pub fn str(&self, name: &str) -> String {
+        match self.get(name) {
+            Value::Text(s) => s.clone(),
+            Value::Integer(i) => i.to_string(),
+            Value::Float(f) => f.to_string(),
+            _ => String::new(),
+        }
+    }
+    pub fn opt_str(&self, name: &str) -> Option<String> {
+        match self.get(name) {
+            Value::Null => None,
+            v => Some(match v {
+                Value::Text(s) => s.clone(),
+                Value::Integer(i) => i.to_string(),
+                Value::Float(f) => f.to_string(),
+                Value::Blob(b) => b64(b),
+                Value::Null => unreachable!(),
+            }),
+        }
+    }
+    pub fn bool(&self, name: &str) -> bool {
+        self.get(name).as_bool()
+    }
+    pub fn blob(&self, name: &str) -> Vec<u8> {
+        match self.get(name) {
+            Value::Blob(b) => b.clone(),
+            Value::Text(s) => b64_decode(s).unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HranaError {
+    #[error("transport: {0}")]
+    Transport(String),
+    #[error("http {0}: {1}")]
+    Http(u16, String),
+    #[error("statement failed: {0} (in: {1})")]
+    Stmt(String, String),
+    #[error("bad response: {0}")]
+    Protocol(String),
+}
+
+/// One HTTP POST with a JSON body. Implemented over reqwest (native) and `fetch` (Workers).
+#[cfg(not(target_family = "wasm"))]
+pub trait HttpPost: Send + Sync + 'static {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>>;
+}
+
+#[cfg(target_family = "wasm")]
+pub trait HttpPost: 'static {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + 'a>>;
+}
+
+/// `libsql://host` -> `https://host`; `?tls=0` -> `http://`.
+pub fn normalize_url(url: &str) -> String {
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (url, None),
+    };
+    let plain = query
+        .map(|q| q.split('&').any(|kv| kv == "tls=0"))
+        .unwrap_or(false);
+    let base = base.trim_end_matches('/');
+    let rest = base
+        .strip_prefix("libsql://")
+        .or_else(|| base.strip_prefix("https://"))
+        .or_else(|| base.strip_prefix("http://"));
+    match rest {
+        Some(host) if plain || base.starts_with("http://") => format!("http://{host}"),
+        Some(host) => format!("https://{host}"),
+        None => base.to_string(),
+    }
+}
+
+/// The control database as seen by one caller (a node, `ctl`, the token server, the watcher).
+#[derive(Clone)]
+pub struct Client<H> {
+    http: H,
+    base: String,
+    token: Option<String>,
+}
+
+impl<H: HttpPost> Client<H> {
+    pub fn new(http: H, url: &str, token: Option<String>) -> Self {
+        Client {
+            http,
+            base: normalize_url(url),
+            token: token.filter(|t| !t.is_empty()),
+        }
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base
+    }
+
+    async fn pipeline(
+        &self,
+        requests: Vec<serde_json::Value>,
+        sqls: Vec<String>,
+    ) -> Result<Vec<serde_json::Value>, HranaError> {
+        let mut requests = requests;
+        requests.push(json!({"type": "close"}));
+        let body = serde_json::to_vec(&json!({"baton": null, "requests": requests})).expect("json");
+        let url = format!("{}/v2/pipeline", self.base);
+        let (status, bytes) = self
+            .http
+            .post_json(&url, self.token.as_deref(), body)
+            .await
+            .map_err(HranaError::Transport)?;
+        if !(200..300).contains(&status) {
+            return Err(HranaError::Http(
+                status,
+                String::from_utf8_lossy(&bytes).chars().take(300).collect(),
+            ));
+        }
+        let v: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|e| HranaError::Protocol(e.to_string()))?;
+        let results = v
+            .get("results")
+            .and_then(|r| r.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut out = Vec::with_capacity(sqls.len());
+        for (i, sql) in sqls.iter().enumerate() {
+            let r = results
+                .get(i)
+                .ok_or_else(|| HranaError::Protocol("missing result".into()))?;
+            if r.get("type").and_then(|t| t.as_str()) != Some("ok") {
+                let msg = r
+                    .pointer("/error/message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("unknown error");
+                return Err(HranaError::Stmt(
+                    msg.to_string(),
+                    sql.split_whitespace()
+                        .take(12)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ));
+            }
+            out.push(
+                r.get("response")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            );
+        }
+        Ok(out)
+    }
+
+    fn parse_result(result: &serde_json::Value) -> Rows {
+        let cols = result
+            .get("cols")
+            .and_then(|c| c.as_array())
+            .map(|a| {
+                a.iter()
+                    .map(|c| {
+                        c.get("name")
+                            .and_then(|n| n.as_str())
+                            .unwrap_or("")
+                            .to_string()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let rows = result
+            .get("rows")
+            .and_then(|r| r.as_array())
+            .map(|a| {
+                a.iter()
+                    .map(|row| {
+                        row.as_array()
+                            .map(|r| r.iter().map(Value::from_json).collect())
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Rows {
+            cols,
+            rows,
+            affected_rows: result
+                .get("affected_row_count")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0),
+            last_insert_rowid: result
+                .get("last_insert_rowid")
+                .and_then(|x| x.as_str())
+                .and_then(|s| s.parse().ok()),
+        }
+    }
+
+    /// Runs several statements in one round trip, each independently (no transaction).
+    pub async fn execute_many(&self, stmts: &[Stmt]) -> Result<Vec<Rows>, HranaError> {
+        if stmts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let requests = stmts
+            .iter()
+            .map(|s| json!({"type": "execute", "stmt": s.to_json()}))
+            .collect();
+        let responses = self
+            .pipeline(requests, stmts.iter().map(|s| s.sql.clone()).collect())
+            .await?;
+        Ok(responses
+            .iter()
+            .map(|r| Self::parse_result(r.get("result").unwrap_or(&serde_json::Value::Null)))
+            .collect())
+    }
+
+    pub async fn query(&self, sql: &str, args: Vec<Value>) -> Result<Rows, HranaError> {
+        let mut v = self.execute_many(&[Stmt::new(sql, args)]).await?;
+        Ok(v.pop().unwrap_or_default())
+    }
+
+    pub async fn execute(&self, sql: &str, args: Vec<Value>) -> Result<u64, HranaError> {
+        self.query(sql, args).await.map(|r| r.affected_rows)
+    }
+
+    /// All statements in one transaction: `BEGIN`, each step only if the previous succeeded, `COMMIT`,
+    /// else `ROLLBACK`. Returns the rows of every statement in order.
+    pub async fn transaction(&self, stmts: &[Stmt]) -> Result<Vec<Rows>, HranaError> {
+        if stmts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let n = stmts.len();
+        let mut steps = vec![json!({"stmt": {"sql": "BEGIN", "args": []}})];
+        for (i, s) in stmts.iter().enumerate() {
+            steps.push(json!({"condition": {"type": "ok", "step": i}, "stmt": s.to_json()}));
+        }
+        steps.push(
+            json!({"condition": {"type": "ok", "step": n}, "stmt": {"sql": "COMMIT", "args": []}}),
+        );
+        steps.push(json!({"condition": {"type": "not", "cond": {"type": "ok", "step": n + 1}}, "stmt": {"sql": "ROLLBACK", "args": []}}));
+        let responses = self
+            .pipeline(
+                vec![json!({"type": "batch", "batch": {"steps": steps}})],
+                vec!["batch".into()],
+            )
+            .await?;
+        let result = responses[0]
+            .get("result")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let step_results = result
+            .get("step_results")
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let step_errors = result
+            .get("step_errors")
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for (i, s) in stmts.iter().enumerate() {
+            if let Some(e) = step_errors.get(i + 1).filter(|e| !e.is_null()) {
+                let msg = e.get("message").and_then(|m| m.as_str()).unwrap_or("error");
+                return Err(HranaError::Stmt(
+                    msg.to_string(),
+                    s.sql
+                        .split_whitespace()
+                        .take(12)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ));
+            }
+        }
+        if let Some(e) = step_errors.get(n + 1).filter(|e| !e.is_null()) {
+            return Err(HranaError::Stmt(
+                e.get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("commit failed")
+                    .into(),
+                "COMMIT".into(),
+            ));
+        }
+        if step_results.get(n + 1).map(|r| r.is_null()).unwrap_or(true) {
+            return Err(HranaError::Protocol("transaction did not commit".into()));
+        }
+        Ok((1..=n)
+            .map(|i| Self::parse_result(step_results.get(i).unwrap_or(&serde_json::Value::Null)))
+            .collect())
+    }
+
+    /// Applies a schema file: one statement per `;`-terminated chunk, each run on its own.
+    pub async fn apply_schema(&self, sql: &str) -> Result<usize, HranaError> {
+        let stmts: Vec<Stmt> = split_sql(sql)
+            .into_iter()
+            .map(|s| Stmt::new(s, vec![]))
+            .collect();
+        let n = stmts.len();
+        for chunk in stmts.chunks(40) {
+            self.execute_many(chunk).await?;
+        }
+        Ok(n)
+    }
+}
+
+/// Splits SQL into statements at `;` outside quotes, dropping `--` comments.
+pub fn split_sql(sql: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for line in sql.lines() {
+        let code = strip_comment(line);
+        cur.push_str(code);
+        cur.push('\n');
+        if code.trim_end().ends_with(';') {
+            let s = cur.trim().trim_end_matches(';').trim().to_string();
+            if !s.is_empty() {
+                out.push(s);
+            }
+            cur.clear();
+        }
+    }
+    let tail = cur.trim().trim_end_matches(';').trim().to_string();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+fn strip_comment(line: &str) -> &str {
+    let mut in_quote = false;
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\'' => in_quote = !in_quote,
+            b'-' if !in_quote && i + 1 < b.len() && b[i + 1] == b'-' => return &line[..i],
+            _ => {}
+        }
+        i += 1;
+    }
+    line
+}
+
+/// The JWT claims sqld / Turso accept (`a`: `ro` | `rw` | `full`).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct JwtClaims {
+    pub a: String,
+    pub exp: i64,
+    #[serde(default)]
+    pub iat: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_mapping() {
+        assert_eq!(
+            normalize_url("libsql://10.0.2.2:8080?tls=0"),
+            "http://10.0.2.2:8080"
+        );
+        assert_eq!(
+            normalize_url("libsql://db-org.turso.io"),
+            "https://db-org.turso.io"
+        );
+        assert_eq!(
+            normalize_url("http://127.0.0.1:8080/"),
+            "http://127.0.0.1:8080"
+        );
+    }
+
+    #[test]
+    fn sql_split() {
+        let v = split_sql("create table a(x); -- c;\ncreate table b(y -- z\n);\n");
+        assert_eq!(v.len(), 2);
+        assert!(v[1].starts_with("create table b"));
+    }
+
+    #[test]
+    fn value_json() {
+        let v = Value::from_json(&json!({"type":"integer","value":"42"}));
+        assert_eq!(v, Value::Integer(42));
+        assert_eq!(
+            Value::from_json(&Value::Blob(vec![1, 2]).to_json()),
+            Value::Blob(vec![1, 2])
+        );
+    }
+}

@@ -1,0 +1,341 @@
+//! Blind-signed period tokens (D37, §18.2; RFC 9474 via `blind-rsa-signatures`): one issuer key per tier
+//! and year; a paid checkout gets up to `months` blind signatures at once, in good faith; the drive side
+//! redeems a token for one month without learning who paid. No timestamps anywhere (nonce hashes only).
+
+use azlin_proto::args;
+use azlin_proto::hrana::HttpPost;
+use blind_rsa_signatures::{
+    BlindSignature, BlindingResult, DefaultRng, KeyPair, MessageRandomizer, PublicKey, Randomized,
+    SecretKey, Sha384, Signature, PSS,
+};
+use serde_json::json;
+
+use crate::{db_err, drives, tiers, ApiResult, Request, Response, Service};
+
+pub type Pk = PublicKey<Sha384, PSS, Randomized>;
+pub type Sk = SecretKey<Sha384, PSS, Randomized>;
+
+/// Tokens are redeemable for 26 months (covers a 24-month prepayment); the year is part of the message.
+pub const TOKEN_VALID_YEARS: i64 = 3;
+
+pub struct Issuer {
+    pub sk: Sk,
+    pub pk: Pk,
+}
+
+impl Issuer {
+    pub fn generate() -> Result<Issuer, String> {
+        let kp = KeyPair::<Sha384, PSS, Randomized>::generate(&mut DefaultRng, 2048)
+            .map_err(|e| e.to_string())?;
+        Ok(Issuer {
+            sk: kp.sk,
+            pk: kp.pk,
+        })
+    }
+    pub fn from_pem(pem: &str) -> Result<Issuer, String> {
+        let sk = Sk::from_pem(pem).map_err(|e| e.to_string())?;
+        let pk = sk.public_key().map_err(|e| e.to_string())?;
+        Ok(Issuer { sk, pk })
+    }
+    pub fn to_pem(&self) -> Result<String, String> {
+        self.sk.to_pem().map_err(|e| e.to_string())
+    }
+    pub fn public_pem(&self) -> Result<String, String> {
+        self.pk.to_pem().map_err(|e| e.to_string())
+    }
+}
+
+/// The issuer for a tier, created on first use and persisted in the config (native) / returned for the
+/// Worker secret.
+fn issuer_for<H: HttpPost>(svc: &Service<H>, tier: &str) -> Result<(String, String), Response> {
+    let key = format!("{tier}/{}", svc.config().year);
+    {
+        let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(i) = st.issuer_keys.get(&key) {
+            return Ok((
+                key,
+                i.public_pem()
+                    .map_err(|e| Response::error(500, "internal", e))?,
+            ));
+        }
+    }
+    let issuer = Issuer::generate().map_err(|e| Response::error(500, "internal", e))?;
+    let pem = issuer
+        .to_pem()
+        .map_err(|e| Response::error(500, "internal", e))?;
+    let public = issuer
+        .public_pem()
+        .map_err(|e| Response::error(500, "internal", e))?;
+    {
+        let mut cfg = svc.cfg.lock().unwrap_or_else(|p| p.into_inner());
+        cfg.issuer_keys.insert(key.clone(), pem);
+        let _ = cfg.save();
+    }
+    svc.state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .issuer_keys
+        .insert(key.clone(), issuer);
+    Ok((key, public))
+}
+
+/// `GET /v1/tokens/keys`: the public keys per tier and year (for AzDrive to verify what it finalizes).
+pub async fn keys<H: HttpPost>(svc: &Service<H>) -> ApiResult {
+    let mut out = Vec::new();
+    for t in tiers::TIERS.iter() {
+        let (key, pem) = issuer_for(svc, t.id)?;
+        let year = svc.config().year;
+        svc.db
+            .execute(
+                "insert or replace into issuer_keys(tier, year, pubkey_pem) values(?,?,?)",
+                args![t.id, year, pem.clone()],
+            )
+            .await
+            .map_err(db_err)?;
+        out.push(json!({"tier": t.id, "year": year, "key_id": key, "public_key_pem": pem}));
+    }
+    Ok(Response::json(200, json!({"keys": out})))
+}
+
+/// `POST /v1/tokens/issue {"checkout_id", "blinded": ["<base64>", ...]}`: one blind signature per paid
+/// month, issued once (`tokens_issued`), without waiting for the debit to settle.
+pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, _now: i64) -> ApiResult {
+    let body = req.json();
+    let checkout = body
+        .get("checkout_id")
+        .and_then(|c| c.as_str())
+        .ok_or_else(|| Response::error(400, "bad_request", "checkout_id required"))?;
+    let blinded: Vec<String> = body
+        .get("blinded")
+        .and_then(|b| b.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    if blinded.is_empty() || blinded.len() > 24 {
+        return Err(Response::error(
+            400,
+            "bad_request",
+            "1 to 24 blinded messages",
+        ));
+    }
+    let r = svc
+        .db
+        .query(
+            "select status, tier, months, tokens_issued from checkouts where id = ?",
+            args![checkout],
+        )
+        .await
+        .map_err(db_err)?;
+    let row = r
+        .first()
+        .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
+    if row.str("status") != "approved" {
+        return Err(Response::error(
+            409,
+            "not_paid",
+            "the checkout is not approved",
+        ));
+    }
+    let months = row.i64("months");
+    let issued = row.i64("tokens_issued");
+    if issued + blinded.len() as i64 > months {
+        return Err(Response::error(
+            409,
+            "already_issued",
+            format!("{issued} of {months} tokens already issued"),
+        ));
+    }
+    let tier = row.str("tier");
+    let (key_id, public) = issuer_for(svc, &tier)?;
+    let sigs: Vec<String> = {
+        let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        let issuer = st
+            .issuer_keys
+            .get(&key_id)
+            .ok_or_else(|| Response::error(500, "internal", "issuer key"))?;
+        let mut out = Vec::new();
+        for b in &blinded {
+            let raw = azlin_proto::b64_decode(b).ok_or_else(|| {
+                Response::error(400, "bad_request", "blinded message is not base64")
+            })?;
+            let sig = issuer
+                .sk
+                .blind_sign(&raw)
+                .map_err(|e| Response::error(400, "bad_request", format!("blind sign: {e}")))?;
+            out.push(azlin_proto::b64(&sig));
+        }
+        out
+    };
+    svc.db
+        .execute(
+            "update checkouts set tokens_issued = tokens_issued + ? where id = ?",
+            args![sigs.len() as i64, checkout],
+        )
+        .await
+        .map_err(db_err)?;
+    Ok(Response::json(
+        200,
+        json!({"tier": tier, "key_id": key_id, "public_key_pem": public, "blind_signatures": sigs}),
+    ))
+}
+
+/// The token message a client signs: `azlin-period-v1:<tier>:<year>:<32 random bytes hex>`.
+pub fn token_message(tier: &str, year: i64, nonce_hex: &str) -> Vec<u8> {
+    format!("azlin-period-v1:{tier}:{year}:{nonce_hex}").into_bytes()
+}
+
+/// `POST /v1/drives/{id}/redeem {"tier", "year", "nonce", "signature", "randomizer"?}`: extends the period
+/// by one month. Only the nonce hash is stored, with the tier.
+pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
+    let drive = drives::load_drive(svc, id).await?;
+    drives::authenticate(svc, id, req, now).await?;
+    let body = req.json();
+    let tier = body
+        .get("tier")
+        .and_then(|t| t.as_str())
+        .unwrap_or("")
+        .to_string();
+    let year = body.get("year").and_then(|y| y.as_i64()).unwrap_or(0);
+    let nonce = body
+        .get("nonce")
+        .and_then(|n| n.as_str())
+        .unwrap_or("")
+        .to_string();
+    let sig = body
+        .get("signature")
+        .and_then(|s| s.as_str())
+        .and_then(azlin_proto::b64_decode)
+        .ok_or_else(|| Response::error(400, "bad_request", "signature"))?;
+    let randomizer: Option<MessageRandomizer> = body
+        .get("randomizer")
+        .and_then(|r| r.as_str())
+        .and_then(azlin_proto::b64_decode)
+        .and_then(|v| <[u8; 32]>::try_from(v).ok())
+        .map(MessageRandomizer);
+    if tier != drive.tier {
+        return Err(Response::error(
+            400,
+            "wrong_tier",
+            "the token is for another tier",
+        ));
+    }
+    let cfg_year = svc.config().year;
+    if year < cfg_year - TOKEN_VALID_YEARS || year > cfg_year {
+        return Err(Response::error(
+            400,
+            "token_expired",
+            "the token's issuer year is not valid",
+        ));
+    }
+    let key_id = format!("{tier}/{year}");
+    let pk_pem: Option<String> = {
+        let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.issuer_keys
+            .get(&key_id)
+            .and_then(|i| i.public_pem().ok())
+    };
+    let pk_pem = match pk_pem {
+        Some(p) => p,
+        None => {
+            let r = svc
+                .db
+                .query(
+                    "select pubkey_pem from issuer_keys where tier = ? and year = ?",
+                    args![tier.clone(), year],
+                )
+                .await
+                .map_err(db_err)?;
+            r.first().map(|r| r.str("pubkey_pem")).ok_or_else(|| {
+                Response::error(
+                    400,
+                    "unknown_issuer",
+                    "no issuer key for that tier and year",
+                )
+            })?
+        }
+    };
+    let pk = Pk::from_pem(&pk_pem).map_err(|e| Response::error(500, "internal", e.to_string()))?;
+    let msg = token_message(&tier, year, &nonce);
+    pk.verify(&Signature(sig), randomizer, &msg)
+        .map_err(|_| Response::error(400, "bad_token", "the token signature does not verify"))?;
+    let nonce_hash = blake3::hash(&msg).to_hex().to_string();
+    let n = svc
+        .db
+        .execute(
+            "insert or ignore into period_tokens(nonce_hash, tier) values(?, ?)",
+            args![nonce_hash, tier.clone()],
+        )
+        .await
+        .map_err(db_err)?;
+    if n == 0 {
+        return Err(Response::error(
+            409,
+            "token_used",
+            "this token was already redeemed",
+        ));
+    }
+    let base = drive.period_until.unwrap_or(now).max(now);
+    let until = base + 30 * 86_400;
+    svc.db
+        .execute(
+            "update drives set period_until = ?, status = 'active' where id = ?",
+            args![until, id],
+        )
+        .await
+        .map_err(db_err)?;
+    svc.db
+        .execute(
+            "update buckets set read_only = 0 where name = ?",
+            args![drive.bucket],
+        )
+        .await
+        .map_err(db_err)?;
+    Ok(Response::json(
+        200,
+        json!({"period_until": azlin_proto::time::rfc3339(until)}),
+    ))
+}
+
+/// The client side (AzDrive, tests): blind a fresh token message for `tier`/`year`.
+pub struct ClientToken {
+    pub nonce_hex: String,
+    pub blinding: BlindingResult,
+}
+
+pub fn client_blind(pk_pem: &str, tier: &str, year: i64) -> Result<(ClientToken, String), String> {
+    let pk = Pk::from_pem(pk_pem).map_err(|e| e.to_string())?;
+    let nonce_hex = azlin_proto::hex(&azlin_proto::random_vec(32));
+    let msg = token_message(tier, year, &nonce_hex);
+    let blinding = pk.blind(&mut DefaultRng, &msg).map_err(|e| e.to_string())?;
+    let blinded_b64 = azlin_proto::b64(&blinding.blind_message);
+    Ok((
+        ClientToken {
+            nonce_hex,
+            blinding,
+        },
+        blinded_b64,
+    ))
+}
+
+/// The client side: unblind a signature into the `(signature, randomizer)` pair to redeem.
+pub fn client_finalize(
+    pk_pem: &str,
+    tier: &str,
+    year: i64,
+    tok: &ClientToken,
+    blind_sig_b64: &str,
+) -> Result<(String, Option<String>), String> {
+    let pk = Pk::from_pem(pk_pem).map_err(|e| e.to_string())?;
+    let blind_sig = BlindSignature(azlin_proto::b64_decode(blind_sig_b64).ok_or("base64")?);
+    let msg = token_message(tier, year, &tok.nonce_hex);
+    let sig = pk
+        .finalize(&blind_sig, &tok.blinding, &msg)
+        .map_err(|e| e.to_string())?;
+    Ok((
+        azlin_proto::b64(&sig.0),
+        tok.blinding.msg_randomizer.map(|r| azlin_proto::b64(&r.0)),
+    ))
+}

@@ -1,0 +1,12 @@
+/target/
+/out/
+/dev/state/
+/.cargo/offline.toml
+*.pid
+*.log
+/workers/*/build/
+/workers/*/node_modules/
+/workers/*/target/
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/corpus/
