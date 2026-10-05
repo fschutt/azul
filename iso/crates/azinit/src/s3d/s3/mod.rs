@@ -102,6 +102,18 @@ impl AzlinS3 {
         inner.map(|r| r.map_err(|e| NodeError::Body(e.to_string())))
     }
 
+    /// Reads and discards up to `cap` bytes of a request body (an early refusal of a PUT).
+    async fn drain(body: Option<StreamingBlob>, cap: usize) {
+        let mut stream = Self::body_stream(body);
+        let mut seen = 0usize;
+        while let Some(Ok(chunk)) = stream.next().await {
+            seen += chunk.len();
+            if seen >= cap {
+                break;
+            }
+        }
+    }
+
     fn quota_precheck(&self, cx: &Ctx, bucket: &str, incoming: u64) -> S3Result<()> {
         let st = self.node.control.get();
         let Some(b) = st.bucket(bucket) else {
@@ -339,7 +351,12 @@ impl S3 for AzlinS3 {
                     "object too large (max 5 TB)",
                 ));
             }
-            self.quota_precheck(&cx, &input.bucket, declared)?;
+            if let Err(e) = self.quota_precheck(&cx, &input.bucket, declared) {
+                // answer after the client has sent (a bounded part of) its body: closing the socket
+                // early makes most clients report a connection error instead of the XML
+                Self::drain(input.body, 16 << 20).await;
+                return Err(e);
+            }
             let body = Self::body_stream(input.body);
             let (chunks, md5, sha, size) = datapath::write_body(&self.node, body, MAX_OBJECT_SIZE)
                 .await
