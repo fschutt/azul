@@ -209,6 +209,15 @@ impl Client {
         rpc::decode(&body).map_err(ClusterError::Decode)
     }
 
+    /// `/rpc/ping`: the peer's readiness, role and release (the upgrade gate, §7.6).
+    pub async fn ping(&self, node: u64) -> Result<rpc::Ping, ClusterError> {
+        let url = self.url(node, "/rpc/ping")?;
+        let body = self
+            .send(self.http.get(url), Duration::from_secs(3))
+            .await?;
+        rpc::decode(&body).map_err(ClusterError::Decode)
+    }
+
     pub async fn put_piece(
         &self,
         node: u64,

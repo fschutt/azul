@@ -65,6 +65,14 @@ impl Unsealed {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ReleaseRow {
+    pub target: String,
+    pub url: String,
+    pub sha256: String,
+    pub sig: String,
+}
+
 pub struct Control {
     pub node_id: i64,
     client: Option<ControlClient>,
@@ -262,6 +270,28 @@ impl Control {
             access_keys,
         };
         *self.state.write().expect("lock") = Arc::new(unsealed);
+    }
+
+    /// The `releases` rows of one version (the node-side upgrade, §7.6); empty without a control plane.
+    pub async fn release_rows(&self, version: &str) -> Result<Vec<ReleaseRow>, ControlError> {
+        let Some(c) = &self.client else {
+            return Ok(Vec::new());
+        };
+        let rows = c
+            .query(
+                "select target, url, sha256, sig from releases where version = ?",
+                args![version],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|r| ReleaseRow {
+                target: r.str("target"),
+                url: r.str("url"),
+                sha256: r.str("sha256"),
+                sig: r.str("sig"),
+            })
+            .collect())
     }
 
     pub async fn poll_once(&self) -> Result<(), ControlError> {

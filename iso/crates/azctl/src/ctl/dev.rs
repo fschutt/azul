@@ -223,6 +223,14 @@ pub fn stop(dir: &Path, what: &str) {
     }
 }
 
+/// The dev environment's release signing key (created on first use), as the nodes' trusted key.
+fn dev_release_pubkeys() -> Vec<String> {
+    super::release::dev_key()
+        .ok()
+        .map(|k| vec![azlin_proto::b64(k.verifying_key().as_bytes())])
+        .unwrap_or_default()
+}
+
 pub fn self_exe() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("azctl"))
 }
@@ -452,6 +460,9 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
                     release_override: (slot + 1 == n)
                         .then(|| opts.canary_release.clone())
                         .flatten(),
+                    release_pubkeys: dev_release_pubkeys(),
+                    upgrade_poll_secs: Some(2),
+                    drain_secs: Some(1),
                     ..Default::default()
                 },
             )
@@ -657,6 +668,9 @@ pub async fn add_block(
                 Some(control_url()),
                 Dev {
                     poll_interval_secs: Some(2),
+                    release_pubkeys: dev_release_pubkeys(),
+                    upgrade_poll_secs: Some(2),
+                    drain_secs: Some(1),
                     ..Default::default()
                 },
             )

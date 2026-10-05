@@ -17,6 +17,7 @@ pub mod s3;
 pub mod smart;
 pub mod status;
 pub mod store;
+pub mod upgrade;
 
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
@@ -707,10 +708,17 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     for d in &dirs {
         std::fs::create_dir_all(d)?;
     }
+    // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
     let release = cfg
         .dev
         .release_override
         .clone()
+        .or_else(|| {
+            cfg!(feature = "dev")
+                .then(|| std::env::var("AZLIN_RELEASE_OVERRIDE").ok())
+                .flatten()
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_else(|| azlin_proto::version().to_string());
     let node_id = cfg.node_id;
     let name = format!("n{node_id}");
@@ -844,6 +852,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(compaction::compaction_loop(node.clone()));
     tokio::spawn(coldexport::export_loop(node.clone()));
     tokio::spawn(remote::reconcile_loop(node.clone()));
+    tokio::spawn(upgrade::run(node.clone()));
     Ok(node)
 }
 

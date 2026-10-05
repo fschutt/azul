@@ -87,6 +87,16 @@ pub struct Dev {
     pub delete_flag_secs: Option<i64>,
     #[serde(default)]
     pub delete_purge_secs: Option<i64>,
+    /// Extra release signing keys this node trusts (base64 Ed25519): the dev environment's key.
+    #[serde(default)]
+    pub release_pubkeys: Vec<String>,
+    /// How often the node looks at `desired_release` (60 s in production, 3 s in dev).
+    #[serde(default)]
+    pub upgrade_poll_secs: Option<u64>,
+    /// How long a node drains before it hands over to the new release (60 s in production: health
+    /// interval + DNS TTL; 2 s in dev).
+    #[serde(default)]
+    pub drain_secs: Option<u64>,
 }
 
 impl NodeToml {

@@ -139,6 +139,48 @@ pub const CATALOGUE: &[Scenario] = &[
         quick: true,
     },
     Scenario {
+        name: "rolling-upgrade",
+        about: "a signed test release rolls out node by node under load (M7): gate, drain, re-exec, soak",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "bad-release",
+        about: "a release with a signature nobody trusts is refused by every node and the rollout stops",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "crashloop",
+        about: "one node killed every 5 s for 45 s under load, then stable: serving throughout, repair converges, no page",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "restart-all",
+        about: "every node killed at once and restarted: the cluster recovers and no acknowledged write is lost",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "sqld-restart",
+        about: "the control plane restarted three times under load: nodes serve from the cache, nothing fails",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "cold-start",
+        about: "a node restarts while the control plane is down: it comes up from control-cache.json",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "quota-exceeded",
+        about: "a 1 MiB bucket: the write that crosses the quota is refused with quota_exceeded, reads and listing go on",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
         name: "clock-skew",
         about: "a node 10 min ahead; a client past SigV4's window",
         needs_proxy: false,
@@ -1090,6 +1132,374 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 Expect {
                     nodes_down: 0,
                     m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "rolling-upgrade" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            let ctl = dev.ctl();
+            let version = format!("v-chaos-{}", azinit::util::now() % 100_000);
+            let cfg = super::super::config::CtlConfig::load().ok();
+            suite
+                .run(
+                    "a test release signed with the dev key is published",
+                    || async {
+                        let cfg = cfg.as_ref().ok_or("no ctl config")?;
+                        super::super::release::publish_test_release(
+                            cfg, "dev", &ctl, &version, false,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        Ok(version.clone())
+                    },
+                )
+                .await;
+            suite
+                .run(
+                    "rollout start: every node reaches the new release, one at a time, 3 s soak",
+                    || async {
+                        super::super::release::rollout(
+                            &ctl,
+                            &version,
+                            None,
+                            false,
+                            true,
+                            Some((90, 3)),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        let st = ctl.statuses().await.map_err(|e| e.to_string())?;
+                        let on: Vec<String> = st
+                            .iter()
+                            .filter(|s| s.release.as_deref() == Some(version.as_str()))
+                            .map(|s| s.node_id.to_string())
+                            .collect();
+                        expect(
+                            on.len() == dev.nodes.len(),
+                            format!("{} of {} nodes on {version}", on.len(), dev.nodes.len()),
+                        )?;
+                        Ok(format!("{} nodes on {version}", on.len()))
+                    },
+                )
+                .await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "bad-release" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(2)).await;
+            let ctl = dev.ctl();
+            let version = format!("v-bad-{}", azinit::util::now() % 100_000);
+            let cfg = super::super::config::CtlConfig::load().ok();
+            let running = azlin_proto::version().to_string();
+            suite
+                .run(
+                    "a release signed with an untrusted key is published",
+                    || async {
+                        let cfg = cfg.as_ref().ok_or("no ctl config")?;
+                        super::super::release::publish_test_release(
+                            cfg, "dev", &ctl, &version, true,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        Ok(version.clone())
+                    },
+                )
+                .await;
+            suite
+                .run(
+                    "rollout start --no-wait, then no node leaves the running release",
+                    || async {
+                        super::super::release::rollout(&ctl, &version, None, false, true, None)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        tokio::time::sleep(Duration::from_secs(15)).await;
+                        let st = ctl.statuses().await.map_err(|e| e.to_string())?;
+                        let moved = st
+                            .iter()
+                            .filter(|s| s.release.as_deref() != Some(running.as_str()))
+                            .count();
+                        expect(moved == 0, format!("{moved} node(s) left {running}"))?;
+                        let errs = ctl
+                            .rows(
+                                "select count(*) as n from node_events where kind = 'upgrade' and lower(level) like 'error%'",
+                                vec![],
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let n: i64 = errs
+                            .first()
+                            .and_then(|r| r.get("n"))
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0);
+                        expect(n >= 1, format!("{n} upgrade error events"))?;
+                        ctl.client
+                            .execute("update nodes set desired_release = null", vec![])
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok(format!("refused on every node, {n} error event(s)"))
+                    },
+                )
+                .await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "crashloop" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            let victim = dev.nodes[dev.nodes.len() - 1].clone();
+            suite
+                .run(
+                    &format!("{} killed and restarted every 5 s for 45 s", victim.name),
+                    || async {
+                        for _ in 0..9 {
+                            dh::kill_node(&victim, true);
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            dh::restart_node(dev, &victim).map_err(|e| e.to_string())?;
+                            tokio::time::sleep(Duration::from_secs(3)).await;
+                        }
+                        Ok("9 restarts".into())
+                    },
+                )
+                .await;
+            tokio::time::sleep(cx.hold(8)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 1,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "restart-all" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            suite
+                .run("every node killed at once, then restarted", || async {
+                    for n in &dev.nodes {
+                        dh::kill_node(n, true);
+                    }
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    for n in &dev.nodes {
+                        dh::restart_node(dev, n).map_err(|e| e.to_string())?;
+                    }
+                    Ok(format!("{} nodes restarted", dev.nodes.len()))
+                })
+                .await;
+            tokio::time::sleep(cx.hold(10)).await;
+            suite
+                .run("the block serves again within 20 s", || async {
+                    for _ in 0..20 {
+                        let r = send(
+                            &cx.target.http,
+                            cx.target.client.list_v2(
+                                (cx.target.now)(),
+                                "chaos/",
+                                None,
+                                1,
+                                None,
+                                None,
+                            ),
+                        )
+                        .await;
+                        if matches!(r, Ok(ref r) if r.0 == 200) {
+                            return Ok("200".into());
+                        }
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    Err("no 200 within 20 s".into())
+                })
+                .await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: dev.nodes.len(),
+                    m,
+                    expect_serving: false,
+                    expect_page: false,
+                    allowed_errors: [
+                        "503",
+                        "put-503",
+                        "get-503",
+                        "head-503",
+                        "list-503",
+                        "delete-503",
+                    ]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "sqld-restart" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            suite
+                .run("sqld stopped and started three times", || async {
+                    for _ in 0..3 {
+                        dh::stop_sqld();
+                        tokio::time::sleep(Duration::from_secs(4)).await;
+                        dh::start_sqld().map_err(|e| e.to_string())?;
+                        tokio::time::sleep(Duration::from_secs(4)).await;
+                    }
+                    Ok("3 restarts".into())
+                })
+                .await;
+            tokio::time::sleep(cx.hold(5)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "cold-start" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            let victim = dev.nodes[1].clone();
+            suite
+                .run(
+                    &format!(
+                        "sqld down, {} restarted: up from control-cache.json",
+                        victim.name
+                    ),
+                    || async {
+                        dh::stop_sqld();
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        dh::kill_node(&victim, true);
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        dh::restart_node(dev, &victim).map_err(|e| e.to_string())?;
+                        for _ in 0..30 {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            let st = dh::admin_json(&victim, "/admin/status").await;
+                            if st.get("ready").and_then(|r| r.as_bool()) == Some(true) {
+                                dh::start_sqld().map_err(|e| e.to_string())?;
+                                return Ok(format!(
+                                    "ready with control plane down (release {})",
+                                    st.get("release").and_then(|r| r.as_str()).unwrap_or("?")
+                                ));
+                            }
+                        }
+                        let _ = dh::start_sqld();
+                        Err("not ready within 30 s".into())
+                    },
+                )
+                .await;
+            tokio::time::sleep(cx.hold(6)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 1,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "quota-exceeded" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(2)).await;
+            let ctl = dev.ctl();
+            let bucket = format!("d-quota-{}", azinit::util::now() % 100_000);
+            suite
+                .run("a bucket with a 1 MiB quota", || async {
+                    let b = ctl
+                        .block_by_name(&dev.block)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    ctl.bucket_create(&bucket, &b, 1024 * 1024, false, 14)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    Ok(bucket.clone())
+                })
+                .await;
+            suite
+                .run(
+                    "600 KiB fits, the next 600 KiB is quota_exceeded, the first object still reads and lists",
+                    || async {
+                        let creds = dev::dev_creds_for(&dev.dev, &bucket, "d_quota")
+                            .map_err(|e| e.to_string())?;
+                        let c = azlin_proto::s3req::S3Client::new(&dev.dev.endpoint, &bucket, &creds);
+                        let body: Vec<u8> = (0..600 * 1024u32).map(|i| (i % 251) as u8).collect();
+                        let r1 = send(&cx.target.http, c.put_object((cx.target.now)(), "a.bin", body.clone(), "", vec![]))
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        expect(r1.0 == 200, format!("first put {}", r1.0))?;
+                        let r2 = send(&cx.target.http, c.put_object((cx.target.now)(), "b.bin", body.clone(), "", vec![]))
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        expect(
+                            r2.0 >= 400 && super::header(&r2.1, "x-azlin-error") == Some("quota_exceeded"),
+                            format!("second put {} {:?}", r2.0, super::header(&r2.1, "x-azlin-error")),
+                        )?;
+                        let r3 = send(&cx.target.http, c.get_object((cx.target.now)(), "a.bin", None, vec![]))
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        expect(r3.0 == 200 && r3.2 == body, format!("get {}", r3.0))?;
+                        let r4 = send(&cx.target.http, c.list_v2((cx.target.now)(), "", None, 10, None, None))
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        expect(r4.0 == 200, format!("list {}", r4.0))?;
+                        Ok(format!("{} then {} quota_exceeded", r1.0, r2.0))
+                    },
+                )
+                .await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
                     ..Default::default()
                 },
             )

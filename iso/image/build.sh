@@ -118,9 +118,9 @@ build_kernel() { # target
 
 cmdline() { # target
   case "$1" in
-    qemu-arm64) echo "console=ttyAMA0 panic=10 loglevel=5 init=/init" ;;
-    cloud-x86)  echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init" ;;
-    sx65)       echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init mitigations=off" ;;
+    qemu-arm64) echo "console=ttyAMA0 panic=10 loglevel=5 init=/init azlin.target=qemu-arm64" ;;
+    cloud-x86)  echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86" ;;
+    sx65)       echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init mitigations=off azlin.target=sx65" ;;
   esac
 }
 

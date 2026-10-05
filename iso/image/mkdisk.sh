@@ -14,7 +14,7 @@ truncate -s 256M "$ESP"
 mformat -i "$ESP" -F -v AZLINESP ::
 mmd -i "$ESP" ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/azlin ::/azlin/slot-a ::/azlin/slot-b
 SX_CMD=""; [ "$TARGET" = sx65 ] && SX_CMD=" mitigations=off"
-sed "s|init=/init|init=/init$SX_CMD|" "$(dirname "$0")/limine.conf" > "$OUT/.limine.conf"
+sed "s|init=/init|init=/init$SX_CMD azlin.target=$TARGET|" "$(dirname "$0")/limine.conf" > "$OUT/.limine.conf"
 mcopy -i "$ESP" "$OUT/.limine.conf" ::/boot/limine/limine.conf
 mcopy -i "$ESP" "$LIMINE/share/limine/limine-bios.sys" ::/boot/limine/
 mcopy -i "$ESP" "$LIMINE/share/limine/BOOTX64.EFI" ::/EFI/BOOT/

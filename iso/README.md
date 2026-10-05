@@ -115,6 +115,22 @@ mounts, logs to kmsg, reads `node.toml` from fw_cfg, the ESP or Hetzner's metada
 the static /32 setup, SNTP, mounts `azlin-data*` XFS disks, kicks the watchdog and supervises `s3d` as
 uid 1000; the power button or SIGTERM drains and powers off.
 
+## Upgrades (M7)
+
+`azctl rollout start v2` sets `desired_release` canary first, one node per block. The node (`azinit
+s3d`) sees it on its next control poll, waits for the gate (every peer ready and not draining, no
+missing piece in the block, its own repair done, rollouts not halted), fetches the release's
+`SHA256SUMS` and signature, verifies them against the compiled-in keys (`AZLIN_RELEASE_PUBKEY`, plus
+`dev.release_pubkeys` in node.toml), downloads its target's kernel (`azlin.target=` on the kernel
+command line), checks the SHA-256, drains for 60 s and hands over: `/run/azlin/next/ready` tells `init`
+to write the kernel into the other ESP slot (`azlin.slot=`), record the pending promotion, load it with
+`kexec_file_load` and kexec. After ten healthy minutes on the new slot `init` makes it the cold-boot
+default (`default_entry` in `limine.conf`); a boot from the old slot with a promotion pending is logged
+as a rollback. `rollout start` waits for each node (`--wait-secs`, `--soak-secs`) before the next;
+`rollout halt` freezes everything, `rollback <version>` points every node back. In process mode the node
+re-executes itself with the new release label instead of kexec, which is what `azctl test chaos
+--scenario rolling-upgrade` (and `bad-release`) exercise.
+
 ## The first SX65 (trial runbook)
 
 One server is enough to boot the image and run the suites against real hardware; a `1+0` block has no

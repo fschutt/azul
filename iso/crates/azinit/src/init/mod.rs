@@ -13,7 +13,8 @@ pub mod power;
 pub mod sntp;
 pub mod supervisor;
 pub mod sys;
-pub mod watchdog;
+pub mod upgrade;
+mod watchdog;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -181,6 +182,7 @@ pub fn main(_args: &[String]) {
         let mut s = supervisor::Supervisor::new(NODE_TOML, &data_dirs);
         s.start();
         sup = Some(s);
+        upgrade::after_boot(node.as_ref().map(|n| n.ports.admin).unwrap_or(9100));
     }
     initlog!(
         "ready: {} data dir(s), s3d {}",
@@ -201,6 +203,15 @@ pub fn main(_args: &[String]) {
         match rx.recv_timeout(timeout.max(Duration::from_millis(100))) {
             Ok(Request::Power(p)) => break p,
             Ok(Request::Child) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(version) = upgrade::pending_handoff() {
+                    match upgrade::stage_and_load(&version) {
+                        Ok(()) => break Power::Kexec,
+                        Err(e) => {
+                            initwarn!("upgrade to {version}: {e}");
+                            upgrade::record_failure(&e);
+                        }
+                    }
+                }
                 for (pid, status) in sys::reap() {
                     if let Some(s) = sup.as_mut() {
                         if s.on_child_exit(pid, status) {

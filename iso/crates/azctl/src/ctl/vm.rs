@@ -59,9 +59,9 @@ impl Target {
     }
     pub fn cmdline(&self) -> &'static str {
         match self {
-            Target::QemuArm64 => "console=ttyAMA0 panic=10 loglevel=5 init=/init",
-            Target::CloudX86 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init",
-            Target::Sx65 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init mitigations=off",
+            Target::QemuArm64 => "console=ttyAMA0 panic=10 loglevel=5 init=/init azlin.target=qemu-arm64 azlin.slot=a",
+            Target::CloudX86 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86 azlin.slot=a",
+            Target::Sx65 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init mitigations=off azlin.target=sx65 azlin.slot=a",
         }
     }
     pub fn qemu(&self) -> &'static str {

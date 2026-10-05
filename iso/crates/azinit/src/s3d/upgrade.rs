@@ -1,0 +1,291 @@
+//! Node-side upgrades (§7.6, §7.7, M7). `azctl rollout start` sets `nodes.desired_release`; this loop
+//! sees it on the next control poll and, when the gate is open (every peer healthy, no missing pieces in
+//! the block, rollouts not halted), fetches the release's `SHA256SUMS` and signature, verifies them
+//! against the compiled-in keys (plus `dev.release_pubkeys`), downloads this target's kernel, checks its
+//! SHA-256, drains, and hands over:
+//!
+//! - under `init` (the image): the kernel and the version go to `/run/azlin/next/`, `ready` is the
+//!   signal; init writes slot B, loads the kernel with `kexec_file_load` and kexecs into it;
+//! - as a plain process (`dev up`): the node re-executes itself with `AZLIN_RELEASE_OVERRIDE` set, which
+//!   is what makes the rolling-upgrade scenario testable without a kernel.
+//!
+//! A failed verification is an error event; the node backs off and the release stays where it was.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use azlin_proto::release;
+use sha2::Digest;
+
+use super::Node;
+use crate::util::now;
+
+pub const NEXT_DIR: &str = "/run/azlin/next";
+
+pub struct Plan {
+    pub version: String,
+    pub kernel: Option<PathBuf>,
+}
+
+fn trusted_pubkeys(node: &Node) -> Vec<String> {
+    let mut v: Vec<String> = option_env!("AZLIN_RELEASE_PUBKEY")
+        .map(|s| {
+            s.split(',')
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.extend(node.cfg.dev.release_pubkeys.iter().cloned());
+    v
+}
+
+pub fn cmdline_value(key: &str) -> Option<String> {
+    let text = std::fs::read_to_string("/proc/cmdline").ok()?;
+    text.split_whitespace()
+        .find_map(|kv| kv.strip_prefix(&format!("{key}=")).map(String::from))
+}
+
+/// The image target (`azlin.target=` on the kernel command line); `None` as a plain process.
+pub fn image_target() -> Option<String> {
+    cmdline_value("azlin.target")
+}
+
+fn under_init() -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::parent_id() == 1
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Every peer answers its ping ready and not draining, the block has no missing piece, and this node's
+/// own repair is done.
+async fn gate(node: &Node) -> Result<(), String> {
+    let st = node.control.get();
+    if node.raft.leader().await.is_none() {
+        return Err("no raft leader".into());
+    }
+    for n in st.snap.nodes.iter().filter(|n| n.id as u64 != node.node_id) {
+        match node.cluster.ping(n.id as u64).await {
+            Ok(p) if p.ready && !p.draining => {}
+            Ok(p) => {
+                return Err(format!(
+                    "{} is {}",
+                    n.name,
+                    if p.draining { "draining" } else { "not ready" }
+                ))
+            }
+            Err(e) => return Err(format!("{} does not answer: {e}", n.name)),
+        }
+    }
+    let missing = node.sm.lock().missing_count(None).unwrap_or(-1);
+    if missing != 0 {
+        return Err(format!("{missing} missing piece(s) in the block"));
+    }
+    if node
+        .repair
+        .bytes_left
+        .load(std::sync::atomic::Ordering::Relaxed)
+        > 0
+    {
+        return Err("own repair still running".into());
+    }
+    Ok(())
+}
+
+async fn fetch(node: &Node, url: &str) -> Result<Vec<u8>, String> {
+    let r = node
+        .http
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("{url}: {e}"))?;
+    if !r.status().is_success() {
+        return Err(format!("{url}: {}", r.status()));
+    }
+    r.bytes()
+        .await
+        .map(|b| b.to_vec())
+        .map_err(|e| e.to_string())
+}
+
+/// Fetches and verifies the release; downloads this target's kernel when running from the image.
+pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
+    let rows = node
+        .control
+        .release_rows(version)
+        .await
+        .map_err(|e| format!("release rows: {e}"))?;
+    let first = rows
+        .first()
+        .ok_or_else(|| format!("no release rows for {version}"))?;
+    let base = first
+        .url
+        .rsplit_once('/')
+        .map(|(b, _)| b.to_string())
+        .ok_or_else(|| format!("bad release url {}", first.url))?;
+    let sums = fetch(node, &format!("{base}/SHA256SUMS")).await?;
+    release::verify_sums(&trusted_pubkeys(node), &sums, &first.sig)
+        .map_err(|e| format!("SHA256SUMS signature: {e}"))?;
+    let entries = release::parse_sums(&String::from_utf8_lossy(&sums));
+    let Some(target) = image_target() else {
+        return Ok(Plan {
+            version: version.to_string(),
+            kernel: None,
+        });
+    };
+    let row = rows
+        .iter()
+        .find(|r| r.target == target)
+        .ok_or_else(|| format!("release {version} has no {target} kernel"))?;
+    let file = row
+        .url
+        .rsplit_once('/')
+        .map(|(_, f)| f.to_string())
+        .unwrap_or_default();
+    let listed = entries
+        .iter()
+        .find(|e| e.file == file)
+        .ok_or_else(|| format!("{file} is not in SHA256SUMS"))?;
+    if listed.sha256 != row.sha256 {
+        return Err(format!("{file}: the release row and SHA256SUMS disagree"));
+    }
+    let bytes = fetch(node, &row.url).await?;
+    let got = azlin_proto::hex(&sha2::Sha256::digest(&bytes));
+    if got != row.sha256 {
+        return Err(format!("{file}: SHA-256 {got} != {}", row.sha256));
+    }
+    std::fs::create_dir_all(NEXT_DIR).map_err(|e| format!("{NEXT_DIR}: {e}"))?;
+    let tmp = PathBuf::from(NEXT_DIR).join("kernel.tmp");
+    let kernel = PathBuf::from(NEXT_DIR).join("kernel");
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &kernel).map_err(|e| e.to_string())?;
+    std::fs::write(PathBuf::from(NEXT_DIR).join("version"), version).map_err(|e| e.to_string())?;
+    Ok(Plan {
+        version: version.to_string(),
+        kernel: Some(kernel),
+    })
+}
+
+async fn drain(node: &Node) {
+    node.draining
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let secs = node
+        .cfg
+        .dev
+        .drain_secs
+        .unwrap_or(if cfg!(feature = "dev") { 2 } else { 60 });
+    log::info!(target: "azlin::upgrade", "draining for {secs} s before the handover");
+    tokio::time::sleep(Duration::from_secs(secs)).await;
+    // in-flight requests finish; the balancer stopped sending new ones after its health pass
+    tokio::time::sleep(Duration::from_secs(2)).await;
+}
+
+/// Under init: leave `ready` and wait to be stopped. As a process: become the new release in place.
+async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
+    let _ = node;
+    if under_init() {
+        let ready = PathBuf::from(NEXT_DIR).join("ready");
+        std::fs::write(&ready, &plan.version).map_err(|e| format!("{}: {e}", ready.display()))?;
+        crate::event!(
+            log::Level::Info,
+            "upgrade",
+            "handing over to init for {}",
+            plan.version
+        );
+        // init stages slot B and kexecs; if it cannot, it leaves `failed` and the loop retries later
+        let failed = PathBuf::from(NEXT_DIR).join("failed");
+        for _ in 0..600 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if failed.exists() {
+                let why = std::fs::read_to_string(&failed).unwrap_or_default();
+                let _ = std::fs::remove_file(&failed);
+                return Err(format!("init could not kexec: {}", why.trim()));
+            }
+        }
+        return Err("init did not take the handover within 10 minutes".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        crate::event!(
+            log::Level::Info,
+            "upgrade",
+            "re-executing as release {} (process mode)",
+            plan.version
+        );
+        let err = std::process::Command::new(exe)
+            .args(std::env::args().skip(1))
+            .env("AZLIN_RELEASE_OVERRIDE", &plan.version)
+            .exec();
+        Err(format!("exec: {err}"))
+    }
+    #[cfg(not(unix))]
+    {
+        Err("in-place re-exec needs a Unix host".into())
+    }
+}
+
+pub async fn run(node: Arc<Node>) {
+    let poll = Duration::from_secs(
+        node.cfg
+            .dev
+            .upgrade_poll_secs
+            .unwrap_or(if cfg!(feature = "dev") { 3 } else { 60 }),
+    );
+    let backoff = if cfg!(feature = "dev") { 20 } else { 600 };
+    let mut failed_at: HashMap<String, i64> = HashMap::new();
+    let mut last_wait: Option<(String, i64)> = None;
+    tokio::time::sleep(poll).await;
+    loop {
+        tokio::time::sleep(poll).await;
+        let want = {
+            let st = node.control.get();
+            if st.config("rollout_halt") == Some("1") {
+                continue;
+            }
+            match st.my_node.as_ref().and_then(|n| n.desired_release.clone()) {
+                Some(v) if v != node.release => v,
+                _ => continue,
+            }
+        };
+        if failed_at.get(&want).is_some_and(|t| now() - t < backoff) {
+            continue;
+        }
+        if let Err(why) = gate(&node).await {
+            let repeat = last_wait
+                .as_ref()
+                .is_some_and(|(w, at)| w == &why && now() - at < 300);
+            if !repeat {
+                log::warn!(target: "azlin::upgrade", "upgrade to {want} waits: {why}");
+                last_wait = Some((why, now()));
+            }
+            continue;
+        }
+        log::info!(target: "azlin::upgrade", "upgrade {} -> {want}: gate open, verifying the release", node.release);
+        let outcome = match prepare(&node, &want).await {
+            Ok(plan) => {
+                drain(&node).await;
+                apply(&node, plan).await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = outcome {
+            crate::event!(
+                log::Level::Error,
+                "upgrade",
+                "upgrade to {want} failed: {e}"
+            );
+            node.draining
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            failed_at.insert(want, now());
+        }
+    }
+}

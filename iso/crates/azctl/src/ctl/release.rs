@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use azlin_proto::release::{self, Manifest, SumEntry};
 use azlin_proto::s3req::S3Client;
@@ -159,18 +160,27 @@ pub struct PublishOpts {
     pub tag: String,
     pub dry_run: bool,
     pub offline: bool,
+    /// The artifacts to publish (default: the local build in `out/`).
+    pub dir: Option<PathBuf>,
+    /// Publish even when the signature does not verify here (the bad-release test only).
+    pub allow_unverified: bool,
 }
 
 /// `release publish v2`: the artifacts, `SHA256SUMS` and the signature to the `azlin-releases` bucket
 /// (our storage, through the release's block) and R2, then the Turso release record per target.
 pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> anyhow::Result<()> {
-    let out = out_dir()?;
+    let out = match &o.dir {
+        Some(d) => d.clone(),
+        None => out_dir()?,
+    };
     let sums_text = std::fs::read_to_string(out.join("SHA256SUMS"))
         .map_err(|_| anyhow::anyhow!("no local build"))?;
     let sig = std::fs::read_to_string(out.join("SHA256SUMS.sig"))
         .map_err(|_| anyhow::anyhow!("not signed: `azctl release sign`"))?;
-    release::verify_sums(&trusted_pubkeys(), sums_text.as_bytes(), &sig)
-        .map_err(|e| anyhow::anyhow!("signature: {e}"))?;
+    if !o.allow_unverified {
+        release::verify_sums(&trusted_pubkeys(), sums_text.as_bytes(), &sig)
+            .map_err(|e| anyhow::anyhow!("signature: {e}"))?;
+    }
     let entries = release::parse_sums(&sums_text);
     let targets: Vec<(String, String)> = vec![
         ("releases".into(), format!("azlin-releases/{}", o.tag)),
@@ -294,6 +304,57 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
         stmts.len()
     );
     Ok(())
+}
+
+/// A release for the upgrade tests: dummy artifacts (a `cloud-x86.bzImage` and an `azinit-x86_64`),
+/// `SHA256SUMS` signed with the dev key (or, with `bad_signature`, with a key nobody trusts), published
+/// to the dev cluster's releases bucket like a real one.
+pub async fn publish_test_release(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    version: &str,
+    bad_signature: bool,
+) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut sums = String::new();
+    for (file, seed) in [("cloud-x86.bzImage", 11u8), ("azinit-x86_64", 23u8)] {
+        let body: Vec<u8> = (0..4096u32).map(|i| (i as u8).wrapping_mul(seed)).collect();
+        std::fs::write(dir.path().join(file), &body)?;
+        sums.push_str(&format!(
+            "{}  {file}\n",
+            azlin_proto::hex(&azlin_proto::sha256(&body))
+        ));
+    }
+    std::fs::write(dir.path().join("SHA256SUMS"), &sums)?;
+    let key = if bad_signature {
+        let mut seed = [0u8; 32];
+        azlin_proto::random_bytes(&mut seed);
+        ed25519_dalek::SigningKey::from_bytes(&seed)
+    } else {
+        dev_key()?
+    };
+    std::fs::write(
+        dir.path().join("SHA256SUMS.sig"),
+        release::sign_sums(&key, sums.as_bytes()),
+    )?;
+    std::fs::write(
+        dir.path().join("manifest.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({"version": version, "test": true}))?,
+    )?;
+    publish(
+        cfg,
+        env,
+        ctl,
+        PublishOpts {
+            tag: version.to_string(),
+            dry_run: false,
+            offline: true,
+            dir: Some(dir.path().to_path_buf()),
+            allow_unverified: bad_signature,
+        },
+    )
+    .await
 }
 
 /// `test release <tag>`: fetch `SHA256SUMS` and the signature of a published release, verify them
@@ -547,12 +608,56 @@ pub async fn rollback(
     Ok(())
 }
 
+/// Waits until `node` reports `version` and ready, then for `soak` healthy seconds (§7.6); `false` on
+/// a timeout or a halt.
+async fn wait_for_node(
+    ctl: &Ctl,
+    node_id: i64,
+    name: &str,
+    version: &str,
+    wait_secs: u64,
+    soak_secs: u64,
+) -> anyhow::Result<bool> {
+    let started = std::time::Instant::now();
+    let mut healthy_since: Option<std::time::Instant> = None;
+    loop {
+        tokio::time::sleep(Duration::from_secs(if soak_secs < 30 { 1 } else { 5 })).await;
+        if halted(ctl).await? {
+            println!("{name}: rollout halted while waiting");
+            return Ok(false);
+        }
+        let st = ctl.statuses().await?;
+        let mine = st.iter().find(|s| s.node_id == node_id);
+        let on_version = mine
+            .map(|s| s.release.as_deref() == Some(version) && s.ready)
+            .unwrap_or(false);
+        if on_version {
+            let since = *healthy_since.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() >= Duration::from_secs(soak_secs) {
+                println!("{name}: on {version} and healthy for {soak_secs} s");
+                return Ok(true);
+            }
+        } else {
+            healthy_since = None;
+        }
+        if started.elapsed() > Duration::from_secs(wait_secs) {
+            println!(
+                "{name}: not on {version} after {wait_secs} s (reports {}); stopping the rollout",
+                mine.and_then(|s| s.release.clone())
+                    .unwrap_or_else(|| "-".into())
+            );
+            return Ok(false);
+        }
+    }
+}
+
 pub async fn rollout(
     ctl: &Ctl,
     version: &str,
     block: Option<&str>,
     dry_run: bool,
     yes: bool,
+    wait: Option<(u64, u64)>,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         !halted(ctl).await?,
@@ -645,10 +750,26 @@ pub async fn rollout(
                 Some(&format!("{} {}: {running} -> {version}", b.name, n.name)),
             )
             .await?;
-            println!("{}/{}: desired_release set to {version}; M7 makes the node download, verify and kexec it (until then: re-provision)", b.name, n.name);
-            // M7 waits here for node_status.release == version and 10 healthy minutes
-            return Ok(());
+            println!(
+                "{}/{}: desired_release set to {version}; the node verifies, drains and kexecs",
+                b.name, n.name
+            );
+            let Some((wait_secs, soak_secs)) = wait else {
+                return Ok(());
+            };
+            if !wait_for_node(ctl, n.id, &n.name, version, wait_secs, soak_secs).await? {
+                ctl.rollout_log(
+                    "ctl",
+                    "rollout-stopped",
+                    Some(&format!("{} {}: did not reach {version}", b.name, n.name)),
+                )
+                .await?;
+                anyhow::bail!("rollout stopped at {}/{}", b.name, n.name);
+            }
         }
     }
+    ctl.rollout_log("ctl", "rollout-done", Some(version))
+        .await?;
+    println!("rollout of {version} complete");
     Ok(())
 }

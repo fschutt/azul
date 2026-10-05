@@ -370,13 +370,23 @@ pub enum VoucherCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum RolloutCmd {
-    /// Set `desired_release` canary first, one node per block, behind the health gate.
+    /// Set `desired_release` canary first, one node per block, behind the health gate; waits for each
+    /// node to come back on the new release and soak before the next one.
     Start {
         version: String,
         #[arg(long)]
         block: Option<String>,
         #[arg(long)]
         dry_run: bool,
+        /// Seconds to wait for a node to report the new release (then the rollout stops).
+        #[arg(long, default_value_t = 1800)]
+        wait_secs: u64,
+        /// Healthy seconds on the new release before the next node (§7.6: 10 minutes).
+        #[arg(long, default_value_t = 600)]
+        soak_secs: u64,
+        /// Set desired_release on the first node only and return at once.
+        #[arg(long)]
+        no_wait: bool,
     },
     /// Freeze every rollout (nodes stop picking up desired_release changes; start refuses to run).
     Halt {
@@ -1774,6 +1784,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             tag,
                             dry_run,
                             offline,
+                            dir: None,
+                            allow_unverified: false,
                         },
                     )
                     .await?;
@@ -1803,7 +1815,20 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     version,
                     block,
                     dry_run,
-                } => release::rollout(&ctl, &version, block.as_deref(), dry_run, yes).await?,
+                    wait_secs,
+                    soak_secs,
+                    no_wait,
+                } => {
+                    release::rollout(
+                        &ctl,
+                        &version,
+                        block.as_deref(),
+                        dry_run,
+                        yes,
+                        (!no_wait).then_some((wait_secs, soak_secs)),
+                    )
+                    .await?
+                }
                 RolloutCmd::Halt { reason } => {
                     release::halt(&ctl, &reason).await?;
                     println!("rollouts halted: {reason}");
