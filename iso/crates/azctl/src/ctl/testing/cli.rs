@@ -161,12 +161,13 @@ pub async fn run(dev: &DevView) -> Suite {
         "key create",
         &["key", "create", "--bucket", &bucket, "--expires", "1d"],
         0,
-        "AZL",
+        "access_key_id=AZ",
     )
     .await;
     if let Some(id) = keyout
         .split_whitespace()
-        .find(|w| w.starts_with("AZL") && w.len() > 8)
+        .find(|w| w.starts_with("access_key_id=AZ"))
+        .map(|w| w.trim_start_matches("access_key_id="))
     {
         let id = id
             .trim_matches(|c: char| !c.is_ascii_alphanumeric())
@@ -335,7 +336,145 @@ pub async fn run(dev: &DevView) -> Suite {
             "voucher", "issue", "--tier", "1TB", "--months", "1", "--count", "2",
         ],
         0,
-        "AZLIN-",
+        "AZ-",
+    )
+    .await;
+    // sites, placement and disks (§7.14)
+    check(
+        &mut s,
+        "site create",
+        &[
+            "site",
+            "create",
+            "--name",
+            "clitest",
+            "--provider",
+            "own",
+            "--location",
+            "rack1",
+            "--target",
+            "generic-x86",
+            "--weight",
+            "10",
+        ],
+        0,
+        "clitest",
+    )
+    .await;
+    check(&mut s, "site list", &["site", "list"], 0, "clitest").await;
+    check(&mut s, "site status", &["site", "status"], 0, "placement").await;
+    check(
+        &mut s,
+        "site set --weight",
+        &["site", "set", "clitest", "--weight", "5"],
+        0,
+        "weight 5",
+    )
+    .await;
+    check(
+        &mut s,
+        "site prefer",
+        &[
+            "site", "prefer", "clitest", "--weight", "7", "--others", "100",
+        ],
+        0,
+        "preferred",
+    )
+    .await;
+    check(
+        &mut s,
+        "node set-site",
+        &[
+            "node",
+            "set-site",
+            &n1,
+            "--site",
+            "clitest",
+            "--target",
+            "cloud-x86",
+        ],
+        0,
+        "clitest",
+    )
+    .await;
+    check(
+        &mut s,
+        "site drain (plan only)",
+        &["site", "drain", "clitest"],
+        0,
+        "plan only",
+    )
+    .await;
+    check(
+        &mut s,
+        "bucket create without --block is refused while every block drains",
+        &["bucket", "create", "--name", "d-placed", "--quota", "1GB"],
+        1,
+        "no block takes",
+    )
+    .await;
+    check(
+        &mut s,
+        "site undrain",
+        &["site", "undrain", "clitest"],
+        0,
+        "again",
+    )
+    .await;
+    check(
+        &mut s,
+        "bucket create without --block picks a block",
+        &["bucket", "create", "--name", "d-placed", "--quota", "1GB"],
+        0,
+        &b1,
+    )
+    .await;
+    check(
+        &mut s,
+        "bucket delete",
+        &["bucket", "delete", "d-placed"],
+        0,
+        "",
+    )
+    .await;
+    check(
+        &mut s,
+        "disk status",
+        &["disk", "status", &n1],
+        0,
+        "azlin-data0",
+    )
+    .await;
+    check(
+        &mut s,
+        "disk rescan (nothing new)",
+        &["disk", "rescan", &n1],
+        0,
+        "no new disks",
+    )
+    .await;
+    check(
+        &mut s,
+        "disk rebalance",
+        &["disk", "rebalance", &n1],
+        0,
+        "rebalancing",
+    )
+    .await;
+    check(
+        &mut s,
+        "disk evacuate of an unknown disk is an error",
+        &["disk", "evacuate", &n1, "azlin-data9"],
+        1,
+        "no disk",
+    )
+    .await;
+    check(
+        &mut s,
+        "node move --dry-run without the node's toml explains itself",
+        &["node", "move", &n1, "2345003", "--dry-run"],
+        1,
+        "node.toml",
     )
     .await;
     check(&mut s, "--version", &["--version"], 0, "azctl").await;

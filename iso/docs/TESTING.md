@@ -22,6 +22,7 @@ recorded in `rollout_log` (`azctl trial report` counts them).
 | `azctl test overflow` | the remote-s3 overflow block against `s3s-fs`, `bucket move` both ways, remote reconciliation | `s3s-fs` |
 | `azctl test warp --duration 5m` | MinIO's warp benchmark | `azctl build fetch --only warp` |
 | `azctl test gui [--account canary]` | AzDrive's AZ_E2E flows against the cluster | `../azul` built |
+| `azctl test client [--iroh]` | the AzDrive client crate (`crates/azlin-client`): signup, put/get/list/delete, CAS, a 23 MiB multipart + parallel-range object, failover to a direct node URL, the iroh round trip (`--iroh`, builds with the feature) against the running environment (`dev up --processes` or `--vms`) | a running environment |
 | `azctl test release v2` | signature and bytes of a published release against the local build, then the suites | a published release |
 
 ## The chaos scenarios
@@ -29,12 +30,13 @@ recorded in `rollout_log` (`azctl trial report` counts them).
 `azctl test chaos --list` is the source of truth. The quick set (`--quick`) runs in about 15 minutes:
 kill-node, kill-leader, pause-leader, corrupt-needle, delete-meta-db, turso-down, turso-stale, disk-enospc,
 disk-removed, clock-skew, two-down, double-fault, mass-delete, tampered-creds, revoked-key, token-down,
-lb-drain, rolling-upgrade, bad-release, crashloop, restart-all, sqld-restart, cold-start, quota-exceeded.
+lb-drain, rolling-upgrade, bad-release, crashloop, restart-all, sqld-restart, cold-start, quota-exceeded,
+disk-hot-add, disk-evacuate.
 
 The long ones (run one at a time, `--scenario`): restart-loop, delete-meta-and-log, partition-leader,
 latency, packet-loss, bandwidth, disk-slow, delete-cooloff, compaction, no-dns (VM mode), upgrade-panic,
 upgrade-hang, mixed-versions, node-replace, secret-rotation, bucket-move-under-load, list-under-churn,
-big-object-kill, multipart-leader-kill, lockdown-under-load.
+big-object-kill, multipart-leader-kill, lockdown-under-load, site-drain.
 
 Every scenario: starts the load generator (random PUT/GET/HEAD/LIST/DELETE/CAS on `chaos/<name>/`, paced
 to 12 MiB/s and 256 MiB total), applies the fault, undoes it, then `finish` checks I1-I9. The `Expect`

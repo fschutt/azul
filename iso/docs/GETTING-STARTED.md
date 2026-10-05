@@ -69,6 +69,7 @@ crates/azlin-proto   types shared with the token server, the Workers and the cli
 crates/azlin-token   the token server logic (native and Worker)
 crates/azinit        the node: init (PID 1), s3d, util
 crates/azctl         the control plane: ctl, the native token server, lb and the fault proxy
+crates/azlin-client  the AzDrive client crate (docs/AZDRIVE-INTEGRATION.md)
 schema/control.sql   the admin plane plus the token server's tables
 image/               Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, limine.conf, provision-rescue.sh
 kernel/              config fragments per target, probes/, initramfs.list

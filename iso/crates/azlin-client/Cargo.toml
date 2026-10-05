@@ -1,0 +1,28 @@
+[package]
+name = "azlin-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "What AzDrive needs from Azlin Storage: signup, credentials, S3 with failover, parallel transfers, CAS; optionally the same requests over iroh"
+
+[dependencies]
+azlin-proto = { path = "../azlin-proto" }
+anyhow = { workspace = true }
+blake3 = { workspace = true }
+bytes = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+http-body-util = { workspace = true }
+iroh = { version = "=1.3.0", default-features = false, features = ["tls-ring"], optional = true }
+
+[features]
+default = []
+iroh = ["dep:iroh"]
+
+[dev-dependencies]
+rand = { workspace = true }

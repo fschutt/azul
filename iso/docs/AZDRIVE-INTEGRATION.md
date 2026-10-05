@@ -1,0 +1,94 @@
+# AzDrive integration: what the client needs, and S3 over iroh
+
+## 1. What AzDrive needs from the server side now
+
+Everything below exists and is exercised by `azctl test e2e` (the AzDrive and metadata-repo profiles)
+and by the client crate `crates/azlin-client` (`azctl test client`). AzDrive links `azlin-client` (or
+copies its 400 lines); it depends only on `azlin-proto`, so the request builder, SigV4 and the credential
+types are the same code the server tests use.
+
+| Need | Where | Client call |
+|---|---|---|
+| Signup: a drive of a tier, first credentials, the endpoint, the direct node URLs, the drive token | `POST /v1/drives` on the token server (Worker in production, `azctl token` or `dev up` locally) | `TokenServer::signup(tier, name) -> DriveBundle` |
+| Credential refresh (12 h credentials, 6 h early refresh, rotating refresh token, reuse detection) | `POST /v1/drives/{id}/refresh` | `TokenServer::refresh(drive_id, drive_token)` |
+| Object I/O with SigV4, path style | the block endpoint (`https://b1.s3.azlin.io`), `http://127.0.0.1:9000` locally | `Bucket::put/get/head/delete/list` |
+| Failover (§7.11): block endpoint, then `x-azlin-alt-endpoints`, then the direct node URLs from the bundle | every response carries `x-azlin-alt-endpoints`; the bundle carries `nodes[].public_url` | `Bucket::send` does it; `alternatives` is the learned list |
+| Metadata repo CAS (§13): `If-None-Match: *` create, `If-Match: <etag>` update, 412 on loss | conditional PUT on the nodes (linearizable through Raft) | `Bucket::put_if(key, data, if_match) -> Option<etag>` |
+| Big files (D16): parallel multipart upload, parallel ranged download | multipart API, `Range` | `Bucket::put` switches to multipart above `2 x part_size`; `get_parallel` |
+| Errors a client can act on | `x-azlin-error` (`turso-stale`, `quota`, `read-only`, `lockdown`, `revoked`, ...), `Retry-After`, `x-amz-request-id` | surfaced in the `anyhow` messages; map them to the §13.9 codes |
+| Lockdown and restore (§18.7) | `POST /v1/drives/{id}/lockdown`, `POST /v1/drives/{id}/restore` | not wrapped yet (two JSON POSTs with the drive token) |
+
+Tests: `crates/azlin-client/tests/vm.rs` (signup → put/get/list/delete, CAS with one winner, a 23 MiB
+object through multipart and parallel ranges, failover to a direct node URL, and the iroh round trip)
+run against whatever `azctl dev up` started: processes, or `--vms` for the QEMU nodes. `azctl test
+client [--iroh]` sets the environment and runs them; `cargo run -p azlin-client --example azdrive` is the
+first-run flow in 20 lines.
+
+## 2. "S3 over iroh"
+
+AzDrive already carries iroh 1.2 (`azul/dll`, `iroh` feature) for AzMeet. The question was whether the
+storage API should also be reachable over iroh, and whether that is faster.
+
+### What it is
+
+The same requests, a different pipe. A node (built with `azinit --features iroh`) binds an iroh endpoint
+whose secret key is the node's Ed25519 identity, so its **endpoint id is the node's `sign_pubkey`** that
+every client already has from the credential refresh's node list; `/admin/status` shows it as `iroh_id`.
+ALPN `azlin/s3/1`. Every bi-directional stream carries one HTTP/1.1 request and its response, the exact
+bytes (SigV4 headers, body) that go over TLS today, served by the same `s3s` service. The client
+(`Transport::Iroh` in `azlin-client`) opens one stream per request with a hyper HTTP/1.1 client on the
+stream. Nothing in the S3 layer, in auth, or in the data path changes; a bug in one transport cannot be
+a different bug in the other.
+
+What iroh adds for free: the client dials a *key*, not an address, so a node that moves (our own rack,
+§7.14) or sits behind NAT (a developer's machine, a home rack) is reachable by hole punching with relay
+fallback; the connection survives the client's address change (laptop from Wi-Fi to LTE); the transport
+is encrypted and authenticated by the node's key without TLS certificates and DNS (D36: when Cloudflare
+is down, a client that knows the node ids still reaches them).
+
+### Is it faster? (head-of-line blocking and saturation)
+
+Short answer: **about the same throughput on a good link, a little better on lossy links, not a reason
+on its own.** The numbers to measure on the SX65 are in §9; the reasoning:
+
+- **Head-of-line blocking.** HTTP/1.1 has one request in flight per connection; AzDrive already opens
+  several connections (the client crate uses a pool and 4 parallel parts/ranges), so there is no
+  request-level HOL blocking today. HTTP/2 on one TCP connection *would* have transport-level HOL
+  blocking (one lost packet stalls every stream); that is what HTTP/3 and QUIC fix: streams are
+  independent, a loss only stalls the stream it hit. Over iroh each request is its own QUIC stream, so
+  the parallel parts of one upload do not wait for each other's retransmissions.
+- **Saturation.** On a clean 1 Gbit/s path both TCP (with several connections) and QUIC fill the link;
+  QUIC costs more CPU per byte (user-space packet handling, less offload: no TSO/GRO for UDP on many
+  systems, though GSO/GRO for UDP exist on Linux and quinn uses them). On the server a saturated 10 Gbit/s
+  uplink is cheaper to serve over TCP+TLS. On a lossy, high-latency path (mobile, a congested home
+  uplink, 1-3 % loss) QUIC's per-stream recovery and BBR keep the pipe fuller than N TCP connections
+  with CUBIC; expect 10-30 % better goodput there, not more.
+- **Latency.** 0-RTT resumption and no separate TLS handshake save one round trip per new connection;
+  AzDrive keeps connections open, so this matters only for the first request after idle.
+- **Relays.** When hole punching fails, iroh relays the traffic through n0's relay (or our own); that is
+  a bandwidth cap and a third party on the path. For bulk data a client should prefer the direct
+  connection (`Connection::paths()` says which one is in use) and fall back to HTTPS otherwise.
+
+So: the HTTPS path stays primary (CDN-friendly, cacheable public links, `aws`/`rclone` compatible, cheap
+to serve at 10 Gbit/s). iroh is worth shipping as an *additional* path for the cases that are not about
+speed: reachability without DNS and certificates, NAT'd nodes (own rack behind a consumer uplink, dev
+machines), connection migration on mobile, and later the device-to-device sync and "reach the data
+through a colleague" features (PLAN D16, D56), which need iroh on the client anyway.
+
+### How to measure
+
+`azctl test client --iroh` runs the round trip. A benchmark is `crates/azlin-client/tests/vm.rs
+big_object_multipart_and_parallel_get` with `Transport::Iroh` versus `Transport::http()` on the same
+23 MiB object; run it against the SX65 from a laptop on a good and on a bad (tethered) connection and
+record MB/s and CPU of `azinit s3d` in §9. Add `tc qdisc ... netem loss 2% delay 40ms` on the laptop for
+the lossy case.
+
+### Status
+
+- `azlin-client`: `Transport::Iroh` behind the `iroh` feature (iroh 1.3; AzDrive is on 1.2, the API
+  used here is the same: `Endpoint::builder().bind()`, `connect(addr, alpn)`, `open_bi`).
+- `azinit`: `s3_serve_iroh` behind the `iroh` feature; `/admin/status.iroh_id`.
+- Not yet: the image build does not enable the feature (binary size and the musl build of `iroh`'s
+  dependency tree are unmeasured); the node list of the credential refresh does not carry the iroh id
+  separately (it is `sign_pubkey`, hex-encoded, which is enough); relay configuration (none: direct only,
+  the node has a public IP) and `AZLIN_IROH_ADDR` for the test; CPU and MB/s numbers.

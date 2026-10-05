@@ -16,6 +16,8 @@ name = "azinit"
 path = "src/main.rs"
 
 [features]
+# "S3 over iroh" (docs/AZDRIVE-INTEGRATION.md): the same HTTP/1.1 requests on iroh streams, ALPN azlin/s3/1.
+iroh = ["dep:iroh"]
 default = []
 # helpers azctl needs from util (MD5 hex, human sizes); no extra dependencies
 host = []
@@ -33,6 +35,7 @@ http-body-util = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 reqwest = { workspace = true }
+iroh = { version = "=1.3.0", default-features = false, features = ["tls-ring"], optional = true }
 s3s = { workspace = true }
 openraft = { workspace = true }
 reed-solomon-simd = { workspace = true }

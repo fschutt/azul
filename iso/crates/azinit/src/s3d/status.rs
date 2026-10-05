@@ -88,6 +88,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "layout": {"k": st.layout().0, "m": st.layout().1},
         "peers": st.snap.nodes.iter().map(|n| json!({"id": n.id, "slot": n.slot, "name": n.name, "cluster_addr": n.cluster_addr, "public_url": n.public_url})).collect::<Vec<_>>(),
         "disks": node.store.disks().iter().map(|d| json!({"label": d.label, "dir": d.dir, "failed": d.failed.load(Ordering::Relaxed), "evacuating": d.evacuating.load(Ordering::Relaxed)})).collect::<Vec<_>>(),
+        "iroh_id": iroh_id(node),
         "disk_used": used,
         "disk_total": total,
         "stored_bytes": bytes,
@@ -543,5 +544,20 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         if let Err(e) = client.execute_many(&stmts).await {
             log::debug!("heartbeat: {e}");
         }
+    }
+}
+
+/// The node's "S3 over iroh" endpoint id: its Ed25519 identity, hex (docs/AZDRIVE-INTEGRATION.md).
+fn iroh_id(node: &Node) -> Option<String> {
+    #[cfg(feature = "iroh")]
+    {
+        return Some(azlin_proto::hex(
+            node.cfg.seed.identity().verifying_key().as_bytes(),
+        ));
+    }
+    #[cfg(not(feature = "iroh"))]
+    {
+        let _ = node;
+        None
     }
 }

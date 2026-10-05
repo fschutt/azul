@@ -5,6 +5,7 @@ members = [
     "crates/azlin-token",
     "crates/azinit",
     "crates/azctl",
+    "crates/azlin-client",
 ]
 # The Workers are built with `worker-build` from their own directories (wasm32); they are excluded so a
 # plain `cargo build` here never needs the wasm target.

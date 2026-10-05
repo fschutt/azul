@@ -216,6 +216,24 @@ pub const CATALOGUE: &[Scenario] = &[
         quick: false,
     },
     Scenario {
+        name: "disk-hot-add",
+        about: "a disk added at runtime is picked up by `disk rescan`, takes new writes and receives pieces from `disk rebalance`",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "disk-evacuate",
+        about: "`disk evacuate` moves every piece off a disk under load; the disk is pulled afterwards and nothing is lost",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "site-drain",
+        about: "a second site is preferred and the first drains: new buckets land on the new site, `site drain --move` moves the old bucket, every object reads back",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
         name: "bucket-move-under-load",
         about: "the test bucket moves to a second block while writes continue: every acknowledged object reads back from the new block",
         needs_proxy: false,
@@ -1897,6 +1915,268 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 },
             )
             .await;
+        }
+        "disk-hot-add" | "disk-evacuate" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(4)).await;
+            let n = dev.nodes[1].clone();
+            let disks = dh::admin_json(&n, "/admin/disks").await;
+            let count = disks["disks"].as_array().map(|a| a.len()).unwrap_or(0);
+            let new_label = format!("azlin-data{count}");
+            let new_dir = std::path::Path::new(&n.dir).join(&new_label);
+            suite
+                .run(
+                    &format!("{} gets {new_label} and `disk rescan` picks it up", n.name),
+                    || async {
+                        std::fs::create_dir_all(&new_dir).map_err(|e| e.to_string())?;
+                        let r = dh::admin_post(&n, "/admin/disks/rescan", json!({})).await?;
+                        expect(r.contains(&new_label), format!("rescan answered {r}"))?;
+                        Ok(r)
+                    },
+                )
+                .await;
+            tokio::time::sleep(cx.hold(6)).await;
+            suite
+                .run("new writes land on the new disk", || async {
+                    let v = dh::admin_json(&n, "/admin/disks").await;
+                    let used = v["disks"]
+                        .as_array()
+                        .and_then(|a| a.iter().find(|d| d["label"] == new_label))
+                        .and_then(|d| d["used"].as_u64())
+                        .unwrap_or(0);
+                    expect(used > 0, format!("{new_label} used {used}"))?;
+                    Ok(format!("{used} bytes"))
+                })
+                .await;
+            if name == "disk-hot-add" {
+                suite
+                    .run("`disk rebalance` evens the disks out", || async {
+                        dh::admin_post(&n, "/admin/disks/rebalance", json!({})).await?;
+                        for _ in 0..60 {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            let v = dh::admin_json(&n, "/admin/disks").await;
+                            if !v["rebalancing"].as_bool().unwrap_or(true) {
+                                let r = &v["last_rebalance"];
+                                expect(r["state"] == "done", format!("rebalance {}", r))?;
+                                return Ok(format!(
+                                    "{} pieces moved",
+                                    r["moved"].as_u64().unwrap_or(0)
+                                ));
+                            }
+                        }
+                        Err("rebalance still running after 2 min".into())
+                    })
+                    .await;
+            } else {
+                let victim = "azlin-data0".to_string();
+                suite
+                    .run(
+                        &format!("`disk evacuate {victim}` finishes under load"),
+                        || async {
+                            dh::admin_post(&n, "/admin/disks/evacuate", json!({"label": victim}))
+                                .await?;
+                            for _ in 0..90 {
+                                tokio::time::sleep(Duration::from_secs(2)).await;
+                                let v = dh::admin_json(&n, "/admin/disks").await;
+                                let ev = v["evacuations"]
+                                    .as_array()
+                                    .and_then(|a| a.iter().find(|e| e["label"] == victim))
+                                    .cloned()
+                                    .unwrap_or_default();
+                                match ev["state"].as_str() {
+                                    Some("done") => {
+                                        let listed = v["disks"]
+                                            .as_array()
+                                            .map(|a| a.iter().any(|d| d["label"] == victim))
+                                            .unwrap_or(true);
+                                        expect(!listed, "evacuated disk still listed".into())?;
+                                        return Ok(format!(
+                                            "{} pieces, {} bytes",
+                                            ev["moved"], ev["bytes"]
+                                        ));
+                                    }
+                                    Some("error") => return Err(format!("{ev}")),
+                                    _ => {}
+                                }
+                            }
+                            Err("evacuation not done after 3 min".into())
+                        },
+                    )
+                    .await;
+                suite
+                    .run("the disk is pulled (directory renamed away)", || async {
+                        let dir = std::path::Path::new(&n.dir).join(&victim);
+                        std::fs::rename(&dir, dir.with_extension("pulled"))
+                            .map_err(|e| e.to_string())?;
+                        Ok("pulled".into())
+                    })
+                    .await;
+                tokio::time::sleep(cx.hold(6)).await;
+            }
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    expect_serving: true,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "site-drain" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(4)).await;
+            let ctl = dev.ctl();
+            let layout = format!("{}+{}", dev.k, dev.m);
+            let sites_mod = super::super::sites::sites;
+            suite
+                .run(
+                    "sites hetzner (the first block) and own (a second block) exist",
+                    || async {
+                        super::super::sites::create(
+                            &ctl,
+                            "hetzner",
+                            "hetzner-robot",
+                            Some("fsn1"),
+                            "sx65",
+                            100,
+                            None,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        super::super::sites::create(
+                            &ctl,
+                            "own",
+                            "own",
+                            Some("rack1"),
+                            "generic-x86",
+                            100,
+                            None,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        for n in &dev.nodes {
+                            super::super::sites::node_set_site(
+                                &ctl,
+                                &n.name,
+                                Some("hetzner"),
+                                None,
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        }
+                        let added = dev::add_block("b2", &layout, "local", None)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        for n in &added {
+                            super::super::sites::node_set_site(&ctl, &n.name, Some("own"), None)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                        }
+                        Ok(format!(
+                            "{} sites, b2 with {} nodes",
+                            sites_mod(&ctl).await.map(|s| s.len()).unwrap_or(0),
+                            added.len()
+                        ))
+                    },
+                )
+                .await;
+            let ops = super::super::ops::Ops::new(Default::default(), dev::DEV_ENV.into()).ok();
+            suite
+                .run(
+                    "`site prefer own`: a new bucket is placed on b2",
+                    || async {
+                        let ops = ops.as_ref().ok_or("ops")?;
+                        super::super::sites::prefer(&ctl, "own", 200, 50)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        tokio::time::sleep(Duration::from_secs(12)).await; // a heartbeat from b2
+                        let b = super::super::sites::pick_block(ops, None)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        expect(b.name == "b2", format!("placement picked {}", b.name))?;
+                        Ok("b2".into())
+                    },
+                )
+                .await;
+            suite
+                .run(
+                    "`site drain hetzner --move` moves the test bucket while writes continue",
+                    || async {
+                        let ops = ops.as_ref().ok_or("ops")?;
+                        super::super::sites::drain(ops, "hetzner", true, false, true)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let b = ctl
+                            .buckets(None)
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .into_iter()
+                            .find(|b| b.name == cx.target.bucket)
+                            .ok_or("bucket row")?;
+                        let b2 = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
+                        expect(b.block_id == b2.id, "bucket not on b2".into())?;
+                        Ok("moved".into())
+                    },
+                )
+                .await;
+            tokio::time::sleep(cx.hold(4)).await;
+            let ledger = load.stop().await;
+            suite
+                .run("every acknowledged object reads back from b2", || async {
+                    let d = dev::load_dev().map_err(|e| e.to_string())?;
+                    let b2 = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
+                    let creds = dev::dev_creds_for(&d, &cx.target.bucket, "d_moved")
+                        .map_err(|e| e.to_string())?;
+                    let c =
+                        azlin_proto::s3req::S3Client::new(&b2.endpoint, &cx.target.bucket, &creds);
+                    let writes: Vec<(String, [u8; 32])> = ledger
+                        .writes
+                        .lock()
+                        .map_err(|_| "ledger lock")?
+                        .iter()
+                        .map(|(k, r)| (k.clone(), r.blake3))
+                        .collect();
+                    let deleted = ledger.deleted.lock().map_err(|_| "ledger lock")?.clone();
+                    let mut bad = Vec::new();
+                    for (k, h) in &writes {
+                        if deleted.contains(k) {
+                            continue;
+                        }
+                        let r = send(
+                            &cx.target.http,
+                            c.get_object((cx.target.now)(), k, None, vec![]),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        if r.0 != 200 || blake3::hash(&r.2).as_bytes() != h {
+                            bad.push(format!("{k}: {}", r.0));
+                        }
+                    }
+                    expect(bad.is_empty(), format!("{bad:?}"))?;
+                    Ok(format!("{} objects", writes.len()))
+                })
+                .await;
+            suite
+                .run(
+                    "`site status` shows hetzner draining with no bucket left",
+                    || async {
+                        let ops = ops.as_ref().ok_or("ops")?;
+                        let t = super::super::sites::status_text(ops)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        expect(
+                            t.contains("DRAINING") && t.contains("0 bucket(s) still here"),
+                            t.clone(),
+                        )?;
+                        Ok("drained".into())
+                    },
+                )
+                .await;
+            let _ = &cx.res;
         }
         "bucket-move-under-load" => {
             let load = cx.load(name);

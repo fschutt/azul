@@ -958,6 +958,12 @@ pub enum TestCmd {
         #[arg(long)]
         no_up: bool,
     },
+    /// The AzDrive client crate (`crates/azlin-client`) against the running environment (processes or `dev up --vms`).
+    Client {
+        /// Also run the "S3 over iroh" test (needs `azinit` and the crate built with the `iroh` feature).
+        #[arg(long)]
+        iroh: bool,
+    },
     /// Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button.
     Kernel {
         /// cloud-x86, sx65, qemu-arm64 or all (default: every kernel present in out/).
@@ -1783,6 +1789,38 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 if started_here {
                     dev::down(true).await?;
                 }
+                return Ok(code);
+            }
+            TestCmd::Client { iroh } => {
+                let d = dev::load_dev().map_err(|_| {
+                    anyhow::anyhow!(
+                        "no running environment: `azctl dev up --processes` (or `--vms`) first"
+                    )
+                })?;
+                let iso = build::iso_dir()?;
+                let mut cmd = std::process::Command::new("cargo");
+                cmd.current_dir(&iso)
+                    .args(["test", "-p", "azlin-client"])
+                    .env("AZLIN_TOKEN_URL", &d.token_url)
+                    .env("CARGO_INCREMENTAL", "0");
+                if iroh {
+                    cmd.args(["--features", "iroh"]);
+                    // the first node's iroh id is its Ed25519 identity (sign_pubkey), reported by /admin/status
+                    let ops = ops::Ops::new(cfg.clone(), dev::DEV_ENV.into())?;
+                    if let Some(n) = ops.ctl.nodes(None).await?.first() {
+                        if let Ok(st) = ops.admin_get(n, "/admin/status").await {
+                            let v: serde_json::Value =
+                                serde_json::from_str(&st).unwrap_or_default();
+                            if let Some(id) = v["iroh_id"].as_str() {
+                                cmd.env("AZLIN_IROH_NODE", id);
+                            }
+                        }
+                    }
+                }
+                cmd.args(["--", "--ignored", "--nocapture", "--test-threads", "2"]);
+                let st = cmd.status()?;
+                let code = if st.success() { 0 } else { 1 };
+                record_suite("test-client", if iroh { "iroh" } else { "http" }, code).await;
                 return Ok(code);
             }
             TestCmd::Cli { no_up } => {

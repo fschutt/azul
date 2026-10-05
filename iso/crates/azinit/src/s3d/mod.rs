@@ -864,6 +864,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let handler: Arc<dyn RpcHandler> = node.clone();
     tokio::spawn(cluster::serve(cluster_listener, Some(server_tls), handler));
     tokio::spawn(s3_serve(node.clone(), s3_listener));
+    #[cfg(feature = "iroh")]
+    tokio::spawn(s3_serve_iroh(node.clone()));
     tokio::spawn(status::serve(node.clone(), admin_listener));
 
     // membership: every node of the block is a voter (§4.4)
@@ -986,12 +988,60 @@ impl s3s::route::S3Route for HealthRoute {
     }
 }
 
-async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
+fn s3_service(node: &Arc<Node>) -> s3s::service::S3Service {
     let mut b = s3s::service::S3ServiceBuilder::new(s3::AzlinS3 { node: node.clone() });
     b.set_auth(s3::auth::Auth { node: node.clone() });
     b.set_access(s3::auth::Auth { node: node.clone() });
     b.set_route(HealthRoute { node: node.clone() });
-    let service = b.build();
+    b.build()
+}
+
+/// "S3 over iroh" (docs/AZDRIVE-INTEGRATION.md): the node's Ed25519 identity is its iroh endpoint id;
+/// every bi-directional stream carries one HTTP/1.1 request, served by the same S3 service. Streams
+/// are independent QUIC streams, so parallel requests never wait for each other.
+#[cfg(feature = "iroh")]
+async fn s3_serve_iroh(node: Arc<Node>) {
+    pub const IROH_ALPN: &[u8] = b"azlin/s3/1";
+    let sk = iroh::SecretKey::from_bytes(&node.cfg.seed.identity().to_bytes());
+    let ep = match iroh::Endpoint::builder()
+        .secret_key(sk)
+        .alpns(vec![IROH_ALPN.to_vec()])
+        .bind()
+        .await
+    {
+        Ok(ep) => ep,
+        Err(e) => {
+            log::error!(target: "azlin::iroh", "iroh endpoint: {e}");
+            return;
+        }
+    };
+    log::warn!(target: "azlin::iroh", "S3 over iroh: endpoint id {}", ep.id());
+    let service = s3_service(&node);
+    while let Some(incoming) = ep.accept().await {
+        let service = service.clone();
+        tokio::spawn(async move {
+            let Ok(conn) = incoming.await else { return };
+            loop {
+                let Ok((send, recv)) = conn.accept_bi().await else {
+                    break;
+                };
+                let service = service.clone();
+                tokio::spawn(async move {
+                    let io = hyper_util::rt::TokioIo::new(tokio::io::join(recv, send));
+                    if let Err(e) = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(io, service)
+                        .await
+                    {
+                        log::debug!("iroh stream: {e}");
+                    }
+                });
+            }
+        });
+    }
+}
+
+async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
+    let service = s3_service(&node);
     loop {
         let (stream, _peer) = match listener.accept().await {
             Ok(x) => x,

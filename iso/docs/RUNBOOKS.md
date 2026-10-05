@@ -83,28 +83,73 @@ azctl node replace n3 <new-server> [--cancel-old]
 rows and the newcomer refills its pieces from its peers. It is network-bound (a full SX65 takes about a
 week at 1 Gbit/s), so for a *planned* move prefer the next runbook.
 
-## Moving a node to another server or rack (planned)
+## Sites: where servers stand (§7.14)
 
-Data disks are self-describing (volume files with per-needle chunk id and BLAKE3; `meta.db` and the Raft
-log on the first disk); the identity is only in `node.toml` on the ESP. So:
+```sh
+azctl site create --name hetzner-fsn1 --provider hetzner-robot --location fsn1 --target sx65
+azctl site create --name own-rack1 --provider own --location "Berlin, rack 1" --target generic-x86
+azctl site list | site status                  # nodes, blocks, buckets and fill per site; where new buckets go
+azctl node provision <server> --block b3 --slot 0 --site own-rack1    # the site's image, the site on the row
+azctl node set-site n2 --site hetzner-fsn1 --target sx65             # for nodes provisioned before sites existed
+```
 
-1. `azctl node drain n3` (503 with alternative endpoints; the balancer drops it after its health pass).
-2. Stop the node (`azctl node reset n3 --hard` into the rescue system, or the power button).
-3. Move the disks, or copy them from rescue system to rescue system over the private network, keeping the
-   labels `azlin-data0..N`.
-4. Boot the new server with the *same* node.toml (same node id and slot): `node provision` with
-   `--image-url` and the stored toml, with `mkfs` skipped for the data disks (`provision-rescue.sh`
-   keeps disks whose label already matches).
-5. The node catches up from the Raft log; repair only fetches the chunks written while it was away.
+Each site carries the image its hardware boots: a different rack needs a different image, so build and
+publish that target (`azctl build --kernels --images --target generic-x86`, `release publish`) before
+provisioning there. A block never spans sites.
 
-The block serves degraded within `m` for the duration. With the 2+1 trial block that is a single-failure
+## Migrating from Hetzner to our own rack without downtime (§7.14)
+
+1. Register the rack (`site create ... --provider own --target <image>`), publish the image for it,
+   `block create` the new blocks and `node provision ... --site own-rack1` their servers. The new blocks
+   serve like any other; `azctl status` shows them.
+2. `azctl site prefer own-rack1`: new buckets land there (`site status` shows the placement table;
+   `bucket create` without `--block` follows it).
+3. `azctl site drain hetzner-fsn1` prints the plan: which buckets move where. `--move` runs the moves
+   (`bucket move`: copy, switch, `PermanentRedirect` from the old block; clients follow at their next
+   credential refresh). Writes continue throughout.
+4. After 7 days `azctl site drain hetzner-fsn1 --finish` deletes the old copies; `site status` shows
+   "0 bucket(s) still here"; cancel the servers.
+
+The reverse (back to Hetzner, or to a second rack) is the same four steps with the names swapped.
+
+## Moving a node to another server (planned, with its disks)
+
+The node's identity is `node.toml` (kept under `~/.config/azlin/nodes/` by `node provision`) and its row;
+the data disks carry everything else (volumes, `meta.db`, the Raft log on the first disk) and are
+self-describing by label.
+
+```sh
+azctl node move n3 <new-server> --keep-data [--site own-rack1] [--data-disk /dev/sdb ...] [--cancel-old]
+```
+
+`node move` drains n3, boots the new server into the rescue system, writes the image and n3's own
+node.toml with the new addresses, keeps every disk that already has an `azlin-data*` label (`KEEP_DATA=1`
+in `provision-rescue.sh`), updates the row and waits for `/health`. Move the disks physically between
+steps (the command waits for SSH on the new server), or copy them rescue system to rescue system with
+`dd` keeping the labels. The node catches up from the Raft log; repair fetches what was written while it
+was away. Without `--keep-data` the disks are formatted and the slot refills from the peers (network-bound,
+about a week per SX65 at 1 Gbit/s); that is `node replace` with the same identity.
+
+The block serves degraded within `m` for the duration: with the 2+1 trial block it is a single-failure
 window; with 4+2 it is routine.
 
-## Adding disks
+## Adding a disk, swapping a disk (§7.14)
 
-At Hetzner, order additional drives as a hardware change (you cannot ship your own). In the rescue
-system: `mkfs.xfs -L azlin-data4 /dev/sde`, then reboot (`azctl node reset n3`). `init` mounts disks by
-label and `s3d` spreads new volumes over every disk. Disks are discovered at boot, not hot-added.
+```sh
+# add: a new azlin-data<N> filesystem (Hetzner hardware change, or our own drive in our rack)
+mkfs.xfs -L azlin-data4 /dev/sde              # in the rescue system, or on a live node via `node rescue`
+azctl disk rescan n3                           # init mounts it; s3d takes new writes on it at once
+azctl disk rebalance n3                        # spreads the old pieces until every disk is within 5 % of the mean
+azctl disk status n3
+
+# swap: evacuate first, pull afterwards
+azctl disk evacuate n3 azlin-data1             # pieces move to the other disks; redundancy never drops
+azctl disk status n3                           # "evacuation azlin-data1: running (..)" then "evacuated, can be pulled"
+# pull the drive, insert the new one, mkfs.xfs -L azlin-data1, `disk rescan`, `disk rebalance`
+```
+
+A disk that fails before its evacuation ends is the dead-disk case: repair rebuilds the missing pieces
+from the peers (`azctl repair b1`).
 
 ## Moving a bucket (§7.10)
 

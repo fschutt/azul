@@ -21,6 +21,7 @@ Everything under `iso/` is the storage node, the operator CLI, the token server 
 | [docs/COMMANDS.md](docs/COMMANDS.md) | every `azctl` command with every flag (generated from `--help`) |
 | [docs/RUNBOOKS.md](docs/RUNBOOKS.md) | daily operation, secrets, the first SX65, adding a block, a dead server, moving a node or a bucket, adding disks, overflow, DSA, a hacked user, trial exit, outages |
 | [docs/RELEASES.md](docs/RELEASES.md) | build, sign, publish and roll out a release; what the node and `init` do; rollback |
+| [docs/AZDRIVE-INTEGRATION.md](docs/AZDRIVE-INTEGRATION.md) | what AzDrive needs (the `azlin-client` crate and its tests), "S3 over iroh" and whether it is faster |
 | [docs/TESTING.md](docs/TESTING.md) | every test suite, the chaos catalogue, reading a failure, the manual CI workflows |
 | [PLAN.md](PLAN.md) | the design (decisions D1-D60, §1-§18), with the deviation table in §17 |
 | [NEXT.md](NEXT.md) | what is left and what is known to be red |
@@ -78,6 +79,7 @@ azctl status | logs | report | disks | repair | capacity | trace | reports | wat
 azctl secrets ...                                       the age-encrypted secrets repo (D26)
 azctl block order | node provision|reset|rescue|replace | hetzner | lb | dns   Hetzner and Cloudflare (--dry-run prints the calls)
 azctl release | rollout | rollback                      releases and upgrades (docs/RELEASES.md)
+azctl site | disk | node move|set-site                     sites, placement, draining, disks at runtime (§7.14)
 azctl bucket move | overflow | incident | link | voucher | verify | trial report
 azctl dev up|down|status|logs                           the local environment (§10)
 azctl test e2e|chaos|sim|cli|kernel|providers|differential|s3tests|overflow|warp|gui|release
@@ -135,6 +137,7 @@ crates/azlin-proto   types shared with the token server and the Workers: control
 crates/azlin-token   the token server logic (native and Worker)
 crates/azinit        the node: init (PID 1), s3d (control, store, ec, meta, raft, cluster, s3, repair, status), util
 crates/azctl         the control plane: ctl, the native token server, lb and the fault proxy (dev)
+crates/azlin-client  what AzDrive links: signup, credentials, S3 with failover, CAS, parallel transfers, iroh transport
 schema/control.sql   the admin plane (§4.6) plus the token server's tables
 image/               Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, limine.conf, provision-rescue.sh
 kernel/              config fragments per target, probes/, initramfs.list
