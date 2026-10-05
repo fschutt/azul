@@ -1,0 +1,124 @@
+//! Shutdown requests: the power button over evdev (Hetzner Cloud's "shutdown" is an ACPI press, QEMU's
+//! `system_powerdown` too; gpio-keys on arm64 virt), and the signals PID 1 receives (SIGTERM, SIGINT
+//! from ctrl-alt-del, SIGUSR1 for a reboot, SIGUSR2 for kexec, SIGCHLD for reaping).
+
+#![allow(unsafe_code)]
+
+use std::io::Read;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::Sender;
+
+use super::sys::Power;
+use crate::initlog;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Request {
+    Power(Power),
+    Child,
+}
+
+static LAST_SIGNAL: AtomicI32 = AtomicI32::new(0);
+static mut PIPE_W: libc::c_int = -1;
+
+extern "C" fn on_signal(sig: libc::c_int) {
+    LAST_SIGNAL.store(sig, Ordering::SeqCst);
+    let b = sig as u8;
+    unsafe {
+        if PIPE_W >= 0 {
+            libc::write(PIPE_W, &b as *const u8 as *const libc::c_void, 1);
+        }
+    }
+}
+
+/// Installs the handlers and forwards every signal as a `Request` on the channel.
+pub fn install_signals(tx: Sender<Request>) {
+    let mut fds = [0 as libc::c_int; 2];
+    unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) != 0 {
+            return;
+        }
+        PIPE_W = fds[1];
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
+        sa.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut sa.sa_mask);
+        for sig in [
+            libc::SIGTERM,
+            libc::SIGINT,
+            libc::SIGUSR1,
+            libc::SIGUSR2,
+            libc::SIGCHLD,
+            libc::SIGHUP,
+        ] {
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
+        // ctrl-alt-del reaches init as SIGINT instead of rebooting at once
+        libc::reboot(libc::LINUX_REBOOT_CMD_CAD_OFF);
+    }
+    let read_fd = fds[0];
+    std::thread::Builder::new()
+        .name("signals".into())
+        .spawn(move || {
+            use std::os::unix::io::FromRawFd;
+            let mut f = unsafe { std::fs::File::from_raw_fd(read_fd) };
+            let mut buf = [0u8; 64];
+            loop {
+                match f.read(&mut buf) {
+                    Ok(n) if n > 0 => {
+                        for &b in &buf[..n] {
+                            let req = match b as libc::c_int {
+                                libc::SIGCHLD => Request::Child,
+                                libc::SIGINT | libc::SIGUSR1 => Request::Power(Power::Reboot),
+                                libc::SIGUSR2 => Request::Power(Power::Kexec),
+                                _ => Request::Power(Power::Off),
+                            };
+                            let _ = tx.send(req);
+                        }
+                    }
+                    Ok(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(50))
+                    }
+                    Err(_) => return,
+                }
+            }
+        })
+        .ok();
+}
+
+const EV_KEY: u16 = 1;
+const KEY_POWER: u16 = 116;
+
+/// Watches every `/dev/input/event*` for a power-button press.
+pub fn watch_power_button(tx: Sender<Request>) {
+    let Ok(dir) = std::fs::read_dir("/dev/input") else {
+        return;
+    };
+    for e in dir.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.starts_with("event") {
+            continue;
+        }
+        let Ok(mut f) = std::fs::File::open(e.path()) else {
+            continue;
+        };
+        let tx = tx.clone();
+        initlog!("power button: watching /dev/input/{name}");
+        std::thread::Builder::new()
+            .name(format!("evdev-{name}"))
+            .spawn(move || {
+                // struct input_event: timeval (16 bytes on 64-bit), type u16, code u16, value i32
+                let mut buf = [0u8; 24];
+                while f.read_exact(&mut buf).is_ok() {
+                    let typ = u16::from_ne_bytes([buf[16], buf[17]]);
+                    let code = u16::from_ne_bytes([buf[18], buf[19]]);
+                    let value = i32::from_ne_bytes([buf[20], buf[21], buf[22], buf[23]]);
+                    if typ == EV_KEY && code == KEY_POWER && value == 1 {
+                        initlog!("power button pressed");
+                        let _ = tx.send(Request::Power(Power::Off));
+                    }
+                }
+            })
+            .ok();
+    }
+}

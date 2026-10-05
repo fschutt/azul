@@ -107,10 +107,11 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(1800))
         .build()?;
-    for i in INPUTS
-        .iter()
-        .filter(|i| only.map(|o| o == i.name).unwrap_or(true))
-    {
+    let wanted = |name: &str| {
+        only.map(|o| o.split(',').any(|x| x.trim() == name))
+            .unwrap_or(true)
+    };
+    for i in INPUTS.iter().filter(|i| wanted(i.name)) {
         let p = dir.join(i.file);
         if p.exists() && sha256_file(&p)? == i.sha256 {
             println!("{:<8} {:<10} cached   {}", i.name, i.version, p.display());
@@ -135,7 +136,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
     }
     // vendored crates
     let vendor = dir.join("vendor");
-    if only.map(|o| o == "crates").unwrap_or(true) {
+    if wanted("crates") {
         println!("crates   vendoring into {}", vendor.display());
         let st = Command::new("cargo")
             .args(["vendor", "--locked", "--versioned-dirs"])
@@ -144,7 +145,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
             .status()?;
         anyhow::ensure!(st.success(), "cargo vendor failed");
     }
-    if only.map(|o| o == "image").unwrap_or(true) {
+    if wanted("image") {
         if let Some(rt) = container_runtime() {
             let oci = dir.join("debian-build-image.tar");
             if !oci.exists() {

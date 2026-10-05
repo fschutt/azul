@@ -109,6 +109,10 @@ build_kernel() { # target
   [ "$missing" = 0 ] || exit 1
   make -C "$src" O="$obj" ARCH="$arch" ${cross:+CROSS_COMPILE=$cross} -j"$(nproc)" "$image_name" > "$obj/build.log" 2>&1 || { tail -50 "$obj/build.log"; exit 1; }
   cp "$obj/arch/$arch/boot/$image_name" "$image_out"
+  # for `azctl test kernel` (the config as specified) and `azctl build check-inputs --cves` (which files
+  # are compiled in)
+  cp "$obj/.config" "$OUT/$target.config"
+  (cd "$obj" && find . -name '*.o' -not -path './scripts/*' -not -path './tools/*' | sed 's|^\./||; s|\.o$|.c|' | sort) > "$OUT/$target.files.txt"
   log "wrote $image_out ($(du -h "$image_out" | cut -f1))"
 }
 

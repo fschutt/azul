@@ -224,10 +224,22 @@ async fn finish(cx: &Ctx, suite: &mut Suite, load: LoadGen, exp: Expect) {
     invariants::check_all(&cx.target, &cx.dev, &ledger, &exp, &cx.res, suite).await;
 }
 
+/// Scenarios that edit a node's files directly; in VM mode the disks are inside the guest.
+pub const LOCAL_DISK_ONLY: &[&str] = &["corrupt-needle", "delete-meta-db", "delete-meta-and-log"];
+
 pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
     let mut suite = Suite::new(&format!("chaos/{name}"));
     let dev = &cx.dev;
     let m = dev.m as usize;
+    if dev.dev.mode == "vms" && LOCAL_DISK_ONLY.contains(&name) {
+        suite
+            .run(
+                "skipped in VM mode (the files live inside the guest)",
+                || async { Ok("skipped".into()) },
+            )
+            .await;
+        return suite;
+    }
     match name {
         "kill-node" | "kill-leader" => {
             let load = cx.load(name);
@@ -1142,6 +1154,9 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "delete-cooloff" => {
             delete_cooloff(cx, &mut suite).await;
         }
+        "no-dns" => {
+            no_dns(cx, &mut suite).await;
+        }
         "compaction" => {
             compaction(cx, &mut suite).await;
         }
@@ -1526,6 +1541,127 @@ async fn compaction(cx: &Ctx, suite: &mut Suite) {
             expect_serving: true,
             allow_integrity: false,
             allowed_errors: vec!["put-503".into(), "SlowDown".into()],
+        },
+        &cx.res,
+        suite,
+    )
+    .await;
+}
+
+/// §7.11 without DNS: the block hostname does not resolve (layer 1 gone); the credential refresh's node
+/// list carries URLs and IPs (layer 3), and every node answers a request addressed by IP (layer 4).
+async fn no_dns(cx: &Ctx, suite: &mut Suite) {
+    let dev = &cx.dev;
+    let unresolvable = "http://b1.azlin-dns-test.invalid:9000";
+    let c_bad = cx.target.for_node(unresolvable);
+    suite
+        .run(
+            "the block name is unresolvable: the endpoint fails with a connection error",
+            || async {
+                match send(
+                    &cx.target.http,
+                    c_bad.head_object((cx.target.now)(), "chaos/none"),
+                )
+                .await
+                {
+                    Ok(r) => Err(format!("unexpected answer {}", r.0)),
+                    Err(e) => Ok(format!(
+                        "connection error: {}",
+                        super::truncate(&e.to_string(), 60)
+                    )),
+                }
+            },
+        )
+        .await;
+    let token_url = cx.target.token_url.clone();
+    let mut node_urls: Vec<(String, String)> = Vec::new();
+    suite
+        .run(
+            "the credential refresh lists every node with URL and IPv4 (layer 3)",
+            || async {
+                let token_url = token_url.ok_or("no token server")?;
+                let r = cx
+                    .target
+                    .http
+                    .post(format!("{token_url}/v1/drives"))
+                    .json(&json!({"tier": "100GB"}))
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let v: serde_json::Value = r.json().await.map_err(|e| e.to_string())?;
+                let nodes = v["nodes"].as_array().cloned().unwrap_or_default();
+                expect(
+                    nodes.len() == dev.nodes.len(),
+                    format!("{} nodes listed, {} expected", nodes.len(), dev.nodes.len()),
+                )?;
+                for n in &nodes {
+                    let url = n["url"].as_str().unwrap_or("").to_string();
+                    let ip = n["ipv4"].as_str().unwrap_or("").to_string();
+                    expect(
+                        !url.is_empty() && !ip.is_empty(),
+                        format!("node without url/ip: {n}"),
+                    )?;
+                    node_urls.push((url, ip));
+                }
+                let failover = v["failover"].as_array().map(|a| a.len()).unwrap_or(0);
+                expect(
+                    failover == dev.nodes.len(),
+                    format!("failover list has {failover} entries"),
+                )?;
+                Ok(format!("{} nodes with IPs", node_urls.len()))
+            },
+        )
+        .await;
+    suite
+        .run(
+            "every node serves a signed request addressed by IP (layer 4)",
+            || async {
+                let key = "chaos/no-dns.txt";
+                let r = send(
+                    &cx.target.http,
+                    cx.target.client.put_object(
+                        (cx.target.now)(),
+                        key,
+                        b"via ip".to_vec(),
+                        "",
+                        vec![],
+                    ),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                expect(r.0 == 200, format!("put through the balancer: {}", r.0))?;
+                let mut served = 0;
+                for (url, ip) in &node_urls {
+                    let port = url.rsplit(':').next().unwrap_or("9000");
+                    let c = cx.target.for_node(&format!("http://{ip}:{port}"));
+                    let r = send(
+                        &cx.target.http,
+                        c.get_object((cx.target.now)(), key, None, vec![]),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    expect(
+                        r.0 == 200 && r.2 == b"via ip",
+                        format!("{ip}:{port}: {}", r.0),
+                    )?;
+                    served += 1;
+                }
+                Ok(format!("{served} nodes answered by IP"))
+            },
+        )
+        .await;
+    let ledger = Arc::new(super::load::Ledger::default());
+    invariants::check_all(
+        &cx.target,
+        &cx.dev,
+        &ledger,
+        &Expect {
+            nodes_down: 0,
+            m: cx.dev.m as usize,
+            expect_page: false,
+            expect_serving: true,
+            allow_integrity: false,
+            allowed_errors: vec![],
         },
         &cx.res,
         suite,

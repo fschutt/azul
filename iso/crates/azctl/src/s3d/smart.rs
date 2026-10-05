@@ -91,7 +91,7 @@ fn ata_smart(dev: &File, feature: u8, data: Option<&mut [u8; 512]>) -> Option<[u
     };
     // SAFETY: `hdr` and every buffer it points to live for the duration of the call; the kernel only
     // writes within `dxfer_len` and `mx_sb_len`.
-    let rc = unsafe { libc::ioctl(dev.as_raw_fd(), SG_IO, &mut hdr as *mut SgIoHdr) };
+    let rc = unsafe { libc::ioctl(dev.as_raw_fd(), SG_IO as _, &mut hdr as *mut SgIoHdr) };
     if rc != 0 || hdr.host_status != 0 {
         return None;
     }

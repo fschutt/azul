@@ -23,6 +23,9 @@ pub const LB_ADMIN_PORT: u16 = 9090;
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DevJson {
     pub mode: String,
+    /// VM mode: the kernel target.
+    #[serde(default)]
+    pub target: Option<String>,
     pub nodes: Vec<DevNode>,
     pub layout: String,
     pub block: String,
@@ -43,6 +46,12 @@ pub struct DevJson {
     /// The release the last node reports when `dev up --canary-release` set one.
     #[serde(default)]
     pub canary_release: Option<String>,
+    #[serde(default = "two")]
+    pub disks_per_node: u32,
+}
+
+fn two() -> u32 {
+    2
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -253,6 +262,8 @@ pub struct UpOpts {
     /// The last node reports this release (canary routing, D53): test drives list it first, normal
     /// drives last.
     pub canary_release: Option<String>,
+    /// VM mode: the kernel target (`cloud-x86` on x86 hosts, `qemu-arm64` on Apple silicon).
+    pub target: Option<String>,
 }
 
 /// The dev environment's own keychain-free secrets: everything is throwaway and lives in the state dir.
@@ -290,10 +301,21 @@ fn dev_secret_env(dir: &Path) {
 }
 
 pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        opts.processes,
-        "only --processes is available until M1 adds the VM mode"
-    );
+    let vm_target = if opts.processes {
+        None
+    } else {
+        let t = match &opts.target {
+            Some(t) => super::vm::Target::parse(t)?,
+            None => super::vm::Target::native(),
+        };
+        t.kernel()?;
+        anyhow::ensure!(
+            super::vm::qemu_available(&t),
+            "{} not found: install QEMU (brew install qemu / apt install qemu-system)",
+            t.qemu()
+        );
+        Some(t)
+    };
     let dir = state_dir();
     std::fs::create_dir_all(&dir)?;
     if dev_json_path().exists() {
@@ -365,20 +387,36 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         let proxy_port = opts.fault_proxy.then_some(PROXY_BASE_PORT + slot as u16);
         // Peers reach this node through the proxy listener; the node itself binds the real port.
         let advertised_cluster = proxy_port.unwrap_or(ports.cluster);
+        // VMs: peers and the control plane are host ports seen from the guest at 10.0.2.2
+        let (cluster_addr, ctl_url, node_ports, node_dirs) = if vm_target.is_some() {
+            (
+                format!("{}:{advertised_cluster}", super::vm::SLIRP_HOST),
+                control_url().replace("127.0.0.1", super::vm::SLIRP_HOST),
+                Ports::default(),
+                vec![],
+            )
+        } else {
+            (
+                format!("127.0.0.1:{advertised_cluster}"),
+                control_url(),
+                ports.clone(),
+                data_dirs,
+            )
+        };
         let (node, mut toml) = ctl
             .node_add(
                 &block,
                 &box_key,
                 slot,
                 &name,
-                &format!("127.0.0.1:{advertised_cluster}"),
+                &cluster_addr,
                 &format!("http://127.0.0.1:{}", ports.s3),
                 Some("127.0.0.1"),
                 None,
                 None,
-                ports.clone(),
-                data_dirs,
-                Some(control_url()),
+                node_ports,
+                node_dirs,
+                Some(ctl_url),
                 Dev {
                     poll_interval_secs: Some(2),
                     release_override: (slot + 1 == n)
@@ -388,7 +426,11 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
                 },
             )
             .await?;
-        toml.bind = Some("127.0.0.1".into());
+        if vm_target.is_none() {
+            toml.bind = Some("127.0.0.1".into());
+        } else {
+            toml.ntp = vec![];
+        }
         std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
         nodes.push(DevNode {
             id: node.id,
@@ -414,7 +456,12 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
 
     let token_url = format!("http://127.0.0.1:{TOKEN_PORT}");
     let mut dev = DevJson {
-        mode: "processes".into(),
+        mode: if vm_target.is_some() {
+            "vms".into()
+        } else {
+            "processes".into()
+        },
+        target: vm_target.as_ref().map(|t| t.name().to_string()),
         nodes: nodes.clone(),
         layout: opts.layout.clone(),
         block: "b1".into(),
@@ -431,6 +478,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
             .fault_proxy
             .then(|| format!("127.0.0.1:{PROXY_ADMIN_PORT}")),
         canary_release: opts.canary_release.clone(),
+        disks_per_node: opts.disks_per_node.max(1),
     };
 
     // 3. the fault proxy, then the nodes
@@ -464,7 +512,8 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     let mut ok = true;
     for nd in &nodes {
         let url = format!("http://127.0.0.1:{}/health", nd.admin);
-        if wait_http(&url, Duration::from_secs(90)).await {
+        let boot = Duration::from_secs(if vm_target.is_some() { 600 } else { 90 });
+        if wait_http(&url, boot).await {
             println!("{}: healthy (s3 :{}, admin :{})", nd.name, nd.s3, nd.admin);
         } else {
             println!(
@@ -533,6 +582,9 @@ pub fn spawn_sqld(dir: &Path) -> anyhow::Result<()> {
 /// Starts one node's `s3d` process with the arguments `up` used.
 pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     let ndir = PathBuf::from(&nd.dir);
+    if dev.mode == "vms" {
+        return spawn_vm(dev, nd);
+    }
     let mut cmd = Command::new(self_exe());
     cmd.arg("s3d")
         .arg("--node-toml")
@@ -544,6 +596,31 @@ pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     }
     cmd.args(&dev.extra_node_args);
     cmd.env("AZLIN_TEST_HOOKS", "1");
+    spawn(&ndir, "s3d", cmd).map(|_| ())
+}
+
+/// One node as a QEMU VM: the pid file `s3d.pid` holds QEMU's pid, so kill / stop / restart work the
+/// same way as in process mode (a kill is a crash of the whole machine).
+pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
+    let ndir = PathBuf::from(&nd.dir);
+    let target = super::vm::Target::parse(dev.target.as_deref().unwrap_or("cloud-x86"))?;
+    let mut disks = Vec::new();
+    for i in 0..dev.disks_per_node.max(1) {
+        let img = ndir.join(format!("disk{i}.img"));
+        super::vm::prepare_disk(i, &img)?;
+        disks.push(img);
+    }
+    let spec = super::vm::VmSpec {
+        target,
+        dir: ndir.clone(),
+        node_toml: ndir.join("node.toml"),
+        disks,
+        forwards: vec![(nd.s3, 9000), (nd.cluster, 7000), (nd.admin, 9100)],
+        memory_mb: 1024,
+        cpus: 2,
+        monitor: ndir.join("monitor.sock"),
+    };
+    let cmd = super::vm::command(&spec)?;
     spawn(&ndir, "s3d", cmd).map(|_| ())
 }
 

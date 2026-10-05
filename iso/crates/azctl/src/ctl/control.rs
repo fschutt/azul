@@ -12,9 +12,10 @@ use azlin_proto::{args, b64};
 
 use super::config::{secret_name, CtlConfig};
 use super::keychain;
-use crate::s3d::control::{row_block, row_bucket, row_node, row_status};
+use crate::s3d::control::{row_block, row_bucket, row_node};
 use crate::util::http::{control_client, ControlClient};
 use crate::util::now;
+use azlin_proto::control::rows::row_status;
 
 pub const SCHEMA_SQL: &str = include_str!("../../../../schema/control.sql");
 

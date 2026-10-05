@@ -701,8 +701,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let node_id = cfg.node_id;
     let name = format!("n{node_id}");
 
-    // control plane
-    let control_url = if cfg!(feature = "dev") {
+    // control plane: the compiled-in URL (a release build always has one); node.toml's `control_url`
+    // counts in dev builds and in test builds without a compiled-in URL (the VM suites, X12)
+    let control_url = if cfg!(feature = "dev") || CONTROL_URL.is_none() {
         cfg.control_url
             .clone()
             .or_else(|| CONTROL_URL.map(String::from))

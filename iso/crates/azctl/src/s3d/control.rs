@@ -371,7 +371,7 @@ impl Control {
     }
 }
 
-pub use azlin_proto::control::rows::{row_block, row_bucket, row_node, row_status};
+pub use azlin_proto::control::rows::{row_block, row_bucket, row_node};
 
 /// Decodes a base64 secret of exactly 32 bytes.
 pub fn secret32(b64: &str) -> Option<[u8; 32]> {

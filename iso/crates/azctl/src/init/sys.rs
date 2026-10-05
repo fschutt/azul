@@ -1,0 +1,190 @@
+//! Thin, checked wrappers over the system calls init needs (mount, reboot, ioctl, sysctl). Every
+//! function returns a `Result`; nothing here panics.
+
+#![allow(unsafe_code)]
+
+use std::ffi::CString;
+use std::io;
+
+pub fn errno() -> io::Error {
+    io::Error::last_os_error()
+}
+
+fn cstr(s: &str) -> io::Result<CString> {
+    CString::new(s).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in string"))
+}
+
+pub fn mount(
+    src: &str,
+    target: &str,
+    fstype: &str,
+    flags: libc::c_ulong,
+    data: &str,
+) -> io::Result<()> {
+    let (s, t, f, d) = (cstr(src)?, cstr(target)?, cstr(fstype)?, cstr(data)?);
+    let r = unsafe {
+        libc::mount(
+            s.as_ptr(),
+            t.as_ptr(),
+            f.as_ptr(),
+            flags,
+            d.as_ptr() as *const libc::c_void,
+        )
+    };
+    if r != 0 {
+        return Err(errno());
+    }
+    Ok(())
+}
+
+pub fn umount(target: &str) -> io::Result<()> {
+    let t = cstr(target)?;
+    let r = unsafe { libc::umount2(t.as_ptr(), libc::MNT_DETACH) };
+    if r != 0 {
+        return Err(errno());
+    }
+    Ok(())
+}
+
+pub fn sync() {
+    unsafe { libc::sync() };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    Off,
+    Reboot,
+    Kexec,
+}
+
+/// Never returns on success.
+pub fn reboot(what: Power) -> io::Result<()> {
+    sync();
+    let cmd = match what {
+        Power::Off => libc::LINUX_REBOOT_CMD_POWER_OFF,
+        Power::Reboot => libc::LINUX_REBOOT_CMD_RESTART,
+        Power::Kexec => libc::LINUX_REBOOT_CMD_KEXEC,
+    };
+    let r = unsafe { libc::reboot(cmd) };
+    if r != 0 {
+        return Err(errno());
+    }
+    Ok(())
+}
+
+/// `echo value > /proc/sys/<key with dots as slashes>`.
+pub fn sysctl(key: &str, value: &str) -> io::Result<()> {
+    std::fs::write(format!("/proc/sys/{}", key.replace('.', "/")), value)
+}
+
+pub fn write_file(path: &str, value: &str) -> io::Result<()> {
+    std::fs::write(path, value)
+}
+
+pub fn set_hostname(name: &str) -> io::Result<()> {
+    let r = unsafe { libc::sethostname(name.as_ptr() as *const libc::c_char, name.len()) };
+    if r != 0 {
+        return Err(errno());
+    }
+    Ok(())
+}
+
+pub fn chown(path: &str, uid: u32, gid: u32) -> io::Result<()> {
+    let p = cstr(path)?;
+    let r = unsafe { libc::chown(p.as_ptr(), uid, gid) };
+    if r != 0 {
+        return Err(errno());
+    }
+    Ok(())
+}
+
+pub fn set_time(unix: i64) -> io::Result<()> {
+    let ts = libc::timespec {
+        tv_sec: unix as _,
+        tv_nsec: 0,
+    };
+    let r = unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) };
+    if r != 0 {
+        return Err(errno());
+    }
+    Ok(())
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Reaps every exited child without blocking; returns the (pid, status) pairs.
+pub fn reap() -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    loop {
+        let mut status: libc::c_int = 0;
+        let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+        if pid <= 0 {
+            break;
+        }
+        out.push((pid, status));
+    }
+    out
+}
+
+pub fn kill(pid: i32, sig: libc::c_int) {
+    unsafe {
+        libc::kill(pid, sig);
+    }
+}
+
+/// A raw AF_INET socket for interface ioctls.
+pub struct IoctlSock(pub libc::c_int);
+
+impl IoctlSock {
+    pub fn new(family: libc::c_int) -> io::Result<IoctlSock> {
+        let fd = unsafe { libc::socket(family, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+        if fd < 0 {
+            return Err(errno());
+        }
+        Ok(IoctlSock(fd))
+    }
+    pub fn call<T>(&self, req: libc::c_ulong, arg: &mut T) -> io::Result<()> {
+        let r = unsafe { libc::ioctl(self.0, req as _, arg as *mut T) };
+        if r < 0 {
+            return Err(errno());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for IoctlSock {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.0);
+        }
+    }
+}
+
+pub fn ifreq(name: &str) -> libc::ifreq {
+    let mut req: libc::ifreq = unsafe { std::mem::zeroed() };
+    for (i, b) in name.bytes().take(libc::IFNAMSIZ - 1).enumerate() {
+        req.ifr_name[i] = b as libc::c_char;
+    }
+    req
+}
+
+pub fn sockaddr_in(addr: std::net::Ipv4Addr) -> libc::sockaddr {
+    let mut sin: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+    sin.sin_family = libc::AF_INET as libc::sa_family_t;
+    sin.sin_addr = libc::in_addr {
+        s_addr: u32::from(addr).to_be(),
+    };
+    unsafe { std::mem::transmute::<libc::sockaddr_in, libc::sockaddr>(sin) }
+}
+
+/// Keep the process alive forever (the last resort when nothing else can run).
+pub fn sleep_forever() -> ! {
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
+}

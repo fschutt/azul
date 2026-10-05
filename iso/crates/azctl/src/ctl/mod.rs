@@ -5,9 +5,11 @@ pub mod build;
 pub mod config;
 pub mod control;
 pub mod dev;
+pub mod inputs;
 pub mod keychain;
 pub mod ops;
 pub mod testing;
+pub mod vm;
 
 use clap::{Parser, Subcommand};
 
@@ -320,6 +322,9 @@ pub enum DevCmd {
         /// The last node reports this release (canary routing, D53).
         #[arg(long)]
         canary_release: Option<String>,
+        /// VM mode: the kernel target (cloud-x86, sx65, qemu-arm64).
+        #[arg(long)]
+        target: Option<String>,
     },
     Down {
         #[arg(long)]
@@ -390,6 +395,14 @@ pub enum TestCmd {
         #[arg(long)]
         keep: bool,
     },
+    /// Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button.
+    Kernel {
+        /// cloud-x86, sx65, qemu-arm64 or all (default: every kernel present in out/).
+        #[arg(long)]
+        target: Vec<String>,
+        #[arg(long)]
+        keep: bool,
+    },
     /// The deterministic simulation (turmoil): replication and the data path under seeded faults.
     Sim {
         #[arg(long, default_value_t = 20)]
@@ -412,12 +425,26 @@ pub enum TestCmd {
 pub enum BuildCmd {
     /// Download every pinned input into the cache (vendored crates, kernel, Limine, Zig, sqld, Debian).
     Fetch {
+        /// Comma-separated input names (kernel, limine, zig, sqld, crates, image, s3s-fs, minio, warp).
         #[arg(long)]
         only: Option<String>,
         /// Also mirror the cache into the build-cache bucket.
         #[arg(long)]
         sync: bool,
     },
+    /// Newer kernel of the pinned series, kernel CVEs in compiled files, other pinned inputs (§8.4).
+    CheckInputs {
+        #[arg(long)]
+        kernel: bool,
+        #[arg(long)]
+        cves: bool,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download and verify a kernel release and rewrite the pin everywhere (the daily job's PR).
+    BumpKernel { version: Option<String> },
 }
 
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
@@ -715,6 +742,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 disks_per_node,
                 fault_proxy,
                 canary_release,
+                target,
             } => {
                 dev::up(dev::UpOpts {
                     processes: processes || !vms,
@@ -726,6 +754,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     extra_node_args: vec![],
                     fault_proxy,
                     canary_release,
+                    target,
                 })
                 .await?;
             }
@@ -778,6 +807,32 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 })
                 .await;
             }
+            TestCmd::Kernel { target, keep } => {
+                let all = ["cloud-x86", "sx65", "qemu-arm64"];
+                let wanted: Vec<String> = if target.is_empty() || target.iter().any(|t| t == "all")
+                {
+                    all.iter()
+                        .map(|t| t.to_string())
+                        .filter(|t| {
+                            target.iter().any(|x| x == "all")
+                                || testing::kernel::Target::parse(t)
+                                    .and_then(|t| t.kernel())
+                                    .is_ok()
+                        })
+                        .collect()
+                } else {
+                    target
+                };
+                anyhow::ensure!(
+                    !wanted.is_empty(),
+                    "no kernel in iso/out/: `azctl build --kernels` or download the CI artifact"
+                );
+                let mut suites = Vec::new();
+                for t in wanted {
+                    suites.push(testing::kernel::boot_test(vm::Target::parse(&t)?, keep).await);
+                }
+                return Ok(testing::summary(&suites));
+            }
             TestCmd::Sim {
                 seeds,
                 start_seed,
@@ -816,6 +871,21 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             target,
         } => match cmd {
             Some(BuildCmd::Fetch { only, sync }) => build::fetch(only.as_deref(), sync).await?,
+            Some(BuildCmd::CheckInputs {
+                kernel,
+                cves,
+                all,
+                json,
+            }) => {
+                return inputs::check(inputs::CheckOpts {
+                    kernel,
+                    cves,
+                    all,
+                    json,
+                })
+                .await;
+            }
+            Some(BuildCmd::BumpKernel { version }) => inputs::bump_kernel(version).await?,
             None => {
                 build::build(build::BuildOpts {
                     all,
@@ -948,11 +1018,10 @@ async fn test_e2e(
     keep: bool,
     only: Vec<String>,
 ) -> anyhow::Result<i32> {
-    anyhow::ensure!(processes, "only --processes exists until M1");
     let started_here = !no_up && !dev::dev_json_path().exists();
     if started_here {
         dev::up(dev::UpOpts {
-            processes: true,
+            processes,
             nodes: 0,
             layout: "2+1".into(),
             no_token: false,
@@ -961,6 +1030,7 @@ async fn test_e2e(
             extra_node_args: vec![],
             fault_proxy: false,
             canary_release: Some("v99.0.0".into()),
+            target: None,
         })
         .await?;
     }
@@ -1039,11 +1109,10 @@ struct ChaosOpts {
 
 async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
     use testing::chaos;
-    anyhow::ensure!(o.processes, "only --processes exists until M1");
     let started_here = !o.no_up && !dev::dev_json_path().exists();
     if started_here {
         dev::up(dev::UpOpts {
-            processes: true,
+            processes: o.processes,
             nodes: 0,
             layout: o.layout.clone(),
             no_token: false,
@@ -1052,6 +1121,7 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
             extra_node_args: vec![],
             fault_proxy: o.fault_proxy,
             canary_release: None,
+            target: None,
         })
         .await?;
     }
