@@ -260,6 +260,9 @@ pub enum DevCmd {
         fast_raft: bool,
         #[arg(long, default_value_t = 2)]
         disks_per_node: u32,
+        /// Route cluster traffic through the fault proxy (`azctl proxy`) for partition tests.
+        #[arg(long)]
+        fault_proxy: bool,
     },
     Down {
         #[arg(long)]
@@ -291,6 +294,44 @@ pub enum TestCmd {
         /// Only these suites (azdrive, metadata, multipart, token, aws, rclone).
         #[arg(long)]
         only: Vec<String>,
+    },
+    /// The fault catalogue of §16.4 under load, each scenario ending with the invariant table.
+    Chaos {
+        #[arg(long)]
+        processes: bool,
+        #[arg(long)]
+        vms: bool,
+        /// One scenario by name (see --list).
+        #[arg(long)]
+        scenario: Option<String>,
+        #[arg(long)]
+        list: bool,
+        /// Let the nemesis pick scenarios for --minutes with --seed.
+        #[arg(long)]
+        random: bool,
+        #[arg(long, default_value_t = 10)]
+        minutes: u64,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Replay the schedule of this seed (same as --random --seed).
+        #[arg(long)]
+        replay: Option<u64>,
+        /// The quick subset with short holds (CI).
+        #[arg(long)]
+        quick: bool,
+        #[arg(long, default_value = "2+1")]
+        layout: String,
+        /// VM mode without DNS (M1).
+        #[arg(long)]
+        no_dns: bool,
+        /// Start the environment with the fault proxy (partition, latency, loss scenarios).
+        #[arg(long)]
+        fault_proxy: bool,
+        /// Run against an already running environment (no up/down).
+        #[arg(long)]
+        no_up: bool,
+        #[arg(long)]
+        keep: bool,
     },
 }
 
@@ -599,6 +640,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 no_token,
                 fast_raft,
                 disks_per_node,
+                fault_proxy,
             } => {
                 dev::up(dev::UpOpts {
                     processes: processes || !vms,
@@ -608,6 +650,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     fast_raft,
                     disks_per_node,
                     extra_node_args: vec![],
+                    fault_proxy,
                 })
                 .await?;
             }
@@ -624,6 +667,41 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 only,
             } => {
                 return test_e2e(processes || !vms, no_up, keep, only).await;
+            }
+            TestCmd::Chaos {
+                processes,
+                vms,
+                scenario,
+                list,
+                random,
+                minutes,
+                seed,
+                replay,
+                quick,
+                layout,
+                no_dns,
+                fault_proxy,
+                no_up,
+                keep,
+            } => {
+                if list {
+                    testing::chaos::list();
+                    return Ok(0);
+                }
+                anyhow::ensure!(!no_dns, "--no-dns needs the VM mode (M1)");
+                return test_chaos(ChaosOpts {
+                    processes: processes || !vms,
+                    scenario,
+                    random: random || replay.is_some(),
+                    minutes,
+                    seed: replay.unwrap_or(seed),
+                    quick,
+                    layout,
+                    fault_proxy,
+                    no_up,
+                    keep,
+                })
+                .await;
             }
         },
         Cmd::Build {
@@ -711,34 +789,12 @@ async fn test_e2e(
             fast_raft: true,
             disks_per_node: 2,
             extra_node_args: vec![],
+            fault_proxy: false,
         })
         .await?;
     }
     let d = dev::load_dev()?;
-    let creds = dev::dev_creds(&d, &d.test_bucket, "d_e2e", azlin_proto::creds::Perms::Rw)?;
-    let t = testing::Target {
-        endpoint: d.endpoint.clone(),
-        nodes: d
-            .nodes
-            .iter()
-            .map(|n| format!("http://127.0.0.1:{}", n.s3))
-            .collect(),
-        bucket: d.test_bucket.clone(),
-        client: azlin_proto::s3req::S3Client::new(&d.endpoint, &d.test_bucket, &creds),
-        http: testing::http_client(),
-        now: crate::util::now,
-        token_url: Some(d.token_url.clone()),
-        admin: d
-            .nodes
-            .iter()
-            .map(|n| {
-                (
-                    format!("http://127.0.0.1:{}", n.admin),
-                    n.admin_token.clone(),
-                )
-            })
-            .collect(),
-    };
+    let t = dev_target(&d, "d_e2e")?;
     let want = |name: &str| only.is_empty() || only.iter().any(|o| o == name);
     let mut suites = Vec::new();
     println!("== e2e against {} ({} nodes)", t.endpoint, t.nodes.len());
@@ -764,6 +820,120 @@ async fn test_e2e(
     }
     let code = testing::summary(&suites);
     if started_here && !keep {
+        dev::down(true).await?;
+    }
+    Ok(code)
+}
+
+/// A test target for the running dev environment, with rw credentials under `drive`.
+fn dev_target(d: &dev::DevJson, drive: &str) -> anyhow::Result<testing::Target> {
+    let creds = dev::dev_creds(d, &d.test_bucket, drive, azlin_proto::creds::Perms::Rw)?;
+    Ok(testing::Target {
+        endpoint: d.endpoint.clone(),
+        nodes: d
+            .nodes
+            .iter()
+            .map(|n| format!("http://127.0.0.1:{}", n.s3))
+            .collect(),
+        bucket: d.test_bucket.clone(),
+        client: azlin_proto::s3req::S3Client::new(&d.endpoint, &d.test_bucket, &creds),
+        http: testing::http_client(),
+        now: crate::util::now,
+        token_url: Some(d.token_url.clone()),
+        admin: d
+            .nodes
+            .iter()
+            .map(|n| {
+                (
+                    format!("http://127.0.0.1:{}", n.admin),
+                    n.admin_token.clone(),
+                )
+            })
+            .collect(),
+    })
+}
+
+struct ChaosOpts {
+    processes: bool,
+    scenario: Option<String>,
+    random: bool,
+    minutes: u64,
+    seed: u64,
+    quick: bool,
+    layout: String,
+    fault_proxy: bool,
+    no_up: bool,
+    keep: bool,
+}
+
+async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
+    use testing::chaos;
+    anyhow::ensure!(o.processes, "only --processes exists until M1");
+    let started_here = !o.no_up && !dev::dev_json_path().exists();
+    if started_here {
+        dev::up(dev::UpOpts {
+            processes: true,
+            nodes: 0,
+            layout: o.layout.clone(),
+            no_token: false,
+            fast_raft: true,
+            disks_per_node: 2,
+            extra_node_args: vec![],
+            fault_proxy: o.fault_proxy,
+        })
+        .await?;
+    }
+    let d = dev::load_dev()?;
+    let target = dev_target(&d, "d_chaos")?;
+    let view = testing::dev_helpers::DevView::load()?;
+    let res = std::sync::Arc::new(testing::invariants::Resources::default());
+    let sampler = res.spawn_sampler(view.clone());
+    let proxy = testing::dev_helpers::Proxy::from_dev(&view);
+    let with_proxy = proxy.is_some();
+    let cx = chaos::Ctx {
+        dev: view,
+        target,
+        res,
+        quick: o.quick,
+        proxy,
+    };
+    let names: Vec<&'static str> = match (&o.scenario, o.random) {
+        (Some(name), _) => {
+            let s = chaos::CATALOGUE
+                .iter()
+                .find(|s| s.name == name)
+                .ok_or_else(|| anyhow::anyhow!("unknown scenario {name}; see --list"))?;
+            anyhow::ensure!(!s.needs_proxy || with_proxy, "{name} needs `--fault-proxy`");
+            vec![s.name]
+        }
+        (None, true) => chaos::schedule(o.seed, o.minutes, with_proxy),
+        (None, false) if o.quick => chaos::quick_list(with_proxy),
+        (None, false) => chaos::CATALOGUE
+            .iter()
+            .filter(|s| with_proxy || !s.needs_proxy)
+            .map(|s| s.name)
+            .collect(),
+    };
+    println!(
+        "== chaos against {} ({} nodes, layout {}, {} scenarios{}{})",
+        cx.target.endpoint,
+        cx.dev.nodes.len(),
+        d.layout,
+        names.len(),
+        if o.random {
+            format!(", seed {}", o.seed)
+        } else {
+            String::new()
+        },
+        if with_proxy { ", fault proxy" } else { "" }
+    );
+    let mut suites = Vec::new();
+    for name in names {
+        suites.push(chaos::run_scenario(&cx, name).await);
+    }
+    sampler.abort();
+    let code = testing::summary(&suites);
+    if started_here && !o.keep {
         dev::down(true).await?;
     }
     Ok(code)

@@ -202,6 +202,14 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             node.repair.kick.notify_one();
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
         }
+        ("POST", "/admin/snapshot") => match node.raft.trigger_snapshot().await {
+            Ok(()) => reply(StatusCode::OK, "ok\n".into(), "text/plain"),
+            Err(e) => reply(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("{e}\n"),
+                "text/plain",
+            ),
+        },
         ("POST", "/admin/fault")
             if cfg!(feature = "dev") || std::env::var("AZLIN_TEST_HOOKS").is_ok() =>
         {
@@ -211,7 +219,11 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             };
             if v.get("clear").and_then(|c| c.as_bool()).unwrap_or(false) {
                 node.store.faults.clear();
+                node.cluster.blackhole.store(false, Ordering::Relaxed);
                 crate::util::set_clock_offset(node.cfg.dev.clock_offset_secs);
+            }
+            if let Some(b) = v.get("blackhole_peers").and_then(|c| c.as_bool()) {
+                node.cluster.blackhole.store(b, Ordering::Relaxed);
             }
             if let Some(disk) = v.get("disk").and_then(|d| d.as_str()) {
                 match serde_json::from_value::<super::store::DiskFault>(

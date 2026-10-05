@@ -31,10 +31,12 @@ pub struct NodeHealth {
 
 impl NodeHealth {
     pub fn is_down(&self) -> bool {
-        self.heartbeat_age
-            .map(|a| a > HEARTBEAT_DOWN_SECS)
-            .unwrap_or(true)
-            || !self.ready
+        self.is_down_after(HEARTBEAT_DOWN_SECS)
+    }
+
+    /// `is_down` with another heartbeat threshold (tests use seconds, the watcher minutes).
+    pub fn is_down_after(&self, down_secs: i64) -> bool {
+        self.heartbeat_age.map(|a| a > down_secs).unwrap_or(true) || !self.ready
     }
 }
 
@@ -76,20 +78,25 @@ pub struct BlockVerdict {
 }
 
 pub fn assess(block: &BlockHealth) -> BlockVerdict {
-    let down: Vec<&NodeHealth> = block.nodes.iter().filter(|n| n.is_down()).collect();
+    assess_with(block, HEARTBEAT_DOWN_SECS)
+}
+
+pub fn assess_with(block: &BlockHealth, down_secs: i64) -> BlockVerdict {
+    let is_down = |n: &NodeHealth| n.is_down_after(down_secs);
+    let down: Vec<&NodeHealth> = block.nodes.iter().filter(|n| is_down(n)).collect();
     let failed_disks: u32 = block.nodes.iter().map(|n| n.failed_disks).sum();
     // A node down and a disk failing on another node are independent failures of the stripe.
     let failures = down.len() as u32
         + block
             .nodes
             .iter()
-            .filter(|n| !n.is_down() && n.failed_disks > 0)
+            .filter(|n| !is_down(n) && n.failed_disks > 0)
             .count() as u32;
     let repairing = block.nodes.iter().any(|n| n.missing_pieces > 0);
     let smart_on_peers: u32 = block
         .nodes
         .iter()
-        .filter(|n| !n.is_down())
+        .filter(|n| !is_down(n))
         .map(|n| n.smart_warning_disks)
         .sum();
     let secondary_problems = (if repairing { smart_on_peers } else { 0 })
@@ -138,7 +145,14 @@ pub fn assess(block: &BlockHealth) -> BlockVerdict {
 
 /// Pages for every block, in block order.
 pub fn pages(blocks: &[BlockHealth]) -> Vec<Page> {
-    blocks.iter().filter_map(|b| assess(b).page).collect()
+    pages_with(blocks, HEARTBEAT_DOWN_SECS)
+}
+
+pub fn pages_with(blocks: &[BlockHealth], down_secs: i64) -> Vec<Page> {
+    blocks
+        .iter()
+        .filter_map(|b| assess_with(b, down_secs).page)
+        .collect()
 }
 
 #[cfg(test)]

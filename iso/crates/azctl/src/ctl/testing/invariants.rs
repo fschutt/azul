@@ -1,0 +1,447 @@
+//! The invariants I1-I9 of §16.4, checked after every chaos scenario with evidence.
+
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use azlin_proto::paging::{BlockHealth, NodeHealth};
+use serde_json::Value;
+
+use super::dev_helpers::{admin_json, DevView};
+use super::load::Ledger;
+use super::{header, send, Suite, Target};
+
+#[derive(Debug, Clone)]
+pub struct Expect {
+    /// Nodes that were down at the worst moment of the scenario.
+    pub nodes_down: usize,
+    pub m: usize,
+    pub expect_page: bool,
+    /// Operations must have succeeded after retries (one failure or less).
+    pub expect_serving: bool,
+    /// A double fault may legitimately answer `integrity` for some reads.
+    pub allow_integrity: bool,
+    /// Error classes the scenario may produce besides the always-allowed ones.
+    pub allowed_errors: Vec<String>,
+}
+
+impl Default for Expect {
+    fn default() -> Self {
+        Expect {
+            nodes_down: 1,
+            m: 1,
+            expect_page: false,
+            expect_serving: true,
+            allow_integrity: false,
+            allowed_errors: vec![],
+        }
+    }
+}
+
+/// RSS and file descriptors of the node processes, sampled every 10 s (I9).
+#[derive(Default)]
+pub struct Resources {
+    pub samples: Mutex<Vec<(String, u64, u64)>>,
+}
+
+impl Resources {
+    pub fn sample(&self, dev: &DevView) {
+        for (name, pid) in dev.node_pids() {
+            let (rss, fds) = proc_stats(pid);
+            self.samples.lock().expect("lock").push((name, rss, fds));
+        }
+    }
+    pub fn spawn_sampler(self: &Arc<Self>, dev: DevView) -> tokio::task::JoinHandle<()> {
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                me.sample(&dev);
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn proc_stats(pid: u32) -> (u64, u64) {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    let rss_kb: u64 = status
+        .lines()
+        .find(|l| l.starts_with("VmRSS:"))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let fds = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .map(|d| d.count() as u64)
+        .unwrap_or(0);
+    (rss_kb * 1024, fds)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn proc_stats(_pid: u32) -> (u64, u64) {
+    (0, 0)
+}
+
+fn expect(cond: bool, msg: String) -> Result<(), String> {
+    if cond {
+        Ok(())
+    } else {
+        Err(msg)
+    }
+}
+
+/// Waits until every node reports ready (`/health` 200) or the timeout passes.
+pub async fn wait_healthy(dev: &DevView, timeout: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let mut all = true;
+        for n in &dev.nodes {
+            if !super::super::dev::wait_http(
+                &format!("http://127.0.0.1:{}/health", n.admin),
+                Duration::from_millis(500),
+            )
+            .await
+            {
+                all = false;
+            }
+        }
+        if all {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Waits until every node's `missing_pieces` for its slot is 0 (I5). Returns the last values.
+pub async fn wait_repaired(dev: &DevView, timeout: Duration) -> (bool, Vec<(String, i64)>) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let mut vals = Vec::new();
+        let mut done = true;
+        for n in &dev.nodes {
+            let v = admin_json(n, "/admin/status").await;
+            let m = v
+                .get("missing_pieces")
+                .and_then(|x| x.as_i64())
+                .unwrap_or(-1);
+            if m != 0 {
+                done = false;
+            }
+            vals.push((n.name.clone(), m));
+        }
+        if done {
+            return (true, vals);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return (false, vals);
+        }
+        let _ = super::dev_helpers::kick_repair(dev).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+pub async fn check_all(
+    t: &Target,
+    dev: &DevView,
+    ledger: &Ledger,
+    exp: &Expect,
+    res: &Resources,
+    suite: &mut Suite,
+) {
+    // I1: every acknowledged write reads back with the same bytes
+    suite
+        .run("I1 no acknowledged write is lost", || async {
+            let writes: Vec<(String, super::load::Rec)> = ledger
+                .writes
+                .lock()
+                .expect("lock")
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let mut lost = Vec::new();
+            let mut wrong = Vec::new();
+            let mut checked = 0;
+            for (key, rec) in &writes {
+                let mut last = 0;
+                let mut ok = false;
+                for _ in 0..6 {
+                    match send(&t.http, t.client.get_object((t.now)(), key, None, vec![])).await {
+                        Ok(r) if r.0 == 200 => {
+                            if blake3::hash(&r.2).as_bytes() != &rec.blake3 {
+                                wrong.push(key.clone());
+                            }
+                            ok = true;
+                            break;
+                        }
+                        Ok(r) => {
+                            last = r.0;
+                            if r.0 == 404 {
+                                break;
+                            }
+                        }
+                        Err(_) => last = 0,
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                if !ok {
+                    lost.push(format!("{key} ({last})"));
+                }
+                checked += 1;
+            }
+            expect(
+                lost.is_empty(),
+                format!(
+                    "{} of {checked} lost: {:?}",
+                    lost.len(),
+                    lost.iter().take(5).collect::<Vec<_>>()
+                ),
+            )?;
+            expect(
+                wrong.is_empty(),
+                format!(
+                    "{} wrong bytes: {:?}",
+                    wrong.len(),
+                    wrong.iter().take(5).collect::<Vec<_>>()
+                ),
+            )?;
+            Ok(format!("{checked} objects read back"))
+        })
+        .await;
+
+    suite
+        .run("I2 never wrong bytes during the run", || async {
+            let w = ledger.wrong_bytes.load(Ordering::Relaxed);
+            let l = ledger.lost_reads.load(Ordering::Relaxed);
+            expect(w == 0, format!("{w} reads returned wrong bytes"))?;
+            expect(
+                l == 0,
+                format!("{l} reads of acknowledged keys answered 404"),
+            )?;
+            Ok(ledger.summary())
+        })
+        .await;
+
+    suite
+        .run("I3 hot keys are linearizable (CAS history)", || async {
+            let hist = ledger.history.lock().expect("lock").clone();
+            let mut total = 0;
+            for (key, events) in &hist {
+                total += events.len();
+                super::linearizability::check(events, None).map_err(|e| format!("{key}: {e}"))?;
+            }
+            Ok(format!("{} keys, {total} operations", hist.len()))
+        })
+        .await;
+
+    suite
+        .run(
+            "I4 every node agrees on Size, LastModified and ETag",
+            || async {
+                let keys: Vec<String> = ledger
+                    .writes
+                    .lock()
+                    .expect("lock")
+                    .keys()
+                    .take(20)
+                    .cloned()
+                    .collect();
+                let mut disagreements = Vec::new();
+                for key in &keys {
+                    let mut seen: Vec<(String, String, String, String)> = Vec::new();
+                    for n in &t.nodes {
+                        let c = t.for_node(n);
+                        if let Ok(r) = send(&t.http, c.head_object((t.now)(), key)).await {
+                            if r.0 == 200 {
+                                seen.push((
+                                    n.clone(),
+                                    header(&r.1, "content-length").unwrap_or("").into(),
+                                    header(&r.1, "last-modified").unwrap_or("").into(),
+                                    header(&r.1, "etag").unwrap_or("").into(),
+                                ));
+                            }
+                        }
+                    }
+                    if seen
+                        .windows(2)
+                        .any(|w| (w[0].1 != w[1].1) || (w[0].2 != w[1].2) || (w[0].3 != w[1].3))
+                    {
+                        disagreements.push(format!("{key}: {seen:?}"));
+                    }
+                }
+                expect(
+                    disagreements.is_empty(),
+                    format!("{:?}", disagreements.iter().take(3).collect::<Vec<_>>()),
+                )?;
+                Ok(format!("{} keys over {} nodes", keys.len(), t.nodes.len()))
+            },
+        )
+        .await;
+
+    suite
+        .run("I5 it heals: missing_pieces reaches 0", || async {
+            let (ok, vals) = wait_repaired(dev, Duration::from_secs(180)).await;
+            expect(ok, format!("missing pieces after 180 s: {vals:?}"))?;
+            let mut garbage = Vec::new();
+            for n in &dev.nodes {
+                let v = admin_json(n, "/admin/status").await;
+                garbage.push(format!(
+                    "{}:{}",
+                    n.name,
+                    v.get("garbage_bytes").and_then(|g| g.as_u64()).unwrap_or(0)
+                ));
+            }
+            Ok(format!("repaired; garbage {}", garbage.join(" ")))
+        })
+        .await;
+
+    suite
+        .run("I6 availability matches the design", || async {
+            let failed = ledger.failed_ops.load(Ordering::Relaxed);
+            let ops = ledger.ops.load(Ordering::Relaxed);
+            let max_ms = ledger.max_latency_ms.load(Ordering::Relaxed);
+            expect(ops > 0, "no operations ran".into())?;
+            if exp.expect_serving {
+                expect(
+                    failed == 0,
+                    format!(
+                        "{failed} of {ops} operations failed after retries ({})",
+                        ledger.summary()
+                    ),
+                )?;
+            }
+            expect(
+                max_ms < 60_000,
+                format!("an operation hung for {max_ms} ms"),
+            )?;
+            Ok(format!("{ops} ops, {failed} failed, max {max_ms} ms"))
+        })
+        .await;
+
+    suite
+        .run("I7 only the expected error codes", || async {
+            let errs = ledger.errors.lock().expect("lock").clone();
+            let mut allowed: Vec<String> = vec![
+                "503/unavailable".into(),
+                "transport".into(),
+                "timeout".into(),
+                "503/maintenance".into(),
+                "get-404".into(),
+                "put-412".into(),
+            ];
+            allowed.extend(exp.allowed_errors.iter().cloned());
+            if exp.allow_integrity {
+                allowed.push("500/integrity".into());
+                allowed.push("get-500".into());
+            }
+            let unexpected: Vec<String> = errs
+                .iter()
+                .filter(|(k, _)| !allowed.iter().any(|a| a == *k))
+                .map(|(k, v)| format!("{k}:{v}"))
+                .collect();
+            expect(
+                unexpected.is_empty(),
+                format!("unexpected errors {unexpected:?}"),
+            )?;
+            Ok(format!("{:?}", errs))
+        })
+        .await;
+
+    suite
+        .run(
+            "I8 paging: one failure no page, a second exactly one",
+            || async {
+                let pages = pages_from_turso(dev).await?;
+                if exp.expect_page {
+                    expect(
+                        pages.len() == 1,
+                        format!("expected exactly one page, got {pages:?}"),
+                    )?;
+                } else {
+                    expect(pages.is_empty(), format!("expected no page, got {pages:?}"))?;
+                }
+                Ok(format!("{} page(s)", pages.len()))
+            },
+        )
+        .await;
+
+    suite
+        .run("I9 resources stay bounded", || async {
+            let samples = res.samples.lock().expect("lock").clone();
+            let max_rss = samples.iter().map(|s| s.1).max().unwrap_or(0);
+            let cap = 3u64 * 1024 * 1024 * 1024;
+            expect(
+                max_rss < cap,
+                format!("RSS reached {}", crate::util::human_bytes(max_rss)),
+            )?;
+            let mut leak = Vec::new();
+            for n in &dev.nodes {
+                let of: Vec<u64> = samples
+                    .iter()
+                    .filter(|s| s.0 == n.name)
+                    .map(|s| s.2)
+                    .collect();
+                if let (Some(first), Some(last)) = (of.first(), of.last()) {
+                    if *last > first + 300 {
+                        leak.push(format!("{}: fds {first} -> {last}", n.name));
+                    }
+                }
+            }
+            expect(leak.is_empty(), format!("{leak:?}"))?;
+            Ok(format!(
+                "{} samples, max RSS {}",
+                samples.len(),
+                crate::util::human_bytes(max_rss)
+            ))
+        })
+        .await;
+}
+
+/// The watcher's view: node_status from Turso through the paging rules (§7.8).
+pub async fn pages_from_turso(dev: &DevView) -> Result<Vec<azlin_proto::paging::Page>, String> {
+    pages_from_turso_with(dev, azlin_proto::paging::HEARTBEAT_DOWN_SECS).await
+}
+
+pub async fn pages_from_turso_with(
+    dev: &DevView,
+    down_secs: i64,
+) -> Result<Vec<azlin_proto::paging::Page>, String> {
+    let ctl = dev.ctl();
+    let statuses = ctl.statuses().await.map_err(|e| e.to_string())?;
+    let nodes = ctl
+        .nodes(Some(dev.block_id))
+        .await
+        .map_err(|e| e.to_string())?;
+    let now = crate::util::now();
+    let health = BlockHealth {
+        block_id: dev.block_id,
+        name: dev.block.clone(),
+        k: dev.k,
+        m: dev.m,
+        nodes: nodes
+            .iter()
+            .map(|n| {
+                let st = statuses.iter().find(|s| s.node_id == n.id);
+                NodeHealth {
+                    node_id: n.id,
+                    name: n.name.clone(),
+                    heartbeat_age: st.and_then(|s| s.reported_at).map(|t| now - t),
+                    ready: st.map(|s| s.ready).unwrap_or(false),
+                    missing_pieces: st.and_then(|s| s.missing_pieces).unwrap_or(0),
+                    failed_disks: st
+                        .and_then(|s| s.failed_disks.clone())
+                        .map(|f| f.split(',').filter(|x| !x.is_empty()).count() as u32)
+                        .unwrap_or(0),
+                    smart_warning_disks: 0,
+                }
+            })
+            .collect(),
+    };
+    Ok(azlin_proto::paging::pages_with(&[health], down_secs))
+}
+
+pub fn json_i64(v: &Value, key: &str) -> i64 {
+    v.get(key).and_then(|x| x.as_i64()).unwrap_or(-1)
+}

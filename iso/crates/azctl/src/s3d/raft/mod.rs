@@ -167,6 +167,15 @@ impl RaftNode {
             .map_err(|e| e.to_string())
     }
 
+    /// Forces a snapshot now (`/admin/snapshot`; the chaos "snapshot + log truncation" scenarios).
+    pub async fn trigger_snapshot(&self) -> Result<(), String> {
+        self.raft
+            .trigger()
+            .snapshot()
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     pub async fn shutdown(&self) {
         let _ = self.raft.shutdown().await;
     }

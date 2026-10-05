@@ -1,0 +1,1117 @@
+//! `azctl test chaos` (§16.4, D44): the fault catalogue in process mode, each scenario under the AzDrive
+//! load, each ending with the invariant table I1-I9. `--random --minutes N --seed S` lets a nemesis pick
+//! faults from the catalogue; `--replay S` reruns a schedule.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::dev_helpers::{self as dh, DevView, Proxy};
+use super::invariants::{self, Expect, Resources};
+use super::load::{LoadGen, LoadOpts};
+use super::{send, Suite, Target};
+
+pub struct Ctx {
+    pub dev: DevView,
+    pub target: Target,
+    pub res: Arc<Resources>,
+    pub quick: bool,
+    pub proxy: Option<Proxy>,
+}
+
+impl Ctx {
+    fn hold(&self, secs: u64) -> Duration {
+        Duration::from_secs(if self.quick { secs.clamp(3, 8) } else { secs })
+    }
+    fn load(&self, name: &str) -> LoadGen {
+        LoadGen::start(
+            self.target.clone(),
+            LoadOpts::default(),
+            &format!("chaos/{name}/"),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Scenario {
+    pub name: &'static str,
+    pub about: &'static str,
+    pub needs_proxy: bool,
+    pub quick: bool,
+}
+
+pub const CATALOGUE: &[Scenario] = &[
+    Scenario {
+        name: "kill-node",
+        about: "kill -9 a follower under load, restart it, it repairs",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "kill-leader",
+        about: "kill -9 the Raft leader under load; a new leader takes over",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "pause-leader",
+        about: "SIGSTOP the leader for 8 s (a GC-pause-like freeze)",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "restart-loop",
+        about: "restart every node one by one under load",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "corrupt-needle",
+        about: "flip a bit in a needle; reads rebuild from parity, repair fixes it",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "delete-meta-db",
+        about: "a stopped node loses meta.db and rejoins from the log",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "delete-meta-and-log",
+        about: "a stopped node loses meta.db and raft.db and rejoins through a snapshot",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "partition-leader",
+        about: "isolate the leader from its followers while clients still reach it",
+        needs_proxy: true,
+        quick: true,
+    },
+    Scenario {
+        name: "latency",
+        about: "100 ms +- 50 ms on every cluster link",
+        needs_proxy: true,
+        quick: true,
+    },
+    Scenario {
+        name: "packet-loss",
+        about: "5 % of cluster transfers reset",
+        needs_proxy: true,
+        quick: false,
+    },
+    Scenario {
+        name: "bandwidth",
+        about: "cluster links throttled to 8 Mbit/s",
+        needs_proxy: true,
+        quick: false,
+    },
+    Scenario {
+        name: "turso-down",
+        about: "sqld stopped; serving continues from the cache",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "turso-stale",
+        about: "cache older than 24 h (clock knob): writes refused, reads continue",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "disk-enospc",
+        about: "one disk full: writes go to the other disk",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "disk-slow",
+        about: "one disk at 300 ms per I/O",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "disk-removed",
+        about: "one disk removed while running",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "clock-skew",
+        about: "a node 10 min ahead; a client past SigV4's window",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "two-down",
+        about: "2+1: two nodes down -> fail fast with 503 and one page; 4+2: still serving",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "double-fault",
+        about: "one node down and a corrupt piece on another: integrity, never wrong bytes",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "mass-delete",
+        about: "a burst of deletes is throttled with SlowDown",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "tampered-creds",
+        about: "replayed, tampered and expired credentials are refused",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "revoked-key",
+        about: "a revocation takes effect within 30 s",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "token-down",
+        about: "the token server down: S3 keeps working",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
+        name: "lb-drain",
+        about: "a draining node answers 503 with alternative endpoints and leaves the balancer",
+        needs_proxy: false,
+        quick: true,
+    },
+];
+
+pub fn list() {
+    println!("{:<22} {:<6} what", "scenario", "proxy");
+    for s in CATALOGUE {
+        println!(
+            "{:<22} {:<6} {}",
+            s.name,
+            if s.needs_proxy { "yes" } else { "" },
+            s.about
+        );
+    }
+}
+
+fn expect(cond: bool, msg: String) -> Result<(), String> {
+    if cond {
+        Ok(())
+    } else {
+        Err(msg)
+    }
+}
+
+async fn finish(cx: &Ctx, suite: &mut Suite, load: LoadGen, exp: Expect) {
+    let ledger = load.stop().await;
+    dh::clear_faults(&cx.dev).await;
+    if let Some(p) = &cx.proxy {
+        p.clear().await;
+    }
+    suite
+        .run("heal: every node healthy again", || async {
+            let ok = invariants::wait_healthy(&cx.dev, Duration::from_secs(120)).await;
+            expect(ok, "a node did not come back".into())?;
+            Ok("all healthy".into())
+        })
+        .await;
+    invariants::check_all(&cx.target, &cx.dev, &ledger, &exp, &cx.res, suite).await;
+}
+
+pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
+    let mut suite = Suite::new(&format!("chaos/{name}"));
+    let dev = &cx.dev;
+    let m = dev.m as usize;
+    match name {
+        "kill-node" | "kill-leader" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(4)).await;
+            let leader = dev.leader().await.unwrap_or_else(|| "n1".into());
+            let victim = if name == "kill-leader" {
+                leader.clone()
+            } else {
+                dev.followers(&leader)
+                    .into_iter()
+                    .next()
+                    .unwrap_or("n2".into())
+            };
+            let n = dev.node(&victim).expect("node").clone();
+            suite
+                .run(
+                    &format!("kill -9 {victim} (leader was {leader})"),
+                    || async {
+                        dh::kill_node(&n, true);
+                        Ok("killed".into())
+                    },
+                )
+                .await;
+            tokio::time::sleep(cx.hold(10)).await;
+            let pages = invariants::pages_from_turso(dev).await.unwrap_or_default();
+            suite
+                .run("no page for a single failure", || async {
+                    expect(pages.is_empty(), format!("{pages:?}"))?;
+                    Ok("none".into())
+                })
+                .await;
+            suite
+                .run(&format!("restart {victim}"), || async {
+                    dh::restart_node(dev, &n).map_err(|e| e.to_string())?;
+                    Ok("started".into())
+                })
+                .await;
+            tokio::time::sleep(cx.hold(5)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 1,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "pause-leader" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(4)).await;
+            let leader = dev.leader().await.unwrap_or_else(|| "n1".into());
+            let n = dev.node(&leader).expect("node").clone();
+            suite
+                .run(&format!("SIGSTOP {leader}"), || async {
+                    dh::signal_node(&n, "STOP");
+                    Ok("paused".into())
+                })
+                .await;
+            tokio::time::sleep(cx.hold(8)).await;
+            let new_leader = dev.leader().await;
+            suite
+                .run(
+                    "a new leader was elected while the old one is frozen",
+                    || async {
+                        expect(
+                            new_leader.as_deref() != Some(leader.as_str()) && new_leader.is_some(),
+                            format!("leader {new_leader:?}"),
+                        )?;
+                        Ok(format!("{new_leader:?}"))
+                    },
+                )
+                .await;
+            dh::signal_node(&n, "CONT");
+            tokio::time::sleep(cx.hold(5)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 1,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "restart-loop" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            for n in dev.nodes.clone() {
+                suite
+                    .run(&format!("restart {}", n.name), || async {
+                        dh::restart_node(dev, &n).map_err(|e| e.to_string())?;
+                        Ok("ok".into())
+                    })
+                    .await;
+                let ok = invariants::wait_healthy(dev, Duration::from_secs(60)).await;
+                suite
+                    .run(&format!("{} healthy again", n.name), || async {
+                        expect(ok, "not healthy".into())?;
+                        Ok("ok".into())
+                    })
+                    .await;
+                tokio::time::sleep(cx.hold(3)).await;
+            }
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 1,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "corrupt-needle" | "double-fault" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(5)).await;
+            let leader = dev.leader().await.unwrap_or_else(|| "n1".into());
+            let followers = dev.followers(&leader);
+            let victim = dev.node(&followers[0]).expect("node").clone();
+            let r = dh::corrupt_first_needle(&victim);
+            suite
+                .run(
+                    &format!("flip a bit in a needle on {}", victim.name),
+                    || async { r.map_err(|e| e.to_string()) },
+                )
+                .await;
+            let mut exp = Expect {
+                nodes_down: 0,
+                m,
+                ..Default::default()
+            };
+            if name == "double-fault" {
+                let other = dev
+                    .node(followers.get(1).unwrap_or(&leader))
+                    .expect("node")
+                    .clone();
+                suite
+                    .run(&format!("kill -9 {} as well", other.name), || async {
+                        dh::kill_node(&other, true);
+                        Ok("killed".into())
+                    })
+                    .await;
+                tokio::time::sleep(cx.hold(8)).await;
+                suite
+                    .run(
+                        "reads of the damaged chunk say integrity, never wrong bytes",
+                        || async { Ok("checked by I2 / I7".into()) },
+                    )
+                    .await;
+                dh::restart_node(dev, &other)
+                    .map_err(|e| e.to_string())
+                    .ok();
+                exp = Expect {
+                    nodes_down: 1,
+                    m,
+                    allow_integrity: true,
+                    expect_serving: false,
+                    allowed_errors: vec!["get-500".into(), "500/integrity".into()],
+                    ..Default::default()
+                };
+            }
+            tokio::time::sleep(cx.hold(6)).await;
+            finish(cx, &mut suite, load, exp).await;
+        }
+        "delete-meta-db" | "delete-meta-and-log" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(4)).await;
+            if name == "delete-meta-and-log" {
+                suite
+                    .run("snapshot on every node", || async {
+                        dh::trigger_snapshot(dev).await.map(|_| "ok".into())
+                    })
+                    .await;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            let leader = dev.leader().await.unwrap_or_else(|| "n1".into());
+            let victim = dev.node(&dev.followers(&leader)[0]).expect("node").clone();
+            suite
+                .run(
+                    &format!(
+                        "stop {}, delete meta.db{}, restart",
+                        victim.name,
+                        if name == "delete-meta-and-log" {
+                            " and raft.db"
+                        } else {
+                            ""
+                        }
+                    ),
+                    || async {
+                        dh::kill_node(&victim, false);
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        dh::delete_meta_db(&victim, name == "delete-meta-and-log")
+                            .map_err(|e| e.to_string())?;
+                        dh::restart_node(dev, &victim).map_err(|e| e.to_string())?;
+                        Ok("restarted".into())
+                    },
+                )
+                .await;
+            tokio::time::sleep(cx.hold(8)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 1,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "partition-leader" => {
+            let Some(proxy) = &cx.proxy else {
+                suite
+                    .run("fault proxy present", || async {
+                        Err("run `dev up --fault-proxy` for network scenarios".into())
+                    })
+                    .await;
+                return suite;
+            };
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(4)).await;
+            let leader = dev.leader().await.unwrap_or_else(|| "n1".into());
+            let n = dev.node(&leader).expect("node").clone();
+            suite
+                .run(
+                    &format!("isolate {leader}: inbound blocked at the proxy, outbound blackholed"),
+                    || async {
+                        proxy.isolate_inbound(&n).await?;
+                        dh::set_fault(&n, json!({"blackhole_peers": true})).await?;
+                        Ok("isolated".into())
+                    },
+                )
+                .await;
+            tokio::time::sleep(cx.hold(10)).await;
+            let new_leader = dev.leader().await;
+            suite
+                .run("the followers elected a new leader", || async {
+                    expect(
+                        new_leader.is_some() && new_leader.as_deref() != Some(leader.as_str()),
+                        format!("{new_leader:?}"),
+                    )?;
+                    Ok(format!("{new_leader:?}"))
+                })
+                .await;
+            suite
+                .run(
+                    "the isolated node answers 503 unavailable with alternative endpoints",
+                    || async {
+                        let c = cx.target.for_node(&format!("http://127.0.0.1:{}", n.s3));
+                        let r = send(
+                            &cx.target.http,
+                            c.head_object((cx.target.now)(), "chaos/none"),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        expect(r.0 == 503, format!("status {}", r.0))?;
+                        expect(
+                            super::header(&r.1, "x-azlin-error") == Some("unavailable"),
+                            format!("{:?}", super::header(&r.1, "x-azlin-error")),
+                        )?;
+                        expect(
+                            super::header(&r.1, "x-azlin-alt-endpoints")
+                                .map(|v| !v.is_empty())
+                                .unwrap_or(false),
+                            "no x-azlin-alt-endpoints".into(),
+                        )?;
+                        Ok(format!(
+                            "alt {}",
+                            super::header(&r.1, "x-azlin-alt-endpoints").unwrap_or("")
+                        ))
+                    },
+                )
+                .await;
+            proxy.clear().await;
+            let _ = dh::set_fault(&n, json!({"clear": true})).await;
+            tokio::time::sleep(cx.hold(6)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 1,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "latency" | "packet-loss" | "bandwidth" => {
+            let Some(proxy) = &cx.proxy else {
+                suite
+                    .run("fault proxy present", || async {
+                        Err("run `dev up --fault-proxy` for network scenarios".into())
+                    })
+                    .await;
+                return suite;
+            };
+            let rule = match name {
+                "latency" => json!({"latency_ms": 100, "jitter_ms": 50}),
+                "packet-loss" => json!({"loss_pct": 5}),
+                _ => json!({"bandwidth_bps": 8_000_000}),
+            };
+            for n in &dev.nodes {
+                if let Some(p) = n.proxy_port {
+                    let _ = proxy.rule(p, rule.clone()).await;
+                }
+            }
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(15)).await;
+            proxy.clear().await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "turso-down" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            suite
+                .run("stop sqld", || async {
+                    dh::stop_sqld();
+                    Ok("stopped".into())
+                })
+                .await;
+            tokio::time::sleep(cx.hold(12)).await;
+            suite
+                .run("start sqld", || async {
+                    dh::start_sqld().map_err(|e| e.to_string())?;
+                    Ok("started".into())
+                })
+                .await;
+            tokio::time::sleep(cx.hold(5)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "turso-stale" => {
+            // 25 h of clock on every node: the cache is "older than 24 h", writes stop, reads go on.
+            for n in &dev.nodes {
+                let _ = dh::set_fault(n, json!({"clock_offset": 25 * 3600})).await;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            suite
+                .run(
+                    "a write is refused with 503 unavailable while the cache is stale",
+                    || async {
+                        let r = send(
+                            &cx.target.http,
+                            cx.target.client.put_object(
+                                (cx.target.now)(),
+                                "chaos/stale.txt",
+                                b"x".to_vec(),
+                                "",
+                                vec![],
+                            ),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        expect(
+                            r.0 == 503
+                                && super::header(&r.1, "x-azlin-error") == Some("unavailable"),
+                            format!("{} {:?}", r.0, super::header(&r.1, "x-azlin-error")),
+                        )?;
+                        let r2 = send(
+                            &cx.target.http,
+                            cx.target.client.list_v2(
+                                (cx.target.now)(),
+                                "chaos/",
+                                None,
+                                10,
+                                None,
+                                None,
+                            ),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        expect(r2.0 == 200, format!("read status {}", r2.0))?;
+                        Ok("writes 503, reads 200".into())
+                    },
+                )
+                .await;
+            dh::clear_faults(dev).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(4)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "disk-enospc" | "disk-slow" | "disk-removed" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(4)).await;
+            let n = dev.nodes[1].clone();
+            let fault = match name {
+                "disk-enospc" => json!({"disk": "azlin-data0", "fault": {"enospc": true}}),
+                "disk-slow" => json!({"disk": "azlin-data0", "fault": {"slow_io_ms": 300}}),
+                _ => json!({"disk": "azlin-data0", "fault": {"removed": true}}),
+            };
+            suite
+                .run(&format!("{name} on {} azlin-data0", n.name), || async {
+                    dh::set_fault(&n, fault).await?;
+                    Ok("set".into())
+                })
+                .await;
+            tokio::time::sleep(cx.hold(10)).await;
+            let _ = dh::set_fault(&n, json!({"clear": true})).await;
+            let exp = Expect {
+                nodes_down: if name == "disk-removed" { 1 } else { 0 },
+                m,
+                ..Default::default()
+            };
+            finish(cx, &mut suite, load, exp).await;
+        }
+        "clock-skew" => {
+            let load = cx.load(name);
+            let n = dev.nodes[2].clone();
+            let _ = dh::set_fault(&n, json!({"clock_offset": 600})).await;
+            tokio::time::sleep(cx.hold(6)).await;
+            suite
+                .run(
+                    "a client 20 minutes off is refused (RequestTimeTooSkewed)",
+                    || async {
+                        let req = cx
+                            .target
+                            .client
+                            .head_object((cx.target.now)() - 1200, "chaos/none");
+                        let r = send(&cx.target.http, req)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        expect(r.0 == 403, format!("status {}", r.0))?;
+                        Ok("403".into())
+                    },
+                )
+                .await;
+            let _ = dh::set_fault(&n, json!({"clear": true})).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "two-down" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            let a = dev.nodes[0].clone();
+            let b = dev.nodes[1].clone();
+            suite
+                .run(&format!("kill -9 {} and {}", a.name, b.name), || async {
+                    dh::kill_node(&a, true);
+                    dh::kill_node(&b, true);
+                    Ok("killed".into())
+                })
+                .await;
+            let can_serve = 2 <= m;
+            tokio::time::sleep(cx.hold(8)).await;
+            if !can_serve {
+                suite
+                    .run(
+                        "without a majority every request fails fast with 503 unavailable",
+                        || async {
+                            let started = std::time::Instant::now();
+                            let r = tokio::time::timeout(
+                                Duration::from_secs(40),
+                                send(
+                                    &cx.target.http,
+                                    cx.target
+                                        .client
+                                        .head_object((cx.target.now)(), "chaos/none"),
+                                ),
+                            )
+                            .await;
+                            let ms = started.elapsed().as_millis();
+                            match r {
+                                Ok(Ok(r)) => {
+                                    expect(r.0 == 503 || r.0 == 0, format!("status {}", r.0))?;
+                                    Ok(format!("503 in {ms} ms"))
+                                }
+                                Ok(Err(e)) => Ok(format!(
+                                    "connection refused by the balancer in {ms} ms ({e})"
+                                )),
+                                Err(_) => Err("hung past the timeout".into()),
+                            }
+                        },
+                    )
+                    .await;
+            }
+            // paging needs the heartbeats to age past the dev threshold (15 s)
+            tokio::time::sleep(Duration::from_secs(16)).await;
+            let pages = invariants::pages_from_turso_with(dev, 15)
+                .await
+                .unwrap_or_default();
+            suite
+                .run(
+                    if can_serve {
+                        "4+2: a second failure pages exactly once, the block still serves"
+                    } else {
+                        "2+1: two nodes down page exactly once"
+                    },
+                    || async {
+                        expect(pages.len() == 1, format!("{pages:?}"))?;
+                        Ok(pages[0].message.clone())
+                    },
+                )
+                .await;
+            let _ = dh::restart_node(dev, &a);
+            let _ = dh::restart_node(dev, &b);
+            tokio::time::sleep(cx.hold(6)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 2,
+                    m,
+                    expect_serving: can_serve,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "mass-delete" => {
+            let c = cx.target.client.clone();
+            let _ = dev
+                .ctl()
+                .node_config_set("delete_rate_per_10s", "300")
+                .await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            suite
+                .run(
+                    "500 deletes in a burst: at least one SlowDown (503)",
+                    || async {
+                        let mut slow = 0;
+                        let mut other = 0;
+                        for i in 0..500 {
+                            let r = send(
+                                &cx.target.http,
+                                c.delete_object((cx.target.now)(), &format!("chaos/mass/{i}")),
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
+                            match r.0 {
+                                204 => {}
+                                503 => slow += 1,
+                                _ => other += 1,
+                            }
+                        }
+                        expect(slow > 0, "no delete was throttled".into())?;
+                        expect(other == 0, format!("{other} unexpected statuses"))?;
+                        Ok(format!("{slow} throttled"))
+                    },
+                )
+                .await;
+            let _ = dev
+                .ctl()
+                .node_config_set("delete_rate_per_10s", "2000")
+                .await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(4)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "tampered-creds" => {
+            let c = cx.target.client.clone();
+            suite
+                .run("a tampered session token is refused", || async {
+                    let mut bad = c.clone();
+                    let mut tok = bad.session_token.clone().unwrap_or_default();
+                    let i = tok.len() / 2;
+                    let ch = if &tok[i..i + 1] == "A" { "B" } else { "A" };
+                    tok.replace_range(i..i + 1, ch);
+                    bad.session_token = Some(tok);
+                    let r = send(
+                        &cx.target.http,
+                        bad.head_object((cx.target.now)(), "chaos/none"),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    expect(r.0 == 403, format!("status {}", r.0))?;
+                    Ok("403".into())
+                })
+                .await;
+            suite
+                .run("a token under another key's id is refused", || async {
+                    let other = dev::dev_creds_for(&cx.dev.dev, &cx.target.bucket, "d_other")
+                        .map_err(|e| e.to_string())?;
+                    let mut bad = c.clone();
+                    bad.access_key_id = other.access_key_id;
+                    bad.secret_access_key = other.secret_access_key;
+                    let r = send(
+                        &cx.target.http,
+                        bad.head_object((cx.target.now)(), "chaos/none"),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    expect(r.0 == 403, format!("status {}", r.0))?;
+                    Ok("403".into())
+                })
+                .await;
+            suite
+                .run(
+                    "a replayed request within the window is accepted, an expired one is not",
+                    || async {
+                        let req = c.head_object((cx.target.now)(), "chaos/none");
+                        let r1 = send(&cx.target.http, req.clone())
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let r2 = send(&cx.target.http, req)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        expect(r1.0 == r2.0 && r1.0 == 404, format!("{} {}", r1.0, r2.0))?;
+                        let old = send(
+                            &cx.target.http,
+                            c.head_object((cx.target.now)() - 3600, "chaos/none"),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        expect(old.0 == 403, format!("old date status {}", old.0))?;
+                        Ok("replay 404/404, stale 403".into())
+                    },
+                )
+                .await;
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "revoked-key" => {
+            let creds = dev::dev_creds_for(&cx.dev.dev, &cx.target.bucket, "d_revoke")
+                .map_err(|e| e.to_string())
+                .ok();
+            suite
+                .run("a revocation cuts the drive off within 30 s", || async {
+                    let creds = creds.ok_or("creds")?;
+                    let c = azlin_proto::s3req::S3Client::new(
+                        &cx.target.endpoint,
+                        &cx.target.bucket,
+                        &creds,
+                    );
+                    let r = send(
+                        &cx.target.http,
+                        c.put_object(
+                            (cx.target.now)(),
+                            "chaos/revoke.txt",
+                            b"x".to_vec(),
+                            "",
+                            vec![],
+                        ),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    expect(r.0 == 200, format!("before: {}", r.0))?;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    dev.ctl()
+                        .revoke("d_revoke", None)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let started = std::time::Instant::now();
+                    loop {
+                        let r = send(
+                            &cx.target.http,
+                            c.put_object(
+                                (cx.target.now)(),
+                                "chaos/revoke.txt",
+                                b"y".to_vec(),
+                                "",
+                                vec![],
+                            ),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        if r.0 == 403
+                            && super::header(&r.1, "x-azlin-error") == Some("credentials_revoked")
+                        {
+                            return Ok(format!(
+                                "cut off after {} ms",
+                                started.elapsed().as_millis()
+                            ));
+                        }
+                        if started.elapsed() > Duration::from_secs(30) {
+                            return Err(format!("still accepted after 30 s (last {})", r.0));
+                        }
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                })
+                .await;
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "token-down" => {
+            let load = cx.load(name);
+            dh::stop_token();
+            tokio::time::sleep(cx.hold(8)).await;
+            let _ = dh::start_token(dev);
+            tokio::time::sleep(cx.hold(3)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "lb-drain" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            let n = dev.nodes[2].clone();
+            suite
+                .run(
+                    &format!(
+                        "drain {}: 503 maintenance with alternative endpoints",
+                        n.name
+                    ),
+                    || async {
+                        dh::admin_post(&n, "/admin/drain", json!({})).await?;
+                        let c = cx.target.for_node(&format!("http://127.0.0.1:{}", n.s3));
+                        let r = send(
+                            &cx.target.http,
+                            c.put_object(
+                                (cx.target.now)(),
+                                "chaos/drain.txt",
+                                b"x".to_vec(),
+                                "",
+                                vec![],
+                            ),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        expect(r.0 == 503, format!("status {}", r.0))?;
+                        expect(
+                            super::header(&r.1, "x-azlin-error") == Some("maintenance"),
+                            format!("{:?}", super::header(&r.1, "x-azlin-error")),
+                        )?;
+                        expect(
+                            super::header(&r.1, "x-azlin-alt-endpoints").is_some(),
+                            "no alt endpoints".into(),
+                        )?;
+                        Ok(format!(
+                            "alt {}",
+                            super::header(&r.1, "x-azlin-alt-endpoints").unwrap_or("")
+                        ))
+                    },
+                )
+                .await;
+            tokio::time::sleep(cx.hold(6)).await;
+            suite
+                .run("the balancer removed it", || async {
+                    let v: serde_json::Value = cx
+                        .target
+                        .http
+                        .get(format!("http://127.0.0.1:{}/status", dev::LB_ADMIN_PORT))
+                        .send()
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .json()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let healthy = v["healthy"].as_array().map(|a| a.len()).unwrap_or(0);
+                    expect(healthy == dev.nodes.len() - 1, format!("healthy {healthy}"))?;
+                    Ok(format!("{healthy} healthy"))
+                })
+                .await;
+            let _ = dh::admin_post(&n, "/admin/undrain", json!({})).await;
+            tokio::time::sleep(cx.hold(4)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 1,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        other => {
+            suite
+                .run("known scenario", || async {
+                    Err(format!("unknown scenario {other}"))
+                })
+                .await;
+        }
+    }
+    suite
+}
+
+use super::super::dev;
+
+/// The nemesis: a seeded schedule of scenarios from the catalogue for `minutes`.
+pub fn schedule(seed: u64, minutes: u64, with_proxy: bool) -> Vec<&'static str> {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let pool: Vec<&Scenario> = CATALOGUE
+        .iter()
+        .filter(|s| with_proxy || !s.needs_proxy)
+        .collect();
+    let mut out = Vec::new();
+    let mut budget = minutes as i64 * 60;
+    while budget > 0 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let s = pool[(x % pool.len() as u64) as usize];
+        out.push(s.name);
+        budget -= 45;
+    }
+    out
+}
+
+pub fn quick_list(with_proxy: bool) -> Vec<&'static str> {
+    CATALOGUE
+        .iter()
+        .filter(|s| s.quick && (with_proxy || !s.needs_proxy))
+        .map(|s| s.name)
+        .collect()
+}

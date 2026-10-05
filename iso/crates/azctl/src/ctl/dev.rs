@@ -33,6 +33,13 @@ pub struct DevJson {
     pub test_bucket: String,
     pub canary_bucket: String,
     pub created_at: i64,
+    #[serde(default)]
+    pub fast_raft: bool,
+    #[serde(default)]
+    pub extra_node_args: Vec<String>,
+    /// The fault proxy's admin address when `dev up --fault-proxy` started one.
+    #[serde(default)]
+    pub proxy_admin: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -45,7 +52,13 @@ pub struct DevNode {
     pub admin: u16,
     pub dir: String,
     pub admin_token: String,
+    /// The proxy listener in front of this node's cluster port (`--fault-proxy`).
+    #[serde(default)]
+    pub proxy_port: Option<u16>,
 }
+
+pub const PROXY_ADMIN_PORT: u16 = 9095;
+pub const PROXY_BASE_PORT: u16 = 18001;
 
 /// Where the state lives: `$AZLIN_DEV_STATE`, else `<workspace>/iso/dev/state`, else `~/.local/share/azlin/dev`.
 pub fn state_dir() -> PathBuf {
@@ -232,6 +245,8 @@ pub struct UpOpts {
     pub fast_raft: bool,
     pub disks_per_node: u32,
     pub extra_node_args: Vec<String>,
+    /// Route every cluster connection through `azctl proxy` (partitions, latency, loss in chaos tests).
+    pub fault_proxy: bool,
 }
 
 /// The dev environment's own keychain-free secrets: everything is throwaway and lives in the state dir.
@@ -296,17 +311,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         )
     })?;
     stop(&dir, "sqld");
-    let mut cmd = Command::new(&sqld);
-    cmd.args([
-        "--db-path",
-        &dir.join("sqld").to_string_lossy(),
-        "--http-listen-addr",
-        &format!("127.0.0.1:{SQLD_PORT}"),
-        "--auth-jwt-key-file",
-        &dir.join("jwt.pub.pem").to_string_lossy(),
-    ])
-    .env("RUST_LOG", "warn");
-    spawn(&dir, "sqld", cmd)?;
+    spawn_sqld_at(&dir, &sqld)?;
     println!("sqld: starting on 127.0.0.1:{SQLD_PORT}");
     if !wait_http(
         &format!("http://127.0.0.1:{SQLD_PORT}/health"),
@@ -351,13 +356,16 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
             cluster: 17001 + slot as u16,
             admin: 9101 + slot as u16,
         };
+        let proxy_port = opts.fault_proxy.then_some(PROXY_BASE_PORT + slot as u16);
+        // Peers reach this node through the proxy listener; the node itself binds the real port.
+        let advertised_cluster = proxy_port.unwrap_or(ports.cluster);
         let (node, mut toml) = ctl
             .node_add(
                 &block,
                 &box_key,
                 slot,
                 &name,
-                &format!("127.0.0.1:{}", ports.cluster),
+                &format!("127.0.0.1:{advertised_cluster}"),
                 &format!("http://127.0.0.1:{}", ports.s3),
                 Some("127.0.0.1"),
                 None,
@@ -382,6 +390,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
             admin: ports.admin,
             dir: ndir.to_string_lossy().to_string(),
             admin_token: ctl.node_admin_token(&name).unwrap_or_default(),
+            proxy_port,
         });
     }
     // test drives: one normal, one canary
@@ -391,21 +400,33 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     ctl.bucket_create("d-devcanary", &block, quota, true, 14)
         .await?;
 
-    // 3. the nodes
+    let token_url = format!("http://127.0.0.1:{TOKEN_PORT}");
+    let mut dev = DevJson {
+        mode: "processes".into(),
+        nodes: nodes.clone(),
+        layout: opts.layout.clone(),
+        block: "b1".into(),
+        block_id: block.id,
+        endpoint: endpoint.clone(),
+        control_url: control_url(),
+        token_url: token_url.clone(),
+        test_bucket: "d-devtest".into(),
+        canary_bucket: "d-devcanary".into(),
+        created_at: crate::util::now(),
+        fast_raft: opts.fast_raft,
+        extra_node_args: opts.extra_node_args.clone(),
+        proxy_admin: opts
+            .fault_proxy
+            .then(|| format!("127.0.0.1:{PROXY_ADMIN_PORT}")),
+    };
+
+    // 3. the fault proxy, then the nodes
+    if opts.fault_proxy {
+        spawn_proxy(&dir, &dev)?;
+        println!("fault proxy: admin 127.0.0.1:{PROXY_ADMIN_PORT}");
+    }
     for nd in &nodes {
-        let ndir = PathBuf::from(&nd.dir);
-        let mut cmd = Command::new(self_exe());
-        cmd.arg("s3d")
-            .arg("--node-toml")
-            .arg(ndir.join("node.toml"))
-            .arg("--max-volume-bytes")
-            .arg((256u64 * 1024 * 1024).to_string());
-        if opts.fast_raft {
-            cmd.arg("--fast-raft");
-        }
-        cmd.args(&opts.extra_node_args);
-        cmd.env("AZLIN_TEST_HOOKS", "1");
-        spawn(&ndir, "s3d", cmd)?;
+        spawn_node(&dev, nd)?;
     }
     println!("nodes: {} started", nodes.len());
 
@@ -422,22 +443,8 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     spawn(&dir, "lb", cmd)?;
 
     // 5. the token server
-    let token_url = format!("http://127.0.0.1:{TOKEN_PORT}");
     if !opts.no_token {
-        let mut cmd = Command::new(self_exe());
-        cmd.arg("token")
-            .arg("--listen")
-            .arg(format!("127.0.0.1:{TOKEN_PORT}"))
-            .arg("--state")
-            .arg(dir.join("token"))
-            .arg("--control-url")
-            .arg(control_url())
-            .arg("--control-token")
-            .arg(dir.join("admin.jwt"))
-            .arg("--token-master")
-            .arg(dir.join("token-master"))
-            .arg("--dev");
-        spawn(&dir, "token", cmd)?;
+        spawn_token(&dir, &dev)?;
     }
 
     // 6. wait for health
@@ -479,19 +486,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    let dev = DevJson {
-        mode: "processes".into(),
-        nodes,
-        layout: opts.layout.clone(),
-        block: "b1".into(),
-        block_id: block.id,
-        endpoint: endpoint.clone(),
-        control_url: control_url(),
-        token_url,
-        test_bucket: "d-devtest".into(),
-        canary_bucket: "d-devcanary".into(),
-        created_at: crate::util::now(),
-    };
+    dev.nodes = nodes;
     std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
     println!(
         "\nendpoint {endpoint} (load balancer), control {}, token server {}",
@@ -500,6 +495,77 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     println!("next: `azctl test e2e --processes`, or `curl -X POST {}/v1/drives -d '{{\"tier\":\"100GB\"}}'`", dev.token_url);
     anyhow::ensure!(ok, "some nodes did not become healthy");
     Ok(())
+}
+
+fn spawn_sqld_at(dir: &Path, sqld: &Path) -> anyhow::Result<()> {
+    let mut cmd = Command::new(sqld);
+    cmd.args([
+        "--db-path",
+        &dir.join("sqld").to_string_lossy(),
+        "--http-listen-addr",
+        &format!("127.0.0.1:{SQLD_PORT}"),
+        "--auth-jwt-key-file",
+        &dir.join("jwt.pub.pem").to_string_lossy(),
+    ])
+    .env("RUST_LOG", "warn");
+    spawn(dir, "sqld", cmd).map(|_| ())
+}
+
+/// (Re)starts sqld for a dev environment that `up` created.
+pub fn spawn_sqld(dir: &Path) -> anyhow::Result<()> {
+    let sqld = sqld_binary().ok_or_else(|| anyhow::anyhow!("sqld not found"))?;
+    spawn_sqld_at(dir, &sqld)
+}
+
+/// Starts one node's `s3d` process with the arguments `up` used.
+pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
+    let ndir = PathBuf::from(&nd.dir);
+    let mut cmd = Command::new(self_exe());
+    cmd.arg("s3d")
+        .arg("--node-toml")
+        .arg(ndir.join("node.toml"))
+        .arg("--max-volume-bytes")
+        .arg((256u64 * 1024 * 1024).to_string());
+    if dev.fast_raft {
+        cmd.arg("--fast-raft");
+    }
+    cmd.args(&dev.extra_node_args);
+    cmd.env("AZLIN_TEST_HOOKS", "1");
+    spawn(&ndir, "s3d", cmd).map(|_| ())
+}
+
+pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
+    let listen = dev.token_url.trim_start_matches("http://").to_string();
+    let mut cmd = Command::new(self_exe());
+    cmd.arg("token")
+        .arg("--listen")
+        .arg(listen)
+        .arg("--state")
+        .arg(dir.join("token"))
+        .arg("--control-url")
+        .arg(&dev.control_url)
+        .arg("--control-token")
+        .arg(dir.join("admin.jwt"))
+        .arg("--token-master")
+        .arg(dir.join("token-master"))
+        .arg("--dev");
+    spawn(dir, "token", cmd).map(|_| ())
+}
+
+pub fn spawn_proxy(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
+    let admin = dev
+        .proxy_admin
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("no proxy configured"))?;
+    let mut cmd = Command::new(self_exe());
+    cmd.arg("proxy").arg("--admin").arg(admin);
+    for nd in &dev.nodes {
+        if let Some(p) = nd.proxy_port {
+            cmd.arg("--route")
+                .arg(format!("{p}=127.0.0.1:{}", nd.cluster));
+        }
+    }
+    spawn(dir, "proxy", cmd).map(|_| ())
 }
 
 pub async fn down(wipe: bool) -> anyhow::Result<()> {
@@ -519,6 +585,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
     }
     stop(&dir, "lb");
     stop(&dir, "token");
+    stop(&dir, "proxy");
     stop(&dir, "sqld");
     let _ = std::fs::remove_file(dev_json_path());
     if wipe {
@@ -574,7 +641,7 @@ pub async fn status() -> anyhow::Result<()> {
             line
         );
     }
-    for what in ["sqld", "lb", "token"] {
+    for what in ["sqld", "lb", "token", "proxy"] {
         let pid = read_pid(&state_dir(), what);
         println!(
             "{:<6} pid {:<7} {}",
@@ -609,6 +676,7 @@ pub fn logs(node: Option<&str>, lines: usize) -> anyhow::Result<()> {
                 .collect();
             v.push(("lb".into(), state_dir().join("lb.log")));
             v.push(("token".into(), state_dir().join("token.log")));
+            v.push(("proxy".into(), state_dir().join("proxy.log")));
             v
         }
     };
@@ -647,6 +715,15 @@ pub fn dev_creds(
         perms,
         Some("ctl".into()),
     ))
+}
+
+/// Read-write credentials for a dev bucket under another drive id.
+pub fn dev_creds_for(
+    dev: &DevJson,
+    bucket: &str,
+    drive: &str,
+) -> anyhow::Result<azlin_proto::creds::Credentials> {
+    dev_creds(dev, bucket, drive, Perms::Rw)
 }
 
 /// Exposes the dev state's secrets to the keychain module (for `azctl jwt --dev` etc.).

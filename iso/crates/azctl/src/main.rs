@@ -19,6 +19,8 @@ mod ctl;
 mod init;
 #[cfg(feature = "dev")]
 mod lb;
+#[cfg(feature = "dev")]
+mod proxy;
 mod s3d;
 #[cfg(feature = "host")]
 mod token_native;
@@ -43,6 +45,8 @@ fn main() {
         Some("token") => run(token_native::main(args[2..].to_vec())),
         #[cfg(feature = "dev")]
         Some("lb") => run(lb::main(args[2..].to_vec())),
+        #[cfg(feature = "dev")]
+        Some("proxy") => run(proxy::main(args[2..].to_vec())),
         Some("version") | Some("--version") | Some("-V") => {
             println!("azctl {}{}", azlin_proto::version(), flavour());
             0

@@ -1,7 +1,12 @@
 //! `azctl test ...` (§16.2): every suite is a list of named checks with evidence, printed as one screen,
 //! and the exit code is non-zero on any failure. CI and the Mac run the same commands.
 
+pub mod chaos;
+pub mod dev_helpers;
 pub mod e2e;
+pub mod invariants;
+pub mod linearizability;
+pub mod load;
 
 use std::time::{Duration, Instant};
 
