@@ -115,30 +115,34 @@ pub async fn provision(
     anyhow::ensure!(o.dry_run || confirm(&what, o.yes)?, "cancelled");
     let (server, ip) = match &o.cloud {
         Some(t) => {
-            let s = providers::cloud_create(api, &o.server, t, &o.location, "ubuntu-24.04", "")
-                .await?;
+            let s =
+                providers::cloud_create(api, &o.server, t, &o.location, "ubuntu-24.04", "").await?;
             let id = s["server"]["id"]
                 .as_i64()
                 .ok_or_else(|| anyhow::anyhow!("cloud create: no server id in the answer"))?;
-            let ip = o
-                .ip
-                .clone()
-                .or_else(|| s["server"]["public_net"]["ipv4"]["ip"].as_str().map(String::from))
-                .ok_or_else(|| anyhow::anyhow!("cloud create: no IPv4 in the answer (pass --ip)"))?;
+            let ip =
+                o.ip.clone()
+                    .or_else(|| {
+                        s["server"]["public_net"]["ipv4"]["ip"]
+                            .as_str()
+                            .map(String::from)
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("cloud create: no IPv4 in the answer (pass --ip)")
+                    })?;
             (Server::Cloud(id), ip)
         }
         None => {
             let servers = providers::robot_servers(api).await.unwrap_or_default();
-            let ip = o
-                .ip
-                .clone()
-                .or_else(|| {
-                    servers
-                        .iter()
-                        .find(|s| s["server_number"] == o.server.parse::<i64>().unwrap_or(-1))
-                        .and_then(|s| s["server_ip"].as_str().map(String::from))
-                })
-                .ok_or_else(|| anyhow::anyhow!("no IP for server {} (pass --ip)", o.server))?;
+            let ip =
+                o.ip.clone()
+                    .or_else(|| {
+                        servers
+                            .iter()
+                            .find(|s| s["server_number"] == o.server.parse::<i64>().unwrap_or(-1))
+                            .and_then(|s| s["server_ip"].as_str().map(String::from))
+                    })
+                    .ok_or_else(|| anyhow::anyhow!("no IP for server {} (pass --ip)", o.server))?;
             (Server::Robot(o.server.clone()), ip)
         }
     };
@@ -207,12 +211,10 @@ pub async fn provision(
         .await
         .ok()
         .and_then(|r| r.first().and_then(|x| x.get("url").cloned()));
-    let image_url = o.image_url.clone().or(published).unwrap_or_else(|| {
-        format!(
-            "{}/azlin-releases/current/{image}.img.zst",
-            block.endpoint
-        )
-    });
+    let image_url =
+        o.image_url.clone().or(published).unwrap_or_else(|| {
+            format!("{}/azlin-releases/current/{image}.img.zst", block.endpoint)
+        });
     let disks = if o.data_disks.is_empty() {
         default_disks.iter().map(|d| d.to_string()).collect()
     } else {

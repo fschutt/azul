@@ -117,7 +117,9 @@ uid 1000; the power button or SIGTERM drains and powers off.
 ## The first SX65 (trial runbook)
 
 One server is enough to boot the image and run the suites against real hardware; a `1+0` block has no
-redundancy and is for testing only (the trial block is 3 x SX65-2 with `2+1`, §7.13).
+redundancy and is for testing only (the trial block is 3 x SX65-2 with `2+1`, §7.13). The same layout
+runs locally: `azctl dev up --processes --nodes 1 --layout 1+0 && azctl test e2e --processes --no-up`
+passes every suite (azdrive, metadata repo, multipart, token server, aws, rclone).
 
 1. `azctl init` (Turso URL and token, keys, the secrets repo); `azctl --env trial schema apply`.
 2. `azctl block order --type sx65-2 --locations fsn1 --count 1` (Robot; `--dry-run` first), or order in the

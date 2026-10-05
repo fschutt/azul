@@ -654,6 +654,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         crate::util::logging::level_from_env(),
         true,
     );
+    crate::util::logging::tail_kmsg();
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
     let node = start(cfg, a).await?;
     log::info!(target: "azlin::started", "started: release {} on s3 {}", node.release, node.s3_addr);

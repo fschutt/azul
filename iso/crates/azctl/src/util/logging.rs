@@ -95,6 +95,79 @@ pub fn init(prefix: &str, level: LevelFilter, to_stderr: bool) {
     }
 }
 
+fn push_ring(line: String) {
+    let Some(l) = LOGGER.get() else { return };
+    if let Ok(mut ring) = l.ring.lock() {
+        ring.1 += line.len();
+        ring.0.push_back(line);
+        while ring.1 > RING_BYTES {
+            if let Some(old) = ring.0.pop_front() {
+                ring.1 -= old.len();
+            }
+        }
+    }
+}
+
+/// On the image (s3d's parent is init), the kernel log joins the ring so `/admin/logs` shows disk and
+/// network errors next to our own lines (§4.8); kernel warnings and errors also become `node_events`
+/// of kind `kernel`. `/dev/kmsg` records read `<prio>,<seq>,<usec>,<flags>;<message>`.
+pub fn tail_kmsg() {
+    if std::os::unix::process::parent_id() != 1 {
+        return;
+    }
+    let Ok(f) = std::fs::File::open("/dev/kmsg") else {
+        return;
+    };
+    std::thread::Builder::new()
+        .name("kmsg".into())
+        .spawn(move || {
+            use std::io::BufRead;
+            let mut r = std::io::BufReader::new(f);
+            let mut buf = String::new();
+            loop {
+                buf.clear();
+                match r.read_line(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    // EPIPE: the ring overran us; the next read continues from the oldest line
+                    Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => continue,
+                    Err(_) => break,
+                }
+                let Some((head, msg)) = buf.trim_end().split_once(';') else {
+                    continue;
+                };
+                let mut parts = head.split(',');
+                let prio: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(6);
+                let usec: u64 = parts.nth(1).and_then(|p| p.parse().ok()).unwrap_or(0);
+                let level = match prio & 7 {
+                    0..=3 => Level::Error,
+                    4 => Level::Warn,
+                    _ => Level::Info,
+                };
+                push_ring(format!(
+                    "[{:>8.3}] {:<5} kernel: {msg}\n",
+                    usec as f64 / 1e6,
+                    level
+                ));
+                if level <= Level::Warn && !msg.starts_with("azlin-init:") {
+                    if let Some(l) = LOGGER.get() {
+                        if let Ok(mut ev) = l.events.lock() {
+                            if ev.len() < 10_000 {
+                                ev.push(Event {
+                                    at: crate::util::now(),
+                                    level,
+                                    kind: "kernel".into(),
+                                    message: msg.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .ok();
+}
+
 /// The ring's contents, oldest first.
 pub fn ring() -> String {
     LOGGER

@@ -158,7 +158,9 @@ pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<bool> {
             None => b.backend == "remote-s3",
         })
         .cloned()
-        .ok_or_else(|| anyhow::anyhow!("no overflow block (backend remote-s3); `azctl overflow up`"))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!("no overflow block (backend remote-s3); `azctl overflow up`")
+        })?;
     let bucket = "azlin-drill".to_string();
     if !ctl
         .buckets(Some(block.id))
@@ -168,9 +170,11 @@ pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<bool> {
     {
         ctl.bucket_create(&bucket, &block, 10_000_000_000, false, 14)
             .await?;
-        tokio::time::sleep(std::time::Duration::from_secs(
-            if dev::is_dev(&ctl.env) { 3 } else { 20 },
-        ))
+        tokio::time::sleep(std::time::Duration::from_secs(if dev::is_dev(&ctl.env) {
+            3
+        } else {
+            20
+        }))
         .await;
     }
     let master = ctl.token_master()?;
@@ -211,7 +215,10 @@ pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<bool> {
             if st != 200 {
                 return Err(format!(
                     "put {k}: {st} {}",
-                    String::from_utf8_lossy(&b).chars().take(100).collect::<String>()
+                    String::from_utf8_lossy(&b)
+                        .chars()
+                        .take(100)
+                        .collect::<String>()
                 ));
             }
         }

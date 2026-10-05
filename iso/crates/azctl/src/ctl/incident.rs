@@ -204,12 +204,8 @@ pub async fn link_block(
             args![col(l, "bucket"), link_id, l.get("object_key").cloned(), reason, report, now()],
         )
         .await?;
-    ctl.rollout_log(
-        "ctl",
-        "link-block",
-        Some(&format!("{link_id}: {reason}")),
-    )
-    .await?;
+    ctl.rollout_log("ctl", "link-block", Some(&format!("{link_id}: {reason}")))
+        .await?;
     Ok(())
 }
 

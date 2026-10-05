@@ -109,7 +109,11 @@ pub fn watch_power_button(tx: Sender<Request>) {
                         watched.push(name);
                     }
                 }
-                let every = if started.elapsed().as_secs() < 120 { 2 } else { 30 };
+                let every = if started.elapsed().as_secs() < 120 {
+                    2
+                } else {
+                    30
+                };
                 std::thread::sleep(std::time::Duration::from_secs(every));
             }
         })

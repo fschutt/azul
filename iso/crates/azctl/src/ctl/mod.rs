@@ -1348,7 +1348,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 only,
             } => {
                 let code = test_e2e(processes || !vms, no_up, keep, only).await?;
-                record_suite("test-e2e", &format!("{}", if processes || !vms { "processes" } else { "vms" }), code).await;
+                record_suite(
+                    "test-e2e",
+                    if processes || !vms {
+                        "processes"
+                    } else {
+                        "vms"
+                    },
+                    code,
+                )
+                .await;
                 return Ok(code);
             }
             TestCmd::Chaos {
@@ -1374,7 +1383,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 anyhow::ensure!(!no_dns, "--no-dns needs the VM mode (M1)");
                 let what = format!(
                     "{} {} seed {seed}",
-                    scenario.clone().unwrap_or_else(|| if quick { "quick".into() } else { "all".into() }),
+                    scenario.clone().unwrap_or_else(|| if quick {
+                        "quick".into()
+                    } else {
+                        "all".into()
+                    }),
                     layout
                 );
                 let code = test_chaos(ChaosOpts {
@@ -1841,7 +1854,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     report,
                 } => {
                     live_guard(&e, yes)?;
-                    if !config::confirm(&format!("block public link {link_id} for every node?"), yes)? {
+                    if !config::confirm(
+                        &format!("block public link {link_id} for every node?"),
+                        yes,
+                    )? {
                         return Ok(1);
                     }
                     incident::link_block(&ctl, &link_id, &reason, report).await?;

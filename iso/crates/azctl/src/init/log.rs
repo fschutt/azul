@@ -1,32 +1,45 @@
-//! Init's log: every line goes to `/dev/kmsg` (so it sits in the kernel ring with timestamps and on the
-//! serial console through `printk`) and, when kmsg is unavailable, to `/dev/console`.
+//! Init's log: every line goes to `/dev/kmsg` (so it sits in the kernel ring with timestamps, for
+//! `dmesg` and the node's log ring) and to `/dev/console` (the serial line Robot's KVM and `azctl test
+//! kernel` read), so what shows on the console never depends on the printk level or kmsg's rate limit.
 
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::Mutex;
 
-static OUT: Mutex<Option<std::fs::File>> = Mutex::new(None);
+struct Out {
+    kmsg: Option<std::fs::File>,
+    console: Option<std::fs::File>,
+}
+
+static OUT: Mutex<Out> = Mutex::new(Out {
+    kmsg: None,
+    console: None,
+});
 
 pub fn open() {
-    let f = OpenOptions::new()
-        .write(true)
-        .open("/dev/kmsg")
-        .or_else(|_| OpenOptions::new().write(true).open("/dev/console"))
-        .ok();
+    let kmsg = OpenOptions::new().write(true).open("/dev/kmsg").ok();
+    let console = OpenOptions::new().write(true).open("/dev/console").ok();
     if let Ok(mut g) = OUT.lock() {
-        *g = f;
+        g.kmsg = kmsg;
+        g.console = console;
     }
 }
 
 pub fn line(msg: &str) {
-    let text = format!("<4>azlin-init: {msg}\n");
+    let mut written = false;
     if let Ok(mut g) = OUT.lock() {
-        if let Some(f) = g.as_mut() {
-            let _ = f.write_all(text.as_bytes());
-            return;
+        if let Some(f) = g.kmsg.as_mut() {
+            let _ = f.write_all(format!("<4>azlin-init: {msg}\n").as_bytes());
+            written = true;
+        }
+        if let Some(f) = g.console.as_mut() {
+            let _ = f.write_all(format!("azlin-init: {msg}\r\n").as_bytes());
+            written = true;
         }
     }
-    let _ = std::io::stderr().write_all(text.as_bytes());
+    if !written {
+        let _ = std::io::stderr().write_all(format!("azlin-init: {msg}\n").as_bytes());
+    }
 }
 
 pub fn warn(msg: &str) {

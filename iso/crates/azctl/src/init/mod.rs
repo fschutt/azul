@@ -88,7 +88,8 @@ fn sysctls() {
         ("net.ipv4.tcp_notsent_lowat", "131072"),
         ("net.ipv4.ip_unprivileged_port_start", "1024"),
         ("kernel.panic", "10"),
-        ("kernel.printk", "4 4 1 7"),
+        // console gets emerg..warning (init logs at warning), the ring keeps everything
+        ("kernel.printk", "5 4 1 7"),
         ("fs.file-max", "1048576"),
     ] {
         if let Err(e) = sys::sysctl(k, v) {
