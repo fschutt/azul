@@ -322,6 +322,11 @@ impl Control {
                 ),
                 azlin_proto::hrana::Stmt::new("select * from tls_certs where block_id = ?", args![block_id]),
                 azlin_proto::hrana::Stmt::new("select key, value from node_config", args![]),
+                // buckets that moved away but whose old copy is still here (bucket move, §7.10)
+                azlin_proto::hrana::Stmt::new(
+                    "select buckets.* from buckets join node_config on node_config.key = 'bucket_move:' || buckets.name where node_config.value like ? and buckets.block_id != ?",
+                    args![format!("{block_id}:%"), block_id],
+                ),
             ])
             .await?;
         let mut snap = ControlSnapshot {
@@ -342,6 +347,12 @@ impl Control {
             })
             .collect();
         snap.buckets = results[4].iter().map(row_bucket).collect();
+        if let Some(moved) = results.get(10) {
+            for b in moved.iter().map(row_bucket) {
+                snap.moved_away.push(b.name.clone());
+                snap.buckets.push(b);
+            }
+        }
         snap.revocations = results[5]
             .iter()
             .map(|r| Revocation {

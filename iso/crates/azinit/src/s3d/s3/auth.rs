@@ -223,6 +223,19 @@ impl S3Access for Auth {
                     &rid,
                 ));
             }
+            // the old copy of a moved bucket: reads, lists and the clean-up deletes, nothing new
+            if is_write(&op)
+                && st.snap.moved_away(b)
+                && !op.starts_with("Delete")
+                && !op.starts_with("Abort")
+            {
+                return Err(errors::azlin(
+                    AzlinError::WrongBlock,
+                    "bucket moved to another block; the old copy serves reads only",
+                    &alt,
+                    &rid,
+                ));
+            }
             if is_write(&op) {
                 if row.read_only {
                     return Err(errors::azlin(

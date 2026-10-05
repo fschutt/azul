@@ -227,7 +227,9 @@ pub mod iroh_transport {
 
     /// A client endpoint (random key, no relay unless `relay` is given).
     pub async fn endpoint() -> anyhow::Result<iroh::Endpoint> {
-        Ok(iroh::Endpoint::builder().bind().await?)
+        Ok(iroh::Endpoint::builder(iroh::endpoint::presets::N0)
+            .bind()
+            .await?)
     }
 }
 

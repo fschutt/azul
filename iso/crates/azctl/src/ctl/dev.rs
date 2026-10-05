@@ -829,6 +829,8 @@ pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     }
     cmd.args(&dev.extra_node_args);
     cmd.env("AZLIN_TEST_HOOKS", "1");
+    // process-mode "disks" have no size; report 64 GiB each so capacity and placement see free space
+    cmd.env("AZLIN_DISK_TOTAL", (64u64 * 1024 * 1024 * 1024).to_string());
     spawn(&ndir, "s3d", cmd).map(|_| ())
 }
 

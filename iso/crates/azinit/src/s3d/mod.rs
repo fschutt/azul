@@ -1003,7 +1003,7 @@ fn s3_service(node: &Arc<Node>) -> s3s::service::S3Service {
 async fn s3_serve_iroh(node: Arc<Node>) {
     pub const IROH_ALPN: &[u8] = b"azlin/s3/1";
     let sk = iroh::SecretKey::from_bytes(&node.cfg.seed.identity().to_bytes());
-    let ep = match iroh::Endpoint::builder()
+    let ep = match iroh::Endpoint::builder(iroh::endpoint::presets::N0)
         .secret_key(sk)
         .alpns(vec![IROH_ALPN.to_vec()])
         .bind()

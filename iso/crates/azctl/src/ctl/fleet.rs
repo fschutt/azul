@@ -666,15 +666,9 @@ pub async fn bucket_move(
             Some("ctl".into()),
         ),
     );
-    // the switch first (the destination block must own the bucket row to accept writes), then the copy:
-    // the old block keeps serving reads of what it has until clients refresh; writes made meanwhile on the
-    // old block go through the redirect to the new one, so nothing is lost
-    ctl.client
-        .execute(
-            "update buckets set block_id = ? where name = ?",
-            args![dst.id, bucket],
-        )
-        .await?;
+    // the knob first (the old block keeps serving reads of a moved bucket while it names it, §7.10),
+    // then the switch (the destination block must own the bucket row to accept writes), then the copy:
+    // writes made meanwhile on the old block go through the redirect to the new one, so nothing is lost
     ctl.client
         .execute(
             "insert or replace into node_config(key, value) values(?, ?)",
@@ -682,6 +676,12 @@ pub async fn bucket_move(
                 format!("bucket_move:{bucket}"),
                 format!("{}:{}", src.id, now())
             ],
+        )
+        .await?;
+    ctl.client
+        .execute(
+            "update buckets set block_id = ? where name = ?",
+            args![dst.id, bucket],
         )
         .await?;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;

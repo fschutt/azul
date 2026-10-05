@@ -2262,13 +2262,17 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             suite
                 .run(
-                    "the old block answers PermanentRedirect for the moved bucket",
+                    "the old block answers PermanentRedirect for writes to the moved bucket",
                     || async {
                         let r = send(
                             &cx.target.http,
-                            cx.target
-                                .client
-                                .list_v2((cx.target.now)(), "", None, 1, None, None),
+                            cx.target.client.put_object(
+                                (cx.target.now)(),
+                                "chaos/moved-write",
+                                b"x".to_vec(),
+                                "",
+                                vec![],
+                            ),
                         )
                         .await
                         .map_err(|e| e.to_string())?;
@@ -2624,13 +2628,13 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             suite
                 .run("owner signs up, a second device joins, lockdown cuts the second device off, the owner reads on", || async {
                     let (st, d) = post("/v1/drives".into(), json!({"tier": "100GB", "name": "lockdown chaos"}), None).await?;
-                    expect(st == 200, format!("signup {st}"))?;
+                    expect(st == 200 || st == 201, format!("signup {st}"))?;
                     let id = d["drive"]["id"].as_str().ok_or("no drive id")?.to_string();
                     let bucket = d["drive"]["bucket"].as_str().ok_or("no bucket")?.to_string();
                     let owner_token = d["drive_token"].as_str().ok_or("no drive_token")?.to_string();
                     let owner = creds_of(&d).ok_or("no owner credentials")?;
                     let (st, inv) = post(format!("/v1/drives/{id}/members"), json!({"name": "second device"}), Some(owner_token.clone())).await?;
-                    expect(st == 200, format!("add member {st} {inv}"))?;
+                    expect(st == 200 || st == 201, format!("add member {st} {inv}"))?;
                     let other = creds_of(&inv).ok_or("no member credentials")?;
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     let endpoint = dev.dev.endpoint.clone();

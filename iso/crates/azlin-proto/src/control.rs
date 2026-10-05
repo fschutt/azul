@@ -380,11 +380,19 @@ pub struct ControlSnapshot {
     pub link_blocks: Vec<LinkBlock>,
     pub tls_cert: Option<TlsCert>,
     pub node_config: std::collections::BTreeMap<String, String>,
+    /// Buckets moved away from this block (`bucket move`, §7.10) whose old copy is still here: reads
+    /// and lists keep working for the 7 days, writes answer `PermanentRedirect`.
+    #[serde(default)]
+    pub moved_away: Vec<String>,
 }
 
 impl ControlSnapshot {
     pub fn bucket(&self, name: &str) -> Option<&Bucket> {
         self.buckets.iter().find(|b| b.name == name)
+    }
+
+    pub fn moved_away(&self, name: &str) -> bool {
+        self.moved_away.iter().any(|b| b == name)
     }
 
     pub fn node(&self, id: i64) -> Option<&Node> {

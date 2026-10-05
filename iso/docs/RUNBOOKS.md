@@ -154,8 +154,8 @@ from the peers (`azctl repair b1`).
 ## Moving a bucket (§7.10)
 
 ```sh
-azctl bucket move d-x --to b3            # copies in the background; the bucket stays on the old block
-azctl bucket move d-x --to b3 --finish   # switches buckets.block_id; the old block answers PermanentRedirect; the old copy goes after 7 days
+azctl bucket move d-x --to b3            # switches buckets.block_id and copies; the old block still serves reads, writes get PermanentRedirect
+azctl bucket move d-x --to b3 --finish   # after 7 days (or --yes): deletes the old copy
 ```
 
 Clients pick the new endpoint up at their next credential refresh (the refresh carries the endpoint).
