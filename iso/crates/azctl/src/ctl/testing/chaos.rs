@@ -2219,8 +2219,9 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     || async {
                         let d = dev::load_dev().map_err(|e| e.to_string())?;
                         let b2 = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
-                        let creds = dev::dev_creds_on_block(&d, b2.id, &cx.target.bucket, "d_moved")
-                            .map_err(|e| e.to_string())?;
+                        let creds =
+                            dev::dev_creds_on_block(&d, b2.id, &cx.target.bucket, "d_moved")
+                                .map_err(|e| e.to_string())?;
                         let c = azlin_proto::s3req::S3Client::new(
                             &b2.endpoint,
                             &cx.target.bucket,
@@ -2637,9 +2638,12 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         .to_string();
                     let owner_token = d["drive_token"].as_str().ok_or("no drive_token")?.to_string();
                     let owner = creds_of(&d).ok_or("no owner credentials")?;
-                    let (st, inv) = post(format!("/v1/drives/{id}/members"), json!({"name": "second device"}), Some(owner_token.clone())).await?;
+                    let (st, inv) = post(format!("/v1/drives/{id}/members"), json!({"member": "second device"}), Some(owner_token.clone())).await?;
                     expect(st == 200 || st == 201, format!("add member {st} {inv}"))?;
-                    let other = creds_of(&inv).ok_or("no member credentials")?;
+                    let member_token = inv["drive_token"].as_str().ok_or("no member drive_token")?.to_string();
+                    let (st, mc_v) = post(format!("/v1/drives/{id}/credentials"), json!({}), Some(member_token)).await?;
+                    expect(st == 200, format!("member credentials {st} {mc_v}"))?;
+                    let other = creds_of(&mc_v).ok_or("no member credentials")?;
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     let endpoint = dev.dev.endpoint.clone();
                     let oc = azlin_proto::s3req::S3Client::new(&endpoint, &bucket, &owner);
