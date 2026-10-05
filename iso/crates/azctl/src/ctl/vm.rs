@@ -190,11 +190,35 @@ pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
 
 /// Sends one monitor command (`system_powerdown`, `stop`, `cont`, `system_reset`).
 pub fn monitor(sock: &Path, cmd: &str) -> std::io::Result<()> {
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
     let mut s = UnixStream::connect(sock)?;
     s.set_write_timeout(Some(Duration::from_secs(2)))?;
-    s.write_all(format!("{cmd}\n").as_bytes())
+    s.set_read_timeout(Some(Duration::from_millis(500)))?;
+    s.write_all(format!("{cmd}\n").as_bytes())?;
+    // QEMU parses the line asynchronously: hanging up at once can lose it. Read the banner and the
+    // prompt that follows the command until the monitor goes quiet (or 3 s), then close.
+    let started = std::time::Instant::now();
+    let mut buf = [0u8; 1024];
+    let mut seen_prompt = 0;
+    while started.elapsed() < Duration::from_secs(3) {
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                seen_prompt += buf[..n].windows(6).filter(|w| w == b"(qemu)").count();
+                if seen_prompt >= 2 {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if seen_prompt >= 1 {
+                    break;
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 pub fn qemu_available(t: &Target) -> bool {
