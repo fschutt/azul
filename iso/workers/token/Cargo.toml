@@ -24,4 +24,6 @@ base64 = "0.22"
 opt-level = "s"
 lto = true
 codegen-units = 1
-strip = true
+# no `strip`: wasm-ld would drop `target_features`, and wasm-bindgen then fails to build the catch
+# wrappers that worker-build's --force-enable-abort-handler needs (workers-rs#1014, wasm-bindgen#5205);
+# wasm-opt strips the names afterwards anyway
