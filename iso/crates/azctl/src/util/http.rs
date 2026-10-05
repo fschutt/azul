@@ -17,10 +17,6 @@ impl Reqwest {
             client: build_client(timeout),
         }
     }
-
-    pub fn inner(&self) -> &reqwest::Client {
-        &self.client
-    }
 }
 
 pub fn build_client(timeout: Duration) -> reqwest::Client {

@@ -110,15 +110,9 @@ pub async fn get_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeError
     Ok(Bytes::from(body))
 }
 
-pub async fn delete_chunk(node: &Node, id: &[u8; 16]) {
-    if let Some(c) = client(node) {
-        let _ = crate::util::http::send_signed(&node.http, c.delete_object(now(), &object_key(id)))
-            .await;
-    }
-}
-
 /// Daily on the leader: remote objects no chunk references any more are deleted (garbage of aborted
-/// uploads and purged tombstones, D30).
+/// uploads and purged tombstones, D30). Nothing deletes a remote object eagerly: a purge only drops the
+/// chunk row, and this pass is what frees the bytes.
 pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
     let c = client(node).ok_or("remote backend not configured")?;
     let (mut seen, mut deleted) = (0u64, 0u64);

@@ -46,7 +46,7 @@ pub fn local() -> Option<(Source, String)> {
 }
 
 /// Hetzner Cloud: `user_data` from the metadata service (plain HTTP, link-local).
-pub fn metadata() -> Option<String> {
+pub fn metadata() -> Option<(Source, String)> {
     let mut s =
         TcpStream::connect_timeout(&METADATA_URL.parse().ok()?, Duration::from_secs(5)).ok()?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
@@ -64,5 +64,5 @@ pub fn metadata() -> Option<String> {
     if !head.starts_with("HTTP/1.") || !head.contains(" 200 ") {
         return None;
     }
-    (!body.trim().is_empty()).then(|| body.to_string())
+    (!body.trim().is_empty()).then(|| (Source::Metadata, body.to_string()))
 }

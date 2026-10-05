@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 
 use azlin_proto::control::*;
-use azlin_proto::creds::{self, EpochSecret, Perms, EPOCH_LEAD_SECS, EPOCH_SECS};
+use azlin_proto::creds::{self, Perms, EPOCH_LEAD_SECS, EPOCH_SECS};
 use azlin_proto::hrana::{JwtClaims, Row, Stmt};
 use azlin_proto::keys::{self, BoxKey, Seed};
 use azlin_proto::node_toml::{Dev, NodeToml, Ports};
-use azlin_proto::{args, b64};
+use azlin_proto::args;
 
 use super::config::{secret_name, CtlConfig};
 use super::keychain;
@@ -399,22 +399,6 @@ impl Ctl {
         creds::issue(&secret, &p)
     }
 
-    pub fn epoch_secrets(&self, master: &[u8; 32], block_id: u32) -> Vec<EpochSecret> {
-        let current = creds::epoch_of(now());
-        [current.saturating_sub(1), current, current + 1]
-            .into_iter()
-            .map(|e| {
-                let (s, end) = creds::epoch_window(e);
-                EpochSecret {
-                    epoch: e,
-                    secret: creds::derive_block_secret(master, block_id, e),
-                    not_before: s - EPOCH_LEAD_SECS,
-                    not_after: end + EPOCH_SECS,
-                }
-            })
-            .collect()
-    }
-
     pub async fn rollout_log(
         &self,
         actor: &str,
@@ -513,8 +497,4 @@ pub fn parse_size(s: &str) -> anyhow::Result<i64> {
         other => anyhow::bail!("unknown size unit {other}"),
     };
     Ok((n * mult) as i64)
-}
-
-pub fn b64_pub(seed: &Seed) -> String {
-    b64(seed.identity().verifying_key().as_bytes())
 }

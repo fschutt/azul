@@ -235,14 +235,6 @@ impl Client {
         )
         .await
     }
-
-    pub async fn ping(&self, node: u64) -> Result<rpc::Ping, ClusterError> {
-        let url = self.url(node, "/rpc/ping")?;
-        let body = self
-            .send(self.http.get(url), Duration::from_secs(2))
-            .await?;
-        rpc::decode(&body).map_err(ClusterError::Decode)
-    }
 }
 
 /// Binds the cluster listener.

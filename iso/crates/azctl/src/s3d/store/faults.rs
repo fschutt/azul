@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,6 @@ pub struct DiskFault {
 #[derive(Default)]
 pub struct Faults {
     disks: RwLock<HashMap<String, DiskFault>>,
-    reads_flipped: AtomicU64,
     /// Global: refuse every write (used by "Turso stale" and drain tests).
     pub refuse_writes: AtomicBool,
 }
@@ -93,14 +92,9 @@ impl Faults {
         match map.get_mut(disk) {
             Some(f) if f.bitflip_reads > 0 => {
                 f.bitflip_reads -= 1;
-                self.reads_flipped.fetch_add(1, Ordering::Relaxed);
                 true
             }
             _ => false,
         }
-    }
-
-    pub fn reads_flipped(&self) -> u64 {
-        self.reads_flipped.load(Ordering::Relaxed)
     }
 }

@@ -30,11 +30,14 @@ impl Layout {
         let per = len.div_ceil(self.k).max(1);
         per.div_ceil(64) * 64
     }
-    /// Which piece index the node in `slot` holds for chunk number `chunk`.
+    /// Which piece index the node in `slot` holds for chunk number `chunk` (`ChunkRef` carries the
+    /// rotation in production; these spell out the rule the tests check).
+    #[cfg(test)]
     pub fn piece_for_slot(&self, chunk: usize, slot: usize) -> usize {
         (slot + self.n() - chunk % self.n()) % self.n()
     }
     /// Which slot holds piece `piece` of chunk number `chunk`.
+    #[cfg(test)]
     pub fn slot_for_piece(&self, chunk: usize, piece: usize) -> usize {
         (piece + chunk) % self.n()
     }

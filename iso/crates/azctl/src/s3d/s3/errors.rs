@@ -47,13 +47,6 @@ pub fn azlin(
 pub fn from_node(e: NodeError, alt: &[String], request_id: &str) -> S3Error {
     match e {
         NodeError::Unavailable(m) => azlin(AzlinError::Unavailable, m, alt, request_id),
-        NodeError::StaleControl => azlin(
-            AzlinError::Unavailable,
-            "control cache too old, writes refused",
-            alt,
-            request_id,
-        ),
-        NodeError::Draining => azlin(AzlinError::Maintenance, "node is draining", alt, request_id),
         NodeError::Integrity => azlin(
             AzlinError::Integrity,
             "stored data could not be verified",

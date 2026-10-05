@@ -397,6 +397,156 @@ pub async fn test_release(ctl: &Ctl, tag: &str, run_suites: bool) -> anyhow::Res
 /// `rollout <version> [--block b1] [--dry-run]` (§7.6, a stub until M7): canary first (test-drive
 /// blocks' newest node), one node per block at a time; sets `desired_release`, waits for
 /// `node_status.release` to follow (which no node does before M7), logs every step.
+pub const HALT_KEY: &str = "rollout_halt";
+
+/// `rollout halt`: freezes every rollout (§18.6). Nodes read the knob on their poll and stop picking up
+/// `desired_release` changes; `rollout start` refuses to run while it is set.
+pub async fn halt(ctl: &Ctl, reason: &str) -> anyhow::Result<()> {
+    ctl.node_config_set(HALT_KEY, "1").await?;
+    ctl.rollout_log("ctl", "rollout-halt", Some(reason)).await?;
+    Ok(())
+}
+
+pub async fn resume(ctl: &Ctl) -> anyhow::Result<()> {
+    ctl.node_config_set(HALT_KEY, "0").await?;
+    ctl.rollout_log("ctl", "rollout-resume", None).await?;
+    Ok(())
+}
+
+pub async fn halted(ctl: &Ctl) -> anyhow::Result<bool> {
+    Ok(ctl
+        .rows(
+            "select value from node_config where key = ?",
+            azlin_proto::args![HALT_KEY],
+        )
+        .await?
+        .first()
+        .and_then(|r| r.get("value"))
+        .map(|v| v == "1")
+        .unwrap_or(false))
+}
+
+/// `rollout status`: desired against running release per node, and the halt flag.
+pub async fn status_text(ctl: &Ctl) -> anyhow::Result<String> {
+    let blocks = ctl.blocks().await?;
+    let nodes = ctl.nodes(None).await?;
+    let statuses = ctl.statuses().await?;
+    let mut out = String::new();
+    if halted(ctl).await? {
+        out.push_str("ROLLOUTS HALTED (`azctl rollout resume` lifts it)\n");
+    }
+    for b in &blocks {
+        out.push_str(&format!("{}:\n", b.name));
+        for n in nodes.iter().filter(|n| n.block_id == b.id) {
+            let running = statuses
+                .iter()
+                .find(|s| s.node_id == n.id)
+                .and_then(|s| s.release.clone())
+                .unwrap_or_else(|| "-".into());
+            let desired = n.desired_release.clone().unwrap_or_else(|| "-".into());
+            out.push_str(&format!(
+                "  {:<8} running {:<12} desired {:<12}{}\n",
+                n.name,
+                running,
+                desired,
+                if desired != "-" && desired != running {
+                    "  <- pending"
+                } else {
+                    ""
+                }
+            ));
+        }
+    }
+    let log = ctl
+        .rows(
+            "select at, action, detail from rollout_log where action like 'roll%' order by at desc limit 10",
+            vec![],
+        )
+        .await?;
+    if !log.is_empty() {
+        out.push_str("recent:\n");
+        for r in &log {
+            out.push_str(&format!(
+                "  {}  {:<16} {}\n",
+                azlin_proto::time::rfc3339(r.get("at").and_then(|a| a.parse().ok()).unwrap_or(0)),
+                r.get("action").cloned().unwrap_or_default(),
+                r.get("detail").cloned().unwrap_or_default()
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// `rollback <version>`: every node (of one block) gets `desired_release = version` at once; a node that
+/// already runs it does nothing. The halt flag stays as it is: a rollback is the way out of a halt.
+pub async fn rollback(
+    ctl: &Ctl,
+    version: &str,
+    block: Option<&str>,
+    dry_run: bool,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let known = ctl
+        .rows(
+            "select count(*) as n from releases where version = ?",
+            azlin_proto::args![version],
+        )
+        .await?
+        .first()
+        .and_then(|r| r.get("n"))
+        .and_then(|n| n.parse::<i64>().ok())
+        .unwrap_or(0);
+    anyhow::ensure!(known > 0, "no published release {version}");
+    let blocks: Vec<_> = ctl
+        .blocks()
+        .await?
+        .into_iter()
+        .filter(|b| block.map(|x| x == b.name).unwrap_or(true))
+        .collect();
+    let nodes = ctl.nodes(None).await?;
+    let targets: Vec<_> = nodes
+        .iter()
+        .filter(|n| blocks.iter().any(|b| b.id == n.block_id))
+        .collect();
+    anyhow::ensure!(
+        dry_run
+            || confirm(
+                &format!("roll {} node(s) back to {version} at once?", targets.len()),
+                yes
+            )?,
+        "cancelled"
+    );
+    for n in targets {
+        if dry_run {
+            println!("[dry-run] {}: desired_release -> {version}", n.name);
+            continue;
+        }
+        ctl.client
+            .execute(
+                "update nodes set desired_release = ? where id = ?",
+                azlin_proto::args![version, n.id],
+            )
+            .await?;
+        println!("{}: desired_release -> {version}", n.name);
+    }
+    if !dry_run {
+        ctl.rollout_log(
+            "ctl",
+            "rollback",
+            Some(&format!(
+                "{} -> {version}",
+                blocks
+                    .iter()
+                    .map(|b| b.name.clone())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub async fn rollout(
     ctl: &Ctl,
     version: &str,
@@ -404,6 +554,10 @@ pub async fn rollout(
     dry_run: bool,
     yes: bool,
 ) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !halted(ctl).await?,
+        "rollouts are halted (`azctl rollout status`, `azctl rollout resume`)"
+    );
     let rel = ctl
         .rows(
             "select count(*) as n from releases where version = ?",

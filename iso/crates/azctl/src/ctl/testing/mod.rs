@@ -13,6 +13,7 @@ pub mod load;
 pub mod overflow;
 pub mod providers;
 pub mod s3tests;
+#[cfg(feature = "dev")]
 pub mod sim;
 pub mod warp;
 
@@ -166,7 +167,6 @@ pub struct Target {
     pub http: reqwest::Client,
     pub now: fn() -> i64,
     pub token_url: Option<String>,
-    pub admin: Vec<(String, String)>,
 }
 
 impl Target {

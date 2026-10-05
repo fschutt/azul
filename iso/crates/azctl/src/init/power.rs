@@ -89,36 +89,59 @@ pub fn install_signals(tx: Sender<Request>) {
 const EV_KEY: u16 = 1;
 const KEY_POWER: u16 = 116;
 
-/// Watches every `/dev/input/event*` for a power-button press.
+/// Watches every `/dev/input/event*` for a power-button press. Devices that appear later (the ACPI
+/// button registers after the console, devtmpfs adds the node asynchronously) are picked up by a rescan:
+/// every 2 s for the first two minutes, then every 30 s.
 pub fn watch_power_button(tx: Sender<Request>) {
-    let Ok(dir) = std::fs::read_dir("/dev/input") else {
-        return;
-    };
-    for e in dir.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        if !name.starts_with("event") {
-            continue;
-        }
-        let Ok(mut f) = std::fs::File::open(e.path()) else {
-            continue;
-        };
-        let tx = tx.clone();
-        initlog!("power button: watching /dev/input/{name}");
-        std::thread::Builder::new()
-            .name(format!("evdev-{name}"))
-            .spawn(move || {
-                // struct input_event: timeval (16 bytes on 64-bit), type u16, code u16, value i32
-                let mut buf = [0u8; 24];
-                while f.read_exact(&mut buf).is_ok() {
-                    let typ = u16::from_ne_bytes([buf[16], buf[17]]);
-                    let code = u16::from_ne_bytes([buf[18], buf[19]]);
-                    let value = i32::from_ne_bytes([buf[20], buf[21], buf[22], buf[23]]);
-                    if typ == EV_KEY && code == KEY_POWER && value == 1 {
-                        initlog!("power button pressed");
-                        let _ = tx.send(Request::Power(Power::Off));
+    std::thread::Builder::new()
+        .name("evdev-scan".into())
+        .spawn(move || {
+            let mut watched: Vec<String> = Vec::new();
+            let started = std::time::Instant::now();
+            loop {
+                for name in event_devices() {
+                    if watched.contains(&name) {
+                        continue;
+                    }
+                    if let Ok(f) = std::fs::File::open(format!("/dev/input/{name}")) {
+                        initlog!("power button: watching /dev/input/{name}");
+                        watch_device(name.clone(), f, tx.clone());
+                        watched.push(name);
                     }
                 }
-            })
-            .ok();
-    }
+                let every = if started.elapsed().as_secs() < 120 { 2 } else { 30 };
+                std::thread::sleep(std::time::Duration::from_secs(every));
+            }
+        })
+        .ok();
+}
+
+fn event_devices() -> Vec<String> {
+    std::fs::read_dir("/dev/input")
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.starts_with("event"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn watch_device(name: String, mut f: std::fs::File, tx: Sender<Request>) {
+    std::thread::Builder::new()
+        .name(format!("evdev-{name}"))
+        .spawn(move || {
+            // struct input_event: timeval (16 bytes on 64-bit), type u16, code u16, value i32
+            let mut buf = [0u8; 24];
+            while f.read_exact(&mut buf).is_ok() {
+                let typ = u16::from_ne_bytes([buf[16], buf[17]]);
+                let code = u16::from_ne_bytes([buf[18], buf[19]]);
+                let value = i32::from_ne_bytes([buf[20], buf[21], buf[22], buf[23]]);
+                if typ == EV_KEY && code == KEY_POWER && value == 1 {
+                    initlog!("power button pressed ({name})");
+                    let _ = tx.send(Request::Power(Power::Off));
+                }
+            }
+        })
+        .ok();
 }

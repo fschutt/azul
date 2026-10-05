@@ -11,7 +11,7 @@ use azlin_proto::control::*;
 use azlin_proto::creds::EpochSecret;
 use azlin_proto::hrana::HranaError;
 use azlin_proto::keys::BoxKey;
-use azlin_proto::{args, b64_decode};
+use azlin_proto::args;
 
 use crate::util::http::ControlClient;
 use crate::util::now;
@@ -23,7 +23,6 @@ pub struct Unsealed {
     pub epoch_secrets: Vec<EpochSecret>,
     /// Long-lived access keys: id -> (secret, row).
     pub access_keys: HashMap<String, (String, AccessKey)>,
-    pub tls_key_pem: Option<String>,
     /// Which slot this node holds, from its `nodes` row.
     pub my_slot: Option<u32>,
     pub my_node: Option<Node>,
@@ -57,9 +56,6 @@ impl Unsealed {
     }
     pub fn layout(&self) -> (u32, u32) {
         self.block().map(|b| (b.k, b.m)).unwrap_or((2, 1))
-    }
-    pub fn node_count(&self) -> usize {
-        self.snap.nodes.len()
     }
     pub fn age(&self, at: i64) -> i64 {
         at - self.snap.fetched_at
@@ -106,7 +102,6 @@ impl Control {
             block_key: None,
             epoch_secrets: Vec::new(),
             access_keys: HashMap::new(),
-            tls_key_pem: None,
             my_slot: None,
             my_node: None,
         };
@@ -231,7 +226,6 @@ impl Control {
         });
         let mut epoch_secrets = Vec::new();
         let mut access_keys = HashMap::new();
-        let mut tls_key_pem = None;
         if let Some(bk) = &block_key {
             for s in &snap.block_secrets {
                 match bk.unseal_b64(&s.sealed) {
@@ -254,12 +248,6 @@ impl Control {
                     );
                 }
             }
-            if let Some(c) = &snap.tls_cert {
-                tls_key_pem = bk
-                    .unseal_b64(&c.key_sealed)
-                    .ok()
-                    .map(|b| String::from_utf8_lossy(&b).to_string());
-            }
         }
         let unsealed = Unsealed {
             my_slot: my_node.as_ref().map(|n| n.slot),
@@ -268,7 +256,6 @@ impl Control {
             block_key,
             epoch_secrets,
             access_keys,
-            tls_key_pem,
         };
         *self.state.write().expect("lock") = Arc::new(unsealed);
     }
@@ -372,8 +359,3 @@ impl Control {
 }
 
 pub use azlin_proto::control::rows::{row_block, row_bucket, row_node};
-
-/// Decodes a base64 secret of exactly 32 bytes.
-pub fn secret32(b64: &str) -> Option<[u8; 32]> {
-    b64_decode(b64).and_then(|v| v.try_into().ok())
-}

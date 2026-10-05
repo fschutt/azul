@@ -17,7 +17,6 @@ pub struct DevView {
     pub block_id: i64,
     pub k: u32,
     pub m: u32,
-    pub http: reqwest::Client,
 }
 
 impl DevView {
@@ -30,9 +29,6 @@ impl DevView {
             block_id: dev.block_id,
             k,
             m,
-            http: reqwest::Client::builder()
-                .timeout(Duration::from_secs(5))
-                .build()?,
             dev,
         })
     }
@@ -150,10 +146,6 @@ pub fn signal_node(n: &DevNode, sig: &str) {
 pub fn restart_node(dev: &DevView, n: &DevNode) -> anyhow::Result<()> {
     dev::stop(Path::new(&n.dir), "s3d");
     dev::spawn_node(&dev.dev, n)
-}
-
-pub fn node_alive(n: &DevNode) -> bool {
-    node_pid(n).map(dev::pid_alive).unwrap_or(false)
 }
 
 pub fn stop_sqld() {

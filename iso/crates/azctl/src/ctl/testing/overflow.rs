@@ -100,15 +100,6 @@ pub async fn run(t: &Target) -> Vec<Suite> {
         http: t.http.clone(),
         now: t.now,
         token_url: None,
-        admin: nodes
-            .iter()
-            .map(|n| {
-                (
-                    format!("http://127.0.0.1:{}", n.admin),
-                    n.admin_token.clone(),
-                )
-            })
-            .collect(),
     };
     let mut suites = vec![setup];
     suites.push(e2e::azdrive_profile(&t2).await);

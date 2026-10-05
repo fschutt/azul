@@ -27,7 +27,6 @@ pub struct Caller {
     /// Long-lived key: bucket and perms from the row.
     pub bucket: String,
     pub perms: Perms,
-    pub access_key: String,
 }
 
 #[async_trait::async_trait]
@@ -151,7 +150,6 @@ impl S3Access for Auth {
             Caller {
                 bucket: principal.bucket.clone(),
                 perms: principal.perms,
-                access_key: creds.access_key.clone(),
                 principal: Some(principal),
             }
         } else {
@@ -162,7 +160,6 @@ impl S3Access for Auth {
                 principal: None,
                 bucket: row.bucket.clone(),
                 perms: Perms::parse(&row.perms).unwrap_or(Perms::Ro),
-                access_key: creds.access_key.clone(),
             }
         };
         let op = cx.s3_op().name().to_string();

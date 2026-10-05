@@ -78,12 +78,18 @@ azctl disks | repair b1 | capacity | reports [all|decide <id> <text> --block] | 
 azctl watch [--dry-run] [--interval 300]            the watcher natively (pages to Discord, dead-man's ping)
 azctl secrets init|edit|get|set|list|push|rotate|add-recipient   the age-encrypted secrets repo (D26)
 azctl block order --type sx65-2 --locations fsn1 --count 3 [--uplink-10g] [--dry-run]
-azctl node provision <server> --block b2 --slot 0 | node reset|rescue <node> | node replace <old> <server>
+azctl node provision <server> --block b2 --slot 0 [--image-url URL] [--data-disk /dev/sdb ...]   a Robot server
+azctl node provision <name> --cloud cx32 --block b9 --slot 0      creates the Hetzner Cloud server first
+azctl node reset|rescue <node> | node replace <old> <server>      Robot or Cloud, found by the node's IP
 azctl hetzner status | lb sync | dns rdns             (--dry-run prints the calls; tests replay iso/fixtures)
-azctl release prepare v2 | sign [--offline|--dev] | publish v2 | keygen;  azctl rollout v2 [--dry-run]
+azctl release prepare v2 | sign [--offline|--dev] | publish v2 | keygen
+azctl rollout start v2 [--block b1] [--dry-run] | rollout halt|resume|status;  azctl rollback v1
 azctl voucher issue --tier 1TB --months 12 --count 10 --pdf vouchers.pdf
 azctl bucket move <name> --to b3 [--finish];  azctl block remote-set --block b2 --endpoint ... (overflow, §7.10)
+azctl overflow up --endpoint URL --bucket B --access-key K --secret-key S [--server-type cx32] | overflow drill
 azctl verify --bucket d-x [--records hashes.json] [--loop];  azctl trial report
+azctl incident drive <id>                           lockdowns, restores, members, revocations, events of one drive
+azctl link block <link-id> [--reason ..] [--report N] | link unblock <link-id> | link list   (DSA notice and action)
 azctl dev up|down|status|logs  [--fault-proxy] [--canary-release v9] [--layout 4+2 --nodes 6]
 azctl test e2e [--processes] [--no-up] [--keep] [--only azdrive,metadata,multipart,token,aws,rclone]
 azctl test chaos [--list] [--quick] [--scenario kill-leader] [--random --minutes 60 --seed 42] [--replay 42] [--fault-proxy]
@@ -107,6 +113,30 @@ partition, ESP `AZLINESP` with slots A/B and `limine.conf`) and the blank data d
 mounts, logs to kmsg, reads `node.toml` from fw_cfg, the ESP or Hetzner's metadata service, runs DHCP or
 the static /32 setup, SNTP, mounts `azlin-data*` XFS disks, kicks the watchdog and supervises `s3d` as
 uid 1000; the power button or SIGTERM drains and powers off.
+
+## The first SX65 (trial runbook)
+
+One server is enough to boot the image and run the suites against real hardware; a `1+0` block has no
+redundancy and is for testing only (the trial block is 3 x SX65-2 with `2+1`, §7.13).
+
+1. `azctl init` (Turso URL and token, keys, the secrets repo); `azctl --env trial schema apply`.
+2. `azctl block order --type sx65-2 --locations fsn1 --count 1` (Robot; `--dry-run` first), or order in the
+   Robot web UI. Wait for the delivery mail.
+3. `azctl build --all` on Linux (or `azctl build --image-binaries --kernels --images` in the Debian
+   container on macOS): `out/sx65.img.zst`, `out/SHA256SUMS`.
+4. `azctl release prepare v1 && azctl release sign --dev && azctl release publish v1` puts the images into
+   the `azlin-releases` bucket (and R2 when `trial/release.r2_*` is in the secrets repo). With no block
+   serving yet, pass `--image-url` to `node provision` instead: any HTTPS URL of `sx65.img.zst` works.
+5. `azctl block create --name b1 --endpoint https://b1.s3.azlin.io --layout 1+0` (3 servers: `2+1`).
+6. `azctl node provision <server-number> --block b1 --slot 0 [--image-url URL] [--data-disk /dev/sdb --data-disk /dev/sdc]`:
+   `node add` (seed, node.toml), rescue system, `image/provision-rescue.sh` over SSH (writes the image,
+   puts `node.toml` into the ESP, creates XFS on the data disks), reboot, wait for `/health`. The console
+   is Robot's KVM; `init` logs to the serial console (`loglevel=5`).
+7. `azctl lb sync` (Cloudflare DNS and the `b1` pool) and `azctl dns rdns`.
+8. `azctl status`, `azctl disks`, then `azctl bucket create --name d-test --block b1 --quota 100GB` and
+   `azctl creds --bucket d-test` for `aws s3api` / `rclone`; `azctl verify --bucket d-test` afterwards.
+9. A second and third server: `node provision ... --slot 1|2` into a `2+1` block created in step 5
+   (`1+0` can't grow; move the test bucket with `bucket move` instead).
 
 ## Layout
 

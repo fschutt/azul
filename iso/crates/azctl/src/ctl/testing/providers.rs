@@ -136,6 +136,8 @@ pub async fn run(ctl: &Ctl) -> Suite {
                 &api,
                 fleet::ProvisionOpts {
                     server: "2345003".into(),
+                    cloud: None,
+                    location: "fsn1".into(),
                     block: "b1".into(),
                     slot: 9,
                     name: Some("nprov".into()),

@@ -22,13 +22,6 @@ pub fn now() -> i64 {
         + CLOCK_OFFSET.load(Ordering::Relaxed)
 }
 
-/// Unix milliseconds (monotonic enough for latency samples).
-pub fn now_millis() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
 
 pub fn install_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -38,6 +31,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     azlin_proto::hex(&azlin_proto::sha256(data))
 }
 
+#[cfg(feature = "host")]
 pub fn md5_hex(data: &[u8]) -> String {
     use md5::Digest;
     azlin_proto::hex(&md5::Md5::digest(data))
@@ -69,6 +63,7 @@ impl Md5 {
 }
 
 /// Human-readable bytes (`1.5 GiB`).
+#[cfg(feature = "host")]
 pub fn human_bytes(b: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
     let mut v = b as f64;
@@ -85,6 +80,7 @@ pub fn human_bytes(b: u64) -> String {
 }
 
 /// `1h 2m` style durations.
+#[cfg(feature = "host")]
 pub fn human_secs(s: i64) -> String {
     let s = s.max(0);
     if s < 60 {
@@ -97,8 +93,4 @@ pub fn human_secs(s: i64) -> String {
         return format!("{}h {}m", s / 3600, (s % 3600) / 60);
     }
     format!("{}d {}h", s / 86_400, (s % 86_400) / 3600)
-}
-
-pub fn env_or(name: &str, default: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| default.to_string())
 }

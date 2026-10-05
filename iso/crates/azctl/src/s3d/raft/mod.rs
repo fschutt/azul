@@ -5,7 +5,6 @@ pub mod network;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use openraft::error::{CheckIsLeaderError, ClientWriteError, RaftError};
@@ -34,10 +33,7 @@ pub enum ProposeError {
 }
 
 pub struct RaftNode {
-    pub id: u64,
     pub raft: Raft<TypeConfig>,
-    pub sm: StateMachine,
-    pub log: LogStore,
 }
 
 impl RaftNode {
@@ -73,7 +69,7 @@ impl RaftNode {
         let raft = Raft::new(id, config, net, log.clone(), sm.clone())
             .await
             .map_err(|e| e.to_string())?;
-        Ok(Arc::new(RaftNode { id, raft, sm, log }))
+        Ok(Arc::new(RaftNode { raft }))
     }
 
     /// Initializes a fresh cluster with these voters (no-op if already initialized).
@@ -125,26 +121,6 @@ impl RaftNode {
                 Err(ProposeError::NotLeader(None))
             }
             Err(RaftError::Fatal(e)) => Err(ProposeError::Fatal(e.to_string())),
-        }
-    }
-
-    /// Waits until this node knows a leader and has applied at least up to its last log, or times out.
-    pub async fn wait_ready(&self, timeout: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let m = self.metrics();
-            let caught_up = match (m.last_log_index, m.last_applied.as_ref()) {
-                (Some(l), Some(a)) => a.index >= l,
-                (None, _) => true,
-                _ => false,
-            };
-            if m.current_leader.is_some() && caught_up {
-                return true;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 

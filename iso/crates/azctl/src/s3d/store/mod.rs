@@ -241,28 +241,6 @@ impl Store {
             .map(|d| d.label.clone())
             .collect()
     }
-
-    /// Bytes in volume files of this node (what it stores, including garbage).
-    pub fn volume_bytes(&self) -> u64 {
-        self.disks
-            .iter()
-            .map(|d| {
-                ["volumes", "cold"]
-                    .iter()
-                    .map(|sub| {
-                        std::fs::read_dir(d.dir.join(sub))
-                            .map(|rd| {
-                                rd.flatten()
-                                    .filter_map(|e| e.metadata().ok())
-                                    .map(|m| m.len())
-                                    .sum::<u64>()
-                            })
-                            .unwrap_or(0)
-                    })
-                    .sum::<u64>()
-            })
-            .sum()
-    }
 }
 
 #[cfg(unix)]

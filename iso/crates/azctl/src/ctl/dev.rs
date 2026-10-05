@@ -10,9 +10,7 @@ use azlin_proto::creds::Perms;
 use azlin_proto::node_toml::{Dev, Ports};
 use serde::{Deserialize, Serialize};
 
-use super::config::{secret_name, CtlConfig};
 use super::control::{self, Ctl};
-use super::keychain;
 
 pub const DEV_ENV: &str = "dev";
 pub const SQLD_PORT: u16 = 8080;
@@ -926,16 +924,6 @@ pub fn dev_ctl(dev: &DevJson) -> Ctl {
     dev_secret_env(&state_dir());
     let jwt = std::fs::read_to_string(state_dir().join("admin.jwt")).ok();
     Ctl::with_token(&dev.control_url, jwt, DEV_ENV)
-}
-
-pub fn dev_env_secret(name: &str) -> Option<String> {
-    keychain::get(&secret_name(DEV_ENV, name))
-}
-
-impl CtlConfig {
-    pub fn is_dev_env(env: &str) -> bool {
-        env == DEV_ENV
-    }
 }
 
 pub fn is_dev(env: &str) -> bool {

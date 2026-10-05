@@ -6,7 +6,6 @@
 
 #![deny(unsafe_code)]
 // Pieces land milestone by milestone; the dead-code gate is lifted again in the final cleanup pass.
-#![allow(dead_code)]
 #![allow(
     clippy::type_complexity,
     clippy::too_many_arguments,

@@ -12,7 +12,11 @@ use super::control::Ctl;
 use super::providers::{self, Api};
 
 pub struct ProvisionOpts {
+    /// A Robot server number, or with `cloud` the name of the Cloud server to create.
     pub server: String,
+    /// Hetzner Cloud server type (cx32, ccx23, ...): creates the server first (§7.9, the Cloud test block).
+    pub cloud: Option<String>,
+    pub location: String,
     pub block: String,
     pub slot: u32,
     pub name: Option<String>,
@@ -25,9 +29,62 @@ pub struct ProvisionOpts {
     pub yes: bool,
 }
 
+/// A server at Hetzner: dedicated (Robot, by server number) or Cloud (by id).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Server {
+    Robot(String),
+    Cloud(i64),
+}
+
+impl std::fmt::Display for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Server::Robot(n) => write!(f, "server #{n}"),
+            Server::Cloud(id) => write!(f, "cloud server {id}"),
+        }
+    }
+}
+
+/// The server behind a node's IP: Robot first, then Cloud.
+async fn find_server(api: &Api, ip: &str) -> anyhow::Result<Server> {
+    let robot = providers::robot_servers(api)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .find(|s| s["server_ip"].as_str() == Some(ip))
+        .and_then(|s| s["server_number"].as_i64());
+    if let Some(n) = robot {
+        return Ok(Server::Robot(n.to_string()));
+    }
+    providers::cloud_servers(api)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .find(|s| s["public_net"]["ipv4"]["ip"].as_str() == Some(ip))
+        .and_then(|s| s["id"].as_i64())
+        .map(Server::Cloud)
+        .ok_or_else(|| anyhow::anyhow!("no Robot or Cloud server with IP {ip}"))
+}
+
+/// Boots a server into the rescue system (Cloud: enable + reset in one go); the one-time password, if any.
+async fn boot_rescue(api: &Api, server: &Server, ssh_key: Option<&str>) -> anyhow::Result<String> {
+    match server {
+        Server::Robot(n) => {
+            let pw = providers::rescue(api, n, ssh_key).await?;
+            providers::reset(api, n, true).await?;
+            Ok(pw)
+        }
+        Server::Cloud(id) => {
+            let keys: Vec<String> = ssh_key.map(String::from).into_iter().collect();
+            providers::cloud_rescue(api, *id, &keys).await
+        }
+    }
+}
+
 /// `node provision <server-number> --block b2 --slot 0`: `node add` (seed, token, node.toml), rescue
 /// system with a one-time key, reset, the provisioning script over SSH into the rescue system (the
-/// image has no SSH), reboot, wait for `/health`.
+/// image has no SSH), reboot, wait for `/health`. With `--cloud <type>` the server is created at Hetzner
+/// Cloud first and the positional is its name.
 pub async fn provision(
     cfg: &CtlConfig,
     env: &str,
@@ -36,33 +93,55 @@ pub async fn provision(
     o: ProvisionOpts,
 ) -> anyhow::Result<()> {
     let block = ctl.block_by_name(&o.block).await?;
-    let name = o.name.clone().unwrap_or_else(|| format!("n{}", o.server));
+    let name = o.name.clone().unwrap_or_else(|| match o.cloud {
+        Some(_) => o.server.clone(),
+        None => format!("n{}", o.server),
+    });
     let domain = cfg
         .envs
         .get(env)
         .and_then(|e| e.domain.clone())
         .unwrap_or_else(|| "s3.azlin.io".into());
-    let servers = providers::robot_servers(api).await.unwrap_or_default();
-    let ip =
-        o.ip.clone()
-            .or_else(|| {
-                servers
-                    .iter()
-                    .find(|s| s["server_number"] == o.server.parse::<i64>().unwrap_or(-1))
-                    .and_then(|s| s["server_ip"].as_str().map(String::from))
-            })
-            .ok_or_else(|| anyhow::anyhow!("no IP for server {} (pass --ip)", o.server))?;
-    anyhow::ensure!(
-        o.dry_run
-            || confirm(
-                &format!(
-                    "provision server #{} as {name} in block {} slot {} (wipes its disks)?",
-                    o.server, block.name, o.slot
-                ),
-                o.yes
-            )?,
-        "cancelled"
-    );
+    let what = match &o.cloud {
+        Some(t) => format!(
+            "create a {t} cloud server {} in {} and provision it as {name} in block {} slot {}?",
+            o.server, o.location, block.name, o.slot
+        ),
+        None => format!(
+            "provision server #{} as {name} in block {} slot {} (wipes its disks)?",
+            o.server, block.name, o.slot
+        ),
+    };
+    anyhow::ensure!(o.dry_run || confirm(&what, o.yes)?, "cancelled");
+    let (server, ip) = match &o.cloud {
+        Some(t) => {
+            let s = providers::cloud_create(api, &o.server, t, &o.location, "ubuntu-24.04", "")
+                .await?;
+            let id = s["server"]["id"]
+                .as_i64()
+                .ok_or_else(|| anyhow::anyhow!("cloud create: no server id in the answer"))?;
+            let ip = o
+                .ip
+                .clone()
+                .or_else(|| s["server"]["public_net"]["ipv4"]["ip"].as_str().map(String::from))
+                .ok_or_else(|| anyhow::anyhow!("cloud create: no IPv4 in the answer (pass --ip)"))?;
+            (Server::Cloud(id), ip)
+        }
+        None => {
+            let servers = providers::robot_servers(api).await.unwrap_or_default();
+            let ip = o
+                .ip
+                .clone()
+                .or_else(|| {
+                    servers
+                        .iter()
+                        .find(|s| s["server_number"] == o.server.parse::<i64>().unwrap_or(-1))
+                        .and_then(|s| s["server_ip"].as_str().map(String::from))
+                })
+                .ok_or_else(|| anyhow::anyhow!("no IP for server {} (pass --ip)", o.server))?;
+            (Server::Robot(o.server.clone()), ip)
+        }
+    };
     let box_key = ctl.block_key(&block.name)?;
     let net = azlin_proto::node_toml::Net {
         iface: "eth0".into(),
@@ -107,20 +186,35 @@ pub async fn provision(
         node.id,
         toml_path.display()
     );
-    let password = providers::rescue(api, &o.server, o.ssh_key.as_deref()).await?;
-    providers::reset(api, &o.server, true).await?;
+    let password = boot_rescue(api, &server, o.ssh_key.as_deref()).await?;
     ctl.rollout_log(
         "ctl",
         "node-provision",
-        Some(&format!("{name}: server {} rescue + reset", o.server)),
+        Some(&format!("{name}: {server} rescue + reset")),
     )
     .await?;
-    let image_url = o
-        .image_url
-        .clone()
-        .unwrap_or_else(|| format!("{}/azlin-releases/current/sx65.img.zst", block.endpoint));
+    let (image, default_disks): (&str, &[&str]) = match server {
+        Server::Robot(_) => ("sx65", &["/dev/sdb", "/dev/sdc", "/dev/sdd"]),
+        Server::Cloud(_) => ("cloud-x86", &["/dev/sdb"]),
+    };
+    // the newest published release of this image (`release publish` records one URL per artifact);
+    // the first server of a fleet has no block serving releases yet, so `--image-url` can point anywhere
+    let published = ctl
+        .rows(
+            "select url from releases where target = ? order by created_at desc limit 1",
+            args![format!("{image}.img")],
+        )
+        .await
+        .ok()
+        .and_then(|r| r.first().and_then(|x| x.get("url").cloned()));
+    let image_url = o.image_url.clone().or(published).unwrap_or_else(|| {
+        format!(
+            "{}/azlin-releases/current/{image}.img.zst",
+            block.endpoint
+        )
+    });
     let disks = if o.data_disks.is_empty() {
-        vec!["/dev/sdb".into(), "/dev/sdc".into(), "/dev/sdd".into()]
+        default_disks.iter().map(|d| d.to_string()).collect()
     } else {
         o.data_disks.clone()
     };
@@ -210,30 +304,28 @@ fn wait_ssh(ip: &str, secs: u64) -> anyhow::Result<()> {
     anyhow::bail!("no SSH on {ip} after {secs} s")
 }
 
-/// `node reset <node> [--hard]`: Robot reset (software, then hardware) by the node's IP.
+/// `node reset <node> [--hard]`: Robot or Cloud reset (software, then hardware) by the node's IP.
 pub async fn reset(ctl: &Ctl, api: &Api, node: &str, hard: bool, yes: bool) -> anyhow::Result<()> {
     let n = ctl.node_by_name(node).await?;
     let ip = n
         .ipv4
         .clone()
         .ok_or_else(|| anyhow::anyhow!("{node} has no IPv4 in Turso"))?;
-    let server = providers::robot_servers(api)
-        .await?
-        .into_iter()
-        .find(|s| s["server_ip"].as_str() == Some(&ip))
-        .and_then(|s| s["server_number"].as_i64())
-        .ok_or_else(|| anyhow::anyhow!("no Robot server with IP {ip}"))?;
+    let server = find_server(api, &ip).await?;
     anyhow::ensure!(
         confirm(
             &format!(
-                "{} reset of {node} (server #{server})?",
+                "{} reset of {node} ({server})?",
                 if hard { "hardware" } else { "software" }
             ),
             yes
         )?,
         "cancelled"
     );
-    providers::reset(api, &server.to_string(), hard).await?;
+    match &server {
+        Server::Robot(s) => providers::reset(api, s, hard).await?,
+        Server::Cloud(id) => providers::cloud_reset(api, *id, hard).await?,
+    }
     ctl.rollout_log(
         "ctl",
         "node-reset",
@@ -256,15 +348,9 @@ pub async fn rescue(
         .ipv4
         .clone()
         .ok_or_else(|| anyhow::anyhow!("{node} has no IPv4 in Turso"))?;
-    let server = providers::robot_servers(api)
-        .await?
-        .into_iter()
-        .find(|s| s["server_ip"].as_str() == Some(&ip))
-        .and_then(|s| s["server_number"].as_i64())
-        .ok_or_else(|| anyhow::anyhow!("no Robot server with IP {ip}"))?;
-    anyhow::ensure!(confirm(&format!("boot {node} (server #{server}) into the rescue system? It leaves the block until it boots the image again"), yes)?, "cancelled");
-    let pw = providers::rescue(api, &server.to_string(), ssh_key).await?;
-    providers::reset(api, &server.to_string(), true).await?;
+    let server = find_server(api, &ip).await?;
+    anyhow::ensure!(confirm(&format!("boot {node} ({server}) into the rescue system? It leaves the block until it boots the image again"), yes)?, "cancelled");
+    let pw = boot_rescue(api, &server, ssh_key).await?;
     ctl.rollout_log("ctl", "node-rescue", Some(node)).await?;
     let how = if pw.is_empty() {
         " (your SSH key)".to_string()
@@ -315,6 +401,8 @@ pub async fn replace(
         api,
         ProvisionOpts {
             server: new_server.into(),
+            cloud: None,
+            location: "fsn1".into(),
             block: block.name.clone(),
             slot: o.slot,
             name: Some(new_name.clone()),

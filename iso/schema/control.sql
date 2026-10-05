@@ -164,5 +164,9 @@ create table if not exists client_error_rollups (  -- opt-in diagnostics (§13.9
 create table if not exists lockdown_log (      -- `ctl incident drive <id>` reads this (§18.7)
   id integer primary key, drive text not null, at integer not null, action text not null,
   authorized_by text not null, detail text);
+create table if not exists restore_requests (  -- "restore the drive as of ..." (D38); the nodes work the queue
+  id text primary key, bucket text not null, prefix text not null, as_of integer not null,
+  requested_at integer not null, status text not null default 'queued',   -- queued | running | done | failed
+  done_at integer, objects integer, error text);
 create table if not exists token_rate_limits ( -- per-IP windows for signups (S1), never kept past the window
   bucket text primary key, window_start integer not null, count integer not null);

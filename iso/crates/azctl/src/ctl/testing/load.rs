@@ -119,7 +119,6 @@ pub struct LoadGen {
     pub ledger: Arc<Ledger>,
     stop: Arc<AtomicBool>,
     handles: Vec<tokio::task::JoinHandle<()>>,
-    t0: Instant,
 }
 
 fn data(n: usize, seed: u64) -> Vec<u8> {
@@ -225,7 +224,6 @@ impl LoadGen {
             ledger,
             stop,
             handles,
-            t0,
         }
     }
 
@@ -235,10 +233,6 @@ impl LoadGen {
             let _ = h.await;
         }
         self.ledger
-    }
-
-    pub fn elapsed(&self) -> Duration {
-        self.t0.elapsed()
     }
 }
 

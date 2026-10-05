@@ -85,12 +85,6 @@ impl LogStore {
         .await
         .map_err(io_err)?
     }
-
-    /// Entries in `[start, end)`, for tests and `ctl`.
-    pub fn entries(&self, start: u64, end: u64) -> std::io::Result<Vec<Entry>> {
-        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        read_range(&c, start, end)
-    }
 }
 
 fn read_range(c: &Connection, start: u64, end: u64) -> std::io::Result<Vec<Entry>> {

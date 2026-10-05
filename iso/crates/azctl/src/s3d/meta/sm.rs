@@ -88,10 +88,6 @@ impl StateMachine {
         Ok((applied, membership))
     }
 
-    pub fn last_applied(&self) -> Option<LogId<u64>> {
-        Self::read_applied(&self.lock()).ok().and_then(|(a, _)| a)
-    }
-
     fn snapshot_info(&self) -> std::io::Result<Option<SnapInfo>> {
         let p = self.snap_dir.join("current.json");
         if !p.exists() {

@@ -506,7 +506,8 @@ impl MetaDb {
         Ok(r)
     }
 
-    /// Every version of a key, newest first (restore and `ctl incident`).
+    /// Every version of a key, newest first.
+    #[cfg(test)]
     pub fn versions(&self, bucket: &str, key: &str) -> Result<Vec<ObjectMeta>> {
         let tx = self.conn.unchecked_transaction()?;
         let versions: Vec<u64> = {
@@ -797,16 +798,7 @@ impl MetaDb {
         Ok(false)
     }
 
-    /// Objects with tombstoned versions older than `before` that are still present: must be zero after
-    /// retention ran (the cool-off invariant test reads this).
-    pub fn tombstones_older_than(&self, before: i64) -> Result<i64> {
-        Ok(self.conn.query_row(
-            "select count(*) from objects where deleted_at is not null and deleted_at < ?1",
-            params![before],
-            |r| r.get(0),
-        )?)
-    }
-
+    #[cfg(test)]
     pub fn object_count(&self) -> Result<i64> {
         Ok(self.conn.query_row(
             "select count(*) from objects where deleted_at is null",
@@ -815,7 +807,8 @@ impl MetaDb {
         )?)
     }
 
-    /// Every live chunk (for `ctl verify` and the independent Reed-Solomon check).
+    /// Every live chunk (the simulation's repair pass and invariant checks).
+    #[cfg(feature = "dev")]
     pub fn all_chunks(&self, limit: usize, after: Option<&[u8; 16]>) -> Result<Vec<ChunkRef>> {
         let after = after.map(|a| a.to_vec()).unwrap_or_default();
         let mut st = self.conn.prepare("select id, len, piece_len, rot, pieces from chunks where id > ?1 and refs > 0 order by id limit ?2")?;

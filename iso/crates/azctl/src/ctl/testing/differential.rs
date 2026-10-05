@@ -33,7 +33,8 @@ pub struct Reference {
     pub name: &'static str,
     pub client: S3Client,
     child: Option<Child>,
-    dir: Option<tempfile::TempDir>,
+    /// Held so the directory outlives the child.
+    _dir: Option<tempfile::TempDir>,
 }
 
 impl Drop for Reference {
@@ -108,7 +109,7 @@ pub async fn references(http: &reqwest::Client, bucket: &str) -> (Vec<Reference>
                     name: "s3s-fs",
                     client,
                     child: Some(child),
-                    dir: Some(dir),
+                    _dir: Some(dir),
                 });
             }
             Ok(mut c) => {
@@ -152,7 +153,7 @@ pub async fn references(http: &reqwest::Client, bucket: &str) -> (Vec<Reference>
                     name: "minio",
                     client,
                     child: Some(child),
-                    dir: Some(dir),
+                    _dir: Some(dir),
                 });
             }
             Ok(mut c) => {

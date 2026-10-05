@@ -47,10 +47,6 @@ pub const CONTROL_URL: Option<&str> = option_env!("AZLIN_CONTROL_URL");
 pub enum NodeError {
     #[error("unavailable: {0}")]
     Unavailable(String),
-    #[error("control cache is stale")]
-    StaleControl,
-    #[error("draining")]
-    Draining,
     #[error("integrity")]
     Integrity,
     #[error("object too large")]
@@ -823,7 +819,24 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(status::serve(node.clone(), admin_listener));
 
     // membership: every node of the block is a voter (§4.4)
-    let members: BTreeMap<u64, BasicNode> = control
+    if let Err(e) = raft.initialize(members_of(&control)).await {
+        log::warn!("raft initialize: {e}");
+    }
+
+    // background work
+    tokio::spawn(membership_loop(node.clone()));
+    tokio::spawn(pins_loop(node.clone()));
+    tokio::spawn(repair::run(node.clone()));
+    tokio::spawn(status::heartbeat_loop(node.clone()));
+    tokio::spawn(repair::retention_loop(node.clone()));
+    tokio::spawn(compaction::compaction_loop(node.clone()));
+    tokio::spawn(coldexport::export_loop(node.clone()));
+    tokio::spawn(remote::reconcile_loop(node.clone()));
+    Ok(node)
+}
+
+fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
+    control
         .get()
         .snap
         .nodes
@@ -836,20 +849,36 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
                 },
             )
         })
-        .collect();
-    if let Err(e) = raft.initialize(members).await {
-        log::warn!("raft initialize: {e}");
-    }
+        .collect()
+}
 
-    // background work
-    tokio::spawn(pins_loop(node.clone()));
-    tokio::spawn(repair::run(node.clone()));
-    tokio::spawn(status::heartbeat_loop(node.clone()));
-    tokio::spawn(repair::retention_loop(node.clone()));
-    tokio::spawn(compaction::compaction_loop(node.clone()));
-    tokio::spawn(coldexport::export_loop(node.clone()));
-    tokio::spawn(remote::reconcile_loop(node.clone()));
-    Ok(node)
+/// The leader keeps the Raft membership equal to the block's `nodes` rows (§7.4: `node replace` puts
+/// the new node into the slot; the nodes re-read `nodes` on their next poll and reconfigure).
+async fn membership_loop(node: Arc<Node>) {
+    let every = Duration::from_secs(if cfg!(feature = "dev") { 5 } else { 60 });
+    loop {
+        tokio::time::sleep(every).await;
+        if !node.raft.is_leader().await {
+            continue;
+        }
+        let want = members_of(&node.control);
+        let have: BTreeMap<u64, BasicNode> = node
+            .raft
+            .metrics()
+            .membership_config
+            .nodes()
+            .map(|(id, n)| (*id, n.clone()))
+            .collect();
+        if want.is_empty() || want == have {
+            continue;
+        }
+        match node.raft.change_membership(want.clone()).await {
+            Ok(()) => {
+                log::info!(target: "azlin::raft", "membership now {:?}", want.keys().collect::<Vec<_>>())
+            }
+            Err(e) => log::warn!(target: "azlin::raft", "membership change: {e}"),
+        }
+    }
 }
 
 fn refresh_pins(control: &Control, pins: &Pins) {

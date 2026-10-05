@@ -99,25 +99,6 @@ pub fn set(name: &str, value: &str) -> Result<(), String> {
     }
 }
 
-pub fn delete(name: &str) -> Result<(), String> {
-    match backend() {
-        Backend::MacOs => run(
-            Command::new("security").args(["delete-generic-password", "-a", SERVICE, "-s", name]),
-            None,
-        )
-        .map(|_| ())
-        .ok_or("security failed".into()),
-        Backend::SecretTool => run(
-            Command::new("secret-tool").args(["clear", "service", SERVICE, "key", name]),
-            None,
-        )
-        .map(|_| ())
-        .ok_or("secret-tool failed".into()),
-        Backend::Windows => Err("delete the credential in the Credential Manager".into()),
-        Backend::File => file::delete(name),
-    }
-}
-
 fn run(cmd: &mut Command, stdin: Option<&str>) -> Option<String> {
     cmd.stdin(if stdin.is_some() {
         Stdio::piped()
@@ -216,12 +197,6 @@ mod file {
     pub fn set(name: &str, value: &str) -> Result<(), String> {
         let (salt, mut m) = load()?;
         m.insert(name.to_string(), value.to_string());
-        save(&salt, &m)
-    }
-
-    pub fn delete(name: &str) -> Result<(), String> {
-        let (salt, mut m) = load()?;
-        m.remove(name);
         save(&salt, &m)
     }
 }

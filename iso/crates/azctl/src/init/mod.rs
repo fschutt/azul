@@ -112,8 +112,8 @@ fn load_config() -> (Option<NodeToml>, String, bool) {
     initlog!("no local node.toml; trying DHCP and the metadata service");
     let _ = net::configure(&[], &[]);
     for attempt in 1..=10 {
-        if let Some(text) = config::metadata() {
-            initlog!("node.toml from the metadata service");
+        if let Some((src, text)) = config::metadata() {
+            initlog!("node.toml from {src:?}");
             return match NodeToml::parse(&text) {
                 Ok(n) => (Some(n), text, true),
                 Err(e) => {

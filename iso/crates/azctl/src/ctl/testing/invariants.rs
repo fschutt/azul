@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azlin_proto::paging::{BlockHealth, NodeHealth};
-use serde_json::Value;
 
 use super::dev_helpers::{admin_json, DevView};
 use super::load::Ledger;
@@ -332,7 +331,8 @@ pub async fn check_all(
                 "put-412".into(),
             ];
             allowed.extend(exp.allowed_errors.iter().cloned());
-            if exp.allow_integrity {
+            // a double fault (more nodes down than parity) may legitimately answer integrity
+            if exp.allow_integrity || exp.nodes_down > exp.m {
                 allowed.push("500/integrity".into());
                 allowed.push("get-500".into());
             }
@@ -440,8 +440,4 @@ pub async fn pages_from_turso_with(
             .collect(),
     };
     Ok(azlin_proto::paging::pages_with(&[health], down_secs))
-}
-
-pub fn json_i64(v: &Value, key: &str) -> i64 {
-    v.get(key).and_then(|x| x.as_i64()).unwrap_or(-1)
 }

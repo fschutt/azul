@@ -30,7 +30,6 @@ pub fn volume_path(dir: &Path, cold: bool, volume: u32) -> PathBuf {
 /// One open volume file at its append position.
 pub struct Volume {
     pub number: u32,
-    pub cold: bool,
     pub file: File,
     pub len: u64,
 }
@@ -51,12 +50,7 @@ impl Volume {
         let len = recover_tail(&mut file)?;
         file.set_len(len)?;
         file.seek(SeekFrom::Start(len))?;
-        Ok(Volume {
-            number,
-            cold,
-            file,
-            len,
-        })
+        Ok(Volume { number, file, len })
     }
 
     /// Appends one needle; returns its offset. The caller syncs (group commit).
@@ -161,26 +155,6 @@ pub fn read_needle(
         ));
     }
     Ok(payload)
-}
-
-/// Every needle in a volume (scrub, chaos checks): `(offset, header)`.
-pub fn scan(path: &Path) -> io::Result<Vec<(u64, NeedleHeader)>> {
-    let mut f = File::open(path)?;
-    let total = f.metadata()?.len();
-    let mut out = Vec::new();
-    let mut pos = 0u64;
-    let mut header = [0u8; HEADER_LEN];
-    while pos + HEADER_LEN as u64 <= total {
-        f.seek(SeekFrom::Start(pos))?;
-        f.read_exact(&mut header)?;
-        let Some(h) = NeedleHeader::decode(&header) else {
-            break;
-        };
-        let size = needle_size(h.len);
-        out.push((pos, h));
-        pos += size;
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

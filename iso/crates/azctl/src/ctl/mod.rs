@@ -6,9 +6,11 @@ pub mod config;
 pub mod control;
 pub mod dev;
 pub mod fleet;
+pub mod incident;
 pub mod inputs;
 pub mod keychain;
 pub mod ops;
+pub mod overflow;
 pub mod providers;
 pub mod release;
 pub mod secrets;
@@ -192,13 +194,33 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: ReleaseCmd,
     },
-    /// Roll a published release out, canary first, one node per block at a time (a stub until M7).
+    /// Releases to nodes: `rollout start <version>` (canary first, one node per block), halt, resume, status.
     Rollout {
+        #[command(subcommand)]
+        cmd: RolloutCmd,
+    },
+    /// Every node (of one block) back to a published release at once (§7.7 rule 2).
+    Rollback {
         version: String,
         #[arg(long)]
         block: Option<String>,
         #[arg(long)]
         dry_run: bool,
+    },
+    /// What happened to one drive: lockdowns, restores, members, revocations, events (§18.6, §18.7).
+    Incident {
+        #[command(subcommand)]
+        cmd: IncidentCmd,
+    },
+    /// Public links: block or unblock one for every node (DSA notice and action, §7.8).
+    Link {
+        #[command(subcommand)]
+        cmd: LinkCmd,
+    },
+    /// The overflow block on an external S3 (§7.10): `overflow up` creates it, `overflow drill` proves it.
+    Overflow {
+        #[command(subcommand)]
+        cmd: OverflowCmd,
     },
     /// Read every object of a bucket end to end and compare with recorded hashes (D49).
     Verify {
@@ -347,6 +369,86 @@ pub enum VoucherCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum RolloutCmd {
+    /// Set `desired_release` canary first, one node per block, behind the health gate.
+    Start {
+        version: String,
+        #[arg(long)]
+        block: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Freeze every rollout (nodes stop picking up desired_release changes; start refuses to run).
+    Halt {
+        #[arg(long, default_value = "operator halt")]
+        reason: String,
+    },
+    /// Lift the halt.
+    Resume,
+    /// Desired against running release per node, the halt flag, recent rollout actions.
+    Status,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum IncidentCmd {
+    /// One drive's recent lockdowns, restores, member changes, revocations and node events.
+    Drive { id: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum LinkCmd {
+    /// Block a public link (and the object it maps to); nodes refuse it on their next poll.
+    Block {
+        link_id: String,
+        #[arg(long, default_value = "notice (DSA Art. 16)")]
+        reason: String,
+        /// The content report this acts on, if any.
+        #[arg(long)]
+        report: Option<i64>,
+    },
+    /// Lift the block(s) on a link.
+    Unblock { link_id: String },
+    /// Every block, newest first.
+    List,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum OverflowCmd {
+    /// Create the overflow block: the block row, the sealed remote credentials, 3 cloud VMs (dev: 3 processes).
+    Up {
+        #[arg(long, default_value = "b-overflow")]
+        name: String,
+        #[arg(long, default_value = "2+1")]
+        layout: String,
+        /// The external S3 endpoint (B2: https://s3.eu-central-003.backblazeb2.com).
+        #[arg(long)]
+        endpoint: String,
+        #[arg(long)]
+        bucket: String,
+        #[arg(long)]
+        access_key: String,
+        #[arg(long)]
+        secret_key: String,
+        #[arg(long, default_value = "cx32")]
+        server_type: String,
+        #[arg(long, default_value = "fsn1")]
+        location: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Write, read back and delete test objects through the overflow block; recorded for `trial report`.
+    Drill {
+        #[arg(long)]
+        block: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        objects: usize,
+        /// Bytes per object.
+        #[arg(long, default_value_t = 1_048_576)]
+        size: usize,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum ReportsCmd {
     /// All reports, newest first.
     All,
@@ -422,7 +524,14 @@ pub enum BlockCmd {
 pub enum NodeCmd {
     /// Provision a Hetzner server into a block slot: node add, rescue, reset, the script, /health.
     Provision {
+        /// Robot server number; with --cloud, the name of the Cloud server to create.
         server: String,
+        /// Create a Hetzner Cloud server of this type (cx32, ccx23, ...) instead of using a Robot server.
+        #[arg(long)]
+        cloud: Option<String>,
+        /// Cloud location for --cloud.
+        #[arg(long, default_value = "fsn1")]
+        location: String,
         #[arg(long)]
         block: String,
         #[arg(long)]
@@ -713,6 +822,7 @@ pub enum TestCmd {
         keep: bool,
     },
     /// The deterministic simulation (turmoil): replication and the data path under seeded faults.
+    #[cfg(feature = "dev")]
     Sim {
         #[arg(long, default_value_t = 20)]
         seeds: u64,
@@ -774,6 +884,21 @@ fn live_guard(env: &str, yes: bool) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// Suite outcomes go to `rollout_log` (`azctl trial report` counts them, §7.13); best effort.
+async fn record_suite(action: &str, what: &str, code: i32) {
+    let Ok(d) = dev::load_dev() else { return };
+    let _ = dev::dev_ctl(&d)
+        .rollout_log(
+            "ctl",
+            action,
+            Some(&format!(
+                "{what}: {}",
+                if code == 0 { "ok" } else { "FAILED" }
+            )),
+        )
+        .await;
 }
 
 fn env_of(cfg: &CtlConfig, env: &Option<String>) -> String {
@@ -941,6 +1066,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 NodeCmd::Provision {
                     server,
+                    cloud,
+                    location,
                     block,
                     slot,
                     name,
@@ -960,6 +1087,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         &api,
                         fleet::ProvisionOpts {
                             server,
+                            cloud,
+                            location,
                             block,
                             slot,
                             name,
@@ -1218,7 +1347,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 keep,
                 only,
             } => {
-                return test_e2e(processes || !vms, no_up, keep, only).await;
+                let code = test_e2e(processes || !vms, no_up, keep, only).await?;
+                record_suite("test-e2e", &format!("{}", if processes || !vms { "processes" } else { "vms" }), code).await;
+                return Ok(code);
             }
             TestCmd::Chaos {
                 processes,
@@ -1241,7 +1372,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     return Ok(0);
                 }
                 anyhow::ensure!(!no_dns, "--no-dns needs the VM mode (M1)");
-                return test_chaos(ChaosOpts {
+                let what = format!(
+                    "{} {} seed {seed}",
+                    scenario.clone().unwrap_or_else(|| if quick { "quick".into() } else { "all".into() }),
+                    layout
+                );
+                let code = test_chaos(ChaosOpts {
                     processes: processes || !vms,
                     scenario,
                     random: random || replay.is_some(),
@@ -1253,7 +1389,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     no_up,
                     keep,
                 })
-                .await;
+                .await?;
+                record_suite("test-chaos", &what, code).await;
+                return Ok(code);
             }
             TestCmd::Gui {
                 account,
@@ -1439,6 +1577,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 return Ok(testing::summary(&suites));
             }
+            #[cfg(feature = "dev")]
             TestCmd::Sim {
                 seeds,
                 start_seed,
@@ -1638,7 +1777,32 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
             }
         }
-        Cmd::Rollout {
+        Cmd::Rollout { cmd } => {
+            let e = env_of(&cfg, &env);
+            live_guard(&e, yes)?;
+            let ctl = if dev::is_dev(&e) {
+                dev::dev_ctl(&dev::load_dev()?)
+            } else {
+                Ctl::connect(&cfg, &e)?
+            };
+            match cmd {
+                RolloutCmd::Start {
+                    version,
+                    block,
+                    dry_run,
+                } => release::rollout(&ctl, &version, block.as_deref(), dry_run, yes).await?,
+                RolloutCmd::Halt { reason } => {
+                    release::halt(&ctl, &reason).await?;
+                    println!("rollouts halted: {reason}");
+                }
+                RolloutCmd::Resume => {
+                    release::resume(&ctl).await?;
+                    println!("rollouts resumed");
+                }
+                RolloutCmd::Status => print!("{}", release::status_text(&ctl).await?),
+            }
+        }
+        Cmd::Rollback {
             version,
             block,
             dry_run,
@@ -1650,7 +1814,103 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             } else {
                 Ctl::connect(&cfg, &e)?
             };
-            release::rollout(&ctl, &version, block.as_deref(), dry_run, yes).await?;
+            release::rollback(&ctl, &version, block.as_deref(), dry_run, yes).await?;
+        }
+        Cmd::Incident { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = if dev::is_dev(&e) {
+                dev::dev_ctl(&dev::load_dev()?)
+            } else {
+                Ctl::connect(&cfg, &e)?
+            };
+            match cmd {
+                IncidentCmd::Drive { id } => print!("{}", incident::drive_text(&ctl, &id).await?),
+            }
+        }
+        Cmd::Link { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = if dev::is_dev(&e) {
+                dev::dev_ctl(&dev::load_dev()?)
+            } else {
+                Ctl::connect(&cfg, &e)?
+            };
+            match cmd {
+                LinkCmd::Block {
+                    link_id,
+                    reason,
+                    report,
+                } => {
+                    live_guard(&e, yes)?;
+                    if !config::confirm(&format!("block public link {link_id} for every node?"), yes)? {
+                        return Ok(1);
+                    }
+                    incident::link_block(&ctl, &link_id, &reason, report).await?;
+                    println!("link {link_id} blocked (nodes refuse it on their next poll)");
+                }
+                LinkCmd::Unblock { link_id } => {
+                    live_guard(&e, yes)?;
+                    let n = incident::link_unblock(&ctl, &link_id).await?;
+                    println!("{n} block(s) on {link_id} lifted");
+                }
+                LinkCmd::List => print!("{}", incident::link_blocks_text(&ctl).await?),
+            }
+        }
+        Cmd::Overflow { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = if dev::is_dev(&e) {
+                dev::dev_ctl(&dev::load_dev()?)
+            } else {
+                Ctl::connect(&cfg, &e)?
+            };
+            match cmd {
+                OverflowCmd::Up {
+                    name,
+                    layout,
+                    endpoint,
+                    bucket,
+                    access_key,
+                    secret_key,
+                    server_type,
+                    location,
+                    dry_run,
+                } => {
+                    live_guard(&e, yes)?;
+                    overflow::up(
+                        &cfg,
+                        &e,
+                        &ctl,
+                        overflow::UpOpts {
+                            name,
+                            layout,
+                            endpoint,
+                            bucket,
+                            access_key,
+                            secret_key,
+                            server_type,
+                            location,
+                            dry_run,
+                            yes,
+                        },
+                    )
+                    .await?;
+                }
+                OverflowCmd::Drill {
+                    block,
+                    objects,
+                    size,
+                } => {
+                    let ok = overflow::drill(
+                        &ctl,
+                        overflow::DrillOpts {
+                            block,
+                            objects,
+                            size,
+                        },
+                    )
+                    .await?;
+                    return Ok(if ok { 0 } else { 1 });
+                }
+            }
         }
         Cmd::Verify {
             bucket,
@@ -1905,16 +2165,6 @@ fn dev_target(d: &dev::DevJson, drive: &str) -> anyhow::Result<testing::Target> 
         http: testing::http_client(),
         now: crate::util::now,
         token_url: Some(d.token_url.clone()),
-        admin: d
-            .nodes
-            .iter()
-            .map(|n| {
-                (
-                    format!("http://127.0.0.1:{}", n.admin),
-                    n.admin_token.clone(),
-                )
-            })
-            .collect(),
     })
 }
 
