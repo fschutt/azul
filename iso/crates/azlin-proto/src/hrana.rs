@@ -369,46 +369,8 @@ impl<H: HttpPost> Client<H> {
         Ok(out)
     }
 
-    fn parse_result(result: &serde_json::Value) -> Rows {
-        let cols = result
-            .get("cols")
-            .and_then(|c| c.as_array())
-            .map(|a| {
-                a.iter()
-                    .map(|c| {
-                        c.get("name")
-                            .and_then(|n| n.as_str())
-                            .unwrap_or("")
-                            .to_string()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let rows = result
-            .get("rows")
-            .and_then(|r| r.as_array())
-            .map(|a| {
-                a.iter()
-                    .map(|row| {
-                        row.as_array()
-                            .map(|r| r.iter().map(Value::from_json).collect())
-                            .unwrap_or_default()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Rows {
-            cols,
-            rows,
-            affected_rows: result
-                .get("affected_row_count")
-                .and_then(|x| x.as_u64())
-                .unwrap_or(0),
-            last_insert_rowid: result
-                .get("last_insert_rowid")
-                .and_then(|x| x.as_str())
-                .and_then(|s| s.parse().ok()),
-        }
+    pub fn parse_result(result: &serde_json::Value) -> Rows {
+        rows_from_json(result)
     }
 
     /// Runs several statements in one round trip, each independently (no transaction).
@@ -564,6 +526,50 @@ pub struct JwtClaims {
     pub iat: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub: Option<String>,
+}
+
+/// One statement result of a Hrana pipeline response (`cols`, `rows`, `affected_row_count`,
+/// `last_insert_rowid`), tolerant of missing fields.
+pub fn rows_from_json(result: &serde_json::Value) -> Rows {
+    let cols = result
+        .get("cols")
+        .and_then(|c| c.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|c| {
+                    c.get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("")
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let rows = result
+        .get("rows")
+        .and_then(|r| r.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|row| {
+                    row.as_array()
+                        .map(|r| r.iter().map(Value::from_json).collect())
+                        .unwrap_or_default()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Rows {
+        cols,
+        rows,
+        affected_rows: result
+            .get("affected_row_count")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0),
+        last_insert_rowid: result
+            .get("last_insert_rowid")
+            .and_then(|x| x.as_str())
+            .and_then(|s| s.parse().ok()),
+    }
 }
 
 #[cfg(test)]

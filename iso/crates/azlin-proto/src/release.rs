@@ -133,7 +133,7 @@ mod tests {
         let key = crate::keys::Seed::generate().identity();
         let sig = sign_sums(&key, text.as_bytes());
         let pk = crate::b64(key.verifying_key().as_bytes());
-        assert!(verify_sums(&[pk.clone()], text.as_bytes(), &sig).is_ok());
+        assert!(verify_sums(std::slice::from_ref(&pk), text.as_bytes(), &sig).is_ok());
         assert!(verify_sums(&[pk], format!("{text}x").as_bytes(), &sig).is_err());
         assert!(verify_sums(&["AAAA".into()], text.as_bytes(), &sig).is_err());
         let other = vec![SumEntry {

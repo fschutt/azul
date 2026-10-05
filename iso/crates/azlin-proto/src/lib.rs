@@ -15,6 +15,7 @@ pub mod creds;
 pub mod errors;
 pub mod hrana;
 pub mod keys;
+pub mod needle;
 pub mod node_toml;
 pub mod paging;
 pub mod raft;

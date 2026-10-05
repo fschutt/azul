@@ -14,7 +14,7 @@ path = "src/main.rs"
 [features]
 default = []
 host = ["dep:clap", "azlin-token", "dep:qrcode", "dep:brotli", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile"]
-dev = ["host"]
+dev = ["host", "dep:turmoil", "dep:reed-solomon-erasure"]
 
 [dependencies]
 azlin-proto = { workspace = true }
@@ -69,9 +69,9 @@ time = { workspace = true }
 argon2 = { workspace = true, optional = true }
 crypto_secretbox = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
+turmoil = { workspace = true, optional = true }
+reed-solomon-erasure = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 roxmltree = { workspace = true }
-turmoil = { workspace = true }
-reed-solomon-erasure = { workspace = true }

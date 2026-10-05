@@ -1075,6 +1075,9 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             )
             .await;
         }
+        "delete-cooloff" => {
+            delete_cooloff(cx, &mut suite).await;
+        }
         other => {
             suite
                 .run("known scenario", || async {
@@ -1084,6 +1087,223 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
     }
     suite
+}
+
+/// D48: a delete sets a flag; a restore within the window brings the object back; a retention tick with
+/// the default windows purges nothing; only once the clock (knob) passes flag + purge windows is it gone.
+async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
+    let Some(token_url) = cx.target.token_url.clone() else {
+        suite
+            .run("token server", || async {
+                Err("no token server in this environment".to_string())
+            })
+            .await;
+        return;
+    };
+    let http = cx.target.http.clone();
+    let post = |path: String, body: serde_json::Value, tok: Option<String>| {
+        let http = http.clone();
+        let token_url = token_url.clone();
+        async move {
+            let mut r = http.post(format!("{token_url}{path}")).json(&body);
+            if let Some(t) = tok {
+                r = r.bearer_auth(t);
+            }
+            let r = r.send().await.map_err(|e| e.to_string())?;
+            let st = r.status().as_u16();
+            let v: serde_json::Value = r.json().await.unwrap_or(serde_json::Value::Null);
+            Ok::<_, String>((st, v))
+        }
+    };
+    let getj = |path: String, tok: String| {
+        let http = http.clone();
+        let token_url = token_url.clone();
+        async move {
+            let r = http
+                .get(format!("{token_url}{path}"))
+                .bearer_auth(tok)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            let v: serde_json::Value = r.json().await.unwrap_or(serde_json::Value::Null);
+            Ok::<_, String>(v)
+        }
+    };
+    let restore = |id: String, tok: String, as_of: i64| async move {
+        let (st, rr) = post(
+            format!("/v1/drives/{id}/restore"),
+            json!({"prefix": "", "as_of": as_of}),
+            Some(tok.clone()),
+        )
+        .await?;
+        expect(st == 202, format!("restore {st} {rr}"))?;
+        let rid = rr["request_id"].as_str().unwrap_or("").to_string();
+        for _ in 0..60 {
+            let g = getj(format!("/v1/drives/{id}/restore/{rid}"), tok.clone()).await?;
+            match g["status"].as_str().unwrap_or("") {
+                "done" => return Ok(g["objects"].as_u64().unwrap_or(0)),
+                "failed" => return Err(format!("restore failed: {g}")),
+                _ => tokio::time::sleep(Duration::from_millis(500)).await,
+            }
+        }
+        Err("restore did not finish".into())
+    };
+    let (st, v) = match post("/v1/drives".into(), json!({"tier": "100GB"}), None).await {
+        Ok(x) => x,
+        Err(e) => {
+            suite.run("signup", || async { Err(e) }).await;
+            return;
+        }
+    };
+    if st != 200 {
+        suite
+            .run("signup", || async { Err(format!("signup {st} {v}")) })
+            .await;
+        return;
+    }
+    let id = v["drive"]["id"].as_str().unwrap_or("").to_string();
+    let tok = v["drive_token"].as_str().unwrap_or("").to_string();
+    let bucket = v["drive"]["bucket"].as_str().unwrap_or("").to_string();
+    let creds = azlin_proto::creds::Credentials {
+        access_key_id: v["credentials"]["access_key_id"]
+            .as_str()
+            .unwrap_or("")
+            .into(),
+        secret_access_key: v["credentials"]["secret_access_key"]
+            .as_str()
+            .unwrap_or("")
+            .into(),
+        session_token: v["credentials"]["session_token"]
+            .as_str()
+            .unwrap_or("")
+            .into(),
+        expires_at: v["credentials"]["expires_at"].as_i64().unwrap_or(0),
+    };
+    let c = azlin_proto::s3req::S3Client::new(&cx.target.endpoint, &bucket, &creds);
+    let now = cx.target.now;
+    let body = b"keep me for 14 days".to_vec();
+    let mut as_of = 0;
+    suite
+        .run(
+            "put, delete: hidden at once (404) on every node",
+            || async {
+                let r = send(
+                    &http,
+                    c.put_object(now(), "cooloff.bin", body.clone(), "", vec![]),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                expect(r.0 == 200, format!("put {}", r.0))?;
+                tokio::time::sleep(Duration::from_millis(1100)).await;
+                as_of = now();
+                tokio::time::sleep(Duration::from_millis(1100)).await;
+                let r = send(&http, c.delete_object(now(), "cooloff.bin"))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                expect(r.0 == 204, format!("delete {}", r.0))?;
+                for n in &cx.target.nodes {
+                    let r = send(
+                        &http,
+                        cx.target.for_node(n).head_object(now(), "cooloff.bin"),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    expect(r.0 == 404, format!("{n}: head after delete {}", r.0))?;
+                }
+                Ok(format!("as_of {as_of}"))
+            },
+        )
+        .await;
+    suite
+        .run(
+            "a retention tick with the real windows purges nothing",
+            || async {
+                let mut ticked = None;
+                for n in &cx.dev.nodes {
+                    if let Ok(out) = dh::admin_post(n, "/admin/retention", json!({})).await {
+                        ticked = Some(out);
+                        break;
+                    }
+                }
+                let out = ticked.ok_or("no node accepted the retention tick")?;
+                expect(
+                    !out.contains("Purged { objects: 1") && !out.contains("objects: 1,"),
+                    format!("purged too early: {out}"),
+                )?;
+                Ok(out.trim().to_string())
+            },
+        )
+        .await;
+    suite
+        .run(
+            "restore as of before the delete brings the object back",
+            || async {
+                let n = restore(id.clone(), tok.clone(), as_of).await?;
+                let r = send(&http, c.get_object(now(), "cooloff.bin", None, vec![]))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                expect(
+                    r.0 == 200 && r.2 == body,
+                    format!("get after restore {}", r.0),
+                )?;
+                let r = send(&http, c.delete_object(now(), "cooloff.bin"))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                expect(r.0 == 204, format!("delete again {}", r.0))?;
+                Ok(format!("{n} objects restored, deleted again"))
+            },
+        )
+        .await;
+    suite
+        .run(
+            "no API purges early: only the clock past flag + purge windows does",
+            || async {
+                // the window is the bucket's retention (14 days min) + the 72 h flag; jump 16 days ahead on every node
+                let jump = 16 * 86_400;
+                for n in &cx.dev.nodes {
+                    dh::set_fault(n, json!({"clock_offset": jump})).await?;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let mut out = None;
+                for n in &cx.dev.nodes {
+                    if let Ok(o) = dh::admin_post(n, "/admin/retention", json!({})).await {
+                        out = Some(o);
+                        break;
+                    }
+                }
+                let out = out.ok_or("no node accepted the retention tick")?;
+                // the restore must now find nothing to bring back
+                let n = restore(id.clone(), tok.clone(), as_of).await?;
+                let r = send(&http, c.get_object(now(), "cooloff.bin", None, vec![]))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                dh::clear_faults(&cx.dev).await;
+                expect(
+                    n == 0 && r.0 == 404,
+                    format!("restored {n}, get {} after purge; tick {}", r.0, out.trim()),
+                )?;
+                Ok(format!("purged by time: {}", out.trim()))
+            },
+        )
+        .await;
+    dh::clear_faults(&cx.dev).await;
+    let ledger = Arc::new(super::load::Ledger::default());
+    invariants::check_all(
+        &cx.target,
+        &cx.dev,
+        &ledger,
+        &Expect {
+            nodes_down: 0,
+            m: cx.dev.m as usize,
+            expect_page: false,
+            expect_serving: true,
+            allow_integrity: false,
+            allowed_errors: vec![],
+        },
+        &cx.res,
+        suite,
+    )
+    .await;
 }
 
 use super::super::dev;

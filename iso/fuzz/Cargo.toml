@@ -1,0 +1,64 @@
+# `cargo fuzz run <target>` from `iso/fuzz` (nightly + cargo-fuzz). Excluded from the workspace so a plain
+# `cargo build` never needs libfuzzer; the nightly job runs each target for 30 minutes (§16.4).
+[package]
+name = "azlin-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+serde_json = "1"
+azlin-proto = { path = "../crates/azlin-proto" }
+
+[[bin]]
+name = "sigv4"
+path = "fuzz_targets/sigv4.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "s3_xml"
+path = "fuzz_targets/s3_xml.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "needle"
+path = "fuzz_targets/needle.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "hrana"
+path = "fuzz_targets/hrana.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "node_toml"
+path = "fuzz_targets/node_toml.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "creds"
+path = "fuzz_targets/creds.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "release_sums"
+path = "fuzz_targets/release_sums.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "time_and_vouchers"
+path = "fuzz_targets/time_and_vouchers.rs"
+test = false
+doc = false

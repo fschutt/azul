@@ -7,6 +7,7 @@ pub mod e2e;
 pub mod invariants;
 pub mod linearizability;
 pub mod load;
+pub mod sim;
 
 use std::time::{Duration, Instant};
 

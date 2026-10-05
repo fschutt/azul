@@ -333,6 +333,22 @@ pub enum TestCmd {
         #[arg(long)]
         keep: bool,
     },
+    /// The deterministic simulation (turmoil): replication and the data path under seeded faults.
+    Sim {
+        #[arg(long, default_value_t = 20)]
+        seeds: u64,
+        #[arg(long, default_value_t = 1)]
+        start_seed: u64,
+        /// Operations per simulated client.
+        #[arg(long, default_value_t = 60)]
+        ops: usize,
+        #[arg(long, default_value_t = 3)]
+        clients: usize,
+        #[arg(long, default_value = "2+1")]
+        layout: String,
+        #[arg(long)]
+        verbose: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -702,6 +718,31 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     keep,
                 })
                 .await;
+            }
+            TestCmd::Sim {
+                seeds,
+                start_seed,
+                ops,
+                clients,
+                layout,
+                verbose,
+            } => {
+                let (k, m) = control::parse_layout(&layout)?;
+                let o = testing::sim::SimOpts {
+                    seeds,
+                    start_seed,
+                    ops,
+                    clients,
+                    k,
+                    m,
+                    verbose,
+                };
+                println!(
+                    "== sim: {} seeds from {}, {}+{}, {} clients x {} ops",
+                    seeds, start_seed, k, m, clients, ops
+                );
+                let suite = tokio::task::spawn_blocking(move || testing::sim::run(&o)).await?;
+                return Ok(testing::summary(&[suite]));
             }
         },
         Cmd::Build {

@@ -425,7 +425,11 @@ async fn worker(
                     (Outcome::Ok(Some(e.clone())), Some(e))
                 }
                 Some(r) if r.0 == 412 => (Outcome::Failed, None),
-                _ => (Outcome::Unknown, None),
+                // the ETag is the body's MD5: an unanswered CAS that applied carries a known ETag
+                _ => (
+                    Outcome::Unknown,
+                    Some(crate::util::md5_hex(value.as_bytes())),
+                ),
             };
             let s = (cas_start - t0).as_nanos();
             let e = (Instant::now() - t0).as_nanos();
