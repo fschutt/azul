@@ -823,6 +823,11 @@ pub enum TestCmd {
         #[arg(long)]
         no_up: bool,
     },
+    /// Every operator command against the dev environment: exit codes and a line of output each.
+    Cli {
+        #[arg(long)]
+        no_up: bool,
+    },
     /// Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button.
     Kernel {
         /// cloud-x86, sx65, qemu-arm64 or all (default: every kernel present in out/).
@@ -1569,6 +1574,32 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 let ctl = dev::dev_ctl(&dev::load_dev()?);
                 let suite = testing::providers::run(&ctl).await;
                 let code = testing::summary(&[suite]);
+                if started_here {
+                    dev::down(true).await?;
+                }
+                return Ok(code);
+            }
+            TestCmd::Cli { no_up } => {
+                let started_here = !no_up && !dev::dev_json_path().exists();
+                if started_here {
+                    dev::up(dev::UpOpts {
+                        processes: true,
+                        nodes: 0,
+                        layout: "2+1".into(),
+                        no_token: false,
+                        fast_raft: true,
+                        disks_per_node: 1,
+                        extra_node_args: vec![],
+                        fault_proxy: false,
+                        canary_release: None,
+                        target: None,
+                    })
+                    .await?;
+                }
+                let view = testing::dev_helpers::DevView::load()?;
+                let suite = testing::cli::run(&view).await;
+                let code = testing::summary(&[suite]);
+                record_suite("test-cli", "dev", code).await;
                 if started_here {
                     dev::down(true).await?;
                 }

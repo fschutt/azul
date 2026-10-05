@@ -214,6 +214,7 @@ out/                 build artifacts (ignored)
 | `azctl test kernel [--target cloud-x86]` | boots the built kernel in QEMU: image size, config as specified, DHCP, data disk, s3d, power button |
 | `azctl test e2e --vms` / `test chaos --vms` | the same suites with one QEMU VM per node (`dev up --vms`) |
 | `azctl test providers` | the Hetzner / Cloudflare commands against `iso/fixtures` |
+| `azctl test cli` | every operator command against the dev environment (exit code + a line of output each) |
 | `azctl test differential --ops 10000` | our cluster vs s3s-fs and MinIO (`azctl build fetch --only s3s-fs,minio`) |
 | `azctl test s3tests` | the Ceph s3-tests subset of `tests/s3tests-subset.txt` |
 | `azctl test overflow` | the remote-s3 overflow block against s3s-fs, bucket move both ways |

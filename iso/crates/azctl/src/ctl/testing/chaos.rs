@@ -33,6 +33,17 @@ impl Ctx {
     }
 }
 
+/// The node whose `/admin/status` says it is the Raft leader.
+async fn leader_node(dev: &DevView) -> Option<super::super::dev::DevNode> {
+    for n in &dev.nodes {
+        let st = dh::admin_json(n, "/admin/status").await;
+        if st.get("role").and_then(|r| r.as_str()) == Some("leader") {
+            return Some(n.clone());
+        }
+    }
+    None
+}
+
 #[derive(Clone, Copy)]
 pub struct Scenario {
     pub name: &'static str,
@@ -173,6 +184,66 @@ pub const CATALOGUE: &[Scenario] = &[
         about: "a node restarts while the control plane is down: it comes up from control-cache.json",
         needs_proxy: false,
         quick: true,
+    },
+    Scenario {
+        name: "upgrade-panic",
+        about: "a release that panics on start: the canary node dies, the rollout stops, the block keeps serving, nothing else moves",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "upgrade-hang",
+        about: "a release that never answers /health: the balancer drops the canary, the rollout stops after its wait",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "mixed-versions",
+        about: "one node on the new release, two on the old, under load for a while, then the rest follow",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "node-replace",
+        about: "a dead node is replaced by a fresh one in its slot: Raft reconfigures from the nodes rows, the newcomer refills its pieces",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "secret-rotation",
+        about: "block secrets rotated under load: old credentials keep working, new ones work at once",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "bucket-move-under-load",
+        about: "the test bucket moves to a second block while writes continue: every acknowledged object reads back from the new block",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "list-under-churn",
+        about: "listing pages stay sorted and free of duplicates while keys are added and deleted underneath",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "big-object-kill",
+        about: "a 150 MiB PUT (volumes rotate at 256 MiB) while a follower dies: the object is whole afterwards",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "multipart-leader-kill",
+        about: "the Raft leader dies between two parts of a multipart upload: the upload completes on the new leader",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "lockdown-under-load",
+        about: "a drive's lockdown (D45) cuts every other device off within the poll interval while the owner keeps reading",
+        needs_proxy: false,
+        quick: false,
     },
     Scenario {
         name: "quota-exceeded",
@@ -1490,6 +1561,823 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         Ok(format!("{} then {} quota_exceeded", r1.0, r2.0))
                     },
                 )
+                .await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "upgrade-panic" | "upgrade-hang" => {
+            let behaviour = if name == "upgrade-panic" {
+                "panic"
+            } else {
+                "hang"
+            };
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            let ctl = dev.ctl();
+            let version = format!("v-{behaviour}-{}", azinit::util::now() % 100_000);
+            let cfg = super::super::config::CtlConfig::load().ok();
+            let canary = dev
+                .nodes
+                .iter()
+                .max_by_key(|n| n.slot)
+                .cloned()
+                .expect("nodes");
+            suite
+                .run(
+                    &format!("a release that {behaviour}s on start is published"),
+                    || async {
+                        let cfg = cfg.as_ref().ok_or("no ctl config")?;
+                        super::super::release::publish_test_release(
+                            cfg, "dev", &ctl, &version, false,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        ctl.node_config_set(&format!("dev_release_behaviour:{version}"), behaviour)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        Ok(version.clone())
+                    },
+                )
+                .await;
+            suite
+                .run(
+                    "rollout start stops at the canary (wait 40 s, soak 2 s)",
+                    || async {
+                        let r = super::super::release::rollout(
+                            &ctl,
+                            &version,
+                            None,
+                            false,
+                            true,
+                            Some((40, 2)),
+                        )
+                        .await;
+                        expect(r.is_err(), format!("rollout returned {r:?}"))?;
+                        let st = ctl.statuses().await.map_err(|e| e.to_string())?;
+                        let moved = st
+                            .iter()
+                            .filter(|s| s.release.as_deref() == Some(version.as_str()) && s.ready)
+                            .count();
+                        expect(
+                            moved == 0,
+                            format!("{moved} node(s) healthy on the broken release"),
+                        )?;
+                        let log = ctl
+                            .rows(
+                                "select action from rollout_log where action = 'rollout-stopped'",
+                                vec![],
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        expect(!log.is_empty(), "no rollout-stopped entry".into())?;
+                        Ok(format!("stopped at {}", canary.name))
+                    },
+                )
+                .await;
+            suite
+                .run("the other two nodes still serve the block", || async {
+                    let r = send(
+                        &cx.target.http,
+                        cx.target.client.put_object(
+                            (cx.target.now)(),
+                            "chaos/after-broken.txt",
+                            b"ok".to_vec(),
+                            "",
+                            vec![],
+                        ),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    expect(r.0 == 200, format!("put {}", r.0))?;
+                    Ok("200".into())
+                })
+                .await;
+            // undo: no desired release, the canary back on the running release
+            let _ = ctl
+                .client
+                .execute("update nodes set desired_release = null", vec![])
+                .await;
+            let _ = ctl
+                .node_config_set(&format!("dev_release_behaviour:{version}"), "")
+                .await;
+            dh::kill_node(&canary, true);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let _ = dh::restart_node(dev, &canary);
+            tokio::time::sleep(cx.hold(8)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 1,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "mixed-versions" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            let ctl = dev.ctl();
+            let version = format!("v-mixed-{}", azinit::util::now() % 100_000);
+            let cfg = super::super::config::CtlConfig::load().ok();
+            suite
+                .run(
+                    "a test release is published and the canary alone moves to it",
+                    || async {
+                        let cfg = cfg.as_ref().ok_or("no ctl config")?;
+                        super::super::release::publish_test_release(
+                            cfg, "dev", &ctl, &version, false,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        super::super::release::rollout(&ctl, &version, None, false, true, None)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        for _ in 0..60 {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            let st = ctl.statuses().await.map_err(|e| e.to_string())?;
+                            let on = st
+                                .iter()
+                                .filter(|s| {
+                                    s.release.as_deref() == Some(version.as_str()) && s.ready
+                                })
+                                .count();
+                            if on == 1 {
+                                return Ok("one node on the new release".into());
+                            }
+                        }
+                        Err("the canary did not reach the new release within 60 s".into())
+                    },
+                )
+                .await;
+            // mixed releases serve together for a while
+            tokio::time::sleep(cx.hold(12)).await;
+            suite
+                .run(
+                    "the rest follow (rollout start again, 2 s soak)",
+                    || async {
+                        super::super::release::rollout(
+                            &ctl,
+                            &version,
+                            None,
+                            false,
+                            true,
+                            Some((90, 2)),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        let st = ctl.statuses().await.map_err(|e| e.to_string())?;
+                        let on = st
+                            .iter()
+                            .filter(|s| s.release.as_deref() == Some(version.as_str()))
+                            .count();
+                        expect(
+                            on == dev.nodes.len(),
+                            format!("{on} of {} nodes", dev.nodes.len()),
+                        )?;
+                        Ok(format!("{on} nodes on {version}"))
+                    },
+                )
+                .await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "node-replace" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(4)).await;
+            let old = dev
+                .nodes
+                .iter()
+                .max_by_key(|n| n.slot)
+                .cloned()
+                .expect("nodes");
+            suite
+                .run(
+                    &format!("{} dies and a fresh node takes its slot", old.name),
+                    || async {
+                        dh::kill_node(&old, true);
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        let nd = dev::replace_node(&old.name)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        for _ in 0..90 {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            let st = dh::admin_json(&nd, "/admin/status").await;
+                            if st.get("ready").and_then(|r| r.as_bool()) == Some(true) {
+                                return Ok(format!("{} ready in slot {}", nd.name, nd.slot));
+                            }
+                        }
+                        Err("the replacement did not become ready within 90 s".into())
+                    },
+                )
+                .await;
+            // the invariants below read the (updated) dev.json through a fresh view
+            let fresh = DevView::load().unwrap_or_else(|_| DevView {
+                dev: dev.dev.clone(),
+                nodes: dev.nodes.clone(),
+                block: dev.block.clone(),
+                block_id: dev.block_id,
+                k: dev.k,
+                m: dev.m,
+            });
+            let cx2 = Ctx {
+                dev: fresh,
+                target: cx.target.clone(),
+                res: cx.res.clone(),
+                quick: cx.quick,
+                proxy: None,
+            };
+            tokio::time::sleep(cx.hold(8)).await;
+            finish(
+                &cx2,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 1,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "secret-rotation" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            let ctl = dev.ctl();
+            suite
+                .run(
+                    "block secrets rotated; old and new credentials both work",
+                    || async {
+                        let b = ctl
+                            .block_by_name(&dev.block)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let master = ctl.token_master().map_err(|e| e.to_string())?;
+                        let epochs = ctl
+                            .block_secrets_rotate(&b, &master)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        tokio::time::sleep(Duration::from_secs(4)).await;
+                        let r_old = send(
+                            &cx.target.http,
+                            cx.target.client.put_object(
+                                (cx.target.now)(),
+                                "chaos/rot-old.txt",
+                                b"old".to_vec(),
+                                "",
+                                vec![],
+                            ),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        expect(r_old.0 == 200, format!("old creds put {}", r_old.0))?;
+                        let fresh = dev::dev_creds_for(&dev.dev, &cx.target.bucket, "d_rotated")
+                            .map_err(|e| e.to_string())?;
+                        let c = azlin_proto::s3req::S3Client::new(
+                            &dev.dev.endpoint,
+                            &cx.target.bucket,
+                            &fresh,
+                        );
+                        let r_new = send(
+                            &cx.target.http,
+                            c.put_object(
+                                (cx.target.now)(),
+                                "chaos/rot-new.txt",
+                                b"new".to_vec(),
+                                "",
+                                vec![],
+                            ),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        expect(r_new.0 == 200, format!("new creds put {}", r_new.0))?;
+                        Ok(format!("epochs {epochs:?}"))
+                    },
+                )
+                .await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "bucket-move-under-load" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(4)).await;
+            let ctl = dev.ctl();
+            let layout = format!("{}+{}", dev.k, dev.m);
+            suite
+                .run("a second block b2 joins the environment", || async {
+                    let added = dev::add_block("b2", &layout, "local", None)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    Ok(format!("{} nodes", added.len()))
+                })
+                .await;
+            suite
+                .run(
+                    "bucket move --to b2 (copy), then --finish while writes continue",
+                    || async {
+                        super::super::fleet::bucket_move(
+                            &ctl,
+                            &cx.target.bucket,
+                            "b2",
+                            false,
+                            true,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        super::super::fleet::bucket_move(&ctl, &cx.target.bucket, "b2", true, true)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok("moved".into())
+                    },
+                )
+                .await;
+            tokio::time::sleep(cx.hold(4)).await;
+            let ledger = load.stop().await;
+            suite
+                .run(
+                    "every acknowledged object reads back from b2 with the right bytes",
+                    || async {
+                        let d = dev::load_dev().map_err(|e| e.to_string())?;
+                        let b2 = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
+                        let creds = dev::dev_creds_for(&d, &cx.target.bucket, "d_moved")
+                            .map_err(|e| e.to_string())?;
+                        let c = azlin_proto::s3req::S3Client::new(
+                            &b2.endpoint,
+                            &cx.target.bucket,
+                            &creds,
+                        );
+                        let writes: Vec<(String, [u8; 32])> = ledger
+                            .writes
+                            .lock()
+                            .map_err(|_| "ledger lock")?
+                            .iter()
+                            .map(|(k, r)| (k.clone(), r.blake3))
+                            .collect();
+                        let deleted = ledger.deleted.lock().map_err(|_| "ledger lock")?.clone();
+                        let mut missing = Vec::new();
+                        let mut wrong = Vec::new();
+                        for (k, h) in &writes {
+                            if deleted.contains(k) {
+                                continue;
+                            }
+                            let r = send(
+                                &cx.target.http,
+                                c.get_object((cx.target.now)(), k, None, vec![]),
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
+                            if r.0 != 200 {
+                                missing.push(format!("{k}: {}", r.0));
+                            } else if blake3::hash(&r.2).as_bytes() != h {
+                                wrong.push(k.clone());
+                            }
+                        }
+                        expect(
+                            missing.is_empty() && wrong.is_empty(),
+                            format!("missing {missing:?} wrong {wrong:?}"),
+                        )?;
+                        Ok(format!("{} objects read back from b2", writes.len()))
+                    },
+                )
+                .await;
+            suite
+                .run(
+                    "the old block answers PermanentRedirect for the moved bucket",
+                    || async {
+                        let r = send(
+                            &cx.target.http,
+                            cx.target
+                                .client
+                                .list_v2((cx.target.now)(), "", None, 1, None, None),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        expect(r.0 == 301, format!("old block {}", r.0))?;
+                        Ok("301".into())
+                    },
+                )
+                .await;
+        }
+        "list-under-churn" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(2)).await;
+            let c = cx.target.client.clone();
+            let prefix = "chaos/list-churn/";
+            suite
+                .run(
+                    "200 keys, then pages of 7 while 60 keys are deleted and 60 added underneath",
+                    || async {
+                        for i in 0..200 {
+                            let r = send(
+                                &cx.target.http,
+                                c.put_object(
+                                    (cx.target.now)(),
+                                    &format!("{prefix}k{i:04}"),
+                                    vec![1, 2, 3],
+                                    "",
+                                    vec![],
+                                ),
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
+                            expect(r.0 == 200, format!("put {i}: {}", r.0))?;
+                        }
+                        let churn = {
+                            let http = cx.target.http.clone();
+                            let c = c.clone();
+                            let now = cx.target.now;
+                            tokio::spawn(async move {
+                                for i in 0..60 {
+                                    let _ = send(
+                                        &http,
+                                        c.delete_object(now(), &format!("{prefix}k{:04}", i * 3)),
+                                    )
+                                    .await;
+                                    let _ = send(
+                                        &http,
+                                        c.put_object(
+                                            now(),
+                                            &format!("{prefix}n{i:04}"),
+                                            vec![9],
+                                            "",
+                                            vec![],
+                                        ),
+                                    )
+                                    .await;
+                                }
+                            })
+                        };
+                        let mut pages = 0;
+                        let mut token: Option<String> = None;
+                        let mut last = String::new();
+                        let mut seen = std::collections::HashSet::new();
+                        loop {
+                            let r = send(
+                                &cx.target.http,
+                                c.list_v2(
+                                    (cx.target.now)(),
+                                    prefix,
+                                    None,
+                                    7,
+                                    token.as_deref(),
+                                    None,
+                                ),
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
+                            expect(r.0 == 200, format!("list page {pages}: {}", r.0))?;
+                            let page =
+                                azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&r.2));
+                            for e in &page.contents {
+                                expect(
+                                    e.key > last,
+                                    format!("page {pages}: {} after {last}", e.key),
+                                )?;
+                                expect(seen.insert(e.key.clone()), format!("duplicate {}", e.key))?;
+                                last = e.key.clone();
+                            }
+                            pages += 1;
+                            if !page.is_truncated {
+                                break;
+                            }
+                            token = page.next_token;
+                            expect(pages < 200, "listing never ends".into())?;
+                        }
+                        let _ = churn.await;
+                        // keys never touched by the churn must all be there
+                        let untouched = (0..200)
+                            .filter(|i| i % 3 != 0)
+                            .map(|i| format!("{prefix}k{i:04}"));
+                        let gone: Vec<String> = untouched.filter(|k| !seen.contains(k)).collect();
+                        expect(gone.is_empty(), format!("untouched keys missing: {gone:?}"))?;
+                        Ok(format!("{pages} pages, {} keys seen", seen.len()))
+                    },
+                )
+                .await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "big-object-kill" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(2)).await;
+            let victim = dev.nodes[0].clone();
+            let c = cx.target.client.clone();
+            suite
+                .run(
+                    "a 150 MiB PUT with a follower killed 1 s in, then read back whole",
+                    || async {
+                        let body: Vec<u8> = (0..150u32 * 1024 * 1024)
+                            .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+                            .collect();
+                        let want = blake3::hash(&body);
+                        let killer = {
+                            let v = victim.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                                dh::kill_node(&v, true);
+                            })
+                        };
+                        let r = send(
+                            &cx.target.http,
+                            c.put_object(
+                                (cx.target.now)(),
+                                "chaos/big.bin",
+                                body,
+                                "application/octet-stream",
+                                vec![],
+                            ),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        let _ = killer.await;
+                        expect(r.0 == 200, format!("put {}", r.0))?;
+                        let g = send(
+                            &cx.target.http,
+                            c.get_object((cx.target.now)(), "chaos/big.bin", None, vec![]),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        expect(g.0 == 200, format!("get {}", g.0))?;
+                        expect(blake3::hash(&g.2) == want, "bytes differ".into())?;
+                        Ok(format!(
+                            "{} bytes round trip with {} down",
+                            g.2.len(),
+                            victim.name
+                        ))
+                    },
+                )
+                .await;
+            let _ = dh::restart_node(dev, &victim);
+            tokio::time::sleep(cx.hold(8)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 1,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "multipart-leader-kill" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(2)).await;
+            let c = cx.target.client.clone();
+            suite
+                .run(
+                    "create, part 1, kill the leader, part 2, complete, read back",
+                    || async {
+                        let key = "chaos/mp-leader.bin";
+                        let r = send(
+                            &cx.target.http,
+                            c.create_multipart((cx.target.now)(), key, "application/octet-stream"),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        expect(r.0 == 200, format!("create {}", r.0))?;
+                        let text = String::from_utf8_lossy(&r.2).to_string();
+                        let upload_id = text
+                            .split("<UploadId>")
+                            .nth(1)
+                            .and_then(|s| s.split("</UploadId>").next())
+                            .ok_or("no UploadId")?
+                            .to_string();
+                        let part: Vec<u8> =
+                            (0..5 * 1024 * 1024u32).map(|i| (i % 253) as u8).collect();
+                        let p1 = send(
+                            &cx.target.http,
+                            c.upload_part((cx.target.now)(), key, &upload_id, 1, part.clone()),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        expect(p1.0 == 200, format!("part 1 {}", p1.0))?;
+                        let e1 = super::header(&p1.1, "etag")
+                            .unwrap_or("")
+                            .trim_matches('"')
+                            .to_string();
+                        // the leader goes
+                        let leader = leader_node(dev).await.ok_or("no leader")?;
+                        dh::kill_node(&leader, true);
+                        tokio::time::sleep(Duration::from_secs(4)).await;
+                        let mut p2 = None;
+                        for _ in 0..10 {
+                            let r = send(
+                                &cx.target.http,
+                                c.upload_part((cx.target.now)(), key, &upload_id, 2, part.clone()),
+                            )
+                            .await;
+                            if let Ok(r) = r {
+                                if r.0 == 200 {
+                                    p2 = Some(r);
+                                    break;
+                                }
+                            }
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                        let p2 = p2.ok_or("part 2 never succeeded after the leader change")?;
+                        let e2 = super::header(&p2.1, "etag")
+                            .unwrap_or("")
+                            .trim_matches('"')
+                            .to_string();
+                        let done = send(
+                            &cx.target.http,
+                            c.complete_multipart(
+                                (cx.target.now)(),
+                                key,
+                                &upload_id,
+                                &[(1, e1), (2, e2)],
+                                vec![],
+                            ),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        expect(
+                            done.0 == 200,
+                            format!(
+                                "complete {} {}",
+                                done.0,
+                                String::from_utf8_lossy(&done.2)
+                                    .chars()
+                                    .take(120)
+                                    .collect::<String>()
+                            ),
+                        )?;
+                        let g = send(
+                            &cx.target.http,
+                            c.get_object((cx.target.now)(), key, None, vec![]),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        expect(
+                            g.0 == 200 && g.2.len() == part.len() * 2,
+                            format!("get {} {} bytes", g.0, g.2.len()),
+                        )?;
+                        expect(
+                            g.2[..part.len()] == part[..] && g.2[part.len()..] == part[..],
+                            "bytes differ".into(),
+                        )?;
+                        let _ = dh::restart_node(dev, &leader);
+                        Ok(format!("completed across the loss of {}", leader.name))
+                    },
+                )
+                .await;
+            tokio::time::sleep(cx.hold(8)).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 1,
+                    m,
+                    expect_serving: true,
+                    expect_page: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        "lockdown-under-load" => {
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(2)).await;
+            let Some(token_url) = cx.target.token_url.clone() else {
+                suite
+                    .run("token server", || async {
+                        Ok("skipped: no token server".into())
+                    })
+                    .await;
+                finish(
+                    cx,
+                    &mut suite,
+                    load,
+                    Expect {
+                        nodes_down: 0,
+                        m,
+                        expect_serving: true,
+                        expect_page: false,
+                        ..Default::default()
+                    },
+                )
+                .await;
+                return suite;
+            };
+            let http = cx.target.http.clone();
+            let post = |path: String, body: serde_json::Value, bearer: Option<String>| {
+                let http = http.clone();
+                let url = format!("{token_url}{path}");
+                async move {
+                    let mut r = http.post(&url).json(&body);
+                    if let Some(b) = bearer {
+                        r = r.bearer_auth(b);
+                    }
+                    let resp = r.send().await.map_err(|e| e.to_string())?;
+                    let st = resp.status().as_u16();
+                    let v: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
+                    Ok::<(u16, serde_json::Value), String>((st, v))
+                }
+            };
+            let creds_of = |v: &serde_json::Value| -> Option<azlin_proto::creds::Credentials> {
+                Some(azlin_proto::creds::Credentials {
+                    access_key_id: v["credentials"]["access_key_id"].as_str()?.to_string(),
+                    secret_access_key: v["credentials"]["secret_access_key"].as_str()?.to_string(),
+                    session_token: v["credentials"]["session_token"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    expires_at: v["credentials"]["expires_at"].as_i64().unwrap_or(0),
+                })
+            };
+            suite
+                .run("owner signs up, a second device joins, lockdown cuts the second device off, the owner reads on", || async {
+                    let (st, d) = post("/v1/drives".into(), json!({"tier": "100GB", "name": "lockdown chaos"}), None).await?;
+                    expect(st == 200, format!("signup {st}"))?;
+                    let id = d["drive"]["id"].as_str().ok_or("no drive id")?.to_string();
+                    let bucket = d["drive"]["bucket"].as_str().ok_or("no bucket")?.to_string();
+                    let owner_token = d["drive_token"].as_str().ok_or("no drive_token")?.to_string();
+                    let owner = creds_of(&d).ok_or("no owner credentials")?;
+                    let (st, inv) = post(format!("/v1/drives/{id}/members"), json!({"name": "second device"}), Some(owner_token.clone())).await?;
+                    expect(st == 200, format!("add member {st} {inv}"))?;
+                    let other = creds_of(&inv).ok_or("no member credentials")?;
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let endpoint = dev.dev.endpoint.clone();
+                    let oc = azlin_proto::s3req::S3Client::new(&endpoint, &bucket, &owner);
+                    let mc = azlin_proto::s3req::S3Client::new(&endpoint, &bucket, &other);
+                    let r = send(&cx.target.http, mc.put_object((cx.target.now)(), "second.txt", b"hi".to_vec(), "", vec![])).await.map_err(|e| e.to_string())?;
+                    expect(r.0 == 200, format!("member put before lockdown {}", r.0))?;
+                    let r = send(&cx.target.http, oc.put_object((cx.target.now)(), "owner.txt", b"mine".to_vec(), "", vec![])).await.map_err(|e| e.to_string())?;
+                    expect(r.0 == 200, format!("owner put {}", r.0))?;
+                    let (st, l) = post(format!("/v1/drives/{id}/lockdown"), json!({}), Some(owner_token.clone())).await?;
+                    expect(st == 200, format!("lockdown {st} {l}"))?;
+                    let owner_after = creds_of(&l).unwrap_or(owner.clone());
+                    let oc2 = azlin_proto::s3req::S3Client::new(&endpoint, &bucket, &owner_after);
+                    let mut cut = false;
+                    for _ in 0..40 {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        let r = send(&cx.target.http, mc.get_object((cx.target.now)(), "owner.txt", None, vec![])).await.map_err(|e| e.to_string())?;
+                        if r.0 == 403 {
+                            cut = true;
+                            break;
+                        }
+                    }
+                    expect(cut, "the second device still reads 40 s after the lockdown".into())?;
+                    let r = send(&cx.target.http, oc2.get_object((cx.target.now)(), "owner.txt", None, vec![])).await.map_err(|e| e.to_string())?;
+                    expect(r.0 == 200 && r.2 == b"mine", format!("owner read after lockdown {}", r.0))?;
+                    Ok("second device out, owner reading".into())
+                })
                 .await;
             finish(
                 cx,

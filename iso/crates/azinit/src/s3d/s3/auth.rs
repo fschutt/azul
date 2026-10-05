@@ -60,6 +60,9 @@ pub fn test_hooks() -> bool {
     cfg!(feature = "dev") || std::env::var("AZLIN_TEST_HOOKS").is_ok()
 }
 
+/// The bucket release artifacts are published to (§16.2, D27); anonymous reads are allowed on it.
+pub const RELEASES_BUCKET: &str = "azlin-releases";
+
 fn is_write(op: &str) -> bool {
     matches!(
         op,
@@ -102,6 +105,26 @@ impl S3Access for Auth {
         let rid = node.next_request_id();
         let alt = node.alt_endpoints();
         let Some(creds) = cx.credentials() else {
+            // the releases bucket is public for reads (D27): nodes fetch kernels and SHA256SUMS from
+            // it without credentials; the signature is what makes a release trustworthy
+            let public_read = matches!(
+                cx.s3_op().name(),
+                "GetObject" | "HeadObject" | "ListObjectsV2" | "ListObjects"
+            ) && match cx.s3_path() {
+                S3Path::Bucket { bucket } | S3Path::Object { bucket, .. } => {
+                    bucket.to_string() == RELEASES_BUCKET
+                }
+                S3Path::Root => false,
+            };
+            if public_read {
+                cx.extensions_mut().insert(Caller {
+                    principal: None,
+                    bucket: RELEASES_BUCKET.to_string(),
+                    perms: Perms::Ro,
+                });
+                cx.extensions_mut().insert(RequestId(rid));
+                return Ok(());
+            }
             return Err(errors::plain(
                 S3ErrorCode::AccessDenied,
                 "anonymous access is not allowed",

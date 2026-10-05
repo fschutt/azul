@@ -706,6 +706,92 @@ pub async fn add_block(
     Ok(added)
 }
 
+/// `node replace` in process mode: the old node's rows go, a fresh node takes its slot (new id, dir
+/// and ports), the leader reconfigures Raft from the `nodes` rows and the newcomer refills its pieces.
+pub async fn replace_node(old_name: &str) -> anyhow::Result<DevNode> {
+    let dir = state_dir();
+    dev_secret_env(&dir);
+    let mut dev = load_dev()?;
+    anyhow::ensure!(dev.mode == "processes", "replace_node needs process mode");
+    let ctl = dev_ctl(&dev);
+    let old = dev
+        .nodes
+        .iter()
+        .find(|n| n.name == old_name)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("no node {old_name}"))?;
+    stop(Path::new(&old.dir), "s3d");
+    let block = ctl.block_by_name(&dev.block).await?;
+    let box_key = ctl.block_key(&block.name)?;
+    ctl.client
+        .execute(
+            "delete from block_keys where node_id = ?",
+            azlin_proto::args![old.id],
+        )
+        .await?;
+    ctl.client
+        .execute("delete from nodes where id = ?", azlin_proto::args![old.id])
+        .await?;
+    let idx = dev.nodes.iter().map(|n| n.s3 - 9000).max().unwrap_or(0);
+    let node_name = format!("{old_name}r");
+    let ndir = dir.join("nodes").join(&node_name);
+    std::fs::create_dir_all(&ndir)?;
+    let data_dirs: Vec<String> = (0..dev.disks_per_node.max(1))
+        .map(|i| {
+            ndir.join(format!("azlin-data{i}"))
+                .to_string_lossy()
+                .to_string()
+        })
+        .collect();
+    let ports = Ports {
+        s3: 9001 + idx,
+        cluster: 17001 + idx,
+        admin: 9101 + idx,
+    };
+    let (node, mut toml) = ctl
+        .node_add(
+            &block,
+            &box_key,
+            old.slot,
+            &node_name,
+            &format!("127.0.0.1:{}", ports.cluster),
+            &format!("http://127.0.0.1:{}", ports.s3),
+            Some("127.0.0.1"),
+            None,
+            None,
+            ports.clone(),
+            data_dirs,
+            Some(control_url()),
+            Dev {
+                poll_interval_secs: Some(2),
+                release_pubkeys: dev_release_pubkeys(),
+                upgrade_poll_secs: Some(2),
+                drain_secs: Some(1),
+                ..Default::default()
+            },
+        )
+        .await?;
+    toml.bind = Some("127.0.0.1".into());
+    std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
+    let nd = DevNode {
+        id: node.id,
+        name: node_name.clone(),
+        slot: old.slot,
+        s3: ports.s3,
+        cluster: ports.cluster,
+        admin: ports.admin,
+        dir: ndir.to_string_lossy().to_string(),
+        admin_token: ctl.node_admin_token(&node_name).unwrap_or_default(),
+        proxy_port: None,
+    };
+    spawn_node(&dev, &nd)?;
+    dev.nodes.retain(|n| n.name != old_name);
+    dev.nodes.push(nd.clone());
+    dev.nodes.sort_by_key(|n| n.slot);
+    std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
+    Ok(nd)
+}
+
 fn spawn_sqld_at(dir: &Path, sqld: &Path) -> anyhow::Result<()> {
     let mut cmd = Command::new(sqld);
     cmd.args([

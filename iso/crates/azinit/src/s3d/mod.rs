@@ -669,6 +669,30 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     crate::util::logging::tail_kmsg();
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
     let node = start(cfg, a).await?;
+    #[cfg(feature = "dev")]
+    if let Some(what) = node
+        .control
+        .get()
+        .config(&format!("dev_release_behaviour:{}", node.release))
+        .map(String::from)
+    {
+        // the chaos scenarios' broken releases (§16.4 "Upgrades"): a panic right after start, or a
+        // node that never answers /health again
+        match what.as_str() {
+            "panic" => {
+                log::error!(target: "azlin::upgrade", "release {} panics on start (dev_release_behaviour)", node.release);
+                std::process::exit(3);
+            }
+            "hang" => {
+                log::error!(target: "azlin::upgrade", "release {} hangs on start (dev_release_behaviour)", node.release);
+                node.draining.store(true, Ordering::Relaxed);
+                loop {
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                }
+            }
+            _ => {}
+        }
+    }
     log::info!(target: "azlin::started", "started: release {} on s3 {}", node.release, node.s3_addr);
     wait_for_shutdown().await;
     log::info!("shutting down: draining");
