@@ -62,3 +62,27 @@ pub type ControlClient = Client<Reqwest>;
 pub fn control_client(url: &str, token: Option<String>) -> ControlClient {
     Client::new(Reqwest::new(Duration::from_secs(20)), url, token)
 }
+
+/// Sends a SigV4-signed request (`azlin_proto::s3req`) and returns `(status, headers, body)`.
+pub async fn send_signed(
+    http: &reqwest::Client,
+    r: azlin_proto::s3req::SignedRequest,
+) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
+    let method = reqwest::Method::from_bytes(r.method.as_bytes()).map_err(|e| e.to_string())?;
+    let mut req = http.request(method, &r.url);
+    for (k, v) in &r.headers {
+        req = req.header(k, v);
+    }
+    if !r.body.is_empty() {
+        req = req.body(r.body);
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status().as_u16();
+    let headers: Vec<(String, String)> = resp
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+        .collect();
+    let body = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+    Ok((status, headers, body))
+}

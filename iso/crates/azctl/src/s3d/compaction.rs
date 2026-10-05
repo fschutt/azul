@@ -1,0 +1,439 @@
+//! Retention and compaction of the reporting tables (§7.8), run by the Raft leader of each block once a
+//! day for its own nodes: raw rows stay `RAW_DAYS`, then `node_events` fold into `event_rollups` (kept a
+//! year) and a brotli NDJSON archive in the ops bucket, `block_stats` become hourly (90 days) and daily
+//! (forever) rollups, and `disk_health` becomes one row per disk and day. Nothing is deleted faster than
+//! the plan says, and a day's raw events leave Turso only after their archive is stored.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use azlin_proto::args;
+use azlin_proto::creds::{self, Perms};
+use azlin_proto::hrana::{Row, Stmt};
+use azlin_proto::s3req::S3Client;
+use azlin_proto::time::ymd;
+use serde::Serialize;
+
+use super::Node;
+use crate::util::now;
+
+pub const RAW_DAYS: i64 = 3;
+pub const HOURLY_DAYS: i64 = 90;
+pub const ROLLUP_DAYS: i64 = 365;
+const DAY: i64 = 86_400;
+const BATCH: i64 = 4000;
+
+#[derive(Debug, Default, Serialize)]
+pub struct Outcome {
+    pub events_folded: u64,
+    pub events_archived: u64,
+    pub archives: Vec<String>,
+    pub stats_hourly: u64,
+    pub stats_daily: u64,
+    pub disks_daily: u64,
+    pub deleted_rows: u64,
+    pub skipped: Vec<String>,
+}
+
+fn day_start(t: i64) -> i64 {
+    t - t.rem_euclid(DAY)
+}
+
+fn ids_list(ids: &[i64]) -> String {
+    ids.iter()
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The ops bucket of this block, if it exists here: `node_config.ops_bucket`, default `azlin-ops`.
+fn ops_bucket(node: &Node) -> Option<String> {
+    let st = node.control.get();
+    let name = st
+        .config("ops_bucket")
+        .map(String::from)
+        .unwrap_or_else(|| "azlin-ops".into());
+    if name.is_empty() {
+        return None;
+    }
+    let block = st.block()?.id;
+    st.snap
+        .buckets
+        .iter()
+        .find(|b| b.name == name && b.block_id == block && b.deleted_at.is_none())
+        .map(|b| b.name.clone())
+}
+
+/// Stores one archive object through this node's own S3 port with self-issued credentials.
+async fn put_archive(node: &Node, bucket: &str, key: &str, body: Vec<u8>) -> Result<(), String> {
+    let st = node.control.get();
+    let block = st.block().ok_or("no block")?.id as u32;
+    let t = now();
+    let es = st.current_epoch_secret(t).ok_or("no epoch secret")?;
+    let principal = creds::new_principal(
+        block,
+        t,
+        "d_ops",
+        bucket,
+        Perms::Rw,
+        None,
+        Some("leader".into()),
+    );
+    let c = creds::issue(&es.secret, &principal);
+    let client = S3Client::new(&node.public_url(), bucket, &c);
+    let req = client.put_object(t, key, body, "application/x-ndjson", vec![]);
+    let (status, _, out) = crate::util::http::send_signed(&node.http, req).await?;
+    if status != 200 {
+        return Err(format!(
+            "archive put {status}: {}",
+            String::from_utf8_lossy(&out)
+                .chars()
+                .take(200)
+                .collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
+async fn delete_archive(node: &Node, bucket: &str, key: &str) -> Result<(), String> {
+    let st = node.control.get();
+    let block = st.block().ok_or("no block")?.id as u32;
+    let t = now();
+    let es = st.current_epoch_secret(t).ok_or("no epoch secret")?;
+    let principal = creds::new_principal(
+        block,
+        t,
+        "d_ops",
+        bucket,
+        Perms::Rw,
+        None,
+        Some("leader".into()),
+    );
+    let c = creds::issue(&es.secret, &principal);
+    let client = S3Client::new(&node.public_url(), bucket, &c);
+    let (status, _, _) =
+        crate::util::http::send_signed(&node.http, client.delete_object(t, key)).await?;
+    if status != 204 && status != 404 {
+        return Err(format!("archive delete {status}"));
+    }
+    Ok(())
+}
+
+/// One compaction pass. `raw_secs` overrides the 3-day raw window (test hooks only).
+pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, String> {
+    let client = node.control.client().ok_or("no control plane")?;
+    let st = node.control.get();
+    let block_id = st.block().ok_or("no block")?.id;
+    let my_nodes: Vec<i64> = st.snap.nodes.iter().map(|n| n.id).collect();
+    if my_nodes.is_empty() {
+        return Err("no nodes in the block".into());
+    }
+    let t = now();
+    let raw = raw_secs.unwrap_or(RAW_DAYS * DAY);
+    // whole days only: a day is compacted once all of it is older than the raw window
+    let cutoff = if raw_secs.is_some() {
+        t - raw
+    } else {
+        day_start(t - raw)
+    };
+    let mut out = Outcome::default();
+    let ops = ops_bucket(node);
+    let nodes_sql = ids_list(&my_nodes);
+
+    // 1. events: fold per day, archive, delete
+    loop {
+        let rows = client
+            .query(
+                &format!("select id, node_id, at, level, kind, message, count from node_events where node_id in ({nodes_sql}) and at < ? order by at, id limit {BATCH}"),
+                args![cutoff],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        if rows.is_empty() {
+            break;
+        }
+        let events: Vec<(i64, i64, i64, String, String, String, i64)> = rows
+            .iter()
+            .map(|r: Row<'_>| {
+                (
+                    r.i64("id"),
+                    r.i64("node_id"),
+                    r.i64("at"),
+                    r.str("level"),
+                    r.str("kind"),
+                    r.str("message"),
+                    r.opt_i64("count").unwrap_or(1),
+                )
+            })
+            .collect();
+        // group by day; only days that are complete in this batch or entirely older than the cutoff
+        let mut by_day: BTreeMap<String, Vec<&(i64, i64, i64, String, String, String, i64)>> =
+            BTreeMap::new();
+        for e in &events {
+            by_day.entry(ymd(e.2)).or_default().push(e);
+        }
+        let last_at = events.last().map(|e| e.2).unwrap_or(0);
+        let batch_full = events.len() as i64 == BATCH;
+        let mut stmts = Vec::new();
+        let mut ids_done: Vec<i64> = Vec::new();
+        for (day, evs) in by_day {
+            // a day still continuing beyond this batch is finished in the next pass
+            if batch_full
+                && evs.last().map(|e| ymd(e.2)) == Some(ymd(last_at))
+                && day == ymd(last_at)
+            {
+                continue;
+            }
+            if let Some(bucket) = &ops {
+                let mut nd = Vec::new();
+                for e in &evs {
+                    nd.extend_from_slice(
+                        serde_json::json!({"id": e.0, "node_id": e.1, "at": e.2, "level": e.3, "kind": e.4, "message": e.5, "count": e.6})
+                            .to_string()
+                            .as_bytes(),
+                    );
+                    nd.push(b'\n');
+                }
+                let mut compressed = Vec::new();
+                {
+                    let mut w = brotli::CompressorWriter::new(&mut compressed, 4096, 9, 22);
+                    std::io::Write::write_all(&mut w, &nd).map_err(|e| e.to_string())?;
+                }
+                let first = evs.first().map(|e| e.0).unwrap_or(0);
+                let key = format!("events/{}/{day}-{first}.ndjson.br", block_id);
+                if let Err(e) = put_archive(node, bucket, &key, compressed.clone()).await {
+                    out.skipped.push(format!("{day}: {e}"));
+                    continue;
+                }
+                stmts.push(Stmt::new(
+                    "insert or replace into event_archives(block_id, day, object_key, bytes, events) values(?,?,?,?,?)",
+                    args![block_id, day.clone(), key.clone(), compressed.len() as i64, evs.len() as i64],
+                ));
+                out.archives.push(key);
+                out.events_archived += evs.len() as u64;
+            }
+            let mut groups: BTreeMap<(i64, String, String), (i64, i64, i64, String)> =
+                BTreeMap::new();
+            for e in &evs {
+                let g = groups.entry((e.1, e.3.clone(), e.4.clone())).or_insert((
+                    0,
+                    e.2,
+                    e.2,
+                    e.5.clone(),
+                ));
+                g.0 += e.6;
+                g.1 = g.1.min(e.2);
+                g.2 = g.2.max(e.2);
+            }
+            for ((node_id, level, kind), (count, first, last, sample)) in groups {
+                stmts.push(Stmt::new(
+                    "insert into event_rollups(day, node_id, level, kind, count, first_at, last_at, sample) values(?,?,?,?,?,?,?,?) \
+                     on conflict(day, node_id, level, kind) do update set count = count + excluded.count, first_at = min(first_at, excluded.first_at), last_at = max(last_at, excluded.last_at)",
+                    args![day.clone(), node_id, level, kind, count, first, last, sample],
+                ));
+                out.events_folded += count as u64;
+            }
+            ids_done.extend(evs.iter().map(|e| e.0));
+        }
+        if ids_done.is_empty() {
+            break;
+        }
+        stmts.push(Stmt::new(
+            format!(
+                "delete from node_events where id in ({})",
+                ids_list(&ids_done)
+            ),
+            vec![],
+        ));
+        out.deleted_rows += ids_done.len() as u64;
+        client
+            .execute_many(&stmts)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !batch_full {
+            break;
+        }
+    }
+
+    // 2. block stats: hourly and daily rollups
+    let rows = client
+        .query(
+            "select at, stored_bytes, objects, garbage_bytes, requests, errors, p99_ms from block_stats where block_id = ? and at < ? order by at",
+            args![block_id, cutoff],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let stats: Vec<(i64, i64, i64, i64, i64, i64, i64)> = rows
+        .iter()
+        .map(|r: Row<'_>| {
+            (
+                r.i64("at"),
+                r.i64("stored_bytes"),
+                r.i64("objects"),
+                r.i64("garbage_bytes"),
+                r.i64("requests"),
+                r.i64("errors"),
+                r.i64("p99_ms"),
+            )
+        })
+        .collect();
+    if !stats.is_empty() {
+        let mut stmts = Vec::new();
+        for (period, bucket_secs) in [("hour", 3600i64), ("day", DAY)] {
+            let mut groups: BTreeMap<i64, Vec<&(i64, i64, i64, i64, i64, i64, i64)>> =
+                BTreeMap::new();
+            for s in &stats {
+                groups
+                    .entry(s.0 - s.0.rem_euclid(bucket_secs))
+                    .or_default()
+                    .push(s);
+            }
+            for (at, g) in groups {
+                let n = g.len() as i64;
+                let avg = |f: fn(&(i64, i64, i64, i64, i64, i64, i64)) -> i64| {
+                    g.iter().map(|s| f(s)).sum::<i64>() / n
+                };
+                stmts.push(Stmt::new(
+                    "insert into stats_rollups(block_id, period, at, stored_bytes, objects, garbage_bytes, requests, errors, p99_ms_max) values(?,?,?,?,?,?,?,?,?) \
+                     on conflict(block_id, period, at) do update set stored_bytes = (stored_bytes + excluded.stored_bytes) / 2, objects = (objects + excluded.objects) / 2, \
+                     garbage_bytes = (garbage_bytes + excluded.garbage_bytes) / 2, requests = requests + excluded.requests, errors = errors + excluded.errors, p99_ms_max = max(p99_ms_max, excluded.p99_ms_max)",
+                    args![
+                        block_id,
+                        period,
+                        at,
+                        avg(|s| s.1),
+                        avg(|s| s.2),
+                        avg(|s| s.3),
+                        g.iter().map(|s| s.4).sum::<i64>(),
+                        g.iter().map(|s| s.5).sum::<i64>(),
+                        g.iter().map(|s| s.6).max().unwrap_or(0)
+                    ],
+                ));
+                if period == "hour" {
+                    out.stats_hourly += 1;
+                } else {
+                    out.stats_daily += 1;
+                }
+            }
+        }
+        stmts.push(Stmt::new(
+            "delete from block_stats where block_id = ? and at < ?",
+            args![block_id, cutoff],
+        ));
+        stmts.push(Stmt::new(
+            "delete from stats_rollups where block_id = ? and period = 'hour' and at < ?",
+            args![block_id, t - HOURLY_DAYS * DAY],
+        ));
+        out.deleted_rows += stats.len() as u64;
+        client
+            .execute_many(&stmts)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    // 3. disk health: one row per disk and day
+    let rows = client
+        .query(
+            &format!("select node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors from disk_health where node_id in ({nodes_sql}) and at < ? order by at"),
+            args![cutoff],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let disks: Vec<Row<'_>> = rows.iter().collect();
+    if !disks.is_empty() {
+        let mut groups: BTreeMap<(String, i64, String), (bool, i64, i64, i64, i64, i64)> =
+            BTreeMap::new();
+        for r in &disks {
+            let g = groups
+                .entry((ymd(r.i64("at")), r.i64("node_id"), r.str("disk")))
+                .or_insert((true, 0, 0, 0, 0, 0));
+            g.0 &= r.bool("healthy");
+            g.1 = g.1.max(r.opt_i64("reallocated").unwrap_or(0));
+            g.2 = g.2.max(r.opt_i64("pending").unwrap_or(0));
+            g.3 = g.3.max(r.opt_i64("temp_c").unwrap_or(0));
+            g.4 = g.4.max(r.opt_i64("power_on_hours").unwrap_or(0));
+            g.5 = g.5.max(r.opt_i64("io_errors").unwrap_or(0));
+        }
+        let mut stmts = Vec::new();
+        for ((day, node_id, disk), g) in groups {
+            stmts.push(Stmt::new(
+                "insert or replace into disk_health_daily(day, node_id, disk, healthy, reallocated, pending, temp_c_max, power_on_hours, io_errors) values(?,?,?,?,?,?,?,?,?)",
+                args![day, node_id, disk, g.0, g.1, g.2, g.3, g.4, g.5],
+            ));
+            out.disks_daily += 1;
+        }
+        stmts.push(Stmt::new(
+            format!("delete from disk_health where node_id in ({nodes_sql}) and at < ?"),
+            args![cutoff],
+        ));
+        out.deleted_rows += disks.len() as u64;
+        client
+            .execute_many(&stmts)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    // 4. a year: rollups and archives
+    let old_day = ymd(t - ROLLUP_DAYS * DAY);
+    let old = client
+        .query(
+            "select object_key from event_archives where block_id = ? and day < ?",
+            args![block_id, old_day.clone()],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let old_keys: Vec<String> = old.iter().map(|r: Row<'_>| r.str("object_key")).collect();
+    if let Some(bucket) = &ops {
+        for k in &old_keys {
+            if let Err(e) = delete_archive(node, bucket, k).await {
+                out.skipped.push(format!("{k}: {e}"));
+            }
+        }
+    }
+    let stmts = vec![
+        Stmt::new(
+            format!("delete from event_rollups where node_id in ({nodes_sql}) and day < ?"),
+            args![old_day.clone()],
+        ),
+        Stmt::new(
+            "delete from event_archives where block_id = ? and day < ?",
+            args![block_id, old_day],
+        ),
+    ];
+    client
+        .execute_many(&stmts)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Once a day (`node_config.compaction_interval_secs`), the leader compacts its block's rows.
+pub async fn compaction_loop(node: std::sync::Arc<Node>) {
+    tokio::time::sleep(Duration::from_secs(if cfg!(feature = "dev") {
+        30
+    } else {
+        600
+    }))
+    .await;
+    loop {
+        let interval = node
+            .control
+            .get()
+            .config("compaction_interval_secs")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(86_400u64);
+        if node.raft.is_leader().await && !node.draining.load(Ordering::Relaxed) {
+            match compact(&node, None).await {
+                Ok(o) if o.deleted_rows > 0 => log::info!(
+                    target: "azlin::compaction",
+                    "compaction: {} events folded, {} archived, {} hourly, {} daily, {} disk rows, {} deleted",
+                    o.events_folded, o.events_archived, o.stats_hourly, o.stats_daily, o.disks_daily, o.deleted_rows
+                ),
+                Ok(_) => {}
+                Err(e) => log::warn!(target: "azlin::compaction", "compaction: {e}"),
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(interval)).await;
+    }
+}

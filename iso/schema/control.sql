@@ -94,9 +94,13 @@ create table if not exists disk_health_daily (  -- one row per disk per day, for
   day text not null, node_id integer not null, disk text not null, healthy integer not null,
   reallocated integer, pending integer, temp_c_max integer, power_on_hours integer, io_errors integer,
   primary key (day, node_id, disk));
-create table if not exists event_archives (     -- the brotli NDJSON archive of a day's raw events (§7.8)
-  block_id integer not null, day text not null, object_key text not null, bytes integer not null,
-  events integer not null, primary key (block_id, day));
+create table if not exists event_archives (     -- the brotli NDJSON archives of a day's raw events (§7.8)
+  block_id integer not null, day text not null, object_key text primary key, bytes integer not null,
+  events integer not null);
+create index if not exists event_archives_day on event_archives(block_id, day);
+create table if not exists pages (               -- the watcher's pages (§7.8): one open page per block and kind
+  id integer primary key, block_id integer not null, kind text not null, message text not null,
+  sent_at integer not null, resolved_at integer, delivered integer not null default 0);
 create table if not exists authority_requests (   -- law enforcement / court orders (D50)
   id integer primary key, received_at integer not null, authority text not null,
   legal_basis text not null, scope text not null,         -- what was asked for (drive / link / object ids)

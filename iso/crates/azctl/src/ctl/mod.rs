@@ -6,6 +6,7 @@ pub mod config;
 pub mod control;
 pub mod dev;
 pub mod keychain;
+pub mod ops;
 pub mod testing;
 
 use clap::{Parser, Subcommand};
@@ -117,6 +118,46 @@ pub enum Cmd {
     },
     /// Set a runtime knob nodes read on each poll (§7.7 rule 8), e.g. `delete_rate_per_10s 2000`.
     NodeConfig { key: String, value: String },
+    /// Fleet overview: blocks, nodes, health, repair, capacity, releases (`status b1` for one block).
+    Status { block: Option<String> },
+    /// Events from Turso; `--node` adds the live ring; `--since 30d` reads the rollups (`--raw` the archives).
+    Logs {
+        #[arg(short, long)]
+        follow: bool,
+        #[arg(long)]
+        node: Option<String>,
+        #[arg(long)]
+        level: Option<String>,
+        #[arg(long, default_value = "24h")]
+        since: String,
+        #[arg(long)]
+        raw: bool,
+    },
+    /// The daily report; `--discord` posts it to the webhook.
+    Report {
+        #[arg(long)]
+        discord: bool,
+    },
+    /// SMART table for every disk, worst first.
+    Disks,
+    /// Repair progress and ETA per node of a block.
+    Repair { block: String },
+    /// Fill per block vs the 40 / 50 / 85 % thresholds and the date to order the next block.
+    Capacity,
+    /// Content reports (DSA): list the open ones, decide one.
+    Reports {
+        #[command(subcommand)]
+        cmd: Option<ReportsCmd>,
+    },
+    /// Find a request id (`<node>-<seq>`) in the node's events and live ring.
+    Trace { request_id: String },
+    /// The watcher, natively: evaluate the paging rules once (or every --interval seconds).
+    Watch {
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        interval: Option<u64>,
+    },
     /// Mint an sqld / Turso-style JWT from the environment's signing seed (local sqld only).
     Jwt {
         #[arg(long, default_value = "rw")]
@@ -128,6 +169,19 @@ pub enum Cmd {
         /// Dev environment: take the seed from the dev state dir.
         #[arg(long)]
         dev: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ReportsCmd {
+    /// All reports, newest first.
+    All,
+    /// Decide a report: `--block` blocks the reported link (Art. 16-17).
+    Decide {
+        id: i64,
+        decision: String,
+        #[arg(long)]
+        block: bool,
     },
 }
 
@@ -807,6 +861,76 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 "{}",
                 control::mint_jwt(&seed, &access, crate::util::now() + secs, sub.as_deref())
             );
+        }
+        Cmd::Status { block } => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            print!("{}", ops.status_text(block.as_deref()).await?);
+        }
+        Cmd::Logs {
+            follow,
+            node,
+            level,
+            since,
+            raw,
+        } => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            ops.logs(follow, node.as_deref(), level.as_deref(), &since, raw)
+                .await?;
+        }
+        Cmd::Report { discord } => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            print!("{}", ops.report(discord).await?);
+        }
+        Cmd::Disks => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            print!("{}", ops.disks_text().await?);
+        }
+        Cmd::Repair { block } => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            print!("{}", ops.repair_text(&block).await?);
+        }
+        Cmd::Capacity => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            print!("{}", ops.capacity_text().await?);
+        }
+        Cmd::Reports { cmd } => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            match cmd {
+                None => print!("{}", ops.reports_text(false).await?),
+                Some(ReportsCmd::All) => print!("{}", ops.reports_text(true).await?),
+                Some(ReportsCmd::Decide {
+                    id,
+                    decision,
+                    block,
+                }) => {
+                    if block && !config::confirm(&format!("block the link of report #{id}?"), yes)?
+                    {
+                        return Ok(1);
+                    }
+                    ops.report_decide(id, &decision, block).await?;
+                    println!("report #{id} decided");
+                }
+            }
+        }
+        Cmd::Trace { request_id } => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            print!("{}", ops.trace_text(&request_id).await?);
+        }
+        Cmd::Watch { dry_run, interval } => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            loop {
+                let o = ops.watch_once(dry_run).await?;
+                println!(
+                    "{}: {} open page(s), {} opened, {} cleared; status {}",
+                    azlin_proto::time::rfc3339(crate::util::now()),
+                    o.open.len() + o.opened.len(),
+                    o.opened.len(),
+                    o.resolved.len(),
+                    o.status["status"]
+                );
+                let Some(secs) = interval else { break };
+                tokio::time::sleep(std::time::Duration::from_secs(secs.max(5))).await;
+            }
         }
         Cmd::NodeConfig { key, value } => {
             let e = env_of(&cfg, &env);

@@ -71,8 +71,15 @@ azctl creds --bucket d-x                            temporary credentials minted
 azctl revoke <drive> [--member <m>]                 immediate cut-off (nodes poll revocations)
 azctl node-config <key> <value>                     runtime knobs read on every poll (delete_rate_per_10s, retention_interval_secs)
 azctl jwt --access rw|ro [--dev]                    an sqld-style JWT from the environment's signing seed
-azctl dev up|down|status|logs
+azctl status [b1]                                   fleet overview: health, repair, capacity, releases, open pages
+azctl logs [-f] [--node n2] [--level warn] [--since 24h|30d] [--raw]   events; --node adds the live ring; --raw the archives
+azctl report [--discord]                            the daily report (§7.8)
+azctl disks | repair b1 | capacity | reports [all|decide <id> <text> --block] | trace <request-id>
+azctl watch [--dry-run] [--interval 300]            the watcher natively (pages to Discord, dead-man's ping)
+azctl dev up|down|status|logs  [--fault-proxy] [--canary-release v9] [--layout 4+2 --nodes 6]
 azctl test e2e [--processes] [--no-up] [--keep] [--only azdrive,metadata,multipart,token,aws,rclone]
+azctl test chaos [--list] [--quick] [--scenario kill-leader] [--random --minutes 60 --seed 42] [--replay 42] [--fault-proxy]
+azctl test sim --seeds 10000 [--layout 4+2]         the deterministic simulation (turmoil)
 azctl build [--all|--host|--image-binaries|--kernels|--images] [--offline] [--target cloud-x86]
 azctl build fetch [--only kernel|limine|zig|sqld|crates|image] [--sync]
 ```
@@ -121,3 +128,22 @@ out/                 build artifacts (ignored)
 - **Repair** (§5): a node rebuilds its missing or corrupt pieces from its peers at 50 MB/s; the leader's
   retention tick flags, cools and purges tombstones per bucket window (D48) and executes restore
   requests queued by the token server (D38).
+- **Reporting** (§7.8): heartbeats every 30 s (`node_status`), events folded and rate-limited
+  (`node_events`), hourly SMART (`disk_health`, ATA PASS-THROUGH over SG_IO), block stats every 5 min.
+  The leader compacts once a day: raw rows stay 3 days, then `event_rollups` / `stats_rollups` /
+  `disk_health_daily`, and the day's raw events go as brotli NDJSON to the `azlin-ops` bucket
+  (`event_archives`). `/admin/compact` runs it on demand.
+
+## Tests
+
+| Command | What |
+|---|---|
+| `azctl test e2e --processes` | AzDrive profile, metadata-repo profile (1,000-attempt CAS race), multipart, the token server (signup, refresh and reuse detection, checkout rules, blind period tokens, vouchers, lockdown, restore, canary routing), `aws s3api`, `rclone` |
+| `azctl test chaos --processes --quick` | the deterministic scenarios of §16.4 under load, each ending with the invariant table I1-I9; `--fault-proxy` adds partitions, latency, loss and bandwidth; `--list` prints the catalogue |
+| `azctl test chaos --random --minutes 60 --seed S` | the nemesis; `--replay S` reruns a schedule |
+| `azctl test sim --seeds N` | replication and data path on turmoil with the real state machine and Reed-Solomon code |
+| `cargo +nightly fuzz run <target>` in `fuzz/` | SigV4, S3 XML, needles, Hrana, node.toml, credentials, SHA256SUMS, dates and vouchers |
+
+CI: `iso.yml` on every push (unit, e2e, quick chaos, Workers for wasm32, image binaries, kernel, macOS,
+audit), `iso-nightly.yml` (an hour of random faults, 10,000 seeds, fuzzing, the established-tool checks,
+the kernel check), `iso-weekly.yml` (a 12 h soak, warp, pinned inputs).

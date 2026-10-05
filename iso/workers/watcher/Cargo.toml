@@ -1,0 +1,26 @@
+# The watcher Worker (§7.8): a cron trigger every 5 minutes reads the heartbeats from Turso, runs the
+# paging rules of `azlin_proto::paging`, posts pages to the Discord webhook (D55) and pings
+# healthchecks.io (the dead-man's switch); `GET /status.json` serves the status page's data.
+[package]
+name = "azlin-watcher-worker"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+azlin-proto = { path = "../../crates/azlin-proto" }
+worker = "0.8"
+worker-macros = "0.8"
+serde_json = "1"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+console_error_panic_hook = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

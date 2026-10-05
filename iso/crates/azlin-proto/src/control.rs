@@ -461,3 +461,74 @@ mod tests {
         assert_eq!(normal, vec![1, 3, 2]);
     }
 }
+
+/// Hrana row mappers for the control tables (the node, `ctl`, the token server and the watcher).
+pub mod rows {
+    use super::*;
+    use crate::hrana::Row;
+
+    pub fn row_block(r: Row<'_>) -> Block {
+        Block {
+            id: r.i64("id"),
+            name: r.str("name"),
+            endpoint: r.str("endpoint"),
+            box_pubkey: r.str("box_pubkey"),
+            k: r.i64("k") as u32,
+            m: r.i64("m") as u32,
+            created_at: r.i64("created_at"),
+            backend: r.opt_str("backend").unwrap_or_else(|| "local".into()),
+        }
+    }
+
+    pub fn row_node(r: Row<'_>) -> Node {
+        Node {
+            id: r.i64("id"),
+            block_id: r.i64("block_id"),
+            slot: r.i64("slot") as u32,
+            name: r.str("name"),
+            sign_pubkey: r.str("sign_pubkey"),
+            box_pubkey: r.str("box_pubkey"),
+            cluster_addr: r.str("cluster_addr"),
+            public_url: r.str("public_url"),
+            desired_release: r.opt_str("desired_release"),
+            created_at: r.i64("created_at"),
+            ipv4: r.opt_str("ipv4"),
+            ipv6: r.opt_str("ipv6"),
+        }
+    }
+
+    pub fn row_bucket(r: Row<'_>) -> Bucket {
+        Bucket {
+            name: r.str("name"),
+            block_id: r.i64("block_id"),
+            quota_bytes: r.i64("quota_bytes"),
+            read_only: r.bool("read_only"),
+            canary: r.bool("canary"),
+            created_at: r.i64("created_at"),
+            deleted_at: r.opt_i64("deleted_at"),
+            retention_days: r.opt_i64("retention_days").unwrap_or(14),
+            lockdown_until: r.opt_i64("lockdown_until"),
+        }
+    }
+
+    pub fn row_status(r: Row<'_>) -> NodeStatus {
+        NodeStatus {
+            node_id: r.i64("node_id"),
+            release: r.opt_str("release"),
+            role: r.opt_str("role"),
+            term: r.opt_i64("term"),
+            applied_index: r.opt_i64("applied_index"),
+            missing_pieces: r.opt_i64("missing_pieces"),
+            repair_bytes_left: r.opt_i64("repair_bytes_left"),
+            repair_rate: r.opt_i64("repair_rate"),
+            repair_eta: r.opt_i64("repair_eta"),
+            last_scrub_at: r.opt_i64("last_scrub_at"),
+            disk_used: r.opt_i64("disk_used"),
+            disk_total: r.opt_i64("disk_total"),
+            started_at: r.opt_i64("started_at"),
+            ready: r.bool("ready"),
+            reported_at: r.opt_i64("reported_at"),
+            failed_disks: r.opt_str("failed_disks"),
+        }
+    }
+}

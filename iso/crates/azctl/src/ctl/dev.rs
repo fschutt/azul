@@ -408,6 +408,9 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         .await?;
     ctl.bucket_create("d-devcanary", &block, quota, true, 14)
         .await?;
+    // the ops bucket: the leader's event archives (§7.8)
+    ctl.bucket_create("azlin-ops", &block, quota, false, 365)
+        .await?;
 
     let token_url = format!("http://127.0.0.1:{TOKEN_PORT}");
     let mut dev = DevJson {
@@ -755,4 +758,8 @@ impl CtlConfig {
     pub fn is_dev_env(env: &str) -> bool {
         env == DEV_ENV
     }
+}
+
+pub fn is_dev(env: &str) -> bool {
+    env == DEV_ENV
 }

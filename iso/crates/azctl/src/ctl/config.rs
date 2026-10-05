@@ -61,6 +61,9 @@ pub struct EnvConfig {
     /// Discord webhook for pages and the daily report lives in the keychain (`<env>/discord-webhook`).
     #[serde(default)]
     pub healthchecks_ping: Option<String>,
+    /// The nodes' admin port (9100 in production, §7.1).
+    #[serde(default)]
+    pub admin_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -142,6 +145,7 @@ impl CtlConfig {
                     "cloudflare_zone" => e.cloudflare_zone = some(value),
                     "token_server" => e.token_server = some(value),
                     "healthchecks_ping" => e.healthchecks_ping = some(value),
+                    "admin_port" => e.admin_port = value.parse().ok(),
                     other => anyhow::bail!("unknown field envs.{env}.{other}"),
                 }
             }

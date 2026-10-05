@@ -202,6 +202,34 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             node.repair.kick.notify_one();
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
         }
+        ("POST", "/admin/compact") => {
+            let raw_secs = if cfg!(feature = "dev") || std::env::var("AZLIN_TEST_HOOKS").is_ok() {
+                serde_json::from_slice::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("raw_secs").and_then(|r| r.as_i64()))
+            } else {
+                None
+            };
+            if !node.raft.is_leader().await {
+                return reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "not the leader\n".into(),
+                    "text/plain",
+                );
+            }
+            match super::compaction::compact(&node, raw_secs).await {
+                Ok(o) => reply(
+                    StatusCode::OK,
+                    serde_json::to_string(&o).unwrap_or_default(),
+                    "application/json",
+                ),
+                Err(e) => reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("{e}\n"),
+                    "text/plain",
+                ),
+            }
+        }
         ("POST", "/admin/snapshot") => match node.raft.trigger_snapshot().await {
             Ok(()) => reply(StatusCode::OK, "ok\n".into(), "text/plain"),
             Err(e) => reply(
@@ -289,13 +317,21 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut last_disk = 0i64;
     let mut last_stats = 0i64;
     let mut events_this_minute = (0i64, 0u32);
+    let mut last_role = "";
     loop {
         tokio::time::sleep(interval).await;
+        let m = node.raft.metrics();
+        let role = role_of(&m);
+        if role != last_role {
+            if role == "leader" {
+                log::info!(target: "azlin::became_leader", "became leader in term {}", m.current_term);
+            }
+            last_role = role;
+        }
         let Some(client) = node.control.client() else {
             continue;
         };
         let t = now();
-        let m = node.raft.metrics();
         let (ready, _) = node.is_ready();
         let (used, total) = node.store.usage();
         let slot = node.my_slot();

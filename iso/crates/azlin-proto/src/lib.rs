@@ -25,6 +25,7 @@ pub mod s3req;
 pub mod sigv4;
 pub mod time;
 pub mod voucher;
+pub mod watcher;
 
 pub use errors::AzlinError;
 

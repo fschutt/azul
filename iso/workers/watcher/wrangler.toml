@@ -1,0 +1,24 @@
+# `wrangler deploy` from iso/workers/watcher. Secrets: CONTROL_URL, CONTROL_TOKEN (a read-write JWT:
+# the watcher records its pages), DISCORD_WEBHOOK, HEALTHCHECKS_PING.
+name = "azlin-watcher"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-09-01"
+workers_dev = false
+
+[build]
+command = "cargo install -q worker-build && worker-build --release"
+
+[vars]
+# seconds without a heartbeat that count as down (120 in production)
+DOWN_SECS = "120"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[env.trial]
+name = "azlin-watcher-trial"
+routes = [{ pattern = "status-trial.azlin.io", custom_domain = true }]
+
+[env.live]
+name = "azlin-watcher"
+routes = [{ pattern = "status.azlin.io", custom_domain = true }]

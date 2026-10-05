@@ -2,6 +2,7 @@
 //! cluster RPC, the S3 server and the admin server.
 
 pub mod cluster;
+pub mod compaction;
 pub mod control;
 pub mod datapath;
 pub mod ec;
@@ -84,6 +85,8 @@ pub struct Node {
     repair_queued: Mutex<HashSet<([u8; 16], u32)>>,
     delete_window: Mutex<(i64, std::collections::HashMap<String, u32>)>,
     pub s3_addr: SocketAddr,
+    /// Outgoing HTTP (the ops-bucket archive through our own S3 port, webhooks).
+    pub http: reqwest::Client,
 }
 
 impl Node {
@@ -651,7 +654,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     );
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
     let node = start(cfg, a).await?;
-    log::info!("ready on s3 {} (release {})", node.s3_addr, node.release);
+    log::info!(target: "azlin::started", "started: release {} on s3 {}", node.release, node.s3_addr);
     wait_for_shutdown().await;
     log::info!("shutting down: draining");
     node.draining.store(true, Ordering::Relaxed);
@@ -794,6 +797,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         repair_queued: Mutex::new(HashSet::new()),
         delete_window: Mutex::new((0, Default::default())),
         s3_addr,
+        http: crate::util::http::build_client(std::time::Duration::from_secs(60)),
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
@@ -828,6 +832,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(repair::run(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));
     tokio::spawn(repair::retention_loop(node.clone()));
+    tokio::spawn(compaction::compaction_loop(node.clone()));
     Ok(node)
 }
 

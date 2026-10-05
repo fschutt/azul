@@ -259,6 +259,50 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     Ok("none".into())
                 })
                 .await;
+            // M6b: `ctl status` shows the node down within 60 s, the daily report lists it, the watcher
+            // opens no page
+            let ops = ops_for_dev();
+            suite
+                .run(
+                    &format!("`azctl status` shows {victim} DOWN within 60 s"),
+                    || async {
+                        let ops = ops.as_ref().map_err(|e| e.to_string())?;
+                        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+                        loop {
+                            let text = ops.status_text(None).await.map_err(|e| e.to_string())?;
+                            let line = text
+                                .lines()
+                                .find(|l| l.trim_start().starts_with(&format!("{victim} ")));
+                            if line.map(|l| l.contains("DOWN")).unwrap_or(false) {
+                                return Ok(line.unwrap_or("").trim().to_string());
+                            }
+                            if std::time::Instant::now() > deadline {
+                                return Err(format!("not shown as down:\n{text}"));
+                            }
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                    },
+                )
+                .await;
+            suite
+                .run(
+                    "the daily report lists the node, the watcher sends no page",
+                    || async {
+                        let ops = ops.as_ref().map_err(|e| e.to_string())?;
+                        let report = ops.report_text().await.map_err(|e| e.to_string())?;
+                        expect(
+                            report.contains("NODES DOWN NOW") && report.contains(&victim),
+                            "report does not list the node".into(),
+                        )?;
+                        let w = ops.watch_once(true).await.map_err(|e| e.to_string())?;
+                        expect(
+                            w.opened.is_empty() && w.open.is_empty(),
+                            format!("pages: {:?} {:?}", w.opened, w.open),
+                        )?;
+                        Ok("listed in the report; no page".into())
+                    },
+                )
+                .await;
             suite
                 .run(&format!("restart {victim}"), || async {
                     dh::restart_node(dev, &n).map_err(|e| e.to_string())?;
@@ -769,6 +813,26 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     },
                 )
                 .await;
+            let ops = ops_for_dev();
+            suite
+                .run(
+                    "the watcher opens exactly one page and does not repeat it",
+                    || async {
+                        let ops = ops.as_ref().map_err(|e| e.to_string())?;
+                        let mut opened = 0;
+                        for _ in 0..3 {
+                            let w = ops.watch_once(true).await.map_err(|e| e.to_string())?;
+                            opened += w.opened.len();
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        }
+                        expect(
+                            opened == 1,
+                            format!("{opened} pages opened over three runs"),
+                        )?;
+                        Ok("one page, deduplicated".into())
+                    },
+                )
+                .await;
             let _ = dh::restart_node(dev, &a);
             let _ = dh::restart_node(dev, &b);
             tokio::time::sleep(cx.hold(6)).await;
@@ -1078,6 +1142,9 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "delete-cooloff" => {
             delete_cooloff(cx, &mut suite).await;
         }
+        "compaction" => {
+            compaction(cx, &mut suite).await;
+        }
         other => {
             suite
                 .run("known scenario", || async {
@@ -1334,4 +1401,134 @@ pub fn quick_list(with_proxy: bool) -> Vec<&'static str> {
         .filter(|s| s.quick && (with_proxy || !s.needs_proxy))
         .map(|s| s.name)
         .collect()
+}
+
+/// The ops view of the dev environment (`azctl status` etc. against the same Turso).
+fn ops_for_dev() -> anyhow::Result<super::super::ops::Ops> {
+    let cfg = super::super::config::CtlConfig::load().unwrap_or_default();
+    super::super::ops::Ops::new(cfg, dev::DEV_ENV.to_string())
+}
+
+/// §7.8 compaction: the leader folds and archives the raw events, and the archive reads back.
+async fn compaction(cx: &Ctx, suite: &mut Suite) {
+    let dev = &cx.dev;
+    let ops = ops_for_dev();
+    // a few events first: warnings from a disk fault under a short load
+    let load = cx.load("compaction");
+    if let Some(n) = dev.nodes.first() {
+        let _ = dh::set_fault(
+            n,
+            json!({"disk": "azlin-data1", "fault": {"fail_writes": true}}),
+        )
+        .await;
+    }
+    tokio::time::sleep(cx.hold(5)).await;
+    dh::clear_faults(dev).await;
+    let ledger = load.stop().await;
+    tokio::time::sleep(Duration::from_secs(12)).await; // one heartbeat carries the events
+    suite
+        .run(
+            "the leader compacts everything (raw window 0) into rollups and an archive",
+            || async {
+                let mut out = None;
+                for n in &dev.nodes {
+                    if let Ok(o) = dh::admin_post(n, "/admin/compact", json!({"raw_secs": 0})).await
+                    {
+                        out = Some(o);
+                        break;
+                    }
+                }
+                let out = out.ok_or("no node accepted the compaction")?;
+                let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
+                expect(
+                    v["events_folded"].as_u64().unwrap_or(0) > 0,
+                    format!("nothing folded: {out}"),
+                )?;
+                expect(
+                    v["archives"]
+                        .as_array()
+                        .map(|a| !a.is_empty())
+                        .unwrap_or(false),
+                    format!("no archive written: {out}"),
+                )?;
+                expect(
+                    v["skipped"]
+                        .as_array()
+                        .map(|a| a.is_empty())
+                        .unwrap_or(true),
+                    format!("skipped: {out}"),
+                )?;
+                Ok(format!(
+                    "{} folded, {} archived, {} deleted",
+                    v["events_folded"], v["events_archived"], v["deleted_rows"]
+                ))
+            },
+        )
+        .await;
+    suite
+        .run(
+            "event_rollups and event_archives hold the day; raw rows are gone",
+            || async {
+                let ctl = dev.ctl();
+                let r = ctl
+                    .rows("select count(*) as n from event_rollups", vec![])
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let a = ctl
+                    .rows(
+                        "select count(*) as n, sum(events) as e from event_archives",
+                        vec![],
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let n: i64 = r
+                    .first()
+                    .and_then(|x| x.get("n"))
+                    .and_then(|x| x.parse().ok())
+                    .unwrap_or(0);
+                let an: i64 = a
+                    .first()
+                    .and_then(|x| x.get("n"))
+                    .and_then(|x| x.parse().ok())
+                    .unwrap_or(0);
+                expect(n > 0 && an > 0, format!("rollups {n}, archives {an}"))?;
+                Ok(format!(
+                    "{n} rollup rows, {an} archives ({} events)",
+                    a.first()
+                        .and_then(|x| x.get("e"))
+                        .cloned()
+                        .unwrap_or_default()
+                ))
+            },
+        )
+        .await;
+    suite
+        .run(
+            "`azctl logs --since 30d --raw` reads the archive back through S3",
+            || async {
+                let ops = ops.as_ref().map_err(|e| e.to_string())?;
+                // the archive is fetched with ctl-minted credentials for the ops bucket
+                ops.logs(false, None, None, "30d", true)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok("archive decoded".into())
+            },
+        )
+        .await;
+    invariants::check_all(
+        &cx.target,
+        &cx.dev,
+        &ledger,
+        &Expect {
+            nodes_down: 0,
+            m: cx.dev.m as usize,
+            expect_page: false,
+            expect_serving: true,
+            allow_integrity: false,
+            allowed_errors: vec!["put-503".into(), "SlowDown".into()],
+        },
+        &cx.res,
+        suite,
+    )
+    .await;
 }

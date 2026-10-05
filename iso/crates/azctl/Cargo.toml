@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [features]
 default = []
-host = ["dep:clap", "azlin-token", "dep:qrcode", "dep:brotli", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile"]
+host = ["dep:clap", "azlin-token", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile"]
 dev = ["host", "dep:turmoil", "dep:reed-solomon-erasure"]
 
 [dependencies]
@@ -62,7 +62,7 @@ thiserror = { workspace = true }
 clap = { workspace = true, optional = true }
 httpdate = { workspace = true }
 log = { workspace = true }
-brotli = { workspace = true, optional = true }
+brotli = { workspace = true }
 qrcode = { workspace = true, optional = true }
 async-trait = { workspace = true }
 time = { workspace = true }
