@@ -559,6 +559,107 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Adds a block of `nodes` process-mode nodes to the running environment (the overflow block of §7.10
+/// in `azctl test overflow`): ports continue after the existing nodes; `remote` configures the
+/// remote-s3 backend (`endpoint, bucket, access key, secret`).
+pub async fn add_block(
+    name: &str,
+    layout: &str,
+    backend: &str,
+    remote: Option<(String, String, String, String)>,
+) -> anyhow::Result<Vec<DevNode>> {
+    let dir = state_dir();
+    dev_secret_env(&dir);
+    let mut dev = load_dev()?;
+    anyhow::ensure!(dev.mode == "processes", "add_block needs process mode");
+    let (k, m) = control::parse_layout(layout)?;
+    let n = k + m;
+    let ctl = dev_ctl(&dev);
+    let port_offset = dev.nodes.len() as u16;
+    let endpoint = format!("http://127.0.0.1:{}", 9001 + port_offset);
+    let (block, box_key) = ctl.block_create(name, &endpoint, k, m, backend).await?;
+    let master = ctl.token_master()?;
+    ctl.block_secrets_rotate(&block, &master).await?;
+    if let Some((ep, bucket, ak, sk)) = &remote {
+        let sealed = azlin_proto::keys::seal_to_b64(&block.box_pubkey, sk.as_bytes())
+            .map_err(|e| anyhow::anyhow!("seal: {e}"))?;
+        let p = format!("remote_s3:{}:", block.id);
+        for (key, value) in [
+            ("endpoint", ep.clone()),
+            ("bucket", bucket.clone()),
+            ("access_key", ak.clone()),
+            ("secret_sealed", sealed),
+        ] {
+            ctl.node_config_set(&format!("{p}{key}"), &value).await?;
+        }
+    }
+    let mut added = Vec::new();
+    for slot in 0..n {
+        let idx = port_offset + slot as u16;
+        let node_name = format!("n{}", idx + 1);
+        let ndir = dir.join("nodes").join(&node_name);
+        std::fs::create_dir_all(&ndir)?;
+        let data_dirs: Vec<String> = (0..dev.disks_per_node.max(1))
+            .map(|i| {
+                ndir.join(format!("azlin-data{i}"))
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .collect();
+        let ports = Ports {
+            s3: 9001 + idx,
+            cluster: 17001 + idx,
+            admin: 9101 + idx,
+        };
+        let (node, mut toml) = ctl
+            .node_add(
+                &block,
+                &box_key,
+                slot,
+                &node_name,
+                &format!("127.0.0.1:{}", ports.cluster),
+                &format!("http://127.0.0.1:{}", ports.s3),
+                Some("127.0.0.1"),
+                None,
+                None,
+                ports.clone(),
+                data_dirs,
+                Some(control_url()),
+                Dev {
+                    poll_interval_secs: Some(2),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        toml.bind = Some("127.0.0.1".into());
+        std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
+        let nd = DevNode {
+            id: node.id,
+            name: node_name.clone(),
+            slot,
+            s3: ports.s3,
+            cluster: ports.cluster,
+            admin: ports.admin,
+            dir: ndir.to_string_lossy().to_string(),
+            admin_token: ctl.node_admin_token(&node_name).unwrap_or_default(),
+            proxy_port: None,
+        };
+        spawn_node(&dev, &nd)?;
+        added.push(nd);
+    }
+    for nd in &added {
+        let url = format!("http://127.0.0.1:{}/health", nd.admin);
+        anyhow::ensure!(
+            wait_http(&url, Duration::from_secs(120)).await,
+            "{} did not become healthy",
+            nd.name
+        );
+    }
+    dev.nodes.extend(added.clone());
+    std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
+    Ok(added)
+}
+
 fn spawn_sqld_at(dir: &Path, sqld: &Path) -> anyhow::Result<()> {
     let mut cmd = Command::new(sqld);
     cmd.args([

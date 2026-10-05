@@ -230,6 +230,27 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 ),
             }
         }
+        ("POST", "/admin/remote-reconcile") => {
+            if !node.raft.is_leader().await {
+                return reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "not the leader\n".into(),
+                    "text/plain",
+                );
+            }
+            match super::remote::reconcile(&node).await {
+                Ok((seen, deleted)) => reply(
+                    StatusCode::OK,
+                    format!("{{\"seen\": {seen}, \"deleted\": {deleted}}}\n"),
+                    "application/json",
+                ),
+                Err(e) => reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("{e}\n"),
+                    "text/plain",
+                ),
+            }
+        }
         ("POST", "/admin/cold-export") => {
             if !node.raft.is_leader().await {
                 return reply(

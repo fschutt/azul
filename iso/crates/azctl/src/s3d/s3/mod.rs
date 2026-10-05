@@ -257,6 +257,73 @@ fn decode_token(t: &str) -> Option<String> {
 
 #[async_trait::async_trait]
 impl S3 for AzlinS3 {
+    /// Test hooks only (s3-tests, §16.5): a bucket row on this block, then a control refresh.
+    async fn create_bucket(
+        &self,
+        req: S3Request<CreateBucketInput>,
+    ) -> S3Result<S3Response<CreateBucketOutput>> {
+        let cx = self.ctx(&req, "CreateBucket")?;
+        let r = async {
+            if !auth::test_hooks() || cx.caller.bucket != "*" {
+                return Err(errors::plain(S3ErrorCode::NotImplemented, "buckets come from the token server", &cx.rid));
+            }
+            let st = self.node.control.get();
+            let prefix = st.config("s3tests_bucket_prefix").unwrap_or("s3t-").to_string();
+            if !req.input.bucket.starts_with(&prefix) {
+                return Err(errors::plain(S3ErrorCode::AccessDenied, "test buckets need the configured prefix", &cx.rid));
+            }
+            let block = st.block().map(|b| b.id).ok_or_else(|| errors::plain(S3ErrorCode::InternalError, "no block", &cx.rid))?;
+            let client = self.node.control.client().ok_or_else(|| errors::plain(S3ErrorCode::InternalError, "no control plane", &cx.rid))?;
+            if st.bucket(&req.input.bucket).map(|b| b.deleted_at.is_none()).unwrap_or(false) {
+                return Err(errors::plain(S3ErrorCode::BucketAlreadyOwnedByYou, "exists", &cx.rid));
+            }
+            client
+                .execute(
+                    "insert or replace into buckets(name, block_id, quota_bytes, read_only, canary, retention_days, created_at, deleted_at) values(?,?,?,0,0,14,?,null)",
+                    azlin_proto::args![req.input.bucket.clone(), block, 10_000_000_000i64, crate::util::now()],
+                )
+                .await
+                .map_err(|e| errors::plain(S3ErrorCode::InternalError, e.to_string(), &cx.rid))?;
+            self.node.control.refresh_now().await;
+            Ok(S3Response::new(CreateBucketOutput {
+                location: Some(format!("/{}", req.input.bucket)),
+                bucket_arn: None,
+            }))
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
+    async fn delete_bucket(
+        &self,
+        req: S3Request<DeleteBucketInput>,
+    ) -> S3Result<S3Response<DeleteBucketOutput>> {
+        let cx = self.ctx(&req, "DeleteBucket")?;
+        let r = async {
+            if !auth::test_hooks() || cx.caller.bucket != "*" {
+                return Err(errors::plain(
+                    S3ErrorCode::NotImplemented,
+                    "buckets come from the token server",
+                    &cx.rid,
+                ));
+            }
+            let client = self.node.control.client().ok_or_else(|| {
+                errors::plain(S3ErrorCode::InternalError, "no control plane", &cx.rid)
+            })?;
+            client
+                .execute(
+                    "update buckets set deleted_at = ? where name = ?",
+                    azlin_proto::args![crate::util::now(), req.input.bucket.clone()],
+                )
+                .await
+                .map_err(|e| errors::plain(S3ErrorCode::InternalError, e.to_string(), &cx.rid))?;
+            self.node.control.refresh_now().await;
+            Ok(S3Response::new(DeleteBucketOutput {}))
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
     async fn put_object(
         &self,
         req: S3Request<PutObjectInput>,

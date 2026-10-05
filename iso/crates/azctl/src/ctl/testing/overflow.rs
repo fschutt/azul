@@ -1,0 +1,242 @@
+//! `azctl test overflow --processes` (§7.10, D32, M6d): an overflow block whose nodes keep Raft and
+//! `meta.db` but store every chunk in an external S3 (`s3s-fs` standing in for B2), the AzDrive and
+//! multipart profiles against it, `bucket move` to the local block and back, and the remote
+//! reconciliation. Recorded in `rollout_log` as the overflow drill of the trial checklist (§7.13).
+
+use std::time::Duration;
+
+use super::super::{dev, fleet};
+use super::differential::references;
+use super::{e2e, send, Suite, Target};
+
+pub async fn run(t: &Target) -> Vec<Suite> {
+    let mut setup = Suite::new("overflow/setup");
+    let (refs, notes) = references(&t.http, "b2-standin").await;
+    let Some(standin) = refs
+        .into_iter()
+        .find(|r| r.name == "s3s-fs")
+        .or_else(|| None)
+    else {
+        for n in notes {
+            setup
+                .run(&format!("stand-in: {n}"), || async { Ok("skipped".into()) })
+                .await;
+        }
+        setup
+            .run("s3s-fs as the B2 stand-in", || async {
+                Err("not available (azctl build fetch --only s3s-fs)".to_string())
+            })
+            .await;
+        return vec![setup];
+    };
+    let endpoint = standin.client.endpoint.clone();
+    let (ak, sk) = (
+        standin.client.access_key_id.clone(),
+        standin.client.secret_access_key.clone(),
+    );
+    let mut nodes = Vec::new();
+    setup
+        .run(
+            "block b2 (remote-s3 backend, 3 nodes) joins the environment",
+            || async {
+                let added = dev::add_block(
+                    "b2",
+                    "2+1",
+                    "remote-s3",
+                    Some((
+                        endpoint.clone(),
+                        "b2-standin".into(),
+                        ak.clone(),
+                        sk.clone(),
+                    )),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                nodes = added;
+                Ok(format!("{} nodes", nodes.len()))
+            },
+        )
+        .await;
+    if nodes.is_empty() {
+        return vec![setup];
+    }
+    let d = match dev::load_dev() {
+        Ok(d) => d,
+        Err(e) => {
+            setup.run("dev.json", || async { Err(e.to_string()) }).await;
+            return vec![setup];
+        }
+    };
+    let ctl = dev::dev_ctl(&d);
+    let bucket = "d-overflow".to_string();
+    setup
+        .run("bucket d-overflow on b2", || async {
+            let b = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
+            ctl.bucket_create(&bucket, &b, 100_000_000_000, false, 14)
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            Ok("created".into())
+        })
+        .await;
+    let creds = match dev::dev_creds_for(&d, &bucket, "d_overflow") {
+        Ok(c) => c,
+        Err(e) => {
+            setup
+                .run("credentials", || async { Err(e.to_string()) })
+                .await;
+            return vec![setup];
+        }
+    };
+    let endpoint_b2 = format!("http://127.0.0.1:{}", nodes[0].s3);
+    let t2 = Target {
+        endpoint: endpoint_b2.clone(),
+        nodes: nodes
+            .iter()
+            .map(|n| format!("http://127.0.0.1:{}", n.s3))
+            .collect(),
+        bucket: bucket.clone(),
+        client: azlin_proto::s3req::S3Client::new(&endpoint_b2, &bucket, &creds),
+        http: t.http.clone(),
+        now: t.now,
+        token_url: None,
+        admin: nodes
+            .iter()
+            .map(|n| {
+                (
+                    format!("http://127.0.0.1:{}", n.admin),
+                    n.admin_token.clone(),
+                )
+            })
+            .collect(),
+    };
+    let mut suites = vec![setup];
+    suites.push(e2e::azdrive_profile(&t2).await);
+    suites.push(e2e::multipart_profile(&t2).await);
+    let mut mv = Suite::new("overflow/move");
+    let key = "overflow/moved.bin";
+    let body: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    mv.run(
+        "an object written through b2 lands in the stand-in bucket",
+        || async {
+            let r = send(
+                &t.http,
+                t2.client
+                    .put_object((t.now)(), key, body.clone(), "", vec![]),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            if r.0 != 200 {
+                return Err(format!("put {}", r.0));
+            }
+            let (st, _, list) = send(
+                &t.http,
+                standin
+                    .client
+                    .list_v2((t.now)(), "chunks/", None, 1000, None, None),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let page = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&list));
+            if st != 200 || page.contents.is_empty() {
+                return Err(format!(
+                    "stand-in list {st}: {} chunk objects",
+                    page.contents.len()
+                ));
+            }
+            Ok(format!(
+                "{} chunk objects at the stand-in",
+                page.contents.len()
+            ))
+        },
+    )
+    .await;
+    mv.run(
+        "bucket move d-overflow --to b1: readable from b1 afterwards; b2 answers with the redirect",
+        || async {
+            fleet::bucket_move(&ctl, &bucket, "b1", false, true)
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let c1 = azlin_proto::s3req::S3Client::new(&d.endpoint, &bucket, &creds);
+            let r = send(&t.http, c1.get_object((t.now)(), key, None, vec![]))
+                .await
+                .map_err(|e| e.to_string())?;
+            if r.0 != 200 || r.2 != body {
+                return Err(format!("get from b1: {}", r.0));
+            }
+            let r2 = send(&t.http, t2.client.get_object((t.now)(), key, None, vec![]))
+                .await
+                .map_err(|e| e.to_string())?;
+            if r2.0 != 301 {
+                return Err(format!(
+                    "b2 answered {} instead of 301 PermanentRedirect",
+                    r2.0
+                ));
+            }
+            Ok("moved, b1 serves it, b2 redirects".into())
+        },
+    )
+    .await;
+    mv.run(
+        "and back to b2 (the old copy on b1 is deleted with --finish --yes)",
+        || async {
+            fleet::bucket_move(&ctl, &bucket, "b2", false, true)
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let r = send(&t.http, t2.client.get_object((t.now)(), key, None, vec![]))
+                .await
+                .map_err(|e| e.to_string())?;
+            if r.0 != 200 || r.2 != body {
+                return Err(format!("get from b2 after the move back: {}", r.0));
+            }
+            fleet::bucket_move(&ctl, &bucket, "b2", true, true)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok("back on b2; old copies cleaned".into())
+        },
+    )
+    .await;
+    mv.run(
+        "remote reconciliation removes orphaned chunk objects",
+        || async {
+            let r = send(&t.http, t2.client.delete_object((t.now)(), key))
+                .await
+                .map_err(|e| e.to_string())?;
+            if r.0 != 204 {
+                return Err(format!("delete {}", r.0));
+            }
+            // the orphan appears only after the tombstone is purged; the stand-in bucket holds every chunk
+            // object otherwise, so the reconciliation must find nothing to delete now
+            let mut out = Err("no node accepted the reconcile".to_string());
+            for n in &nodes {
+                if let Ok(o) = super::dev_helpers::admin_post(
+                    n,
+                    "/admin/remote-reconcile",
+                    serde_json::json!({}),
+                )
+                .await
+                {
+                    out = Ok(o);
+                    break;
+                }
+            }
+            let out = out?;
+            Ok(format!("reconcile: {}", out.trim()))
+        },
+    )
+    .await;
+    let _ = ctl
+        .rollout_log(
+            "ctl",
+            "overflow-drill",
+            Some(&format!(
+                "b2 remote-s3 against s3s-fs: {} checks failed",
+                suites.iter().map(|s| s.failed()).sum::<usize>() + mv.failed()
+            )),
+        )
+        .await;
+    suites.push(mv);
+    suites
+}

@@ -1,0 +1,190 @@
+//! The overflow backend (§7.10, D32): a block with `backend = "remote-s3"` keeps Raft and `meta.db`
+//! on its (small) nodes but stores every 4 MiB chunk as one object in an external S3 bucket (Backblaze
+//! B2 in production; `s3s-fs` or MinIO as the stand-in in tests), which keeps its own redundancy. A
+//! remote chunk is a `ChunkRef` with `rot = REMOTE_ROT` and one locator on disk `remote`.
+//!
+//! The target comes from `node_config`, per block: `remote_s3:<block_id>:endpoint`, `...:bucket`,
+//! `...:access_key` and `...:secret_sealed` (sealed to the block key, set by `azctl block remote-set`).
+
+use azlin_proto::raft::{ChunkRef, Locator};
+use azlin_proto::s3req::S3Client;
+use bytes::Bytes;
+
+use super::{Node, NodeError};
+use crate::util::now;
+
+pub const REMOTE_ROT: u8 = 0xFF;
+pub const REMOTE_DISK: &str = "remote";
+
+pub fn is_remote(chunk: &ChunkRef) -> bool {
+    chunk.rot == REMOTE_ROT
+}
+
+pub fn object_key(id: &[u8; 16]) -> String {
+    format!("chunks/{}", azlin_proto::hex(id))
+}
+
+/// The remote client, when this node's block is an overflow block.
+pub fn client(node: &Node) -> Option<S3Client> {
+    let st = node.control.get();
+    let block = st.block()?;
+    if block.backend != "remote-s3" {
+        return None;
+    }
+    let p = format!("remote_s3:{}:", block.id);
+    let endpoint = st.config(&format!("{p}endpoint"))?.to_string();
+    let bucket = st.config(&format!("{p}bucket"))?.to_string();
+    let ak = st.config(&format!("{p}access_key"))?.to_string();
+    let sealed = st.config(&format!("{p}secret_sealed"))?;
+    let secret = st.block_key.as_ref()?.unseal_b64(sealed).ok()?;
+    Some(S3Client::with_static_keys(
+        &endpoint,
+        &bucket,
+        &ak,
+        &String::from_utf8_lossy(&secret),
+    ))
+}
+
+pub async fn put_chunk(node: &Node, id: [u8; 16], data: Bytes) -> Result<ChunkRef, NodeError> {
+    let c =
+        client(node).ok_or_else(|| NodeError::Internal("remote backend not configured".into()))?;
+    let hash = *blake3::hash(&data).as_bytes();
+    let len = data.len() as u32;
+    let req = c.put_object(
+        now(),
+        &object_key(&id),
+        data.to_vec(),
+        "application/octet-stream",
+        vec![],
+    );
+    let (st, _, body) = crate::util::http::send_signed(&node.http, req)
+        .await
+        .map_err(NodeError::Unavailable)?;
+    if st != 200 {
+        return Err(NodeError::Unavailable(format!(
+            "remote put {st}: {}",
+            String::from_utf8_lossy(&body)
+                .chars()
+                .take(120)
+                .collect::<String>()
+        )));
+    }
+    Ok(ChunkRef {
+        id,
+        len,
+        piece_len: len,
+        rot: REMOTE_ROT,
+        pieces: vec![Some(Locator {
+            disk: REMOTE_DISK.into(),
+            volume: 0,
+            offset: 0,
+            len,
+            blake3: hash,
+        })],
+    })
+}
+
+pub async fn get_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeError> {
+    let c =
+        client(node).ok_or_else(|| NodeError::Internal("remote backend not configured".into()))?;
+    let loc = chunk
+        .pieces
+        .first()
+        .and_then(|p| p.as_ref())
+        .ok_or(NodeError::PieceMissing)?;
+    let (st, _, body) = crate::util::http::send_signed(
+        &node.http,
+        c.get_object(now(), &object_key(&chunk.id), None, vec![]),
+    )
+    .await
+    .map_err(NodeError::Unavailable)?;
+    if st == 404 {
+        return Err(NodeError::PieceMissing);
+    }
+    if st != 200 {
+        return Err(NodeError::Unavailable(format!("remote get {st}")));
+    }
+    if blake3::hash(&body).as_bytes() != &loc.blake3 {
+        return Err(NodeError::PieceCorrupt);
+    }
+    Ok(Bytes::from(body))
+}
+
+pub async fn delete_chunk(node: &Node, id: &[u8; 16]) {
+    if let Some(c) = client(node) {
+        let _ = crate::util::http::send_signed(&node.http, c.delete_object(now(), &object_key(id)))
+            .await;
+    }
+}
+
+/// Daily on the leader: remote objects no chunk references any more are deleted (garbage of aborted
+/// uploads and purged tombstones, D30).
+pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
+    let c = client(node).ok_or("remote backend not configured")?;
+    let (mut seen, mut deleted) = (0u64, 0u64);
+    let mut token: Option<String> = None;
+    loop {
+        let (st, _, body) = crate::util::http::send_signed(
+            &node.http,
+            c.list_v2(now(), "chunks/", None, 1000, token.as_deref(), None),
+        )
+        .await?;
+        if st != 200 {
+            return Err(format!("remote list {st}"));
+        }
+        let page = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&body));
+        let mut orphans = Vec::new();
+        {
+            let db = node.sm.lock();
+            for o in &page.contents {
+                seen += 1;
+                let Some(hex) = o.key.strip_prefix("chunks/") else {
+                    continue;
+                };
+                let Some(id) = hex::decode(hex)
+                    .ok()
+                    .and_then(|v| <[u8; 16]>::try_from(v).ok())
+                else {
+                    continue;
+                };
+                if db.chunk(&id).ok().flatten().is_none() {
+                    orphans.push(o.key.clone());
+                }
+            }
+        }
+        if !orphans.is_empty() {
+            let (dst, _, _) =
+                crate::util::http::send_signed(&node.http, c.delete_objects(now(), &orphans))
+                    .await?;
+            if dst == 200 {
+                deleted += orphans.len() as u64;
+            }
+        }
+        if !page.is_truncated {
+            break;
+        }
+        token = page.next_token;
+    }
+    Ok((seen, deleted))
+}
+
+pub async fn reconcile_loop(node: std::sync::Arc<Node>) {
+    tokio::time::sleep(std::time::Duration::from_secs(if cfg!(feature = "dev") {
+        60
+    } else {
+        1200
+    }))
+    .await;
+    loop {
+        if client(&node).is_some() && node.raft.is_leader().await {
+            match reconcile(&node).await {
+                Ok((seen, deleted)) if deleted > 0 => {
+                    log::info!(target: "azlin::remote", "remote reconcile: {seen} objects, {deleted} orphans deleted")
+                }
+                Ok(_) => {}
+                Err(e) => log::warn!(target: "azlin::remote", "remote reconcile: {e}"),
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(86_400)).await;
+    }
+}

@@ -56,6 +56,11 @@ impl S3Auth for Auth {
     }
 }
 
+/// Dev builds and `AZLIN_TEST_HOOKS`: the wildcard key and CreateBucket exist only here (s3-tests).
+pub fn test_hooks() -> bool {
+    cfg!(feature = "dev") || std::env::var("AZLIN_TEST_HOOKS").is_ok()
+}
+
 fn is_write(op: &str) -> bool {
     matches!(
         op,
@@ -166,8 +171,9 @@ impl S3Access for Auth {
             S3Path::Bucket { bucket } => (Some(bucket.to_string()), None),
             S3Path::Object { bucket, key } => (Some(bucket.to_string()), Some(key.to_string())),
         };
+        let wildcard = caller.bucket == "*" && test_hooks();
         if let Some(b) = &bucket {
-            if *b != caller.bucket {
+            if *b != caller.bucket && !wildcard {
                 // Not this key's bucket. A bucket that lives on another block gets a redirect hint.
                 return Err(errors::plain(
                     S3ErrorCode::AccessDenied,

@@ -253,6 +253,23 @@ impl S3Client {
         self.build(now, "GET", self.bucket_path(), query, vec![], vec![], "")
     }
 
+    /// `PUT /bucket` (reference servers in the differential suite; our nodes only under test hooks).
+    pub fn create_bucket(&self, now: i64) -> SignedRequest {
+        self.build(now, "PUT", self.bucket_path(), vec![], vec![], vec![], "")
+    }
+
+    pub fn delete_bucket(&self, now: i64) -> SignedRequest {
+        self.build(
+            now,
+            "DELETE",
+            self.bucket_path(),
+            vec![],
+            vec![],
+            vec![],
+            "",
+        )
+    }
+
     pub fn list_buckets(&self, now: i64) -> SignedRequest {
         let (_, _, base) = self.scheme_host_base();
         self.build(now, "GET", format!("{base}/"), vec![], vec![], vec![], "")

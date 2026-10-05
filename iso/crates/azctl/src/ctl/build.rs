@@ -50,6 +50,15 @@ pub const INPUTS: &[Input] = &[
     },
 ];
 
+/// Tools for the established-tool checks (§16.5): fetched by `build fetch --only s3s-fs,minio,warp`
+/// into `<cache>/tools/bin`. s3s-fs and MinIO are built from source (cargo install / go install),
+/// warp is a pinned release tarball.
+pub const S3S_FS_VERSION: &str = "0.17.0";
+pub const MINIO_SOURCE: &str = "github.com/minio/minio@latest";
+pub const WARP_URL: &str =
+    "https://github.com/minio/warp/releases/download/v1.3.0/warp_Linux_x86_64.tar.gz";
+pub const WARP_SHA256: &str = "e406bf04136ac1545b2a61d8d2b01823ec6e5f039d1af1b762a585e210a1b245";
+
 pub const DEBIAN_IMAGE: &str = "debian:trixie-20260918-slim";
 pub const RUST_VERSION: &str = "1.99.0";
 pub const ZIGBUILD_VERSION: &str = "0.23.4";
@@ -160,6 +169,63 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
         } else {
             println!("image    no container runtime: the Debian build image is not cached (fine on Linux)");
         }
+    }
+    let tools = dir.join("tools");
+    if wanted("s3s-fs") && !tools.join("bin").join("s3s-fs").exists() {
+        println!("s3s-fs   cargo install s3s-fs {S3S_FS_VERSION}");
+        let st = Command::new("cargo")
+            .args([
+                "install",
+                "s3s-fs",
+                "--version",
+                S3S_FS_VERSION,
+                "--locked",
+                "--root",
+            ])
+            .arg(&tools)
+            .status()?;
+        if !st.success() {
+            println!("s3s-fs   install failed (the differential suite skips it)");
+        }
+    }
+    if wanted("minio") && !tools.join("bin").join("minio").exists() {
+        println!("minio    go install {MINIO_SOURCE}");
+        let st = Command::new("go")
+            .args(["install", MINIO_SOURCE])
+            .env("GOBIN", tools.join("bin"))
+            .env("GOPATH", dir.join("go"))
+            .status();
+        if !st.map(|s| s.success()).unwrap_or(false) {
+            println!(
+                "minio    install failed or no Go toolchain (the differential suite skips it)"
+            );
+        }
+    }
+    if wanted("warp") && !tools.join("bin").join("warp").exists() {
+        println!("warp     fetching {WARP_URL}");
+        let bytes = client
+            .get(WARP_URL)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let got = azlin_proto::hex(&azlin_proto::sha256(&bytes));
+        anyhow::ensure!(
+            got == WARP_SHA256,
+            "warp: SHA-256 mismatch: expected {WARP_SHA256} got {got}"
+        );
+        let tar = dir.join("warp_Linux_x86_64.tar.gz");
+        std::fs::write(&tar, &bytes)?;
+        std::fs::create_dir_all(tools.join("bin"))?;
+        let st = Command::new("tar")
+            .arg("-xzf")
+            .arg(&tar)
+            .arg("-C")
+            .arg(tools.join("bin"))
+            .arg("warp")
+            .status()?;
+        anyhow::ensure!(st.success(), "extracting warp failed");
     }
     if sync_bucket {
         sync_cache_bucket(&dir).await?;

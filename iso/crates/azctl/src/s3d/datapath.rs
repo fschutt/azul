@@ -52,11 +52,14 @@ pub async fn write_chunk(
     chunk_index: usize,
     data: Bytes,
 ) -> Result<ChunkRef, NodeError> {
+    let id = new_chunk_id();
+    if super::remote::client(node).is_some() {
+        return super::remote::put_chunk(node, id, data).await;
+    }
     let layout = node.layout();
     let n = layout.n();
     let pieces = ec::encode(layout, &data).map_err(|e| NodeError::Internal(e.to_string()))?;
     let piece_len = pieces[0].len() as u32;
-    let id = new_chunk_id();
     let rot = (chunk_index % n) as u8;
     let mut futs = FuturesUnordered::new();
     for (piece_idx, piece) in pieces.into_iter().enumerate() {
@@ -136,6 +139,9 @@ async fn fetch_slot(
 /// Reads one chunk's bytes: data pieces first (local piece first), parity when one is missing (§4.3).
 /// A piece that is corrupt or missing is queued for repair.
 pub async fn read_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeError> {
+    if super::remote::is_remote(chunk) {
+        return super::remote::get_chunk(node, chunk).await;
+    }
     let layout = node.layout();
     let n = layout.n();
     let my = node.my_slot() as usize;
@@ -196,6 +202,11 @@ pub async fn read_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeErro
 
 /// Rebuilds the piece for `slot` from the other pieces (repair, §5).
 pub async fn rebuild_piece(node: &Node, chunk: &ChunkRef, slot: u32) -> Result<Bytes, NodeError> {
+    if super::remote::is_remote(chunk) {
+        return Err(NodeError::Unavailable(
+            "remote chunks are not repaired locally".into(),
+        ));
+    }
     let layout = node.layout();
     let want = chunk.piece_for_slot(slot as usize);
     let mut have: Vec<(usize, Vec<u8>)> = Vec::new();

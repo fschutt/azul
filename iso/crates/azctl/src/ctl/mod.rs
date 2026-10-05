@@ -13,6 +13,8 @@ pub mod providers;
 pub mod release;
 pub mod secrets;
 pub mod testing;
+pub mod trial;
+pub mod verify;
 pub mod vm;
 pub mod voucher;
 
@@ -198,6 +200,27 @@ pub enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Read every object of a bucket end to end and compare with recorded hashes (D49).
+    Verify {
+        #[arg(long)]
+        bucket: String,
+        /// `{"key": "<blake3 hex>"}` from the load generator or a test drive's metadata repo.
+        #[arg(long)]
+        records: Option<String>,
+        /// Read rate cap (low priority), e.g. 20MB.
+        #[arg(long, default_value = "20MB")]
+        rate: String,
+        #[arg(long)]
+        limit: Option<u64>,
+        /// Keep verifying, round after round.
+        #[arg(long = "loop")]
+        repeat: bool,
+    },
+    /// The trial's exit checklist (§7.13).
+    Trial {
+        #[command(subcommand)]
+        cmd: TrialCmd,
+    },
     /// Vouchers for cash by post (D57): codes into Turso, a PDF of QR codes to print.
     Voucher {
         #[command(subcommand)]
@@ -300,6 +323,11 @@ pub enum ReleaseCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum TrialCmd {
+    Report,
+}
+
+#[derive(Subcommand, Debug)]
 pub enum VoucherCmd {
     Issue {
         #[arg(long)]
@@ -359,6 +387,19 @@ pub enum BlockCmd {
     SecretRotate {
         #[arg(long)]
         block: String,
+    },
+    /// The remote-s3 backend of an overflow block (§7.10): endpoint, bucket and keys (secret sealed).
+    RemoteSet {
+        #[arg(long)]
+        block: String,
+        #[arg(long)]
+        endpoint: String,
+        #[arg(long)]
+        bucket: String,
+        #[arg(long)]
+        access_key: String,
+        #[arg(long)]
+        secret_key: String,
     },
     /// Order servers at Hetzner (§7.9): lists matching products, asks, orders, waits.
     Order {
@@ -624,6 +665,40 @@ pub enum TestCmd {
         #[arg(long)]
         no_suites: bool,
     },
+    /// The same random operations against our cluster, s3s-fs and MinIO (§16.5).
+    Differential {
+        #[arg(long)]
+        processes: bool,
+        #[arg(long, default_value_t = 2000)]
+        ops: usize,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        #[arg(long)]
+        no_up: bool,
+    },
+    /// The Ceph s3-tests subset (tests/s3tests-subset.txt) with pytest against the dev cluster.
+    S3tests {
+        #[arg(long)]
+        processes: bool,
+        #[arg(long)]
+        no_up: bool,
+    },
+    /// MinIO's warp benchmark against the running environment.
+    Warp {
+        #[arg(long)]
+        processes: bool,
+        #[arg(long, default_value = "1m")]
+        duration: String,
+        #[arg(long, default_value = "mixed")]
+        mode: String,
+    },
+    /// The overflow block (remote-s3 against s3s-fs as the B2 stand-in) and bucket move.
+    Overflow {
+        #[arg(long)]
+        processes: bool,
+        #[arg(long)]
+        no_up: bool,
+    },
     /// The Hetzner / Cloudflare commands against the recorded fixtures (no live API).
     Providers {
         #[arg(long)]
@@ -771,6 +846,32 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let master = ctl.token_master()?;
                     let epochs = ctl.block_secrets_rotate(&b, &master).await?;
                     println!("sealed epochs {epochs:?} for {}", b.name);
+                }
+                BlockCmd::RemoteSet {
+                    block,
+                    endpoint,
+                    bucket,
+                    access_key,
+                    secret_key,
+                } => {
+                    live_guard(&e, yes)?;
+                    let b = ctl.block_by_name(&block).await?;
+                    anyhow::ensure!(b.backend == "remote-s3", "{block} is not a remote-s3 block");
+                    let sealed =
+                        azlin_proto::keys::seal_to_b64(&b.box_pubkey, secret_key.as_bytes())
+                            .map_err(|e| anyhow::anyhow!("seal: {e}"))?;
+                    let p = format!("remote_s3:{}:", b.id);
+                    for (k, v) in [
+                        ("endpoint", endpoint),
+                        ("bucket", bucket),
+                        ("access_key", access_key),
+                        ("secret_sealed", sealed),
+                    ] {
+                        ctl.node_config_set(&format!("{p}{k}"), &v).await?;
+                    }
+                    println!(
+                        "remote backend of {block} set (the nodes pick it up on their next poll)"
+                    );
                 }
                 BlockCmd::Order {
                     server_type,
@@ -1179,6 +1280,114 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 };
                 return release::test_release(&ctl, &tag, !no_suites).await;
             }
+            TestCmd::Differential {
+                processes: _,
+                ops,
+                seed,
+                no_up,
+            } => {
+                let started_here = !no_up && !dev::dev_json_path().exists();
+                if started_here {
+                    dev::up(dev::UpOpts {
+                        processes: true,
+                        nodes: 0,
+                        layout: "2+1".into(),
+                        no_token: true,
+                        fast_raft: true,
+                        disks_per_node: 2,
+                        extra_node_args: vec![],
+                        fault_proxy: false,
+                        canary_release: None,
+                        target: None,
+                    })
+                    .await?;
+                }
+                let d = dev::load_dev()?;
+                let t = dev_target(&d, "d_diff")?;
+                let suite =
+                    testing::differential::run(&t, testing::differential::DiffOpts { ops, seed })
+                        .await;
+                let code = testing::summary(&[suite]);
+                let _ = dev::dev_ctl(&d)
+                    .rollout_log(
+                        "ctl",
+                        "test-differential",
+                        Some(&format!(
+                            "{ops} ops seed {seed}: {}",
+                            if code == 0 { "ok" } else { "FAILED" }
+                        )),
+                    )
+                    .await;
+                if started_here {
+                    dev::down(true).await?;
+                }
+                return Ok(code);
+            }
+            TestCmd::S3tests {
+                processes: _,
+                no_up,
+            } => {
+                let started_here = !no_up && !dev::dev_json_path().exists();
+                if started_here {
+                    dev::up(dev::UpOpts {
+                        processes: true,
+                        nodes: 0,
+                        layout: "2+1".into(),
+                        no_token: true,
+                        fast_raft: true,
+                        disks_per_node: 2,
+                        extra_node_args: vec![],
+                        fault_proxy: false,
+                        canary_release: None,
+                        target: None,
+                    })
+                    .await?;
+                }
+                let ctl = dev::dev_ctl(&dev::load_dev()?);
+                let suite = testing::s3tests::run(&ctl).await;
+                let code = testing::summary(&[suite]);
+                if started_here {
+                    dev::down(true).await?;
+                }
+                return Ok(code);
+            }
+            TestCmd::Warp {
+                processes: _,
+                duration,
+                mode,
+            } => {
+                let suite = testing::warp::run(&duration, &mode).await;
+                return Ok(testing::summary(&[suite]));
+            }
+            TestCmd::Overflow {
+                processes: _,
+                no_up,
+            } => {
+                let started_here = !no_up && !dev::dev_json_path().exists();
+                if started_here {
+                    dev::up(dev::UpOpts {
+                        processes: true,
+                        nodes: 0,
+                        layout: "2+1".into(),
+                        no_token: true,
+                        fast_raft: true,
+                        disks_per_node: 1,
+                        extra_node_args: vec![],
+                        fault_proxy: false,
+                        canary_release: None,
+                        target: None,
+                    })
+                    .await?;
+                }
+                let d = dev::load_dev()?;
+                let t = dev_target(&d, "d_overflow_ctl")?;
+                let suites = testing::overflow::run(&t).await;
+                let code = testing::summary(&suites);
+                if started_here {
+                    dev::down(true).await?;
+                }
+                return Ok(code);
+            }
             TestCmd::Providers { no_up } => {
                 let started_here = !no_up && !dev::dev_json_path().exists();
                 if started_here {
@@ -1442,6 +1651,48 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 Ctl::connect(&cfg, &e)?
             };
             release::rollout(&ctl, &version, block.as_deref(), dry_run, yes).await?;
+        }
+        Cmd::Verify {
+            bucket,
+            records,
+            rate,
+            limit,
+            repeat,
+        } => {
+            let e = env_of(&cfg, &env);
+            let ctl = if dev::is_dev(&e) {
+                dev::dev_ctl(&dev::load_dev()?)
+            } else {
+                Ctl::connect(&cfg, &e)?
+            };
+            let o = verify::VerifyOpts {
+                bucket,
+                records,
+                rate_bytes: control::parse_size(&rate)? as u64,
+                limit,
+            };
+            loop {
+                let rep = verify::run(&ctl, &o).await?;
+                print!("{}", verify::text(&rep));
+                let bad = !rep.wrong_bytes.is_empty()
+                    || !rep.unreadable.is_empty()
+                    || !rep.missing_from_bucket.is_empty();
+                if !repeat {
+                    return Ok(if bad { 1 } else { 0 });
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            }
+        }
+        Cmd::Trial { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = if dev::is_dev(&e) {
+                dev::dev_ctl(&dev::load_dev()?)
+            } else {
+                Ctl::connect(&cfg, &e)?
+            };
+            match cmd {
+                TrialCmd::Report => print!("{}", trial::report(&ctl).await?),
+            }
         }
         Cmd::Voucher { cmd } => {
             let e = env_of(&cfg, &env);

@@ -21,11 +21,10 @@ mcopy -i "$ESP" "$LIMINE/share/limine/BOOTX64.EFI" ::/EFI/BOOT/
 mcopy -i "$ESP" "$KERNEL" ::/azlin/slot-a/kernel
 mcopy -i "$ESP" "$KERNEL" ::/azlin/slot-b/kernel
 rm -f "$OUT/.limine.conf"
-# the disk: GPT, one ESP partition at 1 MiB
+# the disk: GPT with a 1 MiB BIOS boot partition (Limine's BIOS stage 2) and the ESP at 2 MiB
 truncate -s 300M "$IMG"
-sgdisk -q -Z "$IMG" >/dev/null 2>&1 || true
-sgdisk -q -n 1:2048:0 -t 1:ef00 -c 1:AZLINESP "$IMG" >/dev/null
-dd if="$ESP" of="$IMG" bs=1M seek=1 conv=notrunc,sparse status=none
+sgdisk -o -n 1:2048:4095 -t 1:ef02 -c 1:BIOSBOOT -n 2:4096:0 -t 2:ef00 -c 2:AZLINESP "$IMG" >/dev/null 2>&1
+dd if="$ESP" of="$IMG" bs=1M seek=2 conv=notrunc,sparse status=none
 "$LIMINE/bin/limine" bios-install "$IMG" >/dev/null
 rm -f "$ESP"
 zstd -q -19 --rm "$IMG" -o "$IMG.zst"

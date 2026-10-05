@@ -212,3 +212,111 @@ mod tests {
         assert_eq!(Layout::new(4, 2).required(), 5);
     }
 }
+
+#[cfg(all(test, feature = "dev"))]
+mod independent {
+    //! The independent check of §16.5 (D49, X17): `reed-solomon-simd` is a Leopard-RS code, so another
+    //! implementation cannot reproduce its parity bytes. What is independent of the encoder is the
+    //! property every k-subset of pieces must have: decoding it gives the original data, and the data
+    //! pieces are the plaintext split. `reed-solomon-erasure` encodes the same stripes as a second
+    //! witness that a different code agrees on the recovered bytes for every erasure pattern.
+    use super::*;
+
+    fn subsets(n: usize, k: usize) -> Vec<Vec<usize>> {
+        let mut out = Vec::new();
+        for mask in 0u32..(1 << n) {
+            if mask.count_ones() as usize == k {
+                out.push((0..n).filter(|i| mask & (1 << i) != 0).collect());
+            }
+        }
+        out
+    }
+
+    fn check_layout(k: u32, m: u32, len: usize, seed: u64) {
+        let layout = Layout::new(k, m);
+        let mut x = seed | 1;
+        let data: Vec<u8> = (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        let pieces = encode(layout, &data).unwrap();
+        assert_eq!(pieces.len(), layout.n());
+        let shard = layout.shard_size(len);
+        for (i, p) in pieces.iter().enumerate().take(layout.k) {
+            let start = (i * shard).min(len);
+            let end = ((i + 1) * shard).min(len);
+            assert_eq!(
+                &p[..end - start],
+                &data[start..end],
+                "data piece {i} is the plaintext split"
+            );
+        }
+        // every k-subset decodes to the data
+        for sub in subsets(layout.n(), layout.k) {
+            let have: Vec<(usize, Vec<u8>)> = sub.iter().map(|&i| (i, pieces[i].clone())).collect();
+            assert_eq!(decode(layout, len, &have).unwrap(), data, "subset {sub:?}");
+            // and rebuilds every missing piece bit for bit
+            for (want, expected) in pieces.iter().enumerate() {
+                if !sub.contains(&want) {
+                    assert_eq!(
+                        &rebuild_piece(layout, len, &have, want).unwrap(),
+                        expected,
+                        "rebuild {want} from {sub:?}"
+                    );
+                }
+            }
+        }
+        // the second witness: reed-solomon-erasure recovers the same data from the same erasures
+        let rs =
+            reed_solomon_erasure::galois_8::ReedSolomon::new(layout.k, layout.m.max(1)).unwrap();
+        let mut shards: Vec<Vec<u8>> = pieces.iter().take(layout.k).cloned().collect();
+        for _ in 0..layout.m.max(1) {
+            shards.push(vec![0u8; shard]);
+        }
+        rs.encode(&mut shards).unwrap();
+        for sub in subsets(layout.k + layout.m.max(1), layout.k) {
+            let mut opt: Vec<Option<Vec<u8>>> = shards
+                .iter()
+                .enumerate()
+                .map(|(i, s)| sub.contains(&i).then(|| s.clone()))
+                .collect();
+            rs.reconstruct(&mut opt).unwrap();
+            let joined: Vec<u8> = opt
+                .iter()
+                .take(layout.k)
+                .flat_map(|s| s.clone().unwrap())
+                .take(len)
+                .collect();
+            assert_eq!(joined, data, "reed-solomon-erasure subset {sub:?}");
+        }
+    }
+
+    #[test]
+    fn every_k_subset_decodes_2_1_and_4_2() {
+        for (k, m) in [(2, 1), (4, 2)] {
+            for (len, seed) in [(1usize, 1u64), (63, 2), (64, 3), (1000, 4), (65_537, 5)] {
+                check_layout(k, m, len, seed);
+            }
+        }
+    }
+
+    /// The nightly's long form: random lengths up to a full chunk, 20 stripes per layout.
+    #[test]
+    #[ignore]
+    fn independent_rs() {
+        let mut x = 0xC0FFEEu64;
+        for (k, m) in [(2, 1), (4, 2), (8, 4)] {
+            for i in 0..20u64 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let len = 1 + (x % (4 * 1024 * 1024)) as usize;
+                check_layout(k, m, len, x + i);
+            }
+        }
+    }
+}

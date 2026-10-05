@@ -9,6 +9,7 @@ pub mod datapath;
 pub mod ec;
 pub mod meta;
 pub mod raft;
+pub mod remote;
 pub mod repair;
 pub mod s3;
 #[cfg(target_os = "linux")]
@@ -387,6 +388,10 @@ impl Node {
 
     /// Records a piece as garbage on its owner (a write that was never committed, D30).
     pub async fn garbage(&self, slot: u32, loc: &Locator) {
+        if loc.disk == remote::REMOTE_DISK {
+            // the remote object is removed by the leader's reconciliation once no chunk references it
+            return;
+        }
         if slot == self.my_slot() {
             self.store.add_garbage(loc);
             return;
@@ -843,6 +848,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(repair::retention_loop(node.clone()));
     tokio::spawn(compaction::compaction_loop(node.clone()));
     tokio::spawn(coldexport::export_loop(node.clone()));
+    tokio::spawn(remote::reconcile_loop(node.clone()));
     Ok(node)
 }
 

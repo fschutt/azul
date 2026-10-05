@@ -3,14 +3,18 @@
 
 pub mod chaos;
 pub mod dev_helpers;
+pub mod differential;
 pub mod e2e;
 pub mod gui;
 pub mod invariants;
 pub mod kernel;
 pub mod linearizability;
 pub mod load;
+pub mod overflow;
 pub mod providers;
+pub mod s3tests;
 pub mod sim;
+pub mod warp;
 
 use std::time::{Duration, Instant};
 
