@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [features]
 default = []
-host = ["dep:clap", "azlin-token", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile"]
+host = ["dep:clap", "azlin-token", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age"]
 dev = ["host", "dep:turmoil", "dep:reed-solomon-erasure"]
 
 [dependencies]
@@ -69,6 +69,7 @@ time = { workspace = true }
 argon2 = { workspace = true, optional = true }
 crypto_secretbox = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
+age = { workspace = true, optional = true }
 turmoil = { workspace = true, optional = true }
 reed-solomon-erasure = { workspace = true, optional = true }
 

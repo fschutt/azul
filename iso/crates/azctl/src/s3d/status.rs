@@ -230,6 +230,31 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 ),
             }
         }
+        ("POST", "/admin/cold-export") => {
+            if !node.raft.is_leader().await {
+                return reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "not the leader\n".into(),
+                    "text/plain",
+                );
+            }
+            let all = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("all").and_then(|a| a.as_bool()))
+                .unwrap_or(false);
+            match super::coldexport::export(&node, all).await {
+                Ok(o) => reply(
+                    StatusCode::OK,
+                    serde_json::to_string(&o).unwrap_or_default(),
+                    "application/json",
+                ),
+                Err(e) => reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("{e}\n"),
+                    "text/plain",
+                ),
+            }
+        }
         ("POST", "/admin/snapshot") => match node.raft.trigger_snapshot().await {
             Ok(()) => reply(StatusCode::OK, "ok\n".into(), "text/plain"),
             Err(e) => reply(
@@ -285,6 +310,38 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             "no such admin endpoint\n".into(),
             "text/plain",
         ),
+    }
+}
+
+/// Before the control plane answered: every request gets 503 with the reason; `/admin/status` shows
+/// the data directories init mounted. The listener comes back when the task is aborted... it cannot,
+/// so the task returns it only when the loop ends; the caller rebinds after an abort.
+pub async fn serve_waiting(
+    listener: tokio::net::TcpListener,
+    disks: usize,
+) -> tokio::net::TcpListener {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        tokio::spawn(async move {
+            let svc = hyper::service::service_fn(move |req: Request<Incoming>| async move {
+                let body = if req.uri().path() == "/admin/status" {
+                    json!({"ready": false, "reason": "waiting for the control plane", "disks": (0..disks).map(|i| json!({"label": format!("azlin-data{i}"), "failed": false})).collect::<Vec<_>>()}).to_string()
+                } else {
+                    "waiting for the control plane\n".to_string()
+                };
+                Ok::<_, std::convert::Infallible>(reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    body,
+                    "text/plain",
+                ))
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                .await;
+        });
     }
 }
 

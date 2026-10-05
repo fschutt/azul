@@ -23,9 +23,10 @@ mcopy -i "$ESP" "$KERNEL" ::/azlin/slot-b/kernel
 rm -f "$OUT/.limine.conf"
 # the disk: GPT, one ESP partition at 1 MiB
 truncate -s 300M "$IMG"
-sgdisk -q -Z -n 1:2048:0 -t 1:ef00 -c 1:AZLINESP "$IMG" >/dev/null
+sgdisk -q -Z "$IMG" >/dev/null 2>&1 || true
+sgdisk -q -n 1:2048:0 -t 1:ef00 -c 1:AZLINESP "$IMG" >/dev/null
 dd if="$ESP" of="$IMG" bs=1M seek=1 conv=notrunc,sparse status=none
-"$LIMINE/bin/limine" bios-install "$IMG" >/dev/null 2>&1
+"$LIMINE/bin/limine" bios-install "$IMG" >/dev/null
 rm -f "$ESP"
 zstd -q -19 --rm "$IMG" -o "$IMG.zst"
 echo "== wrote $IMG.zst ($(du -h "$IMG.zst" | cut -f1))"

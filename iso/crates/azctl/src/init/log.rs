@@ -19,7 +19,7 @@ pub fn open() {
 }
 
 pub fn line(msg: &str) {
-    let text = format!("<6>azlin-init: {msg}\n");
+    let text = format!("<4>azlin-init: {msg}\n");
     if let Ok(mut g) = OUT.lock() {
         if let Some(f) = g.as_mut() {
             let _ = f.write_all(text.as_bytes());

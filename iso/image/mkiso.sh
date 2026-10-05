@@ -8,11 +8,11 @@ KERNEL="$OUT/$TARGET.bzImage"
 [ -f "$KERNEL" ] || { echo "missing $KERNEL" >&2; exit 1; }
 ROOT="$(mktemp -d)"
 trap 'rm -rf "$ROOT"' EXIT
-mkdir -p "$ROOT/azlin/slot-a" "$ROOT/azlin/slot-b" "$ROOT/EFI/BOOT" "$ROOT/boot/limine"
+# an ISO is never upgraded in place, so it carries slot A only (the disk image has both slots)
+mkdir -p "$ROOT/azlin/slot-a" "$ROOT/EFI/BOOT" "$ROOT/boot/limine"
 cp "$KERNEL" "$ROOT/azlin/slot-a/kernel"
-cp "$KERNEL" "$ROOT/azlin/slot-b/kernel"
 SX_CMD=""; [ "$TARGET" = sx65 ] && SX_CMD=" mitigations=off"
-sed "s|init=/init|init=/init$SX_CMD|" "$(dirname "$0")/limine.conf" > "$ROOT/boot/limine/limine.conf"
+sed "s|init=/init|init=/init$SX_CMD|" "$(dirname "$0")/limine.conf" | sed '/^\/Azlin slot B/,$d' > "$ROOT/boot/limine/limine.conf"
 cp "$LIMINE/share/limine/limine-bios.sys" "$LIMINE/share/limine/limine-bios-cd.bin" "$LIMINE/share/limine/limine-uefi-cd.bin" "$ROOT/boot/limine/"
 cp "$LIMINE/share/limine/BOOTX64.EFI" "$ROOT/EFI/BOOT/"
 # reproducible: fixed mtimes, sorted entries, no build paths
@@ -21,5 +21,5 @@ xorriso -as mkisofs -quiet -R -r -J -l \
   -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
   --efi-boot boot/limine/limine-uefi-cd.bin -efi-boot-part --efi-boot-image --protective-msdos-label \
   -volid AZLIN -o "$OUT/$TARGET.iso" "$ROOT" 2>/dev/null
-"$LIMINE/bin/limine" bios-install "$OUT/$TARGET.iso" >/dev/null 2>&1
+"$LIMINE/bin/limine" bios-install "$OUT/$TARGET.iso" >/dev/null
 echo "== wrote $OUT/$TARGET.iso ($(du -h "$OUT/$TARGET.iso" | cut -f1))"

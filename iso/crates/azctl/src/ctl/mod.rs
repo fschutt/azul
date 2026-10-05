@@ -5,11 +5,16 @@ pub mod build;
 pub mod config;
 pub mod control;
 pub mod dev;
+pub mod fleet;
 pub mod inputs;
 pub mod keychain;
 pub mod ops;
+pub mod providers;
+pub mod release;
+pub mod secrets;
 pub mod testing;
 pub mod vm;
+pub mod voucher;
 
 use clap::{Parser, Subcommand};
 
@@ -160,6 +165,44 @@ pub enum Cmd {
         #[arg(long)]
         interval: Option<u64>,
     },
+    /// The secrets repo (D26): age-encrypted YAML per environment, your identity in the keychain.
+    Secrets {
+        #[command(subcommand)]
+        cmd: SecretsCmd,
+    },
+    /// Hetzner's view next to ours.
+    Hetzner {
+        #[command(subcommand)]
+        cmd: HetznerCmd,
+    },
+    /// The Cloudflare load balancer and DNS (`lb sync` makes Cloudflare match Turso).
+    Lb {
+        #[command(subcommand)]
+        cmd: LbCmd,
+    },
+    /// DNS helpers (`dns rdns` sets reverse DNS for every node IP).
+    Dns {
+        #[command(subcommand)]
+        cmd: DnsCmd,
+    },
+    /// Releases (§16.2): prepare (commit the local build's sums), sign, publish, keygen.
+    Release {
+        #[command(subcommand)]
+        cmd: ReleaseCmd,
+    },
+    /// Roll a published release out, canary first, one node per block at a time (a stub until M7).
+    Rollout {
+        version: String,
+        #[arg(long)]
+        block: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Vouchers for cash by post (D57): codes into Turso, a PDF of QR codes to print.
+    Voucher {
+        #[command(subcommand)]
+        cmd: VoucherCmd,
+    },
     /// Mint an sqld / Turso-style JWT from the environment's signing seed (local sqld only).
     Jwt {
         #[arg(long, default_value = "rw")]
@@ -171,6 +214,107 @@ pub enum Cmd {
         /// Dev environment: take the seed from the dev state dir.
         #[arg(long)]
         dev: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SecretsCmd {
+    /// Your age identity (keychain + printed backup) and the repo layout; `--local` without a remote.
+    Init {
+        #[arg(long)]
+        local: bool,
+    },
+    /// Decrypt a file into $EDITOR, re-encrypt on save; plaintext never stays on disk.
+    Edit {
+        file: String,
+    },
+    /// A value: `trial/cloudflare.token`.
+    Get {
+        path: String,
+    },
+    Set {
+        path: String,
+        value: String,
+    },
+    List,
+    /// Install the token server's secrets into the Worker (`push token-server --env live`).
+    Push {
+        what: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// A new value for what ctl mints itself (token-master); provider keys rotate at the provider.
+    Rotate {
+        name: String,
+    },
+    AddRecipient {
+        pubkey: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum HetznerCmd {
+    Status {
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum LbCmd {
+    Sync {
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DnsCmd {
+    Rdns {
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ReleaseCmd {
+    /// Commit `releases/<tag>/SHA256SUMS` of the local build and tag it.
+    Prepare { tag: String },
+    /// Sign the local build (`AZLIN_RELEASE_KEY` in CI; `--offline` from the secrets repo; `--dev`).
+    Sign {
+        #[arg(long)]
+        offline: bool,
+        #[arg(long)]
+        dev: bool,
+    },
+    /// Upload the signed build to the releases bucket and R2, write the Turso release record.
+    Publish {
+        tag: String,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Print a new Ed25519 release key pair (base64); the private half goes to `gh secret set`.
+    Keygen,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum VoucherCmd {
+    Issue {
+        #[arg(long)]
+        tier: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        months: i64,
+        /// Value in cents (instead of months).
+        #[arg(long, default_value_t = 0)]
+        value: i64,
+        #[arg(long, default_value_t = 1)]
+        count: u32,
+        #[arg(long, default_value = "cash")]
+        channel: String,
+        #[arg(long)]
+        pdf: Option<String>,
     },
 }
 
@@ -216,10 +360,72 @@ pub enum BlockCmd {
         #[arg(long)]
         block: String,
     },
+    /// Order servers at Hetzner (§7.9): lists matching products, asks, orders, waits.
+    Order {
+        #[arg(long = "type", default_value = "sx65-2")]
+        server_type: String,
+        #[arg(long, value_delimiter = ',')]
+        locations: Vec<String>,
+        #[arg(long, default_value_t = 3)]
+        count: u32,
+        #[arg(long)]
+        uplink_10g: bool,
+        #[arg(long)]
+        ssh_key: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
 pub enum NodeCmd {
+    /// Provision a Hetzner server into a block slot: node add, rescue, reset, the script, /health.
+    Provision {
+        server: String,
+        #[arg(long)]
+        block: String,
+        #[arg(long)]
+        slot: u32,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        ip: Option<String>,
+        #[arg(long)]
+        ipv6: Option<String>,
+        #[arg(long)]
+        image_url: Option<String>,
+        #[arg(long)]
+        data_disk: Vec<String>,
+        #[arg(long)]
+        ssh_key: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Robot reset by node name (software, `--hard` for hardware).
+    Reset {
+        node: String,
+        #[arg(long)]
+        hard: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Boot a node into the rescue system for manual work.
+    Rescue {
+        node: String,
+        #[arg(long)]
+        ssh_key: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Provision a new server into a dead node's slot and change the membership.
+    Replace {
+        old: String,
+        new_server: String,
+        #[arg(long)]
+        cancel_old: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
     Add {
         #[arg(long)]
         block: String,
@@ -252,6 +458,14 @@ pub enum NodeCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum BucketCmd {
+    /// Move a bucket to another block (§7.10): copy, switch, redirect; `--finish` deletes the old copy.
+    Move {
+        name: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        finish: bool,
+    },
     Create {
         #[arg(long)]
         name: String,
@@ -395,6 +609,26 @@ pub enum TestCmd {
         #[arg(long)]
         keep: bool,
     },
+    /// AzDrive headless (azul's AZ_E2E runner) against the running cluster.
+    Gui {
+        #[arg(long, default_value = "normal")]
+        account: String,
+        #[arg(long)]
+        azdrive: Option<String>,
+        #[arg(long)]
+        tests: Option<String>,
+    },
+    /// Verify a published release (signature, bytes vs the local build) and run the suites against it.
+    Release {
+        tag: String,
+        #[arg(long)]
+        no_suites: bool,
+    },
+    /// The Hetzner / Cloudflare commands against the recorded fixtures (no live API).
+    Providers {
+        #[arg(long)]
+        no_up: bool,
+    },
     /// Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button.
     Kernel {
         /// cloud-x86, sx65, qemu-arm64 or all (default: every kernel present in out/).
@@ -454,6 +688,17 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     argv.extend(args);
     let cli = Cli::parse_from(argv);
     run(cli.cmd, cli.env, cli.yes).await
+}
+
+/// Live commands that change something ask once more (§7.13: the default environment is trial).
+fn live_guard(env: &str, yes: bool) -> anyhow::Result<()> {
+    if env == "live" && !yes {
+        anyhow::ensure!(
+            config::confirm("this is the LIVE environment; continue?", false)?,
+            "cancelled"
+        );
+    }
+    Ok(())
 }
 
 fn env_of(cfg: &CtlConfig, env: &Option<String>) -> String {
@@ -527,6 +772,30 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let epochs = ctl.block_secrets_rotate(&b, &master).await?;
                     println!("sealed epochs {epochs:?} for {}", b.name);
                 }
+                BlockCmd::Order {
+                    server_type,
+                    locations,
+                    count,
+                    uplink_10g,
+                    ssh_key,
+                    dry_run,
+                } => {
+                    live_guard(&e, yes)?;
+                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
+                    let ids = providers::block_order(
+                        &api,
+                        &server_type,
+                        &locations,
+                        count,
+                        uplink_10g,
+                        ssh_key.as_deref(),
+                        yes,
+                    )
+                    .await?;
+                    ctl.rollout_log("ctl", "block-order", Some(&ids.join(",")))
+                        .await?;
+                    println!("transactions: {}", ids.join(", "));
+                }
             }
         }
         Cmd::Node { cmd } => {
@@ -568,6 +837,80 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let path = out.unwrap_or_else(|| format!("node-{name}.toml"));
                     std::fs::write(&path, toml.to_toml())?;
                     println!("node {} id {} slot {} -> {path} (keep it secret: it holds the seed and the Turso token)", node.name, node.id, node.slot);
+                }
+                NodeCmd::Provision {
+                    server,
+                    block,
+                    slot,
+                    name,
+                    ip,
+                    ipv6,
+                    image_url,
+                    data_disk,
+                    ssh_key,
+                    dry_run,
+                } => {
+                    live_guard(&e, yes)?;
+                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
+                    fleet::provision(
+                        &cfg,
+                        &e,
+                        &ctl,
+                        &api,
+                        fleet::ProvisionOpts {
+                            server,
+                            block,
+                            slot,
+                            name,
+                            ip,
+                            ipv6,
+                            image_url,
+                            data_disks: data_disk,
+                            ssh_key,
+                            dry_run,
+                            yes,
+                        },
+                    )
+                    .await?;
+                }
+                NodeCmd::Reset {
+                    node,
+                    hard,
+                    dry_run,
+                } => {
+                    live_guard(&e, yes)?;
+                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
+                    fleet::reset(&ctl, &api, &node, hard, yes).await?;
+                }
+                NodeCmd::Rescue {
+                    node,
+                    ssh_key,
+                    dry_run,
+                } => {
+                    live_guard(&e, yes)?;
+                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
+                    fleet::rescue(&ctl, &api, &node, ssh_key.as_deref(), yes).await?;
+                }
+                NodeCmd::Replace {
+                    old,
+                    new_server,
+                    cancel_old,
+                    dry_run,
+                } => {
+                    live_guard(&e, yes)?;
+                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
+                    fleet::replace(
+                        &cfg,
+                        &e,
+                        &ctl,
+                        &api,
+                        &old,
+                        &new_server,
+                        cancel_old,
+                        dry_run,
+                        yes,
+                    )
+                    .await?;
                 }
                 NodeCmd::List => {
                     let statuses = ctl.statuses().await?;
@@ -647,6 +990,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     ctl.bucket_set(&name, read_only, canary, q, retention_days)
                         .await?;
                     println!("updated {name}");
+                }
+                BucketCmd::Move { name, to, finish } => {
+                    live_guard(&e, yes)?;
+                    fleet::bucket_move(&ctl, &name, &to, finish, yes).await?;
                 }
                 BucketCmd::Delete { name } => {
                     if !config::confirm(
@@ -807,6 +1154,56 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 })
                 .await;
             }
+            TestCmd::Gui {
+                account,
+                azdrive,
+                tests,
+            } => {
+                let d = dev::load_dev()?;
+                let suite = testing::gui::run(testing::gui::GuiOpts {
+                    azdrive,
+                    tests,
+                    canary: account == "canary",
+                    token_url: d.token_url.clone(),
+                    endpoint: d.endpoint.clone(),
+                })
+                .await;
+                return Ok(testing::summary(&[suite]));
+            }
+            TestCmd::Release { tag, no_suites } => {
+                let e = env_of(&cfg, &env);
+                let ctl = if dev::is_dev(&e) {
+                    dev::dev_ctl(&dev::load_dev()?)
+                } else {
+                    Ctl::connect(&cfg, &e)?
+                };
+                return release::test_release(&ctl, &tag, !no_suites).await;
+            }
+            TestCmd::Providers { no_up } => {
+                let started_here = !no_up && !dev::dev_json_path().exists();
+                if started_here {
+                    dev::up(dev::UpOpts {
+                        processes: true,
+                        nodes: 0,
+                        layout: "2+1".into(),
+                        no_token: true,
+                        fast_raft: true,
+                        disks_per_node: 1,
+                        extra_node_args: vec![],
+                        fault_proxy: false,
+                        canary_release: None,
+                        target: None,
+                    })
+                    .await?;
+                }
+                let ctl = dev::dev_ctl(&dev::load_dev()?);
+                let suite = testing::providers::run(&ctl).await;
+                let code = testing::summary(&[suite]);
+                if started_here {
+                    dev::down(true).await?;
+                }
+                return Ok(code);
+            }
             TestCmd::Kernel { target, keep } => {
                 let all = ["cloud-x86", "sx65", "qemu-arm64"];
                 let wanted: Vec<String> = if target.is_empty() || target.iter().any(|t| t == "all")
@@ -908,6 +1305,182 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 "revoked {drive}{}",
                 member.map(|m| format!(" member {m}")).unwrap_or_default()
             );
+        }
+        Cmd::Secrets { cmd } => {
+            let e = env_of(&cfg, &env);
+            let mut cfg2 = cfg.clone();
+            match cmd {
+                SecretsCmd::Init { local } => secrets::init(&mut cfg2, local)?,
+                SecretsCmd::Edit { file } => secrets::edit(&cfg, &file)?,
+                SecretsCmd::Get { path } => println!("{}", secrets::get(&cfg, &path)?),
+                SecretsCmd::Set { path, value } => {
+                    secrets::set(&cfg, &path, &value)?;
+                    println!("set {path}");
+                }
+                SecretsCmd::List => secrets::list(&cfg)?,
+                SecretsCmd::Push { what, dry_run } => {
+                    anyhow::ensure!(what == "token-server", "only `push token-server` exists");
+                    live_guard(&e, yes)?;
+                    secrets::push_token_server(&cfg, &e, dry_run)?;
+                }
+                SecretsCmd::Rotate { name } => {
+                    live_guard(&e, yes)?;
+                    secrets::rotate(&cfg, &e, &name, yes).await?;
+                }
+                SecretsCmd::AddRecipient { pubkey } => secrets::add_recipient(&cfg, &pubkey)?,
+            }
+        }
+        Cmd::Hetzner { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = Ctl::connect(&cfg, &e)?;
+            match cmd {
+                HetznerCmd::Status { dry_run } => {
+                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
+                    print!("{}", providers::status(&api, &ctl).await?);
+                }
+            }
+        }
+        Cmd::Lb { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = Ctl::connect(&cfg, &e)?;
+            match cmd {
+                LbCmd::Sync { dry_run } => {
+                    live_guard(&e, yes)?;
+                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
+                    let plan = providers::lb_sync(&api, &ctl, yes).await?;
+                    for c in &plan.creates {
+                        println!("created {c}");
+                    }
+                    for u in &plan.updates {
+                        println!("updated {u}");
+                    }
+                    for d in &plan.deletes {
+                        println!("deleted {d}");
+                    }
+                    if !dry_run {
+                        ctl.rollout_log(
+                            "ctl",
+                            "lb-sync",
+                            Some(&format!(
+                                "{} creates, {} updates, {} deletes",
+                                plan.creates.len(),
+                                plan.updates.len(),
+                                plan.deletes.len()
+                            )),
+                        )
+                        .await?;
+                    }
+                    println!("in sync");
+                }
+            }
+        }
+        Cmd::Dns { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = Ctl::connect(&cfg, &e)?;
+            match cmd {
+                DnsCmd::Rdns { dry_run } => {
+                    live_guard(&e, yes)?;
+                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
+                    let n = providers::rdns(&api, &ctl).await?;
+                    println!("{n} PTR records set");
+                }
+            }
+        }
+        Cmd::Release { cmd } => {
+            let e = env_of(&cfg, &env);
+            match cmd {
+                ReleaseCmd::Prepare { tag } => release::prepare(&tag, yes)?,
+                ReleaseCmd::Sign { offline, dev } => {
+                    let kid = release::sign(&cfg, &e, offline, dev)?;
+                    println!("signed with key {kid}");
+                }
+                ReleaseCmd::Publish {
+                    tag,
+                    dry_run,
+                    offline,
+                } => {
+                    live_guard(&e, yes)?;
+                    let ctl = if dev::is_dev(&e) {
+                        dev::dev_ctl(&dev::load_dev()?)
+                    } else {
+                        Ctl::connect(&cfg, &e)?
+                    };
+                    release::publish(
+                        &cfg,
+                        &e,
+                        &ctl,
+                        release::PublishOpts {
+                            tag,
+                            dry_run,
+                            offline,
+                        },
+                    )
+                    .await?;
+                }
+                ReleaseCmd::Keygen => {
+                    let mut seed = [0u8; 32];
+                    azlin_proto::random_bytes(&mut seed);
+                    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+                    println!(
+                        "public (AZLIN_RELEASE_PUBKEY, compiled into the image):\n  {}\nprivate (gh secret set AZLIN_RELEASE_KEY --env release; never commit it):\n  {}",
+                        azlin_proto::b64(key.verifying_key().as_bytes()),
+                        azlin_proto::b64(&key.to_bytes())
+                    );
+                }
+            }
+        }
+        Cmd::Rollout {
+            version,
+            block,
+            dry_run,
+        } => {
+            let e = env_of(&cfg, &env);
+            live_guard(&e, yes)?;
+            let ctl = if dev::is_dev(&e) {
+                dev::dev_ctl(&dev::load_dev()?)
+            } else {
+                Ctl::connect(&cfg, &e)?
+            };
+            release::rollout(&ctl, &version, block.as_deref(), dry_run, yes).await?;
+        }
+        Cmd::Voucher { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = if dev::is_dev(&e) {
+                dev::dev_ctl(&dev::load_dev()?)
+            } else {
+                Ctl::connect(&cfg, &e)?
+            };
+            match cmd {
+                VoucherCmd::Issue {
+                    tier,
+                    months,
+                    value,
+                    count,
+                    channel,
+                    pdf,
+                } => {
+                    live_guard(&e, yes)?;
+                    let r = voucher::issue(
+                        &ctl,
+                        voucher::IssueOpts {
+                            tier,
+                            months,
+                            value_cents: value,
+                            count,
+                            channel,
+                            pdf,
+                        },
+                    )
+                    .await?;
+                    println!("{} voucher(s) issued (shown once):", r.codes.len());
+                    for c in &r.codes {
+                        println!("  {c}");
+                    }
+                    if let Some(p) = r.pdf {
+                        println!("PDF: {p}");
+                    }
+                }
+            }
         }
         Cmd::Jwt {
             access,

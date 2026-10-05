@@ -1,0 +1,572 @@
+//! Fleet operations that combine Turso with the providers (§7.3, §7.4, §7.9, §7.10): `node provision`,
+//! `node reset`, `node rescue`, `node replace`, `bucket move`.
+
+use std::process::Command;
+
+use azlin_proto::args;
+use azlin_proto::node_toml::{Dev, Ports};
+use azlin_proto::s3req::S3Client;
+
+use super::config::{confirm, CtlConfig};
+use super::control::Ctl;
+use super::providers::{self, Api};
+
+pub struct ProvisionOpts {
+    pub server: String,
+    pub block: String,
+    pub slot: u32,
+    pub name: Option<String>,
+    pub ip: Option<String>,
+    pub ipv6: Option<String>,
+    pub image_url: Option<String>,
+    pub data_disks: Vec<String>,
+    pub ssh_key: Option<String>,
+    pub dry_run: bool,
+    pub yes: bool,
+}
+
+/// `node provision <server-number> --block b2 --slot 0`: `node add` (seed, token, node.toml), rescue
+/// system with a one-time key, reset, the provisioning script over SSH into the rescue system (the
+/// image has no SSH), reboot, wait for `/health`.
+pub async fn provision(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    api: &Api,
+    o: ProvisionOpts,
+) -> anyhow::Result<()> {
+    let block = ctl.block_by_name(&o.block).await?;
+    let name = o.name.clone().unwrap_or_else(|| format!("n{}", o.server));
+    let domain = cfg
+        .envs
+        .get(env)
+        .and_then(|e| e.domain.clone())
+        .unwrap_or_else(|| "s3.azlin.io".into());
+    let servers = providers::robot_servers(api).await.unwrap_or_default();
+    let ip =
+        o.ip.clone()
+            .or_else(|| {
+                servers
+                    .iter()
+                    .find(|s| s["server_number"] == o.server.parse::<i64>().unwrap_or(-1))
+                    .and_then(|s| s["server_ip"].as_str().map(String::from))
+            })
+            .ok_or_else(|| anyhow::anyhow!("no IP for server {} (pass --ip)", o.server))?;
+    anyhow::ensure!(
+        o.dry_run
+            || confirm(
+                &format!(
+                    "provision server #{} as {name} in block {} slot {} (wipes its disks)?",
+                    o.server, block.name, o.slot
+                ),
+                o.yes
+            )?,
+        "cancelled"
+    );
+    let box_key = ctl.block_key(&block.name)?;
+    let net = azlin_proto::node_toml::Net {
+        iface: "eth0".into(),
+        dhcp: false,
+        addr: vec![format!("{ip}/32")]
+            .into_iter()
+            .chain(o.ipv6.iter().map(|v| format!("{v}/64")))
+            .collect(),
+        gateway4: Some(gateway_of(&ip)),
+        gateway6: o.ipv6.as_ref().map(|_| "fe80::1".into()),
+    };
+    let (node, mut toml) = ctl
+        .node_add(
+            &block,
+            &box_key,
+            o.slot,
+            &name,
+            &format!("{ip}:7000"),
+            &format!("https://{name}.{domain}"),
+            Some(&ip),
+            o.ipv6.as_deref(),
+            None,
+            Ports::default(),
+            vec![],
+            None,
+            Dev::default(),
+        )
+        .await?;
+    toml.net = vec![net];
+    toml.dns = vec!["185.12.64.1".into(), "185.12.64.2".into()];
+    let toml_path = super::config::config_dir()
+        .join("nodes")
+        .join(format!("{name}.toml"));
+    std::fs::create_dir_all(toml_path.parent().expect("parent"))?;
+    std::fs::write(&toml_path, toml.to_toml())?;
+    std::fs::set_permissions(
+        &toml_path,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )?;
+    println!(
+        "node {} ({name}) registered; node.toml at {}",
+        node.id,
+        toml_path.display()
+    );
+    let password = providers::rescue(api, &o.server, o.ssh_key.as_deref()).await?;
+    providers::reset(api, &o.server, true).await?;
+    ctl.rollout_log(
+        "ctl",
+        "node-provision",
+        Some(&format!("{name}: server {} rescue + reset", o.server)),
+    )
+    .await?;
+    let image_url = o
+        .image_url
+        .clone()
+        .unwrap_or_else(|| format!("{}/azlin-releases/current/sx65.img.zst", block.endpoint));
+    let disks = if o.data_disks.is_empty() {
+        vec!["/dev/sdb".into(), "/dev/sdc".into(), "/dev/sdd".into()]
+    } else {
+        o.data_disks.clone()
+    };
+    let script = super::build::iso_dir()?
+        .join("image")
+        .join("provision-rescue.sh");
+    let cmd = format!(
+        "ssh -o StrictHostKeyChecking=no root@{ip} 'bash -s' < {} -- {image_url} /dev/stdin {}",
+        script.display(),
+        disks.join(" ")
+    );
+    if o.dry_run {
+        println!("[dry-run] wait for the rescue system (password {}), then:\n  scp {} root@{ip}:/tmp/node.toml\n  {cmd}", if password.is_empty() { "<one-time>" } else { "<set>" }, toml_path.display());
+        return Ok(());
+    }
+    println!("waiting for the rescue system on {ip} ...");
+    wait_ssh(&ip, 600)?;
+    let st = Command::new("scp")
+        .args(["-o", "StrictHostKeyChecking=no"])
+        .arg(&toml_path)
+        .arg(format!("root@{ip}:/tmp/node.toml"))
+        .status()?;
+    anyhow::ensure!(st.success(), "scp node.toml failed");
+    let st = Command::new("ssh")
+        .args([
+            "-o",
+            "StrictHostKeyChecking=no",
+            &format!("root@{ip}"),
+            "bash",
+            "-s",
+            "--",
+            &image_url,
+            "/tmp/node.toml",
+        ])
+        .args(&disks)
+        .stdin(std::fs::File::open(&script)?)
+        .status()?;
+    anyhow::ensure!(st.success(), "provisioning script failed");
+    println!("provisioned; waiting for https://{name}.{domain}/health ...");
+    let http = super::testing::http_client();
+    for _ in 0..120 {
+        if let Ok(r) = http
+            .get(format!("https://{name}.{domain}/health"))
+            .send()
+            .await
+        {
+            if r.status().is_success() {
+                println!("{name} is healthy");
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
+    anyhow::bail!(
+        "{name} did not become healthy within 10 minutes; `azctl node rescue {name}` for a look"
+    )
+}
+
+fn gateway_of(ip: &str) -> String {
+    // Hetzner's point-to-point setup: the gateway is the first address of the /26 the IP sits in
+    let parts: Vec<u8> = ip.split('.').filter_map(|p| p.parse().ok()).collect();
+    if parts.len() == 4 {
+        return format!(
+            "{}.{}.{}.{}",
+            parts[0],
+            parts[1],
+            parts[2],
+            (parts[3] & 0xC0) + 1
+        );
+    }
+    ip.to_string()
+}
+
+fn wait_ssh(ip: &str, secs: u64) -> anyhow::Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while std::time::Instant::now() < deadline {
+        if std::net::TcpStream::connect_timeout(
+            &format!("{ip}:22").parse()?,
+            std::time::Duration::from_secs(3),
+        )
+        .is_ok()
+        {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+    anyhow::bail!("no SSH on {ip} after {secs} s")
+}
+
+/// `node reset <node> [--hard]`: Robot reset (software, then hardware) by the node's IP.
+pub async fn reset(ctl: &Ctl, api: &Api, node: &str, hard: bool, yes: bool) -> anyhow::Result<()> {
+    let n = ctl.node_by_name(node).await?;
+    let ip = n
+        .ipv4
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("{node} has no IPv4 in Turso"))?;
+    let server = providers::robot_servers(api)
+        .await?
+        .into_iter()
+        .find(|s| s["server_ip"].as_str() == Some(&ip))
+        .and_then(|s| s["server_number"].as_i64())
+        .ok_or_else(|| anyhow::anyhow!("no Robot server with IP {ip}"))?;
+    anyhow::ensure!(
+        confirm(
+            &format!(
+                "{} reset of {node} (server #{server})?",
+                if hard { "hardware" } else { "software" }
+            ),
+            yes
+        )?,
+        "cancelled"
+    );
+    providers::reset(api, &server.to_string(), hard).await?;
+    ctl.rollout_log(
+        "ctl",
+        "node-reset",
+        Some(&format!("{node}: {}", if hard { "hw" } else { "sw" })),
+    )
+    .await?;
+    println!("reset sent to {node}");
+    Ok(())
+}
+
+pub async fn rescue(
+    ctl: &Ctl,
+    api: &Api,
+    node: &str,
+    ssh_key: Option<&str>,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let n = ctl.node_by_name(node).await?;
+    let ip = n
+        .ipv4
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("{node} has no IPv4 in Turso"))?;
+    let server = providers::robot_servers(api)
+        .await?
+        .into_iter()
+        .find(|s| s["server_ip"].as_str() == Some(&ip))
+        .and_then(|s| s["server_number"].as_i64())
+        .ok_or_else(|| anyhow::anyhow!("no Robot server with IP {ip}"))?;
+    anyhow::ensure!(confirm(&format!("boot {node} (server #{server}) into the rescue system? It leaves the block until it boots the image again"), yes)?, "cancelled");
+    let pw = providers::rescue(api, &server.to_string(), ssh_key).await?;
+    providers::reset(api, &server.to_string(), true).await?;
+    ctl.rollout_log("ctl", "node-rescue", Some(node)).await?;
+    let how = if pw.is_empty() {
+        " (your SSH key)".to_string()
+    } else {
+        format!(" (password {pw})")
+    };
+    println!("rescue system on {ip}{how}");
+    Ok(())
+}
+
+/// `node replace <old> <new-server>`: provisions the new server into the old slot, changes the Raft
+/// membership (the nodes re-read `nodes` on their next poll and reconfigure), starts the refill; the old
+/// server is cancelled only with `--cancel-old`.
+pub async fn replace(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    api: &Api,
+    old: &str,
+    new_server: &str,
+    cancel_old: bool,
+    dry_run: bool,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let o = ctl.node_by_name(old).await?;
+    let block = ctl
+        .blocks()
+        .await?
+        .into_iter()
+        .find(|b| b.id == o.block_id)
+        .ok_or_else(|| anyhow::anyhow!("block of {old}"))?;
+    anyhow::ensure!(dry_run || confirm(&format!("replace {old} (block {}, slot {}) with server #{new_server}? The new node rebuilds every piece of the slot from its peers", block.name, o.slot), yes)?, "cancelled");
+    let new_name = format!("{old}r");
+    // the old row leaves the block first so the slot is free; the nodes' poll turns this into a Raft
+    // membership change (old out, new in)
+    if !dry_run {
+        ctl.client
+            .execute("delete from block_keys where node_id = ?", args![o.id])
+            .await?;
+        ctl.client
+            .execute("delete from nodes where id = ?", args![o.id])
+            .await?;
+    }
+    provision(
+        cfg,
+        env,
+        ctl,
+        api,
+        ProvisionOpts {
+            server: new_server.into(),
+            block: block.name.clone(),
+            slot: o.slot,
+            name: Some(new_name.clone()),
+            ip: None,
+            ipv6: None,
+            image_url: None,
+            data_disks: vec![],
+            ssh_key: None,
+            dry_run,
+            yes: true,
+        },
+    )
+    .await?;
+    if cancel_old {
+        let old_ip = o.ipv4.clone().unwrap_or_default();
+        if let Some(server) = providers::robot_servers(api)
+            .await?
+            .into_iter()
+            .find(|s| s["server_ip"].as_str() == Some(&old_ip))
+            .and_then(|s| s["server_number"].as_i64())
+        {
+            if confirm(
+                &format!("cancel the old server #{server} at the next possible date?"),
+                yes,
+            )? {
+                providers::cancel_server(api, &server.to_string(), "now").await?;
+            }
+        }
+    }
+    ctl.rollout_log(
+        "ctl",
+        "node-replace",
+        Some(&format!("{old} -> {new_name} (server {new_server})")),
+    )
+    .await?;
+    Ok(())
+}
+
+/// `bucket move <bucket> --to b3` (§7.10): copy the objects in the background, switch `block_id`,
+/// let clients learn the new endpoint at their next refresh (the old block answers
+/// `PermanentRedirect`), delete the old copy after 7 days (`bucket move --finish`).
+pub async fn bucket_move(
+    ctl: &Ctl,
+    bucket: &str,
+    to: &str,
+    finish: bool,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let b = ctl
+        .buckets(None)
+        .await?
+        .into_iter()
+        .find(|x| x.name == bucket)
+        .ok_or_else(|| anyhow::anyhow!("no bucket {bucket}"))?;
+    let blocks = ctl.blocks().await?;
+    let src = blocks
+        .iter()
+        .find(|x| x.id == b.block_id)
+        .ok_or_else(|| anyhow::anyhow!("source block"))?
+        .clone();
+    let dst = blocks
+        .iter()
+        .find(|x| x.name == to)
+        .ok_or_else(|| anyhow::anyhow!("no block {to}"))?
+        .clone();
+    let master = ctl.token_master()?;
+    let http = super::testing::http_client();
+    let now = crate::util::now;
+    if finish {
+        // the old copy, 7 days after the switch
+        let moved_at: i64 = ctl
+            .rows(
+                "select value from node_config where key = ?",
+                args![format!("bucket_move:{bucket}")],
+            )
+            .await?
+            .first()
+            .and_then(|r| r.get("value"))
+            .and_then(|v| v.split(':').nth(1))
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(0);
+        anyhow::ensure!(moved_at > 0, "no pending move for {bucket}");
+        anyhow::ensure!(
+            now() - moved_at >= 7 * 86_400 || yes,
+            "the old copy is kept for 7 days (moved {} ago); --yes to delete it now",
+            crate::util::human_secs(now() - moved_at)
+        );
+        let old_block_id: i64 = ctl
+            .rows(
+                "select value from node_config where key = ?",
+                args![format!("bucket_move:{bucket}")],
+            )
+            .await?
+            .first()
+            .and_then(|r| r.get("value"))
+            .and_then(|v| v.split(':').next())
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(0);
+        let old = blocks
+            .iter()
+            .find(|x| x.id == old_block_id)
+            .ok_or_else(|| anyhow::anyhow!("old block"))?;
+        let creds = ctl.issue_creds(
+            &master,
+            old.id as u32,
+            bucket,
+            "d_move",
+            azlin_proto::creds::Perms::Rw,
+            Some("ctl".into()),
+        );
+        let c = S3Client::new(&old.endpoint, bucket, &creds);
+        let n = delete_all(&http, &c, now).await?;
+        ctl.client
+            .execute(
+                "delete from node_config where key = ?",
+                args![format!("bucket_move:{bucket}")],
+            )
+            .await?;
+        ctl.rollout_log(
+            "ctl",
+            "bucket-move-finish",
+            Some(&format!("{bucket}: {n} objects deleted on {}", old.name)),
+        )
+        .await?;
+        println!(
+            "deleted the old copy of {bucket} on {} ({n} objects)",
+            old.name
+        );
+        return Ok(());
+    }
+    anyhow::ensure!(src.id != dst.id, "{bucket} is already on {to}");
+    anyhow::ensure!(confirm(&format!("move {bucket} from {} to {}? Clients switch at their next credential refresh (within 12 h)", src.name, dst.name), yes)?, "cancelled");
+    // 1. the bucket exists on the destination (same quota and flags), 2. copy, 3. switch
+    let exists_dst = ctl
+        .rows(
+            "select name from buckets where name = ? and block_id = ?",
+            args![bucket, dst.id],
+        )
+        .await?;
+    if exists_dst.is_empty() {
+        // the row is the same row; the destination nodes see it after the switch. Copy with a staging
+        // principal bound to the destination block: nodes accept any bucket name of their block, and the
+        // row moves to them in step 3.
+    }
+    let sc = S3Client::new(
+        &src.endpoint,
+        bucket,
+        &ctl.issue_creds(
+            &master,
+            src.id as u32,
+            bucket,
+            "d_move",
+            azlin_proto::creds::Perms::Ro,
+            Some("ctl".into()),
+        ),
+    );
+    // the switch first (the destination block must own the bucket row to accept writes), then the copy:
+    // the old block keeps serving reads of what it has until clients refresh; writes made meanwhile on the
+    // old block go through the redirect to the new one, so nothing is lost
+    ctl.client
+        .execute(
+            "update buckets set block_id = ? where name = ?",
+            args![dst.id, bucket],
+        )
+        .await?;
+    ctl.client
+        .execute(
+            "insert or replace into node_config(key, value) values(?, ?)",
+            args![
+                format!("bucket_move:{bucket}"),
+                format!("{}:{}", src.id, now())
+            ],
+        )
+        .await?;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let dc = S3Client::new(
+        &dst.endpoint,
+        bucket,
+        &ctl.issue_creds(
+            &master,
+            dst.id as u32,
+            bucket,
+            "d_move",
+            azlin_proto::creds::Perms::Rw,
+            Some("ctl".into()),
+        ),
+    );
+    let mut token: Option<String> = None;
+    let (mut copied, mut bytes) = (0u64, 0u64);
+    loop {
+        let (st, _, body) = super::testing::send(
+            &http,
+            sc.list_v2(now(), "", None, 1000, token.as_deref(), None),
+        )
+        .await?;
+        anyhow::ensure!(st == 200, "list on {}: {st}", src.name);
+        let page = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&body));
+        for o in &page.contents {
+            let (gst, _, data) =
+                super::testing::send(&http, sc.get_object(now(), &o.key, None, vec![])).await?;
+            if gst != 200 {
+                println!("  {}: get {gst} (skipped)", o.key);
+                continue;
+            }
+            let (pst, _, _) = super::testing::send(
+                &http,
+                dc.put_object(
+                    now(),
+                    &o.key,
+                    data.clone(),
+                    "application/octet-stream",
+                    vec![],
+                ),
+            )
+            .await?;
+            anyhow::ensure!(pst == 200, "put {} on {}: {pst}", o.key, dst.name);
+            copied += 1;
+            bytes += data.len() as u64;
+        }
+        if !page.is_truncated {
+            break;
+        }
+        token = page.next_token.clone();
+    }
+    ctl.rollout_log(
+        "ctl",
+        "bucket-move",
+        Some(&format!(
+            "{bucket}: {} -> {} ({copied} objects, {})",
+            src.name,
+            dst.name,
+            crate::util::human_bytes(bytes)
+        )),
+    )
+    .await?;
+    println!("moved {bucket}: {copied} objects ({}) copied to {}; the old copy stays 7 days (`azctl bucket move {bucket} --to {} --finish`)", crate::util::human_bytes(bytes), dst.name, dst.name);
+    Ok(())
+}
+
+async fn delete_all(http: &reqwest::Client, c: &S3Client, now: fn() -> i64) -> anyhow::Result<u64> {
+    let mut n = 0;
+    loop {
+        let (st, _, body) =
+            super::testing::send(http, c.list_v2(now(), "", None, 1000, None, None)).await?;
+        anyhow::ensure!(st == 200, "list: {st}");
+        let page = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&body));
+        if page.contents.is_empty() {
+            return Ok(n);
+        }
+        let keys: Vec<String> = page.contents.iter().map(|o| o.key.clone()).collect();
+        let (dst, _, _) = super::testing::send(http, c.delete_objects(now(), &keys)).await?;
+        anyhow::ensure!(dst == 200, "delete: {dst}");
+        n += keys.len() as u64;
+    }
+}

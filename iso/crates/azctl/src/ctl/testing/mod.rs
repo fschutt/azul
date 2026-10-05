@@ -4,10 +4,12 @@
 pub mod chaos;
 pub mod dev_helpers;
 pub mod e2e;
+pub mod gui;
 pub mod invariants;
 pub mod kernel;
 pub mod linearizability;
 pub mod load;
+pub mod providers;
 pub mod sim;
 
 use std::time::{Duration, Instant};

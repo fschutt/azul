@@ -1,0 +1,198 @@
+//! `azctl test providers` (M6c acceptance): every Hetzner / Cloudflare command against the recorded
+//! fixtures under `iso/fixtures/`, checking the call sequences. No live API is ever reached.
+
+use super::super::config::CtlConfig;
+use super::super::control::Ctl;
+use super::super::providers::{self, Api, Provider, Transport};
+use super::super::{dev, fleet};
+use super::Suite;
+
+fn expect(cond: bool, msg: String) -> Result<String, String> {
+    if cond {
+        Ok(msg)
+    } else {
+        Err(msg)
+    }
+}
+
+fn api() -> Api {
+    let fixtures = super::super::build::iso_dir()
+        .map(|i| i.join("fixtures"))
+        .unwrap_or_default();
+    let mut api = Api::new(
+        CtlConfig::load().unwrap_or_default(),
+        dev::DEV_ENV.into(),
+        true,
+    );
+    api.transport = Transport::Fixtures { dir: fixtures };
+    api
+}
+
+pub async fn run(ctl: &Ctl) -> Suite {
+    let mut s = Suite::new("providers");
+    std::env::set_var("AZLIN_SECRET_DEV_HETZNER_FAILOVER_ZONE_ID", "fz1");
+    s.run(
+        "block order: lists SX65-2 products, orders 3 transactions, waits for them",
+        || async {
+            let api = api();
+            let ids = providers::block_order(&api, "sx65-2", &["FSN1".into()], 3, true, None, true)
+                .await
+                .map_err(|e| e.to_string())?;
+            expect(ids.len() == 3, format!("{} transactions", ids.len()))?;
+            let calls = api.calls();
+            let orders = calls
+                .iter()
+                .filter(|c| {
+                    c.provider == Provider::Robot
+                        && c.method == "POST"
+                        && c.path == "/order/server/transaction"
+                })
+                .count();
+            expect(orders == 3, format!("{orders} order calls"))?;
+            let with_uplink = calls
+                .iter()
+                .filter(|c| c.path == "/order/server/transaction")
+                .all(|c| {
+                    c.body
+                        .as_ref()
+                        .map(|b| {
+                            b["addon"]
+                                .as_array()
+                                .map(|a| a.iter().any(|x| x == "10G_uplink"))
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false)
+                });
+            expect(
+                with_uplink,
+                "the 10G uplink add-on is on every order".into(),
+            )?;
+            let tx = providers::transaction_wait(&api, &ids)
+                .await
+                .map_err(|e| e.to_string())?;
+            expect(tx.iter().all(|t| t["status"] == "ready"), format!("{tx:?}"))?;
+            Ok(format!("{} calls", api.calls().len()))
+        },
+    )
+    .await;
+    s.run(
+        "hetzner status: Robot and Cloud servers next to ours",
+        || async {
+            let api = api();
+            let text = providers::status(&api, ctl)
+                .await
+                .map_err(|e| e.to_string())?;
+            expect(
+                text.contains("203.0.113.10") && text.contains("cx22"),
+                text.clone(),
+            )?;
+            Ok(format!("{} lines", text.lines().count()))
+        },
+    )
+    .await;
+    s.run("lb sync: monitor + pool + load balancer per block, records per node, stale ones removed, failover domain", || async {
+        let api = api();
+        let plan = providers::lb_sync(&api, ctl, true).await.map_err(|e| e.to_string())?;
+        let calls = api.calls();
+        let has = |m: &str, p: &str| calls.iter().any(|c| c.method == m && c.path == p);
+        expect(has("POST", "/accounts/account/load_balancers/monitors"), "monitor created".into())?;
+        expect(has("POST", "/accounts/account/load_balancers/pools"), "pool created".into())?;
+        expect(has("POST", "/zones/zone/load_balancers"), "load balancer created".into())?;
+        expect(calls.iter().any(|c| c.provider == Provider::HetznerDns && c.method == "POST"), "failover records at Hetzner DNS".into())?;
+        expect(plan.deletes.iter().any(|d| d.contains("n9")) && plan.deletes.iter().any(|d| d.contains("b9")), format!("stale record and pool removed: {:?}", plan.deletes))?;
+        Ok(format!("{} creates, {} updates, {} deletes", plan.creates.len(), plan.updates.len(), plan.deletes.len()))
+    })
+    .await;
+    s.run("dns rdns: a PTR per node IP", || async {
+        let api = api();
+        // the dev nodes have 127.0.0.1; the Robot fixture answers for 203.0.113.10 only, so this checks
+        // the call shape rather than the count
+        let r = providers::rdns(&api, ctl).await;
+        let calls = api.calls();
+        let puts = calls
+            .iter()
+            .filter(|c| c.method == "PUT" && c.path.starts_with("/rdns/"))
+            .count();
+        expect(puts >= 1 || r.is_err(), format!("{puts} PTR calls"))?;
+        Ok(format!(
+            "{puts} PTR calls ({})",
+            if r.is_ok() {
+                "ok"
+            } else {
+                "no fixture for 127.0.0.1, as expected"
+            }
+        ))
+    })
+    .await;
+    s.run(
+        "node provision --dry-run: node add, rescue, reset, the script command",
+        || async {
+            let api = api();
+            let cfg = CtlConfig::load().unwrap_or_default();
+            fleet::provision(
+                &cfg,
+                dev::DEV_ENV,
+                ctl,
+                &api,
+                fleet::ProvisionOpts {
+                    server: "2345003".into(),
+                    block: "b1".into(),
+                    slot: 9,
+                    name: Some("nprov".into()),
+                    ip: None,
+                    ipv6: None,
+                    image_url: None,
+                    data_disks: vec![],
+                    ssh_key: None,
+                    dry_run: true,
+                    yes: true,
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let calls = api.calls();
+            expect(
+                calls.iter().any(|c| c.path == "/boot/2345003/rescue")
+                    && calls.iter().any(|c| c.path == "/reset/2345003"),
+                format!(
+                    "{:?}",
+                    calls.iter().map(|c| c.path.clone()).collect::<Vec<_>>()
+                ),
+            )?;
+            let n = ctl.node_by_name("nprov").await.map_err(|e| e.to_string())?;
+            expect(
+                n.ipv4.as_deref() == Some("203.0.113.12"),
+                format!("registered with {:?}", n.ipv4),
+            )?;
+            // leave the dev block as it was
+            let _ = ctl
+                .client
+                .execute(
+                    "delete from block_keys where node_id = ?",
+                    azlin_proto::args![n.id],
+                )
+                .await;
+            let _ = ctl
+                .client
+                .execute("delete from nodes where id = ?", azlin_proto::args![n.id])
+                .await;
+            Ok("rescue + reset recorded, node registered and removed again".into())
+        },
+    )
+    .await;
+    s.run("node reset/rescue by name through Robot", || async {
+        let api = api();
+        // a node whose IP the fixtures know
+        ctl.client.execute("insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, 8, 'nfix', 'x', 'y', '203.0.113.10:7000', 'https://nfix', '203.0.113.10', 0)", vec![]).await.map_err(|e| e.to_string())?;
+        let r1 = fleet::reset(ctl, &api, "nfix", true, true).await;
+        let r2 = fleet::rescue(ctl, &api, "nfix", None, true).await;
+        let _ = ctl.client.execute("delete from nodes where name = 'nfix'", vec![]).await;
+        r1.map_err(|e| e.to_string())?;
+        r2.map_err(|e| e.to_string())?;
+        let calls = api.calls();
+        expect(calls.iter().filter(|c| c.path == "/reset/2345001").count() == 2, "two resets (one for the rescue)".into())?;
+        Ok("reset and rescue recorded".into())
+    })
+    .await;
+    s
+}

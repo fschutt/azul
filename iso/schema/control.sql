@@ -98,6 +98,12 @@ create table if not exists event_archives (     -- the brotli NDJSON archives of
   block_id integer not null, day text not null, object_key text primary key, bytes integer not null,
   events integer not null);
 create index if not exists event_archives_day on event_archives(block_id, day);
+create table if not exists cold_bundles (        -- D58: daily bundles of cold pieces sent to the archive
+  block_id integer not null, day text not null, object_key text primary key, target text not null,
+  bytes integer not null, pieces integer not null, exported_until integer not null,
+  created_at integer not null, uploaded_at integer);
+create table if not exists cold_bundle_bodies ( -- staging until the upload is confirmed (then deleted)
+  object_key text primary key, body blob not null, index_json blob not null);
 create table if not exists pages (               -- the watcher's pages (§7.8): one open page per block and kind
   id integer primary key, block_id integer not null, kind text not null, message text not null,
   sent_at integer not null, resolved_at integer, delivered integer not null default 0);

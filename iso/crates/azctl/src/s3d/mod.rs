@@ -2,6 +2,7 @@
 //! cluster RPC, the S3 server and the admin server.
 
 pub mod cluster;
+pub mod coldexport;
 pub mod compaction;
 pub mod control;
 pub mod datapath;
@@ -727,6 +728,11 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         max_age,
     ));
     control.start().await;
+    // the admin port answers 503 "waiting for the control plane" meanwhile, so a booted node is visible
+    let bind_ip = cfg.bind.clone().unwrap_or_else(|| "0.0.0.0".into());
+    let admin_listener =
+        tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.admin)).await?;
+    let waiting = tokio::spawn(status::serve_waiting(admin_listener, dirs.len()));
     for i in 0..600 {
         if control.is_loaded() && control.get().my_node.is_some() {
             break;
@@ -740,6 +746,11 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         control.is_loaded() && control.get().my_node.is_some(),
         "control plane never answered: is node {node_id} registered?"
     );
+    waiting.abort();
+    let admin_listener = match waiting.await {
+        Ok(l) => l,
+        Err(_) => tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.admin)).await?,
+    };
 
     // store
     let store = Arc::new(Store::open(&dirs, a.max_volume_bytes)?);
@@ -755,12 +766,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let client_tls = cluster::tls::client_config(cert, key, pins.clone())
         .map_err(|e| anyhow::anyhow!("tls client: {e}"))?;
     let cluster_client = Arc::new(ClusterClient::new(control.clone(), Some(client_tls)));
-    let bind_ip = cfg.bind.clone().unwrap_or_else(|| "0.0.0.0".into());
     let cluster_listener =
         cluster::bind(format!("{bind_ip}:{}", cfg.ports.cluster).parse()?).await?;
     let s3_listener = tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.s3)).await?;
-    let admin_listener =
-        tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.admin)).await?;
     let s3_addr = s3_listener.local_addr()?;
 
     // raft
@@ -834,6 +842,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(status::heartbeat_loop(node.clone()));
     tokio::spawn(repair::retention_loop(node.clone()));
     tokio::spawn(compaction::compaction_loop(node.clone()));
+    tokio::spawn(coldexport::export_loop(node.clone()));
     Ok(node)
 }
 

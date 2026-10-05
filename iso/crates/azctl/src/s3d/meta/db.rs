@@ -755,6 +755,34 @@ impl MetaDb {
         Ok(out)
     }
 
+    /// Cold tombstones of a bucket deleted after `since`, with their chunks (the cold exporter, D58).
+    pub fn cold_tombstones(
+        &self,
+        bucket: &str,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<(String, String, u64, Vec<ChunkRef>)>> {
+        let mut st = self.conn.prepare(
+            "select key, version, chunks from objects where bucket=?1 and cold=1 and deleted_at is not null and deleted_at > ?2 order by deleted_at limit ?3",
+        )?;
+        let rows: Vec<(String, i64, Vec<u8>)> = st
+            .query_map(params![bucket, since, limit as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut out = Vec::new();
+        for (key, version, blob) in rows {
+            let mut chunks = Vec::new();
+            for id in dec::<Vec<[u8; 16]>>(&blob)? {
+                if let Some(c) = self.chunk(&id)? {
+                    chunks.push(c);
+                }
+            }
+            out.push((bucket.to_string(), key, version as u64, chunks));
+        }
+        Ok(out)
+    }
+
     fn chunk_has_live_ref(&self, id: &[u8; 16]) -> Result<bool> {
         // Scan live objects referencing this chunk; rare path (cold mover), so a scan of blobs is fine.
         let mut st = self

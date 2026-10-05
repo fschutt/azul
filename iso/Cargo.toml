@@ -77,6 +77,7 @@ clap = { version = "4.5", features = ["derive", "env"] }
 httpdate = "1"
 log = "0.4"
 brotli = "8"
+age = { version = "=0.12.1", default-features = false, features = ["armor"] }
 qrcode = { version = "0.14", default-features = false }
 roxmltree = "0.20"
 tempfile = "3"
