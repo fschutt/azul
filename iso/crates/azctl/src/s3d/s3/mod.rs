@@ -831,6 +831,85 @@ impl S3 for AzlinS3 {
         self.done(&cx, r)
     }
 
+    /// ListObjects (v1): what rclone's "Other" provider and older SDKs send. `marker` is `start-after`;
+    /// `NextMarker` is the last key of a truncated page (with a delimiter, the last entry or prefix).
+    async fn list_objects(
+        &self,
+        req: S3Request<ListObjectsInput>,
+    ) -> S3Result<S3Response<ListObjectsOutput>> {
+        let cx = self.ctx(&req, "ListObjects")?;
+        let r = async {
+            let input = req.input;
+            let max_keys = input.max_keys.unwrap_or(1000).clamp(0, 1000);
+            let prefix = input.prefix.clone().unwrap_or_default();
+            let page = if max_keys == 0 {
+                azlin_proto::raft::ListPage::default()
+            } else {
+                self.node
+                    .meta_list(
+                        &input.bucket,
+                        &prefix,
+                        input.delimiter.as_deref(),
+                        input.marker.as_deref(),
+                        max_keys as u32,
+                    )
+                    .await
+                    .map_err(|e| self.node_err(&cx, e))?
+            };
+            let url_encode = input
+                .encoding_type
+                .as_ref()
+                .map(|e| e.as_str() == "url")
+                .unwrap_or(false);
+            let enc = |s: &str| {
+                if url_encode {
+                    azlin_proto::sigv4::uri_encode(s, false)
+                } else {
+                    s.to_string()
+                }
+            };
+            let contents: Vec<Object> = page
+                .entries
+                .iter()
+                .map(|e| Object {
+                    key: Some(enc(&e.key)),
+                    size: Some(e.size as i64),
+                    e_tag: Some(etag_header(&e.etag)),
+                    last_modified: Some(ts(e.last_modified)),
+                    storage_class: Some(ObjectStorageClass::from_static(
+                        ObjectStorageClass::STANDARD,
+                    )),
+                    ..Default::default()
+                })
+                .collect();
+            let common: Vec<CommonPrefix> = page
+                .common_prefixes
+                .iter()
+                .map(|p| CommonPrefix {
+                    prefix: Some(enc(p)),
+                })
+                .collect();
+            Ok(S3Response::new(ListObjectsOutput {
+                name: Some(input.bucket),
+                prefix: Some(enc(&prefix)),
+                delimiter: input.delimiter.clone(),
+                max_keys: Some(max_keys),
+                is_truncated: Some(page.is_truncated),
+                marker: Some(input.marker.clone().unwrap_or_default()),
+                next_marker: page
+                    .is_truncated
+                    .then(|| page.next_token.clone().map(|k| enc(&k)))
+                    .flatten(),
+                contents: (!contents.is_empty()).then_some(contents),
+                common_prefixes: (!common.is_empty()).then_some(common),
+                encoding_type: input.encoding_type,
+                ..Default::default()
+            }))
+        }
+        .await;
+        self.done(&cx, r)
+    }
+
     async fn list_buckets(
         &self,
         req: S3Request<ListBucketsInput>,

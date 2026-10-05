@@ -113,7 +113,7 @@ pub fn summary(suites: &[Suite]) -> i32 {
         println!("result: FAILED ({failed} checks)");
         for s in suites {
             for c in s.checks.iter().filter(|c| !c.ok) {
-                println!("  {} / {}: {}", s.name, c.name, truncate(&c.detail, 200));
+                println!("  {} / {}: {}", s.name, c.name, truncate(&c.detail, 600));
             }
         }
         1

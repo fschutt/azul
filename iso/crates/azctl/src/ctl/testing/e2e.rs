@@ -1346,14 +1346,10 @@ pub async fn aws_cli(t: &Target) -> Suite {
         let t = t.clone();
         async move {
             let o = tokio::process::Command::new("aws")
-                .args([
-                    "--endpoint-url",
-                    &t.endpoint,
-                    "--region",
-                    "us-east-1",
-                    "--no-cli-pager",
-                ])
+                .args(["--endpoint-url", &t.endpoint, "--region", "us-east-1"])
                 .args(&args)
+                // v1 has no --no-cli-pager; the variable works for both
+                .env("AWS_PAGER", "")
                 .env("AWS_ACCESS_KEY_ID", &t.client.access_key_id)
                 .env("AWS_SECRET_ACCESS_KEY", &t.client.secret_access_key)
                 .env(
@@ -1522,6 +1518,8 @@ pub async fn rclone(t: &Target) -> Suite {
                 )
                 .env("RCLONE_CONFIG_AZ_FORCE_PATH_STYLE", "true")
                 .env("RCLONE_CONFIG_AZ_REGION", "us-east-1")
+                // rclone's AWS SDK cannot load a custom bundle through its own transport
+                .env_remove("AWS_CA_BUNDLE")
                 .output()
                 .await
                 .map_err(|e| e.to_string())?;

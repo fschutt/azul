@@ -323,6 +323,23 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    // a previous environment's database and node directories (after `dev down` without --wipe)
+    // would clash with the fresh block row; the dev state is throwaway, so start clean
+    if dir.join("sqld").exists() || dir.join("nodes").exists() {
+        println!(
+            "wiping the previous environment's state in {}",
+            dir.display()
+        );
+        for sub in ["sqld", "nodes", "token", "lb", "config"] {
+            let _ = std::fs::remove_dir_all(dir.join(sub));
+        }
+        for f in std::fs::read_dir(&dir)?.flatten() {
+            let name = f.file_name().to_string_lossy().to_string();
+            if name.ends_with(".log") || name.ends_with(".pid") || name.ends_with(".jwt") {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+    }
     dev_secret_env(&dir);
     let (k, m) = control::parse_layout(&opts.layout)?;
     let n = if opts.nodes == 0 { k + m } else { opts.nodes };
