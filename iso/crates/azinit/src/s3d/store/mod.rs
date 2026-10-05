@@ -8,8 +8,8 @@ pub mod writer;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 use azlin_proto::raft::Locator;
 use bytes::Bytes;
@@ -21,6 +21,8 @@ use writer::DiskWriter;
 /// Volumes rotate at 4 GiB (§4.5); tests use smaller.
 pub const DEFAULT_MAX_VOLUME: u64 = 4 * 1024 * 1024 * 1024;
 const READ_THREADS_PER_DISK: usize = 16;
+/// Present in a disk's directory while its pieces move elsewhere (§7.14); survives restarts.
+pub const EVACUATING_MARKER: &str = "EVACUATING";
 
 pub struct Disk {
     pub label: String,
@@ -30,12 +32,48 @@ pub struct Disk {
     /// Garbage bytes in volumes of this disk from writes that never committed (D30), plus what the
     /// state machine reports for this slot. Persisted in `garbage.json`.
     garbage: Mutex<HashMap<u32, u64>>,
-    pub failed: std::sync::atomic::AtomicBool,
+    pub failed: AtomicBool,
+    /// No new pieces land here; `disks::evacuate` moves the existing ones away (§7.14).
+    pub evacuating: AtomicBool,
+}
+
+impl Disk {
+    pub fn open(dir: &Path, max_volume_bytes: u64, faults: Arc<Faults>) -> io::Result<Disk> {
+        std::fs::create_dir_all(dir)?;
+        let label = dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "disk".into());
+        let writer = DiskWriter::spawn(label.clone(), dir.to_path_buf(), max_volume_bytes, faults)?;
+        let garbage = std::fs::read(dir.join("garbage.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Ok(Disk {
+            label,
+            dir: dir.to_path_buf(),
+            writer,
+            reads: Arc::new(Semaphore::new(READ_THREADS_PER_DISK)),
+            garbage: Mutex::new(garbage),
+            failed: AtomicBool::new(false),
+            evacuating: AtomicBool::new(dir.join(EVACUATING_MARKER).exists()),
+        })
+    }
+
+    pub fn writable(&self) -> bool {
+        !self.failed.load(Ordering::Relaxed) && !self.evacuating.load(Ordering::Relaxed)
+    }
+
+    /// `(used, total)` of this disk's filesystem.
+    pub fn usage(&self) -> (u64, u64) {
+        fs_usage(&self.dir)
+    }
 }
 
 pub struct Store {
-    pub disks: Vec<Arc<Disk>>,
+    disks: RwLock<Vec<Arc<Disk>>>,
     pub faults: Arc<Faults>,
+    max_volume_bytes: u64,
     next_disk: AtomicUsize,
     pub bytes_written: AtomicU64,
     pub bytes_read: AtomicU64,
@@ -62,52 +100,148 @@ impl Store {
     /// Opens every data directory as a disk; its label is the directory's file name (`azlin-data0`).
     pub fn open(dirs: &[PathBuf], max_volume_bytes: u64) -> io::Result<Store> {
         let faults = Arc::new(Faults::default());
-        let mut disks = Vec::new();
-        for dir in dirs {
-            std::fs::create_dir_all(dir)?;
-            let label = dir
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "disk".into());
-            let writer =
-                DiskWriter::spawn(label.clone(), dir.clone(), max_volume_bytes, faults.clone())?;
-            let garbage = std::fs::read(dir.join("garbage.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .unwrap_or_default();
-            disks.push(Arc::new(Disk {
-                label,
-                dir: dir.clone(),
-                writer,
-                reads: Arc::new(Semaphore::new(READ_THREADS_PER_DISK)),
-                garbage: Mutex::new(garbage),
-                failed: std::sync::atomic::AtomicBool::new(false),
-            }));
-        }
+        let disks = dirs
+            .iter()
+            .map(|dir| Disk::open(dir, max_volume_bytes, faults.clone()).map(Arc::new))
+            .collect::<io::Result<Vec<_>>>()?;
         if disks.is_empty() {
             return Err(io::Error::new(io::ErrorKind::NotFound, "no data disks"));
         }
         Ok(Store {
-            disks,
+            disks: RwLock::new(disks),
             faults,
+            max_volume_bytes,
             next_disk: AtomicUsize::new(0),
             bytes_written: AtomicU64::new(0),
             bytes_read: AtomicU64::new(0),
         })
     }
 
-    pub fn disk(&self, label: &str) -> Option<&Arc<Disk>> {
-        self.disks.iter().find(|d| d.label == label)
+    /// The disks in label order (a snapshot: `add_disk` / `remove_disk` change the list at runtime).
+    pub fn disks(&self) -> Vec<Arc<Disk>> {
+        self.disks.read().expect("lock").clone()
     }
 
-    /// Round-robin over disks that are not failed, skipping ones the fault hooks have removed.
-    fn pick_disk(&self) -> Result<&Arc<Disk>, StoreError> {
-        let n = self.disks.len();
+    /// Opens a directory that appeared after start (a hot-added disk, §7.14).
+    pub fn add_disk(&self, dir: &Path) -> io::Result<String> {
+        let disk = Disk::open(dir, self.max_volume_bytes, self.faults.clone())?;
+        let label = disk.label.clone();
+        let mut disks = self.disks.write().expect("lock");
+        if disks.iter().any(|d| d.label == label) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{label} is already open"),
+            ));
+        }
+        disks.push(Arc::new(disk));
+        disks.sort_by(|a, b| a.label.cmp(&b.label));
+        Ok(label)
+    }
+
+    /// Looks next to the known disks for `azlin-data*` directories that are not open yet and opens them.
+    pub fn rescan(&self) -> Vec<String> {
+        let roots: Vec<PathBuf> = self
+            .disks()
+            .iter()
+            .filter_map(|d| d.dir.parent().map(Path::to_path_buf))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let known: Vec<String> = self.disks().iter().map(|d| d.label.clone()).collect();
+        let mut added = Vec::new();
+        for root in roots {
+            let Ok(rd) = std::fs::read_dir(&root) else {
+                continue;
+            };
+            let mut dirs: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .map(|n| n.to_string_lossy().starts_with("azlin-data"))
+                            .unwrap_or(false)
+                })
+                .collect();
+            dirs.sort();
+            for dir in dirs {
+                let label = dir.file_name().map(|n| n.to_string_lossy().to_string());
+                if label.as_ref().map(|l| known.contains(l)).unwrap_or(true) {
+                    continue;
+                }
+                match self.add_disk(&dir) {
+                    Ok(l) => added.push(l),
+                    Err(e) => log::warn!("rescan: {}: {e}", dir.display()),
+                }
+            }
+        }
+        added
+    }
+
+    /// Forgets a disk (after its evacuation): no reads or writes go there any more.
+    pub fn remove_disk(&self, label: &str) -> bool {
+        let mut disks = self.disks.write().expect("lock");
+        let before = disks.len();
+        disks.retain(|d| d.label != label);
+        disks.len() != before
+    }
+
+    pub fn set_evacuating(&self, label: &str, on: bool) -> Result<(), StoreError> {
+        let d = self
+            .disk(label)
+            .ok_or_else(|| StoreError::UnknownDisk(label.into()))?;
+        d.evacuating.store(on, Ordering::Relaxed);
+        let marker = d.dir.join(EVACUATING_MARKER);
+        if on {
+            std::fs::write(&marker, b"")?;
+        } else {
+            let _ = std::fs::remove_file(&marker);
+        }
+        Ok(())
+    }
+
+    pub fn disk(&self, label: &str) -> Option<Arc<Disk>> {
+        self.disks
+            .read()
+            .expect("lock")
+            .iter()
+            .find(|d| d.label == label)
+            .cloned()
+    }
+
+    /// Round-robin over disks that are neither failed nor evacuating.
+    fn pick_disk(&self) -> Result<Arc<Disk>, StoreError> {
+        let disks = self.disks.read().expect("lock");
+        let n = disks.len();
+        if n == 0 {
+            return Err(StoreError::NoDisk);
+        }
         let start = self.next_disk.fetch_add(1, Ordering::Relaxed);
         (0..n)
-            .map(|i| &self.disks[(start + i) % n])
-            .find(|d| !d.failed.load(Ordering::Relaxed))
+            .map(|i| &disks[(start + i) % n])
+            .find(|d| d.writable())
+            .cloned()
             .ok_or(StoreError::NoDisk)
+    }
+
+    /// Appends one piece on the named disk (the rebalancer's targeted write).
+    pub async fn put_piece_on(
+        &self,
+        label: &str,
+        chunk_id: [u8; 16],
+        data: Bytes,
+        cold: bool,
+    ) -> Result<Locator, StoreError> {
+        let disk = self
+            .disk(label)
+            .ok_or_else(|| StoreError::UnknownDisk(label.into()))?;
+        if !disk.writable() {
+            return Err(StoreError::NoDisk);
+        }
+        let loc = disk.writer.write(chunk_id, data.clone(), cold).await?;
+        self.bytes_written
+            .fetch_add(data.len() as u64, Ordering::Relaxed);
+        Ok(loc)
     }
 
     /// Appends one piece, fsynced, and returns where it landed. A disk whose write fails is marked failed
@@ -119,7 +253,8 @@ impl Store {
         cold: bool,
     ) -> Result<Locator, StoreError> {
         let mut last = None;
-        for _ in 0..self.disks.len() {
+        let n = self.disks.read().expect("lock").len();
+        for _ in 0..n {
             let disk = self.pick_disk()?;
             match disk.writer.write(chunk_id, data.clone(), cold).await {
                 Ok(loc) => {
@@ -146,8 +281,7 @@ impl Store {
     pub async fn get_piece(&self, loc: &Locator) -> Result<Bytes, StoreError> {
         let disk = self
             .disk(&loc.disk)
-            .ok_or_else(|| StoreError::UnknownDisk(loc.disk.clone()))?
-            .clone();
+            .ok_or_else(|| StoreError::UnknownDisk(loc.disk.clone()))?;
         if let Some(e) = self.faults.read_error(&disk.label) {
             return Err(StoreError::Io(e));
         }
@@ -216,7 +350,7 @@ impl Store {
     }
 
     pub fn garbage_bytes(&self) -> u64 {
-        self.disks
+        self.disks()
             .iter()
             .map(|d| d.garbage.lock().expect("lock").values().sum::<u64>())
             .sum()
@@ -226,7 +360,7 @@ impl Store {
     pub fn usage(&self) -> (u64, u64) {
         let mut used = 0;
         let mut total = 0;
-        for d in &self.disks {
+        for d in self.disks() {
             let (u, t) = fs_usage(&d.dir);
             used += u;
             total += t;
@@ -235,7 +369,7 @@ impl Store {
     }
 
     pub fn failed_disks(&self) -> Vec<String> {
-        self.disks
+        self.disks()
             .iter()
             .filter(|d| d.failed.load(Ordering::Relaxed))
             .map(|d| d.label.clone())

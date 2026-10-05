@@ -22,6 +22,20 @@ fn default_backend() -> String {
     "local".into()
 }
 
+/// A place where servers stand (§7.14): a Hetzner location or our own rack. Placement of new buckets
+/// prefers sites by `weight`; `draining` sites take no new buckets and `site drain --move` empties them.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Site {
+    pub name: String,
+    pub provider: String,
+    pub location: Option<String>,
+    pub target: String,
+    pub weight: i64,
+    pub draining: bool,
+    pub notes: Option<String>,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Node {
     pub id: i64,
@@ -40,6 +54,11 @@ pub struct Node {
     pub ipv4: Option<String>,
     #[serde(default)]
     pub ipv6: Option<String>,
+    /// §7.14: the site (a `sites` row) and the image target of this server.
+    #[serde(default)]
+    pub site: Option<String>,
+    #[serde(default)]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -494,6 +513,23 @@ pub mod rows {
             created_at: r.i64("created_at"),
             ipv4: r.opt_str("ipv4"),
             ipv6: r.opt_str("ipv6"),
+            site: r.opt_str("site"),
+            target: r.opt_str("target"),
+        }
+    }
+
+    pub fn row_site(r: Row<'_>) -> Site {
+        Site {
+            name: r.str("name"),
+            provider: r
+                .opt_str("provider")
+                .unwrap_or_else(|| "hetzner-robot".into()),
+            location: r.opt_str("location"),
+            target: r.opt_str("target").unwrap_or_else(|| "sx65".into()),
+            weight: r.opt_i64("weight").unwrap_or(100),
+            draining: r.bool("draining"),
+            notes: r.opt_str("notes"),
+            created_at: r.i64("created_at"),
         }
     }
 

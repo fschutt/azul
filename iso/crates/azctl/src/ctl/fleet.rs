@@ -4,6 +4,7 @@
 use std::process::Command;
 
 use azlin_proto::args;
+use azlin_proto::control::Block;
 use azlin_proto::node_toml::{Dev, Ports};
 use azlin_proto::s3req::S3Client;
 
@@ -25,8 +26,190 @@ pub struct ProvisionOpts {
     pub image_url: Option<String>,
     pub data_disks: Vec<String>,
     pub ssh_key: Option<String>,
+    /// §7.14: the site the server stands at (its `target` is the default image) and an explicit image.
+    pub site: Option<String>,
+    pub target: Option<String>,
     pub dry_run: bool,
     pub yes: bool,
+}
+
+/// The server behind `--cloud` (created) or a Robot number (looked up), with its IPv4.
+pub async fn resolve_server(
+    api: &Api,
+    server: &str,
+    cloud: Option<&str>,
+    location: &str,
+    ip: Option<String>,
+) -> anyhow::Result<(Server, String)> {
+    match cloud {
+        Some(t) => {
+            let s = providers::cloud_create(api, server, t, location, "ubuntu-24.04", "").await?;
+            let id = s["server"]["id"]
+                .as_i64()
+                .ok_or_else(|| anyhow::anyhow!("cloud create: no server id in the answer"))?;
+            let ip = ip
+                .or_else(|| {
+                    s["server"]["public_net"]["ipv4"]["ip"]
+                        .as_str()
+                        .map(String::from)
+                })
+                .ok_or_else(|| {
+                    anyhow::anyhow!("cloud create: no IPv4 in the answer (pass --ip)")
+                })?;
+            Ok((Server::Cloud(id), ip))
+        }
+        None => {
+            let servers = providers::robot_servers(api).await.unwrap_or_default();
+            let ip = ip
+                .or_else(|| {
+                    servers
+                        .iter()
+                        .find(|s| s["server_number"] == server.parse::<i64>().unwrap_or(-1))
+                        .and_then(|s| s["server_ip"].as_str().map(String::from))
+                })
+                .ok_or_else(|| anyhow::anyhow!("no IP for server {server} (pass --ip)"))?;
+            Ok((Server::Robot(server.to_string()), ip))
+        }
+    }
+}
+
+/// Hetzner's static /32 setup for the node's primary interface.
+pub fn hetzner_net(ip: &str, ipv6: Option<&str>) -> azlin_proto::node_toml::Net {
+    azlin_proto::node_toml::Net {
+        iface: "eth0".into(),
+        dhcp: false,
+        addr: vec![format!("{ip}/32")]
+            .into_iter()
+            .chain(ipv6.iter().map(|v| format!("{v}/64")))
+            .collect(),
+        gateway4: Some(gateway_of(ip)),
+        gateway6: ipv6.map(|_| "fe80::1".into()),
+    }
+}
+
+pub fn image_for(server: &Server) -> &'static str {
+    match server {
+        Server::Robot(_) => "sx65",
+        Server::Cloud(_) => "cloud-x86",
+    }
+}
+
+pub fn default_disks(server: &Server) -> Vec<String> {
+    let d: &[&str] = match server {
+        Server::Robot(_) => &["/dev/sdb", "/dev/sdc", "/dev/sdd"],
+        Server::Cloud(_) => &["/dev/sdb"],
+    };
+    d.iter().map(|x| x.to_string()).collect()
+}
+
+/// The newest published image of `target` (`release publish` records one URL per artifact); the first
+/// server of a fleet has no block serving releases yet, so `--image-url` can point anywhere.
+pub async fn image_url_for(
+    ctl: &Ctl,
+    block: &Block,
+    target: &str,
+    explicit: Option<String>,
+) -> String {
+    if let Some(u) = explicit {
+        return u;
+    }
+    ctl.rows(
+        "select url from releases where target = ? order by created_at desc limit 1",
+        args![format!("{target}.img")],
+    )
+    .await
+    .ok()
+    .and_then(|r| r.first().and_then(|x| x.get("url").cloned()))
+    .unwrap_or_else(|| format!("{}/azlin-releases/current/{target}.img.zst", block.endpoint))
+}
+
+/// Runs `image/provision-rescue.sh` on the rescue system: the image onto the boot disk, node.toml into
+/// the ESP, XFS on the data disks (kept when `keep_data` and they already carry `azlin-data*` labels).
+pub fn flash(
+    ip: &str,
+    image_url: &str,
+    toml_path: &std::path::Path,
+    disks: &[String],
+    keep_data: bool,
+    password: &str,
+    dry_run: bool,
+) -> anyhow::Result<()> {
+    let script = super::build::iso_dir()?
+        .join("image")
+        .join("provision-rescue.sh");
+    let keep = if keep_data { "KEEP_DATA=1 " } else { "" };
+    let cmd = format!(
+        "ssh -o StrictHostKeyChecking=no root@{ip} '{keep}bash -s' < {} -- {image_url} /dev/stdin {}",
+        script.display(),
+        disks.join(" ")
+    );
+    if dry_run {
+        println!(
+            "[dry-run] wait for the rescue system (password {}), then:\n  scp {} root@{ip}:/tmp/node.toml\n  {cmd}",
+            if password.is_empty() { "<one-time>" } else { "<set>" },
+            toml_path.display()
+        );
+        return Ok(());
+    }
+    println!("waiting for the rescue system on {ip} ...");
+    wait_ssh(ip, 600)?;
+    let st = Command::new("scp")
+        .args(["-o", "StrictHostKeyChecking=no"])
+        .arg(toml_path)
+        .arg(format!("root@{ip}:/tmp/node.toml"))
+        .status()?;
+    anyhow::ensure!(st.success(), "scp node.toml failed");
+    let st = Command::new("ssh")
+        .args([
+            "-o",
+            "StrictHostKeyChecking=no",
+            &format!("root@{ip}"),
+            &format!("{keep}bash"),
+            "-s",
+            "--",
+            image_url,
+            "/tmp/node.toml",
+        ])
+        .args(disks)
+        .stdin(std::fs::File::open(&script)?)
+        .status()?;
+    anyhow::ensure!(st.success(), "provisioning script failed");
+    Ok(())
+}
+
+pub async fn wait_health(http: &reqwest::Client, base: &str, secs: u64) -> anyhow::Result<()> {
+    for _ in 0..secs / 5 {
+        if let Ok(r) = http.get(format!("{base}/health")).send().await {
+            if r.status().is_success() {
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
+    anyhow::bail!(
+        "{base} did not become healthy within {} minutes; `azctl node rescue` for a look",
+        secs / 60
+    )
+}
+
+/// Cancels the Robot server with this IP at the next possible date (after a confirmation).
+pub async fn cancel_by_ip(api: &Api, ip: &str, yes: bool) -> anyhow::Result<()> {
+    let Some(server) = providers::robot_servers(api)
+        .await?
+        .into_iter()
+        .find(|s| s["server_ip"].as_str() == Some(ip))
+        .and_then(|s| s["server_number"].as_i64())
+    else {
+        println!("no Robot server with IP {ip}; nothing cancelled");
+        return Ok(());
+    };
+    if confirm(
+        &format!("cancel the old server #{server} at the next possible date?"),
+        yes,
+    )? {
+        providers::cancel_server(api, &server.to_string(), "now").await?;
+    }
+    Ok(())
 }
 
 /// A server at Hetzner: dedicated (Robot, by server number) or Cloud (by id).
@@ -67,7 +250,11 @@ async fn find_server(api: &Api, ip: &str) -> anyhow::Result<Server> {
 }
 
 /// Boots a server into the rescue system (Cloud: enable + reset in one go); the one-time password, if any.
-async fn boot_rescue(api: &Api, server: &Server, ssh_key: Option<&str>) -> anyhow::Result<String> {
+pub async fn boot_rescue(
+    api: &Api,
+    server: &Server,
+    ssh_key: Option<&str>,
+) -> anyhow::Result<String> {
     match server {
         Server::Robot(n) => {
             let pw = providers::rescue(api, n, ssh_key).await?;
@@ -113,50 +300,25 @@ pub async fn provision(
         ),
     };
     anyhow::ensure!(o.dry_run || confirm(&what, o.yes)?, "cancelled");
-    let (server, ip) = match &o.cloud {
-        Some(t) => {
-            let s =
-                providers::cloud_create(api, &o.server, t, &o.location, "ubuntu-24.04", "").await?;
-            let id = s["server"]["id"]
-                .as_i64()
-                .ok_or_else(|| anyhow::anyhow!("cloud create: no server id in the answer"))?;
-            let ip =
-                o.ip.clone()
-                    .or_else(|| {
-                        s["server"]["public_net"]["ipv4"]["ip"]
-                            .as_str()
-                            .map(String::from)
-                    })
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("cloud create: no IPv4 in the answer (pass --ip)")
-                    })?;
-            (Server::Cloud(id), ip)
-        }
-        None => {
-            let servers = providers::robot_servers(api).await.unwrap_or_default();
-            let ip =
-                o.ip.clone()
-                    .or_else(|| {
-                        servers
-                            .iter()
-                            .find(|s| s["server_number"] == o.server.parse::<i64>().unwrap_or(-1))
-                            .and_then(|s| s["server_ip"].as_str().map(String::from))
-                    })
-                    .ok_or_else(|| anyhow::anyhow!("no IP for server {} (pass --ip)", o.server))?;
-            (Server::Robot(o.server.clone()), ip)
-        }
+    let (server, ip) = resolve_server(
+        api,
+        &o.server,
+        o.cloud.as_deref(),
+        &o.location,
+        o.ip.clone(),
+    )
+    .await?;
+    let site = match &o.site {
+        Some(name) => Some(super::sites::site_by_name(ctl, name).await?),
+        None => None,
     };
+    let target = o
+        .target
+        .clone()
+        .or_else(|| site.as_ref().map(|s| s.target.clone()))
+        .unwrap_or_else(|| image_for(&server).to_string());
     let box_key = ctl.block_key(&block.name)?;
-    let net = azlin_proto::node_toml::Net {
-        iface: "eth0".into(),
-        dhcp: false,
-        addr: vec![format!("{ip}/32")]
-            .into_iter()
-            .chain(o.ipv6.iter().map(|v| format!("{v}/64")))
-            .collect(),
-        gateway4: Some(gateway_of(&ip)),
-        gateway6: o.ipv6.as_ref().map(|_| "fe80::1".into()),
-    };
+    let net = hetzner_net(&ip, o.ipv6.as_deref());
     let (node, mut toml) = ctl
         .node_add(
             &block,
@@ -176,6 +338,12 @@ pub async fn provision(
         .await?;
     toml.net = vec![net];
     toml.dns = vec!["185.12.64.1".into(), "185.12.64.2".into()];
+    ctl.client
+        .execute(
+            "update nodes set site = ?, target = ? where id = ?",
+            args![o.site.clone(), target.clone(), node.id],
+        )
+        .await?;
     let toml_path = super::config::config_dir()
         .join("nodes")
         .join(format!("{name}.toml"));
@@ -198,82 +366,27 @@ pub async fn provision(
         Some(&format!("{name}: {server} rescue + reset")),
     )
     .await?;
-    let (image, default_disks): (&str, &[&str]) = match server {
-        Server::Robot(_) => ("sx65", &["/dev/sdb", "/dev/sdc", "/dev/sdd"]),
-        Server::Cloud(_) => ("cloud-x86", &["/dev/sdb"]),
-    };
-    // the newest published release of this image (`release publish` records one URL per artifact);
-    // the first server of a fleet has no block serving releases yet, so `--image-url` can point anywhere
-    let published = ctl
-        .rows(
-            "select url from releases where target = ? order by created_at desc limit 1",
-            args![format!("{image}.img")],
-        )
-        .await
-        .ok()
-        .and_then(|r| r.first().and_then(|x| x.get("url").cloned()));
-    let image_url =
-        o.image_url.clone().or(published).unwrap_or_else(|| {
-            format!("{}/azlin-releases/current/{image}.img.zst", block.endpoint)
-        });
+    let image_url = image_url_for(ctl, &block, &target, o.image_url.clone()).await;
     let disks = if o.data_disks.is_empty() {
-        default_disks.iter().map(|d| d.to_string()).collect()
+        default_disks(&server)
     } else {
         o.data_disks.clone()
     };
-    let script = super::build::iso_dir()?
-        .join("image")
-        .join("provision-rescue.sh");
-    let cmd = format!(
-        "ssh -o StrictHostKeyChecking=no root@{ip} 'bash -s' < {} -- {image_url} /dev/stdin {}",
-        script.display(),
-        disks.join(" ")
-    );
+    flash(
+        &ip, &image_url, &toml_path, &disks, false, &password, o.dry_run,
+    )?;
     if o.dry_run {
-        println!("[dry-run] wait for the rescue system (password {}), then:\n  scp {} root@{ip}:/tmp/node.toml\n  {cmd}", if password.is_empty() { "<one-time>" } else { "<set>" }, toml_path.display());
         return Ok(());
     }
-    println!("waiting for the rescue system on {ip} ...");
-    wait_ssh(&ip, 600)?;
-    let st = Command::new("scp")
-        .args(["-o", "StrictHostKeyChecking=no"])
-        .arg(&toml_path)
-        .arg(format!("root@{ip}:/tmp/node.toml"))
-        .status()?;
-    anyhow::ensure!(st.success(), "scp node.toml failed");
-    let st = Command::new("ssh")
-        .args([
-            "-o",
-            "StrictHostKeyChecking=no",
-            &format!("root@{ip}"),
-            "bash",
-            "-s",
-            "--",
-            &image_url,
-            "/tmp/node.toml",
-        ])
-        .args(&disks)
-        .stdin(std::fs::File::open(&script)?)
-        .status()?;
-    anyhow::ensure!(st.success(), "provisioning script failed");
     println!("provisioned; waiting for https://{name}.{domain}/health ...");
-    let http = super::testing::http_client();
-    for _ in 0..120 {
-        if let Ok(r) = http
-            .get(format!("https://{name}.{domain}/health"))
-            .send()
-            .await
-        {
-            if r.status().is_success() {
-                println!("{name} is healthy");
-                return Ok(());
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-    }
-    anyhow::bail!(
-        "{name} did not become healthy within 10 minutes; `azctl node rescue {name}` for a look"
+    wait_health(
+        &super::testing::http_client(),
+        &format!("https://{name}.{domain}"),
+        600,
     )
+    .await?;
+    println!("{name} is healthy");
+    Ok(())
 }
 
 fn gateway_of(ip: &str) -> String {
@@ -414,25 +527,16 @@ pub async fn replace(
             image_url: None,
             data_disks: vec![],
             ssh_key: None,
+            site: o.site.clone(),
+            target: o.target.clone(),
             dry_run,
             yes: true,
         },
     )
     .await?;
     if cancel_old {
-        let old_ip = o.ipv4.clone().unwrap_or_default();
-        if let Some(server) = providers::robot_servers(api)
-            .await?
-            .into_iter()
-            .find(|s| s["server_ip"].as_str() == Some(&old_ip))
-            .and_then(|s| s["server_number"].as_i64())
-        {
-            if confirm(
-                &format!("cancel the old server #{server} at the next possible date?"),
-                yes,
-            )? {
-                providers::cancel_server(api, &server.to_string(), "now").await?;
-            }
+        if let Some(old_ip) = o.ipv4.as_deref() {
+            cancel_by_ip(api, old_ip, yes).await?;
         }
     }
     ctl.rollout_log(

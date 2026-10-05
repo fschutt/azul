@@ -1,0 +1,343 @@
+//! Disk operations at runtime (§7.14): evacuate a disk so it can be pulled, rebalance after a disk was
+//! added, and pick up disks that appeared after start. Every move is a local copy (read the piece,
+//! append it on another disk, record the new locator through Raft as `ColdMoved` does), so the block's
+//! redundancy never drops; a pulled disk after a finished evacuation holds nothing the node still
+//! references.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use azlin_proto::raft::{Locator, RaftRequest};
+use serde::Serialize;
+
+use super::Node;
+
+/// Where s3d asks init for mounts and unmounts (the image; process mode has no init).
+pub const REQUEST_DIR: &str = "/run/azlin/disks";
+const BATCH: usize = 64;
+const SCAN: usize = 4096;
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Progress {
+    pub label: String,
+    pub moved: u64,
+    pub bytes: u64,
+    pub state: String,
+    pub error: Option<String>,
+    pub started_at: i64,
+}
+
+#[derive(Default)]
+pub struct DiskOps {
+    pub evacuations: Mutex<HashMap<String, Progress>>,
+    pub evacuated: Mutex<Vec<String>>,
+    pub rebalancing: AtomicBool,
+    pub last_rebalance: Mutex<Option<Progress>>,
+}
+
+impl DiskOps {
+    pub fn snapshot(&self, node: &Node) -> serde_json::Value {
+        let disks: Vec<serde_json::Value> = node
+            .store
+            .disks()
+            .iter()
+            .map(|d| {
+                let (used, total) = d.usage();
+                serde_json::json!({
+                    "label": d.label,
+                    "dir": d.dir,
+                    "failed": d.failed.load(Ordering::Relaxed),
+                    "evacuating": d.evacuating.load(Ordering::Relaxed),
+                    "used": used,
+                    "total": total,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "disks": disks,
+            "evacuations": self.evacuations.lock().expect("lock").values().cloned().collect::<Vec<_>>(),
+            "evacuated": self.evacuated.lock().expect("lock").clone(),
+            "rebalancing": self.rebalancing.load(Ordering::Relaxed),
+            "last_rebalance": self.last_rebalance.lock().expect("lock").clone(),
+        })
+    }
+}
+
+/// Moves every piece of this node's slot off `from` (onto `to`, or round-robin over the writable disks),
+/// at most `limit_bytes`. Returns `(pieces, bytes)`.
+async fn move_pieces(
+    node: &Node,
+    from: &str,
+    to: Option<&str>,
+    limit_bytes: Option<u64>,
+    progress: Option<&str>,
+) -> Result<(u64, u64), String> {
+    let slot = node.my_slot();
+    let cap = node
+        .cfg
+        .dev
+        .repair_rate_bytes
+        .map(|r| r * 2)
+        .unwrap_or(100 * 1024 * 1024)
+        .max(1024);
+    let started = Instant::now();
+    let (mut moved, mut bytes) = (0u64, 0u64);
+    let mut cursor: Option<[u8; 16]> = None;
+    loop {
+        let (batch, next) = node
+            .sm
+            .lock()
+            .pieces_on_disk(slot, from, cursor, SCAN)
+            .map_err(|e| e.to_string())?;
+        let mut moves: Vec<([u8; 16], Locator)> = Vec::new();
+        for (chunk, loc) in batch {
+            if limit_bytes.map(|l| bytes >= l).unwrap_or(false) {
+                break;
+            }
+            let data = match node.store.get_piece(&loc).await {
+                Ok(d) => d,
+                Err(e) => {
+                    // unreadable here: repair rebuilds it from the peers once the disk is gone
+                    log::warn!(
+                        "disk move: {} v{}@{}: {e}",
+                        loc.disk,
+                        loc.volume,
+                        loc.offset
+                    );
+                    continue;
+                }
+            };
+            let len = data.len() as u64;
+            let cold = super::store::volume::is_cold(loc.volume);
+            let new_loc = match to {
+                Some(t) => node.store.put_piece_on(t, chunk.id, data, cold).await,
+                None => node.store.put_piece(chunk.id, data, cold).await,
+            }
+            .map_err(|e| format!("write: {e}"))?;
+            moves.push((chunk.id, new_loc));
+            bytes += len;
+            if moves.len() >= BATCH {
+                flush(node, slot, &mut moves, &mut moved).await?;
+                if let Some(p) = progress {
+                    report(node, p, moved, bytes);
+                }
+            }
+            let want = bytes as f64 / cap as f64;
+            let elapsed = started.elapsed().as_secs_f64();
+            if want > elapsed {
+                tokio::time::sleep(Duration::from_secs_f64(want - elapsed)).await;
+            }
+        }
+        flush(node, slot, &mut moves, &mut moved).await?;
+        if let Some(p) = progress {
+            report(node, p, moved, bytes);
+        }
+        let done = limit_bytes.map(|l| bytes >= l).unwrap_or(false);
+        match next {
+            Some(n) if !done => cursor = Some(n),
+            _ => break,
+        }
+    }
+    Ok((moved, bytes))
+}
+
+async fn flush(
+    node: &Node,
+    slot: u32,
+    moves: &mut Vec<([u8; 16], Locator)>,
+    moved: &mut u64,
+) -> Result<(), String> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    let n = moves.len() as u64;
+    node.propose(RaftRequest::ColdMoved {
+        slot,
+        moves: std::mem::take(moves),
+    })
+    .await
+    .map_err(|e| format!("record: {e}"))?;
+    *moved += n;
+    Ok(())
+}
+
+fn report(node: &Node, label: &str, moved: u64, bytes: u64) {
+    if let Some(p) = node.disks.evacuations.lock().expect("lock").get_mut(label) {
+        p.moved = moved;
+        p.bytes = bytes;
+    }
+}
+
+/// Starts (or resumes) the evacuation of `label` in the background. Idempotent while it runs.
+pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
+    let disk = node
+        .store
+        .disk(&label)
+        .ok_or_else(|| format!("no disk {label}"))?;
+    let writable_others = node
+        .store
+        .disks()
+        .iter()
+        .filter(|d| d.label != label && d.writable())
+        .count();
+    if writable_others == 0 {
+        return Err("no other writable disk to move the pieces to".into());
+    }
+    {
+        let mut ev = node.disks.evacuations.lock().expect("lock");
+        if ev
+            .get(&label)
+            .map(|p| p.state == "running")
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        ev.insert(
+            label.clone(),
+            Progress {
+                label: label.clone(),
+                state: "running".into(),
+                started_at: crate::util::now(),
+                ..Default::default()
+            },
+        );
+    }
+    node.store
+        .set_evacuating(&label, true)
+        .map_err(|e| e.to_string())?;
+    log::warn!(target: "azlin::disk_evacuating", "evacuating {label} ({})", disk.dir.display());
+    tokio::spawn(async move {
+        let res = move_pieces(&node, &label, None, None, Some(&label)).await;
+        let mut ev = node.disks.evacuations.lock().expect("lock");
+        let p = ev.entry(label.clone()).or_default();
+        match res {
+            Ok((moved, bytes)) => {
+                p.moved = moved;
+                p.bytes = bytes;
+                p.state = "done".into();
+                drop(ev);
+                node.store.remove_disk(&label);
+                node.disks
+                    .evacuated
+                    .lock()
+                    .expect("lock")
+                    .push(label.clone());
+                request_init(&format!("umount-{label}"));
+                log::warn!(target: "azlin::disk_evacuated", "{label} evacuated: {moved} pieces, {bytes} bytes; the disk can be pulled");
+            }
+            Err(e) => {
+                p.state = "error".into();
+                p.error = Some(e.clone());
+                log::error!(target: "azlin::disk_evacuate_failed", "evacuation of {label} failed: {e}");
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Resumes evacuations whose marker survived a restart.
+pub fn resume(node: &Arc<Node>) {
+    for d in node.store.disks() {
+        if d.evacuating.load(Ordering::Relaxed) {
+            if let Err(e) = evacuate(node.clone(), d.label.clone()) {
+                log::warn!("resume evacuation of {}: {e}", d.label);
+            }
+        }
+    }
+}
+
+/// Moves pieces from the fullest disk to the emptiest until every disk is within 5 % of the mean fill
+/// (a new disk takes new writes on its own; this spreads the old ones, §7.14).
+pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
+    if node.disks.rebalancing.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+    tokio::spawn(async move {
+        let started = crate::util::now();
+        let (mut moved, mut bytes) = (0u64, 0u64);
+        let mut err = None;
+        for _ in 0..32 {
+            let disks: Vec<_> = node
+                .store
+                .disks()
+                .into_iter()
+                .filter(|d| d.writable())
+                .collect();
+            if disks.len() < 2 {
+                break;
+            }
+            let usage: Vec<(String, u64)> = disks
+                .iter()
+                .map(|d| (d.label.clone(), d.usage().0))
+                .collect();
+            let mean = usage.iter().map(|u| u.1).sum::<u64>() / usage.len() as u64;
+            let slack = (mean / 20).max(1024 * 1024);
+            let Some(fullest) = usage.iter().max_by_key(|u| u.1) else {
+                break;
+            };
+            let Some(emptiest) = usage.iter().min_by_key(|u| u.1) else {
+                break;
+            };
+            if fullest.1 <= mean + slack || fullest.0 == emptiest.0 {
+                break;
+            }
+            let excess = (fullest.1 - mean).min(mean - emptiest.1.min(mean));
+            match move_pieces(
+                &node,
+                &fullest.0,
+                Some(&emptiest.0),
+                Some(excess.max(1)),
+                None,
+            )
+            .await
+            {
+                Ok((m, b)) if m > 0 => {
+                    moved += m;
+                    bytes += b;
+                }
+                Ok(_) => break,
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
+            }
+        }
+        *node.disks.last_rebalance.lock().expect("lock") = Some(Progress {
+            label: "*".into(),
+            moved,
+            bytes,
+            state: if err.is_some() { "error" } else { "done" }.into(),
+            error: err.clone(),
+            started_at: started,
+        });
+        node.disks.rebalancing.store(false, Ordering::Relaxed);
+        match err {
+            Some(e) => log::error!(target: "azlin::rebalance_failed", "rebalance failed: {e}"),
+            None => log::info!("rebalance: moved {moved} pieces ({bytes} bytes)"),
+        }
+    });
+    Ok(())
+}
+
+/// Picks up disks that appeared after start: in the image, init mounts new `azlin-data*` filesystems on
+/// request; in process mode new directories next to the existing ones are enough.
+pub async fn rescan(node: &Node) -> Vec<String> {
+    if Path::new(REQUEST_DIR).is_dir() {
+        request_init("rescan");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    let added = node.store.rescan();
+    for l in &added {
+        log::warn!(target: "azlin::disk_added", "disk {l} added");
+    }
+    added
+}
+
+fn request_init(what: &str) {
+    if Path::new(REQUEST_DIR).is_dir() {
+        let _ = std::fs::write(Path::new(REQUEST_DIR).join(what), b"");
+    }
+}

@@ -77,10 +77,7 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    pub fn new(node_toml: &str, data_dirs: &[String]) -> Supervisor {
-        let exe = std::env::current_exe()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| "/init".into());
+    fn args_for(node_toml: &str, data_dirs: &[String]) -> Vec<String> {
         let mut args = vec![
             "s3d".to_string(),
             "--node-toml".into(),
@@ -90,6 +87,20 @@ impl Supervisor {
             args.push("--data-dir".into());
             args.push(d.clone());
         }
+        args
+    }
+
+    /// The next (re)start of s3d sees the disks mounted since boot (§7.14).
+    pub fn set_data_dirs(&mut self, data_dirs: &[String]) {
+        let node_toml = self.args.get(2).cloned().unwrap_or_default();
+        self.args = Self::args_for(&node_toml, data_dirs);
+    }
+
+    pub fn new(node_toml: &str, data_dirs: &[String]) -> Supervisor {
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| "/init".into());
+        let args = Self::args_for(node_toml, data_dirs);
         Supervisor {
             exe,
             args,

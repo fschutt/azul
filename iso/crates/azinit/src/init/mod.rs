@@ -166,7 +166,16 @@ pub fn main(_args: &[String]) {
     }
     sntp::thread(ntp.clone());
 
-    let data_dirs = disks::mount_data(supervisor::S3D_UID);
+    let mut data_dirs = disks::mount_data(supervisor::S3D_UID);
+    if data_dirs.is_empty() {
+        initwarn!("no azlin-data* filesystem found; s3d will run without disks");
+    }
+    let _ = std::fs::create_dir_all(crate::s3d::disks::REQUEST_DIR);
+    let _ = sys::chown(
+        crate::s3d::disks::REQUEST_DIR,
+        supervisor::S3D_UID,
+        supervisor::S3D_UID,
+    );
     let stop_wd = Arc::new(AtomicBool::new(false));
     let wd = watchdog::start(stop_wd.clone());
 
@@ -211,6 +220,10 @@ pub fn main(_args: &[String]) {
                             upgrade::record_failure(&e);
                         }
                     }
+                }
+                let new_disks = disks::handle_requests(supervisor::S3D_UID, &mut data_dirs);
+                if let (false, Some(s)) = (new_disks.is_empty(), sup.as_mut()) {
+                    s.set_data_dirs(&data_dirs);
                 }
                 for (pid, status) in sys::reap() {
                     if let Some(s) = sup.as_mut() {

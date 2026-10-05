@@ -6,6 +6,7 @@ pub mod coldexport;
 pub mod compaction;
 pub mod control;
 pub mod datapath;
+pub mod disks;
 pub mod ec;
 pub mod meta;
 pub mod raft;
@@ -81,6 +82,7 @@ pub struct Node {
     pub req_seq: AtomicU64,
     pub stats: status::Stats,
     pub repair: repair::RepairState,
+    pub disks: disks::DiskOps,
     me: OnceLock<Weak<Node>>,
     repair_queued: Mutex<HashSet<([u8; 16], u32)>>,
     delete_window: Mutex<(i64, std::collections::HashMap<String, u32>)>,
@@ -669,6 +671,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     crate::util::logging::tail_kmsg();
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
     let node = start(cfg, a).await?;
+    disks::resume(&node);
     #[cfg(feature = "dev")]
     if let Some(what) = node
         .control
@@ -847,6 +850,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         req_seq: AtomicU64::new(1),
         stats: status::Stats::default(),
         repair: repair::RepairState::default(),
+        disks: disks::DiskOps::default(),
         me: OnceLock::new(),
         repair_queued: Mutex::new(HashSet::new()),
         delete_window: Mutex::new((0, Default::default())),

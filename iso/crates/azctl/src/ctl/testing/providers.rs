@@ -146,6 +146,8 @@ pub async fn run(ctl: &Ctl) -> Suite {
                     image_url: None,
                     data_disks: vec![],
                     ssh_key: None,
+                    site: None,
+                    target: None,
                     dry_run: true,
                     yes: true,
                 },

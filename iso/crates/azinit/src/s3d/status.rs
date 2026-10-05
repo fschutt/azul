@@ -87,7 +87,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "slot": node.my_slot(),
         "layout": {"k": st.layout().0, "m": st.layout().1},
         "peers": st.snap.nodes.iter().map(|n| json!({"id": n.id, "slot": n.slot, "name": n.name, "cluster_addr": n.cluster_addr, "public_url": n.public_url})).collect::<Vec<_>>(),
-        "disks": node.store.disks.iter().map(|d| json!({"label": d.label, "dir": d.dir, "failed": d.failed.load(Ordering::Relaxed)})).collect::<Vec<_>>(),
+        "disks": node.store.disks().iter().map(|d| json!({"label": d.label, "dir": d.dir, "failed": d.failed.load(Ordering::Relaxed), "evacuating": d.evacuating.load(Ordering::Relaxed)})).collect::<Vec<_>>(),
         "disk_used": used,
         "disk_total": total,
         "stored_bytes": bytes,
@@ -185,6 +185,37 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
         ("POST", "/admin/drain") => {
             node.draining.store(true, Ordering::Relaxed);
             reply(StatusCode::OK, "draining\n".into(), "text/plain")
+        }
+        ("GET", "/admin/disks") => reply(
+            StatusCode::OK,
+            node.disks.snapshot(&node).to_string(),
+            "application/json",
+        ),
+        ("POST", "/admin/disks/evacuate") => {
+            let label = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v["label"].as_str().map(String::from))
+                .unwrap_or_default();
+            match super::disks::evacuate(node.clone(), label.clone()) {
+                Ok(()) => reply(
+                    StatusCode::OK,
+                    format!("evacuating {label}\n"),
+                    "text/plain",
+                ),
+                Err(e) => reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain"),
+            }
+        }
+        ("POST", "/admin/disks/rebalance") => match super::disks::rebalance(node.clone()) {
+            Ok(()) => reply(StatusCode::OK, "rebalancing\n".into(), "text/plain"),
+            Err(e) => reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain"),
+        },
+        ("POST", "/admin/disks/rescan") => {
+            let added = super::disks::rescan(&node).await;
+            reply(
+                StatusCode::OK,
+                serde_json::json!({ "added": added }).to_string(),
+                "application/json",
+            )
         }
         ("POST", "/admin/undrain") => {
             node.draining.store(false, Ordering::Relaxed);
@@ -474,7 +505,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         }
         if t - last_disk >= 3600 {
             last_disk = t;
-            for d in &node.store.disks {
+            for d in node.store.disks() {
                 let smart = super::repair::smart_snapshot(&d.dir);
                 stmts.push(Stmt::new(
                     "insert or replace into disk_health(node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",

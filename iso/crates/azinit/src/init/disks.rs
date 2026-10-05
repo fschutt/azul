@@ -91,7 +91,18 @@ fn tune(disk: &str) {
     let _ = sys::write_file(&format!("/sys/block/{disk}/queue/read_ahead_kb"), "4096");
 }
 
-/// Mounts every `azlin-data*` filesystem; returns the mount points in label order.
+/// Whether `target` is a mount point according to `/proc/mounts`.
+pub fn is_mounted(target: &str) -> bool {
+    std::fs::read_to_string("/proc/mounts")
+        .map(|m| {
+            m.lines()
+                .any(|l| l.split_whitespace().nth(1) == Some(target))
+        })
+        .unwrap_or(false)
+}
+
+/// Mounts every `azlin-data*` filesystem that is not mounted yet; returns the new mount points in
+/// label order (all of them at boot; the hot-added ones on a rescan request, §7.14).
 pub fn mount_data(uid: u32) -> Vec<String> {
     let mut mounts = Vec::new();
     let _ = std::fs::create_dir_all(DATA_ROOT);
@@ -106,6 +117,9 @@ pub fn mount_data(uid: u32) -> Vec<String> {
     found.sort();
     for (label, dev) in found {
         let target = format!("{DATA_ROOT}/{label}");
+        if is_mounted(&target) {
+            continue;
+        }
         if let Err(e) = std::fs::create_dir_all(&target) {
             initwarn!("{target}: {e}");
             continue;
@@ -126,10 +140,40 @@ pub fn mount_data(uid: u32) -> Vec<String> {
             Err(e) => initwarn!("mount /dev/{dev} ({label}): {e}"),
         }
     }
-    if mounts.is_empty() {
-        initwarn!("no azlin-data* filesystem found; s3d will run without disks");
-    }
     mounts
+}
+
+/// s3d's requests under `/run/azlin/disks` (§7.14): `rescan` mounts disks that appeared since boot,
+/// `umount-<label>` releases an evacuated disk so it can be pulled. Returns the new mount points.
+pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
+    let dir = std::path::Path::new(crate::s3d::disks::REQUEST_DIR);
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut added = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let _ = std::fs::remove_file(e.path());
+        if name == "rescan" {
+            let new = mount_data(uid);
+            initlog!("rescan: {} new disk(s)", new.len());
+            mounts.extend(new.iter().cloned());
+            added.extend(new);
+            continue;
+        }
+        if let Some(label) = name.strip_prefix("umount-") {
+            let target = format!("{DATA_ROOT}/{label}");
+            match sys::umount(&target) {
+                Ok(()) => {
+                    initlog!("unmounted {target} (evacuated; the disk can be pulled)");
+                    mounts.retain(|m| m != &target);
+                    let _ = std::fs::remove_dir(&target);
+                }
+                Err(e) => initwarn!("umount {target}: {e}"),
+            }
+        }
+    }
+    added
 }
 
 pub fn unmount_all(mounts: &[String]) {

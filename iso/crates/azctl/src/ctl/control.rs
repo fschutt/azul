@@ -19,6 +19,10 @@ use azlin_proto::control::rows::row_status;
 
 pub const SCHEMA_SQL: &str = include_str!("../../../../schema/control.sql");
 
+/// `(table, column, type)` added since the first schema; `schema apply` adds the missing ones.
+pub const MIGRATIONS: &[(&str, &str, &str)] =
+    &[("nodes", "site", "text"), ("nodes", "target", "text")];
+
 pub struct Ctl {
     pub client: ControlClient,
     pub env: String,
@@ -52,6 +56,30 @@ impl Ctl {
 
     pub async fn apply_schema(&self) -> anyhow::Result<usize> {
         Ok(self.client.apply_schema(SCHEMA_SQL).await?)
+    }
+
+    /// Columns added after the first release (§7.7 rule 1: only additions). Each `alter table` runs on
+    /// its own and a "duplicate column" answer is fine. Returns how many were added now.
+    pub async fn apply_migrations(&self) -> anyhow::Result<usize> {
+        let mut added = 0;
+        for (table, col, ty) in MIGRATIONS {
+            let has: bool = self
+                .rows(&format!("pragma table_info({table})"), vec![])
+                .await?
+                .iter()
+                .any(|r| r.get("name").map(|n| n == col).unwrap_or(false));
+            if has {
+                continue;
+            }
+            self.client
+                .execute(
+                    &format!("alter table {table} add column {col} {ty}"),
+                    vec![],
+                )
+                .await?;
+            added += 1;
+        }
+        Ok(added)
     }
 
     pub async fn blocks(&self) -> anyhow::Result<Vec<Block>> {

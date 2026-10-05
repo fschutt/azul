@@ -658,6 +658,55 @@ impl MetaDb {
         })
     }
 
+    /// Pieces of `slot` that sit on `disk`, in chunk id order after `after`: the evacuator's and the
+    /// rebalancer's work list (§7.14). Returns the batch and the cursor for the next call (`None` at
+    /// the end of the table).
+    pub fn pieces_on_disk(
+        &self,
+        slot: u32,
+        disk: &str,
+        after: Option<[u8; 16]>,
+        limit: usize,
+    ) -> Result<(Vec<(ChunkRef, Locator)>, Option<[u8; 16]>)> {
+        let start: Vec<u8> = after.map(|a| a.to_vec()).unwrap_or_default();
+        let mut st = self.conn.prepare(
+            "select id, len, piece_len, rot, pieces from chunks where id > ?1 order by id limit ?2",
+        )?;
+        let rows: Vec<(Vec<u8>, i64, i64, i64, Vec<u8>)> = st
+            .query_map(params![start, limit as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let next = rows
+            .last()
+            .filter(|_| rows.len() >= limit)
+            .and_then(|r| <[u8; 16]>::try_from(r.0.as_slice()).ok());
+        let mut out = Vec::new();
+        for (id, len, piece_len, rot, pieces) in rows {
+            let Ok(id) = <[u8; 16]>::try_from(id.as_slice()) else {
+                continue;
+            };
+            let pieces: Vec<Option<Locator>> = dec(&pieces)?;
+            let Some(loc) = pieces.get(slot as usize).and_then(|p| p.clone()) else {
+                continue;
+            };
+            if loc.disk != disk {
+                continue;
+            }
+            out.push((
+                ChunkRef {
+                    id,
+                    len: len as u32,
+                    piece_len: piece_len as u32,
+                    rot: rot as u8,
+                    pieces,
+                },
+                loc,
+            ));
+        }
+        Ok((out, next))
+    }
+
     pub fn missing_for_slot(&self, slot: u32, limit: usize) -> Result<Vec<[u8; 16]>> {
         let mut st = self
             .conn

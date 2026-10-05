@@ -107,7 +107,7 @@ impl Ops {
         }
     }
 
-    async fn fleet(&self) -> anyhow::Result<(Vec<Block>, Vec<Node>, Vec<NodeStatus>)> {
+    pub async fn fleet(&self) -> anyhow::Result<(Vec<Block>, Vec<Node>, Vec<NodeStatus>)> {
         Ok((
             self.ctl.blocks().await?,
             self.ctl.nodes(None).await?,

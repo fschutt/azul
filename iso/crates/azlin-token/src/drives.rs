@@ -265,6 +265,8 @@ pub async fn node_list<H: HttpPost>(
             created_at: 0,
             ipv4: r.opt_str("ipv4"),
             ipv6: r.opt_str("ipv6"),
+            site: None,
+            target: None,
         })
         .collect();
     let statuses: Vec<NodeStatus> = svc

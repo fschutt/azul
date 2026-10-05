@@ -14,6 +14,7 @@ pub mod overflow;
 pub mod providers;
 pub mod release;
 pub mod secrets;
+pub mod sites;
 pub mod testing;
 pub mod trial;
 pub mod verify;
@@ -151,6 +152,16 @@ pub enum Cmd {
     },
     /// SMART table for every disk, worst first.
     Disks,
+    /// Sites (§7.14): where servers stand, which image they boot, placement preference, draining.
+    Site {
+        #[command(subcommand)]
+        cmd: SiteCmd,
+    },
+    /// A node's disks at runtime (§7.14): status, evacuate one to pull it, rebalance, pick up a new one.
+    Disk {
+        #[command(subcommand)]
+        cmd: DiskCmd,
+    },
     /// Repair progress and ETA per node of a block.
     Repair { block: String },
     /// Fill per block vs the 40 / 50 / 85 % thresholds and the date to order the next block.
@@ -483,6 +494,75 @@ pub enum SchemaCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum SiteCmd {
+    /// Register a site: a Hetzner location or our own rack, with the image its servers boot.
+    Create {
+        #[arg(long)]
+        name: String,
+        /// hetzner-robot | hetzner-cloud | own
+        #[arg(long, default_value = "hetzner-robot")]
+        provider: String,
+        #[arg(long)]
+        location: Option<String>,
+        /// The image target for servers at this site (sx65, cloud-x86, generic-x86, ...).
+        #[arg(long, default_value = "sx65")]
+        target: String,
+        /// Placement preference for new buckets (0 = never).
+        #[arg(long, default_value_t = 100)]
+        weight: i64,
+        #[arg(long)]
+        notes: Option<String>,
+    },
+    List,
+    /// Sites, their nodes, blocks, buckets and fill, pending moves, and where new buckets go.
+    Status,
+    Set {
+        name: String,
+        #[arg(long)]
+        weight: Option<i64>,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        location: Option<String>,
+        #[arg(long)]
+        notes: Option<String>,
+    },
+    /// "We now prefer these servers": this site gets --weight, every other site at most --others.
+    Prefer {
+        name: String,
+        #[arg(long, default_value_t = 200)]
+        weight: i64,
+        #[arg(long, default_value_t = 50)]
+        others: i64,
+    },
+    /// No new buckets at this site; --move moves its buckets to the best other block, --finish deletes the old copies.
+    Drain {
+        name: String,
+        #[arg(long = "move")]
+        do_move: bool,
+        #[arg(long)]
+        finish: bool,
+    },
+    Undrain {
+        name: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DiskCmd {
+    /// The node's disks: fill, failed, evacuating, evacuations and the last rebalance.
+    Status { node: String },
+    /// Move every piece off a disk so it can be pulled (progress in `disk status`).
+    Evacuate { node: String, disk: String },
+    /// Spread the pieces over the disks evenly (after adding a disk).
+    Rebalance { node: String },
+    /// Pick up disks that appeared since boot (`azlin-data*` labels; init mounts them).
+    Rescan { node: String },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum BlockCmd {
     Create {
         #[arg(long)]
@@ -558,8 +638,53 @@ pub enum NodeCmd {
         data_disk: Vec<String>,
         #[arg(long)]
         ssh_key: Option<String>,
+        /// The site the server stands at (its target is the default image).
+        #[arg(long)]
+        site: Option<String>,
+        /// The image to write (default: the site's, else sx65 / cloud-x86).
+        #[arg(long)]
+        target: Option<String>,
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Move a node to another server keeping its identity (§7.14); --keep-data keeps the moved disks' contents.
+    Move {
+        node: String,
+        /// Robot server number; with --cloud, the name of the Cloud server to create.
+        new_server: String,
+        #[arg(long)]
+        cloud: Option<String>,
+        #[arg(long, default_value = "fsn1")]
+        location: String,
+        #[arg(long)]
+        site: Option<String>,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long)]
+        ip: Option<String>,
+        #[arg(long)]
+        ipv6: Option<String>,
+        #[arg(long)]
+        image_url: Option<String>,
+        #[arg(long)]
+        data_disk: Vec<String>,
+        /// The data disks were moved or copied (labels azlin-data*): no mkfs, the node catches up from the log.
+        #[arg(long)]
+        keep_data: bool,
+        #[arg(long)]
+        ssh_key: Option<String>,
+        #[arg(long)]
+        cancel_old: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Record which site a node stands at and which image it boots.
+    SetSite {
+        node: String,
+        #[arg(long)]
+        site: Option<String>,
+        #[arg(long)]
+        target: Option<String>,
     },
     /// Robot reset by node name (software, `--hard` for hardware).
     Reset {
@@ -612,6 +737,10 @@ pub enum NodeCmd {
         /// A Turso token for the node (Turso Cloud); local sqld tokens are minted by ctl.
         #[arg(long)]
         token: Option<String>,
+        #[arg(long)]
+        site: Option<String>,
+        #[arg(long)]
+        target: Option<String>,
     },
     List,
 }
@@ -629,8 +758,9 @@ pub enum BucketCmd {
     Create {
         #[arg(long)]
         name: String,
+        /// The block; without it the placement rule picks one (most free space, site weights, no draining site).
         #[arg(long)]
-        block: String,
+        block: Option<String>,
         #[arg(long, default_value = "100GB")]
         quota: String,
         #[arg(long)]
@@ -952,7 +1082,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let e = env_of(&cfg, &env);
             let ctl = ctl_for(&cfg, &e)?;
             let n = ctl.apply_schema().await?;
-            println!("applied {n} statements to {} ({e})", ctl.url);
+            let m = ctl.apply_migrations().await?;
+            println!(
+                "applied {n} statements ({m} column additions) to {} ({e})",
+                ctl.url
+            );
         }
         Cmd::Block { cmd } => {
             let e = env_of(&cfg, &env);
@@ -1063,6 +1197,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     control_url,
                     data_dir,
                     token,
+                    site,
+                    target,
                 } => {
                     let b = ctl.block_by_name(&block).await?;
                     let key = ctl.block_key(&block)?;
@@ -1083,6 +1219,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             Default::default(),
                         )
                         .await?;
+                    if site.is_some() || target.is_some() {
+                        sites::node_set_site(&ctl, &name, site.as_deref(), target.as_deref())
+                            .await?;
+                    }
                     let path = out.unwrap_or_else(|| format!("node-{name}.toml"));
                     std::fs::write(&path, toml.to_toml())?;
                     println!("node {} id {} slot {} -> {path} (keep it secret: it holds the seed and the Turso token)", node.name, node.id, node.slot);
@@ -1099,6 +1239,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     image_url,
                     data_disk,
                     ssh_key,
+                    site,
+                    target,
                     dry_run,
                 } => {
                     live_guard(&e, yes)?;
@@ -1120,11 +1262,65 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             image_url,
                             data_disks: data_disk,
                             ssh_key,
+                            site,
+                            target,
                             dry_run,
                             yes,
                         },
                     )
                     .await?;
+                }
+                NodeCmd::Move {
+                    node,
+                    new_server,
+                    cloud,
+                    location,
+                    site,
+                    target,
+                    ip,
+                    ipv6,
+                    image_url,
+                    data_disk,
+                    keep_data,
+                    ssh_key,
+                    cancel_old,
+                    dry_run,
+                } => {
+                    live_guard(&e, yes)?;
+                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
+                    let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+                    sites::node_move(
+                        &cfg,
+                        &e,
+                        &ops,
+                        &api,
+                        sites::MoveOpts {
+                            node,
+                            new_server,
+                            cloud,
+                            location,
+                            site,
+                            target,
+                            ip,
+                            ipv6,
+                            image_url,
+                            data_disks: data_disk,
+                            keep_data,
+                            ssh_key,
+                            cancel_old,
+                            dry_run,
+                            yes,
+                        },
+                    )
+                    .await?;
+                }
+                NodeCmd::SetSite { node, site, target } => {
+                    sites::node_set_site(&ctl, &node, site.as_deref(), target.as_deref()).await?;
+                    println!(
+                        "{node}: site {} target {}",
+                        site.unwrap_or_else(|| "(unchanged)".into()),
+                        target.unwrap_or_else(|| "(unchanged)".into())
+                    );
                 }
                 NodeCmd::Reset {
                     node,
@@ -1196,7 +1392,13 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     canary,
                     retention_days,
                 } => {
-                    let b = ctl.block_by_name(&block).await?;
+                    let b = match block {
+                        Some(b) => ctl.block_by_name(&b).await?,
+                        None => {
+                            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+                            sites::pick_block(&ops, None).await?
+                        }
+                    };
                     let bu = ctl
                         .bucket_create(
                             &name,
@@ -2078,6 +2280,121 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         Cmd::Disks => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
             print!("{}", ops.disks_text().await?);
+        }
+        Cmd::Site { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            match cmd {
+                SiteCmd::Create {
+                    name,
+                    provider,
+                    location,
+                    target,
+                    weight,
+                    notes,
+                } => {
+                    let s = sites::create(
+                        &ops.ctl,
+                        &name,
+                        &provider,
+                        location.as_deref(),
+                        &target,
+                        weight,
+                        notes.as_deref(),
+                    )
+                    .await?;
+                    println!(
+                        "site {} ({}, {}) image {} weight {}",
+                        s.name,
+                        s.provider,
+                        s.location.unwrap_or_else(|| "-".into()),
+                        s.target,
+                        s.weight
+                    );
+                }
+                SiteCmd::List => {
+                    let all = sites::sites(&ops.ctl).await?;
+                    if all.is_empty() {
+                        println!("no sites");
+                    }
+                    for s in all {
+                        println!(
+                            "{:<14} {:<13} {:<8} image {:<10} weight {:>4}  {}",
+                            s.name,
+                            s.provider,
+                            s.location.unwrap_or_else(|| "-".into()),
+                            s.target,
+                            s.weight,
+                            if s.draining { "DRAINING" } else { "placing" }
+                        );
+                    }
+                }
+                SiteCmd::Status => print!("{}", sites::status_text(&ops).await?),
+                SiteCmd::Set {
+                    name,
+                    weight,
+                    target,
+                    provider,
+                    location,
+                    notes,
+                } => {
+                    let s = sites::set(
+                        &ops.ctl,
+                        &name,
+                        weight,
+                        target.as_deref(),
+                        provider.as_deref(),
+                        location.as_deref(),
+                        notes.as_deref(),
+                    )
+                    .await?;
+                    println!("site {} image {} weight {}", s.name, s.target, s.weight);
+                }
+                SiteCmd::Prefer {
+                    name,
+                    weight,
+                    others,
+                } => {
+                    live_guard(&e, yes)?;
+                    for s in sites::prefer(&ops.ctl, &name, weight, others).await? {
+                        println!(
+                            "{:<14} weight {:>4}{}",
+                            s.name,
+                            s.weight,
+                            if s.name == name { "  <- preferred" } else { "" }
+                        );
+                    }
+                }
+                SiteCmd::Drain {
+                    name,
+                    do_move,
+                    finish,
+                } => {
+                    live_guard(&e, yes)?;
+                    sites::drain(&ops, &name, do_move, finish, yes).await?;
+                }
+                SiteCmd::Undrain { name } => {
+                    sites::set_draining(&ops.ctl, &name, false).await?;
+                    println!("site {name} takes new buckets again");
+                }
+            }
+        }
+        Cmd::Disk { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            match cmd {
+                DiskCmd::Status { node } => {
+                    print!("{}", sites::disk_status_text(&ops, &node).await?)
+                }
+                DiskCmd::Evacuate { node, disk } => {
+                    live_guard(&e, yes)?;
+                    sites::disk_evacuate(&ops, &node, &disk, yes).await?;
+                }
+                DiskCmd::Rebalance { node } => sites::disk_rebalance(&ops, &node).await?,
+                DiskCmd::Rescan { node } => {
+                    sites::disk_rescan(&ops, &node).await?;
+                }
+            }
         }
         Cmd::Repair { block } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;

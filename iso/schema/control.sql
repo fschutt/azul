@@ -20,7 +20,17 @@ create table if not exists nodes (
   public_url text not null,             -- direct URL for client-side failover
   ipv4 text, ipv6 text,                 -- for the node list of §7.11 (layer 4)
   desired_release text,                 -- M7
+  site text,                            -- §7.14: where the server is (a sites row); null = unknown
+  target text,                          -- the image this hardware boots (sx65, cloud-x86, generic-x86, ...)
   created_at integer not null, unique(block_id, slot));
+create table if not exists sites (      -- §7.14: a Hetzner location or our own rack; placement and migration
+  name text primary key,
+  provider text not null default 'hetzner-robot',  -- hetzner-robot | hetzner-cloud | own
+  location text,                        -- fsn1, or where the rack stands
+  target text not null default 'sx65',  -- the default image for servers at this site
+  weight integer not null default 100,  -- placement preference for new buckets (0 = never)
+  draining integer not null default 0,  -- 1: no new buckets here; `site drain --move` moves the old ones away
+  notes text, created_at integer not null);
 create table if not exists block_keys (
   block_id integer not null, node_id integer not null,
   sealed_key text not null,             -- block X25519 secret, sealed to the node's box_pubkey

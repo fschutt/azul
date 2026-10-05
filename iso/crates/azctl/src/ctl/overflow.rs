@@ -128,6 +128,8 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
                 image_url: None,
                 data_disks: vec![],
                 ssh_key: None,
+                site: None,
+                target: None,
                 dry_run: false,
                 yes: true,
             },
