@@ -280,6 +280,7 @@ impl Node {
                 match self.raft.ensure_linearizable().await {
                     Ok(()) => return local().await,
                     Err(ProposeError::NotLeader(_)) => continue,
+                    Err(ProposeError::Throttled(e)) => return Err(NodeError::Unavailable(e)),
                     Err(ProposeError::Fatal(e)) => return Err(NodeError::Internal(e)),
                 }
             }
