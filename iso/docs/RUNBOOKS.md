@@ -1,0 +1,174 @@
+# Runbooks
+
+Every command below takes `--env trial|live` (`live` asks for confirmation on anything that changes
+the fleet; `--yes` answers it, for scripts). `--dry-run` on the Hetzner and Cloudflare commands prints
+the API calls instead of making them. The full argument list of every command is in
+[COMMANDS.md](COMMANDS.md).
+
+## Daily
+
+```sh
+azctl status                  # blocks, nodes, health, repair, capacity, releases, open pages
+azctl report [--discord]      # the daily report: uptime, errors by kind, repairs, worsening disks, capacity date, signups, reports, expiries, pending releases
+azctl logs --since 24h [--level warn] [--node n2] [--raw]
+azctl disks                   # SMART, worst first
+azctl repair b1               # progress and ETA per node
+azctl capacity                # fill against the 40 / 50 / 85 % thresholds and the order-by date
+azctl trace n2-1234           # one request id in the node's events and live ring
+```
+
+The watcher Worker pages to Discord only when a block has lost redundancy *and* a second problem appears,
+or a block cannot serve (D29). `azctl watch --dry-run` runs the same rules from your laptop.
+
+## Secrets (D26)
+
+```sh
+azctl secrets init                             # age identity in the keychain + printed backup; repo layout trial/ live/
+azctl secrets set trial/hetzner.robot_user ... # Robot: robot_user, robot_password; Cloud: cloud_token
+azctl secrets set trial/cloudflare.token ...   # DNS and load balancer; zone_id
+azctl secrets set trial/release.r2_endpoint ...        # optional R2 mirror: r2_endpoint, r2_access_key, r2_secret_key
+azctl secrets set trial/discord.webhook ...    # paging
+azctl secrets set trial/healthchecks.ping ...  # the dead-man's switch
+azctl secrets list | get <name> | edit <file> | rotate <name> | add-recipient <age-pubkey>
+azctl secrets push token-server --env trial    # installs the Worker's secrets with wrangler
+```
+
+## The first SX65 (trial)
+
+One server is enough to boot the image and run the suites against real hardware; a `1+0` block has no
+redundancy and is for testing only (the trial block is 3 x SX65-2 with `2+1`). The same layout runs
+locally: `azctl dev up --processes --nodes 1 --layout 1+0 && azctl test e2e --processes --no-up`.
+
+1. `azctl init`, `azctl secrets init` and the secrets above, `azctl --env trial schema apply`.
+2. `azctl block order --type sx65-2 --locations fsn1 --count 1 [--uplink-10g]` (Robot; `--dry-run` first),
+   or order in the Robot web UI. Wait for the delivery mail; `azctl hetzner status` shows the order.
+3. `azctl build --all` (Linux, or the Debian container on macOS): `out/sx65.img.zst`, `out/SHA256SUMS`.
+4. `azctl release prepare v1 && azctl release sign --dev && azctl release publish v1` puts the images into
+   the `azlin-releases` bucket. With no block serving yet, pass `--image-url` to `node provision`
+   instead: any HTTPS URL of `sx65.img.zst` works (a GitHub release asset, R2).
+5. `azctl block create --name b1 --endpoint https://b1.s3.azlin.io --layout 1+0` (three servers: `2+1`).
+6. `azctl node provision <server-number> --block b1 --slot 0 [--image-url URL] [--data-disk /dev/sdb --data-disk /dev/sdc]`:
+   `node add` (seed, node.toml, kept under `~/.config/azlin/nodes/`), the rescue system with a one-time
+   key, `image/provision-rescue.sh` over SSH (writes the disk image, puts `node.toml` into the ESP,
+   creates XFS on the data disks), reboot, wait for `/health`. The serial console is Robot's KVM;
+   `init` logs there (`loglevel=5`).
+7. `azctl lb sync` (Cloudflare DNS and the `b1` pool) and `azctl dns rdns`.
+8. `azctl status`, `azctl disks`, then `azctl bucket create --name d-test --block b1 --quota 100GB` and
+   `azctl creds --bucket d-test` for `aws s3api` / `rclone`; `azctl verify --bucket d-test` afterwards.
+9. More servers: `node provision ... --slot 1|2` into a `2+1` block created in step 5 (`1+0` cannot grow;
+   move the test bucket with `bucket move`).
+
+## Adding a block (§7.3)
+
+```sh
+azctl capacity                                    # says when (50 % of the fill target)
+azctl block order --type sx65-2 --locations fsn1 --count 6 --uplink-10g
+azctl block create --name b2 --endpoint https://b2.s3.azlin.io --layout 4+2
+azctl node provision <server> --block b2 --slot 0 ... (x6)
+azctl lb sync
+```
+
+New buckets go to the block with the most free space; nothing moves.
+
+## A dead server (§7.4)
+
+```sh
+azctl status b1                   # which node, since when; repair of the survivors' view
+azctl node reset n3               # Robot or Cloud reset, found by the node's IP; --hard for a power cycle
+azctl node rescue n3              # the rescue system for a look (the node leaves the block until it boots the image)
+azctl node replace n3 <new-server> [--cancel-old]
+```
+
+`node replace` provisions the new server into the old slot; the leader reconfigures Raft from the `nodes`
+rows and the newcomer refills its pieces from its peers. It is network-bound (a full SX65 takes about a
+week at 1 Gbit/s), so for a *planned* move prefer the next runbook.
+
+## Moving a node to another server or rack (planned)
+
+Data disks are self-describing (volume files with per-needle chunk id and BLAKE3; `meta.db` and the Raft
+log on the first disk); the identity is only in `node.toml` on the ESP. So:
+
+1. `azctl node drain n3` (503 with alternative endpoints; the balancer drops it after its health pass).
+2. Stop the node (`azctl node reset n3 --hard` into the rescue system, or the power button).
+3. Move the disks, or copy them from rescue system to rescue system over the private network, keeping the
+   labels `azlin-data0..N`.
+4. Boot the new server with the *same* node.toml (same node id and slot): `node provision` with
+   `--image-url` and the stored toml, with `mkfs` skipped for the data disks (`provision-rescue.sh`
+   keeps disks whose label already matches).
+5. The node catches up from the Raft log; repair only fetches the chunks written while it was away.
+
+The block serves degraded within `m` for the duration. With the 2+1 trial block that is a single-failure
+window; with 4+2 it is routine.
+
+## Adding disks
+
+At Hetzner, order additional drives as a hardware change (you cannot ship your own). In the rescue
+system: `mkfs.xfs -L azlin-data4 /dev/sde`, then reboot (`azctl node reset n3`). `init` mounts disks by
+label and `s3d` spreads new volumes over every disk. Disks are discovered at boot, not hot-added.
+
+## Moving a bucket (§7.10)
+
+```sh
+azctl bucket move d-x --to b3            # copies in the background; the bucket stays on the old block
+azctl bucket move d-x --to b3 --finish   # switches buckets.block_id; the old block answers PermanentRedirect; the old copy goes after 7 days
+```
+
+Clients pick the new endpoint up at their next credential refresh (the refresh carries the endpoint).
+
+## Overflow on B2 (§7.10, D32)
+
+```sh
+azctl overflow up --endpoint https://s3.eu-central-003.backblazeb2.com --bucket azlin-overflow --access-key K --secret-key S [--server-type cx32] [--location fsn1]
+azctl overflow drill                      # writes, reads back and deletes test objects; recorded for `trial report`
+azctl bucket move <bucket> --to b-overflow --finish
+```
+
+## Releases and upgrades
+
+See [RELEASES.md](RELEASES.md): build, prepare, sign, publish, `rollout start|halt|resume|status`,
+`rollback`.
+
+## Content reports and public links (DSA)
+
+```sh
+azctl reports                              # open reports
+azctl reports decide <id> "<reason>" --block   # decision recorded; --block blocks the reported link
+azctl link block <link-id> --reason "..." [--report <id>]
+azctl link unblock <link-id>
+azctl link list
+```
+
+Nodes poll `link_blocks` and refuse the listed links and objects.
+
+## A hacked user (§18.6, §18.7)
+
+```sh
+azctl incident drive <id>      # lockdowns, restores, member changes, revocations, token reuse, node events naming the bucket
+azctl revoke <drive> [--member <m>]   # immediate cut-off; nodes poll revocations within 30 s
+```
+
+The user's own lockdown (`POST /v1/drives/{id}/lockdown`) revokes every other device's token family,
+freezes deletes for 24 h and lets the owner restore. `azctl incident drive` is the audit trail.
+
+## Trial exit (§7.13)
+
+`azctl trial report` prints the checklist: 0 lost writes / wrong bytes (verify, chaos, differential runs),
+a measured repair after a disk pull, an overflow drill, a rolling upgrade, the restore and lockdown flows,
+30 days of reports without a false page. `azctl verify --bucket d-x [--records hashes.json] [--loop]`
+reads every object back end to end.
+
+## Vouchers and cash (D57)
+
+```sh
+azctl voucher issue --tier 1TB --months 12 --count 10 --pdf vouchers.pdf
+```
+
+## Outages
+
+| What | What happens | What you do |
+|---|---|---|
+| Turso down | nodes serve from `control-cache.json`; writes stop after 24 h without a refresh (`turso-stale`) | nothing for the first day; `azctl status` reads the last heartbeats |
+| Cloudflare down (D36) | names stop resolving once caches expire; clients use their cached node IPs; the watcher stops (healthchecks.io pages); the token server Worker is down, credentials last 6-12 h | nothing immediate; `azctl token` natively on a VM if it lasts longer |
+| Hetzner suspends the account | buckets unavailable until access returns; B2 standby keeps metadata | the geo-redundancy add-on (D56) is the answer, not a runbook |
+| A release is wrong | `azctl rollout halt`; `azctl rollback v1` | then fix forward with a higher version |
+| A page in Discord | a block has lost redundancy and a second problem appeared, or cannot serve | `azctl status b1`, `azctl repair b1`, then the dead-server runbook |

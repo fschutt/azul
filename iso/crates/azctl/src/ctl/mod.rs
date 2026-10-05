@@ -916,6 +916,14 @@ async fn record_suite(action: &str, what: &str, code: i32) {
         .await;
 }
 
+/// The environment's control plane: the dev environment's local sqld (dev.json) or Turso.
+fn ctl_for(cfg: &CtlConfig, env: &str) -> anyhow::Result<Ctl> {
+    if dev::is_dev(env) {
+        return Ok(dev::dev_ctl(&dev::load_dev()?));
+    }
+    Ctl::connect(cfg, env)
+}
+
 fn env_of(cfg: &CtlConfig, env: &Option<String>) -> String {
     env.clone().unwrap_or_else(|| cfg.env.clone())
 }
@@ -942,13 +950,13 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             cmd: SchemaCmd::Apply,
         } => {
             let e = env_of(&cfg, &env);
-            let ctl = Ctl::connect(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e)?;
             let n = ctl.apply_schema().await?;
             println!("applied {n} statements to {} ({e})", ctl.url);
         }
         Cmd::Block { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = Ctl::connect(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 BlockCmd::Create {
                     name,
@@ -1041,7 +1049,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Node { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = Ctl::connect(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 NodeCmd::Add {
                     block,
@@ -1179,7 +1187,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Bucket { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = Ctl::connect(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 BucketCmd::Create {
                     name,
@@ -1254,7 +1262,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Key { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = Ctl::connect(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 KeyCmd::Create {
                     bucket,
@@ -1296,7 +1304,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 let d = dev::load_dev()?;
                 (dev::dev_ctl(&d), d.block_id)
             } else {
-                let ctl = Ctl::connect(&cfg, &e)?;
+                let ctl = ctl_for(&cfg, &e)?;
                 let bu = ctl
                     .buckets(None)
                     .await?
@@ -1439,11 +1447,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             }
             TestCmd::Release { tag, no_suites } => {
                 let e = env_of(&cfg, &env);
-                let ctl = if dev::is_dev(&e) {
-                    dev::dev_ctl(&dev::load_dev()?)
-                } else {
-                    Ctl::connect(&cfg, &e)?
-                };
+                let ctl = ctl_for(&cfg, &e)?;
                 return release::test_release(&ctl, &tag, !no_suites).await;
             }
             TestCmd::Differential {
@@ -1701,7 +1705,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         },
         Cmd::Revoke { drive, member } => {
             let e = env_of(&cfg, &env);
-            let ctl = Ctl::connect(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e)?;
             ctl.revoke(&drive, member.as_deref()).await?;
             println!(
                 "revoked {drive}{}",
@@ -1734,7 +1738,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Hetzner { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = Ctl::connect(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 HetznerCmd::Status { dry_run } => {
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
@@ -1744,7 +1748,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Lb { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = Ctl::connect(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 LbCmd::Sync { dry_run } => {
                     live_guard(&e, yes)?;
@@ -1778,7 +1782,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Dns { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = Ctl::connect(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 DnsCmd::Rdns { dry_run } => {
                     live_guard(&e, yes)?;
@@ -1802,11 +1806,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     offline,
                 } => {
                     live_guard(&e, yes)?;
-                    let ctl = if dev::is_dev(&e) {
-                        dev::dev_ctl(&dev::load_dev()?)
-                    } else {
-                        Ctl::connect(&cfg, &e)?
-                    };
+                    let ctl = ctl_for(&cfg, &e)?;
                     release::publish(
                         &cfg,
                         &e,
@@ -1836,11 +1836,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         Cmd::Rollout { cmd } => {
             let e = env_of(&cfg, &env);
             live_guard(&e, yes)?;
-            let ctl = if dev::is_dev(&e) {
-                dev::dev_ctl(&dev::load_dev()?)
-            } else {
-                Ctl::connect(&cfg, &e)?
-            };
+            let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 RolloutCmd::Start {
                     version,
@@ -1878,31 +1874,19 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         } => {
             let e = env_of(&cfg, &env);
             live_guard(&e, yes)?;
-            let ctl = if dev::is_dev(&e) {
-                dev::dev_ctl(&dev::load_dev()?)
-            } else {
-                Ctl::connect(&cfg, &e)?
-            };
+            let ctl = ctl_for(&cfg, &e)?;
             release::rollback(&ctl, &version, block.as_deref(), dry_run, yes).await?;
         }
         Cmd::Incident { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = if dev::is_dev(&e) {
-                dev::dev_ctl(&dev::load_dev()?)
-            } else {
-                Ctl::connect(&cfg, &e)?
-            };
+            let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 IncidentCmd::Drive { id } => print!("{}", incident::drive_text(&ctl, &id).await?),
             }
         }
         Cmd::Link { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = if dev::is_dev(&e) {
-                dev::dev_ctl(&dev::load_dev()?)
-            } else {
-                Ctl::connect(&cfg, &e)?
-            };
+            let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 LinkCmd::Block {
                     link_id,
@@ -1929,11 +1913,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Overflow { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = if dev::is_dev(&e) {
-                dev::dev_ctl(&dev::load_dev()?)
-            } else {
-                Ctl::connect(&cfg, &e)?
-            };
+            let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 OverflowCmd::Up {
                     name,
@@ -1992,11 +1972,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             repeat,
         } => {
             let e = env_of(&cfg, &env);
-            let ctl = if dev::is_dev(&e) {
-                dev::dev_ctl(&dev::load_dev()?)
-            } else {
-                Ctl::connect(&cfg, &e)?
-            };
+            let ctl = ctl_for(&cfg, &e)?;
             let o = verify::VerifyOpts {
                 bucket,
                 records,
@@ -2017,22 +1993,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Trial { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = if dev::is_dev(&e) {
-                dev::dev_ctl(&dev::load_dev()?)
-            } else {
-                Ctl::connect(&cfg, &e)?
-            };
+            let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 TrialCmd::Report => print!("{}", trial::report(&ctl).await?),
             }
         }
         Cmd::Voucher { cmd } => {
             let e = env_of(&cfg, &env);
-            let ctl = if dev::is_dev(&e) {
-                dev::dev_ctl(&dev::load_dev()?)
-            } else {
-                Ctl::connect(&cfg, &e)?
-            };
+            let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 VoucherCmd::Issue {
                     tier,
@@ -2160,7 +2128,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::NodeConfig { key, value } => {
             let e = env_of(&cfg, &env);
-            let ctl = Ctl::connect(&cfg, &e)?;
+            let ctl = ctl_for(&cfg, &e)?;
             ctl.node_config_set(&key, &value).await?;
             println!("node_config {key} = {value}");
         }

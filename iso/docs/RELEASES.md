@@ -1,0 +1,87 @@
+# Releases: build, sign, publish, roll out
+
+A release is a set of artifacts in `out/` (`azinit-x86_64`, `azinit-aarch64`, the kernels
+`cloud-x86.bzImage`, `sx65.bzImage`, `qemu-arm64.Image`, the ISOs and disk images, the host binaries),
+a `SHA256SUMS` over them, a signature of `SHA256SUMS`, and one `releases` row per target in Turso with
+the download URL. Nodes trust a release by its signature, never by where it came from (D27, D34).
+
+## One-time setup
+
+| What | Where | How |
+|---|---|---|
+| Release signing key | the `release` environment of the GitHub repo (`AZLIN_RELEASE_KEY`), its public half compiled into the image | `azctl release keygen` prints a pair; `gh secret set AZLIN_RELEASE_KEY --env release`; `gh variable set AZLIN_RELEASE_PUBKEY` (comma-separated for current + next key) |
+| The compiled-in control URL | `AZLIN_CONTROL_URL` at build time (a release build always has it; dev builds fall back to node.toml) | `gh variable set AZLIN_CONTROL_URL` |
+| The R2 mirror (optional) | `trial/release.r2_endpoint`, `release.r2_access_key`, `release.r2_secret_key` in the secrets repo | `azctl secrets set ...` |
+| Dev signing key | `dev/state/release-dev.key`, created on first use; the dev nodes trust it through `dev.release_pubkeys` in node.toml | nothing to do |
+
+## Building everything locally (D59)
+
+```sh
+azctl build fetch                 # pinned inputs into ~/.cache/azlin/build: kernel 7.2.9, Limine, Zig, sqld, vendored crates, Debian image
+azctl build --all                 # host binaries, image binaries (musl, reproducible), kernels, ISOs, disk images -> out/, SHA256SUMS, manifest.json
+azctl build --offline             # the same from the input cache only (D60)
+azctl build --kernels --images --target cloud-x86    # one target
+azctl build check-inputs          # newer kernel / Limine / Zig and known CVEs
+```
+
+On macOS the kernels and images build inside the pinned Debian container (`image/Dockerfile`); Docker,
+colima or OrbStack all work. Two builds of the same inputs produce the same `SHA256SUMS`; the CI release
+job builds twice and compares.
+
+## Cutting a release
+
+```sh
+azctl build --all
+azctl release prepare v2          # copies out/SHA256SUMS to releases/v2/, commits, tags v2
+git push origin main v2
+gh workflow run iso-release.yml -f tag=v2
+```
+
+The workflow builds the tag twice on clean runners, compares both `SHA256SUMS` with the committed one,
+signs in the `release` environment (which can require a reviewer), uploads the artifacts and the signature
+to the GitHub release, and deploys the Workers (`wrangler deploy --env trial`). Then:
+
+```sh
+azctl release publish v2          # artifacts, SHA256SUMS and .sig to the azlin-releases bucket (first block) and R2; releases rows in Turso
+azctl test release v2             # fetches the published sums and signature, verifies, compares with the local build, runs the suites
+```
+
+Without GitHub (D60): `azctl build --offline && azctl release sign --offline && azctl release publish v2
+--offline`; the signing key comes from the secrets repo and CI re-verifies the bytes later.
+
+The releases bucket (`azlin-releases`) is public for reads: nodes fetch kernels and sums without
+credentials; the signature is what they check.
+
+## Rolling out
+
+```sh
+azctl rollout start v2                         # canary first (highest slot), one node per block, waits per node
+azctl rollout start v2 --block b1 --soak-secs 1200
+azctl rollout status                           # desired against running release, the halt flag, recent actions
+azctl rollout halt --reason "latency up"       # freezes every rollout (nodes honour the knob)
+azctl rollout resume
+azctl rollback v1                              # every node (of --block) back to v1 at once
+```
+
+What a node does (`azinit s3d`, M7): on its next control poll it sees `desired_release`; it waits for the
+gate (every peer ready and not draining, no missing piece in the block, its own repair done, no halt),
+fetches `SHA256SUMS` and the signature, verifies them against the compiled-in keys, downloads its target's
+kernel, checks the SHA-256, drains for 60 s, writes the kernel and the version to `/run/azlin/next/` and
+touches `ready`. `init` copies the kernel into the other ESP slot, records the pending promotion, loads it
+with `kexec_file_load` and kexecs (about five seconds, no firmware boot). After ten healthy minutes init
+makes the new slot the cold-boot default in `limine.conf`; a panic or hang before that resets into the old
+slot and init logs the rollback. `rollout start` waits for `node_status.release` and the soak before the
+next node; a node that does not come back stops the rollout (`rollout-stopped` in `rollout_log`).
+
+Mixed versions in one block are expected during a rollout (§7.7 rule 1): every persistent format carries a
+version and the new release writes the old format until all nodes run it.
+
+## Testing the mechanism without hardware
+
+`azctl test chaos --processes --scenario rolling-upgrade` publishes a test release signed with the dev key
+and rolls it out across the three process-mode nodes under load (they re-execute themselves instead of
+kexec). `bad-release` publishes one with an untrusted signature and checks that no node moves and every
+node logs an `upgrade` error. `upgrade-panic` and `upgrade-hang` make the canary die or never answer
+and check that the rollout stops with the block still serving. `mixed-versions` keeps one node on the
+new release for a while before the rest follow. The real kexec path is exercised by `azctl test e2e --vms`
+with a published release and on the first SX65.
