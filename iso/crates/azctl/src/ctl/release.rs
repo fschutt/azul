@@ -188,6 +188,26 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
     ];
     let bucket = "azlin-releases";
     let block = ctl.blocks().await?.into_iter().next();
+    // the releases bucket lives on the first block (D27); created on the first publish
+    if let Some(b) = &block {
+        if !o.dry_run
+            && !ctl
+                .buckets(Some(b.id))
+                .await?
+                .iter()
+                .any(|x| x.name == bucket)
+        {
+            ctl.bucket_create(bucket, b, 50_000_000_000, false, 3650)
+                .await?;
+            // the nodes pick the bucket up on their next control poll
+            tokio::time::sleep(Duration::from_secs(if super::dev::is_dev(env) {
+                3
+            } else {
+                20
+            }))
+            .await;
+        }
+    }
     let master = ctl.token_master().ok();
     let r2 = secrets::provider(cfg, env, "release", "r2_endpoint")
         .zip(secrets::provider(cfg, env, "release", "r2_access_key"))

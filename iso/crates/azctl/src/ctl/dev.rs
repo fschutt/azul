@@ -494,6 +494,8 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     // the ops bucket: the leader's event archives (§7.8)
     ctl.bucket_create("azlin-ops", &block, quota, false, 365)
         .await?;
+    ctl.bucket_create("azlin-releases", &block, quota, false, 3650)
+        .await?;
 
     let token_url = format!("http://127.0.0.1:{TOKEN_PORT}");
     let mut dev = DevJson {
