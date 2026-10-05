@@ -730,22 +730,38 @@ pub async fn rollout(
                 println!("{}/{}: already on {version}", b.name, n.name);
                 continue;
             }
-            // the gate (§7.6): every node of the block healthy and no missing pieces
-            let unhealthy: Vec<String> = nodes
-                .iter()
-                .filter(|x| x.block_id == b.id)
-                .filter(|x| {
-                    statuses
-                        .iter()
-                        .find(|s| s.node_id == x.id)
-                        .map(|s| !s.ready || s.missing_pieces.unwrap_or(0) > 0)
-                        .unwrap_or(true)
-                })
-                .map(|x| x.name.clone())
-                .collect();
-            if !unhealthy.is_empty() {
+            // the gate (§7.6): every node of the block healthy and no missing pieces; heartbeats
+            // arrive every 30 s (10 s in dev), so the gate is polled for up to two minutes
+            let mut unhealthy: Vec<String> = Vec::new();
+            for attempt in 0..24 {
+                let statuses = ctl.statuses().await?;
+                unhealthy = nodes
+                    .iter()
+                    .filter(|x| x.block_id == b.id)
+                    .filter(|x| {
+                        statuses
+                            .iter()
+                            .find(|s| s.node_id == x.id)
+                            .map(|s| !s.ready || s.missing_pieces.unwrap_or(0) > 0)
+                            .unwrap_or(true)
+                    })
+                    .map(|x| x.name.clone())
+                    .collect();
+                if unhealthy.is_empty() || dry_run {
+                    break;
+                }
+                if attempt == 0 {
+                    println!(
+                        "{}: gate closed ({} not healthy or still repairing); waiting",
+                        b.name,
+                        unhealthy.join(", ")
+                    );
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            if !unhealthy.is_empty() && !dry_run {
                 println!(
-                    "{}: gate closed ({} not healthy or still repairing); stopping here",
+                    "{}: gate still closed ({}); stopping here",
                     b.name,
                     unhealthy.join(", ")
                 );
