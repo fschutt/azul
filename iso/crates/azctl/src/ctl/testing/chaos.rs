@@ -2129,7 +2129,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .run("every acknowledged object reads back from b2", || async {
                     let d = dev::load_dev().map_err(|e| e.to_string())?;
                     let b2 = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
-                    let creds = dev::dev_creds_for(&d, &cx.target.bucket, "d_moved")
+                    let creds = dev::dev_creds_on_block(&d, b2.id, &cx.target.bucket, "d_moved")
                         .map_err(|e| e.to_string())?;
                     let c =
                         azlin_proto::s3req::S3Client::new(&b2.endpoint, &cx.target.bucket, &creds);
@@ -2219,7 +2219,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     || async {
                         let d = dev::load_dev().map_err(|e| e.to_string())?;
                         let b2 = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
-                        let creds = dev::dev_creds_for(&d, &cx.target.bucket, "d_moved")
+                        let creds = dev::dev_creds_on_block(&d, b2.id, &cx.target.bucket, "d_moved")
                             .map_err(|e| e.to_string())?;
                         let c = azlin_proto::s3req::S3Client::new(
                             &b2.endpoint,
@@ -2630,7 +2630,11 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     let (st, d) = post("/v1/drives".into(), json!({"tier": "100GB", "name": "lockdown chaos"}), None).await?;
                     expect(st == 200 || st == 201, format!("signup {st}"))?;
                     let id = d["drive"]["id"].as_str().ok_or("no drive id")?.to_string();
-                    let bucket = d["drive"]["bucket"].as_str().ok_or("no bucket")?.to_string();
+                    let bucket = d["drive"]["location"]["bucket"]
+                        .as_str()
+                        .or_else(|| d["drive"]["bucket"].as_str())
+                        .ok_or("no bucket")?
+                        .to_string();
                     let owner_token = d["drive_token"].as_str().ok_or("no drive_token")?.to_string();
                     let owner = creds_of(&d).ok_or("no owner credentials")?;
                     let (st, inv) = post(format!("/v1/drives/{id}/members"), json!({"name": "second device"}), Some(owner_token.clone())).await?;

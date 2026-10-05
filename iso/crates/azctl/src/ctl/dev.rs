@@ -1042,6 +1042,26 @@ pub fn dev_creds(
     ))
 }
 
+/// Read-write credentials for a bucket on another block of the dev environment (after `bucket move`).
+pub fn dev_creds_on_block(
+    dev: &DevJson,
+    block_id: i64,
+    bucket: &str,
+    drive: &str,
+) -> anyhow::Result<azlin_proto::creds::Credentials> {
+    dev_secret_env(&state_dir());
+    let ctl = Ctl::with_token(&dev.control_url, None, DEV_ENV);
+    let master = ctl.token_master()?;
+    Ok(ctl.issue_creds(
+        &master,
+        block_id as u32,
+        bucket,
+        drive,
+        Perms::Rw,
+        Some("ctl".into()),
+    ))
+}
+
 /// Read-write credentials for a dev bucket under another drive id.
 pub fn dev_creds_for(
     dev: &DevJson,
