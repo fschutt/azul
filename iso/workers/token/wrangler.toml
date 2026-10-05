@@ -1,0 +1,28 @@
+# `wrangler deploy` from iso/workers/token. Secrets (never in this file): see README.md.
+name = "azlin-token"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-09-01"
+workers_dev = false
+
+[build]
+command = "cargo install -q worker-build && worker-build --release"
+
+[vars]
+# non-secret settings; the secrets are CONTROL_URL, CONTROL_TOKEN, TOKEN_MASTER, ISSUER_KEYS
+BASE_URL = "https://token.azlin.io"
+DEV = "0"
+LONG_LIVED = "0"
+ISSUER_YEAR = "2026"
+
+[triggers]
+# the periodic work of `Service::tick` (delayed approvals, lockdowns past 48 h)
+crons = ["*/5 * * * *"]
+
+[env.trial]
+name = "azlin-token-trial"
+vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "1", LONG_LIVED = "0", ISSUER_YEAR = "2026" }
+routes = [{ pattern = "token-trial.azlin.io", custom_domain = true }]
+
+[env.live]
+name = "azlin-token"
+routes = [{ pattern = "token.azlin.io", custom_domain = true }]

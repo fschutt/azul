@@ -21,3 +21,10 @@ hmac = { workspace = true }
 ed25519-dalek = { workspace = true }
 getrandom = { workspace = true }
 blind-rsa-signatures = { workspace = true }
+
+# wasm32-unknown-unknown (the Workers): both getrandom generations need the JavaScript backend; 0.3 also
+# needs `--cfg getrandom_backend="wasm_js"`, set in workers/*/.cargo/config.toml.
+[target.'cfg(target_family = "wasm")'.dependencies]
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom = { workspace = true, features = ["wasm_js"] }
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }

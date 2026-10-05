@@ -1216,6 +1216,55 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     .await;
 
     s.run(
+        "canary routing (D53): test drives get the newest release first, normal drives last",
+        || async {
+            let dev = super::super::dev::load_dev().map_err(|e| e.to_string())?;
+            let (_, normal) = post("/v1/drives".into(), json!({"tier": "100GB"}), None).await?;
+            let (_, canary) = post(
+                "/v1/drives".into(),
+                json!({"tier": "100GB", "canary": true}),
+                None,
+            )
+            .await?;
+            let names = |v: &Value| -> Vec<String> {
+                v["nodes"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|n| n["name"].as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let (nn, cn) = (names(&normal), names(&canary));
+            expect(
+                nn.len() == dev.nodes.len() && cn.len() == dev.nodes.len(),
+                format!("node lists: {nn:?} {cn:?}"),
+            )?;
+            let Some(newest) = dev
+                .canary_release
+                .as_ref()
+                .map(|_| dev.nodes.last().map(|n| n.name.clone()).unwrap_or_default())
+            else {
+                expect(
+                    nn == cn,
+                    "without a canary release both lists are in slot order".into(),
+                )?;
+                return Ok("no canary release configured; slot order".into());
+            };
+            let canary_first = cn.first() == Some(&newest);
+            let normal_last = nn.last() == Some(&newest);
+            // the override takes effect with the node's first heartbeat; allow one refresh
+            expect(
+                canary_first && normal_last,
+                format!("canary {cn:?}, normal {nn:?}, newest {newest}"),
+            )?;
+            Ok(format!("canary {cn:?}; normal {nn:?}"))
+        },
+    )
+    .await;
+
+    s.run(
         "restore as of a time brings a deleted object back (D38)",
         || async {
             let (_, v) = post("/v1/drives".into(), json!({"tier": "100GB"}), None).await?;

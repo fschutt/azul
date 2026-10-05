@@ -40,6 +40,9 @@ pub struct DevJson {
     /// The fault proxy's admin address when `dev up --fault-proxy` started one.
     #[serde(default)]
     pub proxy_admin: Option<String>,
+    /// The release the last node reports when `dev up --canary-release` set one.
+    #[serde(default)]
+    pub canary_release: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -247,6 +250,9 @@ pub struct UpOpts {
     pub extra_node_args: Vec<String>,
     /// Route every cluster connection through `azctl proxy` (partitions, latency, loss in chaos tests).
     pub fault_proxy: bool,
+    /// The last node reports this release (canary routing, D53): test drives list it first, normal
+    /// drives last.
+    pub canary_release: Option<String>,
 }
 
 /// The dev environment's own keychain-free secrets: everything is throwaway and lives in the state dir.
@@ -375,6 +381,9 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
                 Some(control_url()),
                 Dev {
                     poll_interval_secs: Some(2),
+                    release_override: (slot + 1 == n)
+                        .then(|| opts.canary_release.clone())
+                        .flatten(),
                     ..Default::default()
                 },
             )
@@ -418,6 +427,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         proxy_admin: opts
             .fault_proxy
             .then(|| format!("127.0.0.1:{PROXY_ADMIN_PORT}")),
+        canary_release: opts.canary_release.clone(),
     };
 
     // 3. the fault proxy, then the nodes

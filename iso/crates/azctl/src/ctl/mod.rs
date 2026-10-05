@@ -263,6 +263,9 @@ pub enum DevCmd {
         /// Route cluster traffic through the fault proxy (`azctl proxy`) for partition tests.
         #[arg(long)]
         fault_proxy: bool,
+        /// The last node reports this release (canary routing, D53).
+        #[arg(long)]
+        canary_release: Option<String>,
     },
     Down {
         #[arg(long)]
@@ -657,6 +660,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 fast_raft,
                 disks_per_node,
                 fault_proxy,
+                canary_release,
             } => {
                 dev::up(dev::UpOpts {
                     processes: processes || !vms,
@@ -667,6 +671,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     disks_per_node,
                     extra_node_args: vec![],
                     fault_proxy,
+                    canary_release,
                 })
                 .await?;
             }
@@ -831,6 +836,7 @@ async fn test_e2e(
             disks_per_node: 2,
             extra_node_args: vec![],
             fault_proxy: false,
+            canary_release: Some("v99.0.0".into()),
         })
         .await?;
     }
@@ -921,6 +927,7 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
             disks_per_node: 2,
             extra_node_args: vec![],
             fault_proxy: o.fault_proxy,
+            canary_release: None,
         })
         .await?;
     }
