@@ -85,10 +85,17 @@ the lossy case.
 
 ### Status
 
-- `azlin-client`: `Transport::Iroh` behind the `iroh` feature (iroh 1.3; AzDrive is on 1.2, the API
-  used here is the same: `Endpoint::builder().bind()`, `connect(addr, alpn)`, `open_bi`).
-- `azinit`: `s3_serve_iroh` behind the `iroh` feature; `/admin/status.iroh_id`.
+- Verified: `azctl test client` 4/4 over HTTP and `azctl test client --iroh` 5/5 against a node built
+  with `cargo build -p azinit --features dev,iroh` (`AZLIN_AZINIT=` that binary for `dev up`). The round
+  trip signs the request as usual (the Host header must carry the port, as SigV4 signed it), opens one
+  iroh stream, and the node's S3 service answers.
+- `azlin-client`: `Transport::Iroh` behind the `iroh` feature (iroh 1.3 with `presets::N0`; AzDrive is
+  on 1.2, the API used here is the same: `Endpoint::builder(preset).bind()`, `connect(addr, alpn)`,
+  `open_bi`). A 20 s connect timeout per endpoint attempt.
+- `azinit`: `s3_serve_iroh` behind the `iroh` feature; `/admin/status` reports `iroh_id` (the Ed25519
+  identity, hex) and `iroh_addrs` (the bound UDP sockets) so a client on the same network dials
+  directly; `azctl test client --iroh` passes them as `AZLIN_IROH_NODE` / `AZLIN_IROH_ADDR`.
 - Not yet: the image build does not enable the feature (binary size and the musl build of `iroh`'s
-  dependency tree are unmeasured); the node list of the credential refresh does not carry the iroh id
-  separately (it is `sign_pubkey`, hex-encoded, which is enough); relay configuration (none: direct only,
-  the node has a public IP) and `AZLIN_IROH_ADDR` for the test; CPU and MB/s numbers.
+  dependency tree are unmeasured); relay or hole-punched reachability from another network; the
+  credential refresh does not list the iroh id separately (it is `sign_pubkey`, hex-encoded, which is
+  enough); CPU and MB/s numbers for §9.

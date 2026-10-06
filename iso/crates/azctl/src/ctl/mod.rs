@@ -1814,6 +1814,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             if let Some(id) = v["iroh_id"].as_str() {
                                 cmd.env("AZLIN_IROH_NODE", id);
                             }
+                            // the bound UDP socket, so the test dials directly instead of through discovery
+                            if let Some(a) = v["iroh_addrs"].as_array().and_then(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str())
+                                    .find(|x| x.contains('.'))
+                            }) {
+                                let port = a.rsplit(':').next().unwrap_or("0");
+                                cmd.env("AZLIN_IROH_ADDR", format!("127.0.0.1:{port}"));
+                            }
                         }
                     }
                 }

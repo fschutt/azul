@@ -54,21 +54,23 @@ impl DriveBundle {
     pub fn drive_id(&self) -> String {
         self.drive["id"].as_str().unwrap_or_default().to_string()
     }
+    /// `drive.location` is what AzDrive stores in `drives.json` (kind s3, endpoint, bucket, path style).
     pub fn bucket(&self) -> String {
-        self.drive["bucket"]
+        self.drive["location"]["bucket"]
             .as_str()
-            .or_else(|| self.credentials["bucket"].as_str())
+            .or_else(|| self.drive["bucket"].as_str())
             .unwrap_or_default()
             .to_string()
     }
     pub fn endpoint(&self) -> String {
-        self.credentials["endpoint"]
+        self.drive["location"]["endpoint"]
             .as_str()
-            .or_else(|| self.drive["endpoint"].as_str())
+            .or_else(|| self.credentials["endpoint"].as_str())
             .unwrap_or_default()
             .to_string()
     }
     pub fn creds(&self) -> Credentials {
+        let exp = &self.credentials["expires_at"];
         Credentials {
             access_key_id: self.credentials["access_key_id"]
                 .as_str()
@@ -82,16 +84,37 @@ impl DriveBundle {
                 .as_str()
                 .unwrap_or_default()
                 .into(),
-            expires_at: self.credentials["expires_at"].as_i64().unwrap_or(0),
+            expires_at: exp
+                .as_i64()
+                .or_else(|| exp.as_str().and_then(azlin_proto::time::parse_iso))
+                .unwrap_or(0),
         }
     }
     /// The direct node URLs for failover (§7.11 layer 3) and, when the token server reports them, the
     /// nodes' iroh ids (their Ed25519 identity, `sign_pubkey`).
     pub fn node_urls(&self) -> Vec<String> {
-        self.nodes
+        let mut urls: Vec<String> = self
+            .nodes
             .iter()
-            .filter_map(|n| n["public_url"].as_str().map(String::from))
-            .collect()
+            .filter_map(|n| {
+                n["url"]
+                    .as_str()
+                    .or_else(|| n["public_url"].as_str())
+                    .map(String::from)
+            })
+            .collect();
+        for u in self
+            .failover
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str())
+        {
+            if !urls.iter().any(|x| x == u) {
+                urls.push(u.to_string());
+            }
+        }
+        urls
     }
 }
 
@@ -208,7 +231,9 @@ pub mod iroh_transport {
         node: iroh::EndpointAddr,
         r: SignedRequest,
     ) -> anyhow::Result<Reply> {
-        let conn = endpoint.connect(node, IROH_ALPN).await?;
+        let conn = tokio::time::timeout(Duration::from_secs(20), endpoint.connect(node, IROH_ALPN))
+            .await
+            .map_err(|_| anyhow::anyhow!("iroh connect timed out"))??;
         let (send, recv) = conn.open_bi().await?;
         let io = TokioIo::new(tokio::io::join(recv, send));
         let (mut sender, conn_task) = hyper::client::conn::http1::handshake(io).await?;
@@ -219,7 +244,17 @@ pub mod iroh_transport {
         let mut req = hyper::Request::builder()
             .method(r.method.as_str())
             .uri(uri.path_and_query().map(|p| p.as_str()).unwrap_or("/"));
-        req = req.header("host", uri.host().unwrap_or("azlin"));
+        // SigV4 signs the Host header with its port, so it must match the URL's authority exactly
+        if !r
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("host"))
+        {
+            req = req.header(
+                "host",
+                uri.authority().map(|a| a.as_str()).unwrap_or("azlin"),
+            );
+        }
         for (k, v) in &r.headers {
             req = req.header(k, v);
         }
@@ -516,9 +551,9 @@ mod tests {
     #[test]
     fn bundle_fields() {
         let b: DriveBundle = serde_json::from_value(serde_json::json!({
-            "drive": {"id": "d_1", "bucket": "d-1", "endpoint": "http://127.0.0.1:9000"},
+            "drive": {"id": "d_1", "location": {"kind": "s3", "bucket": "d-1", "endpoint": "http://127.0.0.1:9000"}},
             "credentials": {"access_key_id": "AZ", "secret_access_key": "s", "session_token": "t", "expires_at": 5},
-            "nodes": [{"public_url": "http://127.0.0.1:9001"}],
+            "nodes": [{"url": "http://127.0.0.1:9001"}],
             "drive_token": "x"
         }))
         .unwrap();

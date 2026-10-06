@@ -999,6 +999,10 @@ fn s3_service(node: &Arc<Node>) -> s3s::service::S3Service {
 /// "S3 over iroh" (docs/AZDRIVE-INTEGRATION.md): the node's Ed25519 identity is its iroh endpoint id;
 /// every bi-directional stream carries one HTTP/1.1 request, served by the same S3 service. Streams
 /// are independent QUIC streams, so parallel requests never wait for each other.
+/// The UDP sockets the iroh endpoint bound (for `/admin/status.iroh_addrs`: a client on the same
+/// network dials them directly without relay discovery).
+pub static IROH_ADDRS: OnceLock<Vec<String>> = OnceLock::new();
+
 #[cfg(feature = "iroh")]
 async fn s3_serve_iroh(node: Arc<Node>) {
     pub const IROH_ALPN: &[u8] = b"azlin/s3/1";
@@ -1015,7 +1019,9 @@ async fn s3_serve_iroh(node: Arc<Node>) {
             return;
         }
     };
-    log::warn!(target: "azlin::iroh", "S3 over iroh: endpoint id {}", ep.id());
+    let bound: Vec<String> = ep.bound_sockets().iter().map(|a| a.to_string()).collect();
+    log::warn!(target: "azlin::iroh", "S3 over iroh: endpoint id {} on {}", ep.id(), bound.join(", "));
+    let _ = IROH_ADDRS.set(bound);
     let service = s3_service(&node);
     while let Some(incoming) = ep.accept().await {
         let service = service.clone();

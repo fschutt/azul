@@ -89,6 +89,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "peers": st.snap.nodes.iter().map(|n| json!({"id": n.id, "slot": n.slot, "name": n.name, "cluster_addr": n.cluster_addr, "public_url": n.public_url})).collect::<Vec<_>>(),
         "disks": node.store.disks().iter().map(|d| json!({"label": d.label, "dir": d.dir, "failed": d.failed.load(Ordering::Relaxed), "evacuating": d.evacuating.load(Ordering::Relaxed)})).collect::<Vec<_>>(),
         "iroh_id": iroh_id(node),
+        "iroh_addrs": super::IROH_ADDRS.get().cloned().unwrap_or_default(),
         "disk_used": used,
         "disk_total": total,
         "stored_bytes": bytes,
