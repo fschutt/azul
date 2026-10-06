@@ -99,3 +99,32 @@ the lossy case.
   dependency tree are unmeasured); relay or hole-punched reachability from another network; the
   credential refresh does not list the iroh id separately (it is `sign_pubkey`, hex-encoded, which is
   enough); CPU and MB/s numbers for §9.
+
+## 3. Integrating AzDrive: the `azcloud-api` crate (plan for the next session)
+
+The integration code belongs next to the GUI, in `azul/examples/azcloud-api/` (not in this repo), so
+AzDrive, AzMeet and a CLI share one crate. It links `azlin-client` (path or git dependency on
+`fschutt/azul-apps`, `iso/crates/azlin-client`, features `iroh`) and adds what a GUI needs on top:
+
+| Piece | What it does | Where it exists today |
+|---|---|---|
+| `Account` | signup, store the `DriveBundle` (drives.json + keyring), refresh credentials 6 h before expiry, re-read the node list on every refresh | `azlin_client::TokenServer`, `DriveBundle`; storage is AzDrive's |
+| `Drive` | one `Bucket` with **transport preference**: try iroh to the first ready node (its `sign_pubkey` is the iroh id; `iroh_addrs` from the refresh when the token server passes them through, else discovery), fall back to HTTPS on connect error or timeout; remember the choice per session; re-try iroh every few minutes | `Transport::Iroh` / `Transport::http()`, `Bucket::send` failover; the preference loop is new |
+| `Sync` | the §13 sync: metadata repo CAS (`put_if`), content-addressed blobs (BLAKE3 key = hash), parallel multipart/ranges, a local index; conflict = CAS loss → re-read, merge, retry | `put_if`, `put`, `get_parallel`; the index and merge are new |
+| `Share` | public links (`presign_get`, the token server's link routes), lockdown and restore (two POSTs with the drive token) | `S3Client::presign_get`; the routes exist on the token server |
+| `azcloud` CLI (`examples/azcloud-api/src/bin/azcloud.rs`) | `azcloud signup`, `azcloud up <file>`, `azcloud down <key> <file>`, `azcloud ls`, `azcloud sync <dir>`, `azcloud transport` (shows iroh or https and why) | new; it is the e2e test when run against `azctl dev up --processes` (or `--vms`) with `AZLIN_TOKEN_URL` |
+
+The e2e test for the crate is the CLI itself, scripted: signup, upload a 1 MiB and a 50 MiB file, download
+both and compare hashes, `sync` a directory twice (second run uploads nothing), kill one node
+(`azctl dev` process mode) and repeat the download, run the same with `AZCLOUD_TRANSPORT=iroh` and
+`=https`. Run it from this repo with `azctl test gui` once the crate exists (that command already drives
+AzDrive's AZ_E2E flows against the cluster).
+
+What the server side still needs for "prefer iroh": the credential refresh should list each node's
+`iroh_addrs` next to `url` (the node knows them: `/admin/status.iroh_addrs`; add them to the heartbeat
+`node_status` and to the token server's node list), so a client never depends on relay discovery to find
+a node that has a public IP. Until then the client can dial by id through n0's discovery, which needs
+outbound UDP, or use HTTPS.
+
+The image binaries are built with the `iroh` feature from now on (`azctl build --image-binaries`,
+`iso.yml`); the first boot on hardware should record the binary size and the idle CPU of the iroh endpoint.

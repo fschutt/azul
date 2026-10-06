@@ -446,7 +446,18 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 continue;
             }
             let mut cmd = Command::new("cargo");
-            cmd.args(["zigbuild", "--release", "-p", "azinit", "--target", target]);
+            // the image node serves S3 over iroh too (docs/AZDRIVE-INTEGRATION.md): AzDrive prefers it
+            // and falls back to HTTPS
+            cmd.args([
+                "zigbuild",
+                "--release",
+                "-p",
+                "azinit",
+                "--features",
+                "iroh",
+                "--target",
+                target,
+            ]);
             if o.offline {
                 cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
             }
