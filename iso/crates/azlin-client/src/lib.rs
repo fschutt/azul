@@ -22,6 +22,14 @@ pub const IROH_ALPN: &[u8] = b"azlin/s3/1";
 
 pub type Reply = (u16, Vec<(String, String)>, Vec<u8>);
 
+/// reqwest is built without a default TLS provider (the workspace picks aws-lc-rs); install it once.
+pub fn install_crypto_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -95,6 +103,7 @@ pub struct TokenServer {
 
 impl TokenServer {
     pub fn new(base: &str) -> TokenServer {
+        install_crypto_provider();
         TokenServer {
             base: base.trim_end_matches('/').to_string(),
             http: reqwest::Client::builder()
@@ -145,6 +154,7 @@ pub enum Transport {
 
 impl Transport {
     pub fn http() -> Transport {
+        install_crypto_provider();
         Transport::Http(
             reqwest::Client::builder()
                 .timeout(Duration::from_secs(120))
