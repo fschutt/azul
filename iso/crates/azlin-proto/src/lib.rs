@@ -10,6 +10,7 @@
     clippy::large_enum_variant
 )]
 
+pub mod claim;
 pub mod control;
 pub mod creds;
 pub mod errors;

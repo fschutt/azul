@@ -602,7 +602,9 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
 
 /// A paid checkout of the dev token server's fake provider (IBAN approved at once); its id.
 async fn paid_checkout(http: &reqwest::Client, base: &str) -> Result<String, String> {
-    let checkout = json!({"tier": "1TB", "method": "sepa", "months": 1});
+    // a claim key for the sealed signup (CLAIM CONTRACT v1); these checks never open it
+    let claim_key = azlin_proto::b64(&azlin_proto::claim::generate().1);
+    let checkout = json!({"tier": "1TB", "method": "sepa", "months": 1, "claim_key": claim_key});
     let c = token_post(http, base, "/v1/checkout", checkout).await?;
     let id = c["checkout_id"]
         .as_str()

@@ -24,6 +24,12 @@ sha2 = { workspace = true }
 hmac = { workspace = true }
 subtle = { workspace = true }
 getrandom = { workspace = true }
+# The claim seal of a paid checkout (CLAIM CONTRACT v1, src/claim.rs): the crates the apps seal and
+# open with, as `age` requests them (already in Cargo.lock; nothing new is resolved)
+x25519-dalek-v2 = { package = "x25519-dalek", version = "=2.0.1" }
+hkdf = "=0.12.4"
+sha2-v010 = { package = "sha2", version = "=0.10.9" }
+chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"] }
 
 # wasm32-unknown-unknown (the Workers): both getrandom generations need the JavaScript backend; 0.3 also
 # needs `--cfg getrandom_backend="wasm_js"`, set in workers/*/.cargo/config.toml.
