@@ -1,7 +1,8 @@
 //! `azctl test cli`: every operator command against the running dev environment, as a user would type
 //! it (`azctl --env dev <command>`), checking the exit code and a line of the output. It is the smoke
 //! test of the control plane: a command that panics, hangs, or prints nothing useful fails here before
-//! anyone runs it against Turso.
+//! anyone runs it against Turso. Then the machine mode the AzCtl GUI drives (`--json`,
+//! iso/docs/AZCTL-JSON.md): every read document, the plans, the error kinds.
 
 use std::process::Command;
 use std::time::Duration;
@@ -69,6 +70,405 @@ async fn token_post(
         .await
         .map_err(|e| e.to_string())?;
     r.json().await.map_err(|e| e.to_string())
+}
+
+/// `azctl --env dev --json <args>` (no `--yes`): the exit code, stdout as one JSON document (`Null`
+/// when it is not one), and both streams for the failure message.
+fn azctl_json(args: &[&str]) -> (i32, Value, String) {
+    let out = Command::new(dev::self_exe())
+        .args(["--env", dev::DEV_ENV, "--json"])
+        .args(args)
+        .env("AZLIN_KEYCHAIN_PASSPHRASE", "cli-test")
+        .output();
+    match out {
+        Ok(o) => {
+            let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+            let v = serde_json::from_str(stdout.trim()).unwrap_or(Value::Null);
+            (
+                o.status.code().unwrap_or(-1),
+                v,
+                format!("{stdout}{}", String::from_utf8_lossy(&o.stderr)),
+            )
+        }
+        Err(e) => (-1, Value::Null, e.to_string()),
+    }
+}
+
+/// A `--json` command answers one document of contract 1, with exit `want_code`; `check` looks at it.
+async fn check_json(
+    s: &mut Suite,
+    name: &str,
+    args: &[&str],
+    want_code: i32,
+    check: impl FnOnce(&Value) -> Result<String, String>,
+) -> Value {
+    let (code, v, raw) = azctl_json(args);
+    let verdict = if v.is_null() {
+        Err(format!(
+            "exit {code}: stdout is not one JSON document: {}",
+            raw.chars().take(400).collect::<String>()
+        ))
+    } else if v["contract"] != 1 {
+        Err(format!("contract {} in {v}", v["contract"]))
+    } else if code != want_code {
+        Err(format!(
+            "exit {code} (want {want_code}): {}",
+            v.to_string().chars().take(400).collect::<String>()
+        ))
+    } else {
+        check(&v)
+    };
+    s.run(name, || async { verdict }).await;
+    v
+}
+
+fn no_error(v: &Value) -> Result<(), String> {
+    match v.get("error") {
+        Some(e) => Err(format!("an error document: {e}")),
+        None => Ok(()),
+    }
+}
+
+fn is_array(v: &Value, key: &str) -> Result<usize, String> {
+    v[key]
+        .as_array()
+        .map(|a| a.len())
+        .ok_or_else(|| format!("no array {key} in {}", v.to_string().chars().take(300).collect::<String>()))
+}
+
+/// The machine mode (iso/docs/AZCTL-JSON.md) against the dev environment: every read document, the
+/// plans, the error kinds.
+async fn json_mode(s: &mut Suite, dev: &DevView) {
+    let b1 = dev.block.clone();
+    let n1 = dev.nodes[0].name.clone();
+    let bucket = dev.dev.test_bucket.clone();
+    check_json(s, "--json status", &["status"], 0, |v| {
+        no_error(v)?;
+        let n = v["blocks"][0]["nodes"].as_array().map(|a| a.len()).unwrap_or(0);
+        if n == 0 || !v["blocks"][0]["health"].is_string() {
+            return Err(format!("{v}"));
+        }
+        Ok(format!("{n} nodes, {}", v["blocks"][0]["health"]))
+    })
+    .await;
+    check_json(s, "--json status <block> has each node's open S3 connections", &["status", &b1], 0, |v| {
+        no_error(v)?;
+        let live = &v["blocks"][0]["nodes"][0]["live"];
+        if !live["s3_connections"].is_i64() {
+            return Err(format!("live: {live}"));
+        }
+        Ok(format!("s3_connections {}", live["s3_connections"]))
+    })
+    .await;
+    check_json(s, "--json connections", &["connections"], 0, |v| {
+        no_error(v)?;
+        if v["lb"]["source"] != "dev-lb" || !v["lb"]["connections"].is_i64() {
+            return Err(format!("lb: {}", v["lb"]));
+        }
+        if !v["nodes"][0]["s3_connections"].is_i64() || !v["s3_connections"].is_i64() {
+            return Err(format!("nodes: {}", v["nodes"]));
+        }
+        Ok(format!(
+            "{} drives, {} devices, {} S3 connections, lb {}",
+            v["drives"]["total"], v["devices"]["total"], v["s3_connections"], v["lb"]["connections"]
+        ))
+    })
+    .await;
+    check_json(s, "--json capacity", &["capacity"], 0, |v| {
+        no_error(v)?;
+        if v["thresholds"]["order"] != 0.5 {
+            return Err(format!("thresholds {}", v["thresholds"]));
+        }
+        Ok(format!("{} blocks", is_array(v, "blocks")?))
+    })
+    .await;
+    check_json(s, "--json logs --since 1h", &["logs", "--since", "1h"], 0, |v| {
+        no_error(v)?;
+        Ok(format!("{} events", is_array(v, "events")?))
+    })
+    .await;
+    check_json(
+        s,
+        "--json logs --node has the live ring",
+        &["logs", "--node", &n1, "--since", "1h"],
+        0,
+        |v| {
+            no_error(v)?;
+            if v["ring"]["node"] != n1.as_str() {
+                return Err(format!("ring: {}", v["ring"]));
+            }
+            Ok(format!("{} ring lines", v["ring"]["lines"].as_array().map(|a| a.len()).unwrap_or(0)))
+        },
+    )
+    .await;
+    for (name, args, key) in [
+        ("--json disks", vec!["disks"], "disks"),
+        ("--json rollout status", vec!["rollout", "status"], "blocks"),
+        ("--json reports", vec!["reports"], "reports"),
+        ("--json incident list", vec!["incident", "list"], "lockdowns"),
+        ("--json link list", vec!["link", "list"], "blocks"),
+        ("--json voucher list", vec!["voucher", "list"], "vouchers"),
+        ("--json trial report", vec!["trial", "report"], "items"),
+        ("--json node list", vec!["node", "list"], "nodes"),
+        ("--json block list", vec!["block", "list"], "blocks"),
+        ("--json bucket list", vec!["bucket", "list"], "buckets"),
+        ("--json dev status", vec!["dev", "status"], "nodes"),
+        ("--json hetzner status --dry-run", vec!["hetzner", "status", "--dry-run"], "robot"),
+    ] {
+        check_json(s, name, &args, 0, |v| {
+            no_error(v)?;
+            Ok(format!("{} {key}", is_array(v, key)?))
+        })
+        .await;
+    }
+    check_json(s, "--json report", &["report"], 0, |v| {
+        no_error(v)?;
+        v["date"].as_str().map(String::from).ok_or_else(|| format!("{v}"))
+    })
+    .await;
+    check_json(s, "--json config show names the dev environment", &["config", "show"], 0, |v| {
+        no_error(v)?;
+        if v["effective"]["env"] != "dev" || !v["dev"]["running"].as_bool().unwrap_or(false) {
+            return Err(format!("{v}"));
+        }
+        Ok(format!("turso {}", v["effective"]["turso_url"]))
+    })
+    .await;
+    check_json(s, "--json secrets status in dev", &["secrets", "status"], 0, |v| {
+        no_error(v)?;
+        if v["token_master"]["present"] != true {
+            return Err(format!("{}", v["token_master"]));
+        }
+        Ok(format!("{} blocks with sealed secrets", is_array(v, "block_secrets")?))
+    })
+    .await;
+    check_json(s, "--json net --no-ping reaches every node", &["net", "--no-ping"], 0, |v| {
+        no_error(v)?;
+        let nodes = v["nodes"].as_array().cloned().unwrap_or_default();
+        if nodes.is_empty() || nodes.iter().any(|n| n["tcp"]["ok"] != true || n["health"]["ok"] != true) {
+            return Err(format!("{}", v["nodes"]));
+        }
+        Ok(format!("{} nodes reachable", nodes.len()))
+    })
+    .await;
+    check_json(
+        s,
+        "--json selftest --nodes: put, read back through every node, delete",
+        &["selftest", "--size", "64KB", "--nodes"],
+        0,
+        |v| {
+            no_error(v)?;
+            if v["ok"] != true {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("{} targets ok", is_array(v, "targets")?))
+        },
+    )
+    .await;
+    check_json(s, "--json speed", &["speed", "--size", "256KB", "--count", "2"], 0, |v| {
+        no_error(v)?;
+        let r = &v["results"][0];
+        if r["ok"] != true || r["upload_bytes_per_sec"].as_f64().unwrap_or(0.0) <= 0.0 {
+            return Err(format!("{r}"));
+        }
+        Ok(format!(
+            "up {:.0} B/s, down {:.0} B/s",
+            r["upload_bytes_per_sec"].as_f64().unwrap_or(0.0),
+            r["download_bytes_per_sec"].as_f64().unwrap_or(0.0)
+        ))
+    })
+    .await;
+    check_json(
+        s,
+        "--json verify --bucket --limit 3",
+        &["verify", "--bucket", &bucket, "--limit", "3"],
+        0,
+        |v| {
+            no_error(v)?;
+            Ok(format!("ok {}", v["ok"]))
+        },
+    )
+    .await;
+
+    // plans: nothing changes, the document says what would
+    check_json(
+        s,
+        "--json node provision --dry-run is a plan",
+        &["node", "provision", "2345003", "--block", &b1, "--slot", "9", "--dry-run"],
+        0,
+        |v| {
+            no_error(v)?;
+            if v["dry_run"] != true || v["done"] != false || v["action"] != "node provision" {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("{} steps", is_array(v, "steps")?))
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json block order --dry-run lists products and the monthly cost",
+        &["block", "order", "--type", "sx65-2", "--count", "3", "--dry-run"],
+        0,
+        |v| {
+            no_error(v)?;
+            if v["costs_money"] != true || v["details"]["products"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("{}", v["summary"]))
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json overflow up --dry-run takes its keys and never shows the secret",
+        &[
+            "overflow", "up", "--dry-run", "--endpoint", "http://127.0.0.1:9", "--bucket", "ov",
+            "--access-key", "AKOV", "--secret-key", "never-shown",
+        ],
+        0,
+        |v| {
+            no_error(v)?;
+            if v.to_string().contains("never-shown") {
+                return Err("the secret key is in the document".into());
+            }
+            if v["details"]["secret_source"] != "flag" {
+                return Err(format!("{}", v["details"]));
+            }
+            Ok(format!("{}", v["summary"]))
+        },
+    )
+    .await;
+    for (name, args) in [
+        ("--json secrets rotate --dry-run", vec!["secrets", "rotate", "token-master", "--dry-run"]),
+        ("--json secrets issuer-keys --dry-run", vec!["secrets", "issuer-keys", "--dry-run"]),
+        ("--json rollout halt --dry-run", vec!["rollout", "halt", "--dry-run"]),
+        ("--json rollout resume --dry-run", vec!["rollout", "resume", "--dry-run"]),
+        ("--json revoke --dry-run", vec!["revoke", "d_nope", "--dry-run"]),
+        ("--json disk rebalance --dry-run", vec!["disk", "rebalance", n1.as_str(), "--dry-run"]),
+        ("--json dns rdns --dry-run", vec!["dns", "rdns", "--dry-run"]),
+    ] {
+        check_json(s, name, &args, 0, |v| {
+            no_error(v)?;
+            if v["dry_run"] != true || v["done"] != false {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("{}", v["summary"]))
+        })
+        .await;
+    }
+
+    // a content report from first notice to decision
+    let added = check_json(
+        s,
+        "--json reports add records a notice",
+        &[
+            "reports", "add", "--url", "https://dl.example/l/clilink", "--reason", "cli test notice",
+            "--category", "copyright",
+        ],
+        0,
+        |v| {
+            no_error(v)?;
+            v["result"]["id"]
+                .as_i64()
+                .map(|id| format!("report #{id}"))
+                .ok_or_else(|| format!("{v}"))
+        },
+    )
+    .await;
+    if let Some(id) = added["result"]["id"].as_i64() {
+        let id = id.to_string();
+        check_json(s, "--json reports show", &["reports", "show", &id], 0, |v| {
+            no_error(v)?;
+            if v["report"]["link_id"] != "clilink" || v["report"]["status"] != "open" {
+                return Err(format!("{}", v["report"]));
+            }
+            Ok("open, link clilink".into())
+        })
+        .await;
+        check_json(
+            s,
+            "--json reports decide --dry-run decides nothing",
+            &["reports", "decide", &id, "not illegal", "--dry-run"],
+            0,
+            |v| {
+                no_error(v)?;
+                if v["dry_run"] != true || v["details"]["status"] != "rejected" {
+                    return Err(format!("{v}"));
+                }
+                Ok("planned".into())
+            },
+        )
+        .await;
+        check_json(
+            s,
+            "--json reports decide --yes records it",
+            &["reports", "decide", &id, "not illegal", "--yes"],
+            0,
+            |v| {
+                no_error(v)?;
+                if v["done"] != true || v["result"]["status"] != "rejected" {
+                    return Err(format!("{v}"));
+                }
+                Ok("rejected".into())
+            },
+        )
+        .await;
+    }
+
+    // error documents
+    check_json(
+        s,
+        "--json: an unknown drive is a not_found document, exit 1",
+        &["incident", "drive", "d_nope"],
+        1,
+        |v| {
+            if v["error"]["kind"] != "not_found" {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("{}", v["error"]["message"]))
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json: a question without --yes is needs_confirmation",
+        &["bucket", "delete", "d-nope"],
+        1,
+        |v| {
+            if v["error"]["kind"] != "needs_confirmation" {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("{}", v["error"]["message"]))
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json: arguments that do not parse are a usage document, exit 2",
+        &["status", "--bogus"],
+        2,
+        |v| {
+            if v["error"]["kind"] != "usage" || v["command"] != Value::Null {
+                return Err(format!("{v}"));
+            }
+            Ok("usage".into())
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json: a command that prints a secret refuses",
+        &["secrets", "get", "dev/x.y"],
+        1,
+        |v| {
+            if v["error"]["kind"] != "refused" {
+                return Err(format!("{v}"));
+            }
+            Ok("refused".into())
+        },
+    )
+    .await;
 }
 
 pub async fn run(dev: &DevView) -> Suite {
@@ -477,6 +877,7 @@ pub async fn run(dev: &DevView) -> Suite {
         "node.toml",
     )
     .await;
+    json_mode(&mut s, dev).await;
     check(&mut s, "--version", &["--version"], 0, "azctl").await;
     s
 }
