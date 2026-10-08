@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use azlin_proto::hrana::{Client, HttpPost};
+use azlin_proto::master::MasterKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -97,7 +98,12 @@ pub type ApiResult = Result<Response, Response>;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     /// Derives the block secrets (§4.9); from the secrets repo via `ctl secrets push`, or the dev state.
+    /// The newest of [`Config::token_masters`] (kept for a `token.json` from before generations).
     pub token_master: [u8; 32],
+    /// Every token-master generation this server was given (`g<N>:<base64>`, newest first): it mints
+    /// with the newest one `master_generations` lists ([`pick_master`], §4.9 "Generations").
+    #[serde(default)]
+    pub token_masters: Vec<String>,
     /// Dev mode: the fake payment provider, `POST /v1/drives` without payment, test vouchers.
     pub dev: bool,
     /// Return long-lived keys for today's AzDrive (`{"type": "keyring"}`), §10.1.
@@ -120,7 +126,20 @@ fn default_year() -> i64 {
     2026
 }
 
+/// The master to mint with (§4.9 "Generations"): the newest generation of `rows` (`(gen, public
+/// key)` of `master_generations`) whose key belongs to a master this server holds. Without such a row
+/// (a database before generations, or a generation this server was not given) its newest master.
+pub fn pick_master(held: &[MasterKey], rows: &[(u32, String)]) -> Option<MasterKey> {
+    todo!("pick_master({}, {})", held.len(), rows.len())
+}
+
 impl Config {
+    /// Every master this server holds, newest first: [`Config::token_masters`], else (a `token.json`
+    /// from before generations) `token_master` as generation 0.
+    pub fn masters(&self) -> Vec<MasterKey> {
+        todo!("Config::masters({})", self.token_masters.len())
+    }
+
     /// Native: `state/token.json` holds everything; keys are generated lazily per tier.
     pub fn load_or_create(
         dir: &std::path::Path,
@@ -355,4 +374,63 @@ pub fn db_err(e: azlin_proto::hrana::HranaError) -> Response {
 /// The drive token format: `dt_<family>.<generation>.<random>`; only `blake3(token)` is stored.
 pub fn token_hash(token: &str) -> String {
     blake3::hash(token.as_bytes()).to_hex().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(gen: u32, fill: u8) -> MasterKey {
+        MasterKey::new(gen, [fill; 32])
+    }
+
+    fn row(k: &MasterKey) -> (u32, String) {
+        (k.gen, k.public_b64())
+    }
+
+    #[test]
+    fn the_server_mints_with_the_newest_generation_turso_lists_and_it_holds() {
+        let (g0, g1) = (m(0, 1), m(1, 2));
+        let both = vec![g1.clone(), g0.clone()];
+        let legacy = pick_master(&[g0.clone()], &[]);
+        assert_eq!(legacy, Some(g0.clone()), "before generations");
+        let only_root = vec![row(&g0)];
+        assert_eq!(
+            pick_master(&both, &only_root),
+            Some(g0.clone()),
+            "given the next master, but it is not active yet"
+        );
+        let active = vec![row(&g0), row(&g1)];
+        assert_eq!(pick_master(&both, &active), Some(g1.clone()), "activated");
+        let other = vec![row(&g0), row(&m(1, 99))];
+        assert_eq!(
+            pick_master(&both, &other),
+            Some(g0.clone()),
+            "a generation row whose key is not ours"
+        );
+        assert_eq!(
+            pick_master(&[g0.clone()], &active),
+            Some(g0),
+            "never pushed the new master: the old one, until it retires"
+        );
+        assert_eq!(pick_master(&[], &active), None);
+    }
+
+    #[test]
+    fn the_config_holds_every_generation_and_reads_a_token_json_from_before() {
+        let mut cfg = Config {
+            token_master: [7; 32],
+            token_masters: vec![],
+            dev: true,
+            long_lived: false,
+            issuer_keys: BTreeMap::new(),
+            base_url: String::new(),
+            state_dir: None,
+            year: 2026,
+        };
+        assert_eq!(cfg.masters(), vec![m(0, 7)], "a token.json from before");
+        cfg.token_masters = vec![m(0, 7).entry(), m(1, 8).entry()];
+        let gens: Vec<u32> = cfg.masters().iter().map(|k| k.gen).collect();
+        assert_eq!(gens, vec![1, 0], "newest first");
+    }
 }

@@ -12,6 +12,23 @@ use serde_json::json;
 
 use crate::{db_err, drives, tiers, ApiResult, Request, Response, Service};
 
+/// The action a stopped mandate's events carry (§18.2: "a repeat: stop issuing tokens to that
+/// mandate"); the token server refuses period tokens for every checkout of that mandate.
+pub const STOP_MANDATE: &str = "stop issuing tokens for this mandate";
+
+/// The action `payments accept` records: the loss of one period is accepted (§18.2).
+pub const ACCEPTED: &str = "accepted: costs at most one period (§18.2)";
+
+/// The reversals (`payment_events.kind`): a SEPA return, a chargeback, a refund.
+pub const REVERSALS: [&str; 3] = ["sepa_return", "chargeback", "refund"];
+
+/// What the webhook records with a reversal (§18.2, X27): the first one on a mandate stays open for
+/// the operator (`payments accept` or `payments stop-mandate`); a repeat on the same mandate stops
+/// it at once.
+pub fn reversal_action(kind: &str, earlier_reversals_on_mandate: i64) -> Option<&'static str> {
+    todo!("reversal_action({kind}, {earlier_reversals_on_mandate})")
+}
+
 pub fn luhn_ok(number: &str) -> bool {
     let digits: Vec<u32> = number
         .chars()
@@ -551,6 +568,15 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_reversal_stays_open_and_a_repeat_on_the_mandate_stops_it() {
+        assert_eq!(reversal_action("chargeback", 0), None, "open for the operator");
+        assert_eq!(reversal_action("sepa_return", 1), Some(STOP_MANDATE));
+        assert_eq!(reversal_action("refund", 3), Some(STOP_MANDATE));
+        assert_eq!(reversal_action("paid", 5), None, "not a reversal");
+        assert!(REVERSALS.contains(&"chargeback"));
+    }
 
     #[test]
     fn luhn_and_iban() {
