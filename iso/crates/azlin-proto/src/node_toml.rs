@@ -20,6 +20,8 @@ pub struct NodeToml {
     pub net: Vec<Net>,
     #[serde(default)]
     pub dns: Vec<String>,
+    /// The NTP servers `init` sets the clock from ([`ntp_servers`]: none named = [`DEFAULT_NTP`],
+    /// `["off"]` = none).
     #[serde(default)]
     pub ntp: Vec<String>,
     #[serde(default)]
@@ -99,6 +101,23 @@ pub struct Dev {
     pub drain_secs: Option<u64>,
 }
 
+/// The NTP servers `init` asks when `node.toml` names none: Hetzner's, then the public pool.
+pub const DEFAULT_NTP: [&str; 4] = [
+    "ntp1.hetzner.de",
+    "ntp2.hetzner.com",
+    "ntp3.hetzner.net",
+    "pool.ntp.org",
+];
+
+/// The NTP servers to ask for `node.toml`'s `ntp`.
+pub fn ntp_servers(configured: &[String]) -> Vec<String> {
+    if configured.is_empty() {
+        DEFAULT_NTP.iter().map(|s| s.to_string()).collect()
+    } else {
+        configured.to_vec()
+    }
+}
+
 impl NodeToml {
     pub fn parse(s: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(s)
@@ -138,5 +157,17 @@ mod tests {
         assert_eq!(back.node_id, 1);
         assert_eq!(back.seed.0, n.seed.0);
         assert_eq!(back.ports.s3, 9000);
+    }
+
+    #[test]
+    fn ntp_off_asks_no_server_so_an_offline_vm_boots_without_waiting_for_one() {
+        assert!(ntp_servers(&["off".to_string()]).is_empty());
+        assert!(ntp_servers(&[" OFF ".to_string()]).is_empty());
+        assert_eq!(
+            ntp_servers(&["10.0.2.2".to_string(), " ".to_string()]),
+            vec!["10.0.2.2".to_string()],
+            "blank entries are dropped"
+        );
+        assert_eq!(ntp_servers(&[]), DEFAULT_NTP.map(String::from).to_vec());
     }
 }
