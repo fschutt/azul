@@ -131,6 +131,11 @@ Cloudflare's DNS-only balancer keeps none).
 
 - `devices`: refresh-token families (one per signed-in device), by `last_used_at`; `revoked` counts
   the revoked ones.
+- Day granularity (D37, AZLINSEC17): the token server keeps a day's start, never the second, on the
+  drive and the payment side, so `active_1h` counts the families used today, `active_24h` since
+  yesterday 00:00 UTC, and `signups_24h` / `cancellations_24h` the same window; `signups_24h` counts
+  paid checkouts (approved or reversed since). The drive pool's drives (status `pool`: made ahead of
+  any purchase, not handed out) and the ones it retired (`retired`) are in no count.
 - node `s3_connections`: null when the node runs a release without the counter; `requests`,
   `errors` and `s3_connections` are null and `reachable` false (with `error`) when the node did
   not answer.
@@ -205,7 +210,9 @@ envelope's `at` is when the line was printed).
 ```
 
 `capacity` is the `capacity` document's body (no envelope). `block_secrets` lists only blocks whose
-sealed secrets end within 14 days.
+sealed secrets end within 14 days. `drives`: as in `connections` (day granularity, paid checkouts
+for `signups_24h`, the pool's drives in no count); `capacity`'s quota sold leaves the pool's buckets
+out.
 
 ### `disks`
 

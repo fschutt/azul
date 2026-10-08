@@ -151,9 +151,9 @@ create table if not exists node_config (       -- changes that need no reboot (�
   key text primary key, value text not null);
 
 -- The token server's tables (§10.1, §18.2). Drive side and payment side are never joined (D37).
-create table if not exists drives (            -- drive side: no payer information, ever
+create table if not exists drives (            -- drive side: no payer information, ever; times are day starts (D37)
   id text primary key, bucket text not null, block_id integer not null, tier text not null,
-  quota_bytes integer not null, status text not null default 'active',   -- active | read_only | cancelled
+  quota_bytes integer not null, status text not null default 'active',   -- pool | active | read_only | cancelled | retired
   recovery_pubkey text,                                    -- Ed25519 derived from the recovery code (§18.7)
   period_until integer,                                    -- paid until (extended by redeemed period tokens)
   lockdown_at integer, lockdown_by text, lockdown_pending_until integer,   -- §18.7
@@ -173,6 +173,11 @@ create table if not exists checkouts (         -- payment side: §18.2 fields on
   created_at integer not null, approved_at integer, tokens_issued integer not null default 0,
   provider_ref text, mandate_ref text, business_vat_id text,
   claim_key text);                                         -- CLAIM CONTRACT v1: the app's X25519 key, until approval
+create table if not exists drive_pool (        -- D37: drives made ahead of any purchase; a slot names its drive only sealed
+  slot text primary key, tier text not null,
+  gen integer not null,                                    -- the token-master generation whose pool key sealed it
+  sealed text not null,                                    -- the drive id and its first token (azlin-token pool.rs)
+  day integer not null);                                   -- the day it was made (unix seconds / 86400): retired after 7
 create table if not exists signup_handoff (    -- CLAIM CONTRACT v1: the signup sealed to the claim key, nothing else
   checkout_id text primary key, sealed text not null,
   day integer not null);                                   -- unix seconds / 86400 (retention only: 30 days)

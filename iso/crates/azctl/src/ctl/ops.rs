@@ -539,8 +539,11 @@ impl Ops {
             })
             .collect();
         let capacity = self.capacity_doc().await?;
-        // signups and cancellations
-        let s = self.ctl.rows("select sum(case when created_at >= ? then 1 else 0 end) as signups, sum(case when deleted_at >= ? then 1 else 0 end) as cancellations, count(*) as total from drives", args![t - DAY, t - DAY]).await?;
+        // signups (paid checkouts approved since yesterday 00:00 UTC: the payment side keeps the
+        // day only, D37) and cancellations; drives of the pool (not handed out) and the ones it
+        // retired are no customers
+        let since = azlin_proto::time::day_start(t) - DAY;
+        let s = self.ctl.rows("select (select count(*) from checkouts where status in ('approved', 'reversed') and approved_at >= ?) as signups, sum(case when deleted_at >= ? and status != 'retired' then 1 else 0 end) as cancellations, sum(case when status not in ('pool', 'retired') then 1 else 0 end) as total from drives", args![since, since]).await?;
         let drives = s
             .first()
             .map(|r| DriveCounts {
@@ -792,10 +795,19 @@ impl Ops {
         })
     }
 
+    /// The buckets of the drive pool's drives (made ahead of any purchase, not sold yet); none
+    /// where the database has no `drives` table.
+    async fn pooled_buckets(&self) -> std::collections::HashSet<String> {
+        let sql = "select bucket from drives where status = 'pool'";
+        let rows = self.ctl.rows(sql, vec![]).await.unwrap_or_default();
+        rows.iter().map(|r| col(r, "bucket")).collect()
+    }
+
     /// `capacity`: fill per block against the thresholds, the order date, what to do.
     pub async fn capacity_doc(&self) -> anyhow::Result<CapacityDoc> {
         let (blocks, nodes, statuses) = self.fleet().await?;
         let t = now();
+        let pooled = self.pooled_buckets().await;
         let mut out = Vec::new();
         for b in &blocks {
             let bnodes: Vec<&Node> = nodes.iter().filter(|n| n.block_id == b.id).collect();
@@ -804,12 +816,13 @@ impl Ops {
                 .filter_map(|n| statuses.iter().find(|s| s.node_id == n.id))
                 .map(|s| (s.disk_used.unwrap_or(0), s.disk_total.unwrap_or(0)))
                 .fold((0, 0), |a, x| (a.0 + x.0, a.1 + x.1));
+            // quota sold: the drives of the pool are not sold yet (D37, azlin-token pool.rs)
             let quota: i64 = self
                 .ctl
                 .buckets(Some(b.id))
                 .await?
                 .iter()
-                .filter(|x| x.deleted_at.is_none())
+                .filter(|x| x.deleted_at.is_none() && !pooled.contains(&x.name))
                 .map(|x| x.quota_bytes)
                 .sum();
             // growth from the daily rollups of the last 14 days
@@ -1776,7 +1789,7 @@ pub fn report_text(d: &ReportDoc) -> String {
     out.push_str("\nCapacity\n");
     out.push_str(&capacity_text(&d.capacity));
     out.push_str(&format!(
-        "\nDrives: {} signups, {} cancellations in 24 h; {} total\n",
+        "\nDrives: {} signups, {} cancellations since yesterday 00:00 UTC; {} total\n",
         d.drives.signups_24h, d.drives.cancellations_24h, d.drives.total
     ));
     out.push_str(&format!(

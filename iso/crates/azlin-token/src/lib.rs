@@ -218,6 +218,8 @@ pub struct State {
     /// Checkouts approved after a delay (bank transfer 5 s, non-test IBAN 2 s): `checkout_id -> approve at`.
     pub pending_approvals: BTreeMap<String, i64>,
     pub rate: BTreeMap<String, (i64, u32)>,
+    /// A drive-pool refill is running (one at a time per server, `pool::ensure_pools`).
+    pub pool_refilling: bool,
 }
 
 pub struct Service<H: HttpPost> {
@@ -285,7 +287,7 @@ impl<H: HttpPost> Service<H> {
     }
 
     /// Periodic work: delayed checkout approvals, recovery-key lockdowns past 48 h, sealed signups
-    /// past their 30 days.
+    /// past their 30 days, the drive pool (D37).
     pub async fn tick(&self, now: i64) {
         let due: Vec<String> = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -312,6 +314,7 @@ impl<H: HttpPost> Service<H> {
             log_err(&format!("lockdowns: {}", String::from_utf8_lossy(&e.body)));
         }
         payments::purge_handoffs(self, now).await;
+        pool::ensure_pools(self, now).await;
     }
 
     /// Signup rate limit per client IP (S1): 20 per 10 minutes.

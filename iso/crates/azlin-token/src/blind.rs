@@ -295,7 +295,9 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
             "this token was already redeemed",
         ));
     }
-    let base = drive.period_until.unwrap_or(now).max(now);
+    // from a day's start (D37): a lapsed drive's new period says nothing finer than the day
+    let tomorrow = azlin_proto::time::day_start(now) + 86_400;
+    let base = drive.period_until.unwrap_or(0).max(tomorrow);
     let until = base + 30 * 86_400;
     svc.db
         .execute(

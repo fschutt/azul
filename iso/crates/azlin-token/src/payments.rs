@@ -10,7 +10,7 @@ use azlin_proto::hrana::{Client, HranaError, HttpPost, Stmt};
 use azlin_proto::{args, claim, voucher};
 use serde_json::json;
 
-use crate::{db_err, drives, log_err, tiers, ApiResult, Request, Response, Service};
+use crate::{db_err, drives, log_err, pool, tiers, ApiResult, Request, Response, Service};
 
 /// How long a sealed signup stays for its app to fetch (CLAIM CONTRACT v1): it is not deleted on
 /// read, so an app that crashed before it saved the drive gets it again; purged this many days
@@ -199,9 +199,11 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         .map(String::from);
     let amount = tiers::price_cents(&tier, months);
     let id = azlin_proto::random_id("ck_");
+    // the payment side keeps the day only (D37: the provider knows the second)
+    let day = azlin_proto::time::day_start(now);
     let insert = Stmt::new(
         "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key) values(?,?,?,?,?,?,?,'pending',?,?,?)",
-        args![id.clone(), tier.id, method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), now, business_vat, azlin_proto::b64(&claim_key)],
+        args![id.clone(), tier.id, method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), day, business_vat, azlin_proto::b64(&claim_key)],
     );
     match svc.db.execute(&insert.sql, insert.args.clone()).await {
         Ok(_) => {}
@@ -370,8 +372,9 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
                 )
                 .await
                 .map_err(db_err)?;
+            let day = azlin_proto::time::day_start(now);
             svc.db
-                .execute("insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?,?,'declined',0,?)", args![now, id, reason])
+                .execute("insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?,?,'declined',0,?)", args![day, id, reason])
                 .await
                 .map_err(db_err)?;
             Ok(Response::json(
@@ -382,9 +385,11 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
     }
 }
 
-/// Approval: creates the drive, seals its signup to the checkout's claim key and records the
-/// payment event; the first debit comes after the free month (§13.4). Idempotent: a second
-/// approval of a checkout changes nothing (the handoff's key admits one).
+/// Approval: takes a drive of the pool (provisioned ahead of any purchase, D37), seals its signup
+/// to the checkout's claim key and records the payment event; the first debit comes after the free
+/// month (§13.4). Nothing on the drive side is written here, and the payment side keeps the day
+/// only. Idempotent: a second approval of a checkout changes nothing (the handoff's key admits
+/// one).
 pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Result<(), Response> {
     let r = svc
         .db
@@ -397,9 +402,10 @@ pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Resul
     if row.str("status") != "pending" {
         return Ok(());
     }
+    let day = azlin_proto::time::day_start(now);
     let paid = [
-        Stmt::new("update checkouts set status = 'approved', approved_at = ? where id = ?", args![now, id]),
-        Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![now, id, row.i64("amount_cents"), row.opt_str("vat_country")]),
+        Stmt::new("update checkouts set status = 'approved', approved_at = ? where id = ?", args![day, id]),
+        Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![day, id, row.i64("amount_cents"), row.opt_str("vat_country")]),
     ];
     let claim_key = row
         .opt_str("claim_key")
@@ -410,19 +416,26 @@ pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Resul
         svc.db.transaction(&paid).await.map_err(db_err)?;
         return Ok(());
     };
-    // The drive side: created without any link to the checkout (D37). The app learns about it
-    // only by opening the sealed signup with the key it made for this checkout; the plaintext
-    // never rests anywhere.
-    let (drive, token) = drives::create_drive(svc, &row.str("tier"), false, 0, None, now).await?;
-    let signup =
-        drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, now).await?;
+    // The drive side: a drive of the pool, made before this checkout existed (D37). The app learns
+    // about it only by opening the sealed signup with the key it made for this checkout; the
+    // plaintext never rests anywhere. Its first credentials start at the approval's 6-hour slot.
+    let (drive, token) = pool::take(svc, &row.str("tier"), now).await?;
+    let first = pool::first_credentials_at(now);
+    let signup = drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, first);
+    let signup = match signup.await {
+        Ok(s) => s,
+        Err(e) => {
+            pool::give_back(svc, &drive, &token, now).await;
+            return Err(e);
+        }
+    };
     let plain = serde_json::to_vec(&signup).expect("json");
     let sealed = claim::seal(&claim_key, id, &plain)
         .map_err(|e| Response::error(500, "internal", e.to_string()))?;
-    let day = now.div_euclid(86_400);
+    let handoff_day = now.div_euclid(86_400);
     let mut stmts = vec![Stmt::new(
         "insert into signup_handoff(checkout_id, sealed, day) values(?,?,?)",
-        args![id, sealed, day],
+        args![id, sealed, handoff_day],
     )];
     stmts.extend(paid);
     stmts.push(Stmt::new(
@@ -439,12 +452,16 @@ pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Resul
     match done {
         Ok(_) => Ok(()),
         // another approval of this checkout came first (its handoff row exists): this one's drive
-        // stays unused, and nothing about it is logged next to the checkout
+        // goes back to the pool, and nothing about it is logged next to the checkout
         Err(HranaError::Stmt(msg, _)) if msg.contains("UNIQUE") => {
+            pool::give_back(svc, &drive, &token, now).await;
             log_err("approve: a second approval of one checkout; the first one stands");
             Ok(())
         }
-        Err(e) => Err(db_err(e)),
+        Err(e) => {
+            pool::give_back(svc, &drive, &token, now).await;
+            Err(db_err(e))
+        }
     }
 }
 
@@ -664,7 +681,7 @@ async fn record_event<H: HttpPost>(
     let action = reversal_action(event, earlier);
     svc.db
         .execute_many(&[
-            Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![now, checkout, event, amount, provider_ref, action]),
+            Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![azlin_proto::time::day_start(now), checkout, event, amount, provider_ref, action]),
             Stmt::new("update checkouts set status = 'reversed' where id = ?", args![checkout]),
         ])
         .await
@@ -754,7 +771,9 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 } else {
                     0
                 };
-            let base = d.period_until.unwrap_or(now).max(now);
+            // from a day's start (D37): a lapsed drive's new period says nothing finer than the day
+            let tomorrow = azlin_proto::time::day_start(now) + 86_400;
+            let base = d.period_until.unwrap_or(0).max(tomorrow);
             let until = base + add_months * 30 * 86_400;
             svc.db
                 .execute(
@@ -787,12 +806,25 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 } else {
                     0
                 };
-            let (drive, token) =
-                drives::create_drive(svc, &tier_id, false, add_months, None, now).await?;
-            Ok(Response::json(
-                201,
-                drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, now).await?,
-            ))
+            // a drive of the pool, as for a paid checkout (D37): the voucher is anonymous, its
+            // redemption must not date the drive either
+            let (mut drive, token) = pool::take(svc, t.id, now).await?;
+            if add_months > 0 {
+                let base = drive.period_until.unwrap_or(0);
+                let until = base + add_months * 30 * 86_400;
+                svc.db
+                    .execute(
+                        "update drives set period_until = ? where id = ?",
+                        args![until, drive.id.clone()],
+                    )
+                    .await
+                    .map_err(db_err)?;
+                drive.period_until = Some(until);
+            }
+            let first = pool::first_credentials_at(now);
+            let signup =
+                drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, first);
+            Ok(Response::json(201, signup.await?))
         }
     }
 }

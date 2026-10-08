@@ -114,7 +114,7 @@ pub async fn pick_block<H: HttpPost>(svc: &Service<H>) -> Result<(i64, String), 
     })
 }
 
-fn new_token(family: &str, generation: i64) -> String {
+pub(crate) fn new_token(family: &str, generation: i64) -> String {
     format!(
         "dt_{family}.{generation}.{}",
         azlin_proto::b64url(&azlin_proto::random_vec(24))
@@ -130,10 +130,12 @@ pub async fn new_family<H: HttpPost>(
 ) -> Result<String, Response> {
     let family = azlin_proto::random_id("f_");
     let token = new_token(&family, 0);
+    // a day's start only (D37): a family's times never line up with anything to the second
+    let day = azlin_proto::time::day_start(now);
     svc.db
         .execute_many(&[
-            Stmt::new("insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at) values(?,?,?,?,0,'',?,?)", args![family.clone(), drive, member, token_hash(&token), now, now]),
-            Stmt::new("insert or ignore into drive_members(drive, member, role, added_at) values(?,?,'member',?)", args![drive, member, now]),
+            Stmt::new("insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at) values(?,?,?,?,0,'',?,?)", args![family.clone(), drive, member, token_hash(&token), day, day]),
+            Stmt::new("insert or ignore into drive_members(drive, member, role, added_at) values(?,?,'member',?)", args![drive, member, day]),
         ])
         .await
         .map_err(db_err)?;
@@ -231,8 +233,10 @@ pub async fn rotate<H: HttpPost>(
     while used.len() > USED_HASHES_KEPT {
         used.remove(0);
     }
+    // the day of the last use only (D37: a drive's first refresh follows its payment closely)
+    let day = azlin_proto::time::day_start(now);
     svc.db
-        .execute("update drive_tokens set current_hash = ?, generation = ?, used_hashes = ?, last_used_at = ? where family = ?", args![token_hash(&token), gen, used.join(","), now, family])
+        .execute("update drive_tokens set current_hash = ?, generation = ?, used_hashes = ?, last_used_at = ? where family = ?", args![token_hash(&token), gen, used.join(","), day, family])
         .await
         .map_err(db_err)?;
     Ok(token)
@@ -433,7 +437,8 @@ pub async fn signup_response<H: HttpPost>(
     }))
 }
 
-/// Creates the drive, its bucket and the first token family. Used by signup paths and vouchers.
+/// Creates the drive, its bucket and the first token family on the spot: the dev signup
+/// (`POST /v1/drives`). Paid and voucher signups take a drive of the pool instead (D37, pool.rs).
 pub async fn create_drive<H: HttpPost>(
     svc: &Service<H>,
     tier_id: &str,
@@ -447,14 +452,15 @@ pub async fn create_drive<H: HttpPost>(
     let (block_id, _) = pick_block(svc).await?;
     let id = azlin_proto::random_id("d_");
     let bucket = format!("d-{}", &id[2..]);
-    // First month free, then whatever was prepaid (§13.4).
-    let period_until = now + (1 + months_paid) * 30 * 86_400;
+    // a day's start only (D37); first month free from tomorrow, then whatever was prepaid (§13.4)
+    let day = azlin_proto::time::day_start(now);
+    let period_until = day + 86_400 + (1 + months_paid) * 30 * 86_400;
     svc.db
         .execute_many(&[
-            Stmt::new("insert into buckets(name, block_id, quota_bytes, read_only, canary, retention_days, created_at) values(?,?,?,0,?,14,?)", args![bucket.clone(), block_id, tier.quota_bytes, canary, now]),
+            Stmt::new("insert into buckets(name, block_id, quota_bytes, read_only, canary, retention_days, created_at) values(?,?,?,0,?,14,?)", args![bucket.clone(), block_id, tier.quota_bytes, canary, day]),
             Stmt::new(
                 "insert into drives(id, bucket, block_id, tier, quota_bytes, status, recovery_pubkey, period_until, created_at) values(?,?,?,?,?,'active',?,?,?)",
-                args![id.clone(), bucket.clone(), block_id, tier.id, tier.quota_bytes, recovery_pubkey.clone(), period_until, now],
+                args![id.clone(), bucket.clone(), block_id, tier.id, tier.quota_bytes, recovery_pubkey.clone(), period_until, day],
             ),
         ])
         .await
@@ -515,6 +521,17 @@ pub async fn refresh<H: HttpPost>(
     let (family, member) = authenticate(svc, id, req, now).await?;
     let token = rotate(svc, &family, now).await?;
     let mut d = drive.clone();
+    // a pool drive's first refresh is its first use (pool.rs): from now on it counts as active
+    if d.status == "pool" {
+        svc.db
+            .execute(
+                "update drives set status = 'active' where id = ? and status = 'pool'",
+                args![id],
+            )
+            .await
+            .map_err(db_err)?;
+        d.status = "active".into();
+    }
     // Unpaid past the grace period: read-only credentials (§4.9).
     if d.status == "active"
         && d.period_until
@@ -563,7 +580,8 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
             "read_only": b.map(|r| r.bool("read_only")).unwrap_or(false) || drive.status == "read_only",
             "canary": b.map(|r| r.bool("canary")).unwrap_or(false),
             "retention_days": b.map(|r| r.i64("retention_days")).unwrap_or(14),
-            "status": drive.status,
+            // a handed-out pool drive before its first refresh is an active one (pool.rs)
+            "status": if drive.status == "pool" { "active" } else { drive.status.as_str() },
             "period_until": drive.period_until.map(azlin_proto::time::rfc3339),
             "lockdown_pending_until": drive.lockdown_pending_until.map(azlin_proto::time::rfc3339),
             "you": member,

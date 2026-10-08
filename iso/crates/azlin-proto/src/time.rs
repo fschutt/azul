@@ -55,7 +55,7 @@ pub fn amz_date(unix: i64) -> String {
 /// The start (00:00:00 UTC) of the day of `unix`: the only time the token server keeps where a
 /// value could line up with a payment (D37, AZLINSEC17 F3).
 pub fn day_start(unix: i64) -> i64 {
-    unix
+    unix.div_euclid(86_400) * 86_400
 }
 
 /// `2026-10-06`.

@@ -155,17 +155,32 @@ pub fn open(
 
 /// Seals a secret only its writer reads back (the token server's drive pool): ChaCha20Poly1305
 /// under `key` with a random nonce and `aad` bound; standard base64(nonce[12] || ct).
-pub fn seal_secret(_key: &[u8; KEY_LEN], _aad: &[u8], _plaintext: &[u8]) -> String {
-    String::new()
+pub fn seal_secret(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> String {
+    let mut nonce = [0u8; NONCE_LEN];
+    crate::random_bytes(&mut nonce);
+    let payload = Payload {
+        msg: plaintext,
+        aad,
+    };
+    let ct = ChaCha20Poly1305::new(Key::from_slice(key))
+        .encrypt(Nonce::from_slice(&nonce), payload)
+        .expect("ChaCha20Poly1305 takes any message this size");
+    let mut out = nonce.to_vec();
+    out.extend_from_slice(&ct);
+    crate::b64(&out)
 }
 
 /// Opens what [`seal_secret`] made with the same key and `aad`.
-pub fn open_secret(
-    _key: &[u8; KEY_LEN],
-    _aad: &[u8],
-    _sealed: &str,
-) -> Result<Vec<u8>, ClaimError> {
-    Err(ClaimError::Open)
+pub fn open_secret(key: &[u8; KEY_LEN], aad: &[u8], sealed: &str) -> Result<Vec<u8>, ClaimError> {
+    let raw = crate::b64_decode(sealed.trim()).ok_or(ClaimError::Malformed)?;
+    if raw.len() < NONCE_LEN + TAG_LEN {
+        return Err(ClaimError::Malformed);
+    }
+    let (nonce, ct) = raw.split_at(NONCE_LEN);
+    let payload = Payload { msg: ct, aad };
+    ChaCha20Poly1305::new(Key::from_slice(key))
+        .decrypt(Nonce::from_slice(nonce), payload)
+        .map_err(|_| ClaimError::Open)
 }
 
 #[cfg(test)]
