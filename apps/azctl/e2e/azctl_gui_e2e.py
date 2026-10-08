@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""AzCtl end to end, headless, over azul's debug server.
+
+DEFAULT (anywhere, no infrastructure): AzCtl drives the FAKE azctl next to this script
+(fake_azctl.py: the contract's documents from apps/azctl/fixtures/, every argument list it got
+in a log), and the script checks that
+
+    1. the window comes up with the fake as its azctl and azctl's default environment (dev);
+    2. every page renders its documents (Overview with a block's live figures, Connections,
+       Capacity & orders with Hetzner's servers, Logs, Disks, Network, Self-test, Keys & secrets,
+       Customers - a report read -, Releases, Settings), and Refresh fetches again;
+    3. an error document renders with its hint (`secrets list`: not_configured);
+    4. a paid action (`block order` from the capacity suggestion) shows its plan, and Cancel runs
+       nothing: the fake saw `--dry-run` and no `--yes`; Confirm runs it with `--yes`;
+    5. `secrets rotate token-master` and `reports decide 1 ... --block` run only after Confirm;
+       `node provision` is planned and Escape declines it;
+    6. a long command (`speed`) shows its progress and Cancel kills it; `logs --follow` streams
+       its lines and Stop ends it;
+    7. a screenshot after each step, the dark mode at the end.
+
+--real: no fake. AzCtl drives the real azctl (--azctl, else AZCTL_BIN, else the repository's
+iso/target/{release,debug}/azctl) against the LOCAL dev environment - refused unless
+`azctl --json --env dev dev status` answers (start it with `azctl dev up --processes`); the read
+pages must load without an error document (but `secrets list`, which has no repo in dev), and
+the self-test, a small speed test and the network check run. It never confirms a plan.
+
+AzCtl must be built in the azul-apps checkout (the workspace finds azul at ../azul):
+
+    cd azul-apps && AZ_LINK_PATH=<azul>/target/azul-lib cargo build --release -p AzCtl
+    python3 apps/azctl/e2e/azctl_gui_e2e.py [--bin target/release/AzCtl] [--debug-port 8805]
+        [--timeout 240] [--out <dir>] [--keep] [--real [--azctl <path>]]
+
+It imports azul's public E2E helper (scripts/azlin_e2e.py) from the azul checkout: $AZUL_DIR,
+else the azul folder next to this repository. The shared Azlin config is a temporary file
+(AZLIN_CONFIG), never the user's ~/.azlin/config.json.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP_DIR = os.path.dirname(HERE)
+REPO = os.path.dirname(os.path.dirname(APP_DIR))
+FAKE = os.path.join(HERE, "fake_azctl.py")
+TAG = "azctl"
+P = "#__azctl_"
+
+# Never the user's shared config: one of the run's own, before the helper is imported.
+if not os.environ.get("AZLIN_CONFIG"):
+    os.environ["AZLIN_CONFIG"] = os.path.join(
+        tempfile.mkdtemp(prefix="azctl-e2e-config-"), "config.json")
+
+
+def azul_scripts():
+    root = os.environ.get("AZUL_DIR") or os.path.join(os.path.dirname(REPO), "azul")
+    scripts = os.path.join(root, "scripts")
+    if not os.path.isfile(os.path.join(scripts, "azlin_e2e.py")):
+        sys.exit("azctl_gui_e2e: no scripts/azlin_e2e.py under %s - set AZUL_DIR to the azul "
+                 "checkout" % root)
+    return scripts
+
+
+sys.path.insert(0, azul_scripts())
+import azlin_e2e as e2e  # noqa: E402
+from azlin_e2e import Failure  # noqa: E402
+
+
+def take_own_switches(argv):
+    """`--real` and `--azctl <path>` are this script's; the rest is the helper's."""
+    real, azctl, rest = False, None, []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--real":
+            real = True
+        elif a == "--azctl" and i + 1 < len(argv):
+            azctl = argv[i + 1]
+            i += 1
+        elif a.startswith("--azctl="):
+            azctl = a.split("=", 1)[1]
+        else:
+            rest.append(a)
+        i += 1
+    return real, azctl, rest
+
+
+REAL, AZCTL_FLAG, REST = take_own_switches(sys.argv[1:])
+
+
+def find_app(explicit):
+    """AzCtl: --bin, else AZCTL_GUI_BIN, else this repository's target/{release,debug}/AzCtl."""
+    candidates = [explicit, os.environ.get("AZCTL_GUI_BIN")]
+    candidates += [os.path.join(REPO, "target", sub, "AzCtl") for sub in ("release", "debug")]
+    for c in candidates:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    raise Failure("no AzCtl binary; build it (cargo build --release -p AzCtl) or pass --bin "
+                  "(tried %s)" % [c for c in candidates if c])
+
+
+def find_real_azctl():
+    candidates = [AZCTL_FLAG, os.environ.get("AZCTL_BIN")]
+    candidates += [os.path.join(REPO, "iso", "target", sub, "azctl") for sub in ("release", "debug")]
+    for c in candidates:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    raise Failure("no azctl binary for --real (tried %s)" % [c for c in candidates if c])
+
+
+def calls(log_path):
+    """The argument lists the fake got, oldest first."""
+    try:
+        with open(log_path, encoding="utf-8") as f:
+            return [json.loads(l) for l in f if l.strip()]
+    except OSError:
+        return []
+
+
+def words_of(argv):
+    """A call's command words and switches, without the global ones."""
+    return [a for a in argv if a not in ("--json",)]
+
+
+def called(log_path, *needles):
+    """The calls holding every needle (an argument, in order of appearance not required)."""
+    return [c for c in calls(log_path) if all(n in c for n in needles)]
+
+
+def page(app, name, *markers):
+    """Clicks page `name` in the sidebar and waits for its markers (`LOADED <slot>`,
+    `FINDINGS <slot>`, `ERROR <kind>`) printed after the click."""
+    before = {m: count(app, m, name) for m in markers}
+    app.click(selector=P + "nav-" + name)
+    app.until("AZCTL_PAGE %s" % name, lambda: app.last("AZCTL_PAGE") == name)
+    for m in markers:
+        app.until("%s on %s" % (m, name), lambda m=m: count(app, m, name) > before[m])
+    app.frame(2)
+
+
+def count(app, marker, page_name):
+    """How many `AZCTL_<KIND> <page> <what>` lines were printed (`marker`: `LOADED status`)."""
+    kind, what = marker.split(" ", 1)
+    return len(app.printed("AZCTL_" + kind, r"%s %s" % (page_name, what)))
+
+
+def must_show(app, *texts):
+    for t in texts:
+        if not app.until('the text "%s"' % t, lambda t=t: app.shows(t)):
+            raise Failure("the window does not show %r" % t)
+
+
+def plan_window(app, action):
+    app.until("the plan of %s" % action, lambda: app.last("AZCTL_PLAN") == action)
+    return app.until("the confirm's window", app.popup)
+
+
+def wait_line(app, key, value, what):
+    app.until(what, lambda: value in app.printed(key, r".*"))
+
+
+def run_id(app, needle):
+    """The job id of the newest AZCTL_RUN whose arguments hold `needle`."""
+    for line in reversed(app.printed("AZCTL_RUN", r".*")):
+        job, args = line.split(" ", 1)
+        if needle in args:
+            return int(job)
+    return None
+
+
+def fake_body(args, logs, out):
+    binary = find_app(args.bin)
+    data_dir = os.path.join(logs, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    fake_log = os.path.join(logs, "fake-azctl.log")
+    os.chmod(FAKE, 0o755)
+    app = e2e.App(TAG, binary, ["--azctl", FAKE, "--data-dir", data_dir, "--size", "1320x900",
+                                "--mode", "light"],
+                  args.debug_port, logs, args.timeout,
+                  extra_env={"AZCTL_FAKE_LOG": fake_log, "AZCTL_FAKE_SLOW": "60"})
+    try:
+        # ---- 1. up, the fake as azctl, its default environment ----
+        ready = app.until("AZCTL_READY", lambda: app.last("AZCTL_READY"))
+        if ready != FAKE:
+            raise Failure("AzCtl drives %r, not the fake %r" % (ready, FAKE))
+        app.until("the environment from azctl", lambda: app.last("AZCTL_ENV") == "dev azctl")
+        app.until("the overview", lambda: count(app, "LOADED status", "overview") > 0)
+        app.frame(3)
+        must_show(app, "Block b1", "leader", "DOWN", "node-down")
+        app.screenshot(os.path.join(out, "01-overview.png"))
+        app.click(selector=P + "live-b1")
+        app.until("the live figures", lambda: count(app, "LOADED live:b1", "overview") > 0)
+        app.frame(2)
+        must_show(app, "Live figures", "4211")
+        n = len(called(fake_log, "status"))
+        app.click(selector=P + "refresh")
+        app.until("the refetch", lambda: len(called(fake_log, "status")) > n)
+        app.log("refresh fetched again (%d status calls)" % len(called(fake_log, "status")))
+
+        # ---- 2. every page renders its documents ----
+        page(app, "connections", "LOADED connections")
+        must_show(app, "connection refused", "dev-lb", "3 of 4")
+        app.screenshot(os.path.join(out, "02-connections.png"))
+        page(app, "capacity", "LOADED capacity", "LOADED hetzner")
+        must_show(app, "ORDER THE NEXT BLOCK (50 %)", "#2345003", "cx32")
+        app.screenshot(os.path.join(out, "03-capacity.png"))
+        page(app, "logs", "LOADED logs")
+        must_show(app, "repair_started", "s3_error")
+        app.screenshot(os.path.join(out, "04-logs.png"))
+        page(app, "disks", "LOADED disks")
+        must_show(app, "azlin-data1", "failed")
+        app.screenshot(os.path.join(out, "05-disks.png"))
+        page(app, "network")
+        app.click(selector=P + "net-run")
+        app.until("the network check", lambda: count(app, "FINDINGS net", "network") > 0)
+        app.frame(2)
+        must_show(app, "azctl found problems", "connection refused")
+        app.screenshot(os.path.join(out, "06-network.png"))
+        page(app, "selftest")
+        app.click(selector=P + "selftest-run")
+        app.until("the self-test", lambda: count(app, "LOADED selftest", "selftest") > 0)
+        app.frame(2)
+        must_show(app, "blake3 matches", "404 after delete", "passed")
+        app.screenshot(os.path.join(out, "07-selftest.png"))
+
+        # ---- 3. an error document with its hint ----
+        page(app, "keys", "LOADED secrets-status", "ERROR not_configured")
+        must_show(app, "Not set up", "no secrets repo", "8, 9, 10", "in the keychain")
+        app.screenshot(os.path.join(out, "08-keys.png"))
+
+        # ---- 4. a paid action: plan, Cancel runs nothing, Confirm runs it ----
+        page(app, "capacity", "LOADED capacity")
+        app.click(selector=P + "suggestion-0")
+        window = plan_window(app, "block order")
+        app.screenshot(os.path.join(out, "09-plan-block-order.png"))
+        app.click_exact("Cancel", window=window)
+        app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "block order")
+        if not called(fake_log, "block", "order", "--dry-run"):
+            raise Failure("the plan did not run `block order --dry-run`")
+        if called(fake_log, "block", "order", "--yes"):
+            raise Failure("Cancel still ran `block order --yes`")
+        app.log("block order: planned, cancelled, nothing ordered")
+        app.click(selector=P + "suggestion-0")
+        window = plan_window(app, "block order")
+        app.click_exact("Confirm", window=window)
+        app.until("the order", lambda: app.last("AZCTL_ACTION") == "block order done")
+        if not called(fake_log, "block", "order", "--yes"):
+            raise Failure("Confirm did not run `block order --yes`")
+        app.frame(2)
+        must_show(app, "B20261005-1000-1")
+        app.screenshot(os.path.join(out, "10-ordered.png"))
+
+        # ---- 5. node provision: Escape declines; rotate and decide after Confirm ----
+        app.text_input(P + "prov-server", "2345003")
+        app.text_input(P + "prov-block", "b1")
+        app.click(selector=P + "prov-plan")
+        plan_window(app, "node provision")
+        app.frame(2)
+        app.screenshot(os.path.join(out, "11-plan-provision.png"))
+        app.key("escape")
+        app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "node provision")
+        prov = called(fake_log, "node", "provision")
+        if not prov or any("--yes" in c for c in prov):
+            raise Failure("node provision: expected only a plan, got %s" % prov)
+        if not all("2345003" in c and "b1" in c for c in prov):
+            raise Failure("node provision: the form's server and block are not in %s" % prov)
+
+        page(app, "keys", "LOADED secrets-status")
+        app.click(selector=P + "rotate-master")
+        window = plan_window(app, "secrets rotate")
+        app.click_exact("Confirm", window=window)
+        app.until("the rotation", lambda: app.last("AZCTL_ACTION") == "secrets rotate done")
+        if not called(fake_log, "secrets", "rotate", "token-master", "--yes"):
+            raise Failure("Confirm did not run `secrets rotate token-master --yes`")
+
+        page(app, "customers", "LOADED reports")
+        must_show(app, "abc123", "Spam download page")
+        app.click(text="#1")
+        app.until("the report", lambda: count(app, "LOADED report-show", "customers") > 0)
+        app.frame(2)
+        must_show(app, "photos/book.pdf", "Ada Example")
+        app.text_input(P + "decision", "copyright: confirmed")
+        app.click(selector=P + "decide-plan")
+        window = plan_window(app, "reports decide")
+        app.screenshot(os.path.join(out, "12-plan-decide.png"))
+        app.click_exact("Confirm", window=window)
+        app.until("the decision", lambda: app.last("AZCTL_ACTION") == "reports decide done")
+        decided = called(fake_log, "reports", "decide", "1", "--block", "--yes")
+        if not decided or "copyright: confirmed" not in decided[-1]:
+            raise Failure("Confirm did not run `reports decide 1 \"copyright: confirmed\" "
+                          "--block --yes`: %s" % calls(fake_log)[-3:])
+        app.screenshot(os.path.join(out, "13-decided.png"))
+        page(app, "releases", "LOADED rollout")
+        must_show(app, "v0.2.0", "pending")
+        app.screenshot(os.path.join(out, "14-releases.png"))
+        page(app, "settings", "LOADED dev-status")
+        must_show(app, "libsql://127.0.0.1:8080?tls=0", FAKE)
+        app.screenshot(os.path.join(out, "15-settings.png"))
+
+        # ---- 6. a long command's Cancel; follow and Stop ----
+        page(app, "network")
+        app.click(selector=P + "speed-run")
+        app.until("the speed test", lambda: run_id(app, " speed ") is not None)
+        job = run_id(app, " speed ")
+        app.until("its progress", lambda: app.has_id("__azctl_progress"))
+        app.frame(3)
+        app.screenshot(os.path.join(out, "16-speed-running.png"))
+        app.click(selector=P + "cancel-%d" % job)
+        wait_line(app, "AZCTL_CANCEL", str(job), "the cancel")
+        app.until("the speed test killed",
+                  lambda: any(l.startswith("%d cancelled" % job) for l in app.printed("AZCTL_DONE")))
+        app.log("speed test %d cancelled" % job)
+        page(app, "logs", "LOADED logs")
+        app.click(selector=P + "follow")
+        app.until("the follow", lambda: run_id(app, "--follow") is not None)
+        follow_job = run_id(app, "--follow")
+        app.until("three follow lines", lambda: app.last("AZCTL_LINES") == "3")
+        app.frame(2)
+        must_show(app, "repair_finished", "heartbeat_late")
+        app.screenshot(os.path.join(out, "17-follow.png"))
+        app.click(selector=P + "follow")
+        app.until("the follow stopped",
+                  lambda: any(l.startswith("%d cancelled" % follow_job)
+                              for l in app.printed("AZCTL_DONE")))
+
+        # ---- 7. dark ----
+        page(app, "overview")
+        app.must("set_mode", mode="dark")
+        app.must("wait_settled")
+        app.screenshot(os.path.join(out, "18-dark.png"))
+        app.log("PASS (%d azctl calls)" % len(calls(fake_log)))
+        return True
+    except Failure:
+        print("---- stdout ----\n%s---- stderr ----\n%s"
+              % (e2e.tail(app.out_path), e2e.tail(app.err_path)))
+        raise
+    finally:
+        app.stop()
+
+
+def real_body(args, logs, out):
+    binary = find_app(args.bin)
+    azctl = find_real_azctl()
+    probe = subprocess.run([azctl, "--json", "--env", "dev", "dev", "status"],
+                           capture_output=True, text=True, timeout=60)
+    try:
+        status = json.loads(probe.stdout or "{}")
+    except ValueError:
+        status = {}
+    if probe.returncode != 0 or "error" in status or status.get("contract") != 1:
+        raise Failure("--real needs the local dev environment (`azctl dev up --processes`) and an "
+                      "azctl with --json: `azctl --json --env dev dev status` answered %r %r"
+                      % (probe.stdout[:300], probe.stderr[:300]))
+    data_dir = os.path.join(logs, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    app = e2e.App(TAG, binary, ["--azctl", azctl, "--env", "dev", "--data-dir", data_dir,
+                                "--size", "1320x900", "--mode", "light"],
+                  args.debug_port, logs, args.timeout)
+    try:
+        app.until("AZCTL_READY", lambda: app.last("AZCTL_READY") == azctl)
+        app.until("the overview", lambda: count(app, "LOADED status", "overview") > 0)
+        must_show(app, "Block b1")
+        app.screenshot(os.path.join(out, "r01-overview.png"))
+        for name, markers in [
+            ("connections", ["LOADED connections"]),
+            ("capacity", ["LOADED capacity", "LOADED hetzner"]),
+            ("logs", ["LOADED logs"]),
+            ("disks", ["LOADED disks"]),
+            ("keys", ["LOADED secrets-status"]),
+            ("customers", ["LOADED reports"]),
+            ("releases", ["LOADED rollout"]),
+            ("settings", ["LOADED dev-status"]),
+        ]:
+            page(app, name, *markers)
+            app.screenshot(os.path.join(out, "r-%s.png" % name))
+        errors = [e for e in app.printed("AZCTL_ERROR") if e != "keys not_configured"]
+        if errors:
+            raise Failure("error documents on the read pages: %s" % errors)
+        page(app, "selftest")
+        app.text_input(P + "selftest-size", "")
+        app.click(selector=P + "selftest-run")
+        app.until("the self-test", lambda: count(app, "LOADED selftest", "selftest") > 0)
+        app.screenshot(os.path.join(out, "r-selftest.png"))
+        page(app, "network")
+        app.click(selector=P + "net-run")
+        app.until("the network check",
+                  lambda: count(app, "LOADED net", "network") + count(app, "FINDINGS net", "network") > 0)
+        app.text_input(P + "speed-count", "")
+        app.click(selector=P + "speed-run")
+        app.until("the speed test",
+                  lambda: count(app, "LOADED speed", "network") + count(app, "FINDINGS speed", "network") > 0)
+        app.screenshot(os.path.join(out, "r-network.png"))
+        # a plan, never a run: declined
+        page(app, "keys", "LOADED secrets-status")
+        app.click(selector=P + "rotate-master")
+        window = plan_window(app, "secrets rotate")
+        app.click_exact("Cancel", window=window)
+        app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "secrets rotate")
+        app.log("PASS (real dev environment)")
+        return True
+    except Failure:
+        print("---- stdout ----\n%s---- stderr ----\n%s"
+              % (e2e.tail(app.out_path), e2e.tail(app.err_path)))
+        raise
+    finally:
+        app.stop()
+
+
+def body(args, logs, out):
+    return real_body(args, logs, out) if REAL else fake_body(args, logs, out)
+
+
+if __name__ == "__main__":
+    e2e.run(TAG, body, argv=REST, default_port=8805)
