@@ -9,7 +9,8 @@ workers_dev = false
 # whatever crates.io serves that day
 command = "cargo install -q worker-build --version 0.8.7 --locked && worker-build --release"
 
-# Non-secret settings; the secrets are CONTROL_URL, CONTROL_TOKEN, TOKEN_MASTER, ISSUER_KEYS.
+# Non-secret settings; the secrets are CONTROL_URL, CONTROL_TOKEN, TOKEN_MASTER, ISSUER_KEYS and
+# WEBHOOK_SECRET (the payment provider's webhook secret; without it every webhook is refused).
 # wrangler does not inherit `vars` into an [env.*]: every environment below names all of them
 # (`azctl`'s tests check it).
 [vars]
@@ -37,7 +38,8 @@ routes = [{ pattern = "token.azlin.io", custom_domain = true }]
 # address the `local` profile names. Its secrets come from `.dev.vars` (ignored by git):
 # CONTROL_URL=http://127.0.0.1:8080 (the dev sqld), CONTROL_TOKEN=<iso/dev/state/admin.jwt>,
 # TOKEN_MASTER=<iso/dev/state/token-master>, ISSUER_KEYS=<the JSON of `azctl token keys --file
-# <state>/issuer-keys.json --year 2026`, one "<tier>/<year>" key per tier of ISSUER_YEAR>.
+# <state>/issuer-keys.json --year 2026`, one "<tier>/<year>" key per tier of ISSUER_YEAR>,
+# WEBHOOK_SECRET=<iso/dev/state/token-webhook-secret>.
 [env.local]
 name = "azlin-token-local"
 vars = { BASE_URL = "http://127.0.0.1:8081", DEV = "1", LONG_LIVED = "0", ISSUER_YEAR = "2026" }

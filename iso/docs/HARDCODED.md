@@ -18,7 +18,7 @@ one section.
 |---|---|
 | `azctl` (operator CLI) | its flag > an `AZLIN_*` variable (`AZLIN_TURSO_URL`, `AZLIN_TURSO_TOKEN`, `AZLIN_DOMAIN`, `AZLIN_SECRET_<ENV>_<FILE>_<KEY>`, `AZLIN_PROVIDER_API`, ...) > `~/.config/azlin/ctl.toml` (`AZLIN_CONFIG_DIR` names the folder; `azctl config set envs.<env>.<key> <value>`) > the secrets repo / keychain (secrets only) > the built-in default |
 | the node (`azinit`: `init` + `s3d`) | the kernel command line (`azlin.slot=`, `azlin.soak=`, `azlin.target=`) > `node.toml` (fw_cfg, the ESP, Hetzner's metadata service; `control_url` and the `[dev]` knobs only in dev builds or builds without a compiled-in URL) > compile-time `AZLIN_CONTROL_URL` / `AZLIN_RELEASE_PUBKEY` > the built-in default; `s3d` flags in process mode only |
-| the token server | native `azctl token --listen --state --control-url --control-token --token-master --base-url --issuer-year --dev --long-lived` (> its `token.json`); the Worker: wrangler `[vars]` of the environment (`BASE_URL`, `DEV`, `LONG_LIVED`, `ISSUER_YEAR`) and secrets (`CONTROL_URL`, `CONTROL_TOKEN`, `TOKEN_MASTER`, `ISSUER_KEYS`) |
+| the token server | native `azctl token --listen --state --control-url --control-token --token-master --webhook-secret --base-url --issuer-year --dev --long-lived` (> its `token.json`); the Worker: wrangler `[vars]` of the environment (`BASE_URL`, `DEV`, `LONG_LIVED`, `ISSUER_YEAR`) and secrets (`CONTROL_URL`, `CONTROL_TOKEN`, `TOKEN_MASTER`, `ISSUER_KEYS`, `WEBHOOK_SECRET`) |
 | the Workers | `wrangler.toml` `[env.<name>].vars` (**not inherited** from the top-level `[vars]`: every environment names all of them) > the code's default; secrets with `wrangler secret put` or `.dev.vars` for `wrangler dev` |
 | the `dev` environment | `azctl dev up` flags (`--processes`/`--vms`, `--nodes`, `--layout`, `--fault-proxy`, `--canary-release`, ...), `AZLIN_DEV_STATE`, `AZLIN_SQLD`, `AZLIN_AZINIT`; the ports are constants (see 1.2) and recorded in `dev/state/dev.json` |
 
@@ -186,7 +186,9 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 - **Native vs Worker token server**: pending approvals and the rate limiter live in memory, so in the
   Worker they exist per isolate; a delayed approval fires only if a later request hits the same
   isolate. The payment webhook (payments.rs:390-424) checks no signature although its doc names an
-  HMAC under `token-webhook-secret`; nothing configures that secret.
+  HMAC under `token-webhook-secret`; nothing configures that secret. FIXED (AZLINSEC17): HMAC-SHA256
+  of the raw body in `x-provider-signature`, `--webhook-secret` / `WEBHOOK_SECRET`, event ids once,
+  a 7-day window (iso/docs/REVIEW-2026-10.md F1).
 - **The trial Worker runs `DEV=1`**: unpaid signups, test vouchers, the mock `/pay` page, `/v1/dev/*`
   and an unauthenticated `set_read_only` (drives.rs:909-911) are reachable on a public URL - fine only
   while the trial stays private. `GET /v1/pay/<id>` is served even with dev mode off (lib.rs:272).

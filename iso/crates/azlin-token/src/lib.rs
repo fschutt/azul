@@ -120,6 +120,11 @@ pub struct Config {
     /// The issuer year used for new keys.
     #[serde(default = "default_year")]
     pub year: i64,
+    /// The payment provider's webhook secret (`token-webhook-secret`): `x-provider-signature` is the
+    /// HMAC-SHA256 of the raw body under it; without one every webhook is refused. Never written to
+    /// `token.json`: it comes from `--webhook-secret` / the Worker's `WEBHOOK_SECRET` at each start.
+    #[serde(default, skip_serializing)]
+    pub webhook_secret: Option<String>,
 }
 
 fn default_year() -> i64 {
@@ -180,6 +185,7 @@ impl Config {
                 base_url: String::new(),
                 state_dir: None,
                 year: default_year(),
+                webhook_secret: None,
             }
         };
         cfg.token_master = newest.key;
@@ -471,7 +477,10 @@ mod tests {
             base_url: String::new(),
             state_dir: None,
             year: 2026,
+            webhook_secret: Some("whsec_x".into()),
         };
+        let saved = serde_json::to_string(&cfg).expect("json");
+        assert!(!saved.contains("whsec_x"), "token.json never keeps the webhook secret");
         assert_eq!(cfg.masters(), vec![m(0, 7)], "a token.json from before");
         cfg.token_masters = vec![m(0, 7).entry(), m(1, 8).entry()];
         let gens: Vec<u32> = cfg.masters().iter().map(|k| k.gen).collect();

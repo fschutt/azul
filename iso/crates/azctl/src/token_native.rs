@@ -25,6 +25,9 @@ pub struct Opts {
     pub base_url: Option<String>,
     /// `--issuer-year`: the year of new issuer keys (the Worker's `ISSUER_YEAR`).
     pub issuer_year: Option<i64>,
+    /// `--webhook-secret`: a file or the value itself, the payment provider's webhook secret
+    /// (`token-webhook-secret`, the Worker's `WEBHOOK_SECRET`); without it every webhook is refused.
+    pub webhook_secret: Option<String>,
 }
 
 fn parse(args: &[String]) -> anyhow::Result<Opts> {
@@ -38,6 +41,7 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
         long_lived: false,
         base_url: None,
         issuer_year: None,
+        webhook_secret: None,
     };
     let mut i = 0;
     let mut master_set = false;
@@ -83,6 +87,14 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 o.base_url = Some(next()?);
                 i += 1;
             }
+            "--webhook-secret" => {
+                let v = next()?;
+                let s = std::fs::read_to_string(&v)
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or(v);
+                o.webhook_secret = Some(s).filter(|s| !s.is_empty());
+                i += 1;
+            }
             "--issuer-year" => {
                 let v = next()?;
                 o.issuer_year = Some(
@@ -125,6 +137,10 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     config.base_url = base_url(o.base_url.as_deref(), &config.base_url, &o.listen);
     if let Some(year) = o.issuer_year {
         config.year = year;
+    }
+    config.webhook_secret = o.webhook_secret.clone();
+    if config.webhook_secret.is_none() {
+        log::warn!("no --webhook-secret: every payment provider webhook is refused");
     }
     config
         .save()
@@ -331,6 +347,19 @@ mod tests {
         let o = parse(&a).expect("parses");
         let gens: Vec<u32> = o.token_masters.iter().map(|k| k.gen).collect();
         assert_eq!(gens, vec![1, 0]);
+    }
+
+    #[test]
+    fn the_webhook_secret_switch_takes_a_file_or_the_value() {
+        let o = parse(&args(&[])).expect("parses");
+        assert_eq!(o.webhook_secret, None, "none given: every webhook is refused");
+        let o = parse(&args(&["--webhook-secret", "whsec_value"])).expect("parses");
+        assert_eq!(o.webhook_secret.as_deref(), Some("whsec_value"));
+        let dir = tempfile::tempdir().expect("tmp");
+        let f = dir.path().join("token-webhook-secret");
+        std::fs::write(&f, "whsec_file\n").expect("write");
+        let o = parse(&args(&["--webhook-secret", f.to_str().expect("utf-8")])).expect("parses");
+        assert_eq!(o.webhook_secret.as_deref(), Some("whsec_file"), "trimmed");
     }
 
     #[test]

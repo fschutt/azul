@@ -37,24 +37,40 @@ pub const WEBHOOK_MAX_SKEW_SECS: i64 = 300;
 pub const WEBHOOK_IDS_KEPT_DAYS: i64 = 8;
 
 /// The signature the provider puts in [`SIGNATURE_HEADER`]: lowercase hex HMAC-SHA256 of `body`.
-pub fn webhook_signature(_secret: &str, _body: &[u8]) -> String {
-    String::new()
+pub fn webhook_signature(secret: &str, body: &[u8]) -> String {
+    azlin_proto::hex(&azlin_proto::hmac_sha256(secret.as_bytes(), body))
 }
 
-/// Whether `header` is the HMAC of the raw `body` under `secret`, compared in constant time.
-pub fn webhook_signature_ok(_secret: Option<&str>, _body: &[u8], _header: Option<&str>) -> bool {
-    true
+/// Whether `header` is the HMAC of the raw `body` under `secret`, compared in constant time. No
+/// secret configured (or an empty one) and no header are never a match.
+pub fn webhook_signature_ok(secret: Option<&str>, body: &[u8], header: Option<&str>) -> bool {
+    let Some(secret) = secret.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(given) = header.map(str::trim) else {
+        return false;
+    };
+    let given = given.strip_prefix("sha256=").unwrap_or(given);
+    let Some(given) = azlin_proto::hex_decode(given) else {
+        return false;
+    };
+    let want = azlin_proto::hmac_sha256(secret.as_bytes(), body);
+    azlin_proto::ct_eq(&want, &given)
 }
 
 /// The event's signed time: `created_at`, unix seconds or RFC 3339 (as GoCardless writes it).
-pub fn webhook_event_time(_body: &serde_json::Value) -> Option<i64> {
-    None
+pub fn webhook_event_time(body: &serde_json::Value) -> Option<i64> {
+    match body.get("created_at")? {
+        serde_json::Value::Number(n) => n.as_i64(),
+        serde_json::Value::String(s) => azlin_proto::time::parse_iso(s),
+        _ => None,
+    }
 }
 
 /// An event from inside the window: at most [`WEBHOOK_MAX_AGE_SECS`] old and at most
 /// [`WEBHOOK_MAX_SKEW_SECS`] ahead of `now`.
-pub fn webhook_fresh(_created_at: i64, _now: i64) -> bool {
-    true
+pub fn webhook_fresh(created_at: i64, now: i64) -> bool {
+    now - created_at <= WEBHOOK_MAX_AGE_SECS && created_at - now <= WEBHOOK_MAX_SKEW_SECS
 }
 
 /// What the webhook records with a reversal (§18.2, X27): the first one on a mandate stays open for
@@ -443,14 +459,98 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
     Ok(Response::json(200, out))
 }
 
-/// The provider's webhook (production): `{"event": "paid"|"sepa_return"|"chargeback"|"refund", "checkout_id", "amount_cents", "provider_ref", "mandate_ref"}`,
-/// verified with HMAC over the body (`x-provider-signature`) under the provider secret (`token-webhook-secret`).
+/// The webhook event ids seen in the last [`WEBHOOK_IDS_KEPT_DAYS`] (the payment side only).
+const WEBHOOK_EVENTS_TABLE: &str =
+    "create table if not exists webhook_events(event_id text primary key, day integer not null)";
+
+/// The provider's webhook: one event per body, `{"event": "paid"|"sepa_return"|"chargeback"|
+/// "refund", "event_id", "created_at", "checkout_id", "amount_cents", "provider_ref",
+/// "mandate_ref"}`, signed in [`SIGNATURE_HEADER`] with the HMAC-SHA256 of the raw body under the
+/// webhook secret (`token-webhook-secret`). Unsigned or wrongly signed: 401 and nothing recorded.
+/// Replays: an event id counts once (`webhook_events`, [`WEBHOOK_IDS_KEPT_DAYS`]), and an event
+/// outside the window ([`webhook_fresh`]) is refused, so a replay after its id left is refused too.
 pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
+    let secret = svc.config().webhook_secret;
+    let signature = req.header(SIGNATURE_HEADER);
+    if !webhook_signature_ok(secret.as_deref(), &req.body, signature) {
+        if secret.as_deref().is_none_or(str::is_empty) {
+            crate::log_err("webhook: no webhook secret configured: every event is refused");
+        }
+        return Err(Response::error(
+            401,
+            "bad_signature",
+            "the webhook signature does not verify",
+        ));
+    }
     let body = req.json();
+    let event_id = body
+        .get("event_id")
+        .and_then(|c| c.as_str())
+        .filter(|s| !s.is_empty() && s.len() <= 200)
+        .ok_or_else(|| Response::error(400, "bad_request", "event_id"))?
+        .to_string();
+    let created_at = webhook_event_time(&body)
+        .ok_or_else(|| Response::error(400, "bad_request", "created_at"))?;
+    if !webhook_fresh(created_at, now) {
+        return Err(Response::error(
+            400,
+            "stale_event",
+            "the event is outside the replay window",
+        ));
+    }
+    let event = body.get("event").and_then(|c| c.as_str()).unwrap_or("");
+    if event != "paid" && !REVERSALS.contains(&event) {
+        return Err(Response::error(400, "bad_event", "unknown event"));
+    }
+    // each event once: the provider's retries and a replay of a signed body change nothing
+    let day = now.div_euclid(86_400);
+    let seen = svc
+        .db
+        .execute_many(&[
+            Stmt::new(WEBHOOK_EVENTS_TABLE, vec![]),
+            Stmt::new(
+                "insert or ignore into webhook_events(event_id, day) values(?, ?)",
+                args![event_id.clone(), day],
+            ),
+            Stmt::new(
+                "delete from webhook_events where day < ?",
+                args![day - WEBHOOK_IDS_KEPT_DAYS],
+            ),
+        ])
+        .await
+        .map_err(db_err)?;
+    if seen.get(1).map(|r| r.affected_rows) == Some(0) {
+        return Ok(Response::json(200, json!({"ok": true, "duplicate": true})));
+    }
+    let applied = record_event(svc, &body, now).await;
+    if applied.is_err() {
+        // not recorded: forget the id, so the provider's retry is taken
+        let forget = "delete from webhook_events where event_id = ?";
+        if let Err(e) = svc.db.execute(forget, args![event_id]).await {
+            crate::log_err(&format!("webhook: forgetting a failed event: {e}"));
+        }
+    }
+    applied
+}
+
+/// What a verified, fresh, first-seen provider event does.
+async fn record_event<H: HttpPost>(
+    svc: &Service<H>,
+    body: &serde_json::Value,
+    now: i64,
+) -> ApiResult {
     let checkout = body
         .get("checkout_id")
         .and_then(|c| c.as_str())
         .ok_or_else(|| Response::error(400, "bad_request", "checkout_id"))?;
+    let known = svc
+        .db
+        .query("select id from checkouts where id = ?", args![checkout])
+        .await
+        .map_err(db_err)?;
+    if known.is_empty() {
+        return Err(Response::error(404, "no_such_checkout", "unknown checkout"));
+    }
     let event = body.get("event").and_then(|c| c.as_str()).unwrap_or("");
     let amount = body
         .get("amount_cents")
@@ -464,9 +564,6 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         .get("mandate_ref")
         .and_then(|c| c.as_str())
         .map(String::from);
-    if event != "paid" && !REVERSALS.contains(&event) {
-        return Err(Response::error(400, "bad_event", "unknown event"));
-    }
     // the provider's references, kept on the checkout (the payment side only, D37)
     svc.db
         .execute(

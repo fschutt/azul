@@ -980,6 +980,8 @@ pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
         .arg(dir.join("admin.jwt"))
         .arg("--token-master")
         .arg(dir.join("token-master"))
+        .arg("--webhook-secret")
+        .arg(dir.join(WEBHOOK_SECRET_FILE))
         .arg("--base-url")
         .arg(&dev.token_url)
         .arg("--dev");

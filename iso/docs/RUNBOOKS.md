@@ -29,6 +29,8 @@ azctl secrets set trial/cloudflare.token ...   # DNS and load balancer; zone_id
 azctl secrets set trial/release.r2_endpoint ...        # optional R2 mirror: r2_endpoint, r2_access_key, r2_secret_key
 azctl secrets set trial/discord.webhook ...    # paging
 azctl secrets set trial/healthchecks.ping ...  # the dead-man's switch
+azctl secrets set trial/token-server.webhook_secret ...  # the payment provider's endpoint secret: the
+                                               # token server refuses (401) every webhook without it
 azctl secrets list | get <name> | edit <file> | rotate <name> | add-recipient <age-pubkey>
 azctl secrets push token-server --env trial    # installs the Worker's secrets with wrangler
 ```

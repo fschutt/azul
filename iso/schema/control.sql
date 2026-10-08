@@ -188,3 +188,5 @@ create table if not exists restore_requests (  -- "restore the drive as of ..." 
   done_at integer, objects integer, error text);
 create table if not exists token_rate_limits ( -- per-IP windows for signups (S1), never kept past the window
   bucket text primary key, window_start integer not null, count integer not null);
+create table if not exists webhook_events (    -- the provider's webhook event ids of the last 8 days: each counts once
+  event_id text primary key, day integer not null);   -- day = unix seconds / 86400 (retention only)
