@@ -95,6 +95,13 @@ pub const SELFTEST: &str = "selftest";
 // ---- Keys & secrets ----
 pub const SECRETS: &str = "secrets";
 pub const ROTATE_MASTER: &str = "rotate-master";
+pub const GENERATIONS: &str = "generations";
+pub const NODE_TRUST: &str = "node-trust";
+pub const ADMIN_TOKENS: &str = "admin-tokens";
+/// A node's Rotate button: `admin-rotate-<node>`.
+pub const ADMIN_ROTATE: &str = "admin-rotate";
+pub const ADMIN_ROTATE_ALL: &str = "admin-rotate-all";
+pub const ANCHOR_ALL: &str = "anchor-all";
 pub const ISSUER_YEAR: &str = "issuer-year";
 pub const ISSUER_PLAN: &str = "issuer-plan";
 pub const REPO_FILES: &str = "repo-files";
@@ -119,6 +126,26 @@ pub const DRIVE: &str = "drive";
 pub const REVOKE_MEMBER: &str = "revoke-member";
 pub const REVOKE_PLAN: &str = "revoke-plan";
 pub const LINKS: &str = "links";
+pub const PAYMENTS_ALL: &str = "payments-all";
+pub const PAYMENTS: &str = "payments";
+pub const PAYMENT: &str = "payment";
+pub const PAYMENT_NOTE: &str = "payment-note";
+pub const ACCEPT_PLAN: &str = "accept-plan";
+pub const STOP_MANDATE_PLAN: &str = "stop-mandate-plan";
+pub const AUTHORITY_ALL: &str = "authority-all";
+pub const AUTHORITY: &str = "authority";
+pub const AUTHORITY_REQUEST: &str = "authority-request";
+pub const RESPOND_DECISION: &str = "respond-decision";
+pub const RESPOND_PROVIDED: &str = "respond-provided";
+pub const RESPOND_NOTES: &str = "respond-notes";
+pub const RESPOND_PLAN: &str = "respond-plan";
+pub const AUTH_AUTHORITY: &str = "auth-authority";
+pub const AUTH_LEGAL_BASIS: &str = "auth-legal-basis";
+pub const AUTH_SCOPE: &str = "auth-scope";
+pub const AUTH_DEADLINE: &str = "auth-deadline";
+pub const AUTH_NOTES: &str = "auth-notes";
+pub const AUTH_GAG: &str = "auth-gag";
+pub const AUTH_SUBMIT: &str = "auth-submit";
 
 // ---- Releases ----
 pub const ROLLOUT: &str = "rollout";

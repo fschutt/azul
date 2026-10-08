@@ -23,6 +23,11 @@ pub enum ActionKind {
     Revoke,
     LinkUnblock,
     ReportsDecide,
+    PaymentsAccept,
+    PaymentsStopMandate,
+    AuthorityRespond,
+    NodeAdminRotate,
+    SecretsAnchor,
 }
 
 impl ActionKind {
@@ -44,6 +49,11 @@ impl ActionKind {
             ActionKind::Revoke => "revoke",
             ActionKind::LinkUnblock => "link unblock",
             ActionKind::ReportsDecide => "reports decide",
+            ActionKind::PaymentsAccept => "payments accept",
+            ActionKind::PaymentsStopMandate => "payments stop-mandate",
+            ActionKind::AuthorityRespond => "authority respond",
+            ActionKind::NodeAdminRotate => "secrets rotate",
+            ActionKind::SecretsAnchor => "secrets anchor",
         }
     }
 
@@ -57,6 +67,8 @@ impl ActionKind {
                 | ActionKind::NodeProvision
                 | ActionKind::OverflowUp
                 | ActionKind::RolloutStart
+                | ActionKind::NodeAdminRotate
+                | ActionKind::SecretsAnchor
         )
     }
 }
@@ -138,6 +150,14 @@ fn required<'a>(value: &'a str, what: &str) -> Result<&'a str, String> {
         Err(format!("{what} is missing"))
     } else {
         Ok(v)
+    }
+}
+
+/// A record's id: a whole number above zero.
+fn record_id(id: &str, what: &str) -> Result<i64, String> {
+    match id.trim().parse::<i64>() {
+        Ok(n) if n > 0 => Ok(n),
+        _ => Err(format!("the {what} {id:?} is not a number above zero")),
     }
 }
 
@@ -400,6 +420,88 @@ pub fn reports_decide(id: &str, decision: &str, block_link: bool) -> Result<Acti
         args.push("--block".to_string());
     }
     Ok(ActionRequest::new(ActionKind::ReportsDecide, args))
+}
+
+/// `payments accept <id> [--note N]`: the loss of one period is accepted (PLAN.md §18.2).
+///
+/// # Errors
+/// An id that is not a whole number above zero.
+pub fn payments_accept(id: &str, note: &str) -> Result<ActionRequest, String> {
+    let n = record_id(id, "payment event")?;
+    let mut args = words(&["payments", "accept"]);
+    args.push(n.to_string());
+    optional(&mut args, "--note", note);
+    Ok(ActionRequest::new(ActionKind::PaymentsAccept, args))
+}
+
+/// `payments stop-mandate <id>`: no more period tokens for the event's mandate.
+///
+/// # Errors
+/// An id that is not a whole number above zero.
+pub fn payments_stop_mandate(id: &str) -> Result<ActionRequest, String> {
+    let n = record_id(id, "payment event")?;
+    let mut args = words(&["payments", "stop-mandate"]);
+    args.push(n.to_string());
+    Ok(ActionRequest::new(ActionKind::PaymentsStopMandate, args))
+}
+
+/// `authority respond <id> --decision D --provided P [--notes N]`.
+///
+/// # Errors
+/// An id that is not a whole number above zero, a missing decision or a missing "provided".
+pub fn authority_respond(
+    id: &str,
+    decision: &str,
+    provided: &str,
+    notes: &str,
+) -> Result<ActionRequest, String> {
+    let n = record_id(id, "request")?;
+    let decision = required(decision, "the decision")?;
+    let provided = required(provided, "what was handed over (\"nothing\" is an answer)")?;
+    let mut args = words(&["authority", "respond"]);
+    args.push(n.to_string());
+    args.extend(words(&["--decision", decision, "--provided", provided]));
+    optional(&mut args, "--notes", notes);
+    Ok(ActionRequest::new(ActionKind::AuthorityRespond, args))
+}
+
+/// `secrets rotate node-admin <node>`.
+///
+/// # Errors
+/// A missing node.
+pub fn node_admin_rotate(node: &str) -> Result<ActionRequest, String> {
+    let node = required(node, "the node")?;
+    Ok(ActionRequest::new(
+        ActionKind::NodeAdminRotate,
+        words(&["secrets", "rotate", "node-admin", node]),
+    ))
+}
+
+/// `secrets rotate node-admin --all`.
+#[must_use]
+pub fn node_admin_rotate_all() -> ActionRequest {
+    ActionRequest::new(
+        ActionKind::NodeAdminRotate,
+        words(&["secrets", "rotate", "node-admin", "--all"]),
+    )
+}
+
+/// `secrets anchor <node>`.
+///
+/// # Errors
+/// A missing node.
+pub fn secrets_anchor(node: &str) -> Result<ActionRequest, String> {
+    let node = required(node, "the node")?;
+    Ok(ActionRequest::new(
+        ActionKind::SecretsAnchor,
+        words(&["secrets", "anchor", node]),
+    ))
+}
+
+/// `secrets anchor --all`.
+#[must_use]
+pub fn secrets_anchor_all() -> ActionRequest {
+    ActionRequest::new(ActionKind::SecretsAnchor, words(&["secrets", "anchor", "--all"]))
 }
 
 /// The action a capacity suggestion names (`["block", "order", ...]`, `["overflow", "up"]`);

@@ -1,0 +1,423 @@
+//! `azctl secrets rotate node-admin <node>|--all` and `azctl secrets anchor <node>|--all` (PLAN.md
+//! §7.2, §4.9, §18.9, X26): changes a node accepts only through its admin endpoint and its CURRENT
+//! admin token, never through Turso.
+//!
+//! The rotation never loses both tokens: the new one waits in the keychain beside the current one
+//! (`<env>/node/<name>/admin-token-next`; dev: dev.json) before the node is asked; the node persists
+//! the new hash in node.toml first and answers; azctl checks that the new token works, and only then
+//! replaces the keychain entry. Whatever leaves the outcome open keeps both, and the next run asks
+//! the node which one it takes.
+
+use std::time::Duration;
+
+use azlin_proto::control::Node;
+use serde_json::{json, Value};
+
+use super::config::{self, secret_name, CtlConfig};
+use super::dev;
+use super::keychain;
+use super::ops::Ops;
+use super::out::{self, Action};
+
+/// What to do after the node answered `POST /admin/admin-token`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterPost {
+    /// The node took the new token: check it, then replace the keychain entry.
+    Promote,
+    /// The node did not take it (a bad request, a wrong current token, a release without the
+    /// endpoint, node.toml unchanged): drop the new token, keep the current one.
+    DiscardNext(String),
+    /// The outcome is open (no answer, a server error, init too slow): keep both; the next run asks.
+    KeepBoth(String),
+}
+
+/// Which of the two tokens a node takes (an interrupted rotation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resume {
+    Current,
+    Pending,
+    Neither,
+}
+
+/// `status`: the node's HTTP status (none: no answer); `body`: what it said.
+pub fn after_post(status: Option<u16>, body: &str) -> AfterPost {
+    let said = body.trim();
+    match status {
+        Some(200..=299) => AfterPost::Promote,
+        // init answered too late: node.toml may hold the new hash already
+        Some(409) if said.contains("may have written") => {
+            AfterPost::KeepBoth(format!("the node's answer leaves it open: {said}"))
+        }
+        Some(s @ (400 | 401 | 403 | 404 | 405 | 409)) => {
+            AfterPost::DiscardNext(format!("the node refused ({s}): {said}"))
+        }
+        Some(s) => AfterPost::KeepBoth(format!("the node answered {s}: {said}")),
+        None => AfterPost::KeepBoth(format!("the node did not answer: {said}")),
+    }
+}
+
+/// Which token to keep, from whether the node takes the current and the pending one.
+pub fn resume(current_ok: bool, pending_ok: bool) -> Resume {
+    match (current_ok, pending_ok) {
+        (true, _) => Resume::Current,
+        (false, true) => Resume::Pending,
+        (false, false) => Resume::Neither,
+    }
+}
+
+/// A new admin token: 24 random bytes, base64url (as `node add` makes them).
+pub fn new_token() -> String {
+    azlin_proto::b64url(&azlin_proto::random_vec(24))
+}
+
+fn current_name(env: &str, node: &str) -> String {
+    secret_name(env, &format!("node/{node}/admin-token"))
+}
+
+fn next_name(env: &str, node: &str) -> String {
+    secret_name(env, &format!("node/{node}/admin-token-next"))
+}
+
+/// The dev environment keeps its admin tokens in dev.json (its keychain file is bound to the
+/// passphrase `dev up` ran with); `change` edits the node's entry and writes it back.
+fn edit_dev_node(node: &str, change: impl FnOnce(&mut dev::DevNode)) -> anyhow::Result<()> {
+    let mut d = dev::load_dev()?;
+    let nd = d
+        .nodes
+        .iter_mut()
+        .find(|n| n.name == node)
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {node} in dev.json")))?;
+    change(nd);
+    std::fs::write(dev::dev_json_path(), serde_json::to_vec_pretty(&d)?)?;
+    Ok(())
+}
+
+/// A second token an unfinished rotation left for `node`.
+pub fn pending_token(env: &str, node: &str) -> Option<String> {
+    if dev::is_dev(env) {
+        let d = dev::load_dev().ok()?;
+        let nd = d.nodes.into_iter().find(|n| n.name == node)?;
+        return nd.admin_token_next.filter(|t| !t.is_empty());
+    }
+    keychain::get(&next_name(env, node))
+}
+
+/// Keeps `token` as `node`'s pending token (none: drops it).
+pub fn set_pending(env: &str, node: &str, token: Option<&str>) -> anyhow::Result<()> {
+    if dev::is_dev(env) {
+        let token = token.map(String::from);
+        return edit_dev_node(node, |n| n.admin_token_next = token);
+    }
+    match token {
+        Some(t) => keychain::set(&next_name(env, node), t),
+        None => keychain::delete(&next_name(env, node)),
+    }
+    .map_err(|e| anyhow::anyhow!("keychain: {e}"))
+}
+
+/// `token` becomes `node`'s admin token; the pending one goes. Outside dev the operator's copy of
+/// node.toml (`~/.config/azlin/nodes/<node>.toml`, what `node move` writes back) keeps the hash in
+/// step.
+pub fn promote(env: &str, node: &str, token: &str) -> anyhow::Result<()> {
+    if dev::is_dev(env) {
+        let token = token.to_string();
+        return edit_dev_node(node, |n| {
+            n.admin_token = token;
+            n.admin_token_next = None;
+        });
+    }
+    keychain::set(&current_name(env, node), token).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+    let _ = keychain::delete(&next_name(env, node));
+    let hash = azinit::util::sha256_hex(token.as_bytes());
+    copy_set(node, "admin_token_sha256", toml::Value::String(hash))
+}
+
+/// The operator's copy of a node's node.toml with `key` set (none there: nothing to do).
+pub fn copy_set(node: &str, key: &str, value: toml::Value) -> anyhow::Result<()> {
+    let path = config::config_dir()
+        .join("nodes")
+        .join(format!("{node}.toml"));
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    let out = azlin_proto::node_toml::set_key(&text, key, value)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    std::fs::write(&path, out)?;
+    Ok(())
+}
+
+/// Whether the node takes `token` (`/admin/status` answers 200 with it); none when it does not
+/// answer either way.
+async fn takes(ops: &Ops, n: &Node, token: &str) -> Option<bool> {
+    let url = format!("{}/admin/status", ops.admin_url(n));
+    let r = ops
+        .http
+        .get(url)
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .ok()?;
+    match r.status().as_u16() {
+        200 => Some(true),
+        401 | 403 => Some(false),
+        _ => None,
+    }
+}
+
+/// The nodes a command names: one, or `--all`.
+async fn pick_nodes(ops: &Ops, node: Option<&str>, all: bool) -> anyhow::Result<Vec<Node>> {
+    match (node, all) {
+        (Some(_), true) | (None, false) => Err(out::err(out::USAGE, "name one node, or --all")),
+        (Some(name), false) => Ok(vec![ops.ctl.node_by_name(name).await?]),
+        (None, true) => Ok(ops.ctl.nodes(None).await?),
+    }
+}
+
+fn names_of(nodes: &[Node]) -> String {
+    let names: Vec<&str> = nodes.iter().map(|n| n.name.as_str()).collect();
+    names.join(", ")
+}
+
+/// `secrets rotate node-admin <node>|--all`. A node that was not rotated is a finding: the result
+/// says which and why (`rotated` false), the command exits 1.
+pub async fn rotate(
+    cfg: &CtlConfig,
+    env: &str,
+    node: Option<&str>,
+    all: bool,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let ops = Ops::new(cfg.clone(), env.to_string())?;
+    let nodes = pick_nodes(&ops, node, all).await?;
+    let names = names_of(&nodes);
+    let in_dev = dev::is_dev(env);
+    let summary = format!("Rotate the admin token of {names} ({env})");
+    let mut a = Action::new("secrets rotate", dry_run, summary);
+    a.destructive = true;
+    let kept = if in_dev {
+        "dev.json"
+    } else {
+        "the keychain (.../admin-token-next)"
+    };
+    let mut planned = Vec::new();
+    for n in &nodes {
+        let present = ops.admin_token(n).is_some();
+        let pending = pending_token(env, &n.name).is_some();
+        let url = ops.admin_url(n);
+        let name = &n.name;
+        let mint = format!("{name}: a new admin token, kept in {kept} beside the current one");
+        a.steps.push(mint);
+        let post = format!(
+            "{name}: POST {url}/admin/admin-token with the current token; the node writes the new hash into its node.toml (the ESP; dev: its file) and from its answer on takes only the new token"
+        );
+        a.steps.push(post);
+        let check = format!(
+            "{name}: check that the new token answers /admin/status and the old one no longer does, then replace the stored token{}",
+            if in_dev {
+                ""
+            } else {
+                " and the hash in ~/.config/azlin/nodes/ (node move writes that copy back)"
+            }
+        );
+        a.steps.push(check);
+        if !present {
+            a.warnings.push(format!(
+                "{name} has no admin token here, so it cannot be rotated from this machine; the hard reset is `azctl node move {name} <its server> --keep-data`"
+            ));
+        }
+        if pending {
+            a.warnings.push(format!(
+                "{name}: an unfinished rotation left a second token; the run first asks the node which one it takes"
+            ));
+        }
+        let token = if present { "present" } else { "missing" };
+        planned.push(json!({"node": name, "admin_url": url, "token": token, "pending": pending}));
+    }
+    a.warnings
+        .push("a node that does not confirm keeps its old token, and so does the keychain".into());
+    a.details = json!({"name": "node-admin", "nodes": planned});
+    if dry_run {
+        return Ok(a);
+    }
+    let question = format!("rotate the admin token of {names}?");
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    let mut results = Vec::new();
+    for n in &nodes {
+        let outcome = rotate_one(&ops, env, n).await;
+        let (rotated, verified, error) = match outcome {
+            Ok(verified) => (true, verified, None),
+            Err(e) => (false, false, Some(format!("{e:#}"))),
+        };
+        if let Some(e) = &error {
+            say!("{}: not rotated: {e}", n.name);
+        }
+        let row = json!({"node": n.name, "rotated": rotated, "verified": verified, "error": error});
+        results.push(row);
+    }
+    let detail = format!("node-admin {names}");
+    ops.ctl
+        .rollout_log("ctl", "secrets-rotate", Some(&detail))
+        .await?;
+    a.finish(json!({ "nodes": results }));
+    Ok(a)
+}
+
+/// Whether every node of a `rotate` / `anchor` result went through (else the command exits 1).
+pub fn all_done(a: &Action, flag: &str) -> bool {
+    let nodes = a.result["nodes"].as_array();
+    nodes.is_some_and(|n| n.iter().all(|x| x[flag] == true))
+}
+
+/// One node: finish an interrupted rotation, else mint, ask the node, check, promote. `Ok(true)`
+/// when the old token is refused afterwards (`verified`).
+async fn rotate_one(ops: &Ops, env: &str, n: &Node) -> anyhow::Result<bool> {
+    let name = &n.name;
+    if let Some(pending) = pending_token(env, name) {
+        let current_ok = match ops.admin_token(n) {
+            Some(c) => takes(ops, n, &c).await == Some(true),
+            None => false,
+        };
+        let pending_ok = takes(ops, n, &pending).await == Some(true);
+        match resume(current_ok, pending_ok) {
+            Resume::Current => set_pending(env, name, None)?,
+            Resume::Pending => {
+                promote(env, name, &pending)?;
+                say!("{name}: finished an interrupted rotation");
+            }
+            Resume::Neither => anyhow::bail!(
+                "{name} takes neither stored admin token (or does not answer); the hard reset is `azctl node move {name} <its server> --keep-data`"
+            ),
+        }
+    }
+    let current = ops.admin_token(n).ok_or_else(|| {
+        out::err(
+            out::NOT_CONFIGURED,
+            format!("no admin token for {name} on this machine"),
+        )
+    })?;
+    let new = new_token();
+    set_pending(env, name, Some(&new))?;
+    let hash = azinit::util::sha256_hex(new.as_bytes());
+    let url = format!("{}/admin/admin-token", ops.admin_url(n));
+    let answer = ops
+        .http
+        .post(url)
+        .bearer_auth(&current)
+        .json(&json!({ "sha256": hash }))
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await;
+    let (status, body) = match answer {
+        Ok(r) => {
+            let st = r.status().as_u16();
+            (Some(st), r.text().await.unwrap_or_default())
+        }
+        Err(e) => (None, e.to_string()),
+    };
+    match after_post(status, &body) {
+        AfterPost::Promote => {}
+        AfterPost::DiscardNext(why) => {
+            set_pending(env, name, None)?;
+            anyhow::bail!("{why}; the old token stays");
+        }
+        AfterPost::KeepBoth(why) => {
+            anyhow::bail!("{why}; both tokens stay stored and the next run finishes it")
+        }
+    }
+    // the node switched: the new token must work before the old one is forgotten
+    if takes(ops, n, &new).await != Some(true) {
+        anyhow::bail!("{name} confirmed but does not take the new token; both stay stored");
+    }
+    let old_refused = takes(ops, n, &current).await == Some(false);
+    promote(env, name, &new)?;
+    if !old_refused {
+        say!("{name}: warning: the old admin token still answers");
+    }
+    Ok(old_refused)
+}
+
+/// `secrets anchor <node>|--all`: the keychain's token-master generation as each node's anchor
+/// (node.toml `master_keys`, through `POST /admin/master-keys` and the node's admin token); the node
+/// drops its pinned trust and follows the chain from there (§4.9).
+pub async fn anchor(
+    cfg: &CtlConfig,
+    env: &str,
+    node: Option<&str>,
+    all: bool,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let ops = Ops::new(cfg.clone(), env.to_string())?;
+    let nodes = pick_nodes(&ops, node, all).await?;
+    let names = names_of(&nodes);
+    let master = ops.ctl.token_master()?;
+    let key_id = azlin_proto::master::key_id(&master.public_b64());
+    let gen = master.gen;
+    let summary = format!("Anchor {names} to token-master generation {gen} (key {key_id})");
+    let mut a = Action::new("secrets anchor", dry_run, summary);
+    a.destructive = true;
+    let mut planned = Vec::new();
+    for n in &nodes {
+        let url = ops.admin_url(n);
+        let present = ops.admin_token(n).is_some();
+        let name = &n.name;
+        a.steps.push(format!(
+            "{name}: POST {url}/admin/master-keys with its admin token: node.toml's master_keys = [generation {gen}], its pinned trust file goes; it trusts generation {gen} and what that vouches for"
+        ));
+        if !present {
+            a.warnings.push(format!(
+                "{name} has no admin token here: it cannot be anchored from this machine"
+            ));
+        }
+        let token = if present { "present" } else { "missing" };
+        planned.push(json!({"node": name, "admin_url": url, "token": token}));
+    }
+    if !dev::is_dev(env) {
+        let copies = "update the copies in ~/.config/azlin/nodes/ (node move writes them back)";
+        a.steps.push(copies.into());
+    }
+    a.warnings.push(format!(
+        "an anchored node drops every generation older than {gen} at once: credentials still minted with one stop working there"
+    ));
+    a.details = json!({"generation": gen, "key_id": key_id, "nodes": planned});
+    if dry_run {
+        return Ok(a);
+    }
+    let question = format!("anchor {names} to generation {gen}?");
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    let anchor = master.anchor();
+    let mut results = Vec::new();
+    for n in &nodes {
+        let outcome = anchor_one(&ops, env, n, &anchor).await;
+        let error = outcome.err().map(|e| format!("{e:#}"));
+        let row = json!({"node": n.name, "anchored": error.is_none(), "error": error});
+        results.push(row);
+    }
+    a.finish(json!({ "nodes": results }));
+    Ok(a)
+}
+
+async fn anchor_one(ops: &Ops, env: &str, n: &Node, anchor: &str) -> anyhow::Result<()> {
+    let token = ops
+        .admin_token(n)
+        .ok_or_else(|| anyhow::anyhow!("no admin token for {} on this machine", n.name))?;
+    let url = format!("{}/admin/master-keys", ops.admin_url(n));
+    let r = ops
+        .http
+        .post(url)
+        .bearer_auth(token)
+        .json(&json!({ "keys": [anchor] }))
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await?;
+    let status = r.status();
+    let body: Value = r.json().await.unwrap_or_default();
+    anyhow::ensure!(status.is_success(), "{status}: {}", body["error"]);
+    if !dev::is_dev(env) {
+        let keys = toml::Value::Array(vec![toml::Value::String(anchor.to_string())]);
+        copy_set(&n.name, "master_keys", keys)?;
+    }
+    Ok(())
+}

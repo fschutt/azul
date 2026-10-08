@@ -124,7 +124,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, _now: i64) -> A
     let r = svc
         .db
         .query(
-            "select status, tier, months, tokens_issued from checkouts where id = ?",
+            "select status, tier, months, tokens_issued, mandate_ref from checkouts where id = ?",
             args![checkout],
         )
         .await
@@ -138,6 +138,24 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, _now: i64) -> A
             "not_paid",
             "the checkout is not approved",
         ));
+    }
+    // §18.2: after a repeated reversal no more tokens go to that mandate (`payments stop-mandate`)
+    if let Some(mandate) = row.opt_str("mandate_ref") {
+        let stopped = svc
+            .db
+            .query(
+                "select 1 as stopped from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and pe.action = ? limit 1",
+                args![mandate, crate::payments::STOP_MANDATE],
+            )
+            .await
+            .map_err(db_err)?;
+        if !stopped.is_empty() {
+            return Err(Response::error(
+                409,
+                "mandate_stopped",
+                "no more period tokens for this payment mandate",
+            ));
+        }
     }
     let months = row.i64("months");
     let issued = row.i64("tokens_issued");

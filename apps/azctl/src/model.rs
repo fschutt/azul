@@ -67,6 +67,10 @@ pub enum Body {
     IncidentList(IncidentListDoc),
     IncidentDrive(IncidentDriveDoc),
     LinkList(LinkListDoc),
+    Payments(PaymentsDoc),
+    PaymentShow(PaymentShowDoc),
+    Authority(AuthorityDoc),
+    AuthorityShow(AuthorityShowDoc),
     RolloutStatus(RolloutStatusDoc),
     SecretsStatus(SecretsStatusDoc),
     SecretsList(SecretsListDoc),
@@ -754,6 +758,166 @@ pub struct LinkBlockRow {
     pub lifted_at: Option<i64>,
 }
 
+// ==== customers: payment events, authority requests ====
+
+/// `payments list`: payment events (never a drive: payer and drive are unlinkable, D37).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PaymentsDoc {
+    /// Every kind, not only the reversals.
+    pub all: bool,
+    /// The one kind asked for (`--kind`).
+    pub kind: Option<String>,
+    pub days: i64,
+    pub events: Vec<PaymentEvent>,
+    pub summary: PaymentSummary,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PaymentEvent {
+    pub id: i64,
+    pub at: i64,
+    pub checkout_id: String,
+    /// `paid` | `declined` | `sepa_return` | `chargeback` | `refund`.
+    pub kind: String,
+    pub amount_cents: i64,
+    pub vat_country: Option<String>,
+    pub provider_ref: Option<String>,
+    pub reason: Option<String>,
+    /// What was done about it (`accepted: ...`, `stop issuing tokens for this mandate`).
+    pub action: Option<String>,
+    /// A reversal nobody acted on yet.
+    pub open: bool,
+    pub tier: Option<String>,
+    pub method: Option<String>,
+    pub mandate_ref: Option<String>,
+    pub checkout_status: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PaymentSummary {
+    pub open: i64,
+    pub reversals: i64,
+    pub reversed_cents: i64,
+}
+
+/// `payments show <id>`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PaymentShowDoc {
+    pub event: PaymentEvent,
+    pub checkout: Option<Checkout>,
+    pub checkout_events: Vec<CheckoutEvent>,
+    pub mandate: Option<Mandate>,
+    /// What applies now: `accept`, `stop-mandate`.
+    pub actions: Vec<String>,
+    /// The plan's rules for the operator, as sentences.
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Checkout {
+    pub id: String,
+    pub tier: String,
+    pub method: String,
+    pub months: i64,
+    pub amount_cents: i64,
+    pub vat_country: Option<String>,
+    /// `pending` | `approved` | `declined` | `reversed`.
+    pub status: String,
+    pub created_at: i64,
+    pub approved_at: Option<i64>,
+    pub tokens_issued: i64,
+    pub mandate_ref: Option<String>,
+    pub provider_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CheckoutEvent {
+    pub id: i64,
+    pub at: i64,
+    pub kind: String,
+    pub amount_cents: i64,
+    pub action: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Mandate {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub checkouts: i64,
+    pub reversals: i64,
+    pub stopped: bool,
+}
+
+/// `authority list`: requests of police, prosecutors and courts.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AuthorityDoc {
+    /// The answered ones too.
+    pub all: bool,
+    pub requests: Vec<AuthorityRequest>,
+    pub summary: AuthoritySummary,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AuthorityRequest {
+    pub id: i64,
+    pub received_at: i64,
+    pub authority: String,
+    pub legal_basis: String,
+    /// What was asked for (drive / link / object ids).
+    pub scope: String,
+    pub deadline: Option<i64>,
+    pub gag_order: bool,
+    pub decision: Option<String>,
+    /// What was handed over.
+    pub provided: Option<String>,
+    pub responded_at: Option<i64>,
+    pub notes: Option<String>,
+    /// `open` | `overdue` | `answered`.
+    pub status: String,
+    /// Whole days until the deadline (negative when overdue); none without a deadline or once
+    /// answered.
+    pub days_left: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AuthoritySummary {
+    pub open: i64,
+    pub overdue: i64,
+    pub answered: i64,
+}
+
+/// `authority show <id>`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AuthorityShowDoc {
+    pub request: AuthorityRequest,
+    /// What we hold for each id of the scope.
+    pub holdings: Vec<Holding>,
+    /// The plan's legal notes, as sentences.
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Holding {
+    pub id: String,
+    /// `drive` | `bucket` | `link` | `unknown`.
+    pub kind: String,
+    pub exists: bool,
+    /// What exists (none when nothing does): names and values as azctl prints them.
+    pub facts: Option<std::collections::BTreeMap<String, Value>>,
+}
+
 // ==== releases ====
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -806,8 +970,12 @@ pub struct SecretsStatusDoc {
     pub repo: Option<String>,
     pub repo_error: Option<String>,
     pub token_master: TokenMaster,
+    /// The token-master generations (`master_generations`), oldest first.
+    pub generations: Vec<Generation>,
     pub jwt_seed: Presence,
     pub node_admin_tokens: Vec<NodeAdminToken>,
+    /// What every node trusts (its `/admin/status`).
+    pub node_trust: Vec<NodeTrust>,
     pub block_secrets: Vec<BlockSecrets>,
     pub issuer_keys: Vec<IssuerKey>,
     pub issuer_year: i64,
@@ -821,6 +989,47 @@ pub struct SecretsStatusDoc {
 pub struct TokenMaster {
     pub present: bool,
     pub rotated_at: Option<i64>,
+    /// The generation of the keychain's master (none without one, or from an older azctl).
+    pub generation: Option<i64>,
+    /// An unfinished rotation left the next master in the keychain.
+    pub pending: bool,
+}
+
+/// One token-master generation.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Generation {
+    pub gen: i64,
+    /// The first 8 hex characters of SHA-256 of the public key.
+    pub key_id: String,
+    pub vouched_by: Option<i64>,
+    /// None for the root.
+    pub vouch_ok: Option<bool>,
+    pub activated_at: i64,
+    pub retires_at: Option<i64>,
+    /// `active` | `retiring` | `retired` | `refused`.
+    pub state: String,
+}
+
+/// What one node trusts.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NodeTrust {
+    pub node: String,
+    /// `legacy` | `tofu` | `pinned` | `anchored` ("" when the node did not answer).
+    pub mode: String,
+    pub trusted: Vec<i64>,
+    pub newest: Option<i64>,
+    pub refused: Vec<Refusal>,
+    pub error: Option<String>,
+}
+
+/// A generation a node refused, and why.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Refusal {
+    pub gen: i64,
+    pub why: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -834,13 +1043,18 @@ pub struct Presence {
 pub struct NodeAdminToken {
     pub node: String,
     pub present: bool,
+    /// An unfinished rotation left a second token for the node in the keychain.
+    pub pending: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct BlockSecrets {
     pub block: String,
+    /// Epoch numbers (the generation stripped from the word).
     pub epochs: Vec<i64>,
+    /// The generations with sealed rows for the block.
+    pub generations: Vec<i64>,
     pub valid_until: Option<i64>,
 }
 
@@ -1117,6 +1331,10 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "incident list" => Body::IncidentList(read(v)?),
         "incident drive" => Body::IncidentDrive(read(v)?),
         "link list" => Body::LinkList(read(v)?),
+        "payments list" => Body::Payments(read(v)?),
+        "payments show" => Body::PaymentShow(read(v)?),
+        "authority list" => Body::Authority(read(v)?),
+        "authority show" => Body::AuthorityShow(read(v)?),
         "rollout status" => Body::RolloutStatus(read(v)?),
         "secrets status" => Body::SecretsStatus(read(v)?),
         "secrets list" => Body::SecretsList(read(v)?),

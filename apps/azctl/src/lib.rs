@@ -7,10 +7,13 @@
 //! "Overflow to Backblaze"), Logs (recent events, one node's live ring, follow, trace), Disks
 //! (SMART worst first, a node's disks, evacuate, rebalance), Network (DNS, reverse DNS, ping,
 //! TCP, /health, speed), Self-test (an object put, read back, compared, deleted), Keys & secrets
-//! (ages, rotate the token master, issuer keys), Customers (content reports: read, decide,
-//! enter one received by mail; incidents, revocations, link blocks), Releases (rollout status,
-//! start, halt, resume, rollback), Settings (the azctl binary, the environment, the Turso URL
-//! azctl uses, the dev environment, appearance).
+//! (ages; the token master's generations, what every node trusts, a rotation effective within a
+//! node poll; the node admin tokens, rotated through each node; anchoring the nodes; issuer
+//! keys), Customers (content reports: read, decide, enter one received by mail; incidents,
+//! revocations, link blocks; payment events - chargebacks, SEPA returns - accepted or their
+//! mandate stopped; authority requests: read, what we hold, the response, enter one received by
+//! letter), Releases (rollout status, start, halt, resume, rollback), Settings (the azctl binary,
+//! the environment, the Turso URL azctl uses, the dev environment, appearance).
 //!
 //! AZCTL STAYS THE ONE IMPLEMENTATION: every page runs `azctl --json --env <env> ...` as a
 //! subprocess on an azul Thread ([`runner`]) and renders the document it prints
@@ -306,6 +309,10 @@ pub struct AzCtl {
     pub notice: String,
     /// The report shown on the Customers page.
     pub report_pick: Option<i64>,
+    /// The payment event shown on the Customers page.
+    pub payment_pick: Option<i64>,
+    /// The authority request shown on the Customers page.
+    pub authority_pick: Option<i64>,
     /// How many times `layout()` ran.
     pub layouts: u64,
     pub window: (f32, f32),
@@ -385,6 +392,10 @@ pub enum Act {
     SelfTest,
     PlanRotate,
     PlanIssuerKeys,
+    /// `secrets rotate node-admin <node>`.
+    PlanAdminRotate(String),
+    PlanAdminRotateAll,
+    PlanAnchorAll,
     ShowReport(i64),
     PlanDecide,
     SubmitReport,
@@ -392,6 +403,12 @@ pub enum Act {
     ShowDriveField,
     PlanRevoke,
     PlanUnblock(String),
+    ShowPayment(i64),
+    PlanAccept,
+    PlanStopMandate,
+    ShowAuthority(i64),
+    PlanRespond,
+    SubmitAuthority,
     PlanRollout,
     PlanHalt,
     PlanResume,
@@ -562,7 +579,9 @@ fn refetched_with(key: &str) -> Option<Page> {
     }
     match key {
         "disk-status" => Some(Page::Disks),
-        "report-show" | "incident-drive" => Some(Page::Customers),
+        "report-show" | "incident-drive" | "payment-show" | "authority-show" => {
+            Some(Page::Customers)
+        }
         _ => None,
     }
 }
@@ -592,6 +611,8 @@ fn set_env(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, env: &str, sour
         s.outcome = None;
         s.confirm = None;
         s.report_pick = None;
+        s.payment_pick = None;
+        s.authority_pick = None;
     }
     let page = s.page;
     fetch_page(app, s, info, page, false);
@@ -1061,6 +1082,9 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             run_check(app, s, info, "selftest", args, Page::SelfTest);
         }
         Act::PlanRotate => plan(app, s, info, actions::secrets_rotate("token-master")),
+        Act::PlanAdminRotate(node) => plan(app, s, info, actions::node_admin_rotate(&node)),
+        Act::PlanAdminRotateAll => plan(app, s, info, Ok(actions::node_admin_rotate_all())),
+        Act::PlanAnchorAll => plan(app, s, info, Ok(actions::secrets_anchor_all())),
         Act::PlanIssuerKeys => {
             let year = s.forms.get(Field::IssuerYear).to_string();
             plan(app, s, info, actions::issuer_keys(&year));
@@ -1127,6 +1151,88 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             plan(app, s, info, request);
         }
         Act::PlanUnblock(link) => plan(app, s, info, actions::link_unblock(&link)),
+        Act::ShowPayment(id) => {
+            s.payment_pick = Some(id);
+            let id = id.to_string();
+            fetch(
+                app,
+                s,
+                info,
+                Fetch::new("payment-show", &["payments", "show", id.as_str()]),
+                Page::Customers,
+                false,
+            );
+        }
+        Act::PlanAccept => {
+            let request = match s.payment_pick {
+                Some(id) => {
+                    actions::payments_accept(&id.to_string(), s.forms.get(Field::PaymentNote))
+                }
+                None => Err("pick a payment event first".to_string()),
+            };
+            plan(app, s, info, request);
+        }
+        Act::PlanStopMandate => {
+            let request = match s.payment_pick {
+                Some(id) => actions::payments_stop_mandate(&id.to_string()),
+                None => Err("pick a payment event first".to_string()),
+            };
+            plan(app, s, info, request);
+        }
+        Act::ShowAuthority(id) => {
+            s.authority_pick = Some(id);
+            let id = id.to_string();
+            fetch(
+                app,
+                s,
+                info,
+                Fetch::new("authority-show", &["authority", "show", id.as_str()]),
+                Page::Customers,
+                false,
+            );
+        }
+        Act::PlanRespond => {
+            let request = match s.authority_pick {
+                Some(id) => actions::authority_respond(
+                    &id.to_string(),
+                    s.forms.get(Field::RespondDecision),
+                    s.forms.get(Field::RespondProvided),
+                    s.forms.get(Field::RespondNotes),
+                ),
+                None => Err("pick a request first".to_string()),
+            };
+            plan(app, s, info, request);
+        }
+        Act::SubmitAuthority => match forms::authority_add_args(&s.forms) {
+            Ok(args) => {
+                let spec = JobSpec {
+                    purpose: Purpose::Submit {
+                        label: "authority add".to_string(),
+                    },
+                    args,
+                    page: Page::Customers,
+                    label: "authority add".to_string(),
+                    long: false,
+                    with_env: true,
+                };
+                if start_job(app, s, info, spec).is_some() {
+                    for f in [
+                        Field::AuthAuthority,
+                        Field::AuthLegalBasis,
+                        Field::AuthScope,
+                        Field::AuthDeadline,
+                        Field::AuthNotes,
+                    ] {
+                        s.forms.clear(f);
+                    }
+                    s.forms.gag_order = false;
+                }
+            }
+            Err(why) => {
+                s.say(format!("Check the form: {why}"));
+                s.outcome = Some(Outcome::form(Page::Customers, &why));
+            }
+        },
         Act::PlanRollout => {
             let request = actions::rollout_start(
                 s.forms.get(Field::RolloutVersion),
@@ -1161,6 +1267,14 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::OpenKitSettings => {}
         Act::Toggle(Toggle::ReportsAll) => {
             s.filters.reports_all = !s.filters.reports_all;
+            fetch_page(app, s, info, Page::Customers, true);
+        }
+        Act::Toggle(Toggle::PaymentsAll) => {
+            s.filters.payments_all = !s.filters.payments_all;
+            fetch_page(app, s, info, Page::Customers, true);
+        }
+        Act::Toggle(Toggle::AuthorityAll) => {
+            s.filters.authority_all = !s.filters.authority_all;
             fetch_page(app, s, info, Page::Customers, true);
         }
         Act::Toggle(t) => s.forms.flip(t),
@@ -1542,6 +1656,8 @@ pub fn start() {
         outcome: None,
         notice: String::new(),
         report_pick: None,
+        payment_pick: None,
+        authority_pick: None,
         layouts: 0,
         window: parsed.kit.size.unwrap_or((1240.0, 820.0)),
     };
@@ -1581,6 +1697,8 @@ mod tests {
         assert_eq!(refetched_with("live:b1"), Some(Page::Overview));
         assert_eq!(refetched_with("disk-status"), Some(Page::Disks));
         assert_eq!(refetched_with("report-show"), Some(Page::Customers));
+        assert_eq!(refetched_with("payment-show"), Some(Page::Customers));
+        assert_eq!(refetched_with("authority-show"), Some(Page::Customers));
         assert_eq!(refetched_with("speed"), None);
         assert_eq!(refetched_with("net"), None);
         assert_eq!(refetched_with("selftest"), None);

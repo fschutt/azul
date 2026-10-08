@@ -8,7 +8,7 @@ recorded in `rollout_log` (`azctl trial report` counts them).
 |---|---|---|
 | `cargo test --workspace --features azctl/dev,azinit/dev` | unit tests: needles, EC (with the independent Reed-Solomon witness), meta.db, SigV4, credentials, paging rules, vouchers | nothing |
 | `azctl test e2e --processes` | AzDrive profile (14), metadata-repo profile incl. the 1,000-attempt CAS race (4), multipart (4), the token server (10: signup, refresh + reuse detection, checkout, blind tokens, vouchers, lockdown, restore, canary routing), `aws s3api` (2), `rclone` (1). `--only aws --only rclone` picks suites; `--no-up` uses a running environment; `--keep` leaves it up | sqld; `aws` and `rclone` in PATH for their suites |
-| `azctl test cli` | every operator command against the dev environment: exit code and a line of output each; then the machine mode (`--json`, docs/AZCTL-JSON.md): every read document parses with contract 1, the plans change nothing, a content report from notice to decision, the error kinds | sqld |
+| `azctl test cli` | every operator command against the dev environment: exit code and a line of output each; then the machine mode (`--json`, docs/AZCTL-JSON.md): every read document parses with contract 1, the plans change nothing, a content report from notice to decision, a chargeback and a SEPA return from the webhook to the operator's action, an authority request from receipt to response, an admin token rotated through its node, a token-master rotation, the error kinds | sqld |
 | `azctl test chaos --processes --quick` | the quick scenarios of §16.4 under load, each ending with invariants I1-I9 (no lost write, no wrong bytes, linearizable CAS, node agreement, heals, availability, error codes, paging, bounded resources) | sqld |
 | `azctl test chaos --processes --scenario <name>` | one scenario; `--list` prints the catalogue with its one-line intent; `--fault-proxy` scenarios need the proxy (`partition-leader`, `latency`, `packet-loss`, `bandwidth`) | sqld |
 | `azctl test chaos --processes --random --minutes 60 --seed S` | the nemesis: random faults for an hour; `--replay S` reruns a schedule | sqld |
@@ -35,8 +35,10 @@ disk-hot-add, disk-evacuate.
 
 The long ones (run one at a time, `--scenario`): restart-loop, delete-meta-and-log, partition-leader,
 latency, packet-loss, bandwidth, disk-slow, delete-cooloff, compaction, no-dns (VM mode), upgrade-panic,
-upgrade-hang, mixed-versions, node-replace, secret-rotation, bucket-move-under-load, list-under-churn,
-big-object-kill, multipart-leader-kill, lockdown-under-load, site-drain.
+upgrade-hang, mixed-versions, node-replace, secret-rotation, master-rotation, bucket-move-under-load,
+list-under-churn, big-object-kill, multipart-leader-kill, lockdown-under-load, site-drain.
+`master-rotation` needs an environment `dev up` by this azctl (the nodes' 30 s `[dev]
+generation_overlap_secs`); it waits out the overlap and checks that the old generation is refused.
 
 Every scenario: starts the load generator (random PUT/GET/HEAD/LIST/DELETE/CAS on `chaos/<name>/`, paced
 to 12 MiB/s and 256 MiB total), applies the fault, undoes it, then `finish` checks I1-I9. The `Expect`

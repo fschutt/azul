@@ -16,7 +16,9 @@ in a log), and the script checks that
        MessageBox numbering the plan's steps, Confirm in the danger face - and Cancel runs
        nothing: the fake saw `--dry-run` and no `--yes`; Confirm runs it with `--yes`;
     5. `secrets rotate token-master` and `reports decide 1 ... --block` run only after Confirm;
-       `node provision` is planned and Escape declines it;
+       `node provision` is planned and Escape declines it; n1's admin token rotation (Keys) and
+       `payments accept 7` (Customers, Payments) run after Confirm; `authority respond 1` is
+       planned and Cancel runs nothing; `authority add` (no confirm) runs at once;
     6. a long command (`speed`) shows its progress and Cancel kills it; `logs --follow` streams
        its lines (each new event in its place in the Logs table's order) and Stop ends it;
     7. a screenshot after each step, the dark mode at the end.
@@ -24,8 +26,10 @@ in a log), and the script checks that
 --real: no fake. AzCtl drives the real azctl (--azctl, else AZCTL_BIN, else the repository's
 iso/target/{release,debug}/azctl) against the LOCAL dev environment - refused unless
 `azctl --json --env dev dev status` answers (start it with `azctl dev up --processes`); the read
-pages must load without an error document (but `secrets list`, which has no repo in dev), and
-the self-test, a small speed test and the network check run. It never confirms a plan.
+pages must load without an error document (but `secrets list`, which has no repo in dev) - the
+Customers page's Payments and Authority requests tabs included -, and the self-test, a small speed
+test and the network check run. It never confirms a plan (the token master's and n1's admin
+token's rotations are planned and declined).
 
 AzCtl must be built in the azul-apps checkout (the workspace finds azul at ../azul):
 
@@ -176,6 +180,24 @@ def must_show(app, *texts):
 def plan_window(app, action):
     app.until("the plan of %s" % action, lambda: app.last("AZCTL_PLAN") == action)
     return app.until("the confirm's window", app.popup)
+
+
+def next_plan_window(app, action, click):
+    """Clicks (`click()`), then waits for a NEW plan of `action` - one that was planned before
+    (the same label) does not count - and returns the confirm's window."""
+    before = app.count("AZCTL_PLAN", re_escape(action))
+    click()
+    app.until("the plan of %s" % action,
+              lambda: app.count("AZCTL_PLAN", re_escape(action)) > before)
+    return app.until("the confirm's window", app.popup)
+
+
+def done_after(app, label, action):
+    """Runs `action()`, then waits for a new `AZCTL_ACTION <label> done`."""
+    before = app.count("AZCTL_ACTION", re_escape("%s done" % label))
+    action()
+    app.until("%s done" % label,
+              lambda: app.count("AZCTL_ACTION", re_escape("%s done" % label)) > before)
 
 
 def wait_line(app, key, value, what):
@@ -385,6 +407,63 @@ def fake_body(args, logs, out):
             raise Failure("Confirm did not run `reports decide 1 \"copyright: confirmed\" "
                           "--block --yes`: %s" % calls(fake_log)[-3:])
         app.screenshot(os.path.join(out, "13-decided.png"))
+
+        # ---- 5b. an admin token (Keys); a payment event and an authority request (Customers) ----
+        page(app, "keys", "LOADED secrets-status")
+        must_show(app, "03ab77e1", "refused", "anchored", "pending")
+        window = next_plan_window(app, "secrets rotate",
+                                  lambda: app.click(selector=P + "admin-rotate-n1"))
+        app.screenshot(os.path.join(out, "13b-plan-admin-rotate.png"))
+        done_after(app, "secrets rotate", lambda: app.click_exact("Confirm", window=window))
+        if not called(fake_log, "secrets", "rotate", "node-admin", "n1", "--yes"):
+            raise Failure("Confirm did not run `secrets rotate node-admin n1 --yes`")
+        app.log("n1's admin token: planned, confirmed")
+
+        page(app, "customers", "LOADED reports")
+        app.click_within(P + "customers-tab", "Payments")
+        app.until("the payment events", lambda: count(app, "LOADED payments", "customers") > 0)
+        app.frame(2)
+        must_show(app, "chargeback", "ck_3f2a", "EUR 4.99")
+        app.click_within(P + "payments-table", "#7")
+        app.until("the payment event", lambda: count(app, "LOADED payment-show", "customers") > 0)
+        app.frame(2)
+        must_show(app, "MD0001", "unlinkable")
+        app.screenshot(os.path.join(out, "13c-payment.png"))
+        window = next_plan_window(app, "payments accept",
+                                  lambda: app.click(selector=P + "accept-plan"))
+        done_after(app, "payments accept", lambda: app.click_exact("Confirm", window=window))
+        if not called(fake_log, "payments", "accept", "7", "--yes"):
+            raise Failure("Confirm did not run `payments accept 7 --yes`")
+        app.log("payment event #7: accepted after Confirm")
+
+        app.click_within(P + "customers-tab", "Authority requests")
+        app.until("the authority requests", lambda: count(app, "LOADED authority", "customers") > 0)
+        app.frame(2)
+        must_show(app, "LKA Berlin", "overdue")
+        app.click_within(P + "authority-table", "#1")
+        app.until("the request", lambda: count(app, "LOADED authority-show", "customers") > 0)
+        app.frame(2)
+        must_show(app, "photos/book.pdf", "gag order")
+        app.text_input(P + "respond-decision", "partially complied")
+        app.text_input(P + "respond-provided", "tier and status of d_7f3a")
+        window = next_plan_window(app, "authority respond",
+                                  lambda: app.click(selector=P + "respond-plan"))
+        app.screenshot(os.path.join(out, "13d-plan-respond.png"))
+        app.click_exact("Cancel", window=window)
+        app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "authority respond")
+        responded = called(fake_log, "authority", "respond")
+        if not responded or any("--yes" in c for c in responded):
+            raise Failure("authority respond: expected only a plan, got %s" % responded)
+        if not any("partially complied" in c and "1" in c for c in responded):
+            raise Failure("authority respond: the decision is not in %s" % responded)
+        app.text_input(P + "auth-authority", "LKA Hamburg")
+        app.text_input(P + "auth-legal-basis", "StPO 100j")
+        app.text_input(P + "auth-scope", "d_7f3a")
+        done_after(app, "authority add", lambda: app.click(selector=P + "auth-submit"))
+        added = called(fake_log, "authority", "add", "LKA Hamburg")
+        if not added or any("--yes" in c for c in added):
+            raise Failure("authority add: expected one run without --yes, got %s" % added)
+        app.screenshot(os.path.join(out, "13e-authority.png"))
         page(app, "releases", "LOADED rollout")
         must_show(app, "v0.2.0", "pending")
         app.screenshot(os.path.join(out, "14-releases.png"))
@@ -471,6 +550,14 @@ def real_body(args, logs, out):
         ]:
             page(app, name, *markers)
             app.screenshot(os.path.join(out, "r-%s.png" % name))
+        # the Customers page's legal tabs (empty lists in dev)
+        page(app, "customers", "LOADED reports")
+        app.click_within(P + "customers-tab", "Payments")
+        app.until("the payment events", lambda: count(app, "LOADED payments", "customers") > 0)
+        app.click_within(P + "customers-tab", "Authority requests")
+        app.until("the authority requests",
+                  lambda: count(app, "LOADED authority", "customers") > 0)
+        app.screenshot(os.path.join(out, "r-customers-legal.png"))
         errors = [e for e in app.printed("AZCTL_ERROR") if e != "keys not_configured"]
         if errors:
             raise Failure("error documents on the read pages: %s" % errors)
@@ -494,6 +581,13 @@ def real_body(args, logs, out):
         window = plan_window(app, "secrets rotate")
         app.click_exact("Cancel", window=window)
         app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "secrets rotate")
+        declines = app.count("AZCTL_DECLINED", re_escape("secrets rotate"))
+        window = next_plan_window(app, "secrets rotate",
+                                  lambda: app.click(selector=P + "admin-rotate-n1"))
+        app.screenshot(os.path.join(out, "r-plan-admin-rotate.png"))
+        app.click_exact("Cancel", window=window)
+        app.until("the decline of the admin token rotation",
+                  lambda: app.count("AZCTL_DECLINED", re_escape("secrets rotate")) > declines)
         app.log("PASS (real dev environment)")
         return True
     except Failure:

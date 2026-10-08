@@ -7,12 +7,14 @@ use std::time::Duration;
 
 use azlin_proto::args;
 use azlin_proto::hrana::Stmt;
+use azlin_proto::master::Pin;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
 use serde_json::json;
 
+use super::admin::{self, AdminError, ConfigRequest};
 use super::Node;
 use crate::util::now;
 
@@ -125,6 +127,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "s3_connections": node.stats.open_connections(),
         "faults": node.store.faults.snapshot(),
         "clock_offset": node.cfg.dev.clock_offset_secs,
+        "master_trust": node.control.trust_json(),
     })
 }
 
@@ -138,22 +141,54 @@ fn role_of(m: &super::raft::Metrics) -> &'static str {
     }
 }
 
+/// The bearer is the admin token (its hash is node.toml's, rotated through `/admin/admin-token`).
 fn authorized(node: &Node, req: &Request<Incoming>) -> bool {
-    let Some(want) = &node.cfg.admin_token_sha256 else {
-        return true;
-    };
-    let Some(got) = req
+    let bearer = req
         .headers()
         .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-    else {
-        return false;
+        .and_then(|v| v.strip_prefix("Bearer "));
+    node.admin.allows(bearer)
+}
+
+/// An admin change that did not happen: 400 for a bad request, 409 when node.toml stayed as it was.
+fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
+    let status = match e {
+        AdminError::BadRequest(_) => StatusCode::BAD_REQUEST,
+        AdminError::CannotPersist(_) => StatusCode::CONFLICT,
     };
-    azlin_proto::ct_eq(
-        crate::util::sha256_hex(got.as_bytes()).as_bytes(),
-        want.to_ascii_lowercase().as_bytes(),
-    )
+    let body = json!({ "error": e.to_string() }).to_string();
+    reply(status, body, "application/json")
+}
+
+/// `POST /admin/master-keys {"keys": ["g<N>:<public key>"]}`: the anchors are persisted in
+/// node.toml first, then they replace what the node trusts (§4.9).
+async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
+    let v: serde_json::Value =
+        serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
+    let keys: Vec<&str> = v["keys"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|k| k.as_str()).collect())
+        .unwrap_or_default();
+    if keys.is_empty() {
+        let why = "keys: at least one g<N>:<base64 public key>";
+        return Err(AdminError::BadRequest(why.into()));
+    }
+    let pins = keys
+        .iter()
+        .map(|k| Pin::parse_anchor(k))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(AdminError::BadRequest)?;
+    let req = ConfigRequest {
+        id: admin::request_id(),
+        admin_token_sha256: None,
+        master_keys: Some(pins.iter().map(Pin::anchor).collect()),
+    };
+    admin::persist(&node.admin.persist, &req).await?;
+    let gens: Vec<u32> = pins.iter().map(|p| p.gen).collect();
+    node.control.set_anchors(pins);
+    log::warn!(target: "azlin::master_trust", "anchored to token-master generations {gens:?}");
+    Ok(gens)
 }
 
 fn reply(status: StatusCode, body: String, content_type: &str) -> Response<Full<Bytes>> {
@@ -202,6 +237,27 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             "application/json",
         ),
         ("GET", "/admin/logs") => reply(StatusCode::OK, crate::util::logging::ring(), "text/plain"),
+        ("POST", "/admin/admin-token") => {
+            let hash = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v["sha256"].as_str().map(String::from))
+                .unwrap_or_default();
+            match node.admin.rotate(&hash).await {
+                Ok(()) => {
+                    log::warn!(target: "azlin::admin_token", "the admin token was rotated");
+                    let body = json!({ "rotated": true }).to_string();
+                    reply(StatusCode::OK, body, "application/json")
+                }
+                Err(e) => admin_error(&e),
+            }
+        }
+        ("POST", "/admin/master-keys") => match master_keys(&node, &body).await {
+            Ok(gens) => {
+                let body = json!({ "anchored": gens }).to_string();
+                reply(StatusCode::OK, body, "application/json")
+            }
+            Err(e) => admin_error(&e),
+        },
         ("POST", "/admin/drain") => {
             node.draining.store(true, Ordering::Relaxed);
             reply(StatusCode::OK, "draining\n".into(), "text/plain")

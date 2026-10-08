@@ -7,7 +7,7 @@
 use std::process::Command;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::super::dev;
 use super::dev_helpers::DevView;
@@ -600,6 +600,450 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
     .await;
 }
 
+/// A paid checkout of the dev token server's fake provider (IBAN approved at once), then a reversal
+/// of it through the provider's webhook; the checkout id.
+async fn reversed_checkout(
+    http: &reqwest::Client,
+    base: &str,
+    event: &str,
+    mandate: Option<&str>,
+) -> Result<String, String> {
+    let checkout = json!({"tier": "1TB", "method": "sepa", "months": 1});
+    let c = token_post(http, base, "/v1/checkout", checkout).await?;
+    let id = c["checkout_id"]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| format!("no checkout: {c}"))?;
+    let iban = json!({"iban": "DE89 3704 0044 0532 0130 00"});
+    let paid = token_post(http, base, &format!("/v1/checkout/{id}/pay"), iban).await?;
+    if paid["status"] != "approved" {
+        return Err(format!("not approved: {paid}"));
+    }
+    let hook = json!({
+        "event": event,
+        "checkout_id": id,
+        "amount_cents": 499,
+        "provider_ref": format!("PM-{id}"),
+        "mandate_ref": mandate,
+    });
+    token_post(http, base, "/v1/webhook/provider", hook).await?;
+    Ok(id)
+}
+
+/// The first element of the array `list` whose `key` reads `want` (a string, or a number as text).
+fn find_by(doc: &Value, list: &str, key: &str, want: &str) -> Option<Value> {
+    let items = doc[list].as_array()?;
+    let hit = items.iter().find(|x| match &x[key] {
+        Value::String(s) => s == want,
+        other => other.to_string() == want,
+    });
+    hit.cloned()
+}
+
+/// The id of `checkout`'s newest event in a `payments list --all` document.
+fn event_of(list: &Value, checkout: &str) -> Option<i64> {
+    let events = list["events"].as_array()?;
+    events
+        .iter()
+        .filter(|e| e["checkout_id"] == checkout)
+        .filter_map(|e| e["id"].as_i64())
+        .max()
+}
+
+/// Chargebacks, SEPA returns and authority requests (PLAN.md §18.10): the commands from a reversal
+/// the dev provider's webhook records to the operator's actions, and a request from receipt to
+/// response.
+async fn payments_and_authority(s: &mut Suite, dev: &DevView) {
+    let http = super::http_client();
+    let base = dev.dev.token_url.clone();
+    let mandate = format!("MD-CLI-{}", azinit::util::now());
+    let first = reversed_checkout(&http, &base, "chargeback", Some(&mandate)).await;
+    let first = match first {
+        Ok(id) => id,
+        Err(why) => {
+            s.run("a reversed checkout", || async { Err(why) }).await;
+            return;
+        }
+    };
+    let list = check_json(
+        s,
+        "--json payments list shows the chargeback open",
+        &["payments", "list"],
+        0,
+        |v| {
+            no_error(v)?;
+            let ours = find_by(v, "events", "checkout_id", &first)
+                .ok_or_else(|| format!("no event of {first}: {v}"))?;
+            if ours["open"] != true || ours["kind"] != "chargeback" || ours["amount_cents"] != 499 {
+                return Err(format!("{ours}"));
+            }
+            if ours.get("drive").is_some() {
+                return Err("a payment event names a drive (D37)".into());
+            }
+            Ok(format!("{} open", v["summary"]["open"]))
+        },
+    )
+    .await;
+    let Some(id) = event_of(&list, &first) else {
+        return;
+    };
+    let id = id.to_string();
+    check_json(
+        s,
+        "--json payments show offers accept and stop-mandate",
+        &["payments", "show", &id],
+        0,
+        |v| {
+            no_error(v)?;
+            let actions = v["actions"].to_string();
+            if !actions.contains("accept") || !actions.contains("stop-mandate") {
+                return Err(format!("actions {actions}"));
+            }
+            if v["mandate"]["ref"] != mandate.as_str() || v["checkout"]["tier"] != "1TB" {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("{} notes", is_array(v, "notes")?))
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json payments accept --dry-run plans it",
+        &["payments", "accept", &id, "--dry-run"],
+        0,
+        |v| {
+            no_error(v)?;
+            if v["dry_run"] != true || v["details"]["checkout_id"] != first.as_str() {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("{}", v["summary"]))
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json payments accept --yes records the accepted loss",
+        &["payments", "accept", &id, "--yes"],
+        0,
+        |v| {
+            no_error(v)?;
+            if v["done"] != true || !v["result"]["action"].is_string() {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("{}", v["result"]["action"]))
+        },
+    )
+    .await;
+    // a repeat on the same mandate: the webhook stops the mandate by itself (§18.2, X27)
+    let second = reversed_checkout(&http, &base, "sepa_return", Some(&mandate)).await;
+    let all = check_json(
+        s,
+        "--json payments list --all: the repeat stopped the mandate",
+        &["payments", "list", "--all"],
+        0,
+        |v| {
+            no_error(v)?;
+            let second = second.clone()?;
+            let stopped = v["events"].as_array().is_some_and(|a| {
+                a.iter().any(|e| {
+                    e["checkout_id"] == second.as_str()
+                        && e["action"] == azlin_token::payments::STOP_MANDATE
+                })
+            });
+            if !stopped {
+                return Err(format!("{v}"));
+            }
+            Ok("stopped by the repeat".into())
+        },
+    )
+    .await;
+    if let Some(second_id) = second.as_ref().ok().and_then(|c| event_of(&all, c)) {
+        let second_id = second_id.to_string();
+        check_json(
+            s,
+            "--json payments show: the mandate is stopped and offers no stop again",
+            &["payments", "show", &second_id],
+            0,
+            |v| {
+                no_error(v)?;
+                if v["mandate"]["stopped"] != true || v["actions"].to_string().contains("stop") {
+                    return Err(format!("{v}"));
+                }
+                Ok(format!("{} reversals", v["mandate"]["reversals"]))
+            },
+        )
+        .await;
+    }
+    // a reversal without a mandate: nothing to stop
+    if let Ok(third) = reversed_checkout(&http, &base, "refund", None).await {
+        let list = check_json(
+            s,
+            "--json payments list --kind refund",
+            &["payments", "list", "--kind", "refund"],
+            0,
+            |v| {
+                no_error(v)?;
+                Ok(format!("{} refunds", is_array(v, "events")?))
+            },
+        )
+        .await;
+        if let Some(third_id) = event_of(&list, &third) {
+            let third_id = third_id.to_string();
+            check_json(
+                s,
+                "--json payments stop-mandate without a mandate is refused",
+                &["payments", "stop-mandate", &third_id, "--yes"],
+                1,
+                |v| {
+                    if v["error"]["kind"] != "refused" {
+                        return Err(format!("{v}"));
+                    }
+                    Ok("refused".into())
+                },
+            )
+            .await;
+        }
+    }
+
+    // an authority request from receipt to response
+    let added = check_json(
+        s,
+        "--json authority add records a request",
+        &[
+            "authority",
+            "add",
+            "--authority",
+            "LKA Berlin (cli test)",
+            "--legal-basis",
+            "§ 100j StPO",
+            "--scope",
+            "d_nope, d-devtest",
+            "--deadline",
+            "2030-01-01",
+            "--gag-order",
+        ],
+        0,
+        |v| {
+            no_error(v)?;
+            if v["done"] != true || !v["result"]["id"].is_i64() {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("request #{}", v["result"]["id"]))
+        },
+    )
+    .await;
+    let Some(rid) = added["result"]["id"].as_i64() else {
+        return;
+    };
+    let rid = rid.to_string();
+    check_json(
+        s,
+        "--json authority list shows it open",
+        &["authority", "list"],
+        0,
+        |v| {
+            no_error(v)?;
+            let ours = find_by(v, "requests", "id", &rid)
+                .ok_or_else(|| format!("no request {rid}: {v}"))?;
+            if ours["status"] != "open" || ours["gag_order"] != true {
+                return Err(format!("{ours}"));
+            }
+            Ok(format!("{} open", v["summary"]["open"]))
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json authority show says what we hold for each id of the scope",
+        &["authority", "show", &rid],
+        0,
+        |v| {
+            no_error(v)?;
+            let holdings = v["holdings"].as_array().cloned().unwrap_or_default();
+            let drive = holdings.iter().find(|h| h["id"] == "d_nope");
+            let bucket = holdings.iter().find(|h| h["id"] == "d-devtest");
+            if drive.map(|h| h["exists"] == false) != Some(true)
+                || bucket.map(|h| h["exists"] == true) != Some(true)
+            {
+                return Err(format!("holdings {holdings:?}"));
+            }
+            if !v["notes"].to_string().contains("gag order") {
+                return Err(format!("notes {}", v["notes"]));
+            }
+            Ok(format!("{} holdings", holdings.len()))
+        },
+    )
+    .await;
+    let respond = [
+        "authority",
+        "respond",
+        rid.as_str(),
+        "--decision",
+        "partially complied",
+        "--provided",
+        "the bucket's creation date and quota",
+    ];
+    let mut plan = respond.to_vec();
+    plan.push("--dry-run");
+    check_json(
+        s,
+        "--json authority respond --dry-run plans it",
+        &plan,
+        0,
+        |v| {
+            no_error(v)?;
+            if v["dry_run"] != true || v["details"]["gag_order"] != true {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("{}", v["summary"]))
+        },
+    )
+    .await;
+    let mut run = respond.to_vec();
+    run.push("--yes");
+    check_json(
+        s,
+        "--json authority respond --yes records the response",
+        &run,
+        0,
+        |v| {
+            no_error(v)?;
+            if v["done"] != true || !v["result"]["responded_at"].is_i64() {
+                return Err(format!("{v}"));
+            }
+            Ok("answered".into())
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json authority respond twice is refused",
+        &run,
+        1,
+        |v| {
+            if v["error"]["kind"] != "refused" {
+                return Err(format!("{v}"));
+            }
+            Ok("refused".into())
+        },
+    )
+    .await;
+}
+
+/// The token master's generations and the nodes' admin tokens (PLAN.md §4.9, §7.2): what the nodes
+/// trust, an admin token rotated through its node, a token-master rotation that takes effect at once.
+async fn keys_and_tokens(s: &mut Suite, dev: &DevView) {
+    let b1 = dev.block.clone();
+    let n1 = dev.nodes[0].name.clone();
+    check_json(
+        s,
+        "--json secrets status names the generations and what every node trusts",
+        &["secrets", "status"],
+        0,
+        |v| {
+            no_error(v)?;
+            let gens = is_array(v, "generations")?;
+            if gens == 0 || !v["token_master"]["generation"].is_i64() {
+                return Err(format!("{v}"));
+            }
+            let trust = v["node_trust"].as_array().cloned().unwrap_or_default();
+            if trust.is_empty() || trust.iter().any(|t| t["mode"] != "anchored") {
+                return Err(format!("node_trust {}", v["node_trust"]));
+            }
+            Ok(format!("{gens} generation(s), every node anchored"))
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json secrets rotate node-admin <node> --dry-run is a plan",
+        &["secrets", "rotate", "node-admin", &n1, "--dry-run"],
+        0,
+        |v| {
+            no_error(v)?;
+            if v["dry_run"] != true || v["details"]["nodes"][0]["token"] != "present" {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("{}", v["summary"]))
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json secrets rotate node-admin <node> --yes rotates through the node",
+        &["secrets", "rotate", "node-admin", &n1, "--yes"],
+        0,
+        |v| {
+            no_error(v)?;
+            let r = &v["result"]["nodes"][0];
+            if v["done"] != true || r["rotated"] != true || r["verified"] != true {
+                return Err(format!("{v}"));
+            }
+            Ok("rotated and verified".into())
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json status <block> reaches the node with its new admin token",
+        &["status", &b1],
+        0,
+        |v| {
+            no_error(v)?;
+            let ours = find_by(&v["blocks"][0], "nodes", "name", &n1);
+            if ours.map(|n| n["live"].is_object()) != Some(true) {
+                return Err(format!("{}", v["blocks"][0]["nodes"]));
+            }
+            Ok("live figures".into())
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json secrets anchor --all --dry-run is a plan",
+        &["secrets", "anchor", "--all", "--dry-run"],
+        0,
+        |v| {
+            no_error(v)?;
+            if v["dry_run"] != true || !v["details"]["generation"].is_i64() {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("{}", v["summary"]))
+        },
+    )
+    .await;
+    let before = azctl_json(&["secrets", "status"]).1["token_master"]["generation"].as_i64();
+    check_json(
+        s,
+        "--json secrets rotate token-master --yes takes effect at once",
+        &["secrets", "rotate", "token-master", "--yes"],
+        0,
+        |v| {
+            no_error(v)?;
+            let to = v["result"]["generation"].as_i64();
+            if v["done"] != true || to.is_none() || to != before.map(|g| g + 1) {
+                return Err(format!("from {before:?}: {v}"));
+            }
+            Ok(format!("generation {}", to.unwrap_or(0)))
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json selftest with credentials of the new generation",
+        &["selftest", "--size", "64KB"],
+        0,
+        |v| {
+            no_error(v)?;
+            if v["ok"] != true {
+                return Err(format!("{v}"));
+            }
+            Ok("ok".into())
+        },
+    )
+    .await;
+}
+
 pub async fn run(dev: &DevView) -> Suite {
     let mut s = Suite::new("cli");
     let bucket = dev.dev.test_bucket.clone();
@@ -1007,6 +1451,8 @@ pub async fn run(dev: &DevView) -> Suite {
     )
     .await;
     json_mode(&mut s, dev).await;
+    payments_and_authority(&mut s, dev).await;
+    keys_and_tokens(&mut s, dev).await;
     check(&mut s, "--version", &["--version"], 0, "azctl").await;
     s
 }

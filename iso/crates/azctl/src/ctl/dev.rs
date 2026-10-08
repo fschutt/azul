@@ -71,9 +71,22 @@ pub struct DevNode {
     pub admin: u16,
     pub dir: String,
     pub admin_token: String,
+    /// A second admin token while `secrets rotate node-admin` runs (or an interrupted run left it).
+    #[serde(default)]
+    pub admin_token_next: Option<String>,
     /// The proxy listener in front of this node's cluster port (`--fault-proxy`).
     #[serde(default)]
     pub proxy_port: Option<u16>,
+}
+
+/// How long the dev nodes keep a superseded token-master generation (their node.toml `[dev]
+/// generation_overlap_secs`): `AZLIN_DEV_GENERATION_OVERLAP_SECS` at `dev up`, else 30 s, so the
+/// chaos suite's `master-rotation` sees the old generation stop (production: 13 h, §4.9).
+pub fn dev_generation_overlap() -> i64 {
+    std::env::var("AZLIN_DEV_GENERATION_OVERLAP_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(30)
 }
 
 pub const PROXY_ADMIN_PORT: u16 = 9095;
@@ -483,6 +496,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
                     release_pubkeys: dev_release_pubkeys(),
                     upgrade_poll_secs: Some(2),
                     drain_secs: Some(1),
+                    generation_overlap_secs: Some(dev_generation_overlap()),
                     ..Default::default()
                 },
             )
@@ -522,6 +536,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
             admin: ports.admin,
             dir: ndir.to_string_lossy().to_string(),
             admin_token: ctl.node_admin_token(&name).unwrap_or_default(),
+            admin_token_next: None,
             proxy_port,
         });
     }
@@ -729,6 +744,7 @@ pub async fn add_block(
                     release_pubkeys: dev_release_pubkeys(),
                     upgrade_poll_secs: Some(2),
                     drain_secs: Some(1),
+                    generation_overlap_secs: Some(dev_generation_overlap()),
                     ..Default::default()
                 },
             )
@@ -744,6 +760,7 @@ pub async fn add_block(
             admin: ports.admin,
             dir: ndir.to_string_lossy().to_string(),
             admin_token: ctl.node_admin_token(&node_name).unwrap_or_default(),
+            admin_token_next: None,
             proxy_port: None,
         };
         spawn_node(&dev, &nd)?;
@@ -823,6 +840,7 @@ pub async fn replace_node(old_name: &str) -> anyhow::Result<DevNode> {
                 release_pubkeys: dev_release_pubkeys(),
                 upgrade_poll_secs: Some(2),
                 drain_secs: Some(1),
+                generation_overlap_secs: Some(dev_generation_overlap()),
                 ..Default::default()
             },
         )
@@ -838,6 +856,7 @@ pub async fn replace_node(old_name: &str) -> anyhow::Result<DevNode> {
         admin: ports.admin,
         dir: ndir.to_string_lossy().to_string(),
         admin_token: ctl.node_admin_token(&node_name).unwrap_or_default(),
+        admin_token_next: None,
         proxy_port: None,
     };
     spawn_node(&dev, &nd)?;

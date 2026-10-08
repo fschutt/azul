@@ -831,7 +831,7 @@ pub struct MoveOpts {
 /// peers like `node replace`.
 pub async fn node_move(
     _cfg: &CtlConfig,
-    _env: &str,
+    env: &str,
     ops: &Ops,
     api: &providers::Api,
     o: MoveOpts,
@@ -915,6 +915,16 @@ pub async fn node_move(
         )
     };
     toml.net = vec![fleet::hetzner_net(&ip, o.ipv6.as_deref())];
+    // the hard reset (§18.9): a fresh admin token (kept beside the current one until /health
+    // answers) and the keychain's token-master generation as the node's anchor
+    let fresh = super::node_admin::new_token();
+    if !o.dry_run {
+        super::node_admin::set_pending(env, &o.node, Some(&fresh))?;
+    }
+    toml.admin_token_sha256 = Some(azinit::util::sha256_hex(fresh.as_bytes()));
+    if let Ok(m) = ctl.token_master() {
+        toml.master_keys = vec![m.anchor()];
+    }
     let moved_path = toml_path.with_extension("moved.toml");
     std::fs::write(&moved_path, toml.to_toml())?;
     #[cfg(unix)]
@@ -967,6 +977,8 @@ pub async fn node_move(
     let url = n.public_url.clone();
     say!("waiting for {url}/health ...");
     fleet::wait_health(&ops.http, &url, 600).await?;
+    super::node_admin::promote(env, &o.node, &fresh)?;
+    say!("{}: the new admin token is the keychain's now", o.node);
     say!(
         "{} is back on {ip}{}",
         o.node,

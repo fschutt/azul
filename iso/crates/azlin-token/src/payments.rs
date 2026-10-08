@@ -12,6 +12,27 @@ use serde_json::json;
 
 use crate::{db_err, drives, tiers, ApiResult, Request, Response, Service};
 
+/// The action a stopped mandate's events carry (§18.2: "a repeat: stop issuing tokens to that
+/// mandate"); the token server refuses period tokens for every checkout of that mandate.
+pub const STOP_MANDATE: &str = "stop issuing tokens for this mandate";
+
+/// The action `payments accept` records: the loss of one period is accepted (§18.2).
+pub const ACCEPTED: &str = "accepted: costs at most one period (§18.2)";
+
+/// The reversals (`payment_events.kind`): a SEPA return, a chargeback, a refund.
+pub const REVERSALS: [&str; 3] = ["sepa_return", "chargeback", "refund"];
+
+/// What the webhook records with a reversal (§18.2, X27): the first one on a mandate stays open for
+/// the operator (`payments accept` or `payments stop-mandate`); a repeat on the same mandate stops
+/// it at once.
+pub fn reversal_action(kind: &str, earlier_reversals_on_mandate: i64) -> Option<&'static str> {
+    if REVERSALS.contains(&kind) && earlier_reversals_on_mandate > 0 {
+        Some(STOP_MANDATE)
+    } else {
+        None
+    }
+}
+
 pub fn luhn_ok(number: &str) -> bool {
     let digits: Vec<u32> = number
         .chars()
@@ -387,7 +408,7 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
     Ok(Response::json(200, out))
 }
 
-/// The provider's webhook (production): `{"event": "paid"|"sepa_return"|"chargeback"|"refund", "checkout_id", "amount_cents", "provider_ref"}`,
+/// The provider's webhook (production): `{"event": "paid"|"sepa_return"|"chargeback"|"refund", "checkout_id", "amount_cents", "provider_ref", "mandate_ref"}`,
 /// verified with HMAC over the body (`x-provider-signature`) under the provider secret (`token-webhook-secret`).
 pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
     let body = req.json();
@@ -404,22 +425,48 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         .get("provider_ref")
         .and_then(|c| c.as_str())
         .map(String::from);
-    match event {
-        "paid" => {
-            approve(svc, checkout, now).await?;
-        }
-        "sepa_return" | "chargeback" | "refund" => {
-            // A reversal costs at most one period (§18.2); repeated ones stop token issuance for the mandate.
-            svc.db
-                .execute_many(&[
-                    Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![now, checkout, event, amount, provider_ref, "stop issuing tokens for this mandate"]),
-                    Stmt::new("update checkouts set status = 'reversed' where id = ?", args![checkout]),
-                ])
-                .await
-                .map_err(db_err)?;
-        }
-        _ => return Err(Response::error(400, "bad_event", "unknown event")),
+    let mandate_ref = body
+        .get("mandate_ref")
+        .and_then(|c| c.as_str())
+        .map(String::from);
+    if event != "paid" && !REVERSALS.contains(&event) {
+        return Err(Response::error(400, "bad_event", "unknown event"));
     }
+    // the provider's references, kept on the checkout (the payment side only, D37)
+    svc.db
+        .execute(
+            "update checkouts set mandate_ref = coalesce(mandate_ref, ?), provider_ref = coalesce(provider_ref, ?) where id = ?",
+            args![mandate_ref, provider_ref.clone(), checkout],
+        )
+        .await
+        .map_err(db_err)?;
+    if event == "paid" {
+        approve(svc, checkout, now).await?;
+        return Ok(Response::json(200, json!({"ok": true})));
+    }
+    // A reversal costs at most one period (§18.2): the first stays open for the operator, a repeat
+    // on the same mandate (or the same checkout without one) stops the mandate (X27).
+    let earlier = svc
+        .db
+        .query(
+            "select count(*) as n from payment_events pe join checkouts c on c.id = pe.checkout_id \
+             where pe.kind in ('sepa_return', 'chargeback', 'refund') \
+             and ((c.mandate_ref is not null and c.mandate_ref = (select mandate_ref from checkouts where id = ?)) or pe.checkout_id = ?)",
+            args![checkout, checkout],
+        )
+        .await
+        .map_err(db_err)?
+        .first()
+        .map(|r| r.i64("n"))
+        .unwrap_or(0);
+    let action = reversal_action(event, earlier);
+    svc.db
+        .execute_many(&[
+            Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![now, checkout, event, amount, provider_ref, action]),
+            Stmt::new("update checkouts set status = 'reversed' where id = ?", args![checkout]),
+        ])
+        .await
+        .map_err(db_err)?;
     Ok(Response::json(200, json!({"ok": true})))
 }
 
@@ -551,6 +598,19 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_reversal_stays_open_and_a_repeat_on_the_mandate_stops_it() {
+        assert_eq!(
+            reversal_action("chargeback", 0),
+            None,
+            "open for the operator"
+        );
+        assert_eq!(reversal_action("sepa_return", 1), Some(STOP_MANDATE));
+        assert_eq!(reversal_action("refund", 3), Some(STOP_MANDATE));
+        assert_eq!(reversal_action("paid", 5), None, "not a reversal");
+        assert!(REVERSALS.contains(&"chargeback"));
+    }
 
     #[test]
     fn luhn_and_iban() {

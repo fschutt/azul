@@ -1,0 +1,9 @@
+{"contract":1,"command":"payments accept","env":"dev","at":1759900000,
+ "action":"payments accept","dry_run":true,
+ "summary":"Accept chargeback #7 of checkout ck_3f2a (EUR 4.99): it costs one period",
+ "steps":["payment_events #7: action \"accepted: costs one period (§18.2)\""],
+ "warnings":[],
+ "costs_money":false,"destructive":false,"done":false,
+ "details":{"id":7,"checkout_id":"ck_3f2a","kind":"chargeback","amount_cents":499,
+   "action":"accepted: costs one period (§18.2)"},
+ "result":null}

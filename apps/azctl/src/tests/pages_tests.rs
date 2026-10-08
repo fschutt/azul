@@ -93,6 +93,46 @@ fn the_logs_and_customers_controls_change_their_fetches() {
 }
 
 #[test]
+fn the_customers_page_lists_payment_events_and_authority_requests() {
+    assert_eq!(CUSTOMER_TABS.len(), 5);
+    assert_eq!(&CUSTOMER_TABS[3..], ["Payments", "Authority requests"]);
+    let payments = Filters {
+        customers_tab: 3,
+        ..Filters::default()
+    };
+    assert_eq!(keys(&Page::Customers.fetches(&payments)), ["payments"]);
+    assert_eq!(args(&Page::Customers.fetches(&payments), "payments"), v(&["payments", "list"]));
+    let every = Filters {
+        customers_tab: 3,
+        payments_all: true,
+        ..Filters::default()
+    };
+    assert_eq!(
+        args(&Page::Customers.fetches(&every), "payments"),
+        v(&["payments", "list", "--all"])
+    );
+    let authority = Filters {
+        customers_tab: 4,
+        ..Filters::default()
+    };
+    assert_eq!(keys(&Page::Customers.fetches(&authority)), ["authority"]);
+    assert_eq!(
+        args(&Page::Customers.fetches(&authority), "authority"),
+        v(&["authority", "list"])
+    );
+    let answered = Filters {
+        customers_tab: 4,
+        authority_all: true,
+        ..Filters::default()
+    };
+    assert_eq!(
+        args(&Page::Customers.fetches(&answered), "authority"),
+        v(&["authority", "list", "--all"])
+    );
+    assert!(!Filters::default().payments_all && !Filters::default().authority_all);
+}
+
+#[test]
 fn a_slot_keeps_its_document_while_it_refetches_and_after_a_failed_refetch() {
     let mut s = Slot::default();
     assert!(s.doc.is_none() && s.running.is_none());

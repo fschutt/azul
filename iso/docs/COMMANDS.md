@@ -38,6 +38,8 @@ Commands:
   speed        Upload and download throughput through each block's endpoint (and with --nodes each node)
   selftest     A test object end to end: put, head, get and blake3, list, delete, gone; every step timed
   reports      Content reports (DSA): list the open ones, decide one
+  payments     Chargebacks, SEPA returns and refunds (§18.10): accept a loss, stop a mandate; never a drive
+  authority    Requests from police, prosecutors and courts (§18.10): record, see what we hold, respond
   trace        Find a request id (`<node>-<seq>`) in the node's events and live ring
   watch        The watcher, natively: evaluate the paging rules once (or every --interval seconds)
   secrets      The secrets repo (D26): age-encrypted YAML per environment, your identity in the keychain
@@ -1590,6 +1592,192 @@ Options:
   -h, --help       Print help
 ```
 
+### `azctl payments`
+
+Chargebacks, SEPA returns and refunds (§18.10): accept a loss, stop a mandate; never a drive
+
+```
+azctl payments [OPTIONS] <COMMAND>
+
+Commands:
+  list          The reversals of the last days (open ones first) with their checkout; `--all` every kind
+  show          One event, its checkout, the checkout's other events, its mandate's reversals
+  accept        Record that a reversal's loss is accepted (§18.2: a reversal costs at most one period)
+  stop-mandate  No more period tokens for the event's mandate (the plan's rule for a repeat, §18.2)
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl payments list`
+
+The reversals of the last days (open ones first) with their checkout; `--all` every kind
+
+```
+azctl payments list [OPTIONS]
+
+Options:
+      --all          Every kind (`paid` and `declined` too)
+      --days <DAYS>  [default: 90]
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --kind <KIND>  One kind: paid | declined | sepa_return | chargeback | refund
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help         Print help
+```
+
+#### `azctl payments show`
+
+One event, its checkout, the checkout's other events, its mandate's reversals
+
+```
+azctl payments show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl payments accept`
+
+Record that a reversal's loss is accepted (§18.2: a reversal costs at most one period)
+
+```
+azctl payments accept [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --dry-run      Show the plan; change nothing
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --note <NOTE>  
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help         Print help
+```
+
+#### `azctl payments stop-mandate`
+
+No more period tokens for the event's mandate (the plan's rule for a repeat, §18.2)
+
+```
+azctl payments stop-mandate [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --dry-run    Show the plan; change nothing
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+### `azctl authority`
+
+Requests from police, prosecutors and courts (§18.10): record, see what we hold, respond
+
+```
+azctl authority [OPTIONS] <COMMAND>
+
+Commands:
+  list     The open requests, deadline first (overdue marked); `--all` the answered ones too
+  show     A request and, for every id of its scope, what we hold: what can be handed over
+  add      Record a request received by letter, fax or mail
+  respond  Record the decision and what was handed over; asks first
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl authority list`
+
+The open requests, deadline first (overdue marked); `--all` the answered ones too
+
+```
+azctl authority list [OPTIONS]
+
+Options:
+      --all        
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl authority show`
+
+A request and, for every id of its scope, what we hold: what can be handed over
+
+```
+azctl authority show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl authority add`
+
+Record a request received by letter, fax or mail
+
+```
+azctl authority add [OPTIONS] --authority <AUTHORITY> --legal-basis <LEGAL_BASIS> --scope <SCOPE>
+
+Options:
+      --authority <AUTHORITY>      Who asks, e.g. "LKA Berlin"
+      --deadline <DEADLINE>        YYYY-MM-DD (the end of that day, UTC)
+      --dry-run                    Show the plan; change nothing
+      --env <ENV>                  Environment: trial | live (dev commands use their own `dev` environment)
+      --gag-order                  The customer must not be told
+      --json                       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --legal-basis <LEGAL_BASIS>  The legal basis it names, e.g. "§ 100j StPO"
+      --notes <NOTES>              
+      --received <RECEIVED>        When it arrived, YYYY-MM-DD (default: now)
+      --scope <SCOPE>              The ids it asks about: drives (d_...), buckets (d-...), public links
+      --yes                        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help                       Print help
+```
+
+#### `azctl authority respond`
+
+Record the decision and what was handed over; asks first
+
+```
+azctl authority respond [OPTIONS] --decision <DECISION> --provided <PROVIDED> <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --decision <DECISION>  complied | partially complied | refused | objected
+      --dry-run              Show the plan; change nothing
+      --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
+      --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --notes <NOTES>        
+      --provided <PROVIDED>  What was handed over ("nothing" when nothing was)
+      --yes                  Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help                 Print help
+```
+
 ### `azctl trace`
 
 Find a request id (`<node>-<seq>`) in the node's events and live ring
@@ -1637,7 +1825,8 @@ Commands:
   set            
   list           
   push           Install the token server's secrets into the Worker (`push token-server --env live`)
-  rotate         A new value for what ctl mints itself (token-master); provider keys rotate at the provider
+  rotate         A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2); provider keys rotate at the provider
+  anchor         The keychain's token-master generation as the nodes' trust anchor (node.toml `master_keys`, through each node's admin token); they drop their pinned trust (§4.9)
   status         The presence and age of every secret ctl rotates or renews (never a value)
   issuer-keys    The blind-RSA issuer keys of every tier for a year, added to the token server's set
   add-recipient  
@@ -1746,15 +1935,36 @@ Options:
 
 #### `azctl secrets rotate`
 
-A new value for what ctl mints itself (token-master); provider keys rotate at the provider
+A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2); provider keys rotate at the provider
 
 ```
-azctl secrets rotate [OPTIONS] <NAME>
+azctl secrets rotate [OPTIONS] <NAME> [TARGET]
 
 Arguments:
-  <NAME>  
+  <NAME>    
+  [TARGET]  `node-admin`: the node
 
 Options:
+      --all        `node-admin`: every node
+      --dry-run    Show the plan; change nothing
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl secrets anchor`
+
+The keychain's token-master generation as the nodes' trust anchor (node.toml `master_keys`, through each node's admin token); they drop their pinned trust (§4.9)
+
+```
+azctl secrets anchor [OPTIONS] [NODE]
+
+Arguments:
+  [NODE]  
+
+Options:
+      --all        Every node
       --dry-run    Show the plan; change nothing
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it

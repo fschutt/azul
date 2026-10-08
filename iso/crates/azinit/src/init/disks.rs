@@ -66,10 +66,26 @@ pub fn fat_label(dev: &str) -> Option<String> {
 }
 
 pub fn find_fat_label(label: &str) -> Option<String> {
+    find_fat_labels(label).into_iter().next()
+}
+
+/// Every FAT volume labelled `label` (the ESP is copied to every disk, §4.5).
+pub fn find_fat_labels(label: &str) -> Vec<String> {
     block_devices()
         .into_iter()
-        .find(|d| fat_label(d).as_deref() == Some(label))
+        .filter(|d| fat_label(d).as_deref() == Some(label))
         .map(|d| format!("/dev/{d}"))
+        .collect()
+}
+
+/// The device mounted at `target`, from `/proc/mounts`.
+pub fn mounted_source(target: &str) -> Option<String> {
+    let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
+    mounts.lines().find_map(|l| {
+        let mut parts = l.split_whitespace();
+        let (src, at) = (parts.next()?, parts.next()?);
+        (at == target).then(|| src.to_string())
+    })
 }
 
 /// The whole disk of a partition (`sda1` -> `sda`, `vda` -> `vda`, `nvme0n1p1` -> `nvme0n1`).

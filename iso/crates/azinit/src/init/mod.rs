@@ -100,14 +100,15 @@ fn sysctls() {
 }
 
 /// node.toml: the local sources first; otherwise DHCP on the first interface, then the metadata service.
-fn load_config() -> (Option<NodeToml>, String, bool) {
+/// Also says where it came from (only an ESP's can change at runtime, §4.8).
+fn load_config() -> (Option<NodeToml>, String, bool, Option<config::Source>) {
     if let Some((src, text)) = config::local() {
         initlog!("node.toml from {src:?}");
         return match NodeToml::parse(&text) {
-            Ok(n) => (Some(n), text, false),
+            Ok(n) => (Some(n), text, false, Some(src)),
             Err(e) => {
                 initwarn!("node.toml: {e}");
-                (None, text, false)
+                (None, text, false, Some(src))
             }
         };
     }
@@ -117,17 +118,17 @@ fn load_config() -> (Option<NodeToml>, String, bool) {
         if let Some((src, text)) = config::metadata() {
             initlog!("node.toml from {src:?}");
             return match NodeToml::parse(&text) {
-                Ok(n) => (Some(n), text, true),
+                Ok(n) => (Some(n), text, true, Some(src)),
                 Err(e) => {
                     initwarn!("node.toml (metadata): {e}");
-                    (None, text, true)
+                    (None, text, true, Some(src))
                 }
             };
         }
         std::thread::sleep(Duration::from_secs(attempt.min(5)));
     }
     initwarn!("no node.toml anywhere: s3d cannot start; waiting for a shutdown request");
-    (None, String::new(), true)
+    (None, String::new(), true, None)
 }
 
 pub fn main(_args: &[String]) {
@@ -146,7 +147,7 @@ pub fn main(_args: &[String]) {
     power::install_signals(tx.clone());
     power::watch_power_button(tx.clone());
 
-    let (node, text, net_done) = load_config();
+    let (node, text, net_done, source) = load_config();
     let (dns, ntp) = node
         .as_ref()
         .map(|n| (n.dns.clone(), n.ntp.clone()))
@@ -179,6 +180,13 @@ pub fn main(_args: &[String]) {
     let _ = std::fs::create_dir_all(crate::s3d::disks::REQUEST_DIR);
     let _ = sys::chown(
         crate::s3d::disks::REQUEST_DIR,
+        supervisor::S3D_UID,
+        supervisor::S3D_UID,
+    );
+    // s3d's node.toml changes (the admin token, the token-master anchors, §4.8)
+    let _ = std::fs::create_dir_all(crate::s3d::admin::CONFIG_DIR);
+    let _ = sys::chown(
+        crate::s3d::admin::CONFIG_DIR,
         supervisor::S3D_UID,
         supervisor::S3D_UID,
     );
@@ -227,6 +235,7 @@ pub fn main(_args: &[String]) {
                         }
                     }
                 }
+                config::answer_node_toml_changes(source);
                 let new_disks = disks::handle_requests(supervisor::S3D_UID, &mut data_dirs);
                 if let (false, Some(s)) = (new_disks.is_empty(), sup.as_mut()) {
                     s.set_data_dirs(&data_dirs);

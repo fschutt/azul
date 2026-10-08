@@ -213,8 +213,88 @@ fn every_action_has_its_command_path() {
         (ActionKind::Revoke, "revoke"),
         (ActionKind::LinkUnblock, "link unblock"),
         (ActionKind::ReportsDecide, "reports decide"),
+        (ActionKind::PaymentsAccept, "payments accept"),
+        (ActionKind::PaymentsStopMandate, "payments stop-mandate"),
+        (ActionKind::AuthorityRespond, "authority respond"),
+        (ActionKind::NodeAdminRotate, "secrets rotate"),
+        (ActionKind::SecretsAnchor, "secrets anchor"),
     ];
     for (kind, label) in kinds {
         assert_eq!(kind.label(), label);
     }
+}
+
+#[test]
+fn payment_actions_take_the_events_id() {
+    let accept = payments_accept("7", "").expect("valid");
+    assert_eq!(accept.kind, ActionKind::PaymentsAccept);
+    assert_eq!(accept.args, v(&["payments", "accept", "7"]));
+    assert_eq!(accept.plan_args(), v(&["payments", "accept", "7", "--dry-run"]));
+    assert_eq!(accept.run_args(), v(&["payments", "accept", "7", "--yes"]));
+    assert_eq!(
+        payments_accept(" 7 ", " first reversal ").expect("valid").args,
+        v(&["payments", "accept", "7", "--note", "first reversal"])
+    );
+    assert!(payments_accept("seven", "").is_err());
+    assert!(payments_accept("0", "").is_err(), "ids start at 1");
+    assert!(payments_accept("-3", "").is_err());
+    let stop = payments_stop_mandate("9").expect("valid");
+    assert_eq!(stop.kind, ActionKind::PaymentsStopMandate);
+    assert_eq!(stop.args, v(&["payments", "stop-mandate", "9"]));
+    assert!(payments_stop_mandate("").is_err());
+    assert!(!stop.long_running());
+}
+
+#[test]
+fn an_authority_response_names_the_decision_and_what_was_handed_over() {
+    let r = authority_respond("1", "partially complied", "tier and status of d_7f3a", "")
+        .expect("valid");
+    assert_eq!(r.kind, ActionKind::AuthorityRespond);
+    assert_eq!(
+        r.args,
+        v(&[
+            "authority",
+            "respond",
+            "1",
+            "--decision",
+            "partially complied",
+            "--provided",
+            "tier and status of d_7f3a"
+        ])
+    );
+    assert_eq!(r.run_args().last().map(String::as_str), Some("--yes"));
+    let noted = authority_respond("1", "refused", "nothing", " no legal basis named ")
+        .expect("valid");
+    assert_eq!(
+        noted.args[7..],
+        ["--notes".to_string(), "no legal basis named".to_string()]
+    );
+    assert!(authority_respond("1", " ", "nothing", "").is_err(), "a decision");
+    assert!(
+        authority_respond("1", "refused", "", "").is_err(),
+        "what was handed over (\"nothing\" is an answer)"
+    );
+    assert!(authority_respond("one", "refused", "nothing", "").is_err());
+}
+
+#[test]
+fn admin_tokens_rotate_and_nodes_anchor_one_by_one_or_all_at_once() {
+    let one = node_admin_rotate("n1").expect("valid");
+    assert_eq!(one.kind, ActionKind::NodeAdminRotate);
+    assert_eq!(one.args, v(&["secrets", "rotate", "node-admin", "n1"]));
+    assert_eq!(one.plan_args(), v(&["secrets", "rotate", "node-admin", "n1", "--dry-run"]));
+    assert_eq!(one.run_args(), v(&["secrets", "rotate", "node-admin", "n1", "--yes"]));
+    assert_eq!(one.label(), "secrets rotate");
+    assert!(one.long_running(), "it waits on the nodes");
+    assert!(node_admin_rotate(" ").is_err());
+    let all = node_admin_rotate_all();
+    assert_eq!(all.args, v(&["secrets", "rotate", "node-admin", "--all"]));
+    assert_eq!(all.run_args(), v(&["secrets", "rotate", "node-admin", "--all", "--yes"]));
+    let anchor = secrets_anchor("n2").expect("valid");
+    assert_eq!(anchor.kind, ActionKind::SecretsAnchor);
+    assert_eq!(anchor.args, v(&["secrets", "anchor", "n2"]));
+    assert!(anchor.long_running());
+    assert!(secrets_anchor("").is_err());
+    assert_eq!(secrets_anchor_all().args, v(&["secrets", "anchor", "--all"]));
+    assert_eq!(secrets_anchor_all().label(), "secrets anchor");
 }

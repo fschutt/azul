@@ -43,10 +43,17 @@ create table if not exists buckets (
   lockdown_until integer,               -- §18.7: deletes and overwrites refused for everyone else
   created_at integer not null, deleted_at integer);
 create table if not exists block_secrets (   -- verify 12 h temporary credentials (§4.9)
-  block_id integer not null, epoch integer not null,
+  block_id integer not null,
+  epoch integer not null,               -- the epoch word: epoch | token-master generation << 20
   sealed text not null,                 -- 32-byte secret, sealed to the block's box_pubkey
   not_before integer not null, not_after integer not null,
+  sig text,                             -- Ed25519 of the row by its generation's key (§4.9)
   primary key (block_id, epoch));
+create table if not exists master_generations (  -- token-master generations (§4.9): one vouches for the next
+  gen integer primary key,
+  pubkey text not null,                 -- the generation's Ed25519 public key, derived from its master
+  vouched_by integer, vouch text,       -- the previous generation's signature over this one (null: the root)
+  activated_at integer not null, created_at integer not null);
 create table if not exists revocations (     -- immediate cut-off of a drive or member, polled by nodes
   id integer primary key,
   drive text not null, member text, not_before integer not null, created_at integer not null);
@@ -55,7 +62,8 @@ create table if not exists access_keys (     -- optional long-lived keys for thi
   bucket text not null references buckets(name),
   secret_sealed text not null,          -- S3 secret, sealed to the block's box_pubkey
   perms text not null default 'rw',     -- 'rw' | 'ro'
-  created_at integer not null, expires_at integer not null, revoked_at integer);
+  created_at integer not null, expires_at integer not null, revoked_at integer,
+  sig text);                            -- Ed25519 of the row by a token-master generation (§4.9)
 create table if not exists tls_certs (
   block_id integer primary key, cert_pem text not null,
   key_sealed text not null, not_after integer not null);

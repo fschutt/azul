@@ -7,6 +7,10 @@
 //!
 //! Nodes accept the current and the previous epoch. Long-lived keys for third-party tools (`AZK...`) are
 //! looked up in the cached `access_keys` rows instead (sealed secret, unsealed with the block key).
+//!
+//! The "epoch" in a key ID, a token and a `block_secrets` row is an epoch WORD: the epoch plus the
+//! token-master generation above bit 20 ([`epoch_word`], §4.9 "Generations"). Generation 0 leaves it
+//! equal to the epoch; [`crate::master`] mints and verifies the newer generations.
 
 use serde::{Deserialize, Serialize};
 
@@ -110,6 +114,55 @@ pub fn epoch_window(epoch: u32) -> (i64, i64) {
     const BASE: i64 = 1_767_225_600;
     let start = BASE + epoch as i64 * EPOCH_SECS;
     (start, start + EPOCH_SECS)
+}
+
+/// The epoch word (§4.9 "Generations", X25) of a key ID, a session token and a `block_secrets` row:
+/// the epoch in the low 20 bits, the token-master generation in the high 12. Generation 0 leaves the
+/// word equal to the epoch, so every key, token and row from before generations is unchanged.
+pub const GEN_SHIFT: u32 = 20;
+/// The epoch bits of a word (2^20 epochs of 30 days: about 86,000 years).
+pub const EPOCH_MASK: u32 = (1 << GEN_SHIFT) - 1;
+/// The largest generation a word holds (4095 rotations).
+pub const MAX_GEN: u32 = u32::MAX >> GEN_SHIFT;
+
+/// The word of `epoch` in generation `gen`.
+pub fn epoch_word(epoch: u32, gen: u32) -> u32 {
+    (gen.min(MAX_GEN) << GEN_SHIFT) | (epoch & EPOCH_MASK)
+}
+
+/// The epoch of a word.
+pub fn word_epoch(word: u32) -> u32 {
+    word & EPOCH_MASK
+}
+
+/// The token-master generation of a word.
+pub fn word_gen(word: u32) -> u32 {
+    word >> GEN_SHIFT
+}
+
+impl Principal {
+    /// The token-master generation the credential was minted in.
+    pub fn gen(&self) -> u32 {
+        word_gen(self.epoch)
+    }
+
+    /// The same principal in generation `gen` (its word re-made from its epoch).
+    pub fn with_gen(mut self, gen: u32) -> Principal {
+        self.epoch = epoch_word(word_epoch(self.epoch), gen);
+        self
+    }
+}
+
+impl EpochSecret {
+    /// The row's generation (from its word).
+    pub fn gen(&self) -> u32 {
+        word_gen(self.epoch)
+    }
+
+    /// The row's epoch (from its word).
+    pub fn epoch_number(&self) -> u32 {
+        word_epoch(self.epoch)
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -342,6 +395,33 @@ mod tests {
             find_epoch(&secrets, 5, end + EPOCH_SECS + 1).is_none(),
             "two epochs back is gone"
         );
+    }
+
+    #[test]
+    fn the_epoch_word_keeps_generation_zero_and_carries_the_generation_above_the_epoch() {
+        assert_eq!(epoch_word(9, 0), 9, "generation 0: the word is the epoch");
+        let w = epoch_word(9, 3);
+        assert_eq!((word_epoch(w), word_gen(w)), (9, 3));
+        assert_eq!(epoch_word(EPOCH_MASK, MAX_GEN), u32::MAX);
+        assert_eq!(word_gen(epoch_word(1, MAX_GEN + 5)), MAX_GEN, "clamped");
+        let now = 1_759_719_600;
+        let p = new_principal(1, now, "d_x", "d-x", Perms::Rw, None, None);
+        assert_eq!(p.gen(), 0);
+        let old_akid = issue(&secret(), &p).access_key_id;
+        let p2 = p.clone().with_gen(2);
+        assert_eq!((p2.gen(), word_epoch(p2.epoch)), (2, epoch_of(now)));
+        assert_eq!(p2.clone().with_gen(0), p, "back to generation 0");
+        let c2 = issue(&secret(), &p2);
+        assert_ne!(c2.access_key_id, old_akid);
+        assert_eq!(c2.access_key_id.len(), old_akid.len(), "same key format");
+        assert_eq!(parse_access_key_id(&c2.access_key_id).unwrap().1, p2.epoch);
+        let es = EpochSecret {
+            epoch: epoch_word(7, 1),
+            secret: [0; 32],
+            not_before: 0,
+            not_after: 1,
+        };
+        assert_eq!((es.gen(), es.epoch_number()), (1, 7));
     }
 
     #[test]

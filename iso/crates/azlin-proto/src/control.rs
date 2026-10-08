@@ -93,10 +93,14 @@ fn default_retention() -> i64 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BlockSecret {
     pub block_id: i64,
+    /// The epoch word: the epoch and the token-master generation (§4.9 "Generations").
     pub epoch: i64,
     pub sealed: String,
     pub not_before: i64,
     pub not_after: i64,
+    /// The generation key's signature over the row (none on rows from before generations).
+    #[serde(default)]
+    pub sig: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -118,6 +122,9 @@ pub struct AccessKey {
     pub expires_at: i64,
     #[serde(default)]
     pub revoked_at: Option<i64>,
+    /// A token-master generation's signature over the row (§4.9 "Generations").
+    #[serde(default)]
+    pub sig: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -384,6 +391,9 @@ pub struct ControlSnapshot {
     /// and lists keep working for the 7 days, writes answer `PermanentRedirect`.
     #[serde(default)]
     pub moved_away: Vec<String>,
+    /// `master_generations` (§4.9 "Generations"): the vouch chain of the token master.
+    #[serde(default)]
+    pub master_generations: Vec<crate::master::GenerationRow>,
 }
 
 impl ControlSnapshot {
@@ -467,6 +477,17 @@ mod tests {
             site: None,
             target: None,
         }
+    }
+
+    #[test]
+    fn a_cache_from_before_generations_still_loads() {
+        let old = r#"{"fetched_at":1,"block":null,"nodes":[],"block_key_sealed":null,
+            "block_secrets":[{"block_id":1,"epoch":9,"sealed":"x","not_before":0,"not_after":2}],
+            "buckets":[],"revocations":[],"access_keys":[],"link_blocks":[],"tls_cert":null,
+            "node_config":{}}"#;
+        let snap: ControlSnapshot = serde_json::from_str(old).unwrap();
+        assert_eq!(snap.block_secrets[0].sig, None);
+        assert!(snap.master_generations.is_empty());
     }
 
     #[test]
@@ -554,6 +575,17 @@ pub mod rows {
             deleted_at: r.opt_i64("deleted_at"),
             retention_days: r.opt_i64("retention_days").unwrap_or(14),
             lockdown_until: r.opt_i64("lockdown_until"),
+        }
+    }
+
+    /// A `master_generations` row (§4.9 "Generations").
+    pub fn row_generation(r: Row<'_>) -> crate::master::GenerationRow {
+        crate::master::GenerationRow {
+            gen: r.i64("gen") as u32,
+            pubkey: r.str("pubkey"),
+            vouched_by: r.opt_i64("vouched_by").map(|v| v as u32),
+            vouch: r.opt_str("vouch"),
+            activated_at: r.i64("activated_at"),
         }
     }
 

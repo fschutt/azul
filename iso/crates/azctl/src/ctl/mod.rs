@@ -13,6 +13,7 @@ macro_rules! say {
     };
 }
 
+pub mod authority;
 pub mod build;
 pub mod config;
 pub mod connections;
@@ -23,9 +24,11 @@ pub mod incident;
 pub mod inputs;
 pub mod keychain;
 pub mod net;
+pub mod node_admin;
 pub mod ops;
 pub mod out;
 pub mod overflow;
+pub mod payments;
 pub mod providers;
 pub mod release;
 pub mod secrets;
@@ -39,6 +42,8 @@ pub mod voucher;
 
 #[cfg(test)]
 mod json_tests;
+#[cfg(test)]
+mod keyrot_tests;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::json;
@@ -241,6 +246,16 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: Option<ReportsCmd>,
     },
+    /// Chargebacks, SEPA returns and refunds (§18.10): accept a loss, stop a mandate; never a drive.
+    Payments {
+        #[command(subcommand)]
+        cmd: PaymentsCmd,
+    },
+    /// Requests from police, prosecutors and courts (§18.10): record, see what we hold, respond.
+    Authority {
+        #[command(subcommand)]
+        cmd: AuthorityCmd,
+    },
     /// Find a request id (`<node>-<seq>`) in the node's events and live ring.
     Trace { request_id: String },
     /// The watcher, natively: evaluate the paging rules once (or every --interval seconds).
@@ -372,9 +387,26 @@ pub enum SecretsCmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// A new value for what ctl mints itself (token-master); provider keys rotate at the provider.
+    /// A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin
+    /// <node>|--all` (through the node, §7.2); provider keys rotate at the provider.
     Rotate {
         name: String,
+        /// `node-admin`: the node.
+        target: Option<String>,
+        /// `node-admin`: every node.
+        #[arg(long)]
+        all: bool,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The keychain's token-master generation as the nodes' trust anchor (node.toml `master_keys`,
+    /// through each node's admin token); they drop their pinned trust (§4.9).
+    Anchor {
+        node: Option<String>,
+        /// Every node.
+        #[arg(long)]
+        all: bool,
         /// Show the plan; change nothing.
         #[arg(long)]
         dry_run: bool,
@@ -606,6 +638,91 @@ pub enum ReportsCmd {
         decision: String,
         #[arg(long)]
         block: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PaymentsCmd {
+    /// The reversals of the last days (open ones first) with their checkout; `--all` every kind.
+    List {
+        /// Every kind (`paid` and `declined` too).
+        #[arg(long)]
+        all: bool,
+        /// One kind: paid | declined | sepa_return | chargeback | refund.
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long, default_value_t = 90)]
+        days: i64,
+    },
+    /// One event, its checkout, the checkout's other events, its mandate's reversals.
+    Show { id: i64 },
+    /// Record that a reversal's loss is accepted (§18.2: a reversal costs at most one period).
+    Accept {
+        id: i64,
+        #[arg(long)]
+        note: Option<String>,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// No more period tokens for the event's mandate (the plan's rule for a repeat, §18.2).
+    StopMandate {
+        id: i64,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AuthorityCmd {
+    /// The open requests, deadline first (overdue marked); `--all` the answered ones too.
+    List {
+        #[arg(long)]
+        all: bool,
+    },
+    /// A request and, for every id of its scope, what we hold: what can be handed over.
+    Show { id: i64 },
+    /// Record a request received by letter, fax or mail.
+    Add {
+        /// Who asks, e.g. "LKA Berlin".
+        #[arg(long)]
+        authority: String,
+        /// The legal basis it names, e.g. "§ 100j StPO".
+        #[arg(long)]
+        legal_basis: String,
+        /// The ids it asks about: drives (d_...), buckets (d-...), public links.
+        #[arg(long)]
+        scope: String,
+        /// YYYY-MM-DD (the end of that day, UTC).
+        #[arg(long)]
+        deadline: Option<String>,
+        /// The customer must not be told.
+        #[arg(long)]
+        gag_order: bool,
+        #[arg(long)]
+        notes: Option<String>,
+        /// When it arrived, YYYY-MM-DD (default: now).
+        #[arg(long)]
+        received: Option<String>,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Record the decision and what was handed over; asks first.
+    Respond {
+        id: i64,
+        /// complied | partially complied | refused | objected.
+        #[arg(long)]
+        decision: String,
+        /// What was handed over ("nothing" when nothing was).
+        #[arg(long)]
+        provided: String,
+        #[arg(long)]
+        notes: Option<String>,
+        /// Show the plan; change nothing.
         #[arg(long)]
         dry_run: bool,
     },
@@ -1251,6 +1368,19 @@ fn action_text(a: &Action, line: impl FnOnce(&Action) -> String) -> String {
     } else {
         line(a)
     }
+}
+
+/// The text of `secrets rotate node-admin` / `secrets anchor` once it ran: a line per node.
+fn node_admin_text(a: &Action) -> String {
+    let mut t = String::new();
+    for n in a.result["nodes"].as_array().into_iter().flatten() {
+        let node = n["node"].as_str().unwrap_or("?");
+        match n["error"].as_str() {
+            Some(e) => t.push_str(&format!("{node}: NOT done: {e}\n")),
+            None => t.push_str(&format!("{node}: done\n")),
+        }
+    }
+    t
 }
 
 /// Live commands that change something ask once more (§7.13: the default environment is trial).
@@ -2380,10 +2510,32 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     live_guard_unless(dry_run, &e, yes)?;
                     secrets::push_token_server(&cfg, &e, dry_run)?;
                 }
-                SecretsCmd::Rotate { name, dry_run } => {
+                SecretsCmd::Rotate {
+                    name,
+                    target,
+                    all,
+                    dry_run,
+                } => {
+                    let per_node = name == "node-admin";
+                    if !per_node && (target.is_some() || all) {
+                        let why = format!("{name} takes no node: only `node-admin` does");
+                        return Err(out::err(out::USAGE, why));
+                    }
                     live_guard_unless(dry_run, &e, yes)?;
+                    if per_node {
+                        let t = target.as_deref();
+                        let a = node_admin::rotate(&cfg, &e, t, all, yes, dry_run).await?;
+                        out::emit(&a, |a| action_text(a, node_admin_text))?;
+                        return Ok(finding(dry_run || node_admin::all_done(&a, "rotated")));
+                    }
                     let a = secrets::rotate(&cfg, &e, &name, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+                SecretsCmd::Anchor { node, all, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = node_admin::anchor(&cfg, &e, node.as_deref(), all, yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, node_admin_text))?;
+                    return Ok(finding(dry_run || node_admin::all_done(&a, "anchored")));
                 }
                 SecretsCmd::IssuerKeys { year, dry_run } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -3147,6 +3299,87 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
             }
         }
+        Cmd::Payments { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = ctl_for(&cfg, &e)?;
+            match cmd {
+                PaymentsCmd::List { all, kind, days } => {
+                    let d = payments::list_doc(&ctl, all, kind.as_deref(), days).await?;
+                    out::emit(&d, payments::list_text)?;
+                }
+                PaymentsCmd::Show { id } => {
+                    let d = payments::show_doc(&ctl, id).await?;
+                    out::emit(&d, payments::show_text)?;
+                }
+                PaymentsCmd::Accept { id, note, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = payments::accept(&ctl, id, note.as_deref(), yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+                PaymentsCmd::StopMandate { id, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = payments::stop_mandate(&ctl, id, yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+            }
+        }
+        Cmd::Authority { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = ctl_for(&cfg, &e)?;
+            match cmd {
+                AuthorityCmd::List { all } => {
+                    let d = authority::list_doc(&ctl, all).await?;
+                    out::emit(&d, authority::list_text)?;
+                }
+                AuthorityCmd::Show { id } => {
+                    let d = authority::show_doc(&ctl, id).await?;
+                    out::emit(&d, authority::show_text)?;
+                }
+                AuthorityCmd::Add {
+                    authority: who,
+                    legal_basis,
+                    scope,
+                    deadline,
+                    gag_order,
+                    notes,
+                    received,
+                    dry_run,
+                } => {
+                    let o = authority::AddOpts {
+                        authority: who,
+                        legal_basis,
+                        scope,
+                        deadline,
+                        gag_order,
+                        notes,
+                        received,
+                    };
+                    let a = authority::add(&ctl, &o, dry_run).await?;
+                    let line = |a: &Action| format!("request #{} recorded\n", a.result["id"]);
+                    out::emit(&a, |a| action_text(a, line))?;
+                }
+                AuthorityCmd::Respond {
+                    id,
+                    decision,
+                    provided,
+                    notes,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = authority::respond(
+                        &ctl,
+                        id,
+                        &decision,
+                        &provided,
+                        notes.as_deref(),
+                        yes,
+                        dry_run,
+                    )
+                    .await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+            }
+        }
         Cmd::Trace { request_id } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
             let d = ops.trace_doc(&request_id).await?;
@@ -3303,7 +3536,7 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
     let sampler = res.spawn_sampler(view.clone());
     let proxy = testing::dev_helpers::Proxy::from_dev(&view);
     let with_proxy = proxy.is_some();
-    let cx = chaos::Ctx {
+    let mut cx = chaos::Ctx {
         dev: view,
         target,
         res,
@@ -3342,6 +3575,9 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
     );
     let mut suites = Vec::new();
     for name in names {
+        // fresh credentials: a scenario may rotate the token master (the old generation's die
+        // after the dev overlap)
+        cx.target = dev_target(&d, "d_chaos")?;
         suites.push(chaos::run_scenario(&cx, name).await);
     }
     sampler.abort();

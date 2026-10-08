@@ -114,21 +114,37 @@ impl Ops {
     }
 
     pub async fn admin_get(&self, n: &Node, path: &str) -> Result<String, String> {
-        let mut r = self
-            .http
-            .get(format!("{}{path}", self.admin_url(n)))
-            .timeout(Duration::from_secs(5));
-        if let Some(t) = self.admin_token(n) {
-            r = r.bearer_auth(t);
-        }
-        let resp = r.send().await.map_err(|e| e.to_string())?;
-        let st = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        if st.is_success() {
+        let token = self.admin_token(n);
+        let (st, text) = self.admin_get_with(n, path, token.as_deref()).await?;
+        // an interrupted `secrets rotate node-admin`: the node may take the pending token already
+        let pending = super::node_admin::pending_token(&self.env, &n.name);
+        let (st, text) = match pending {
+            Some(p) if st == 401 => self.admin_get_with(n, path, Some(&p)).await?,
+            _ => (st, text),
+        };
+        if (200..300).contains(&st) {
             Ok(text)
         } else {
             Err(format!("{st}: {}", text.trim()))
         }
+    }
+
+    async fn admin_get_with(
+        &self,
+        n: &Node,
+        path: &str,
+        token: Option<&str>,
+    ) -> Result<(u16, String), String> {
+        let mut r = self
+            .http
+            .get(format!("{}{path}", self.admin_url(n)))
+            .timeout(Duration::from_secs(5));
+        if let Some(t) = token {
+            r = r.bearer_auth(t);
+        }
+        let resp = r.send().await.map_err(|e| e.to_string())?;
+        let st = resp.status().as_u16();
+        Ok((st, resp.text().await.unwrap_or_default()))
     }
 
     pub async fn fleet(&self) -> anyhow::Result<(Vec<Block>, Vec<Node>, Vec<NodeStatus>)> {

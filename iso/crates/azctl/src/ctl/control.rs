@@ -4,10 +4,12 @@
 use std::collections::BTreeMap;
 
 use azlin_proto::args;
+use azlin_proto::control::rows::row_generation;
 use azlin_proto::control::*;
 use azlin_proto::creds::{self, Perms, EPOCH_LEAD_SECS, EPOCH_SECS};
-use azlin_proto::hrana::{JwtClaims, Row, Stmt};
+use azlin_proto::hrana::{HranaError, JwtClaims, Row, Stmt, Value};
 use azlin_proto::keys::{self, BoxKey, Seed};
+use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey};
 use azlin_proto::node_toml::{Dev, NodeToml, Ports};
 
 use super::config::{secret_name, CtlConfig};
@@ -20,8 +22,26 @@ use azlin_proto::control::rows::row_status;
 pub const SCHEMA_SQL: &str = include_str!("../../../../schema/control.sql");
 
 /// `(table, column, type)` added since the first schema; `schema apply` adds the missing ones.
-pub const MIGRATIONS: &[(&str, &str, &str)] =
-    &[("nodes", "site", "text"), ("nodes", "target", "text")];
+pub const MIGRATIONS: &[(&str, &str, &str)] = &[
+    ("nodes", "site", "text"),
+    ("nodes", "target", "text"),
+    ("block_secrets", "sig", "text"),
+    ("access_keys", "sig", "text"),
+];
+
+/// A `master_generations` row, written or replaced (§4.9).
+const INSERT_GENERATION: &str = "insert or replace into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values(?,?,?,?,?,?)";
+
+fn generation_args(g: &GenerationRow) -> Vec<Value> {
+    args![
+        g.gen,
+        g.pubkey.clone(),
+        g.vouched_by,
+        g.vouch.clone(),
+        g.activated_at,
+        now()
+    ]
+}
 
 pub struct Ctl {
     pub client: ControlClient,
@@ -190,73 +210,190 @@ impl Ctl {
         BoxKey::from_b64(&s).map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    pub fn token_master(&self) -> anyhow::Result<[u8; 32]> {
+    /// The keychain's token master (`<env>/token-master`: `g<N>:<base64>`, a bare base64 key being
+    /// generation 0; in dev the state file's list, newest first).
+    pub fn token_master(&self) -> anyhow::Result<MasterKey> {
         let s = keychain::get(&secret_name(&self.env, "token-master")).ok_or_else(|| {
             super::out::err(
                 super::out::NOT_CONFIGURED,
                 "no token-master secret: run `azctl init`",
             )
         })?;
-        azlin_proto::b64_decode(&s)
-            .and_then(|v| v.try_into().ok())
-            .ok_or_else(|| anyhow::anyhow!("token-master is not 32 bytes"))
+        let keys = MasterKey::parse_list(&s).map_err(|e| anyhow::anyhow!("token-master: {e}"))?;
+        Ok(keys[0].clone())
     }
 
-    /// Seals the block secrets for the current and the next epoch (§4.9: created 7 days ahead);
-    /// what is sealed already for an epoch stays.
+    /// The new master an interrupted `secrets rotate token-master` left (`<env>/token-master-next`).
+    pub fn token_master_next(&self) -> Option<MasterKey> {
+        let s = keychain::get(&secret_name(&self.env, "token-master-next"))?;
+        MasterKey::parse(&s).ok()
+    }
+
+    /// `master_generations`, oldest first; none in a database from before generations.
+    pub async fn generations(&self) -> anyhow::Result<Vec<GenerationRow>> {
+        let sql = "select * from master_generations order by gen";
+        match self.client.query(sql, vec![]).await {
+            Ok(rows) => Ok(rows.iter().map(row_generation).collect()),
+            Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The previous, the current and the next epoch: what a block's secrets are sealed for.
+    fn sealed_epochs() -> Vec<u32> {
+        let current = creds::epoch_of(now());
+        vec![current.saturating_sub(1), current, current + 1]
+    }
+
+    /// The statements that seal and sign `master`'s block secrets of `epochs` for `block`: each
+    /// valid from 7 days before its window to 30 days after it (the previous epoch stays accepted).
+    pub fn seal_statements(
+        &self,
+        block: &Block,
+        master: &MasterKey,
+        epochs: &[u32],
+        replace: bool,
+    ) -> anyhow::Result<Vec<Stmt>> {
+        let verb = if replace {
+            "insert or replace"
+        } else {
+            "insert or ignore"
+        };
+        let sql = format!(
+            "{verb} into block_secrets(block_id, epoch, sealed, not_before, not_after, sig) \
+             values(?,?,?,?,?,?)"
+        );
+        let id = block.id as u32;
+        let mut out = Vec::new();
+        for &epoch in epochs {
+            let (start, end) = creds::epoch_window(epoch);
+            let (nb, na) = (start - EPOCH_LEAD_SECS, end + EPOCH_SECS);
+            let word = master.word(epoch);
+            let secret = master.block_secret(id, epoch);
+            let sealed = keys::seal_to_b64(&block.box_pubkey, &secret)?;
+            let sig = master.sign_block_secret(id, word, nb, na, &secret);
+            let row = args![block.id, word as i64, sealed, nb, na, sig];
+            out.push(Stmt::new(sql.clone(), row));
+        }
+        Ok(out)
+    }
+
+    /// Seals and signs the block secrets of the previous, the current and the next epoch for the
+    /// newest generation (§4.9: the next is created 7 days ahead); what is sealed already stays.
+    /// The first run with generations publishes the root ([`Ctl::ensure_generations`]).
     pub async fn block_secrets_rotate(
         &self,
         block: &Block,
-        master: &[u8; 32],
+        master: &MasterKey,
     ) -> anyhow::Result<Vec<i64>> {
+        if let Some(note) = self.ensure_generations(master).await? {
+            say!("{note}");
+        }
         self.seal_block_secrets(block, master, false).await
-    }
-
-    /// [`Ctl::block_secrets_rotate`] replacing what is sealed for those epochs: a rotated token master
-    /// takes effect at once (the dev environment's `secrets rotate`; credentials minted with the old
-    /// master stop verifying when the nodes poll the new secrets).
-    pub async fn block_secrets_reseal(
-        &self,
-        block: &Block,
-        master: &[u8; 32],
-    ) -> anyhow::Result<Vec<i64>> {
-        self.seal_block_secrets(block, master, true).await
     }
 
     async fn seal_block_secrets(
         &self,
         block: &Block,
-        master: &[u8; 32],
+        master: &MasterKey,
         replace: bool,
     ) -> anyhow::Result<Vec<i64>> {
-        let t = now();
-        let current = creds::epoch_of(t);
-        let mut written = Vec::new();
-        let sql = if replace {
-            "insert or replace into block_secrets(block_id, epoch, sealed, not_before, not_after) values(?,?,?,?,?)"
-        } else {
-            "insert or ignore into block_secrets(block_id, epoch, sealed, not_before, not_after) values(?,?,?,?,?)"
-        };
-        for epoch in [current.saturating_sub(1), current, current + 1] {
-            let (start, end) = creds::epoch_window(epoch);
-            let secret = creds::derive_block_secret(master, block.id as u32, epoch);
-            let sealed = keys::seal_to_b64(&block.box_pubkey, &secret)?;
-            // valid from 7 days before its window to 30 days after it (the previous epoch stays accepted)
-            self.client
-                .execute(
-                    sql,
-                    args![
-                        block.id,
-                        epoch as i64,
-                        sealed,
-                        start - EPOCH_LEAD_SECS,
-                        end + EPOCH_SECS
-                    ],
-                )
-                .await?;
-            written.push(epoch as i64);
+        let epochs = Self::sealed_epochs();
+        let stmts = self.seal_statements(block, master, &epochs, replace)?;
+        self.client.execute_many(&stmts).await?;
+        Ok(epochs.iter().map(|e| *e as i64).collect())
+    }
+
+    /// `update access_keys set sig = ?` for every active long-lived key, signed by `master`.
+    pub async fn access_key_signatures(&self, master: &MasterKey) -> anyhow::Result<Vec<Stmt>> {
+        let rows = self
+            .client
+            .query(
+                "select id, bucket, secret_sealed, perms, created_at, expires_at from access_keys where revoked_at is null and expires_at > ?",
+                args![now()],
+            )
+            .await?;
+        let mut out = Vec::new();
+        for r in rows.iter() {
+            let (id, bucket) = (r.str("id"), r.str("bucket"));
+            let (sealed, perms) = (r.str("secret_sealed"), r.str("perms"));
+            let sig = master.sign_access_key(&AccessKeyFields {
+                id: &id,
+                bucket: &bucket,
+                perms: &perms,
+                created_at: r.i64("created_at"),
+                expires_at: r.i64("expires_at"),
+                secret_sealed: &sealed,
+            });
+            let sql = "update access_keys set sig = ? where id = ?";
+            out.push(Stmt::new(sql, args![sig, id]));
         }
-        Ok(written)
+        Ok(out)
+    }
+
+    /// Generations (§4.9): the first `ctl` with them publishes `master` as the root - the current
+    /// epochs of every block re-sealed and signed from it, the active long-lived keys signed, then
+    /// the root row, so a node that sees the root finds every row it covers signed. A later run
+    /// checks that Turso's newest generation is the keychain's. `Some(note)` when it published.
+    pub async fn ensure_generations(&self, master: &MasterKey) -> anyhow::Result<Option<String>> {
+        let gens = self.generations().await?;
+        if gens.is_empty() {
+            for b in self.blocks().await? {
+                self.seal_block_secrets(&b, master, true).await?;
+            }
+            let keys = self.access_key_signatures(master).await?;
+            let signed = keys.len();
+            self.client.execute_many(&keys).await?;
+            let root = GenerationRow::root(master, now());
+            self.client
+                .execute(INSERT_GENERATION, generation_args(&root))
+                .await?;
+            return Ok(Some(format!(
+                "token-master generation {} published as the root ({signed} long-lived keys signed)",
+                master.gen
+            )));
+        }
+        let ours = gens
+            .iter()
+            .any(|g| g.gen == master.gen && g.pubkey == master.public_b64());
+        let newest = gens.iter().map(|g| g.gen).max().unwrap_or(0);
+        if !ours || newest > master.gen {
+            let what = if ours {
+                "an older one"
+            } else {
+                "a key Turso does not name"
+            };
+            let why = format!(
+                "Turso's newest token-master generation is {newest}; the keychain holds generation {} ({what}): another machine rotated, or someone wrote master_generations (`azctl secrets status`)",
+                master.gen
+            );
+            return Err(super::out::err(super::out::REFUSED, why));
+        }
+        Ok(None)
+    }
+
+    /// Activates `next`, vouched for by `prev`, in ONE transaction (§4.9): its sealed and signed
+    /// secrets of `epochs` for every block, every active long-lived key re-signed by it, and its
+    /// `master_generations` row. Returns how many keys were re-signed.
+    pub async fn activate_generation(
+        &self,
+        prev: &MasterKey,
+        next: &MasterKey,
+        blocks: &[Block],
+        epochs: &[u32],
+        activated_at: i64,
+    ) -> anyhow::Result<usize> {
+        let mut stmts = Vec::new();
+        for b in blocks {
+            stmts.extend(self.seal_statements(b, next, epochs, true)?);
+        }
+        let keys = self.access_key_signatures(next).await?;
+        let resigned = keys.len();
+        stmts.extend(keys);
+        let row = GenerationRow::vouched(prev, next, activated_at);
+        stmts.push(Stmt::new(INSERT_GENERATION, generation_args(&row)));
+        self.client.transaction(&stmts).await?;
+        Ok(resigned)
     }
 
     /// Registers a node: seed, node.toml, the sealed block key, its Turso token.
@@ -311,6 +448,11 @@ impl Ctl {
             control_token,
             control_url: control_url_override,
             admin_token_sha256: Some(azinit::util::sha256_hex(admin_token.as_bytes())),
+            // the token-master generation the node trusts from the start (§4.9): no trust on first use
+            master_keys: self
+                .token_master()
+                .map(|m| vec![m.anchor()])
+                .unwrap_or_default(),
             net: vec![azlin_proto::node_toml::Net {
                 iface: "eth0".into(),
                 dhcp: true,
@@ -419,10 +561,21 @@ impl Ctl {
         let secret = azlin_proto::b64url(&azlin_proto::random_vec(30));
         let sealed = keys::seal_to_b64(&block.box_pubkey, secret.as_bytes())?;
         let t = now();
+        let expires_at = t + expires_secs.min(366 * 86_400);
+        // signed by the keychain's generation: nodes that know generations take no unsigned key
+        let fields = AccessKeyFields {
+            id: &akid,
+            bucket: &bucket.name,
+            perms: perms.as_str(),
+            created_at: t,
+            expires_at,
+            secret_sealed: &sealed,
+        };
+        let sig = self.token_master().ok().map(|m| m.sign_access_key(&fields));
         self.client
             .execute(
-                "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at) values(?,?,?,?,?,?)",
-                args![akid.clone(), bucket.name.clone(), sealed, perms.as_str(), t, t + expires_secs.min(366 * 86_400)],
+                "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,?,?,?,?)",
+                args![akid.clone(), bucket.name.clone(), sealed, perms.as_str(), t, expires_at, sig],
             )
             .await?;
         Ok((akid, secret))
@@ -452,7 +605,7 @@ impl Ctl {
     /// Temporary credentials issued by `ctl` itself (tests, curl): the same code the token server runs.
     pub fn issue_creds(
         &self,
-        master: &[u8; 32],
+        master: &MasterKey,
         block_id: u32,
         bucket: &str,
         drive: &str,
@@ -461,8 +614,7 @@ impl Ctl {
     ) -> creds::Credentials {
         let t = now();
         let p = creds::new_principal(block_id, t, drive, bucket, perms, None, member);
-        let secret = creds::derive_block_secret(master, block_id, p.epoch);
-        creds::issue(&secret, &p)
+        master.issue(p)
     }
 
     pub async fn rollout_log(

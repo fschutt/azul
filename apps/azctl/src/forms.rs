@@ -35,6 +35,24 @@ pub enum Field {
     RolloutBlock,
     HaltReason,
     RollbackVersion,
+    /// `payments accept --note`.
+    PaymentNote,
+    /// `authority add --authority`.
+    AuthAuthority,
+    /// `authority add --legal-basis`.
+    AuthLegalBasis,
+    /// `authority add --scope`.
+    AuthScope,
+    /// `authority add --deadline` (YYYY-MM-DD).
+    AuthDeadline,
+    /// `authority add --notes`.
+    AuthNotes,
+    /// `authority respond --decision`.
+    RespondDecision,
+    /// `authority respond --provided`.
+    RespondProvided,
+    /// `authority respond --notes`.
+    RespondNotes,
 }
 
 /// Every on / off choice of the pages.
@@ -52,6 +70,12 @@ pub enum Toggle {
     DecideBlock,
     /// `reports all`.
     ReportsAll,
+    /// `payments list --all`.
+    PaymentsAll,
+    /// `authority list --all`.
+    AuthorityAll,
+    /// `authority add --gag-order`.
+    GagOrder,
 }
 
 /// The fields' and toggles' values.
@@ -63,6 +87,7 @@ pub struct Forms {
     pub speed_nodes: bool,
     pub selftest_nodes: bool,
     pub decide_block: bool,
+    pub gag_order: bool,
 }
 
 /// [`Field`] as a map key (ordered).
@@ -77,6 +102,7 @@ impl Default for Forms {
             speed_nodes: false,
             selftest_nodes: false,
             decide_block: true,
+            gag_order: false,
         };
         for (field, value) in [
             (Field::OrderType, "sx65-2"),
@@ -113,20 +139,22 @@ impl Forms {
         self.texts.remove(&(field as u8));
     }
 
-    /// A toggle's value.
+    /// A toggle's value; `listing_all` is the value of the one asked for when it lives in the
+    /// pages' filters (`ReportsAll`, `PaymentsAll`, `AuthorityAll`).
     #[must_use]
-    pub fn toggle(&self, t: Toggle, reports_all: bool) -> bool {
+    pub fn toggle(&self, t: Toggle, listing_all: bool) -> bool {
         match t {
             Toggle::OrderUplink => self.order_uplink,
             Toggle::NetPing => self.net_ping,
             Toggle::SpeedNodes => self.speed_nodes,
             Toggle::SelftestNodes => self.selftest_nodes,
             Toggle::DecideBlock => self.decide_block,
-            Toggle::ReportsAll => reports_all,
+            Toggle::GagOrder => self.gag_order,
+            Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll => listing_all,
         }
     }
 
-    /// Flips a toggle kept here (`ReportsAll` lives in the pages' filters).
+    /// Flips a toggle kept here (the lists' "every ..." toggles live in the pages' filters).
     pub fn flip(&mut self, t: Toggle) {
         match t {
             Toggle::OrderUplink => self.order_uplink = !self.order_uplink,
@@ -134,7 +162,8 @@ impl Forms {
             Toggle::SpeedNodes => self.speed_nodes = !self.speed_nodes,
             Toggle::SelftestNodes => self.selftest_nodes = !self.selftest_nodes,
             Toggle::DecideBlock => self.decide_block = !self.decide_block,
-            Toggle::ReportsAll => {}
+            Toggle::GagOrder => self.gag_order = !self.gag_order,
+            Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll => {}
         }
     }
 }
@@ -225,6 +254,71 @@ pub fn report_add_args(f: &Forms) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+/// `authority add --authority A --legal-basis L --scope S [--deadline YYYY-MM-DD] [--gag-order]
+/// [--notes N]` (a request received by letter, fax or mail).
+///
+/// # Errors
+/// A missing authority, legal basis or scope; a deadline that is not a date (YYYY-MM-DD).
+pub fn authority_add_args(f: &Forms) -> Result<Vec<String>, String> {
+    let authority = f.get(Field::AuthAuthority).trim();
+    let basis = f.get(Field::AuthLegalBasis).trim();
+    let scope = f.get(Field::AuthScope).trim();
+    if authority.is_empty() {
+        return Err("who asks (the authority) is missing".to_string());
+    }
+    if basis.is_empty() {
+        return Err("the legal basis is missing".to_string());
+    }
+    if scope.is_empty() {
+        return Err("the scope (the drive, link or object ids asked for) is missing".to_string());
+    }
+    let mut args: Vec<String> = [
+        "authority",
+        "add",
+        "--authority",
+        authority,
+        "--legal-basis",
+        basis,
+        "--scope",
+        scope,
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    let deadline = f.get(Field::AuthDeadline).trim();
+    if !deadline.is_empty() {
+        if !is_date(deadline) {
+            return Err(format!("the deadline {deadline:?} is not a date (YYYY-MM-DD)"));
+        }
+        args.push("--deadline".to_string());
+        args.push(deadline.to_string());
+    }
+    if f.gag_order {
+        args.push("--gag-order".to_string());
+    }
+    let notes = f.get(Field::AuthNotes).trim();
+    if !notes.is_empty() {
+        args.push("--notes".to_string());
+        args.push(notes.to_string());
+    }
+    Ok(args)
+}
+
+/// `YYYY-MM-DD` with a month from 1 to 12 and a day from 1 to 31.
+fn is_date(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    if parts.len() != 3 {
+        return false;
+    }
+    let digits = |p: &str, n: usize| p.len() == n && p.chars().all(|c| c.is_ascii_digit());
+    if !(digits(parts[0], 4) && digits(parts[1], 2) && digits(parts[2], 2)) {
+        return false;
+    }
+    let month: u32 = parts[1].parse().unwrap_or(0);
+    let day: u32 = parts[2].parse().unwrap_or(0);
+    (1..=12).contains(&month) && (1..=31).contains(&day)
+}
+
 #[cfg(test)]
 mod tests {
     //! No azul types here.
@@ -290,5 +384,53 @@ mod tests {
             .map(String::from)
             .to_vec()
         );
+    }
+
+    #[test]
+    fn an_authority_request_needs_who_asks_on_what_basis_and_for_what() {
+        let mut f = Forms::default();
+        assert!(!f.gag_order);
+        assert!(authority_add_args(&f).is_err(), "nothing typed");
+        f.set(Field::AuthAuthority, "LKA Hamburg");
+        f.set(Field::AuthLegalBasis, "§ 100j StPO");
+        assert!(authority_add_args(&f).is_err(), "no scope");
+        f.set(Field::AuthScope, " d_7f3a ");
+        let base = [
+            "authority",
+            "add",
+            "--authority",
+            "LKA Hamburg",
+            "--legal-basis",
+            "§ 100j StPO",
+            "--scope",
+            "d_7f3a",
+        ];
+        assert_eq!(authority_add_args(&f).expect("valid"), base.map(String::from).to_vec());
+        f.set(Field::AuthDeadline, "2026-10-20");
+        f.set(Field::AuthNotes, "fax of 2026-10-08");
+        f.flip(Toggle::GagOrder);
+        assert!(f.toggle(Toggle::GagOrder, false));
+        let mut full: Vec<String> = base.map(String::from).to_vec();
+        full.extend(
+            ["--deadline", "2026-10-20", "--gag-order", "--notes", "fax of 2026-10-08"]
+                .map(String::from),
+        );
+        assert_eq!(authority_add_args(&f).expect("valid"), full);
+        f.set(Field::AuthDeadline, "20.10.2026");
+        assert!(authority_add_args(&f).is_err(), "a deadline is YYYY-MM-DD");
+        f.set(Field::AuthDeadline, "2026-13-01");
+        assert!(authority_add_args(&f).is_err(), "no 13th month");
+        f.set(Field::AuthDeadline, "2026-10-32");
+        assert!(authority_add_args(&f).is_err(), "no 32nd day");
+    }
+
+    #[test]
+    fn the_lists_every_toggles_live_in_the_filters() {
+        let mut f = Forms::default();
+        f.flip(Toggle::PaymentsAll);
+        f.flip(Toggle::AuthorityAll);
+        assert!(f.toggle(Toggle::PaymentsAll, true) && !f.toggle(Toggle::PaymentsAll, false));
+        assert!(f.toggle(Toggle::AuthorityAll, true));
+        assert!(!f.gag_order, "flipping a list toggle changes no form value");
     }
 }

@@ -424,10 +424,16 @@ The age and presence of everything azctl can rotate or must renew - never a valu
 {"contract":1,"command":"secrets status","env":"dev","at":1759900000,
  "keychain":"macOS Keychain",
  "repo":"/Users/me/.config/azlin/secrets","repo_error":null,
- "token_master":{"present":true,"rotated_at":null},
+ "token_master":{"present":true,"rotated_at":null,"generation":1,"pending":false},
+ "generations":[
+   {"gen":0,"key_id":"9f2c41d0","vouched_by":null,"vouch_ok":null,"activated_at":1759000000,
+    "retires_at":1759946800,"state":"retiring"},
+   {"gen":1,"key_id":"03ab77e1","vouched_by":0,"vouch_ok":true,"activated_at":1759900000,
+    "retires_at":null,"state":"active"}],
  "jwt_seed":{"present":true},
- "node_admin_tokens":[{"node":"n1","present":true}],
- "block_secrets":[{"block":"b1","epochs":[8,9,10],"valid_until":1767000000}],
+ "node_admin_tokens":[{"node":"n1","present":true,"pending":false}],
+ "node_trust":[{"node":"n1","mode":"anchored","trusted":[0,1],"newest":1,"refused":[],"error":null}],
+ "block_secrets":[{"block":"b1","epochs":[8,9,10],"generations":[0,1],"valid_until":1767000000}],
  "issuer_keys":[{"tier":"100GB","year":2026}],
  "issuer_year":2026,"issuer_year_complete":true,
  "access_keys":{"active":1,"expiring_14d":[{"id":"AZLL...","bucket":"d-x","expires_at":1760000000}]},
@@ -435,6 +441,25 @@ The age and presence of everything azctl can rotate or must renew - never a valu
 ```
 
 - `rotated_at`: the last `secrets rotate token-master` in `rollout_log`, null when never.
+- `token_master.generation`: the generation of the keychain's master (null when there is none);
+  `pending`: an unfinished rotation left the next master in the keychain (`<env>/token-master-next`;
+  the next `secrets rotate token-master` finishes it).
+- `generations`: `master_generations` (PLAN.md §4.9), oldest first. `key_id`: the first 8 hex
+  characters of SHA-256 of the generation's public key. `vouch_ok`: null for the root, else whether
+  the vouch verifies under the previous generation's key. `retires_at`: the next generation's
+  activation + 13 h (the nodes' default overlap), null for the newest. `state`: `active` (the
+  newest trusted) | `retiring` (superseded, inside the overlap) | `retired` | `refused` (a vouch that
+  does not verify, or one not made by the newest trusted generation: the chain from the oldest
+  generation, as a node trusting on first use sees it, does not reach the key).
+- `node_admin_tokens[].pending`: an unfinished admin-token rotation left a second token for the node
+  in the keychain (the next `secrets rotate node-admin` finds out which one the node takes).
+- `node_trust`: each node's `/admin/status` `master_trust`: `mode` `legacy` (no generation known: a
+  database from before) | `tofu` (trusts what it saw first) | `pinned` (its pinned file) |
+  `anchored` (node.toml `master_keys`); `trusted` the generations it accepts now; `refused`
+  `[{"gen","why"}]`; `error` when the node did not answer (then the rest is empty); `mode` null and
+  no `error`: a release from before generations.
+- `block_secrets[].epochs`: epoch numbers (the generation stripped from the word);
+  `generations`: the generations with sealed rows for the block.
 - `issuer_keys`: the tiers and years Turso holds public issuer keys for; `issuer_year_complete` says
   whether every tier has one for the current UTC year.
 - `repo` / `repo_files`: the secrets repo (null and `repo_error` when none is configured, as in dev).
@@ -481,6 +506,83 @@ Fails with `not_configured` when there is no secrets repo.
  "vouchers":[{"code_hash":"9f2c...","tier":"1TB","months":1,"value_cents":0,"channel":"cash","redeemed":false,"voided":false}],
  "summary":{"issued":2,"redeemed":0,"voided":0}}
 ```
+
+### `payments list [--all] [--kind <kind>] [--days 90]`
+
+Payment events (PLAN.md §18.10): by default the reversals (`sepa_return`, `chargeback`, `refund`) of
+the last `days` days, open ones first, then newest first; `--all` every kind (`paid`, `declined`
+too); `--kind` one kind. Never a drive: payer and drive are unlinkable (D37).
+
+```json
+{"contract":1,"command":"payments list","env":"dev","at":1759900000,"all":false,"kind":null,"days":90,
+ "events":[{"id":7,"at":1759800000,"checkout_id":"ck_x","kind":"chargeback","amount_cents":499,
+   "vat_country":"DE","provider_ref":"PM123","reason":null,"action":null,"open":true,
+   "tier":"1TB","method":"sepa","mandate_ref":"MD1","checkout_status":"reversed"}],
+ "summary":{"open":1,"reversals":2,"reversed_cents":998}}
+```
+
+- `open`: a reversal whose `action` is still empty (nobody accepted it or stopped its mandate).
+- `tier`, `method`, `mandate_ref`, `checkout_status`: from the checkout; null when it is gone.
+- `summary`: over the listed window: open reversals, reversals, their amount.
+
+### `payments show <id>`
+
+```json
+{"contract":1,"command":"payments show","env":"dev","at":1759900000,
+ "event":{"id":7,"at":1759800000,"checkout_id":"ck_x","kind":"chargeback","amount_cents":499,
+   "vat_country":"DE","provider_ref":"PM123","reason":null,"action":null,"open":true,
+   "tier":"1TB","method":"sepa","mandate_ref":"MD1","checkout_status":"reversed"},
+ "checkout":{"id":"ck_x","tier":"1TB","method":"sepa","months":1,"amount_cents":499,"vat_country":"DE",
+   "status":"reversed","created_at":1759000000,"approved_at":1759000100,"tokens_issued":1,
+   "mandate_ref":"MD1","provider_ref":null},
+ "checkout_events":[{"id":3,"at":1759000100,"kind":"paid","amount_cents":499,"action":null}],
+ "mandate":{"ref":"MD1","checkouts":3,"reversals":2,"stopped":false},
+ "actions":["accept","stop-mandate"],
+ "notes":["Payer and drive are unlinkable (D37): ..."]}
+```
+
+- `checkout` is null when the checkout is gone; `mandate` is null when the provider reported none.
+- `actions`: what applies now - `accept` (an open reversal), `stop-mandate` (a mandate not stopped).
+- `notes`: the plan's rules for the operator, as sentences (the GUI shows them).
+
+### `authority list [--all]`
+
+Authority requests (PLAN.md §18.10): the open ones (deadline first, then oldest first); `--all` the
+answered ones too (newest first after the open ones).
+
+```json
+{"contract":1,"command":"authority list","env":"dev","at":1759900000,"all":false,
+ "requests":[{"id":1,"received_at":1759800000,"authority":"LKA Berlin","legal_basis":"§ 100j StPO",
+   "scope":"d_x","deadline":1760000000,"gag_order":true,"decision":null,"provided":null,
+   "responded_at":null,"notes":null,"status":"open","days_left":3}],
+ "summary":{"open":1,"overdue":0,"answered":0}}
+```
+
+- `status`: `open` | `overdue` (open and past its deadline) | `answered` (`responded_at` set).
+- `days_left`: whole days until the deadline (negative when overdue); null without a deadline or
+  once answered.
+- `summary`: every request, listed or not (disjoint: an overdue request is not counted as open).
+
+### `authority show <id>`
+
+```json
+{"contract":1,"command":"authority show","env":"dev","at":1759900000,
+ "request":{"id":1,"received_at":1759800000,"authority":"LKA Berlin","legal_basis":"§ 100j StPO",
+   "scope":"d_x","deadline":1760000000,"gag_order":true,"decision":null,"provided":null,
+   "responded_at":null,"notes":null,"status":"open","days_left":3},
+ "holdings":[{"id":"d_x","kind":"drive","exists":true,
+   "facts":{"bucket":"d-x","tier":"1TB","status":"active","created_at":1759000000,
+     "period_until":1761600000,"members":2}}],
+ "notes":["Hand over only what exists (§18.2): ..."]}
+```
+
+- `holdings`: every id in the scope (words split at spaces and commas): `kind` `drive` (`d_...`) |
+  `bucket` (`d-...`) | `link` (a public link id) | `unknown` (no link of that id either); `facts`
+  null when nothing exists, else for a drive `{"bucket","tier","status","created_at","period_until",
+  "members"}`, a bucket `{"block_id","quota_bytes","read_only","retention_days","created_at",
+  "deleted_at"}`, a link `{"bucket","object_key","created_at","expires_at","downloads","revoked_at"}`.
+- `notes`: the plan's legal notes (hand over only what exists; the gag order; no early purge;
+  overdue; not legal advice).
 
 ### `config show`
 
@@ -555,7 +657,12 @@ Each answers with the action document; `details` and `result` per command:
 | `rollback <version> [--block b]` | `{"version","nodes":[{"block","node","from"}]}` | `{"set":[{"block","node"}]}` |
 | `disk evacuate <node> <disk>` | `{"node","disk","pieces_move_to":[disk labels]}` | `{"reply"}` |
 | `disk rebalance <node>` | `{"node"}` | `{"reply"}` |
-| `secrets rotate token-master` | `{"name","blocks":[..],"epochs":[..],"token_server":"restart (dev)" or "push (secrets push token-server)"}` | `{"blocks":[{"block","epochs":[..]}]}` |
+| `secrets rotate token-master` | `{"name","blocks":[..],"epochs":[..],"generation":{"from","to"},"overlap_secs","access_keys":n,"token_server":"restart (dev)" or "push (secrets push token-server)"}`; finishing an interrupted rotation (its generation is active in Turso, the keychain lags): `"resumed":true`, `"token_server":"unchanged"` | `{"blocks":[{"block","epochs":[..]}],"generation","activated_at","old_generation_until","access_keys_resigned","token_server":"restarted" or "pushed" or "none (dev up --no-token)"}`; resumed: `{"generation","resumed":true}` |
+| `secrets rotate node-admin <node>` / `--all` | `{"name":"node-admin","nodes":[{"node","admin_url","token":"present" or "missing","pending":bool}]}` | `{"nodes":[{"node","rotated":bool,"verified":bool,"error"}]}`; a node not rotated is a finding (exit 1) |
+| `secrets anchor [<node>]` / `--all` | `{"generation","key_id","nodes":[{"node","admin_url","token"}]}` | `{"nodes":[{"node","anchored":bool,"error"}]}`; a node not anchored is a finding (exit 1) |
+| `payments accept <id> [--note ..]` | `{"id","checkout_id","kind","amount_cents","action"}` | `{"action"}` |
+| `payments stop-mandate <id>` | `{"id","checkout_id","mandate_ref","checkouts":n,"tokens_issued":n}` | `{"action","mandate_ref"}` |
+| `authority respond <id> --decision .. --provided .. [--notes ..]` | `{"id","authority","decision","provided","gag_order","deadline","overdue"}` | `{"responded_at"}` |
 | `secrets issuer-keys [--year YYYY]` | `{"year","tiers":[..],"new":[ids],"kept":[ids],"store":"secrets repo trial/token-server.issuer_keys" or "dev token server"}` | `{"new":[ids]}` |
 | `revoke <drive> [--member m]` | `{"drive","member","bucket","tier","status","members":[..]}` | `{"revoked":true}` |
 | `link block <link-id> [--reason ..] [--report N]` | `{"link_id","bucket","object_key","reason","report"}` | `{"blocked":true}` |
@@ -564,10 +671,12 @@ Each answers with the action document; `details` and `result` per command:
 | `lb sync` | `{}` | `{"creates":[..],"updates":[..],"deletes":[..]}` |
 | `dns rdns` | `{"records":[{"ip","ptr"}]}` | `{"set":n}` |
 
-Two commands change something small and need no confirmation; they answer with an action document
+Three commands change something small and need no confirmation; they answer with an action document
 with `done` true at once: `reports add --url .. --reason .. --category .. [--reporter-name ..]
-[--reporter-email ..]` (a notice received by mail; `result`: `{"id"}`) and `disk rescan <node>`
-(`result`: `{"added":[labels]}`).
+[--reporter-email ..]` (a notice received by mail; `result`: `{"id"}`), `authority add --authority ..
+--legal-basis .. --scope .. [--deadline YYYY-MM-DD] [--gag-order] [--notes ..] [--received
+YYYY-MM-DD]` (a request received by letter; `--dry-run` plans it; `details`: the fields, `result`:
+`{"id"}`) and `disk rescan <node>` (`result`: `{"added":[labels]}`).
 
 A plan reads but never writes: Turso is read, a provider's GET calls go to the provider (or the
 stand-in `AZLIN_PROVIDER_API`, or the recorded fixtures in dev), its POST / PUT / DELETE calls are

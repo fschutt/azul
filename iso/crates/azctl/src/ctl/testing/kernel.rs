@@ -80,6 +80,7 @@ fn throwaway_node_toml(dir: &std::path::Path) -> anyhow::Result<(PathBuf, String
         control_token: String::new(),
         control_url: None,
         admin_token_sha256: Some(azinit::util::sha256_hex(admin_token.as_bytes())),
+        master_keys: vec![],
         net: vec![azlin_proto::node_toml::Net {
             iface: "eth0".into(),
             dhcp: true,
