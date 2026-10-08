@@ -578,6 +578,17 @@ pub mod rows {
         }
     }
 
+    /// A `master_generations` row (§4.9 "Generations").
+    pub fn row_generation(r: Row<'_>) -> crate::master::GenerationRow {
+        crate::master::GenerationRow {
+            gen: r.i64("gen") as u32,
+            pubkey: r.str("pubkey"),
+            vouched_by: r.opt_i64("vouched_by").map(|v| v as u32),
+            vouch: r.opt_str("vouch"),
+            activated_at: r.i64("activated_at"),
+        }
+    }
+
     pub fn row_status(r: Row<'_>) -> NodeStatus {
         NodeStatus {
             node_id: r.i64("node_id"),

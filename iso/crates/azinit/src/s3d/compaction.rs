@@ -79,7 +79,8 @@ async fn put_archive(node: &Node, bucket: &str, key: &str, body: Vec<u8>) -> Res
         Perms::Rw,
         None,
         Some("leader".into()),
-    );
+    )
+    .with_gen(es.gen());
     let c = creds::issue(&es.secret, &principal);
     let client = S3Client::new(&node.public_url(), bucket, &c);
     let req = client.put_object(t, key, body, "application/x-ndjson", vec![]);
@@ -109,7 +110,8 @@ async fn delete_archive(node: &Node, bucket: &str, key: &str) -> Result<(), Stri
         Perms::Rw,
         None,
         Some("leader".into()),
-    );
+    )
+    .with_gen(es.gen());
     let c = creds::issue(&es.secret, &principal);
     let client = S3Client::new(&node.public_url(), bucket, &c);
     let (status, _, _) =

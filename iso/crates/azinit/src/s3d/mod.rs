@@ -69,6 +69,8 @@ pub enum NodeError {
 
 pub struct Node {
     pub cfg: NodeToml,
+    /// The admin token, rotated through `/admin/admin-token` (§7.2).
+    pub admin: admin::AdminToken,
     pub node_id: u64,
     pub name: String,
     pub release: String,
@@ -768,14 +770,20 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     }
     let poll = Duration::from_secs(cfg.dev.poll_interval_secs.unwrap_or(10));
     let max_age = cfg.dev.cache_max_age_secs.unwrap_or(24 * 3600) as i64;
-    let control = Arc::new(Control::new(
+    // the token-master trust (§4.9): node.toml's anchors, else the pinned file on the first disk
+    let anchors = trust_anchors(&cfg.master_keys);
+    let pins = Some(dirs[0].join(control::PINS_FILE));
+    let overlap = generation_overlap(cfg.dev.generation_overlap_secs);
+    let control = Control::new(
         node_id as i64,
         client,
         Some(dirs[0].join("control-cache.json")),
         azlin_proto::keys::BoxKey(cfg.seed.box_secret()),
         poll,
         max_age,
-    ));
+    )
+    .with_trust(anchors, pins, overlap);
+    let control = Arc::new(control);
     control.start().await;
     // the admin port answers 503 "waiting for the control plane" meanwhile, so a booted node is visible
     let bind_ip = cfg.bind.clone().unwrap_or_else(|| "0.0.0.0".into());
@@ -836,7 +844,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     .await
     .map_err(|e| anyhow::anyhow!("raft: {e}"))?;
 
+    let admin_hash = cfg.admin_token_sha256.clone();
+    let admin = admin::AdminToken::new(admin_hash, persist_target(&a.node_toml));
     let node = Arc::new(Node {
+        admin,
         node_id,
         name: name.clone(),
         release,
@@ -885,6 +896,39 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(remote::reconcile_loop(node.clone()));
     tokio::spawn(upgrade::run(node.clone()));
     Ok(node)
+}
+
+/// node.toml's `master_keys` (§4.9); an entry that does not parse is logged and skipped.
+fn trust_anchors(keys: &[String]) -> Vec<azlin_proto::master::Pin> {
+    let mut anchors = Vec::new();
+    for k in keys {
+        match azlin_proto::master::Pin::parse_anchor(k) {
+            Ok(p) => anchors.push(p),
+            Err(e) => log::error!(target: "azlin::master_trust", "node.toml master_keys {k}: {e}"),
+        }
+    }
+    anchors
+}
+
+/// The overlap of token-master generations: node.toml's `[dev]` setting (the tests shorten it), never
+/// below the default in a release build.
+fn generation_overlap(configured: Option<i64>) -> i64 {
+    let default = azlin_proto::master::DEFAULT_OVERLAP_SECS;
+    match configured {
+        Some(secs) if cfg!(feature = "dev") => secs.max(0),
+        Some(secs) => secs.max(default),
+        None => default,
+    }
+}
+
+/// Where a change of node.toml goes (§4.8): under the image's init a request to init, as a plain
+/// process the `--node-toml` file itself.
+fn persist_target(node_toml: &std::path::Path) -> admin::Persist {
+    if upgrade::under_init() {
+        admin::Persist::Init(PathBuf::from(admin::CONFIG_DIR))
+    } else {
+        admin::Persist::File(node_toml.to_path_buf())
+    }
 }
 
 fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {

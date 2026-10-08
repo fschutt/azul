@@ -83,7 +83,8 @@ fn target(node: &Node) -> Option<(String, String, S3Client)> {
                 Perms::Rw,
                 None,
                 Some("leader".into()),
-            );
+            )
+            .with_gen(es.gen());
             let c = creds::issue(&es.secret, &p);
             Some((
                 node.public_url(),

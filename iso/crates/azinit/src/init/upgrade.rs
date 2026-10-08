@@ -41,7 +41,8 @@ fn esp() -> Option<PathBuf> {
     p.is_dir().then_some(p)
 }
 
-fn remount(rw: bool) -> std::io::Result<()> {
+/// The mounted ESP read-write (`true`) or read-only again (`false`).
+pub(crate) fn remount(rw: bool) -> std::io::Result<()> {
     let flags = libc::MS_REMOUNT | libc::MS_NOATIME | if rw { 0 } else { libc::MS_RDONLY };
     sys::mount("", ESP_MOUNT, "", flags, "")
 }

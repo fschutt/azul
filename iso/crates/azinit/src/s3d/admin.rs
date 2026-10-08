@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::Duration;
 
+use azlin_proto::node_toml::set_key;
 use serde::{Deserialize, Serialize};
 
 /// Where `s3d` asks `init` to change node.toml (the image; process mode has no init).
@@ -39,7 +40,16 @@ pub struct ConfigRequest {
 impl ConfigRequest {
     /// `text` (a node.toml) with the request's keys set; every other key kept.
     pub fn apply(&self, text: &str) -> Result<String, String> {
-        todo!("ConfigRequest::apply({})", text.len())
+        let mut out = text.to_string();
+        if let Some(h) = &self.admin_token_sha256 {
+            let value = toml::Value::String(h.to_ascii_lowercase());
+            out = set_key(&out, "admin_token_sha256", value)?;
+        }
+        if let Some(keys) = &self.master_keys {
+            let values = keys.iter().map(|k| toml::Value::String(k.clone()));
+            out = set_key(&out, "master_keys", toml::Value::Array(values.collect()))?;
+        }
+        Ok(out)
     }
 }
 
@@ -67,23 +77,117 @@ pub enum Persist {
 
 /// A 64-character hex SHA-256.
 pub fn valid_sha256_hex(s: &str) -> bool {
-    todo!("valid_sha256_hex({})", s.len())
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A fresh request id.
+pub fn request_id() -> String {
+    azlin_proto::random_id("r")
+}
+
+/// Writes `text` to `path` through a temporary file next to it.
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("toml.new");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Every target with `req` applied: all texts are made before the first is written.
+fn apply_all(targets: &[PathBuf], req: &ConfigRequest) -> Result<usize, String> {
+    let mut texts = Vec::new();
+    for t in targets {
+        let text = std::fs::read_to_string(t).map_err(|e| format!("{}: {e}", t.display()))?;
+        texts.push((t, req.apply(&text)?));
+    }
+    if texts.is_empty() {
+        return Err("no node.toml to change".into());
+    }
+    for (t, text) in &texts {
+        write_atomic(t, text).map_err(|e| format!("{}: {e}", t.display()))?;
+    }
+    Ok(texts.len())
 }
 
 /// Persists `req` where node.toml lives; returns once it is written (or why not).
 pub async fn persist(target: &Persist, req: &ConfigRequest) -> Result<(), AdminError> {
-    todo!("persist({target:?}, {})", req.id)
+    match target {
+        Persist::File(path) => apply_all(std::slice::from_ref(path), req)
+            .map(|_| ())
+            .map_err(AdminError::CannotPersist),
+        Persist::Init(dir) => ask_init(dir, req).await,
+        Persist::Nowhere(why) => Err(AdminError::CannotPersist(why.clone())),
+    }
+}
+
+/// Leaves `req` for init and waits for its answer.
+async fn ask_init(dir: &Path, req: &ConfigRequest) -> Result<(), AdminError> {
+    let cannot = AdminError::CannotPersist;
+    let body = serde_json::to_vec(req).map_err(|e| cannot(e.to_string()))?;
+    let tmp = dir.join(format!("{}.tmp", req.id));
+    let file = dir.join(format!("{}.json", req.id));
+    std::fs::write(&tmp, body)
+        .and_then(|_| std::fs::rename(&tmp, &file))
+        .map_err(|e| cannot(format!("{}: {e}", file.display())))?;
+    let done = dir.join(format!("{}.done", req.id));
+    let failed = dir.join(format!("{}.failed", req.id));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(INIT_ANSWER_SECS);
+    loop {
+        if done.exists() {
+            let _ = std::fs::remove_file(&done);
+            return Ok(());
+        }
+        if failed.exists() {
+            let why = std::fs::read_to_string(&failed).unwrap_or_default();
+            let _ = std::fs::remove_file(&failed);
+            return Err(cannot(why.trim().to_string()));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            // take the request back so a late init does not apply it
+            let taken = std::fs::remove_file(&file).is_ok();
+            return Err(cannot(if taken {
+                "init did not answer".to_string()
+            } else {
+                "init did not answer in time; it may have written node.toml".to_string()
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 /// `init`'s side: answers every request in `dir` by rewriting each of `targets` (the ESPs' node.toml
 /// and `/run/azlin/node.toml`), or, with `refuse`, by refusing all of them. Returns how many requests
 /// it answered.
 pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) -> usize {
-    todo!(
-        "answer_requests({}, {}, {refuse:?})",
-        dir.display(),
-        targets.len()
-    )
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut requests: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    requests.sort();
+    for path in &requests {
+        let id = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let outcome = match (refuse, std::fs::read(path)) {
+            (Some(why), _) => Err(why.to_string()),
+            (None, Err(e)) => Err(e.to_string()),
+            (None, Ok(bytes)) => match serde_json::from_slice::<ConfigRequest>(&bytes) {
+                Ok(req) => apply_all(targets, &req),
+                Err(e) => Err(format!("not a request: {e}")),
+            },
+        };
+        let _ = std::fs::remove_file(path);
+        let (name, body) = match outcome {
+            Ok(n) => (format!("{id}.done"), format!("{n} file(s)")),
+            Err(why) => (format!("{id}.failed"), why),
+        };
+        let _ = std::fs::write(dir.join(name), body);
+    }
+    requests.len()
 }
 
 /// The admin token's hash, and how a new one is persisted.
@@ -104,25 +208,44 @@ impl AdminToken {
 
     /// Whether a token is configured (none: every admin request passes, as before).
     pub fn configured(&self) -> bool {
-        todo!("AdminToken::configured")
+        self.current().is_some()
+    }
+
+    fn current(&self) -> Option<String> {
+        let held = self.sha256.read().unwrap_or_else(|p| p.into_inner());
+        held.clone()
     }
 
     /// Whether `bearer` is the admin token (constant time); every request when none is configured.
     pub fn allows(&self, bearer: Option<&str>) -> bool {
-        todo!("AdminToken::allows({})", bearer.is_some())
+        let Some(want) = self.current() else {
+            return true;
+        };
+        let Some(got) = bearer else {
+            return false;
+        };
+        let got = crate::util::sha256_hex(got.as_bytes());
+        azlin_proto::ct_eq(got.as_bytes(), want.as_bytes())
     }
 
     /// Makes `new_sha256` the admin token's hash: persisted first, in effect only then. On any error
     /// the current token stays.
     pub async fn rotate(&self, new_sha256: &str) -> Result<(), AdminError> {
         let _one_at_a_time = self.rotating.lock().await;
-        todo!("AdminToken::rotate({})", new_sha256.len())
+        let new = new_sha256.trim().to_ascii_lowercase();
+        if !valid_sha256_hex(&new) {
+            let why = "sha256: the new token's SHA-256, 64 hex characters";
+            return Err(AdminError::BadRequest(why.into()));
+        }
+        let req = ConfigRequest {
+            id: request_id(),
+            admin_token_sha256: Some(new.clone()),
+            master_keys: None,
+        };
+        persist(&self.persist, &req).await?;
+        *self.sha256.write().unwrap_or_else(|p| p.into_inner()) = Some(new);
+        Ok(())
     }
-}
-
-#[allow(dead_code)]
-fn sleep_step() -> Duration {
-    Duration::from_millis(200)
 }
 
 #[cfg(test)]

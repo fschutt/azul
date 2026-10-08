@@ -29,26 +29,36 @@ pub struct Caller {
     pub perms: Perms,
 }
 
+/// The secret of a key ID's epoch word. A word of a generation newer than every trusted one is a
+/// rotation this node has not polled yet: it polls once first (§4.9 "Generations").
+async fn epoch_secret_for(node: &Node, word: u32) -> Option<[u8; 32]> {
+    let st = node.control.get();
+    if let Some(s) = st.epoch_secret(word, now()) {
+        return Some(s.secret);
+    }
+    if !st.unknown_generation(word) {
+        return None;
+    }
+    node.control.refresh_now().await;
+    let st = node.control.get();
+    st.epoch_secret(word, now()).map(|s| s.secret)
+}
+
 #[async_trait::async_trait]
 impl S3Auth for Auth {
     async fn get_secret_key(&self, access_key: &str) -> S3Result<SecretKey> {
-        let st = self.node.control.get();
         if access_key.starts_with(TEMP_PREFIX) {
             let (_, epoch, _) = creds::parse_access_key_id(access_key)
                 .map_err(|_| S3Error::new(S3ErrorCode::InvalidAccessKeyId))?;
-            let secret = st.epoch_secret(epoch, now()).ok_or_else(|| {
+            let secret = epoch_secret_for(&self.node, epoch).await.ok_or_else(|| {
                 S3Error::with_message(S3ErrorCode::InvalidAccessKeyId, "unknown or expired epoch")
             })?;
-            return Ok(SecretKey::from(creds::secret_for(
-                &secret.secret,
-                access_key,
-            )));
+            return Ok(SecretKey::from(creds::secret_for(&secret, access_key)));
         }
         if access_key.starts_with(LONG_LIVED_PREFIX) {
-            if let Some((secret, row)) = st.access_keys.get(access_key) {
-                if row.revoked_at.is_none() && row.expires_at > now() {
-                    return Ok(SecretKey::from(secret.as_str()));
-                }
+            let st = self.node.control.get();
+            if let Some((secret, _)) = st.access_key(access_key, now()) {
+                return Ok(SecretKey::from(secret));
             }
         }
         Err(S3Error::new(S3ErrorCode::InvalidAccessKeyId))
@@ -131,6 +141,12 @@ impl S3Access for Auth {
                 &rid,
             ));
         };
+        if creds.access_key.starts_with(TEMP_PREFIX) {
+            if let Ok((_, word, _)) = creds::parse_access_key_id(&creds.access_key) {
+                // a rotation this node has not polled yet: poll before judging (§4.9)
+                let _ = epoch_secret_for(&node, word).await;
+            }
+        }
         let st = node.control.get();
         let t = now();
         let caller = if creds.access_key.starts_with(TEMP_PREFIX) {
@@ -176,7 +192,7 @@ impl S3Access for Auth {
                 principal: Some(principal),
             }
         } else {
-            let (_, row) = st.access_keys.get(&creds.access_key).ok_or_else(|| {
+            let (_, row) = st.access_key(&creds.access_key, t).ok_or_else(|| {
                 errors::plain(S3ErrorCode::InvalidAccessKeyId, "unknown key", &rid)
             })?;
             Caller {

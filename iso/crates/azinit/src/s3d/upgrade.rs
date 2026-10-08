@@ -53,7 +53,8 @@ pub fn image_target() -> Option<String> {
     cmdline_value("azlin.target")
 }
 
-fn under_init() -> bool {
+/// Whether s3d runs under the image's init (PID 1) rather than as a plain process.
+pub(crate) fn under_init() -> bool {
     #[cfg(unix)]
     {
         std::os::unix::process::parent_id() == 1

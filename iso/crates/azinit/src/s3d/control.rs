@@ -3,16 +3,18 @@
 //! down. Writes are refused once the cache is older than 24 h (configurable).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use azlin_proto::args;
 use azlin_proto::control::*;
-use azlin_proto::creds::EpochSecret;
+use azlin_proto::creds::{self, EpochSecret};
 use azlin_proto::hrana::HranaError;
-use azlin_proto::keys::BoxKey;
-use azlin_proto::master::{self, Pin, Trust};
+use azlin_proto::keys::{ed, BoxKey};
+use azlin_proto::master::{self, AccessKeyFields, Pin, Trust};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::util::http::ControlClient;
 use crate::util::now;
@@ -22,8 +24,9 @@ pub struct Unsealed {
     pub snap: ControlSnapshot,
     pub block_key: Option<BoxKey>,
     pub epoch_secrets: Vec<EpochSecret>,
-    /// Long-lived access keys: id -> (secret, row).
-    pub access_keys: HashMap<String, (String, AccessKey)>,
+    /// Long-lived access keys: id -> (secret, row, the generation that signed the row; none while
+    /// no generation is known).
+    pub access_keys: HashMap<String, (String, AccessKey, Option<u32>)>,
     /// Which slot this node holds, from its `nodes` row.
     pub my_slot: Option<u32>,
     pub my_node: Option<Node>,
@@ -40,15 +43,25 @@ impl Unsealed {
     pub fn bucket(&self, name: &str) -> Option<&Bucket> {
         self.snap.bucket(name)
     }
-    pub fn epoch_secret(&self, epoch: u32, at: i64) -> Option<&EpochSecret> {
-        azlin_proto::creds::find_epoch(&self.epoch_secrets, epoch, at)
+    /// Whether credentials of generation `gen` count at `at`: trusted and not retired (every
+    /// generation while none is known).
+    fn generation_live(&self, gen: u32, at: i64) -> bool {
+        self.trust.is_legacy() || self.trust.accepts(gen, at, self.overlap)
     }
-    /// The newest epoch valid now (the one new credentials are issued under).
+    /// The secret of a key ID's epoch word, valid at `at` and of a live generation.
+    pub fn epoch_secret(&self, epoch: u32, at: i64) -> Option<&EpochSecret> {
+        let es = creds::find_epoch(&self.epoch_secrets, epoch, at)?;
+        self.generation_live(es.gen(), at).then_some(es)
+    }
+    /// The secret the node's own credentials use (archives, cold export): the current epoch in the
+    /// newest live generation (X28: not the next epoch during its 7-day lead).
     pub fn current_epoch_secret(&self, at: i64) -> Option<&EpochSecret> {
+        let epoch = creds::epoch_of(at);
         self.epoch_secrets
             .iter()
-            .filter(|e| e.not_before <= at && at < e.not_after)
-            .max_by_key(|e| e.epoch)
+            .filter(|e| e.epoch_number() == epoch && e.not_before <= at && at < e.not_after)
+            .filter(|e| self.generation_live(e.gen(), at))
+            .max_by_key(|e| e.gen())
     }
     pub fn peers(&self) -> Vec<Node> {
         let me = self.my_node.as_ref().map(|n| n.id);
@@ -72,13 +85,21 @@ impl Unsealed {
     /// A long-lived key's secret and row: unrevoked, unexpired, and signed by a generation that is
     /// still accepted at `at` (any key while no generation is known).
     pub fn access_key(&self, id: &str, at: i64) -> Option<(&str, &AccessKey)> {
-        todo!("Unsealed::access_key({id}, {at})")
+        let (secret, row, signer) = self.access_keys.get(id)?;
+        if row.revoked_at.is_some() || row.expires_at <= at {
+            return None;
+        }
+        let live = match signer {
+            Some(gen) => self.trust.accepts(*gen, at, self.overlap),
+            None => self.trust.is_legacy(),
+        };
+        live.then_some((secret.as_str(), row))
     }
 
     /// A key ID names a generation newer than every trusted one: a rotation this node has not
     /// polled yet (§4.9: it re-polls at once).
     pub fn unknown_generation(&self, word: u32) -> bool {
-        todo!("Unsealed::unknown_generation({word})")
+        creds::word_gen(word) > self.trust.newest().unwrap_or(0)
     }
 }
 
@@ -105,6 +126,46 @@ impl Default for TrustConfig {
 
 /// The pinned file's name, next to `control-cache.json` on the first data disk.
 pub const PINS_FILE: &str = "master-trust.json";
+
+/// The pinned file: the generations trusted on first use and after (only without anchors).
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PinsFile {
+    v: u32,
+    pins: Vec<Pin>,
+}
+
+fn load_pins(p: &Path) -> Vec<Pin> {
+    let Ok(bytes) = std::fs::read(p) else {
+        return Vec::new();
+    };
+    match serde_json::from_slice::<PinsFile>(&bytes) {
+        Ok(f) => f.pins,
+        Err(e) => {
+            log::warn!(target: "azlin::master_trust", "{}: unreadable ({e}); trusting on first use again", p.display());
+            Vec::new()
+        }
+    }
+}
+
+fn save_pins(p: &Path, pins: &[Pin]) {
+    let file = PinsFile {
+        v: 1,
+        pins: pins.to_vec(),
+    };
+    let tmp = p.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(&file).expect("pins serialize");
+    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, p)) {
+        log::warn!(target: "azlin::master_trust", "{}: {e}", p.display());
+    }
+}
+
+/// The trusted generation whose key signed a long-lived key's row.
+fn signer_of(trust: &Trust, row: &AccessKeyFields<'_>, sig: Option<&str>) -> Option<u32> {
+    let sig = sig?;
+    let msg = master::access_key_message(row);
+    let signed = |p: &&Pin| ed::verify_b64(&p.pubkey, &msg, sig).is_ok();
+    trust.trusted.iter().find(signed).map(|p| p.gen)
+}
 
 #[derive(Debug, Clone)]
 pub struct ReleaseRow {
@@ -180,21 +241,65 @@ impl Control {
     /// The node's trust in the token-master generations: node.toml's anchors, the pinned file, the
     /// overlap (§4.9).
     pub fn with_trust(self, anchors: Vec<Pin>, pins_path: Option<PathBuf>, overlap: i64) -> Self {
-        todo!(
-            "Control::with_trust({}, {pins_path:?}, {overlap})",
-            anchors.len()
-        )
+        *self.trust_cfg.write().expect("lock") = TrustConfig {
+            anchors,
+            pins_path,
+            overlap,
+        };
+        self
     }
 
     /// `POST /admin/master-keys`: these anchors from now on; the pinned file goes (anchors start
     /// the chain), and the current snapshot is judged again.
     pub fn set_anchors(&self, anchors: Vec<Pin>) {
-        todo!("Control::set_anchors({})", anchors.len())
+        let pins = {
+            let mut cfg = self.trust_cfg.write().expect("lock");
+            cfg.anchors = anchors;
+            cfg.pins_path.clone()
+        };
+        if let Some(p) = pins {
+            let _ = std::fs::remove_file(p);
+        }
+        let snap = self.get().snap.clone();
+        self.install(snap);
     }
 
     /// What `/admin/status` says about the token-master trust (`master_trust`).
     pub fn trust_json(&self) -> serde_json::Value {
-        todo!("Control::trust_json")
+        let st = self.get();
+        let t = &st.trust;
+        let keys: Vec<serde_json::Value> = t
+            .trusted
+            .iter()
+            .map(|p| {
+                json!({
+                    "gen": p.gen,
+                    "key_id": master::key_id(&p.pubkey),
+                    "activated_at": p.activated_at,
+                    "retires_at": t.retires_at(p.gen, st.overlap),
+                })
+            })
+            .collect();
+        let trusted: Vec<u32> = t.trusted.iter().map(|p| p.gen).collect();
+        json!({
+            "mode": t.mode,
+            "trusted": trusted,
+            "newest": t.newest(),
+            "keys": keys,
+            "refused": t.refused,
+            "overlap_secs": st.overlap,
+        })
+    }
+
+    /// A message for the log (and the node's events) once, not on every poll.
+    fn log_once(&self, msg: String) {
+        let mut seen = self.logged.lock().unwrap_or_else(|p| p.into_inner());
+        if seen.len() > 1000 {
+            seen.clear();
+        }
+        if seen.insert(msg.clone()) {
+            log::warn!(target: "azlin::master_trust", "{msg}");
+        }
     }
 
     /// An out-of-cycle poll (a request for a bucket this node does not know yet: a fresh signup), at most
@@ -304,29 +409,75 @@ impl Control {
                 }
             }
         });
+        // the token-master generations (§4.9): anchors, else the pinned file, then the vouch chain
+        let cfg = self.trust_cfg.read().expect("lock").clone();
+        let pins = match (&cfg.pins_path, cfg.anchors.is_empty()) {
+            (Some(p), true) => load_pins(p),
+            _ => Vec::new(),
+        };
+        let trust = master::evaluate(&cfg.anchors, &pins, &snap.master_generations);
+        if let (Some(p), true) = (&cfg.pins_path, cfg.anchors.is_empty()) {
+            if !trust.is_legacy() && trust.trusted != pins {
+                save_pins(p, &trust.trusted);
+                let gens: Vec<u32> = trust.trusted.iter().map(|p| p.gen).collect();
+                log::warn!(target: "azlin::master_trust", "token-master generations {gens:?} pinned ({:?})", trust.mode);
+            }
+        }
+        for r in &trust.refused {
+            self.log_once(format!("generation {} refused: {}", r.gen, r.why));
+        }
+        let t = now();
         let mut epoch_secrets = Vec::new();
         let mut access_keys = HashMap::new();
         if let Some(bk) = &block_key {
             for s in &snap.block_secrets {
-                match bk.unseal_b64(&s.sealed) {
-                    Ok(b) if b.len() == 32 => epoch_secrets.push(EpochSecret {
-                        epoch: s.epoch as u32,
-                        secret: b.try_into().expect("32"),
-                        not_before: s.not_before,
-                        not_after: s.not_after,
-                    }),
+                let word = s.epoch as u32;
+                let secret: [u8; 32] = match bk.unseal_b64(&s.sealed) {
+                    Ok(b) if b.len() == 32 => b.try_into().expect("32"),
                     _ => {
-                        log::error!(target: "azlin::unseal", "control: block secret epoch {} does not unseal", s.epoch)
+                        self.log_once(format!("block secret word {word} does not unseal"));
+                        continue;
                     }
+                };
+                let sig = s.sig.as_deref();
+                let (nb, na) = (s.not_before, s.not_after);
+                let block = s.block_id as u32;
+                match trust.check_block_secret(block, word, nb, na, &secret, sig, t, cfg.overlap) {
+                    Ok(()) => epoch_secrets.push(EpochSecret {
+                        epoch: word,
+                        secret,
+                        not_before: nb,
+                        not_after: na,
+                    }),
+                    Err(why) => self.log_once(format!(
+                        "block secret of epoch {} generation {} refused: {why}",
+                        creds::word_epoch(word),
+                        creds::word_gen(word)
+                    )),
                 }
             }
             for k in &snap.access_keys {
-                if let Ok(b) = bk.unseal_b64(&k.secret_sealed) {
-                    access_keys.insert(
-                        k.id.clone(),
-                        (String::from_utf8_lossy(&b).to_string(), k.clone()),
-                    );
+                let Ok(b) = bk.unseal_b64(&k.secret_sealed) else {
+                    continue;
+                };
+                let fields = AccessKeyFields {
+                    id: &k.id,
+                    bucket: &k.bucket,
+                    perms: &k.perms,
+                    created_at: k.created_at,
+                    expires_at: k.expires_at,
+                    secret_sealed: &k.secret_sealed,
+                };
+                let signer = signer_of(&trust, &fields, k.sig.as_deref());
+                if !trust.is_legacy() && signer.is_none() {
+                    self.log_once(format!(
+                        "long-lived key {} refused: no trusted generation signed it",
+                        k.id
+                    ));
+                    continue;
                 }
+                let secret = String::from_utf8_lossy(&b).to_string();
+                access_keys.insert(k.id.clone(), (secret, k.clone(), signer));
             }
         }
         let unsealed = Unsealed {
@@ -336,8 +487,8 @@ impl Control {
             block_key,
             epoch_secrets,
             access_keys,
-            trust: master::evaluate(&[], &[], &[]),
-            overlap: master::DEFAULT_OVERLAP_SECS,
+            trust,
+            overlap: cfg.overlap,
         };
         *self.state.write().expect("lock") = Arc::new(unsealed);
     }
@@ -469,6 +620,18 @@ impl Control {
             .iter()
             .map(|r| (r.str("key"), r.str("value")))
             .collect();
+        // the token-master generations on their own: a database without the table (before `schema
+        // apply`) or a failed read keeps what the last poll saw instead of failing the whole poll
+        let gens = c
+            .query("select * from master_generations order by gen", vec![])
+            .await;
+        snap.master_generations = match gens {
+            Ok(rows) => rows.iter().map(rows::row_generation).collect(),
+            Err(e) => {
+                log::debug!("control: master_generations: {e}");
+                self.get().snap.master_generations.clone()
+            }
+        };
         self.save_cache(&snap);
         self.install(snap);
         Ok(())
