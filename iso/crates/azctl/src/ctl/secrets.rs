@@ -438,7 +438,44 @@ pub fn provider(cfg: &CtlConfig, env: &str, file: &str, key: &str) -> Option<Str
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
+
+    /// The `[vars]` names of a Worker's wrangler.toml, and each `[env.<name>]`'s.
+    fn worker_vars(worker: &str) -> (BTreeSet<String>, Vec<(String, BTreeSet<String>)>) {
+        let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let path = iso.join("azworker").join(worker).join("wrangler.toml");
+        let text = std::fs::read_to_string(&path).expect("wrangler.toml");
+        let doc: toml::Table = toml::from_str(&text).expect("TOML");
+        let names = |v: Option<&toml::Value>| -> BTreeSet<String> {
+            v.and_then(toml::Value::as_table)
+                .map(|t| t.keys().cloned().collect())
+                .unwrap_or_default()
+        };
+        let envs: Vec<(String, BTreeSet<String>)> = doc
+            .get("env")
+            .and_then(toml::Value::as_table)
+            .map(|t| {
+                t.iter()
+                    .map(|(name, env)| (name.clone(), names(env.get("vars"))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (names(doc.get("vars")), envs)
+    }
+
+    #[test]
+    fn every_environment_of_the_workers_names_every_var_since_wrangler_does_not_inherit_them() {
+        for worker in ["token", "watcher"] {
+            let (top, envs) = worker_vars(worker);
+            assert!(!top.is_empty(), "{worker}: no [vars]");
+            assert!(!envs.is_empty(), "{worker}: no [env.*]");
+            for (name, vars) in envs {
+                assert_eq!(vars, top, "{worker}: the vars of [env.{name}]");
+            }
+        }
+    }
 
     #[test]
     fn the_token_server_secrets_are_pushed_from_the_folder_that_holds_the_workers_wrangler_toml() {
