@@ -884,7 +884,11 @@ pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
 /// same way as in process mode (a kill is a crash of the whole machine).
 pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     let ndir = PathBuf::from(&nd.dir);
-    let target = super::vm::Target::parse(dev.target.as_deref().unwrap_or("cloud-x86"))?;
+    // the target `up` booted (dev.json); an environment from before that field: the host's own, as `up`
+    let target = match dev.target.as_deref() {
+        Some(t) => super::vm::Target::parse(t)?,
+        None => super::vm::Target::native(),
+    };
     let mut disks = Vec::new();
     for i in 0..dev.disks_per_node.max(1) {
         let img = ndir.join(format!("disk{i}.img"));
