@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::creds::{self, Credentials, Principal};
 use crate::keys::ed;
-use crate::{b64, b64_decode, sha256};
+use crate::{b64, b64_decode, hex, sha256};
 
 /// How long a superseded generation keeps working: the longest credential (12 h: temporary
 /// credentials, access-link credentials and the nodes' own; a presigned URL ends with its credential)
@@ -49,57 +49,89 @@ impl MasterKey {
 
     /// A fresh random master of generation `gen`.
     pub fn generate(gen: u32) -> MasterKey {
-        todo!("MasterKey::generate({gen})")
+        let mut key = [0u8; 32];
+        crate::random_bytes(&mut key);
+        MasterKey { gen, key }
     }
 
     /// One entry: `g<N>:<base64>`, or a bare base64 key (generation 0: the format from before).
     pub fn parse(s: &str) -> Result<MasterKey, String> {
-        todo!("MasterKey::parse({})", s.len())
+        let s = s.trim();
+        let (gen, value) = match split_gen(s) {
+            Some(x) => x,
+            // base64 has no ':', so a ':' means a malformed entry
+            None if s.contains(':') => return Err("a master entry is g<N>:<base64>".into()),
+            None => (0, s),
+        };
+        if gen > creds::MAX_GEN {
+            return Err(format!("generation {gen} is past {}", creds::MAX_GEN));
+        }
+        let key = bytes32(value).ok_or("a master is 32 bytes of base64")?;
+        Ok(MasterKey { gen, key })
     }
 
     /// Entries separated by commas or white space, newest generation first; no two of one generation.
     pub fn parse_list(s: &str) -> Result<Vec<MasterKey>, String> {
-        todo!("MasterKey::parse_list({})", s.len())
+        let mut keys: Vec<MasterKey> = Vec::new();
+        let parts = s.split(|c: char| c == ',' || c.is_whitespace());
+        for part in parts.filter(|p| !p.is_empty()) {
+            let k = MasterKey::parse(part)?;
+            if keys.iter().any(|x| x.gen == k.gen) {
+                return Err(format!("two masters of generation {}", k.gen));
+            }
+            keys.push(k);
+        }
+        if keys.is_empty() {
+            return Err("no token master".into());
+        }
+        keys.sort_by(|a, b| b.gen.cmp(&a.gen));
+        Ok(keys)
     }
 
     /// `g<N>:<base64>`.
     pub fn entry(&self) -> String {
-        todo!("MasterKey::entry")
+        format!("{GEN_TAG}{}:{}", self.gen, b64(&self.key))
     }
 
     /// The entries of `keys`, newest first, comma-separated (what the token server's secret holds).
     pub fn list_string(keys: &[MasterKey]) -> String {
-        todo!("MasterKey::list_string({})", keys.len())
+        let mut sorted: Vec<&MasterKey> = keys.iter().collect();
+        sorted.sort_by(|a, b| b.gen.cmp(&a.gen));
+        let entries: Vec<String> = sorted.iter().map(|k| k.entry()).collect();
+        entries.join(",")
     }
 
     /// The generation's Ed25519 key: `blake3::derive_key("azlin token master signing v1", master)`.
     pub fn signing_key(&self) -> ed25519_dalek::SigningKey {
-        todo!("MasterKey::signing_key")
+        let seed = blake3::derive_key("azlin token master signing v1", &self.key);
+        ed25519_dalek::SigningKey::from_bytes(&seed)
     }
 
     /// The public half of [`MasterKey::signing_key`], base64 (`master_generations.pubkey`).
     pub fn public_b64(&self) -> String {
-        todo!("MasterKey::public_b64")
+        b64(self.signing_key().verifying_key().as_bytes())
     }
 
     /// The anchor of this generation for node.toml's `master_keys`: `g<N>:<base64 public key>`.
     pub fn anchor(&self) -> String {
-        todo!("MasterKey::anchor")
+        format!("{GEN_TAG}{}:{}", self.gen, self.public_b64())
     }
 
     /// The epoch word of `epoch` in this generation.
     pub fn word(&self, epoch: u32) -> u32 {
-        todo!("MasterKey::word({epoch})")
+        creds::epoch_word(epoch, self.gen)
     }
 
     /// The block secret of `(block, epoch)` in this generation: X3's derivation, keyed by the word.
     pub fn block_secret(&self, block_id: u32, epoch: u32) -> [u8; 32] {
-        todo!("MasterKey::block_secret({block_id}, {epoch})")
+        creds::derive_block_secret(&self.key, block_id, self.word(epoch))
     }
 
     /// Credentials for `principal` in this generation (its word carries the generation).
     pub fn issue(&self, principal: Principal) -> Credentials {
-        todo!("MasterKey::issue({})", principal.drive)
+        let p = principal.with_gen(self.gen);
+        let secret = creds::derive_block_secret(&self.key, p.block_id, p.epoch);
+        creds::issue(&secret, &p)
     }
 
     /// The signature of a `block_secrets` row (see [`block_secret_message`]).
@@ -111,12 +143,13 @@ impl MasterKey {
         not_after: i64,
         secret: &[u8; 32],
     ) -> String {
-        todo!("MasterKey::sign_block_secret({block_id}, {word}, {not_before}, {not_after}, {})", secret.len())
+        let msg = block_secret_message(block_id, word, not_before, not_after, secret);
+        ed::sign_b64(&self.signing_key(), &msg)
     }
 
     /// The signature of an `access_keys` row (see [`access_key_message`]).
     pub fn sign_access_key(&self, row: &AccessKeyFields<'_>) -> String {
-        todo!("MasterKey::sign_access_key({})", row.id)
+        ed::sign_b64(&self.signing_key(), &access_key_message(row))
     }
 }
 
@@ -132,6 +165,12 @@ pub struct AccessKeyFields<'a> {
     pub secret_sealed: &'a str,
 }
 
+/// A string with its length in front, so no two field lists sign the same bytes.
+fn push_str(m: &mut Vec<u8>, s: &str) {
+    m.extend_from_slice(&(s.len() as u32).to_be_bytes());
+    m.extend_from_slice(s.as_bytes());
+}
+
 /// What a `block_secrets` row's signature covers: block, word, validity window, SHA-256 of the secret.
 pub fn block_secret_message(
     block_id: u32,
@@ -140,22 +179,44 @@ pub fn block_secret_message(
     not_after: i64,
     secret: &[u8; 32],
 ) -> Vec<u8> {
-    todo!("block_secret_message({block_id}, {word}, {not_before}, {not_after}, {})", secret.len())
+    let mut m = b"azlin-block-secret-row-v1".to_vec();
+    m.extend_from_slice(&block_id.to_be_bytes());
+    m.extend_from_slice(&word.to_be_bytes());
+    m.extend_from_slice(&not_before.to_be_bytes());
+    m.extend_from_slice(&not_after.to_be_bytes());
+    m.extend_from_slice(&sha256(secret));
+    m
 }
 
 /// What an `access_keys` row's signature covers.
 pub fn access_key_message(row: &AccessKeyFields<'_>) -> Vec<u8> {
-    todo!("access_key_message({})", row.id)
+    let mut m = b"azlin-access-key-row-v1".to_vec();
+    push_str(&mut m, row.id);
+    push_str(&mut m, row.bucket);
+    push_str(&mut m, row.perms);
+    m.extend_from_slice(&row.created_at.to_be_bytes());
+    m.extend_from_slice(&row.expires_at.to_be_bytes());
+    m.extend_from_slice(&sha256(row.secret_sealed.as_bytes()));
+    m
 }
 
 /// What a vouch covers: the new generation, its public key, the voucher, the activation time.
 pub fn vouch_message(gen: u32, pubkey_b64: &str, vouched_by: u32, activated_at: i64) -> Vec<u8> {
-    todo!("vouch_message({gen}, {}, {vouched_by}, {activated_at})", pubkey_b64.len())
+    let mut m = b"azlin-master-vouch-v1".to_vec();
+    m.extend_from_slice(&gen.to_be_bytes());
+    push_str(&mut m, pubkey_b64.trim());
+    m.extend_from_slice(&vouched_by.to_be_bytes());
+    m.extend_from_slice(&activated_at.to_be_bytes());
+    m
 }
 
 /// The first 8 hex characters of SHA-256 of a public key (`secrets status`' `key_id`).
 pub fn key_id(pubkey_b64: &str) -> String {
-    todo!("key_id({})", pubkey_b64.len())
+    let raw = match b64_decode(pubkey_b64.trim()) {
+        Some(raw) => raw,
+        None => pubkey_b64.as_bytes().to_vec(),
+    };
+    hex(&sha256(&raw))[..8].to_string()
 }
 
 /// One row of `master_generations`.
@@ -173,17 +234,35 @@ pub struct GenerationRow {
 impl GenerationRow {
     /// The root: the first generation `ctl` publishes, vouched for by nobody.
     pub fn root(master: &MasterKey, activated_at: i64) -> GenerationRow {
-        todo!("GenerationRow::root({}, {activated_at})", master.gen)
+        GenerationRow {
+            gen: master.gen,
+            pubkey: master.public_b64(),
+            vouched_by: None,
+            vouch: None,
+            activated_at,
+        }
     }
 
     /// `next`'s row, vouched for by `prev` (the previous generation).
     pub fn vouched(prev: &MasterKey, next: &MasterKey, activated_at: i64) -> GenerationRow {
-        todo!("GenerationRow::vouched({}, {}, {activated_at})", prev.gen, next.gen)
+        let pubkey = next.public_b64();
+        let msg = vouch_message(next.gen, &pubkey, prev.gen, activated_at);
+        GenerationRow {
+            gen: next.gen,
+            vouch: Some(ed::sign_b64(&prev.signing_key(), &msg)),
+            pubkey,
+            vouched_by: Some(prev.gen),
+            activated_at,
+        }
     }
 
     /// Whether the vouch verifies under the voucher's public key (false for a root).
     pub fn vouch_verifies(&self, voucher_pubkey_b64: &str) -> bool {
-        todo!("GenerationRow::vouch_verifies({})", voucher_pubkey_b64.len())
+        let (Some(by), Some(sig)) = (self.vouched_by, self.vouch.as_deref()) else {
+            return false;
+        };
+        let msg = vouch_message(self.gen, &self.pubkey, by, self.activated_at);
+        ed::verify_b64(voucher_pubkey_b64, &msg, sig).is_ok()
     }
 }
 
@@ -199,12 +278,20 @@ pub struct Pin {
 impl Pin {
     /// An anchor of node.toml's `master_keys`: `g<N>:<base64 public key>`.
     pub fn parse_anchor(s: &str) -> Result<Pin, String> {
-        todo!("Pin::parse_anchor({})", s.len())
+        let parsed = split_gen(s.trim());
+        let (gen, key) = parsed.ok_or("an anchor is g<N>:<base64 public key>")?;
+        let raw = bytes32(key).ok_or("an anchor's key is not 32 bytes")?;
+        ed::verifying_key_from_b64(key).map_err(|e| format!("anchor g{gen}: {e}"))?;
+        Ok(Pin {
+            gen,
+            pubkey: b64(&raw),
+            activated_at: 0,
+        })
     }
 
     /// `g<N>:<base64 public key>`.
     pub fn anchor(&self) -> String {
-        todo!("Pin::anchor({})", self.gen)
+        format!("{GEN_TAG}{}:{}", self.gen, self.pubkey)
     }
 }
 
@@ -238,43 +325,113 @@ pub struct Trust {
     pub refused: Vec<Refusal>,
 }
 
+/// The row trust on first use takes: the oldest root, else the oldest row.
+fn tofu_root<'a>(sorted: &[&'a GenerationRow]) -> Option<&'a GenerationRow> {
+    let root = sorted.iter().find(|r| r.vouched_by.is_none());
+    root.or_else(|| sorted.first()).copied()
+}
+
 /// Which generations to trust: the `anchors` (node.toml), else the `pins` (the pinned file), else the
 /// oldest row (trust on first use), then every newer row vouched for by the newest trusted generation,
 /// in order. Rows that conflict with a trusted key, or whose vouch is wrong or not by the newest
 /// trusted generation, are refused.
 pub fn evaluate(anchors: &[Pin], pins: &[Pin], rows: &[GenerationRow]) -> Trust {
-    todo!(
-        "evaluate({}, {}, {})",
-        anchors.len(),
-        pins.len(),
-        rows.len()
-    )
+    let mut sorted: Vec<&GenerationRow> = rows.iter().collect();
+    sorted.sort_by_key(|r| r.gen);
+    let (mode, roots) = if !anchors.is_empty() {
+        (TrustMode::Anchored, anchors.to_vec())
+    } else if !pins.is_empty() {
+        (TrustMode::Pinned, pins.to_vec())
+    } else if let Some(root) = tofu_root(&sorted) {
+        let pin = Pin {
+            gen: root.gen,
+            pubkey: root.pubkey.clone(),
+            activated_at: root.activated_at,
+        };
+        (TrustMode::Tofu, vec![pin])
+    } else {
+        return Trust {
+            mode: TrustMode::Legacy,
+            trusted: Vec::new(),
+            refused: Vec::new(),
+        };
+    };
+    let mut trusted: Vec<Pin> = Vec::new();
+    for p in roots {
+        if !trusted.iter().any(|t| t.gen == p.gen) {
+            trusted.push(p);
+        }
+    }
+    trusted.sort_by_key(|p| p.gen);
+    let mut refused = Vec::new();
+    for row in sorted {
+        if let Some(p) = trusted.iter().find(|p| p.gen == row.gen) {
+            if p.pubkey != row.pubkey {
+                let why = "its key differs from the trusted one".to_string();
+                refused.push(Refusal { gen: row.gen, why });
+            }
+            continue;
+        }
+        let Some(newest) = trusted.last().cloned() else {
+            break;
+        };
+        if row.gen < newest.gen {
+            // older than where the chain starts (an anchor at a later generation): not part of it
+            continue;
+        }
+        let why = match row.vouched_by {
+            Some(by) if by == newest.gen => {
+                if row.vouch_verifies(&newest.pubkey) {
+                    trusted.push(Pin {
+                        gen: row.gen,
+                        pubkey: row.pubkey.clone(),
+                        activated_at: row.activated_at,
+                    });
+                    continue;
+                }
+                format!("its vouch by generation {by} does not verify")
+            }
+            Some(by) => format!(
+                "vouched for by generation {by}, not by the newest trusted one ({})",
+                newest.gen
+            ),
+            None => "a second root: nothing vouches for it".to_string(),
+        };
+        refused.push(Refusal { gen: row.gen, why });
+    }
+    Trust {
+        mode,
+        trusted,
+        refused,
+    }
 }
 
 impl Trust {
     /// Nothing known: every row is accepted as before generations.
     pub fn is_legacy(&self) -> bool {
-        todo!("Trust::is_legacy")
+        self.mode == TrustMode::Legacy
     }
 
     pub fn pin(&self, gen: u32) -> Option<&Pin> {
-        todo!("Trust::pin({gen})")
+        self.trusted.iter().find(|p| p.gen == gen)
     }
 
     /// The newest trusted generation.
     pub fn newest(&self) -> Option<u32> {
-        todo!("Trust::newest")
+        self.trusted.iter().map(|p| p.gen).max()
     }
 
     /// When `gen` stops being accepted: the next trusted generation's activation plus `overlap`;
     /// `None` while it is the newest.
     pub fn retires_at(&self, gen: u32, overlap: i64) -> Option<i64> {
-        todo!("Trust::retires_at({gen}, {overlap})")
+        let next = self.trusted.iter().filter(|p| p.gen > gen);
+        let activated = next.map(|p| p.activated_at).min()?;
+        Some(activated.saturating_add(overlap.max(0)))
     }
 
     /// `gen` is trusted and not retired at `now`.
     pub fn accepts(&self, gen: u32, now: i64, overlap: i64) -> bool {
-        todo!("Trust::accepts({gen}, {now}, {overlap})")
+        self.pin(gen).is_some() && self.retires_at(gen, overlap).is_none_or(|end| now < end)
     }
 
     /// A `block_secrets` row with the secret unsealed: signed by its generation's key, the generation
@@ -291,11 +448,21 @@ impl Trust {
         now: i64,
         overlap: i64,
     ) -> Result<(), String> {
-        todo!(
-            "Trust::check_block_secret({block_id}, {word}, {not_before}, {not_after}, {}, {:?}, {now}, {overlap})",
-            secret.len(),
-            sig
-        )
+        if self.is_legacy() {
+            return Ok(());
+        }
+        let gen = creds::word_gen(word);
+        let pin = self
+            .pin(gen)
+            .ok_or_else(|| format!("generation {gen} is not trusted"))?;
+        let sig = sig.ok_or("the row is not signed")?;
+        let msg = block_secret_message(block_id, word, not_before, not_after, secret);
+        ed::verify_b64(&pin.pubkey, &msg, sig)
+            .map_err(|_| format!("the signature does not verify under generation {gen}"))?;
+        if !self.accepts(gen, now, overlap) {
+            return Err(format!("generation {gen} is retired"));
+        }
+        Ok(())
     }
 
     /// An `access_keys` row: signed by a trusted generation that is not retired. Legacy trust takes
@@ -307,7 +474,25 @@ impl Trust {
         now: i64,
         overlap: i64,
     ) -> Result<(), String> {
-        todo!("Trust::check_access_key({}, {:?}, {now}, {overlap})", row.id, sig)
+        if self.is_legacy() {
+            return Ok(());
+        }
+        let sig = sig.ok_or("the key is not signed")?;
+        let msg = access_key_message(row);
+        let mut retired = false;
+        for p in &self.trusted {
+            if ed::verify_b64(&p.pubkey, &msg, sig).is_ok() {
+                if self.accepts(p.gen, now, overlap) {
+                    return Ok(());
+                }
+                retired = true;
+            }
+        }
+        Err(if retired {
+            "signed by a retired generation".to_string()
+        } else {
+            "no trusted generation signed it".to_string()
+        })
     }
 }
 
@@ -320,21 +505,6 @@ fn split_gen(s: &str) -> Option<(u32, &str)> {
 
 fn bytes32(s: &str) -> Option<[u8; 32]> {
     b64_decode(s.trim())?.try_into().ok()
-}
-
-#[allow(dead_code)]
-fn sha(data: &[u8]) -> [u8; 32] {
-    sha256(data)
-}
-
-#[allow(dead_code)]
-fn sign(key: &ed25519_dalek::SigningKey, msg: &[u8]) -> String {
-    ed::sign_b64(key, msg)
-}
-
-#[allow(dead_code)]
-fn encode(bytes: &[u8]) -> String {
-    b64(bytes)
 }
 
 #[cfg(test)]

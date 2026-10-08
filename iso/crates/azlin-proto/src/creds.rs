@@ -7,6 +7,10 @@
 //!
 //! Nodes accept the current and the previous epoch. Long-lived keys for third-party tools (`AZK...`) are
 //! looked up in the cached `access_keys` rows instead (sealed secret, unsealed with the block key).
+//!
+//! The "epoch" in a key ID, a token and a `block_secrets` row is an epoch WORD: the epoch plus the
+//! token-master generation above bit 20 ([`epoch_word`], §4.9 "Generations"). Generation 0 leaves it
+//! equal to the epoch; [`crate::master`] mints and verifies the newer generations.
 
 use serde::{Deserialize, Serialize};
 
@@ -123,40 +127,41 @@ pub const MAX_GEN: u32 = u32::MAX >> GEN_SHIFT;
 
 /// The word of `epoch` in generation `gen`.
 pub fn epoch_word(epoch: u32, gen: u32) -> u32 {
-    todo!("epoch_word({epoch}, {gen})")
+    (gen.min(MAX_GEN) << GEN_SHIFT) | (epoch & EPOCH_MASK)
 }
 
 /// The epoch of a word.
 pub fn word_epoch(word: u32) -> u32 {
-    todo!("word_epoch({word})")
+    word & EPOCH_MASK
 }
 
 /// The token-master generation of a word.
 pub fn word_gen(word: u32) -> u32 {
-    todo!("word_gen({word})")
+    word >> GEN_SHIFT
 }
 
 impl Principal {
     /// The token-master generation the credential was minted in.
     pub fn gen(&self) -> u32 {
-        todo!("Principal::gen({})", self.epoch)
+        word_gen(self.epoch)
     }
 
     /// The same principal in generation `gen` (its word re-made from its epoch).
-    pub fn with_gen(self, gen: u32) -> Principal {
-        todo!("Principal::with_gen({}, {gen})", self.epoch)
+    pub fn with_gen(mut self, gen: u32) -> Principal {
+        self.epoch = epoch_word(word_epoch(self.epoch), gen);
+        self
     }
 }
 
 impl EpochSecret {
     /// The row's generation (from its word).
     pub fn gen(&self) -> u32 {
-        todo!("EpochSecret::gen({})", self.epoch)
+        word_gen(self.epoch)
     }
 
     /// The row's epoch (from its word).
     pub fn epoch_number(&self) -> u32 {
-        todo!("EpochSecret::epoch_number({})", self.epoch)
+        word_epoch(self.epoch)
     }
 }
 

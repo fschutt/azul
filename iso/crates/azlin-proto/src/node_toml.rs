@@ -179,7 +179,11 @@ impl NodeToml {
 /// [`NodeToml`]: the two keys that change at runtime (`admin_token_sha256`, `master_keys`, §4.8) are
 /// written through this.
 pub fn set_key(text: &str, key: &str, value: toml::Value) -> Result<String, String> {
-    todo!("set_key({}, {key}, {value:?})", text.len())
+    let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    table.insert(key.to_string(), value);
+    let out = toml::to_string_pretty(&table).map_err(|e| e.to_string())?;
+    NodeToml::parse(&out).map_err(|e| format!("not a node.toml any more: {e}"))?;
+    Ok(out)
 }
 
 #[cfg(test)]
