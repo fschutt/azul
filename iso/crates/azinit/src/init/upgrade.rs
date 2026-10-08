@@ -99,7 +99,7 @@ pub fn stage_and_load(version: &str) -> Result<(), String> {
     use std::os::unix::io::AsRawFd;
     let rc = unsafe {
         libc::syscall(
-            libc::SYS_kexec_file_load,
+            SYS_KEXEC_FILE_LOAD,
             f.as_raw_fd() as libc::c_long,
             -1 as libc::c_long,
             (cmdline.len() + 1) as libc::c_ulong,
@@ -116,6 +116,13 @@ pub fn stage_and_load(version: &str) -> Result<(), String> {
     initlog!("upgrade: kernel {version} loaded for kexec ({cmdline})");
     Ok(())
 }
+
+/// `kexec_file_load(2)`. libc's aarch64 musl table stops short of it (its gnu table has it): the
+/// number is the kernel's generic one there, 294.
+#[cfg(target_arch = "aarch64")]
+const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
+#[cfg(not(target_arch = "aarch64"))]
+const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
 
 pub fn record_failure(why: &str) {
     let _ = std::fs::write(Path::new(NEXT_DIR).join("failed"), why);

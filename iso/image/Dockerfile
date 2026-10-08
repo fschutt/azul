@@ -14,4 +14,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # The input cache is mounted at /root/.cache/azlin/build; the repo at /work/iso.
 WORKDIR /work/iso
-ENV AZLIN_BUILD_IN_CONTAINER=1 CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup PATH=/root/.cargo/bin:/root/.cache/azlin/build/zig-0.17.0:$PATH
+ENV AZLIN_BUILD_IN_CONTAINER=1 CARGO_HOME=/root/.cargo RUSTUP_HOME=/root/.rustup PATH=/root/.cargo/bin:/root/.cache/azlin/build/zig-0.17.0-x86_64-linux:$PATH

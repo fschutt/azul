@@ -53,7 +53,10 @@ prepare_kernel() {
   need_input "linux-$KERNEL_VERSION.tar.xz" "$KERNEL_SHA256"
   if [ ! -d "$WORK/linux-$KERNEL_VERSION" ]; then
     log "extracting linux-$KERNEL_VERSION"
-    tar -xf "$CACHE/linux-$KERNEL_VERSION.tar.xz" -C "$WORK"
+    # beside the tree, then renamed: an interrupted extraction must not pass for a complete one
+    rm -rf "$WORK/.extract" && mkdir -p "$WORK/.extract"
+    tar -xf "$CACHE/linux-$KERNEL_VERSION.tar.xz" -C "$WORK/.extract"
+    mv "$WORK/.extract/linux-$KERNEL_VERSION" "$WORK/linux-$KERNEL_VERSION"
   fi
 }
 
@@ -94,7 +97,8 @@ build_kernel() { # target
     echo "CONFIG_INITRAMFS_SOURCE=\"$obj/initramfs.list\""
     echo "CONFIG_INITRAMFS_COMPRESSION_ZSTD=y"
     echo "CONFIG_CMDLINE=\"$(cmdline "$target")\""
-    echo "CONFIG_CMDLINE_BOOL=y"
+    # x86 only: arm64 takes CONFIG_CMDLINE when the boot loader passes none (CMDLINE_FROM_BOOTLOADER)
+    if [ "$arch" = x86_64 ]; then echo "CONFIG_CMDLINE_BOOL=y"; fi
   } >> "$frag"
   make -C "$src" O="$obj" ARCH="$arch" ${cross:+CROSS_COMPILE=$cross} KCONFIG_ALLCONFIG="$frag" allnoconfig > "$obj/config.log" 2>&1
   # Every option of the fragments must have survived (catches dependency drift, §16 step 4).

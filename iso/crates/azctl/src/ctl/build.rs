@@ -17,6 +17,9 @@ pub struct Input {
     pub url: &'static str,
     pub sha256: &'static str,
     pub file: &'static str,
+    /// The build host (as `host_suffix`) a prebuilt tool runs on; `None` for sources, which every host
+    /// needs. `build fetch` downloads only the tools of the host it runs on.
+    pub host: Option<&'static str>,
 }
 
 pub const INPUTS: &[Input] = &[
@@ -26,6 +29,7 @@ pub const INPUTS: &[Input] = &[
         url: "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.9.tar.xz",
         sha256: "b4c5dfbe51a364a6c7f03869200f88c8e1f77403539005f14b7fc6bc91b8d8ba",
         file: "linux-7.2.9.tar.xz",
+        host: None,
     },
     Input {
         name: "limine",
@@ -33,6 +37,7 @@ pub const INPUTS: &[Input] = &[
         url: "https://github.com/limine-bootloader/limine/releases/download/v12.9.2/limine-12.9.2.tar.gz",
         sha256: "416bfd0368a66044bed0060415752377e11b7513190a1b2c62f865f652a5ac9e",
         file: "limine-12.9.2.tar.gz",
+        host: None,
     },
     Input {
         name: "zig",
@@ -40,6 +45,31 @@ pub const INPUTS: &[Input] = &[
         url: "https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz",
         sha256: "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026",
         file: "zig-x86_64-linux-0.17.0.tar.xz",
+        host: Some("x86_64-linux"),
+    },
+    Input {
+        name: "zig",
+        version: "0.17.0",
+        url: "https://ziglang.org/download/0.17.0/zig-aarch64-linux-0.17.0.tar.xz",
+        sha256: "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8",
+        file: "zig-aarch64-linux-0.17.0.tar.xz",
+        host: Some("aarch64-linux"),
+    },
+    Input {
+        name: "zig",
+        version: "0.17.0",
+        url: "https://ziglang.org/download/0.17.0/zig-aarch64-macos-0.17.0.tar.xz",
+        sha256: "b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a",
+        file: "zig-aarch64-macos-0.17.0.tar.xz",
+        host: Some("aarch64-darwin"),
+    },
+    Input {
+        name: "zig",
+        version: "0.17.0",
+        url: "https://ziglang.org/download/0.17.0/zig-x86_64-macos-0.17.0.tar.xz",
+        sha256: "4f9a1c5269aa17ebda5e6d3c2b89d6cbf36f7d2b22a0306e9ab98f25f95529c6",
+        file: "zig-x86_64-macos-0.17.0.tar.xz",
+        host: Some("x86_64-darwin"),
     },
     Input {
         name: "sqld",
@@ -47,6 +77,7 @@ pub const INPUTS: &[Input] = &[
         url: "https://github.com/tursodatabase/libsql/releases/download/libsql-server-v0.24.32/libsql-server-x86_64-unknown-linux-gnu.tar.xz",
         sha256: "71720fc8648c19efef416efebd47145ef59b62e198770533530a858e1336879f",
         file: "libsql-server-x86_64-unknown-linux-gnu.tar.xz",
+        host: Some("x86_64-linux"),
     },
 ];
 
@@ -120,7 +151,11 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
         only.map(|o| o.split(',').any(|x| x.trim() == name))
             .unwrap_or(true)
     };
-    for i in INPUTS.iter().filter(|i| wanted(i.name)) {
+    let host = host_suffix();
+    for i in INPUTS
+        .iter()
+        .filter(|i| wanted(i.name) && i.host.is_none_or(|h| h == host))
+    {
         let p = dir.join(i.file);
         if p.exists() && sha256_file(&p)? == i.sha256 {
             println!("{:<8} {:<10} cached   {}", i.name, i.version, p.display());
@@ -414,19 +449,17 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     if all || o.image_binaries {
         println!("== image binaries (musl, static)");
         let zig = ensure_zig(&cache)?;
-        let mut path = format!(
-            "{}:{}",
+        // the pinned cargo-zigbuild, installed into the cache (not over the user's own)
+        let zigbuild_root = cache.join("tools").join(format!("cargo-zigbuild-{ZIGBUILD_VERSION}"));
+        let path = format!(
+            "{}:{}:{}",
+            zigbuild_root.join("bin").display(),
             zig.display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        if let Some(cargo_home) = std::env::var_os("CARGO_HOME")
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo").into()))
-        {
-            path = format!("{}/bin:{path}", PathBuf::from(cargo_home).display());
-        }
         let mut env2 = env.clone();
         env2.push(("PATH".into(), path));
-        if !which_in("cargo-zigbuild", &env2) {
+        if !zigbuild_root.join("bin").join("cargo-zigbuild").is_file() {
             println!("installing cargo-zigbuild {ZIGBUILD_VERSION}");
             let mut cmd = Command::new("cargo");
             cmd.args([
@@ -435,17 +468,26 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 "--version",
                 ZIGBUILD_VERSION,
                 "--locked",
-            ]);
+                "--root",
+            ])
+            .arg(&zigbuild_root);
             run(&mut cmd, &iso, &env2)?;
         }
         for (target, arch) in [
             ("x86_64-unknown-linux-musl", "x86_64"),
             ("aarch64-unknown-linux-musl", "aarch64"),
         ] {
-            if !o.targets.is_empty() && !o.targets.iter().any(|t| t == arch || t == target) {
+            if !o.targets.is_empty()
+                && !o
+                    .targets
+                    .iter()
+                    .any(|t| t == arch || t == target || image_target_arch(t) == Some(arch))
+            {
                 continue;
             }
-            let mut cmd = Command::new("cargo");
+            // the pinned binary itself, as `cargo zigbuild` would run it (cargo prefers
+            // `$CARGO_HOME/bin` when the PATH lacks it)
+            let mut cmd = Command::new(zigbuild_root.join("bin").join("cargo-zigbuild"));
             // the image node serves S3 over iroh too (docs/AZDRIVE-INTEGRATION.md): AzDrive prefers it
             // and falls back to HTTPS
             cmd.args([
@@ -499,6 +541,16 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The arch of the `azinit` an image target (`image/build.sh --target=`) embeds, so that
+/// `--image-binaries --kernels --target qemu-arm64` builds the binary the kernel needs.
+fn image_target_arch(target: &str) -> Option<&'static str> {
+    match target {
+        "qemu-arm64" => Some("aarch64"),
+        "cloud-x86" | "sx65" => Some("x86_64"),
+        _ => None,
+    }
+}
+
 fn host_suffix() -> &'static str {
     match (std::env::consts::ARCH, std::env::consts::OS) {
         ("x86_64", "linux") => "x86_64-linux",
@@ -509,41 +561,36 @@ fn host_suffix() -> &'static str {
     }
 }
 
-fn which_in(bin: &str, env: &[(String, String)]) -> bool {
-    let path = env
-        .iter()
-        .find(|(k, _)| k == "PATH")
-        .map(|(_, v)| v.clone())
-        .or_else(|| std::env::var("PATH").ok())
-        .unwrap_or_default();
-    std::env::split_paths(&path).any(|d| d.join(bin).is_file())
-}
-
-/// Zig from the cache (extracted next to the tarball) or from the PATH.
+/// The pinned Zig of this build host, extracted next to its tarball (`build fetch` downloads it), or
+/// else `zig` from the PATH.
 fn ensure_zig(cache: &Path) -> anyhow::Result<PathBuf> {
-    let dir = cache.join("zig-0.17.0");
-    if dir.join("zig").exists() {
-        return Ok(dir);
-    }
-    let tar = cache.join("zig-x86_64-linux-0.17.0.tar.xz");
-    if cfg!(target_os = "linux") && tar.exists() {
-        std::fs::create_dir_all(&dir)?;
-        let st = Command::new("tar")
-            .arg("-xf")
-            .arg(&tar)
-            .arg("-C")
-            .arg(&dir)
-            .arg("--strip-components=1")
-            .status()?;
-        anyhow::ensure!(st.success(), "extracting zig failed");
-        return Ok(dir);
+    let host = host_suffix();
+    let pin = INPUTS
+        .iter()
+        .find(|i| i.name == "zig" && i.host == Some(host));
+    if let Some(pin) = pin {
+        let dir = cache.join(format!("zig-{}-{host}", pin.version));
+        if dir.join("zig").exists() {
+            return Ok(dir);
+        }
+        let tar = cache.join(pin.file);
+        if tar.exists() {
+            std::fs::create_dir_all(&dir)?;
+            let st = Command::new("tar")
+                .arg("-xf")
+                .arg(&tar)
+                .arg("-C")
+                .arg(&dir)
+                .arg("--strip-components=1")
+                .status()?;
+            anyhow::ensure!(st.success(), "extracting zig failed");
+            return Ok(dir);
+        }
     }
     if which("zig") {
         return Ok(PathBuf::from("."));
     }
-    anyhow::bail!(
-        "zig 0.17.0 not found: run `azctl build fetch` (Linux) or `brew install zig` (macOS)"
-    )
+    anyhow::bail!("zig 0.17.0 for {host} not found: run `azctl build fetch --only zig`")
 }
 
 fn run(cmd: &mut Command, cwd: &Path, env: &[(String, String)]) -> anyhow::Result<()> {
@@ -555,6 +602,14 @@ fn run(cmd: &mut Command, cwd: &Path, env: &[(String, String)]) -> anyhow::Resul
     anyhow::ensure!(st.success(), "command failed: {cmd:?}");
     Ok(())
 }
+
+/// The build container's platform: the Dockerfile cross-compiles from x86_64 (`gcc-aarch64-linux-gnu`,
+/// `nasm` for Limine), so on Apple silicon it runs emulated (colima `--vz-rosetta`, Docker Desktop with
+/// Rosetta, or QEMU user mode) and builds the same bytes as an x86_64 host.
+const BUILD_PLATFORM: &str = "linux/amd64";
+
+/// The container runtime's volume for `image/build.sh`'s work tree (`docker volume rm` to start over).
+const WORK_VOLUME: &str = "azlin-build-work";
 
 /// `image/build.sh` natively on Linux; inside the pinned Debian container elsewhere (D59).
 fn run_image_build(
@@ -572,17 +627,25 @@ fn run_image_build(
     let rt = container_runtime().ok_or_else(|| anyhow::anyhow!("kernels and images need a Linux container runtime on this OS (Docker, colima or OrbStack)"))?;
     let image = "azlin-build:local";
     let mut b = Command::new(&rt);
-    b.args(["build", "-t", image, "-f"])
+    b.args(["build", "--platform", BUILD_PLATFORM, "-t", image, "-f"])
         .arg(iso.join("image").join("Dockerfile"))
         .arg(iso.join("image"));
     run(&mut b, iso, &[])?;
     let mut cmd = Command::new(&rt);
-    cmd.args(["run", "--rm", "-v"])
+    cmd.args(["run", "--rm", "--platform", BUILD_PLATFORM, "-v"])
         .arg(format!("{}:/work/iso", iso.display()))
         .arg("-v")
         .arg(format!("{}:/root/.cache/azlin/build", cache.display()))
         .arg("-e")
-        .arg("AZLIN_BUILD_IN_CONTAINER=1");
+        .arg("AZLIN_BUILD_IN_CONTAINER=1")
+        // the kernel tree has names that differ only in case (xt_CONNMARK.h, xt_connmark.h) and
+        // relative symlinks (arch/arm64/tools/syscall_64.tbl): a bind mount from macOS (case-insensitive
+        // APFS, virtiofs) breaks both, so sources are extracted and built on the runtime's own disk, in a
+        // volume kept between runs
+        .arg("-v")
+        .arg(format!("{WORK_VOLUME}:/root/azlin-build-work"))
+        .arg("-e")
+        .arg("AZLIN_BUILD_WORK=/root/azlin-build-work");
     for (k, v) in env {
         cmd.arg("-e").arg(format!("{k}={v}"));
     }
@@ -653,5 +716,60 @@ fn target_of(file: &str) -> String {
         "x86_64".into()
     } else {
         "any".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{image_target_arch, INPUTS};
+
+    /// The kernel options s3d cannot run without. Under `CONFIG_EXPERT` allnoconfig turns off
+    /// everything with a prompt, so each must be named in the common fragment.
+    #[test]
+    fn the_kernel_fragment_keeps_what_s3d_needs() {
+        let common = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/common.config"),
+        )
+        .expect("kernel/common.config");
+        for option in [
+            // SQLite's locks on raft.db and meta.db
+            "CONFIG_FILE_LOCKING=y",
+            // tokio
+            "CONFIG_EPOLL=y",
+            "CONFIG_EVENTFD=y",
+            "CONFIG_FUTEX=y",
+            // the data disks
+            "CONFIG_XFS_FS=y",
+        ] {
+            assert!(
+                common.lines().any(|l| l.trim() == option),
+                "kernel/common.config lacks {option}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_build_host_has_its_own_zig() {
+        for host in [
+            "x86_64-linux",
+            "aarch64-linux",
+            "aarch64-darwin",
+            "x86_64-darwin",
+        ] {
+            assert!(
+                INPUTS
+                    .iter()
+                    .any(|i| i.name == "zig" && i.host == Some(host)),
+                "no zig pinned for {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_image_target_names_the_azinit_its_kernel_embeds() {
+        assert_eq!(image_target_arch("qemu-arm64"), Some("aarch64"));
+        assert_eq!(image_target_arch("cloud-x86"), Some("x86_64"));
+        assert_eq!(image_target_arch("sx65"), Some("x86_64"));
+        assert_eq!(image_target_arch("aarch64"), None);
     }
 }
