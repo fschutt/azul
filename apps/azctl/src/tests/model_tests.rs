@@ -127,6 +127,53 @@ fn connections_count_drives_devices_nodes_and_the_balancer() {
 }
 
 #[test]
+fn a_connections_document_outside_dev_carries_nulls_for_what_nobody_counts() {
+    // what azctl prints for trial / live: Cloudflare's DNS-only balancer keeps no counts, and an
+    // unreachable node reports neither requests nor errors
+    let text = r#"{"contract":1,"command":"connections","env":"trial","at":1759900000,
+        "control_url":"libsql://azlin-trial-ops.turso.io",
+        "drives":{"total":9,"active":8,"read_only":1,"cancelled":0,"locked_down":0,"signups_24h":1,"cancellations_24h":0},
+        "members":{"total":12},
+        "devices":{"total":20,"active_1h":3,"active_24h":11,"active_30d":19,"revoked":1},
+        "nodes":[{"name":"n7","block":"b2","reachable":false,"s3_connections":null,"requests":null,
+                  "errors":null,"error":"connection timed out"}],
+        "lb":{"source":"cloudflare","connections":null,"backends":null,"healthy":null,
+              "note":"Cloudflare's DNS-only load balancer keeps no connection count"},
+        "s3_connections":null}"#;
+    let Body::Connections(c) = doc(text).body else {
+        panic!("not a connections document")
+    };
+    assert_eq!((c.nodes[0].requests, c.nodes[0].errors), (None, None));
+    assert_eq!((c.lb.connections, c.lb.backends, c.lb.healthy), (None, None, None));
+    assert_eq!(c.lb.source, "cloudflare");
+    assert_eq!(c.s3_connections, None);
+}
+
+#[test]
+fn a_null_where_a_value_was_expected_reads_as_its_default_not_as_a_broken_page() {
+    // a newer azctl may print null for a field this AzCtl takes as a number or a text
+    let text = r#"{"contract":1,"command":"disks","env":"dev","at":1,
+        "disks":[{"node":null,"node_id":1,"disk":"azlin-data0","state":"ok","pending":null,
+                  "reallocated":0,"temp_c":null,"power_on_hours":null,"io_errors":null,"at":1,"score":0}]}"#;
+    let Body::Disks(d) = doc(text).body else {
+        panic!("not a disks document")
+    };
+    assert_eq!((d.disks[0].node.as_str(), d.disks[0].pending), ("", 0));
+}
+
+#[test]
+fn a_dev_nodes_role_may_be_unknown() {
+    let text = r#"{"contract":1,"command":"dev status","env":"dev","at":1,"mode":"processes",
+        "nodes":[{"name":"n1","pid":1,"alive":true,"admin":{"role":null,"ready":false,"leader":null,
+                  "applied_index":null,"missing_pieces":null,"objects":null},"error":null}],
+        "services":[]}"#;
+    let Body::DevStatus(d) = doc(text).body else {
+        panic!("not a dev status document")
+    };
+    assert_eq!(d.nodes[0].admin.as_ref().and_then(|a| a.role.clone()), None);
+}
+
+#[test]
 fn capacity_carries_the_thresholds_and_what_to_do() {
     let Body::Capacity(c) = doc(fixture!("capacity.json")).body else {
         panic!("not a capacity document")
@@ -275,7 +322,7 @@ fn releases_settings_and_providers() {
     let Body::DevStatus(d) = doc(fixture!("dev-status.json")).body else {
         panic!("not a dev status document")
     };
-    assert_eq!(d.nodes[0].admin.as_ref().map(|a| a.role.as_str()), Some("leader"));
+    assert_eq!(d.nodes[0].admin.as_ref().and_then(|a| a.role.as_deref()), Some("leader"));
     assert!(d.nodes[1].admin.is_none());
     assert_eq!(d.services.len(), 4);
     let Body::Hetzner(h) = doc(fixture!("hetzner-status.json")).body else {
