@@ -90,7 +90,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-token-worker"
+name = "azworker-token"
 version = "0.1.0"
 dependencies = [
  "azlin-proto",

@@ -69,7 +69,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-watcher-worker"
+name = "azworker-watcher"
 version = "0.1.0"
 dependencies = [
  "azlin-proto",
