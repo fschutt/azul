@@ -1077,6 +1077,23 @@ async fn s3_serve_iroh(node: Arc<Node>) {
     }
 }
 
+/// One open S3 connection in [`status::Stats`]: counted when accepted, uncounted when its task ends,
+/// however it ends.
+struct OpenConnection(Arc<Node>);
+
+impl OpenConnection {
+    fn new(node: &Arc<Node>) -> OpenConnection {
+        node.stats.opened();
+        OpenConnection(node.clone())
+    }
+}
+
+impl Drop for OpenConnection {
+    fn drop(&mut self) {
+        self.0.stats.closed();
+    }
+}
+
 async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
     let service = s3_service(&node);
     loop {
@@ -1089,7 +1106,9 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
             }
         };
         let service = service.clone();
+        let open = OpenConnection::new(&node);
         tokio::spawn(async move {
+            let _open = open;
             let io = hyper_util::rt::TokioIo::new(stream);
             let conn =
                 hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());

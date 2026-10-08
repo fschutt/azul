@@ -16,7 +16,8 @@ use serde_json::json;
 use super::Node;
 use crate::util::now;
 
-/// Request counters and a latency sample ring for `block_stats` (p50 / p99).
+/// Request counters and a latency sample ring for `block_stats` (p50 / p99), and the S3 connections
+/// open right now (`/admin/status` `s3_connections`: `azctl connections`).
 #[derive(Default)]
 pub struct Stats {
     pub requests: AtomicU64,
@@ -24,9 +25,25 @@ pub struct Stats {
     latencies: Mutex<Vec<u64>>,
     window_requests: AtomicU64,
     window_errors: AtomicU64,
+    connections: AtomicU64,
 }
 
 impl Stats {
+    /// An S3 connection was accepted.
+    pub fn opened(&self) {
+        self.connections.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// An S3 connection ended.
+    pub fn closed(&self) {
+        self.connections.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// The S3 connections open now.
+    pub fn open_connections(&self) -> u64 {
+        self.connections.load(Ordering::Relaxed)
+    }
+
     pub fn record(&self, _op: &str, ms: u64, error: bool) {
         self.requests.fetch_add(1, Ordering::Relaxed);
         self.window_requests.fetch_add(1, Ordering::Relaxed);
@@ -105,6 +122,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "control_error": node.control.last_error.read().expect("lock").clone(),
         "requests": node.stats.requests.load(Ordering::Relaxed),
         "errors": node.stats.errors.load(Ordering::Relaxed),
+        "s3_connections": node.stats.open_connections(),
         "faults": node.store.faults.snapshot(),
         "clock_offset": node.cfg.dev.clock_offset_secs,
     })
