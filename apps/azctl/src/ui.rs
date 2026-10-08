@@ -752,3 +752,7 @@ pub fn confirm_dom(s: &AzCtl, c: &Confirm, app: &RefAny) -> Dom {
         .with_on_close(app.clone(), on_confirm_closed as ModalOnCloseCallbackType)
         .dom()
 }
+
+#[cfg(test)]
+#[path = "tests/ui_tests.rs"]
+mod tests;

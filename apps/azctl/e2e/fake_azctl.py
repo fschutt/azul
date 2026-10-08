@@ -6,7 +6,9 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
     --json --env <env> <command...> [--dry-run | --yes] [flags]
 
 - a read command answers its fixture (`status b1` the live one, `secrets list` an error document
-  with exit 1, `net` a findings document with exit 1);
+  with exit 1, `net` a findings document with exit 1); a `logs` read after the first one (a
+  refresh) also brings the newer event the follow fixture streams first (id 18), as the fleet
+  logged on meanwhile;
 - `logs --follow` prints the follow fixture's JSON lines, one every 0.2 s, then waits until it is
   killed (AzCtl's Stop);
 - `speed` prints progress lines on stderr for $AZCTL_FAKE_SLOW seconds (default 30) before its
@@ -71,6 +73,32 @@ def log(argv):
     if path:
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(argv) + "\n")
+
+
+# The event a refresh of the logs brings: the follow fixture's first one, as `logs` reports it.
+NEWER_EVENT = {"id": 18, "at": 1759900001, "node": "n1", "level": "info",
+               "kind": "repair_finished", "message": "slot 1 complete (3 pieces)", "count": 1,
+               "source": "events"}
+
+
+def logs_reads():
+    """How many `logs` reads (not `--follow`) the log holds, this one included."""
+    path = os.environ.get("AZCTL_FAKE_LOG")
+    if not path:
+        return 1
+    n = 0
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    argv = json.loads(line)
+                except ValueError:
+                    continue
+                if "logs" in argv and "--follow" not in argv:
+                    n += 1
+    except OSError:
+        return 1
+    return n
 
 
 def load(name):
@@ -178,6 +206,8 @@ def main(argv):
         if "--follow" in flags:
             follow(env)
         doc = load("logs.json")
+        if logs_reads() > 1:
+            doc["events"].append(dict(NEWER_EVENT))
         if isinstance(flags.get("--node"), str):
             node = flags["--node"]
             doc["node"] = node

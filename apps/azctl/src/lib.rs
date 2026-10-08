@@ -1538,6 +1538,14 @@ mod tests {
     }
 
     #[test]
+    fn a_refetch_or_a_follow_line_orders_again_the_table_its_rows_fill() {
+        assert_eq!(tables_of("logs").to_vec(), vec![ids::LOGS_TABLE]);
+        assert_eq!(tables_of("disks").to_vec(), vec![ids::DISKS_TABLE]);
+        assert!(tables_of("status").is_empty(), "no table shows the status");
+        assert!(tables_of("disk-status").is_empty(), "a node's disks are a simple table");
+    }
+
+    #[test]
     fn output_without_a_document_shows_what_azctl_said() {
         let tail = vec!["error: unexpected argument '--json' found".to_string()];
         match with_stderr(Parsed::Bad("azctl printed nothing".to_string()), &tail) {

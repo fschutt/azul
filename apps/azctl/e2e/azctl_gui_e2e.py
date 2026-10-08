@@ -8,14 +8,17 @@ in a log), and the script checks that
     1. the window comes up with the fake as its azctl and azctl's default environment (dev);
     2. every page renders its documents (Overview with a block's live figures, Connections,
        Capacity & orders with Hetzner's servers, Logs, Disks, Network, Self-test, Keys & secrets,
-       Customers - a report read -, Releases, Settings), and Refresh fetches again;
+       Customers - a report read -, Releases, Settings), and Refresh fetches again; the Logs
+       table sorts by a header click (Kind, Z to A), and a refresh that brings a new event shows
+       it in its place in that order;
     3. an error document renders with its hint (`secrets list`: not_configured);
-    4. a paid action (`block order` from the capacity suggestion) shows its plan, and Cancel runs
+    4. a paid action (`block order` from the capacity suggestion) shows its plan - azul's
+       MessageBox numbering the plan's steps, Confirm in the danger face - and Cancel runs
        nothing: the fake saw `--dry-run` and no `--yes`; Confirm runs it with `--yes`;
     5. `secrets rotate token-master` and `reports decide 1 ... --block` run only after Confirm;
        `node provision` is planned and Escape declines it;
     6. a long command (`speed`) shows its progress and Cancel kills it; `logs --follow` streams
-       its lines and Stop ends it;
+       its lines (each new event in its place in the Logs table's order) and Stop ends it;
     7. a screenshot after each step, the dark mode at the end.
 
 --real: no fake. AzCtl drives the real azctl (--azctl, else AZCTL_BIN, else the repository's
@@ -188,6 +191,72 @@ def run_id(app, needle):
     return None
 
 
+# The Logs table and the kinds of the events the fixtures hold.
+LOGS_TABLE = P + "logs-table"
+KINDS = ("disk_failed", "repair_started", "s3_error", "repair_finished", "heartbeat_late")
+# A sorted column's header: its title and the arrow of the direction.
+UP, DOWN = "▲", "▼"
+
+
+def kinds_shown(app):
+    """The Kind column of the Logs table, top to bottom."""
+    return [t for t in app.texts_within(LOGS_TABLE) if t in KINDS]
+
+
+def until_kinds(app, what, want):
+    """Waits until the Logs table shows the kinds `want`, top to bottom."""
+    try:
+        app.until(what, lambda: kinds_shown(app) == want)
+    except Failure:
+        raise Failure("%s: the Logs table shows the kinds %s, not %s"
+                      % (what, kinds_shown(app), want))
+
+
+def logs_sort_survives_a_refresh(app, out):
+    """A header click sorts the Logs table by Kind (a second one Z to A); a refresh that brings
+    a newer event shows it in its place in that order - not after the old rows, nor left out."""
+    app.click_within(LOGS_TABLE, "Kind")
+    app.until("Kind sorted A to Z", lambda: "Kind " + UP in app.texts_within(LOGS_TABLE))
+    until_kinds(app, "the events A to Z", ["disk_failed", "repair_started", "s3_error"])
+    app.click_within(LOGS_TABLE, "Kind " + UP)
+    app.until("Kind sorted Z to A", lambda: "Kind " + DOWN in app.texts_within(LOGS_TABLE))
+    until_kinds(app, "the events Z to A", ["s3_error", "repair_started", "disk_failed"])
+    loaded = count(app, "LOADED logs", "logs")
+    app.click(selector=P + "refresh")
+    app.until("the logs fetched again", lambda: count(app, "LOADED logs", "logs") > loaded)
+    app.frame(2)
+    until_kinds(app, "the refresh's new event in its place",
+                ["s3_error", "repair_started", "repair_finished", "disk_failed"])
+    app.screenshot(os.path.join(out, "04b-logs-sorted.png"))
+    app.log("logs: sorted by Kind Z to A; the refresh's new event shows in its place")
+
+
+def plan_steps(name):
+    """The steps of the plan fixture `name` (`block-order`)."""
+    with open(os.path.join(APP_DIR, "fixtures", name + "-plan.json"), encoding="utf-8") as f:
+        return json.load(f)["steps"]
+
+
+def confirm_numbers_the_steps(app, window, steps):
+    """The confirm (azul's MessageBox in the plan's window) numbers the plan's `steps` and shows
+    its Confirm in the danger face: the plan costs money or cannot be undone."""
+    def texts():
+        return [n.get("text") for n in app.hierarchy(window) if n.get("text")]
+
+    def shown():
+        nodes = app.hierarchy(window)
+        said = [n.get("text") for n in nodes if n.get("text")]
+        numbered = all("%d." % i in said and step in said for i, step in enumerate(steps, 1))
+        red = any("__azul-btn-danger" in (n.get("classes") or []) for n in nodes)
+        return numbered and red
+
+    try:
+        app.until("the confirm's numbered steps and its Confirm in the danger face", shown)
+    except Failure:
+        raise Failure("the confirm does not number the steps %s with its Confirm in the danger "
+                      "face: %s" % (steps, texts()))
+
+
 def fake_body(args, logs, out):
     binary = find_app(args.bin)
     data_dir = os.path.join(logs, "data")
@@ -227,6 +296,7 @@ def fake_body(args, logs, out):
         page(app, "logs", "LOADED logs")
         must_show(app, "repair_started", "s3_error")
         app.screenshot(os.path.join(out, "04-logs.png"))
+        logs_sort_survives_a_refresh(app, out)
         page(app, "disks", "LOADED disks")
         must_show(app, "azlin-data1", "failed")
         app.screenshot(os.path.join(out, "05-disks.png"))
@@ -252,6 +322,7 @@ def fake_body(args, logs, out):
         page(app, "capacity", "LOADED capacity")
         app.click(selector=P + "suggestion-0")
         window = plan_window(app, "block order")
+        confirm_numbers_the_steps(app, window, plan_steps("block-order"))
         app.screenshot(os.path.join(out, "09-plan-block-order.png"))
         app.click_exact("Cancel", window=window)
         app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "block order")
@@ -337,6 +408,9 @@ def fake_body(args, logs, out):
         app.until("three follow lines", lambda: app.last("AZCTL_LINES") == "3")
         app.frame(2)
         must_show(app, "repair_finished", "heartbeat_late")
+        until_kinds(app, "the followed event in its place",
+                    ["s3_error", "repair_started", "repair_finished", "heartbeat_late",
+                     "disk_failed"])
         app.screenshot(os.path.join(out, "17-follow.png"))
         app.click(selector=P + "follow")
         app.until("the follow stopped",
