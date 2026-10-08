@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azul_appkit::AppArgs;
+use azul_appkit::{args::help, AppArgs};
 
 /// The environments azctl knows.
 pub const ENVS: [&str; 3] = ["dev", "trial", "live"];
@@ -42,7 +42,14 @@ pub struct Args {
 /// The usage text: appkit's, then AzCtl's own switches.
 #[must_use]
 pub fn usage() -> String {
-    todo!()
+    let mut text = help(&crate::SPEC);
+    text.push_str(
+        "\nAZCTL:\n    --azctl <PATH>           The azctl binary to drive (else AZCTL_BIN, else azctl \
+         on\n                             PATH, else the repository's iso/target/{release,debug}/\
+         azctl)\n    --env <ENV>              dev | trial | live for this run (else the setting, \
+         else\n                             azctl's default environment)\n",
+    );
+    text
 }
 
 /// Reads `argv` (without the program name).
@@ -54,8 +61,56 @@ where
     I: IntoIterator<Item = S>,
     S: Into<String>,
 {
-    let _ = argv.into_iter().map(Into::into).collect::<Vec<String>>();
-    todo!()
+    let argv: Vec<String> = argv.into_iter().map(Into::into).collect();
+    if argv.iter().any(|a| a == "-h" || a == "--help") {
+        return Ok(Args {
+            help: true,
+            ..Args::default()
+        });
+    }
+    let mut azctl = None;
+    let mut env = None;
+    let mut rest = Vec::with_capacity(argv.len());
+    let mut it = argv.into_iter();
+    while let Some(arg) = it.next() {
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n == "--azctl" || n == "--env" => (n.to_string(), Some(v.to_string())),
+            _ => (arg.clone(), None),
+        };
+        match name.as_str() {
+            "--azctl" => {
+                let value = match inline {
+                    Some(v) => v,
+                    None => it.next().unwrap_or_default(),
+                };
+                if value.trim().is_empty() {
+                    return Err("--azctl needs the path of an azctl binary".to_string());
+                }
+                azctl = Some(PathBuf::from(value));
+            }
+            "--env" => {
+                let value = match inline {
+                    Some(v) => v,
+                    None => it.next().unwrap_or_default(),
+                };
+                let value = value.trim().to_string();
+                if !ENVS.contains(&value.as_str()) {
+                    return Err(format!(
+                        "--env: expected {}, got {value:?}",
+                        ENVS.join(" | ")
+                    ));
+                }
+                env = Some(value);
+            }
+            _ => rest.push(arg),
+        }
+    }
+    Ok(Args {
+        azctl,
+        env,
+        help: false,
+        kit: AppArgs::parse(&crate::SPEC, rest)?,
+    })
 }
 
 /// Which rule found the azctl binary.
@@ -77,7 +132,13 @@ impl Rule {
     /// What the Settings page says about the rule.
     #[must_use]
     pub fn describe(self) -> &'static str {
-        todo!()
+        match self {
+            Rule::Flag => "the --azctl switch",
+            Rule::EnvVar => "the AZCTL_BIN variable",
+            Rule::Path => "azctl on PATH",
+            Rule::Repo => "the repository's own build (iso/target)",
+            Rule::None => "not found: pass --azctl, set AZCTL_BIN or build azctl",
+        }
     }
 }
 
@@ -107,15 +168,76 @@ pub struct LookupInputs<'a> {
 /// The folder holding `iso/PLAN.md` at or above `start` (the azul-apps repository).
 #[must_use]
 pub fn repo_root(start: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
-    let _ = (start, exists);
-    todo!()
+    let mut at = Some(start);
+    while let Some(dir) = at {
+        if exists(&dir.join("iso").join("PLAN.md")) {
+            return Some(dir.to_path_buf());
+        }
+        at = dir.parent();
+    }
+    None
 }
 
 /// The azctl binary by the rules above; `is_file` says whether a path is a file.
 #[must_use]
 pub fn find_azctl(inputs: &LookupInputs<'_>, is_file: &dyn Fn(&Path) -> bool) -> Lookup {
-    let _ = (inputs, is_file);
-    todo!()
+    let mut tried = Vec::new();
+    if let Some(flag) = inputs.flag {
+        tried.push(flag.to_path_buf());
+        return Lookup {
+            path: Some(flag.to_path_buf()),
+            rule: Rule::Flag,
+            tried,
+        };
+    }
+    if let Some(var) = inputs.env_var.map(str::trim).filter(|v| !v.is_empty()) {
+        tried.push(PathBuf::from(var));
+        return Lookup {
+            path: Some(PathBuf::from(var)),
+            rule: Rule::EnvVar,
+            tried,
+        };
+    }
+    if let Some(path_var) = inputs.path_var {
+        for dir in std::env::split_paths(path_var) {
+            let candidate = dir.join(AZCTL_NAME);
+            tried.push(candidate.clone());
+            if is_file(&candidate) {
+                return Lookup {
+                    path: Some(candidate),
+                    rule: Rule::Path,
+                    tried,
+                };
+            }
+        }
+    }
+    let starts = [inputs.exe, inputs.cwd];
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for start in starts.into_iter().flatten() {
+        if let Some(root) = repo_root(start, &|p: &Path| is_file(p)) {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    for root in roots {
+        for profile in ["release", "debug"] {
+            let candidate = root.join("iso").join("target").join(profile).join(AZCTL_NAME);
+            tried.push(candidate.clone());
+            if is_file(&candidate) {
+                return Lookup {
+                    path: Some(candidate),
+                    rule: Rule::Repo,
+                    tried,
+                };
+            }
+        }
+    }
+    Lookup {
+        path: None,
+        rule: Rule::None,
+        tried,
+    }
 }
 
 /// [`find_azctl`] on this machine.

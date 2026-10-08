@@ -29,14 +29,35 @@ impl ActionKind {
     /// The command path, as the action document names it (`"block order"`).
     #[must_use]
     pub fn label(self) -> &'static str {
-        todo!()
+        match self {
+            ActionKind::BlockOrder => "block order",
+            ActionKind::NodeProvision => "node provision",
+            ActionKind::OverflowUp => "overflow up",
+            ActionKind::RolloutStart => "rollout start",
+            ActionKind::RolloutHalt => "rollout halt",
+            ActionKind::RolloutResume => "rollout resume",
+            ActionKind::Rollback => "rollback",
+            ActionKind::DiskEvacuate => "disk evacuate",
+            ActionKind::DiskRebalance => "disk rebalance",
+            ActionKind::SecretsRotate => "secrets rotate",
+            ActionKind::IssuerKeys => "secrets issuer-keys",
+            ActionKind::Revoke => "revoke",
+            ActionKind::LinkUnblock => "link unblock",
+            ActionKind::ReportsDecide => "reports decide",
+        }
     }
 
     /// Whether the run takes long (it waits on servers or nodes): its progress shows, and it can
     /// be cancelled.
     #[must_use]
     pub fn long_running(self) -> bool {
-        todo!()
+        matches!(
+            self,
+            ActionKind::BlockOrder
+                | ActionKind::NodeProvision
+                | ActionKind::OverflowUp
+                | ActionKind::RolloutStart
+        )
     }
 }
 
@@ -48,16 +69,22 @@ pub struct ActionRequest {
 }
 
 impl ActionRequest {
+    fn new(kind: ActionKind, args: Vec<String>) -> Self {
+        Self { kind, args }
+    }
+
     /// The plan: the arguments and `--dry-run`.
     #[must_use]
     pub fn plan_args(&self) -> Vec<String> {
-        todo!()
+        let mut args = self.args.clone();
+        args.push(DRY_RUN.to_string());
+        args
     }
 
     /// The run after the confirm: the arguments and `--yes`.
     #[must_use]
     pub fn run_args(&self) -> Vec<String> {
-        todo!()
+        run_args_from_plan(&self.plan_args())
     }
 
     /// The command path (`"block order"`).
@@ -73,19 +100,54 @@ impl ActionRequest {
     }
 }
 
+const DRY_RUN: &str = "--dry-run";
+const YES: &str = "--yes";
+
 /// The run's arguments from a plan's: `--dry-run` replaced by `--yes`.
 #[must_use]
 pub fn run_args_from_plan(plan: &[String]) -> Vec<String> {
-    let _ = plan;
-    todo!()
+    let mut args: Vec<String> = plan.iter().filter(|a| *a != DRY_RUN).cloned().collect();
+    if !args.iter().any(|a| a == YES) {
+        args.push(YES.to_string());
+    }
+    args
 }
 
 /// The whole argument list of a run: `--json`, `--env <env>` when the environment is known,
 /// then `args`.
 #[must_use]
 pub fn full_args(env: Option<&str>, args: &[String]) -> Vec<String> {
-    let _ = (env, args);
-    todo!()
+    let mut out = vec!["--json".to_string()];
+    if let Some(env) = env {
+        out.push("--env".to_string());
+        out.push(env.to_string());
+    }
+    out.extend(args.iter().cloned());
+    out
+}
+
+/// `items` as owned strings.
+fn words(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// A required field, trimmed.
+fn required<'a>(value: &'a str, what: &str) -> Result<&'a str, String> {
+    let v = value.trim();
+    if v.is_empty() {
+        Err(format!("{what} is missing"))
+    } else {
+        Ok(v)
+    }
+}
+
+/// `flag value` when `value` is not blank.
+fn optional(args: &mut Vec<String>, flag: &str, value: &str) {
+    let v = value.trim();
+    if !v.is_empty() {
+        args.push(flag.to_string());
+        args.push(v.to_string());
+    }
 }
 
 /// `block order --type T --count N [--locations L] [--uplink-10g]`.
@@ -98,8 +160,29 @@ pub fn block_order(
     locations: &str,
     uplink_10g: bool,
 ) -> Result<ActionRequest, String> {
-    let _ = (server_type, count, locations, uplink_10g);
-    todo!()
+    let server_type = required(server_type, "the server type")?;
+    let n: u32 = count
+        .trim()
+        .parse()
+        .map_err(|_| format!("the count {count:?} is not a whole number"))?;
+    if !(1..=20).contains(&n) {
+        return Err(format!("order 1 to 20 servers at a time, not {n}"));
+    }
+    let mut args = words(&["block", "order", "--type", server_type, "--count"]);
+    args.push(n.to_string());
+    let locations: Vec<&str> = locations
+        .split(',')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if !locations.is_empty() {
+        args.push("--locations".to_string());
+        args.push(locations.join(","));
+    }
+    if uplink_10g {
+        args.push("--uplink-10g".to_string());
+    }
+    Ok(ActionRequest::new(ActionKind::BlockOrder, args))
 }
 
 /// The provisioning form's fields.
@@ -122,8 +205,21 @@ pub struct ProvisionForm<'a> {
 /// # Errors
 /// A missing server or block, a slot that is not a number.
 pub fn node_provision(form: &ProvisionForm<'_>) -> Result<ActionRequest, String> {
-    let _ = form;
-    todo!()
+    let server = required(form.server, "the server (a Robot number or a Cloud name)")?;
+    let block = required(form.block, "the block")?;
+    let slot: u32 = form
+        .slot
+        .trim()
+        .parse()
+        .map_err(|_| format!("the slot {:?} is not a number", form.slot))?;
+    let mut args = words(&["node", "provision", server, "--block", block, "--slot"]);
+    args.push(slot.to_string());
+    if !form.cloud.trim().is_empty() {
+        optional(&mut args, "--cloud", form.cloud);
+        optional(&mut args, "--location", form.location);
+    }
+    optional(&mut args, "--ip", form.ip);
+    Ok(ActionRequest::new(ActionKind::NodeProvision, args))
 }
 
 /// The overflow form's fields.
@@ -147,8 +243,23 @@ pub struct OverflowForm<'a> {
 /// # Errors
 /// A layout that is not `k+m`.
 pub fn overflow_up(form: &OverflowForm<'_>) -> Result<ActionRequest, String> {
-    let _ = form;
-    todo!()
+    let layout = form.layout.trim();
+    if !layout.is_empty() {
+        let ok = layout
+            .split_once('+')
+            .is_some_and(|(k, m)| k.parse::<u32>().is_ok() && m.parse::<u32>().is_ok());
+        if !ok {
+            return Err(format!("the layout {layout:?} is not k+m (2+1, 4+2)"));
+        }
+    }
+    let mut args = words(&["overflow", "up"]);
+    optional(&mut args, "--endpoint", form.endpoint);
+    optional(&mut args, "--bucket", form.bucket);
+    optional(&mut args, "--name", form.name);
+    optional(&mut args, "--layout", layout);
+    optional(&mut args, "--server-type", form.server_type);
+    optional(&mut args, "--location", form.location);
+    Ok(ActionRequest::new(ActionKind::OverflowUp, args))
 }
 
 /// `rollout start <version> [--block B]`.
@@ -156,8 +267,10 @@ pub fn overflow_up(form: &OverflowForm<'_>) -> Result<ActionRequest, String> {
 /// # Errors
 /// A missing version.
 pub fn rollout_start(version: &str, block: &str) -> Result<ActionRequest, String> {
-    let _ = (version, block);
-    todo!()
+    let version = required(version, "the version")?;
+    let mut args = words(&["rollout", "start", version]);
+    optional(&mut args, "--block", block);
+    Ok(ActionRequest::new(ActionKind::RolloutStart, args))
 }
 
 /// `rollout halt [--reason R]`.
@@ -165,14 +278,15 @@ pub fn rollout_start(version: &str, block: &str) -> Result<ActionRequest, String
 /// # Errors
 /// None today (the reason is optional); a `Result` like every builder.
 pub fn rollout_halt(reason: &str) -> Result<ActionRequest, String> {
-    let _ = reason;
-    todo!()
+    let mut args = words(&["rollout", "halt"]);
+    optional(&mut args, "--reason", reason);
+    Ok(ActionRequest::new(ActionKind::RolloutHalt, args))
 }
 
 /// `rollout resume`.
 #[must_use]
 pub fn rollout_resume() -> ActionRequest {
-    todo!()
+    ActionRequest::new(ActionKind::RolloutResume, words(&["rollout", "resume"]))
 }
 
 /// `rollback <version> [--block B]`.
@@ -180,8 +294,10 @@ pub fn rollout_resume() -> ActionRequest {
 /// # Errors
 /// A missing version.
 pub fn rollback(version: &str, block: &str) -> Result<ActionRequest, String> {
-    let _ = (version, block);
-    todo!()
+    let version = required(version, "the version")?;
+    let mut args = words(&["rollback", version]);
+    optional(&mut args, "--block", block);
+    Ok(ActionRequest::new(ActionKind::Rollback, args))
 }
 
 /// `disk evacuate <node> <disk>`.
@@ -189,8 +305,12 @@ pub fn rollback(version: &str, block: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// A missing node or disk.
 pub fn disk_evacuate(node: &str, disk: &str) -> Result<ActionRequest, String> {
-    let _ = (node, disk);
-    todo!()
+    let node = required(node, "the node")?;
+    let disk = required(disk, "the disk")?;
+    Ok(ActionRequest::new(
+        ActionKind::DiskEvacuate,
+        words(&["disk", "evacuate", node, disk]),
+    ))
 }
 
 /// `disk rebalance <node>`.
@@ -198,8 +318,11 @@ pub fn disk_evacuate(node: &str, disk: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// A missing node.
 pub fn disk_rebalance(node: &str) -> Result<ActionRequest, String> {
-    let _ = node;
-    todo!()
+    let node = required(node, "the node")?;
+    Ok(ActionRequest::new(
+        ActionKind::DiskRebalance,
+        words(&["disk", "rebalance", node]),
+    ))
 }
 
 /// `secrets rotate <name>` (`token-master`).
@@ -207,8 +330,11 @@ pub fn disk_rebalance(node: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// A missing name.
 pub fn secrets_rotate(name: &str) -> Result<ActionRequest, String> {
-    let _ = name;
-    todo!()
+    let name = required(name, "the secret")?;
+    Ok(ActionRequest::new(
+        ActionKind::SecretsRotate,
+        words(&["secrets", "rotate", name]),
+    ))
 }
 
 /// `secrets issuer-keys [--year YYYY]`.
@@ -216,8 +342,19 @@ pub fn secrets_rotate(name: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// A year that is not a number from 2000 to 2999.
 pub fn issuer_keys(year: &str) -> Result<ActionRequest, String> {
-    let _ = year;
-    todo!()
+    let mut args = words(&["secrets", "issuer-keys"]);
+    let y = year.trim();
+    if !y.is_empty() {
+        let n: u32 = y
+            .parse()
+            .map_err(|_| format!("the year {y:?} is not a number"))?;
+        if !(2000..=2999).contains(&n) {
+            return Err(format!("the year {n} is out of range"));
+        }
+        args.push("--year".to_string());
+        args.push(n.to_string());
+    }
+    Ok(ActionRequest::new(ActionKind::IssuerKeys, args))
 }
 
 /// `revoke <drive> [--member M]`.
@@ -225,8 +362,10 @@ pub fn issuer_keys(year: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// A missing drive.
 pub fn revoke(drive: &str, member: &str) -> Result<ActionRequest, String> {
-    let _ = (drive, member);
-    todo!()
+    let drive = required(drive, "the drive")?;
+    let mut args = words(&["revoke", drive]);
+    optional(&mut args, "--member", member);
+    Ok(ActionRequest::new(ActionKind::Revoke, args))
 }
 
 /// `link unblock <link-id>`.
@@ -234,8 +373,11 @@ pub fn revoke(drive: &str, member: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// A missing link id.
 pub fn link_unblock(link: &str) -> Result<ActionRequest, String> {
-    let _ = link;
-    todo!()
+    let link = required(link, "the link")?;
+    Ok(ActionRequest::new(
+        ActionKind::LinkUnblock,
+        words(&["link", "unblock", link]),
+    ))
 }
 
 /// `reports decide <id> <decision> [--block]`.
@@ -243,16 +385,37 @@ pub fn link_unblock(link: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// An id that is not a number, a missing decision.
 pub fn reports_decide(id: &str, decision: &str, block_link: bool) -> Result<ActionRequest, String> {
-    let _ = (id, decision, block_link);
-    todo!()
+    let n: i64 = id
+        .trim()
+        .parse()
+        .map_err(|_| format!("the report {id:?} is not a number"))?;
+    let decision = required(decision, "the decision")?;
+    let mut args = vec![
+        "reports".to_string(),
+        "decide".to_string(),
+        n.to_string(),
+        decision.to_string(),
+    ];
+    if block_link {
+        args.push("--block".to_string());
+    }
+    Ok(ActionRequest::new(ActionKind::ReportsDecide, args))
 }
 
 /// The action a capacity suggestion names (`["block", "order", ...]`, `["overflow", "up"]`);
 /// `None` for anything else, and for a suggestion that carries `--yes` or `--dry-run` itself.
 #[must_use]
 pub fn from_suggestion(command: &[String]) -> Option<ActionRequest> {
-    let _ = command;
-    todo!()
+    if command.iter().any(|a| a == YES || a == DRY_RUN) {
+        return None;
+    }
+    let kind = match (command.first()?.as_str(), command.get(1).map(String::as_str)) {
+        ("block", Some("order")) => ActionKind::BlockOrder,
+        ("overflow", Some("up")) => ActionKind::OverflowUp,
+        ("node", Some("provision")) => ActionKind::NodeProvision,
+        _ => return None,
+    };
+    Some(ActionRequest::new(kind, command.to_vec()))
 }
 
 #[cfg(test)]

@@ -1031,25 +1031,178 @@ pub struct ActionDoc {
 
 // ==== parsing ====
 
+/// The JSON object a command printed: the whole output, else its last line that is one (a
+/// person's line before the document from an older azctl).
+fn document_value(stdout: &str) -> Option<Value> {
+    let whole = stdout.trim();
+    if let Ok(v @ Value::Object(_)) = serde_json::from_str::<Value>(whole) {
+        return Some(v);
+    }
+    whole
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|l| l.starts_with('{'))
+        .find_map(|l| match serde_json::from_str::<Value>(l) {
+            Ok(v @ Value::Object(_)) => Some(v),
+            _ => None,
+        })
+}
+
+/// An error document's `error`, if `v` is one.
+fn failure_of(head: &Head, v: &Value) -> Option<Failure> {
+    let e = v.get("error")?;
+    Some(Failure {
+        head: head.clone(),
+        kind: e
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("failed")
+            .to_string(),
+        message: e
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
+/// `v` as `T`, or why not.
+fn read<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, String> {
+    serde_json::from_value(v).map_err(|e| e.to_string())
+}
+
+/// The body of a document of `command`.
+fn body_of(command: &str, v: Value) -> Result<Body, String> {
+    if v.get("action").is_some() {
+        return read(v).map(Body::Action);
+    }
+    Ok(match command {
+        "status" => Body::Status(read(v)?),
+        "connections" => Body::Connections(read(v)?),
+        "capacity" => Body::Capacity(read(v)?),
+        "logs" => Body::Logs(read(v)?),
+        "trace" => Body::Trace(read(v)?),
+        "disks" => Body::Disks(read(v)?),
+        "disk status" => Body::DiskStatus(read(v)?),
+        "net" => Body::Net(read(v)?),
+        "speed" => Body::Speed(read(v)?),
+        "selftest" => Body::SelfTest(read(v)?),
+        "reports" | "reports all" => Body::Reports(read(v)?),
+        "reports show" => Body::ReportShow(read(v)?),
+        "incident list" => Body::IncidentList(read(v)?),
+        "incident drive" => Body::IncidentDrive(read(v)?),
+        "link list" => Body::LinkList(read(v)?),
+        "rollout status" => Body::RolloutStatus(read(v)?),
+        "secrets status" => Body::SecretsStatus(read(v)?),
+        "secrets list" => Body::SecretsList(read(v)?),
+        "hetzner status" => Body::Hetzner(read(v)?),
+        "config show" => Body::Config(read(v)?),
+        "dev status" => Body::DevStatus(read(v)?),
+        _ => Body::Other(v),
+    })
+}
+
 /// A command's stdout and exit code (`None`: killed) as what it printed.
 #[must_use]
 pub fn parse(stdout: &str, exit: Option<i32>) -> Parsed {
-    let _ = (stdout, exit);
-    todo!()
+    let Some(v) = document_value(stdout) else {
+        let shown: String = stdout.trim().chars().take(300).collect();
+        return Parsed::Bad(if shown.is_empty() {
+            "azctl printed nothing".to_string()
+        } else {
+            format!("azctl printed no document: {shown}")
+        });
+    };
+    let head: Head = match serde_json::from_value(v.clone()) {
+        Ok(h) => h,
+        Err(e) => return Parsed::Bad(format!("no envelope: {e}")),
+    };
+    if head.contract != CONTRACT {
+        return Parsed::Bad(format!(
+            "contract {} (AzCtl reads contract {CONTRACT}): update AzCtl or azctl",
+            head.contract
+        ));
+    }
+    if let Some(f) = failure_of(&head, &v) {
+        return Parsed::Error(f);
+    }
+    let command = head.command.clone().unwrap_or_default();
+    match body_of(&command, v) {
+        Ok(body) => Parsed::Doc(Document {
+            head,
+            body,
+            findings: exit != Some(0),
+        }),
+        Err(why) => Parsed::Bad(format!("{command}: {why}")),
+    }
+}
+
+/// A `logs --follow` event line: the event's fields, its time as `event_at`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct EventLine {
+    id: Option<i64>,
+    event_at: i64,
+    node: String,
+    level: String,
+    kind: String,
+    message: String,
+    count: i64,
+    source: String,
 }
 
 /// One line of `logs --follow` (`None`: a blank line or no line of the contract).
 #[must_use]
 pub fn parse_line(line: &str) -> Option<FollowLine> {
-    let _ = line;
-    todo!()
+    let line = line.trim();
+    if !line.starts_with('{') {
+        return None;
+    }
+    let v: Value = serde_json::from_str(line).ok()?;
+    let head: Head = serde_json::from_value(v.clone()).ok()?;
+    if head.contract != CONTRACT {
+        return None;
+    }
+    if let Some(f) = failure_of(&head, &v) {
+        return Some(FollowLine::Error(f));
+    }
+    match v.get("type").and_then(Value::as_str) {
+        Some("rollup") => read(v).ok().map(FollowLine::Rollup),
+        Some("event") => {
+            let e: EventLine = read(v).ok()?;
+            Some(FollowLine::Event(LogEvent {
+                id: e.id,
+                at: e.event_at,
+                node: e.node,
+                level: e.level,
+                kind: e.kind,
+                message: e.message,
+                count: e.count,
+                source: e.source,
+            }))
+        }
+        _ => None,
+    }
 }
 
 /// What AzCtl tells the operator about an error kind (the contract's table).
 #[must_use]
 pub fn hint(kind: &str) -> &'static str {
-    let _ = kind;
-    todo!()
+    match kind {
+        "usage" => "azctl did not take the arguments: is it older than AzCtl? (Settings)",
+        "needs_confirmation" => "azctl wants a confirmation: plan it first, then confirm.",
+        "no_environment" => {
+            "No dev environment runs: start it with `azctl dev up --processes`, or pick \
+             another environment (Settings)."
+        }
+        "not_configured" => "Something azctl needs is not set up yet; the message says what.",
+        "not_found" => "azctl found no such thing; check the name.",
+        "refused" => "azctl held the action back; the message says why.",
+        "unreachable" => "Turso, a node or a provider did not answer: check the network page.",
+        "denied" => "Turso or a provider refused the credentials: check `azctl init` / secrets.",
+        _ => "azctl failed; the message says why.",
+    }
 }
 
 #[cfg(test)]

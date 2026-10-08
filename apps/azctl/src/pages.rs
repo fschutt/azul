@@ -44,47 +44,131 @@ impl Page {
     /// The name `--screen` takes and the scripts read (`AZCTL_PAGE <name>`).
     #[must_use]
     pub fn name(self) -> &'static str {
-        todo!()
+        match self {
+            Page::Overview => "overview",
+            Page::Connections => "connections",
+            Page::Capacity => "capacity",
+            Page::Logs => "logs",
+            Page::Disks => "disks",
+            Page::Network => "network",
+            Page::SelfTest => "selftest",
+            Page::Keys => "keys",
+            Page::Customers => "customers",
+            Page::Releases => "releases",
+            Page::Settings => "settings",
+        }
     }
 
     /// The sidebar's label.
     #[must_use]
     pub fn title(self) -> &'static str {
-        todo!()
+        match self {
+            Page::Overview => "Overview",
+            Page::Connections => "Connections",
+            Page::Capacity => "Capacity & orders",
+            Page::Logs => "Logs",
+            Page::Disks => "Disks",
+            Page::Network => "Network",
+            Page::SelfTest => "Self-test",
+            Page::Keys => "Keys & secrets",
+            Page::Customers => "Customers",
+            Page::Releases => "Releases",
+            Page::Settings => "Settings",
+        }
     }
 
     /// The sidebar's icon (azul's Material icon names).
     #[must_use]
     pub fn icon(self) -> &'static str {
-        todo!()
+        match self {
+            Page::Overview => "dashboard",
+            Page::Connections => "hub",
+            Page::Capacity => "storage",
+            Page::Logs => "receipt_long",
+            Page::Disks => "sd_storage",
+            Page::Network => "network_check",
+            Page::SelfTest => "fact_check",
+            Page::Keys => "vpn_key",
+            Page::Customers => "support_agent",
+            Page::Releases => "rocket_launch",
+            Page::Settings => "settings",
+        }
     }
 
     /// The page named `name`, any case.
     #[must_use]
     pub fn named(name: &str) -> Option<Page> {
-        let _ = name;
-        todo!()
+        let name = name.trim();
+        Page::ALL
+            .into_iter()
+            .find(|p| p.name().eq_ignore_ascii_case(name))
     }
 
     /// The place in the sidebar.
     #[must_use]
     pub fn index(self) -> usize {
-        todo!()
+        Page::ALL.iter().position(|p| *p == self).unwrap_or(0)
     }
 
     /// The page at `index`; past the end, the last one.
     #[must_use]
     pub fn at(index: usize) -> Page {
-        let _ = index;
-        todo!()
+        Page::ALL[index.min(Page::ALL.len() - 1)]
     }
 
     /// What the page fetches when it shows: each slot's key and azctl arguments.
     #[must_use]
     pub fn fetches(self, f: &Filters) -> Vec<Fetch> {
-        let _ = f;
-        todo!()
+        match self {
+            Page::Overview => vec![Fetch::new("status", &["status"])],
+            Page::Connections => vec![Fetch::new("connections", &["connections"])],
+            Page::Capacity => vec![
+                Fetch::new("capacity", &["capacity"]),
+                Fetch::new("hetzner", &["hetzner", "status"]),
+            ],
+            Page::Logs => vec![logs_fetch(f)],
+            Page::Disks => vec![Fetch::new("disks", &["disks"])],
+            Page::Network | Page::SelfTest => Vec::new(),
+            Page::Keys => vec![
+                Fetch::new("secrets-status", &["secrets", "status"]),
+                Fetch::new("secrets-list", &["secrets", "list"]),
+            ],
+            Page::Customers => match f.customers_tab {
+                1 => {
+                    let days = f.incident_days.max(1).to_string();
+                    vec![Fetch::new(
+                        "incidents",
+                        &["incident", "list", "--days", days.as_str()],
+                    )]
+                }
+                2 => vec![Fetch::new("links", &["link", "list"])],
+                _ if f.reports_all => vec![Fetch::new("reports", &["reports", "all"])],
+                _ => vec![Fetch::new("reports", &["reports"])],
+            },
+            Page::Releases => vec![Fetch::new("rollout", &["rollout", "status"])],
+            Page::Settings => vec![
+                Fetch::new("config", &["config", "show"]),
+                Fetch::new("dev-status", &["dev", "status"]),
+            ],
+        }
     }
+}
+
+/// The Logs page's fetch: `logs --since S [--node N] [--level L]`.
+fn logs_fetch(f: &Filters) -> Fetch {
+    let since = LOG_SINCE[f.logs_since.min(LOG_SINCE.len() - 1)];
+    let mut args = vec!["logs", "--since", since];
+    let node = f.logs_node.trim();
+    if !node.is_empty() {
+        args.push("--node");
+        args.push(node);
+    }
+    let level = LOG_LEVELS[f.logs_level.min(LOG_LEVELS.len() - 1)];
+    if level != "all" {
+        args.push("--level");
+        args.push(level);
+    }
+    Fetch::new("logs", &args)
 }
 
 /// The `--since` choices of the Logs page.
@@ -137,8 +221,10 @@ impl Fetch {
     /// A fetch of `key` with `args`.
     #[must_use]
     pub fn new(key: &str, args: &[&str]) -> Self {
-        let _ = (key, args);
-        todo!()
+        Self {
+            key: key.to_string(),
+            args: args.iter().map(|a| (*a).to_string()).collect(),
+        }
     }
 }
 
@@ -163,23 +249,56 @@ pub struct Slot {
 impl Slot {
     /// Job `job` fetches the slot with `args`.
     pub fn begin(&mut self, job: u64, args: Vec<String>) {
-        let _ = (job, args);
-        todo!()
+        self.running = Some(job);
+        self.args = args;
     }
 
     /// Job `job` answered `parsed` at `now`; an answer of an older job than the one running is
     /// dropped. `true` when it was taken.
     pub fn finish(&mut self, job: u64, parsed: Parsed, now: i64) -> bool {
-        let _ = (job, parsed, now);
-        todo!()
+        if self.running != Some(job) {
+            return false;
+        }
+        self.running = None;
+        match parsed {
+            Parsed::Doc(doc) => {
+                self.doc = Some(doc);
+                self.error = None;
+                self.fetched_at = Some(now);
+            }
+            Parsed::Error(f) => self.error = Some(f),
+            Parsed::Bad(why) => {
+                self.error = Some(Failure {
+                    kind: "failed".to_string(),
+                    message: why,
+                    ..Failure::default()
+                });
+            }
+        }
+        true
+    }
+
+    /// The job ended without an answer (it was cancelled, or never started): the slot waits for
+    /// the next fetch.
+    pub fn abandon(&mut self, job: u64) {
+        if self.running == Some(job) {
+            self.running = None;
+        }
     }
 
     /// Whether showing the slot's page should fetch it (never fetched, or older than
     /// [`STALE_SECS`], and no fetch running).
     #[must_use]
     pub fn stale(&self, now: i64) -> bool {
-        let _ = now;
-        todo!()
+        if self.running.is_some() {
+            return false;
+        }
+        match (self.fetched_at, &self.error) {
+            (Some(at), _) => now - at > STALE_SECS,
+            // tried and failed: the operator refreshes by hand (no retry loop)
+            (None, Some(_)) => false,
+            (None, None) => true,
+        }
     }
 }
 
