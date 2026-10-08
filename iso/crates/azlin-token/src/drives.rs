@@ -257,7 +257,7 @@ pub async fn node_list<H: HttpPost>(
             block_id: r.i64("block_id"),
             slot: r.i64("slot") as u32,
             name: r.str("name"),
-            sign_pubkey: String::new(),
+            sign_pubkey: r.str("sign_pubkey"),
             box_pubkey: String::new(),
             cluster_addr: String::new(),
             public_url: r.str("public_url"),
@@ -308,6 +308,9 @@ pub async fn node_list<H: HttpPost>(
                 "ipv6": n.ipv6,
                 "release": st.and_then(|s| s.release.clone()),
                 "ready": st.map(|s| s.ready).unwrap_or(false),
+                // S3 over iroh: a node's iroh endpoint id is its Ed25519 identity, stored base64 as
+                // sign_pubkey, written the way iroh writes ids (hex)
+                "iroh_id": azlin_proto::b64_decode(&n.sign_pubkey).map(|k| azlin_proto::hex(&k)),
             })
         })
         .collect();
