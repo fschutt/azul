@@ -1,0 +1,554 @@
+# azctl --json: the machine contract
+
+`azctl --json <command>` prints ONE JSON document on stdout instead of the text a person reads. The
+AzCtl GUI (`apps/azctl`) drives azctl only through this mode: it runs `azctl --json --env <env> ...`
+as a subprocess, parses the document and renders it. azctl stays the one implementation; every
+command builds its document first and renders the text from the same struct, so the two never drift.
+
+Contract version: **1** (the `contract` field of every document). Fields may be ADDED in version 1;
+renaming or removing one, or changing its type, bumps the contract.
+
+## The rules
+
+- **One document on stdout.** Progress for a person (what a long command is doing) goes to stderr
+  under `--json`, one line at a time; stdout carries nothing but the document.
+- **Streaming commands** (`logs --follow`, `verify --loop`) print JSON LINES: one document per line,
+  each a complete envelope.
+- **Errors** are a document too, with a nonzero exit:
+  `{"contract":1,"command":"status","env":"dev","at":1759900000,"error":{"kind":"unreachable","message":"..."}}`.
+  Exit 2 for `usage` errors, 1 for every other kind.
+- **Findings are not errors.** A command that ran and found problems (`verify`, `selftest`,
+  `overflow drill`, `speed` with a failed target) prints its normal document and exits 1. Only a
+  document with a top-level `error` means the command itself failed.
+- **No prompts.** Under `--json` azctl never reads stdin: a command that would ask
+  ("costs money", "wipes its disks", the LIVE guard) fails with kind `needs_confirmation` unless
+  `--yes` is given. `--dry-run` never asks.
+- **Plan, confirm, run.** Every paid or destructive command takes `--dry-run` and answers with an
+  ACTION document whose `dry_run` is true and nothing changed. The GUI shows `summary`, `steps`,
+  `warnings` and `costs_money`, asks the operator, then runs the same arguments with `--dry-run`
+  replaced by `--yes`; that run answers with the same action document, `dry_run` false and `done`
+  true.
+- **Secrets never appear** in a document (no tokens, keys, passwords, PEMs, voucher codes except
+  `voucher issue`'s one-time codes); azctl reads them from the keychain and the secrets repo as it
+  always does.
+- Times are unix seconds (`*_at`), durations `*_secs` (integers) or `*_ms` (floats), sizes `*_bytes`
+  (integers), rates `*_bytes_per_sec` (floats), shares `fill` (0..1, may exceed 1).
+
+## The envelope
+
+Every document - result, action, error, and every JSON line - starts with:
+
+| field | type | meaning |
+|---|---|---|
+| `contract` | integer | 1 |
+| `command` | string or null | the subcommand path, `"status"`, `"rollout status"`, `"node provision"`; null when the arguments did not parse |
+| `env` | string or null | the environment the command ran against (`dev`, `trial`, `live`); null when unknown |
+| `at` | integer | when the document was made |
+
+The command's own fields follow at the same level.
+
+## Error kinds
+
+| kind | meaning | what the GUI says |
+|---|---|---|
+| `usage` | the arguments did not parse (exit 2) | the message (clap's) |
+| `needs_confirmation` | the command would ask; run it with `--dry-run` first, then `--yes` | the question |
+| `no_environment` | the dev environment is not running | "start it with `azctl dev up --processes`" |
+| `not_configured` | no Turso URL, no secrets repo, a secret missing | the message names what is missing |
+| `not_found` | no such block / node / bucket / drive / report / link / release | the message |
+| `refused` | a precondition holds the action back (rollouts halted, the gate closed, already there) | the message |
+| `unreachable` | Turso, a node, a provider or the dev process did not answer | the message |
+| `denied` | Turso or a provider refused the credentials (401 / 403) | the message |
+| `failed` | anything else | the message |
+
+## The action document
+
+Every mutating command (plan and run) answers with:
+
+| field | type | meaning |
+|---|---|---|
+| `action` | string | the command path again (`"node provision"`) |
+| `dry_run` | bool | true: this is the plan, nothing changed |
+| `summary` | string | one sentence: what happens |
+| `steps` | [string] | what happens, in order |
+| `warnings` | [string] | what the operator should know before confirming |
+| `costs_money` | bool | the run orders or creates something that is billed |
+| `destructive` | bool | the run deletes, wipes, revokes or blocks something |
+| `done` | bool | false in a plan; true when the run completed |
+| `details` | object | the command's plan facts (below) |
+| `result` | object or null | the command's outcome; null in a plan |
+
+---
+
+## Read commands
+
+### `status [<block>]`
+
+```json
+{"contract":1,"command":"status","env":"dev","at":1759900000,
+ "control_url":"libsql://127.0.0.1:8080?tls=0",
+ "blocks":[{"name":"b1","id":1,"k":2,"m":1,"endpoint":"http://127.0.0.1:9000","backend":"local",
+   "health":"healthy","page":null,"fill":0.012,"used_bytes":123456,"total_bytes":206158430208,
+   "nodes":[{"name":"n1","id":1,"slot":0,"state":"up","role":"leader","term":3,"applied_index":120,
+     "release":"v0.1.0","desired_release":null,"heartbeat_age_secs":4,"disk_used":41152,
+     "disk_total":68719476736,"missing_pieces":0,"repair_bytes_left":0,"repair_rate":0,
+     "repair_eta_secs":null,"failed_disks":[],"live":null}]}],
+ "open_pages":[]}
+```
+
+- `health`: `healthy` | `degraded` | `cannot_serve` | `unknown` (no health row yet).
+- `page`: the paging rule's message for the block, or null.
+- `fill`: raw use over the sellable capacity (`total * k / (k + m) * 0.8`), as `capacity`.
+- node `state`: `up` | `down` (no heartbeat for the down time) | `not_ready`.
+- node `live` (only with a block argument): `{"uptime_secs","objects","stored_bytes","garbage_bytes",
+  "tombstones","requests","errors","control_fresh":bool,"s3_connections":int|null}` from the node's
+  `/admin/status`, or null when the node did not answer.
+- `open_pages`: `[{"kind","message","sent_at"}]`.
+
+### `connections`
+
+Who is connected, from what exists: the drives, members and devices in Turso, each node's open S3
+connections (its `/admin/status`), and the load balancer's count (the dev balancer's `/status`;
+Cloudflare's DNS-only balancer keeps none).
+
+```json
+{"contract":1,"command":"connections","env":"dev","at":1759900000,
+ "control_url":"libsql://127.0.0.1:8080?tls=0",
+ "drives":{"total":2,"active":2,"read_only":0,"cancelled":0,"locked_down":0,"signups_24h":2,"cancellations_24h":0},
+ "members":{"total":3},
+ "devices":{"total":4,"active_1h":1,"active_24h":3,"active_30d":4,"revoked":0},
+ "nodes":[{"name":"n1","block":"b1","reachable":true,"s3_connections":2,"requests":120,"errors":0,"error":null}],
+ "lb":{"source":"dev-lb","connections":3,"backends":3,"healthy":3,"note":null},
+ "s3_connections":5}
+```
+
+- `devices`: refresh-token families (one per signed-in device), by `last_used_at`; `revoked` counts
+  the revoked ones.
+- node `s3_connections`: null when the node runs a release without the counter.
+- `lb.source`: `dev-lb` | `cloudflare` | `none`; `connections` null when the source keeps no count
+  (`note` says why).
+- `s3_connections`: the sum over the reachable nodes (null when none reported one).
+
+### `capacity`
+
+```json
+{"contract":1,"command":"capacity","env":"dev","at":1759900000,
+ "thresholds":{"fill_target":0.8,"warn":0.4,"order":0.5,"stop_placing":0.85},
+ "blocks":[{"name":"b1","id":1,"k":2,"m":1,"backend":"local","nodes":3,"fill":0.012,
+   "used_bytes":123456,"total_bytes":206158430208,"sellable_bytes":109951162777,
+   "quota_sold_bytes":400000000000,"growth_bytes_per_day":0.0,"order_by":null,"level":"ok","flag":"ok"}],
+ "suggestions":[{"block":"b1","level":"order","message":"ORDER THE NEXT BLOCK (50 %)",
+   "command":["block","order","--type","sx65-2","--count","3"]}]}
+```
+
+- `order_by`: `"YYYY-MM-DD"` (when the fill reaches the order threshold at the growth of the last 14
+  days), `"now"` (already past it), or null (no growth data).
+- `level`: `ok` | `warn` (40 %) | `order` (50 %) | `stop_placing` (85 %); `flag` is the text's words.
+- `suggestions`: what to do, each with the azctl arguments that do it (the GUI runs them with
+  `--dry-run` first): `block order` at `order`, `overflow up` at `stop_placing`.
+
+### `logs [--since 24h] [--node <n>] [--level warn|error] [--raw]`
+
+```json
+{"contract":1,"command":"logs","env":"dev","at":1759900000,
+ "since_secs":86400,"node":null,"level":null,
+ "rollups":[],
+ "events":[{"id":17,"at":1759899000,"node":"n1","level":"warn","kind":"repair_started","message":"...","count":1,"source":"events"}],
+ "ring":null,"truncated":false}
+```
+
+- `rollups` (only when `--since` reaches past the 3 days of raw events):
+  `[{"day","node","level","kind","count","sample"}]`.
+- `events[].source`: `events` (Turso) | `archive` (`--raw`: the brotli archives in the ops bucket;
+  `id` null).
+- `ring` (with `--node`): `{"node","lines":[string],"error":string|null}`, the node's live log ring.
+- `truncated`: the 2000-event cap was hit.
+
+`logs --follow`: JSON lines, one per event as it arrives, the rollups first when `--since` asks for
+them:
+
+```json
+{"contract":1,"command":"logs","env":"dev","at":1759900002,"type":"event","id":18,"event_at":1759900001,"node":"n1","level":"info","kind":"repair_finished","message":"...","count":1,"source":"events"}
+{"contract":1,"command":"logs","env":"dev","at":1759900002,"type":"rollup","day":"2026-10-07","node":"n1","level":"warn","kind":"slow_disk","count":3,"sample":"..."}
+```
+
+An event line carries the fields of `events[]`, except that the event's own time is `event_at` (the
+envelope's `at` is when the line was printed).
+
+### `report` (the daily report)
+
+```json
+{"contract":1,"command":"report","env":"dev","at":1759900000,"date":"2026-10-08",
+ "uptime":[{"block":"b1","hours":24,"percent":100.0}],
+ "nodes_down":[{"name":"n2","last_heartbeat_age_secs":120,"over_a_day":false}],
+ "errors":[{"level":"warn","kind":"slow_disk","count":3}],
+ "repairs_finished":0,"repairs_running":[{"node":"n1","missing_pieces":3,"eta_secs":60}],
+ "disks_worsening":[{"node":"n1","disk":"azlin-data0","pending_from":0,"pending_to":2,
+   "reallocated_from":0,"reallocated_to":0,"healthy":true}],
+ "disks_failed":[{"node":"n1","disks":["azlin-data1"]}],
+ "capacity":{"thresholds":{},"blocks":[],"suggestions":[]},
+ "drives":{"signups_24h":0,"cancellations_24h":0,"total":2},
+ "open_reports":[{"id":1,"category":"copyright","received_at":1759800000}],
+ "expiring_keys":[{"id":"AZLL...","bucket":"d-x","expires_at":1760000000}],
+ "block_secrets":[{"block":"b1","sealed_until":1760100000}],
+ "pending_releases":["v0.2.0"],"pages_24h":[{"kind":"node-down","message":"..."}],
+ "discord":{"posted":false,"note":null}}
+```
+
+`capacity` is the `capacity` document's body (no envelope). `block_secrets` lists only blocks whose
+sealed secrets end within 14 days.
+
+### `disks`
+
+```json
+{"contract":1,"command":"disks","env":"dev","at":1759900000,
+ "disks":[{"node":"n1","node_id":1,"disk":"azlin-data0","state":"ok","pending":0,"reallocated":0,
+   "temp_c":null,"power_on_hours":null,"io_errors":0,"at":1759899000,"score":0}]}
+```
+
+Worst first: `failed` (the node says so) before `unhealthy` (SMART) before `ok`, then pending and
+reallocated sectors (`score`).
+
+### `disk status <node>`
+
+```json
+{"contract":1,"command":"disk status","env":"dev","at":1759900000,"node":"n1",
+ "disks":[{"label":"azlin-data0","used":41152,"total":68719476736,"failed":false,"evacuating":false}],
+ "evacuations":[{"label":"azlin-data1","state":"done","moved":12,"bytes":4096,"error":null}],
+ "evacuated":["azlin-data1"],"rebalancing":false,
+ "last_rebalance":{"state":"done","moved":3,"bytes":1024}}
+```
+
+### `repair <block>`
+
+```json
+{"contract":1,"command":"repair","env":"dev","at":1759900000,"block":"b1","k":2,"m":1,
+ "nodes":[{"name":"n1","missing_pieces":0,"bytes_left":0,"rate_bytes_per_sec":0,"eta_secs":null,"last_scrub_at":null}]}
+```
+
+### `trace <request-id>`
+
+```json
+{"contract":1,"command":"trace","env":"dev","at":1759900000,"request_id":"n1-12",
+ "events":[{"at":1759899000,"node":"n1","level":"warn","kind":"s3_error","message":"... n1-12 ..."}],
+ "ring":[{"node":"n1","line":"..."}]}
+```
+
+### `net [--node <n>] [--no-ping] [--no-dns]`
+
+DNS of every node and block name (what Turso says, the Cloudflare zone, the system resolver),
+reverse DNS of every node IP, and per node: ICMP ping, a TCP connect to its S3 port, `GET /health`
+on its public URL and on its admin port, with timings. Block endpoints (the load balancer) get the
+TCP connect and `/health`.
+
+```json
+{"contract":1,"command":"net","env":"dev","at":1759900000,"domain":"s3-trial.azlin.io",
+ "names":[{"name":"n1.s3-trial.azlin.io","kind":"node","block":"b1","node":"n1",
+   "expected":["203.0.113.10"],
+   "cloudflare":{"records":["203.0.113.10"],"error":null},
+   "resolver":{"addrs":["203.0.113.10"],"ms":12.5,"error":null},
+   "ok":true,"problems":[]}],
+ "reverse":[{"ip":"203.0.113.10","expected":"n1.s3-trial.azlin.io","ptr":["n1.s3-trial.azlin.io"],"ok":true,"error":null}],
+ "nodes":[{"name":"n1","block":"b1","public_url":"http://127.0.0.1:9001","host":"127.0.0.1","port":9001,
+   "ping":{"ok":true,"ms":0.05,"error":null},
+   "tcp":{"ok":true,"ms":0.4,"error":null},
+   "health":{"ok":true,"status":200,"ms":2.1,"error":null},
+   "admin":{"ok":true,"status":200,"ms":1.0,"error":null}}],
+ "endpoints":[{"block":"b1","url":"http://127.0.0.1:9000",
+   "tcp":{"ok":true,"ms":0.3,"error":null},"health":{"ok":true,"status":200,"ms":1.8,"error":null}}],
+ "ok":true}
+```
+
+- A probe is `{"ok":bool,"ms":number|null,"error":string|null}` (`health` / `admin` add `status`,
+  the HTTP status or null). `ping` is null with `--no-ping` or where no `ping` program exists.
+- `names` and `reverse` are empty in `dev` (its nodes are addressed by IP) and with `--no-dns`;
+  `cloudflare` is null where no Cloudflare zone is configured (dev, dry runs).
+- `reverse[].ptr` comes from the public resolver (DNS over HTTPS); private and loopback IPs are
+  skipped.
+- `ok`: every probe and name is ok. A failed probe is a finding: exit 1.
+
+### `speed [--size 8MB] [--count 3] [--block <b>] [--bucket <name>] [--nodes]`
+
+Upload and download throughput: `count` objects of `size` bytes through each block's endpoint (the
+load balancer), and with `--nodes` through each node directly; the objects are deleted afterwards.
+The bucket is `--bucket`, else the dev environment's test bucket, else `azlin-selftest` on the block
+(created with a 10 GB quota when missing).
+
+```json
+{"contract":1,"command":"speed","env":"dev","at":1759900000,"size":8000000,"count":3,"bucket":"d-devtest",
+ "results":[{"target":"b1","kind":"endpoint","block":"b1","node":null,"url":"http://127.0.0.1:9000",
+   "upload_bytes":24000000,"upload_secs":0.52,"upload_bytes_per_sec":46153846.1,
+   "download_bytes":24000000,"download_secs":0.31,"download_bytes_per_sec":77419354.8,
+   "first_byte_ms":3.2,"ok":true,"error":null}],
+ "ok":true}
+```
+
+`kind`: `endpoint` | `node`. A failed target is a finding (`ok` false, exit 1).
+
+### `selftest [--size 1MB] [--block <b>] [--bucket <name>] [--nodes]`
+
+A test object end to end: put, head, get (blake3 compared), list (the key is there), delete, head
+again (404), each step timed. Per block endpoint; with `--nodes` the object is also read through
+every node of the block. Same bucket rule as `speed`.
+
+```json
+{"contract":1,"command":"selftest","env":"dev","at":1759900000,"bucket":"d-devtest",
+ "key":"azctl-selftest/1759900000-4f2a.bin","size":1048576,"blake3":"5d1f...",
+ "targets":[{"target":"b1","kind":"endpoint","block":"b1","node":null,"url":"http://127.0.0.1:9000",
+   "steps":[{"step":"put","ok":true,"ms":12.3,"detail":"200"},
+            {"step":"head","ok":true,"ms":1.1,"detail":"200, 1048576 bytes"},
+            {"step":"get","ok":true,"ms":8.2,"detail":"200, 1048576 bytes"},
+            {"step":"compare","ok":true,"ms":0.4,"detail":"blake3 matches"},
+            {"step":"list","ok":true,"ms":2.0,"detail":"listed"},
+            {"step":"delete","ok":true,"ms":1.5,"detail":"204"},
+            {"step":"gone","ok":true,"ms":0.9,"detail":"404 after delete"}],
+   "ok":true}],
+ "ok":true}
+```
+
+`step`: `put` | `head` | `get` | `compare` | `list` | `delete` | `gone`; a node target has `get` and
+`compare` only. A failed step is a finding (exit 1).
+
+### `reports` / `reports all` (DSA content reports: the customer complaints)
+
+```json
+{"contract":1,"command":"reports","env":"dev","at":1759900000,"all":false,
+ "reports":[{"id":1,"received_at":1759800000,"url":"https://dl.azlin.io/l/abc123","link_id":"abc123",
+   "reason":"...","category":"copyright","reporter_name":null,"reporter_email":"x@example.org",
+   "status":"open","decided_at":null,"decision":null,"statement_sent_at":null,"appeal_at":null,
+   "appeal_decision":null}]}
+```
+
+`reports` lists the open ones (oldest first), `reports all` the last 200 (newest first). `status`:
+`open` | `actioned` | `rejected`. The link key a reporter may have sent (`key_material`) never
+appears; `reports show` says whether there is one.
+
+### `reports show <id>`
+
+```json
+{"contract":1,"command":"reports show","env":"dev","at":1759900000,
+ "report":{"id":1,"received_at":1759800000,"url":"...","link_id":"abc123","reason":"...","category":"copyright",
+   "reporter_name":null,"reporter_email":null,"status":"open","decided_at":null,"decision":null,
+   "statement_sent_at":null,"appeal_at":null,"appeal_decision":null,"has_key_material":false},
+ "link":{"id":"abc123","bucket":"d-x","object_key":"photos/a.jpg","expires_at":null,"downloads":4,
+   "created_at":1759000000,"revoked_at":null},
+ "link_blocks":[{"id":3,"reason":"...","created_at":1759850000,"lifted_at":null}]}
+```
+
+`link` is null when no public link has the reported id.
+
+### `incident list [--days 7]`
+
+What happened to customers lately: lockdowns, revocations, restores, refresh-token reuse (a leaked
+device token), and the opt-in client error counts.
+
+```json
+{"contract":1,"command":"incident list","env":"dev","at":1759900000,"days":7,
+ "lockdowns":[{"drive":"d_x","at":1759800000,"action":"lockdown","authorized_by":"recovery","detail":"..."}],
+ "revocations":[{"drive":"d_x","member":null,"created_at":1759800000}],
+ "restores":[{"id":2,"bucket":"d-x","status":"done","requested_at":1759800000,"done_at":1759800100,"error":null}],
+ "token_reuse":[{"drive":"d_x","member":"m1","revoked_at":1759800000,"reason":"reuse"}],
+ "client_errors":[{"day":"2026-10-07","code":"E_TIMEOUT","app_version":"0.3.1","os":"macos","block":"b1","count":4}]}
+```
+
+### `incident drive <id>`
+
+```json
+{"contract":1,"command":"incident drive","env":"dev","at":1759900000,
+ "drive":{"id":"d_x","bucket":"d-x","block_id":1,"tier":"100GB","status":"active","created_at":1759000000,
+   "lockdown_at":null,"lockdown_by":null,"lockdown_pending_until":null},
+ "lockdown_log":[{"at":1759800000,"action":"lockdown","authorized_by":"recovery","detail":"..."}],
+ "members":[{"member":"m1","role":"owner","added_at":1759000000,"removed_at":null}],
+ "revocations":[{"member":null,"not_before":1759800000,"created_at":1759800000}],
+ "revoked_token_families":[{"family":"f1","member":"m1","revoked_at":1759800000,"reason":"reuse"}],
+ "restores":[{"id":2,"prefix":"","as_of":1759700000,"requested_at":1759800000,"status":"done","done_at":1759800100,"objects":12,"error":null}],
+ "events":[{"node_id":1,"at":1759800000,"level":"warn","kind":"lockdown_refused","message":"...","count":1}]}
+```
+
+### `link list`
+
+```json
+{"contract":1,"command":"link list","env":"dev","at":1759900000,
+ "blocks":[{"id":3,"bucket":"d-x","link_id":"abc123","object_key":"photos/a.jpg","reason":"notice (DSA Art. 16)",
+   "report_id":1,"created_at":1759850000,"lifted_at":null}]}
+```
+
+### `block list` / `node list` / `bucket list [--block <b>]`
+
+```json
+{"contract":1,"command":"block list","env":"dev","at":1759900000,
+ "blocks":[{"id":1,"name":"b1","endpoint":"http://127.0.0.1:9000","k":2,"m":1,"backend":"local","created_at":1759000000}]}
+```
+
+```json
+{"contract":1,"command":"node list","env":"dev","at":1759900000,
+ "nodes":[{"id":1,"name":"n1","block_id":1,"slot":0,"cluster_addr":"127.0.0.1:17001","public_url":"http://127.0.0.1:9001",
+   "ipv4":"127.0.0.1","ipv6":null,"site":null,"target":null,"desired_release":null,"release":"v0.1.0",
+   "ready":true,"reported_at":1759899996,"heartbeat_age_secs":4}]}
+```
+
+```json
+{"contract":1,"command":"bucket list","env":"dev","at":1759900000,
+ "buckets":[{"name":"d-devtest","block_id":1,"quota_bytes":100000000000,"read_only":false,"canary":false,
+   "retention_days":14,"created_at":1759000000,"deleted_at":null,"lockdown_until":null}]}
+```
+
+### `rollout status`
+
+```json
+{"contract":1,"command":"rollout status","env":"dev","at":1759900000,"halted":false,
+ "blocks":[{"name":"b1","nodes":[{"name":"n1","running":"v0.1.0","desired":null,"pending":false}]}],
+ "recent":[{"at":1759800000,"action":"rollout","detail":"b1 n3: v0.1.0 -> v0.2.0"}],
+ "releases":[{"version":"v0.2.0","created_at":1759700000,"targets":["sx65.img","cloud-x86.img"]}]}
+```
+
+`releases`: the published versions, newest first (what `rollout start` and `rollback` accept).
+
+### `secrets status`
+
+The age and presence of everything azctl can rotate or must renew - never a value.
+
+```json
+{"contract":1,"command":"secrets status","env":"dev","at":1759900000,
+ "keychain":"macOS Keychain",
+ "repo":"/Users/me/.config/azlin/secrets","repo_error":null,
+ "token_master":{"present":true,"rotated_at":null},
+ "jwt_seed":{"present":true},
+ "node_admin_tokens":[{"node":"n1","present":true}],
+ "block_secrets":[{"block":"b1","epochs":[8,9,10],"valid_until":1767000000}],
+ "issuer_keys":[{"tier":"100GB","year":2026}],
+ "issuer_year":2026,"issuer_year_complete":true,
+ "access_keys":{"active":1,"expiring_14d":[{"id":"AZLL...","bucket":"d-x","expires_at":1760000000}]},
+ "repo_files":[{"path":"trial/hetzner.yaml.age","changed_at":1759000000}]}
+```
+
+- `rotated_at`: the last `secrets rotate token-master` in `rollout_log`, null when never.
+- `issuer_keys`: the tiers and years Turso holds public issuer keys for; `issuer_year_complete` says
+  whether every tier has one for the current UTC year.
+- `repo` / `repo_files`: the secrets repo (null and `repo_error` when none is configured, as in dev).
+
+### `secrets list`
+
+```json
+{"contract":1,"command":"secrets list","env":"trial","at":1759900000,"repo":"/Users/me/.config/azlin/secrets",
+ "files":[{"path":"trial/hetzner.yaml.age","env":"trial","changed_at":1759000000}]}
+```
+
+Fails with `not_configured` when there is no secrets repo.
+
+### `hetzner status [--dry-run]`
+
+```json
+{"contract":1,"command":"hetzner status","env":"dev","at":1759900000,
+ "robot":[{"server_number":2345001,"ip":"203.0.113.10","product":"SX65","dc":"FSN1-DC8","status":"ready","cancelled":false,"ours":"n1"}],
+ "cloud":[{"id":42,"ip":"203.0.113.20","type":"cx32","location":"fsn1","status":"running","ours":null}],
+ "robot_error":null,"cloud_error":null,"calls":2}
+```
+
+### `verify --bucket <b> [--records f] [--limit n]`
+
+```json
+{"contract":1,"command":"verify","env":"dev","at":1759900000,"bucket":"d-devtest","objects":5,"bytes":5120,
+ "verified_against_records":0,"wrong_bytes":[],"unreadable":[],"size_mismatch":[],"etag_mismatch":[],
+ "missing_from_bucket":[],"secs":0.2,"ok":true}
+```
+
+`--loop`: JSON lines, one per round.
+
+### `trial report`
+
+```json
+{"contract":1,"command":"trial report","env":"dev","at":1759900000,"ready":false,
+ "items":[{"ok":false,"what":"0 lost acknowledged writes and 0 wrong bytes (D49: verify, chaos, differential)","evidence":"0 verify runs ..."}]}
+```
+
+### `voucher list`
+
+```json
+{"contract":1,"command":"voucher list","env":"dev","at":1759900000,
+ "vouchers":[{"code_hash":"9f2c...","tier":"1TB","months":1,"value_cents":0,"channel":"cash","redeemed":false,"voided":false}],
+ "summary":{"issued":2,"redeemed":0,"voided":0}}
+```
+
+### `config show`
+
+```json
+{"contract":1,"command":"config show","env":"trial","at":1759900000,
+ "default_env":"trial","config_path":"/Users/me/.config/azlin/ctl.toml","keychain":"macOS Keychain",
+ "envs":{"trial":{"turso_url":"libsql://azlin-trial-me.turso.io","domain":null,"failover_domain":null,
+   "hetzner_project":null,"cloudflare_zone":null,"token_server":null,"healthchecks_ping":null,
+   "admin_port":null,"dns":[],"ntp":[]}},
+ "secrets":{"repo":null,"clone_dir":null},
+ "effective":{"env":"trial","turso_url":"libsql://azlin-trial-me.turso.io","domain":"s3-trial.azlin.io"},
+ "dev":{"running":true,"control_url":"libsql://127.0.0.1:8080?tls=0","endpoint":"http://127.0.0.1:9000",
+   "token_url":"http://127.0.0.1:8081","state_dir":"/.../iso/dev/state"}}
+```
+
+`effective.turso_url` is what this run would connect to (`AZLIN_TURSO_URL` wins); for `--env dev` it
+is the dev environment's local sqld. `dev` is null when no dev environment is running.
+
+### `dev status`
+
+```json
+{"contract":1,"command":"dev status","env":"dev","at":1759900000,
+ "mode":"processes","layout":"2+1","block":"b1","endpoint":"http://127.0.0.1:9000",
+ "control_url":"libsql://127.0.0.1:8080?tls=0","token_url":"http://127.0.0.1:8081",
+ "nodes":[{"name":"n1","pid":4242,"alive":true,
+   "admin":{"role":"leader","ready":true,"leader":1,"applied_index":120,"missing_pieces":0,"objects":7},"error":null}],
+ "services":[{"name":"sqld","pid":4240,"alive":true},{"name":"lb","pid":4250,"alive":true},
+   {"name":"token","pid":4251,"alive":true},{"name":"proxy","pid":null,"alive":false}]}
+```
+
+Fails with `no_environment` when the dev environment is not running.
+
+### `overflow drill [--block b] [--objects 20] [--size N]`
+
+```json
+{"contract":1,"command":"overflow drill","env":"dev","at":1759900000,"block":"b-overflow","ok":true,
+ "objects":20,"bytes":20971520,"write_secs":1.2,"read_secs":0.8,"detail":"ok: 20 objects, 20 MB written in 1.2 s, read back in 0.8 s, deleted"}
+```
+
+A failed drill is a finding (exit 1).
+
+### `token keys [--file KEYS.json] [--year YYYY] --json`
+
+Not a ctl command (`azctl token ...`), so `--json` goes AFTER `keys`. The document never holds the
+private keys (the file does):
+`{"contract":1,"command":"token keys","env":null,"at":...,"file":"keys.json","year":2026,"keys":[{"id":"100GB/2026","new":true}]}`.
+
+---
+
+## Action commands (plan with `--dry-run`, run with `--yes`)
+
+Each answers with the action document; `details` and `result` per command:
+
+| command | details | result |
+|---|---|---|
+| `block order --type sx65-2 --count 3 [--locations fsn1] [--uplink-10g]` | `{"server_type","count","locations":[..],"uplink_10g","products":[{"id","name","price_monthly_net","price_setup_net","locations":[..]}],"chosen":{"id","name","location","price_monthly_net"} or null,"total_monthly_net":string or null}` | `{"transactions":[{"id","status"}]}` |
+| `node provision <server> --block b --slot s [--cloud cx32 --location fsn1] [--ip ..] [--site ..] [--target ..]` | `{"block","slot","name","hostname","server":{"provider":"hetzner-robot"/"hetzner-cloud","id"/"name","type","location","ip"},"site","target","image_url","data_disks":[..],"slot_taken_by":string or null}` | `{"node_id","node_toml":path,"healthy":bool}` |
+| `overflow up --endpoint .. --bucket .. [--access-key ..] [--name b-overflow] [--layout 2+1] [--server-type cx32] [--location fsn1]` | `{"name","layout","endpoint","bucket","access_key","secret_source","block_endpoint","servers":{"count","type","location","provider"}}` | `{"block_id","nodes":[name]}` |
+| `rollout start <version> [--block b] [--no-wait]` | `{"version","blocks":[..],"order":[{"block","node","from","to"}]}` | `{"set":[{"block","node"}],"complete":bool}` |
+| `rollout halt [--reason ..]` | `{"reason"}` | `{"halted":true}` |
+| `rollout resume` | `{}` | `{"halted":false}` |
+| `rollback <version> [--block b]` | `{"version","nodes":[{"block","node","from"}]}` | `{"set":[{"block","node"}]}` |
+| `disk evacuate <node> <disk>` | `{"node","disk","pieces_move_to":[disk labels]}` | `{"reply"}` |
+| `disk rebalance <node>` | `{"node"}` | `{"reply"}` |
+| `secrets rotate token-master` | `{"name","blocks":[..],"epochs":[..],"token_server":"restart (dev)" or "push (secrets push token-server)"}` | `{"blocks":[{"block","epochs":[..]}]}` |
+| `secrets issuer-keys [--year YYYY]` | `{"year","tiers":[..],"new":[ids],"kept":[ids],"store":"secrets repo trial/token-server.issuer_keys" or "dev token server"}` | `{"new":[ids]}` |
+| `revoke <drive> [--member m]` | `{"drive","member","bucket","tier","status","members":[..]}` | `{"revoked":true}` |
+| `link block <link-id> [--reason ..] [--report N]` | `{"link_id","bucket","object_key","reason","report"}` | `{"blocked":true}` |
+| `link unblock <link-id>` | `{"link_id","active_blocks"}` | `{"lifted":n}` |
+| `reports decide <id> <decision> [--block]` | `{"id","url","link_id","decision","status":"actioned"/"rejected","block_link":bool,"link":{"bucket","object_key"} or null}` | `{"status"}` |
+| `lb sync` | `{}` | `{"creates":[..],"updates":[..],"deletes":[..]}` |
+| `dns rdns` | `{"records":[{"ip","ptr"}]}` | `{"set":n}` |
+
+Two commands change something small and need no confirmation; they answer with an action document
+with `done` true at once: `reports add --url .. --reason .. --category .. [--reporter-name ..]
+[--reporter-email ..]` (a notice received by mail; `result`: `{"id"}`) and `disk rescan <node>`
+(`result`: `{"added":[labels]}`).
+
+A plan reads but never writes: Turso is read, a provider's GET calls go to the provider (or the
+stand-in `AZLIN_PROVIDER_API`, or the recorded fixtures in dev), its POST / PUT / DELETE calls are
+only listed. In `dev` the providers are the recorded fixtures (`iso/fixtures/`) unless
+`AZLIN_PROVIDER_API` names a stand-in, so every action can be planned and run against
+`azctl dev up --processes`.
