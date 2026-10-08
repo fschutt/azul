@@ -10,3 +10,5 @@
 /fuzz/target/
 /fuzz/artifacts/
 /fuzz/corpus/
+/azworker/*/.dev.vars
+/azworker/*/.wrangler/

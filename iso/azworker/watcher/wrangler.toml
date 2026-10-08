@@ -8,6 +8,8 @@ workers_dev = false
 [build]
 command = "cargo install -q worker-build && worker-build --release"
 
+# wrangler does not inherit `vars` into an [env.*]: every environment below names all of them
+# (`azctl`'s tests check it).
 [vars]
 # seconds without a heartbeat that count as down (120 in production)
 DOWN_SECS = "120"
@@ -17,8 +19,18 @@ crons = ["*/5 * * * *"]
 
 [env.trial]
 name = "azlin-watcher-trial"
+vars = { DOWN_SECS = "120" }
 routes = [{ pattern = "status-trial.azlin.io", custom_domain = true }]
 
 [env.live]
 name = "azlin-watcher"
+vars = { DOWN_SECS = "120" }
 routes = [{ pattern = "status.azlin.io", custom_domain = true }]
+
+# The fully local stack (iso/docs/GETTING-STARTED.md): `npx wrangler dev --env local --port 8788`;
+# secrets from `.dev.vars` (ignored by git): CONTROL_URL=http://127.0.0.1:8080 (the dev sqld),
+# CONTROL_TOKEN=<iso/dev/state/admin.jwt>; no DISCORD_WEBHOOK / HEALTHCHECKS_PING. 30 s as in
+# `azctl --env dev watch`.
+[env.local]
+name = "azlin-watcher-local"
+vars = { DOWN_SECS = "30" }
