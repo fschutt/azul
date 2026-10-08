@@ -3,7 +3,7 @@
 The same `azlin-token` crate as `azctl token`, compiled to WebAssembly.
 
 ```sh
-cd iso/workers/token
+cd iso/azworker/token
 cargo check                              # wasm32 target from .cargo/config.toml
 npx wrangler secret put CONTROL_URL      # libsql://azlin-trial-<org>.turso.io
 npx wrangler secret put CONTROL_TOKEN    # azctl jwt --env trial --rw --expires 90d

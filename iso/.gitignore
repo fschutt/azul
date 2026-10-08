@@ -4,9 +4,9 @@
 /.cargo/offline.toml
 *.pid
 *.log
-/workers/*/build/
-/workers/*/node_modules/
-/workers/*/target/
+/azworker/*/build/
+/azworker/*/node_modules/
+/azworker/*/target/
 /fuzz/target/
 /fuzz/artifacts/
 /fuzz/corpus/

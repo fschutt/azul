@@ -394,7 +394,7 @@ pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::R
 /// The token server Worker's folder under `iso/`: `wrangler secret put` runs there, next to its
 /// `wrangler.toml`.
 fn token_worker_dir(iso: &Path) -> PathBuf {
-    iso.join("workers").join("token")
+    iso.join("azworker").join("token")
 }
 
 /// `azctl secrets rotate <name>`: a new value for what `ctl` can mint itself (the token master, a node's

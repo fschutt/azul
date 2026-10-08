@@ -1,4 +1,4 @@
-# `wrangler deploy` from iso/workers/watcher. Secrets: CONTROL_URL, CONTROL_TOKEN (a read-write JWT:
+# `wrangler deploy` from iso/azworker/watcher. Secrets: CONTROL_URL, CONTROL_TOKEN (a read-write JWT:
 # the watcher records its pages), DISCORD_WEBHOOK, HEALTHCHECKS_PING.
 name = "azlin-watcher"
 main = "build/worker/shim.mjs"
