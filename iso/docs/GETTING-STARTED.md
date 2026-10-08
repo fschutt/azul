@@ -55,7 +55,7 @@ lists every value that used to point elsewhere and what replaces it.
 | S3 load balancer over n1..n3 | `http://127.0.0.1:9000` (admin `:9090`; nodes `:9001-9003`, admin `:9101-9103`) | `azctl dev up --processes`, or `--vms --target <t>` for three QEMU nodes (`ntp = ["off"]`: they keep the host's clock) |
 | meet Worker (AzMeet's rooms) | `http://127.0.0.1:8790` | `cd cf-workers/meet && node dev-server.mjs --port 8790` (or `npx wrangler dev --port 8790`) |
 | iroh relay | `http://127.0.0.1:3340` | `iroh-relay --dev` |
-| the token / watcher Worker builds (optional) | `:8787` / `:8788` | `cd iso/azworker/token && npx wrangler dev --env local` (secrets in `.dev.vars`, see the `[env.local]` comments) |
+| the token Worker build in place of the native one (optional) | `:8081` | `azctl dev up --no-token`, then `cd iso/azworker/token && npx wrangler dev --env local --port 8081` (secrets in `.dev.vars`, see the `[env.local]` comments); the watcher: `cd iso/azworker/watcher && npx wrangler dev --env local --port 8788` |
 | a Hetzner / Cloudflare stand-in (optional) | e.g. `http://127.0.0.1:8099` | any HTTP mock answering `/<fixture folder><path>` (`fixtures/README.md`); `AZLIN_PROVIDER_API` sends `ctl`'s provider calls there |
 | a tile server (optional) | e.g. `http://127.0.0.1:8099/{z}/{x}/{y}.pbf` | AzMaps reads it from `--tiles`, `AZMAPS_TILES` or `endpoints.tiles` |
 
