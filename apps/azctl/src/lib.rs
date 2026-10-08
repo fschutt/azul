@@ -1,14 +1,87 @@
-//! AzCtl: the Azlin operator console. The window comes in the next commit; this one holds the
-//! pure modules' signatures and their tests.
+//! AzCtl: the Azlin operator console - every azctl workflow in a window.
+//!
+//! A SIDEBAR of pages beside the PAGE (azul's S7 `MediaShell`: sidebar | content, the status
+//! bar under both), in flora (`kit::pin_theme`): Overview (blocks, nodes, health, Raft roles,
+//! releases, fill), Connections (drives, devices, open S3 connections), Capacity & orders (fill
+//! against the 40 / 50 / 85 % thresholds, the order date, "Order servers", "Provision a server",
+//! "Overflow to Backblaze"), Logs (recent events, one node's live ring, follow, trace), Disks
+//! (SMART worst first, a node's disks, evacuate, rebalance), Network (DNS, reverse DNS, ping,
+//! TCP, /health, speed), Self-test (an object put, read back, compared, deleted), Keys & secrets
+//! (ages, rotate the token master, issuer keys), Customers (content reports: read, decide,
+//! enter one received by mail; incidents, revocations, link blocks), Releases (rollout status,
+//! start, halt, resume, rollback), Settings (the azctl binary, the environment, the Turso URL
+//! azctl uses, the dev environment, appearance).
+//!
+//! AZCTL STAYS THE ONE IMPLEMENTATION: every page runs `azctl --json --env <env> ...` as a
+//! subprocess on an azul Thread ([`runner`]) and renders the document it prints
+//! (iso/docs/AZCTL-JSON.md, [`model`]). A paid or destructive action is PLANNED first (its
+//! arguments and `--dry-run`), its plan shown in a confirm (what happens, the warnings, whether
+//! it costs money, LIVE when it is), and RUN with `--yes` only after the operator's confirm
+//! ([`actions`]). Long commands show their progress (azctl's stderr) and can be cancelled (the
+//! child is killed). AzCtl never sees a secret: azctl reads them from the keychain and the
+//! secrets repo.
+//!
+//! Switches: azul-appkit's (`--screen <page>`, `--size`, `--theme`, `--mode`, `--shot`,
+//! `--data-dir`), and `--azctl <path>` (else `AZCTL_BIN`, else `azctl` on PATH, else the
+//! repository's `iso/target/{release,debug}/azctl`), `--env dev|trial|live` (else the setting,
+//! else azctl's default environment).
+//!
+//! Keys: Mod+1 .. Mod+9 and Mod+0 the first ten pages, F5 refresh, Escape closes the confirm
+//! (else cancels the page's running command), Mod+, the settings, F1 the shortcuts; Tab walks
+//! the sidebar and the page, Enter / Space act on the focused row or button.
+//!
+//! On stdout, for scripts (`apps/azctl/e2e/azctl_gui_e2e.py`): `AZCTL_READY <azctl path|none>`
+//! when the window is up, `AZCTL_AZCTL <rule>` (how the binary was found), `AZCTL_ENV <env>
+//! <source>`, `AZCTL_LAYOUT <n>` for every layout, `AZCTL_PAGE <page>`, `AZCTL_RUN <job> <args>`
+//! when a command starts, `AZCTL_DONE <job> <exit|cancelled|killed> <label>` when it ends,
+//! `AZCTL_LOADED <page> <slot>` / `AZCTL_FINDINGS <page> <slot>` / `AZCTL_ERROR <page> <kind>`
+//! for what a command answered, `AZCTL_PLANNING <action>`, `AZCTL_PLAN <action>` (the confirm
+//! opens), `AZCTL_CONFIRM <action>`, `AZCTL_DECLINED <action>`, `AZCTL_ACTION <action>
+//! <done|failed>`, `AZCTL_CANCEL <job>`, `AZCTL_LINES <n>` (follow), `AZCTL_NOTICE <text>`.
 
 pub mod actions;
 pub mod args;
 pub mod format;
+pub mod forms;
+pub mod ids;
+pub mod look;
 pub mod model;
 pub mod pages;
 pub mod runner;
+pub mod ui;
+pub mod view;
 
-use azul_appkit::args::AppSpec;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+use azul::{
+    callbacks::WriteBackCallbackType,
+    dom::VirtualKeyCode,
+    prelude::*,
+    shells::{MediaShell, ShellThemeAccent, ShellThemeScope},
+    task::{Thread, ThreadId},
+    widgets::{
+        DataTableCell, DataTableCellRef, DataTableEvent, DataTableView, ModalState,
+        OnTextInputReturn, SegmentedState, TextInputState, TextInputValid,
+    },
+};
+use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::Shortcut, ui as kit};
+
+use crate::{
+    actions::{ActionRequest, OverflowForm, ProvisionForm},
+    args::{Lookup, ENVS},
+    forms::{Field, Forms, Toggle},
+    model::{ActionDoc, Body, Document, Failure, FollowLine, LogEvent, LogRollup, Parsed},
+    pages::{Fetch, Filters, Page, Slot, LOG_LEVELS, LOG_SINCE},
+    runner::{JobDone, JobEvent, JobInit, JobMsg, Tail},
+};
+
+// ==== The app's facts ====
 
 /// The screens `--screen` opens: the pages' names.
 pub const SCREENS: [&str; 11] = [
@@ -34,21 +107,1459 @@ pub const SPEC: AppSpec = AppSpec {
     files_help: "",
 };
 
-/// The app's start.
+/// The About facts.
+pub const ABOUT: AboutInfo = AboutInfo {
+    name: "AzCtl",
+    version: env!("CARGO_PKG_VERSION"),
+    summary: "The Azlin fleet at a glance and every azctl workflow a click away: status, \
+              connections, capacity and orders, logs, disks, the network, a self-test, keys, \
+              customers' reports and releases. AzCtl drives azctl itself (`azctl --json`) and \
+              asks before anything that costs money or cannot be undone.",
+    license: "MIT",
+    app_folder: "azctl",
+};
+
+/// The keys the settings page lists (the kit adds Mod+, / F1 / Escape).
+pub const SHORTCUTS: [Shortcut; 5] = [
+    Shortcut::new("AzCtl", "Mod+1 .. Mod+0", "The first ten pages of the sidebar"),
+    Shortcut::new("AzCtl", "F5", "Fetch the page again"),
+    Shortcut::new("AzCtl", "Escape", "Close the confirm, else cancel the page's running command"),
+    Shortcut::new("AzCtl", "Tab  Shift+Tab", "Walk the sidebar and the page"),
+    Shortcut::new("AzCtl", "Enter  Space", "Act on the focused row or button"),
+];
+
+/// The settings key of the environment chosen last.
+pub const ENV_KEY: &str = "env";
+
+/// The sidebar's share of the window's width.
+pub const SIDEBAR_RATIO: f32 = 0.2;
+
+/// The most `logs --follow` events kept.
+pub const FOLLOW_CAP: usize = 5_000;
+
+// ==== State ====
+
+/// Where the environment came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvSource {
+    /// `--env`.
+    Flag,
+    /// The setting (chosen in an earlier run).
+    Setting,
+    /// azctl's own default (`config show`'s `default_env`).
+    Azctl,
+    /// azctl did not say: dev, which touches nothing real.
+    Fallback,
+}
+
+impl EnvSource {
+    /// The word on the Settings page and in `AZCTL_ENV`.
+    #[must_use]
+    pub fn describe(self) -> &'static str {
+        match self {
+            EnvSource::Flag => "flag",
+            EnvSource::Setting => "setting",
+            EnvSource::Azctl => "azctl",
+            EnvSource::Fallback => "fallback",
+        }
+    }
+}
+
+/// What a job is for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Purpose {
+    /// Fills the slot `key`.
+    Fetch { key: String },
+    /// The plan of an action (its `--dry-run`).
+    Plan(ActionRequest),
+    /// The action after the confirm (its `--yes`).
+    Run(ActionRequest),
+    /// `logs --follow`.
+    Follow,
+    /// A change that needs no confirm (`reports add`).
+    Submit { label: String },
+}
+
+/// A running command.
+pub struct Job {
+    pub id: u64,
+    pub purpose: Purpose,
+    pub page: Page,
+    pub label: String,
+    pub started: std::time::Instant,
+    pub cancel: Arc<AtomicBool>,
+    pub progress: Tail,
+    /// Shows its progress and a Cancel on its page.
+    pub long: bool,
+}
+
+/// A plan waiting for the operator.
+pub struct Confirm {
+    pub request: ActionRequest,
+    pub plan: ActionDoc,
+    pub page: Page,
+}
+
+/// What the last action came to, shown on its page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub page: Page,
+    pub ok: bool,
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
+impl Outcome {
+    fn failed(page: Page, title: &str, f: &Failure) -> Self {
+        Self {
+            page,
+            ok: false,
+            title: title.to_string(),
+            lines: vec![f.message.clone(), model::hint(&f.kind).to_string()],
+        }
+    }
+
+    fn form(page: Page, why: &str) -> Self {
+        Self {
+            page,
+            ok: false,
+            title: "Check the form".to_string(),
+            lines: vec![why.to_string()],
+        }
+    }
+
+    fn from_action(page: Page, a: &ActionDoc, ok: bool) -> Self {
+        let mut lines = Vec::new();
+        if let Some(obj) = a.result.as_object() {
+            for (k, v) in obj {
+                let shown = match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                lines.push(format!("{k}: {shown}"));
+            }
+        }
+        lines.extend(a.warnings.iter().cloned());
+        Self {
+            page,
+            ok,
+            title: if ok {
+                format!("Done: {}", a.summary)
+            } else {
+                format!("Not done: {}", a.summary)
+            },
+            lines,
+        }
+    }
+}
+
+/// `logs --follow`: its job and what it brought.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Follow {
+    pub job: Option<u64>,
+    pub events: Vec<LogEvent>,
+    pub rollups: Vec<LogRollup>,
+    pub lines: usize,
+    pub error: Option<Failure>,
+}
+
+/// The app's state.
+pub struct AzCtl {
+    /// The appkit kit (settings, data root, the settings page's state).
+    pub kit: RefAny,
+    pub page: Page,
+    /// The environment every command runs against (`None` until azctl said its default).
+    pub env: Option<String>,
+    pub env_source: EnvSource,
+    /// The azctl binary and how it was found.
+    pub lookup: Lookup,
+    /// The latest document of every command, by slot.
+    pub slots: BTreeMap<String, Slot>,
+    pub jobs: Vec<Job>,
+    pub next_job: u64,
+    pub filters: Filters,
+    pub forms: Forms,
+    pub confirm: Option<Confirm>,
+    /// The DataTables' views, by table.
+    pub tables: BTreeMap<String, DataTableView>,
+    pub follow: Follow,
+    pub outcome: Option<Outcome>,
+    /// The app's last word (the status bar).
+    pub notice: String,
+    /// The report shown on the Customers page.
+    pub report_pick: Option<i64>,
+    /// How many times `layout()` ran.
+    pub layouts: u64,
+    pub window: (f32, f32),
+}
+
+impl AzCtl {
+    /// The environment, `dev` until it is known.
+    #[must_use]
+    pub fn env_or_dev(&self) -> &str {
+        self.env.as_deref().unwrap_or("dev")
+    }
+
+    /// Whether commands run against the live environment.
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.env.as_deref() == Some("live")
+    }
+
+    /// The slot `key`'s document, if any.
+    #[must_use]
+    pub fn doc(&self, key: &str) -> Option<&Document> {
+        self.slots.get(key).and_then(|s| s.doc.as_ref())
+    }
+
+    /// The running jobs of `page` that show their progress.
+    pub fn long_jobs(&self, page: Page) -> impl Iterator<Item = &Job> {
+        self.jobs.iter().filter(move |j| j.page == page && j.long)
+    }
+
+    /// Whether a job fills the slot `key`.
+    #[must_use]
+    pub fn fetching(&self, key: &str) -> bool {
+        self.slots.get(key).is_some_and(|s| s.running.is_some())
+    }
+
+    /// The disk the Disks page's table points at: `(node, disk)`.
+    #[must_use]
+    pub fn picked_disk(&self) -> Option<(String, String)> {
+        let row = self.tables.get(ids::DISKS_TABLE)?.cursor_row().into_option()?;
+        match &self.doc("disks")?.body {
+            Body::Disks(d) => d
+                .disks
+                .get(row as usize)
+                .map(|x| (x.node.clone(), x.disk.clone())),
+            _ => None,
+        }
+    }
+
+    fn say(&mut self, notice: String) {
+        println!("AZCTL_NOTICE {notice}");
+        self.notice = notice;
+    }
+}
+
+// ==== What the callbacks carry ====
+
+/// A button's or a row's act.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Act {
+    Page(Page),
+    Refresh,
+    Cancel(u64),
+    DismissOutcome,
+    ConfirmRun,
+    ConfirmCancel,
+    Live(String),
+    Suggestion(usize),
+    PlanOrder,
+    PlanProvision,
+    PlanOverflow,
+    FollowStart,
+    FollowStop,
+    Trace,
+    DiskStatus,
+    PlanEvacuate,
+    PlanRebalance,
+    NetCheck,
+    SpeedTest,
+    SelfTest,
+    PlanRotate,
+    PlanIssuerKeys,
+    ShowReport(i64),
+    PlanDecide,
+    SubmitReport,
+    ShowDrive(String),
+    ShowDriveField,
+    PlanRevoke,
+    PlanUnblock(String),
+    PlanRollout,
+    PlanHalt,
+    PlanResume,
+    PlanRollback,
+    PickRelease(String),
+    DevStatus,
+    OpenKitSettings,
+    Toggle(Toggle),
+}
+
+/// The app and an act (a button's or a row's data).
+pub struct ActRef {
+    pub app: RefAny,
+    pub act: Act,
+}
+
+/// The data of a button or row doing `act`.
+#[must_use]
+pub fn act_ref(app: &RefAny, act: Act) -> RefAny {
+    RefAny::new(ActRef {
+        app: app.clone(),
+        act,
+    })
+}
+
+/// The segmented controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seg {
+    Env,
+    LogsSince,
+    LogsLevel,
+    CustomersTab,
+}
+
+/// The app and a segmented control.
+pub struct SegRef {
+    pub app: RefAny,
+    pub seg: Seg,
+}
+
+/// The app and a text field.
+pub struct FieldRef {
+    pub app: RefAny,
+    pub field: Field,
+}
+
+/// The app and a DataTable.
+pub struct TableRef {
+    pub app: RefAny,
+    pub table: &'static str,
+}
+
+/// A DataTable's rows: each cell's text and the number it sorts by.
+pub struct TableRows {
+    pub cells: Vec<Vec<(String, f64)>>,
+}
+
+// ==== Jobs ====
+
+/// What to run.
+struct JobSpec {
+    purpose: Purpose,
+    args: Vec<String>,
+    page: Page,
+    label: String,
+    long: bool,
+    /// `--env <env>` before the arguments (not for the first `config show`).
+    with_env: bool,
+}
+
+/// Starts azctl with `spec` on a Thread; the job's id, `None` when there is no azctl.
+fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec) -> Option<u64> {
+    let Some(program) = s.lookup.path.clone() else {
+        s.say(format!(
+            "No azctl binary ({}): pass --azctl, set AZCTL_BIN or build azctl",
+            s.lookup.rule.describe()
+        ));
+        return None;
+    };
+    let env = if spec.with_env { s.env.clone() } else { None };
+    let args = actions::full_args(env.as_deref(), &spec.args);
+    let id = s.next_job;
+    s.next_job += 1;
+    let cancel = Arc::new(AtomicBool::new(false));
+    println!("AZCTL_RUN {id} {}", args.join(" "));
+    info.add_thread(
+        ThreadId::unique(),
+        Thread::create(
+            RefAny::new(JobInit {
+                id,
+                program,
+                args,
+                stream: matches!(spec.purpose, Purpose::Follow),
+                cancel: cancel.clone(),
+                on_event: on_job as WriteBackCallbackType,
+            }),
+            app.clone(),
+            runner::job_thread,
+        ),
+    );
+    s.jobs.push(Job {
+        id,
+        purpose: spec.purpose,
+        page: spec.page,
+        label: spec.label,
+        started: std::time::Instant::now(),
+        cancel,
+        progress: Tail::new(runner::TAIL_LINES),
+        long: spec.long,
+    });
+    Some(id)
+}
+
+/// Fetches the slot of `fetch` for `page` (a running fetch of it is left alone).
+fn fetch(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, f: Fetch, page: Page, long: bool) {
+    if s.fetching(&f.key) {
+        return;
+    }
+    let spec = JobSpec {
+        purpose: Purpose::Fetch { key: f.key.clone() },
+        args: f.args.clone(),
+        page,
+        label: f.args.join(" "),
+        long,
+        with_env: true,
+    };
+    if let Some(id) = start_job(app, s, info, spec) {
+        s.slots.entry(f.key).or_default().begin(id, f.args);
+    }
+}
+
+/// Fetches what `page` shows: its stale slots, or with `force` all of them (and its on-demand
+/// slots that hold a document, again with their arguments).
+fn fetch_page(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, page: Page, force: bool) {
+    if s.env.is_none() {
+        return; // the page fetches once azctl said its default environment
+    }
+    let now = format::now();
+    for f in page.fetches(&s.filters) {
+        let due = force || s.slots.get(&f.key).map_or(true, |slot| slot.stale(now));
+        if due {
+            fetch(app, s, info, f, page, false);
+        }
+    }
+    if force {
+        let again: Vec<Fetch> = s
+            .slots
+            .iter()
+            .filter(|(key, slot)| {
+                refetched_with(key) == Some(page) && slot.doc.is_some() && !slot.args.is_empty()
+            })
+            .map(|(key, slot)| Fetch {
+                key: key.clone(),
+                args: slot.args.clone(),
+            })
+            .collect();
+        for f in again {
+            fetch(app, s, info, f, page, false);
+        }
+    }
+}
+
+/// The page whose refresh fetches an on-demand slot again (the cheap reads; the checks the
+/// operator started - net, speed, selftest, trace - run only on their buttons).
+fn refetched_with(key: &str) -> Option<Page> {
+    if key.starts_with("live:") {
+        return Some(Page::Overview);
+    }
+    match key {
+        "disk-status" => Some(Page::Disks),
+        "report-show" | "incident-drive" => Some(Page::Customers),
+        _ => None,
+    }
+}
+
+/// Shows `page` and fetches what it needs.
+fn show_page(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, page: Page) {
+    if s.page != page {
+        s.page = page;
+    }
+    println!("AZCTL_PAGE {}", page.name());
+    fetch_page(app, s, info, page, false);
+}
+
+/// Every command runs against `env` from now on: the documents of the old one go.
+fn set_env(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, env: &str, source: EnvSource) {
+    if s.env.as_deref() == Some(env) && source != EnvSource::Azctl {
+        return;
+    }
+    s.env = Some(env.to_string());
+    s.env_source = source;
+    println!("AZCTL_ENV {env} {}", source.describe());
+    if source != EnvSource::Azctl && source != EnvSource::Fallback {
+        // a choice: the old environment's documents are not this one's
+        stop_follow(s);
+        s.slots.clear();
+        s.tables.clear();
+        s.outcome = None;
+        s.confirm = None;
+        s.report_pick = None;
+    }
+    let page = s.page;
+    fetch_page(app, s, info, page, false);
+}
+
+/// The environment from azctl's `config show` (the first command), when nothing named one.
+fn env_from_config(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
+    if s.env.is_some() {
+        return;
+    }
+    let default = match s.doc("config").map(|d| &d.body) {
+        Some(Body::Config(c)) if ENVS.contains(&c.default_env.as_str()) => Some(c.default_env.clone()),
+        _ => None,
+    };
+    match default {
+        Some(env) => set_env(app, s, info, &env, EnvSource::Azctl),
+        None => set_env(app, s, info, "dev", EnvSource::Fallback),
+    }
+}
+
+/// Plans an action: its `--dry-run`, then the confirm.
+fn plan(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, request: Result<ActionRequest, String>) {
+    let page = s.page;
+    let request = match request {
+        Ok(r) => r,
+        Err(why) => {
+            s.say(format!("Check the form: {why}"));
+            s.outcome = Some(Outcome::form(page, &why));
+            return;
+        }
+    };
+    println!("AZCTL_PLANNING {}", request.label());
+    let spec = JobSpec {
+        purpose: Purpose::Plan(request.clone()),
+        args: request.plan_args(),
+        page,
+        label: format!("plan: {}", request.label()),
+        long: false,
+        with_env: true,
+    };
+    let _ = start_job(app, s, info, spec);
+}
+
+/// The confirm's Confirm: the plan's arguments with `--yes`.
+fn run_confirmed(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
+    let Some(c) = s.confirm.take() else {
+        return;
+    };
+    println!("AZCTL_CONFIRM {}", c.request.label());
+    let spec = JobSpec {
+        purpose: Purpose::Run(c.request.clone()),
+        args: c.request.run_args(),
+        page: c.page,
+        label: c.request.label().to_string(),
+        long: c.request.long_running(),
+        with_env: true,
+    };
+    let _ = start_job(app, s, info, spec);
+}
+
+/// The confirm's Cancel (and Escape, and its close button): nothing runs.
+fn decline(s: &mut AzCtl) {
+    if let Some(c) = s.confirm.take() {
+        println!("AZCTL_DECLINED {}", c.request.label());
+        s.say(format!("Not done: {}", c.request.label()));
+    }
+}
+
+/// Cancels job `id`: its child is killed.
+fn cancel_job(s: &mut AzCtl, id: u64) {
+    if let Some(job) = s.jobs.iter().find(|j| j.id == id) {
+        job.cancel.store(true, Ordering::Relaxed);
+        println!("AZCTL_CANCEL {id}");
+    }
+}
+
+/// Starts `logs --follow` with the Logs page's choices.
+fn start_follow(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
+    if s.follow.job.is_some() {
+        return;
+    }
+    let mut args = Page::Logs
+        .fetches(&s.filters)
+        .into_iter()
+        .next()
+        .map(|f| f.args)
+        .unwrap_or_else(|| vec!["logs".to_string()]);
+    args.push("--follow".to_string());
+    let spec = JobSpec {
+        purpose: Purpose::Follow,
+        args,
+        page: Page::Logs,
+        label: "logs --follow".to_string(),
+        long: true,
+        with_env: true,
+    };
+    let id = start_job(app, s, info, spec);
+    s.follow = Follow {
+        job: id,
+        ..Follow::default()
+    };
+}
+
+/// Stops `logs --follow`.
+fn stop_follow(s: &mut AzCtl) {
+    if let Some(id) = s.follow.job {
+        cancel_job(s, id);
+    }
+}
+
+/// What a command printed when it printed no document: its own last stderr lines say more.
+fn with_stderr(parsed: Parsed, stderr_tail: &[String]) -> Parsed {
+    match parsed {
+        Parsed::Bad(why) if !stderr_tail.is_empty() => {
+            let said: Vec<&str> = stderr_tail
+                .iter()
+                .rev()
+                .take(3)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            Parsed::Bad(format!("{why}; azctl said: {}", said.join(" | ")))
+        }
+        other => other,
+    }
+}
+
+/// The marker of a fetch's answer.
+fn mark(page: Page, key: &str, parsed: &Parsed) {
+    match parsed {
+        Parsed::Doc(d) if d.findings => println!("AZCTL_FINDINGS {} {key}", page.name()),
+        Parsed::Doc(_) => println!("AZCTL_LOADED {} {key}", page.name()),
+        Parsed::Error(f) => println!("AZCTL_ERROR {} {}", page.name(), f.kind),
+        Parsed::Bad(_) => println!("AZCTL_ERROR {} failed", page.name()),
+    }
+}
+
+/// A failure from bad output.
+fn bad(why: String) -> Failure {
+    Failure {
+        kind: "failed".to_string(),
+        message: why,
+        ..Failure::default()
+    }
+}
+
+/// Job `id` ended: its answer goes where its purpose says.
+fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, done: JobDone) {
+    let Some(at) = s.jobs.iter().position(|j| j.id == id) else {
+        return;
+    };
+    let job = s.jobs.remove(at);
+    let exit = if done.cancelled {
+        "cancelled".to_string()
+    } else {
+        done.exit.map_or_else(|| "killed".to_string(), |c| c.to_string())
+    };
+    println!("AZCTL_DONE {id} {exit} {}", job.label);
+    let page = job.page;
+    if done.cancelled {
+        match &job.purpose {
+            Purpose::Fetch { key } => {
+                if let Some(slot) = s.slots.get_mut(key) {
+                    slot.abandon(id);
+                }
+            }
+            Purpose::Follow => s.follow.job = None,
+            _ => {}
+        }
+        s.say(format!("Cancelled: {}", job.label));
+        return;
+    }
+    let parsed = match &done.spawn_error {
+        Some(e) => Parsed::Error(Failure {
+            kind: "failed".to_string(),
+            message: format!("azctl did not start: {e}"),
+            ..Failure::default()
+        }),
+        None => with_stderr(model::parse(&done.stdout, done.exit), &done.stderr_tail),
+    };
+    match job.purpose {
+        Purpose::Fetch { key } => {
+            mark(page, &key, &parsed);
+            let taken = s
+                .slots
+                .entry(key.clone())
+                .or_default()
+                .finish(id, parsed, format::now());
+            if key == "config" && taken {
+                env_from_config(app, s, info);
+            }
+        }
+        Purpose::Plan(request) => match parsed {
+            Parsed::Doc(Document {
+                body: Body::Action(plan),
+                ..
+            }) if plan.dry_run => {
+                println!("AZCTL_PLAN {}", request.label());
+                s.confirm = Some(Confirm {
+                    request,
+                    plan,
+                    page,
+                });
+            }
+            Parsed::Error(f) => {
+                println!("AZCTL_ERROR {} {}", page.name(), f.kind);
+                s.outcome = Some(Outcome::failed(
+                    page,
+                    &format!("No plan for {}", request.label()),
+                    &f,
+                ));
+            }
+            Parsed::Doc(_) | Parsed::Bad(_) => {
+                let f = match parsed {
+                    Parsed::Bad(why) => bad(why),
+                    _ => bad("azctl answered with no plan (is it older than AzCtl?)".to_string()),
+                };
+                println!("AZCTL_ERROR {} failed", page.name());
+                s.outcome = Some(Outcome::failed(
+                    page,
+                    &format!("No plan for {}", request.label()),
+                    &f,
+                ));
+            }
+        },
+        Purpose::Run(request) => {
+            finish_change(s, page, request.label(), parsed);
+            fetch_page(app, s, info, page, true);
+        }
+        Purpose::Submit { label } => {
+            finish_change(s, page, &label, parsed);
+            fetch_page(app, s, info, page, true);
+        }
+        Purpose::Follow => {
+            s.follow.job = None;
+            if let Parsed::Error(f) = parsed {
+                s.follow.error = Some(f);
+            }
+        }
+    }
+}
+
+/// The answer of a change (an action's run, a submit) as the page's outcome.
+fn finish_change(s: &mut AzCtl, page: Page, label: &str, parsed: Parsed) {
+    match parsed {
+        Parsed::Doc(Document {
+            body: Body::Action(a),
+            findings,
+            ..
+        }) => {
+            let ok = a.done && !findings;
+            println!("AZCTL_ACTION {label} {}", if ok { "done" } else { "failed" });
+            s.notice = a.summary.clone();
+            s.outcome = Some(Outcome::from_action(page, &a, ok));
+        }
+        Parsed::Error(f) => {
+            println!("AZCTL_ACTION {label} failed");
+            println!("AZCTL_ERROR {} {}", page.name(), f.kind);
+            s.outcome = Some(Outcome::failed(page, &format!("{label} failed"), &f));
+        }
+        Parsed::Doc(_) => {
+            println!("AZCTL_ACTION {label} failed");
+            s.outcome = Some(Outcome::failed(
+                page,
+                &format!("{label}: no answer"),
+                &bad("azctl answered with no action document".to_string()),
+            ));
+        }
+        Parsed::Bad(why) => {
+            println!("AZCTL_ACTION {label} failed");
+            s.outcome = Some(Outcome::failed(page, &format!("{label} failed"), &bad(why)));
+        }
+    }
+}
+
+/// A `logs --follow` batch.
+fn take_follow_lines(s: &mut AzCtl, lines: Vec<String>) {
+    for line in lines {
+        match model::parse_line(&line) {
+            Some(FollowLine::Event(e)) => s.follow.events.push(e),
+            Some(FollowLine::Rollup(r)) => s.follow.rollups.push(r),
+            Some(FollowLine::Error(f)) => s.follow.error = Some(f),
+            None => continue,
+        }
+        s.follow.lines += 1;
+    }
+    if s.follow.events.len() > FOLLOW_CAP {
+        let drop = s.follow.events.len() - FOLLOW_CAP;
+        s.follow.events.drain(..drop);
+    }
+    println!("AZCTL_LINES {}", s.follow.lines);
+}
+
+// ==== Callbacks ====
+
+/// A job's write-back: its progress, its lines, its end.
+pub extern "C" fn on_job(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(m) = msg
+        .downcast_mut::<JobMsg>()
+        .map(|mut m| std::mem::take(&mut *m))
+    else {
+        return Update::DoNothing;
+    };
+    let handle = app.clone();
+    let Some(mut guard) = app.downcast_mut::<AzCtl>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    for event in m.events {
+        match event {
+            JobEvent::Progress(lines) => {
+                if let Some(job) = s.jobs.iter_mut().find(|j| j.id == m.id) {
+                    for l in lines {
+                        job.progress.push(l);
+                    }
+                }
+            }
+            JobEvent::Lines(lines) => take_follow_lines(s, lines),
+            JobEvent::Done(done) => finish_job(&handle, s, &mut info, m.id, done),
+        }
+    }
+    Update::RefreshDom
+}
+
+/// A button or a row.
+pub extern "C" fn on_act(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, act)) = data
+        .downcast_ref::<ActRef>()
+        .map(|r| (r.app.clone(), r.act.clone()))
+    else {
+        return Update::DoNothing;
+    };
+    let handle = app.clone();
+    let kit_ref = match act {
+        Act::OpenKitSettings => app.downcast_ref::<AzCtl>().map(|s| s.kit.clone()),
+        _ => None,
+    };
+    if let Some(kit_ref) = kit_ref {
+        kit::open_settings(&kit_ref, None);
+        return Update::RefreshDom;
+    }
+    let Some(mut guard) = app.downcast_mut::<AzCtl>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    act_on(&handle, s, &mut info, act);
+    Update::RefreshDom
+}
+
+/// What an act does.
+#[allow(clippy::too_many_lines)] // one arm per button, each a line or two
+fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
+    let page = s.page;
+    match act {
+        Act::Page(p) => show_page(app, s, info, p),
+        Act::Refresh => fetch_page(app, s, info, page, true),
+        Act::Cancel(id) => cancel_job(s, id),
+        Act::DismissOutcome => s.outcome = None,
+        Act::ConfirmRun => run_confirmed(app, s, info),
+        Act::ConfirmCancel => decline(s),
+        Act::Live(block) => fetch(
+            app,
+            s,
+            info,
+            Fetch::new(&format!("live:{block}"), &["status", block.as_str()]),
+            Page::Overview,
+            false,
+        ),
+        Act::Suggestion(i) => {
+            let command = match s.doc("capacity").map(|d| &d.body) {
+                Some(Body::Capacity(c)) => c.suggestions.get(i).map(|x| x.command.clone()),
+                _ => None,
+            };
+            let request = command
+                .and_then(|c| actions::from_suggestion(&c))
+                .ok_or_else(|| "AzCtl does not know that suggestion's command".to_string());
+            plan(app, s, info, request);
+        }
+        Act::PlanOrder => {
+            let f = &s.forms;
+            let request = actions::block_order(
+                f.get(Field::OrderType),
+                f.get(Field::OrderCount),
+                f.get(Field::OrderLocations),
+                f.order_uplink,
+            );
+            plan(app, s, info, request);
+        }
+        Act::PlanProvision => {
+            let f = &s.forms;
+            let request = actions::node_provision(&ProvisionForm {
+                server: f.get(Field::ProvServer),
+                block: f.get(Field::ProvBlock),
+                slot: f.get(Field::ProvSlot),
+                cloud: f.get(Field::ProvCloud),
+                location: f.get(Field::ProvLocation),
+                ip: f.get(Field::ProvIp),
+            });
+            plan(app, s, info, request);
+        }
+        Act::PlanOverflow => {
+            let f = &s.forms;
+            let request = actions::overflow_up(&OverflowForm {
+                endpoint: f.get(Field::OvfEndpoint),
+                bucket: f.get(Field::OvfBucket),
+                name: f.get(Field::OvfName),
+                layout: f.get(Field::OvfLayout),
+                server_type: "",
+                location: "",
+            });
+            plan(app, s, info, request);
+        }
+        Act::FollowStart => start_follow(app, s, info),
+        Act::FollowStop => stop_follow(s),
+        Act::Trace => {
+            let id = s.forms.get(Field::TraceId).trim().to_string();
+            if id.is_empty() {
+                s.say("Type a request id (n1-4711) to trace".to_string());
+            } else {
+                fetch(app, s, info, Fetch::new("trace", &["trace", id.as_str()]), Page::Logs, false);
+            }
+        }
+        Act::DiskStatus => {
+            let node = s
+                .picked_disk()
+                .map(|(n, _)| n)
+                .unwrap_or_else(|| s.forms.get(Field::DiskNode).trim().to_string());
+            if node.is_empty() {
+                s.say("Pick a disk in the table (or type a node) first".to_string());
+            } else {
+                fetch(
+                    app,
+                    s,
+                    info,
+                    Fetch::new("disk-status", &["disk", "status", node.as_str()]),
+                    Page::Disks,
+                    false,
+                );
+            }
+        }
+        Act::PlanEvacuate => {
+            let request = match s.picked_disk() {
+                Some((node, disk)) => actions::disk_evacuate(&node, &disk),
+                None => Err("pick the disk to evacuate in the table".to_string()),
+            };
+            plan(app, s, info, request);
+        }
+        Act::PlanRebalance => {
+            let node = s
+                .picked_disk()
+                .map(|(n, _)| n)
+                .unwrap_or_else(|| s.forms.get(Field::DiskNode).trim().to_string());
+            plan(app, s, info, actions::disk_rebalance(&node));
+        }
+        Act::NetCheck => {
+            let args = forms::net_args(&s.forms);
+            run_check(app, s, info, "net", Ok(args), Page::Network);
+        }
+        Act::SpeedTest => {
+            let args = forms::speed_args(&s.forms);
+            run_check(app, s, info, "speed", args, Page::Network);
+        }
+        Act::SelfTest => {
+            let args = forms::selftest_args(&s.forms);
+            run_check(app, s, info, "selftest", args, Page::SelfTest);
+        }
+        Act::PlanRotate => plan(app, s, info, actions::secrets_rotate("token-master")),
+        Act::PlanIssuerKeys => {
+            let year = s.forms.get(Field::IssuerYear).to_string();
+            plan(app, s, info, actions::issuer_keys(&year));
+        }
+        Act::ShowReport(id) => {
+            s.report_pick = Some(id);
+            let id = id.to_string();
+            fetch(
+                app,
+                s,
+                info,
+                Fetch::new("report-show", &["reports", "show", id.as_str()]),
+                Page::Customers,
+                false,
+            );
+        }
+        Act::PlanDecide => {
+            let request = match s.report_pick {
+                Some(id) => actions::reports_decide(
+                    &id.to_string(),
+                    s.forms.get(Field::Decision),
+                    s.forms.decide_block,
+                ),
+                None => Err("pick a report first".to_string()),
+            };
+            plan(app, s, info, request);
+        }
+        Act::SubmitReport => match forms::report_add_args(&s.forms) {
+            Ok(args) => {
+                let spec = JobSpec {
+                    purpose: Purpose::Submit {
+                        label: "reports add".to_string(),
+                    },
+                    args,
+                    page: Page::Customers,
+                    label: "reports add".to_string(),
+                    long: false,
+                    with_env: true,
+                };
+                if start_job(app, s, info, spec).is_some() {
+                    for f in [Field::AddUrl, Field::AddReason, Field::AddEmail] {
+                        s.forms.clear(f);
+                    }
+                }
+            }
+            Err(why) => {
+                s.say(format!("Check the form: {why}"));
+                s.outcome = Some(Outcome::form(Page::Customers, &why));
+            }
+        },
+        Act::ShowDrive(id) => {
+            s.forms.set(Field::DriveId, &id);
+            show_drive(app, s, info, &id);
+        }
+        Act::ShowDriveField => {
+            let id = s.forms.get(Field::DriveId).trim().to_string();
+            show_drive(app, s, info, &id);
+        }
+        Act::PlanRevoke => {
+            let request = actions::revoke(
+                s.forms.get(Field::DriveId),
+                s.forms.get(Field::RevokeMember),
+            );
+            plan(app, s, info, request);
+        }
+        Act::PlanUnblock(link) => plan(app, s, info, actions::link_unblock(&link)),
+        Act::PlanRollout => {
+            let request = actions::rollout_start(
+                s.forms.get(Field::RolloutVersion),
+                s.forms.get(Field::RolloutBlock),
+            );
+            plan(app, s, info, request);
+        }
+        Act::PlanHalt => {
+            let request = actions::rollout_halt(s.forms.get(Field::HaltReason));
+            plan(app, s, info, request);
+        }
+        Act::PlanResume => plan(app, s, info, Ok(actions::rollout_resume())),
+        Act::PlanRollback => {
+            let request = actions::rollback(
+                s.forms.get(Field::RollbackVersion),
+                s.forms.get(Field::RolloutBlock),
+            );
+            plan(app, s, info, request);
+        }
+        Act::PickRelease(version) => {
+            s.forms.set(Field::RolloutVersion, &version);
+            s.forms.set(Field::RollbackVersion, &version);
+        }
+        Act::DevStatus => fetch(
+            app,
+            s,
+            info,
+            Fetch::new("dev-status", &["dev", "status"]),
+            Page::Settings,
+            false,
+        ),
+        Act::OpenKitSettings => {}
+        Act::Toggle(Toggle::ReportsAll) => {
+            s.filters.reports_all = !s.filters.reports_all;
+            fetch_page(app, s, info, Page::Customers, true);
+        }
+        Act::Toggle(t) => s.forms.flip(t),
+    }
+}
+
+/// A check the operator started (net, speed, selftest): it shows its progress and can be
+/// cancelled.
+fn run_check(
+    app: &RefAny,
+    s: &mut AzCtl,
+    info: &mut CallbackInfo,
+    key: &str,
+    args: Result<Vec<String>, String>,
+    page: Page,
+) {
+    match args {
+        Ok(args) => {
+            let f = Fetch {
+                key: key.to_string(),
+                args,
+            };
+            fetch(app, s, info, f, page, true);
+        }
+        Err(why) => {
+            s.say(format!("Check the form: {why}"));
+            s.outcome = Some(Outcome::form(page, &why));
+        }
+    }
+}
+
+/// `incident drive <id>`.
+fn show_drive(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: &str) {
+    if id.is_empty() {
+        s.say("Type a drive id (d_...) first".to_string());
+        return;
+    }
+    fetch(
+        app,
+        s,
+        info,
+        Fetch::new("incident-drive", &["incident", "drive", id]),
+        Page::Customers,
+        false,
+    );
+}
+
+/// A segmented control.
+pub extern "C" fn on_seg(mut data: RefAny, mut info: CallbackInfo, state: SegmentedState) -> Update {
+    let Some((mut app, seg)) = data
+        .downcast_ref::<SegRef>()
+        .map(|r| (r.app.clone(), r.seg))
+    else {
+        return Update::DoNothing;
+    };
+    let handle = app.clone();
+    let Some(mut guard) = app.downcast_mut::<AzCtl>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    let index = state.selected_index;
+    match seg {
+        Seg::Env => {
+            let env = ENVS[index.min(ENVS.len() - 1)];
+            let kit_ref = s.kit.clone();
+            kit::set_value(&kit_ref, &mut info, ENV_KEY, env);
+            set_env(&handle, s, &mut info, env, EnvSource::Setting);
+        }
+        Seg::LogsSince => {
+            s.filters.logs_since = index.min(LOG_SINCE.len() - 1);
+            fetch_page(&handle, s, &mut info, Page::Logs, true);
+        }
+        Seg::LogsLevel => {
+            s.filters.logs_level = index.min(LOG_LEVELS.len() - 1);
+            fetch_page(&handle, s, &mut info, Page::Logs, true);
+        }
+        Seg::CustomersTab => {
+            s.filters.customers_tab = index.min(pages::CUSTOMER_TABS.len() - 1);
+            fetch_page(&handle, s, &mut info, Page::Customers, false);
+        }
+    }
+    Update::RefreshDom
+}
+
+/// A keystroke in a field: the app keeps the text (the field keeps its own; no rebuild).
+pub extern "C" fn on_field(
+    mut data: RefAny,
+    _info: CallbackInfo,
+    state: TextInputState,
+) -> OnTextInputReturn {
+    let keep = OnTextInputReturn {
+        update: Update::DoNothing,
+        valid: TextInputValid::Yes,
+    };
+    let Some((mut app, field)) = data
+        .downcast_ref::<FieldRef>()
+        .map(|r| (r.app.clone(), r.field))
+    else {
+        return keep;
+    };
+    let text = state.get_text().as_str().to_string();
+    if let Some(mut s) = app.downcast_mut::<AzCtl>() {
+        if field == Field::LogsNode {
+            s.filters.logs_node = text.clone();
+        }
+        s.forms.set(field, &text);
+    }
+    keep
+}
+
+/// A DataTable's event: its next view is kept.
+pub extern "C" fn on_table(mut data: RefAny, _info: CallbackInfo, event: DataTableEvent) -> Update {
+    let Some((mut app, table)) = data
+        .downcast_ref::<TableRef>()
+        .map(|r| (r.app.clone(), r.table))
+    else {
+        return Update::DoNothing;
+    };
+    if let Some(mut s) = app.downcast_mut::<AzCtl>() {
+        s.tables.insert(table.to_string(), event.view);
+    }
+    Update::RefreshDom
+}
+
+/// A DataTable's cell.
+pub extern "C" fn table_cell(mut data: RefAny, at: DataTableCellRef) -> DataTableCell {
+    let Some(rows) = data.downcast_ref::<TableRows>() else {
+        return DataTableCell::empty();
+    };
+    match rows
+        .cells
+        .get(at.row as usize)
+        .and_then(|r| r.get(at.column as usize))
+    {
+        Some((text, value)) => DataTableCell::create(text.as_str(), *value),
+        None => DataTableCell::empty(),
+    }
+}
+
+/// The confirm's own close (its close button, a click outside): nothing runs.
+pub extern "C" fn on_confirm_closed(mut data: RefAny, _info: CallbackInfo, _state: ModalState) -> Update {
+    if let Some(mut s) = data.downcast_mut::<AzCtl>() {
+        decline(&mut s);
+    }
+    Update::RefreshDom
+}
+
+/// The kit's keys, then AzCtl's: Escape closes the confirm (else cancels the page's running
+/// command), F5 fetches the page again, Mod+1 .. Mod+0 open the first ten pages.
+extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let handle = data.clone();
+    let Some((kit_ref, asking)) = data
+        .downcast_ref::<AzCtl>()
+        .map(|s| (s.kit.clone(), s.confirm.is_some()))
+    else {
+        return Update::DoNothing;
+    };
+    let key = info
+        .get_current_keyboard_state()
+        .current_virtual_keycode
+        .into_option();
+    if asking && key == Some(VirtualKeyCode::Escape) {
+        if let Some(mut s) = data.downcast_mut::<AzCtl>() {
+            decline(&mut s);
+        }
+        info.prevent_default();
+        return Update::RefreshDom;
+    }
+    if let Some(update) = kit::handle_key(&kit_ref, &mut info) {
+        return update;
+    }
+    if kit::settings_open(&kit_ref) {
+        return Update::DoNothing;
+    }
+    let primary = info.get_key_modifiers().primary_down();
+    let Some(mut guard) = data.downcast_mut::<AzCtl>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    match key {
+        Some(VirtualKeyCode::F5) => {
+            let page = s.page;
+            fetch_page(&handle, s, &mut info, page, true);
+            info.prevent_default();
+            Update::RefreshDom
+        }
+        Some(VirtualKeyCode::Escape) => {
+            let page = s.page;
+            let newest = s.long_jobs(page).map(|j| j.id).max();
+            match newest {
+                Some(id) => {
+                    cancel_job(s, id);
+                    info.prevent_default();
+                    Update::RefreshDom
+                }
+                None => Update::DoNothing,
+            }
+        }
+        Some(k) if primary => match digit(k) {
+            Some(i) => {
+                show_page(&handle, s, &mut info, Page::at(i));
+                info.prevent_default();
+                Update::RefreshDom
+            }
+            None => Update::DoNothing,
+        },
+        _ => Update::DoNothing,
+    }
+}
+
+/// Mod+1 .. Mod+9 the first nine pages, Mod+0 the tenth.
+fn digit(key: VirtualKeyCode) -> Option<usize> {
+    Some(match key {
+        VirtualKeyCode::Key1 => 0,
+        VirtualKeyCode::Key2 => 1,
+        VirtualKeyCode::Key3 => 2,
+        VirtualKeyCode::Key4 => 3,
+        VirtualKeyCode::Key5 => 4,
+        VirtualKeyCode::Key6 => 5,
+        VirtualKeyCode::Key7 => 6,
+        VirtualKeyCode::Key8 => 7,
+        VirtualKeyCode::Key9 => 8,
+        VirtualKeyCode::Key0 => 9,
+        _ => return None,
+    })
+}
+
+// ==== The window ====
+
+/// The window is up: the `--shot` timer, the markers, azctl's `config show` (its default
+/// environment and the Turso URL it uses), the first page.
+extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let handle = data.clone();
+    let Some(kit_ref) = data.downcast_ref::<AzCtl>().map(|s| s.kit.clone()) else {
+        return Update::DoNothing;
+    };
+    kit::on_window_created(&kit_ref, &mut info);
+    let Some(mut guard) = data.downcast_mut::<AzCtl>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    println!(
+        "AZCTL_READY {}",
+        s.lookup
+            .path
+            .as_ref()
+            .map_or_else(|| "none".to_string(), |p| p.display().to_string())
+    );
+    println!("AZCTL_AZCTL {}", s.lookup.rule.describe());
+    let config = JobSpec {
+        purpose: Purpose::Fetch {
+            key: "config".to_string(),
+        },
+        args: vec!["config".to_string(), "show".to_string()],
+        page: Page::Settings,
+        label: "config show".to_string(),
+        long: false,
+        with_env: s.env.is_some(),
+    };
+    let args = config.args.clone();
+    if let Some(id) = start_job(&handle, s, &mut info, config) {
+        s.slots.entry("config".to_string()).or_default().begin(id, args);
+    } else if s.env.is_none() {
+        s.env = Some("dev".to_string());
+        s.env_source = EnvSource::Fallback;
+    }
+    if let Some(env) = s.env.clone() {
+        println!("AZCTL_ENV {env} {}", s.env_source.describe());
+        let page = s.page;
+        show_page(&handle, s, &mut info, page);
+    }
+    Update::RefreshDom
+}
+
+/// The window: the shell (sidebar | page, the status bar) in the theme scope, the confirm over
+/// it while a plan waits, the keys on the window.
+extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    // Reading the mode makes a light / dark switch rebuild the window.
+    let _mode = info.get_mode();
+    let window = (info.get_window_width(), info.get_window_height());
+    let app = data.clone();
+    if let Some(mut s) = data.downcast_mut::<AzCtl>() {
+        s.layouts += 1;
+        println!("AZCTL_LAYOUT {}", s.layouts);
+        if window.0 > 0.0 && window.1 > 0.0 {
+            s.window = window;
+        }
+    }
+    let Some(guard) = data.downcast_ref::<AzCtl>() else {
+        return Dom::create_body();
+    };
+    let s = &*guard;
+    let status = ui::status_bar(s);
+    let shell = if kit::settings_open(&s.kit) {
+        MediaShell::create_player(kit::settings_page(&s.kit, Vec::new()), status)
+    } else {
+        MediaShell::create(ui::sidebar(s, &app), view::page(s, &app), status)
+            .with_sidebar_ratio(SIDEBAR_RATIO)
+    };
+    let mut column = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
+        .with_child(
+            shell
+                .office_shell()
+                .with_title_row(kit::title_row(&ui::window_title(s)))
+                .dom(),
+        );
+    if let Some(c) = s.confirm.as_ref() {
+        column.add_child(ui::confirm_dom(s, c, &app));
+    }
+    // The scope as the window's body: no UA margin, the full window height.
+    ShellThemeScope::create(column)
+        .with_accent(ShellThemeAccent::Slate)
+        .body()
+        .with_callback(
+            EventFilter::Window(WindowEventFilter::VirtualKeyDown),
+            app,
+            on_key,
+        )
+}
+
+/// The app's start: switches, the kit (flora pinned), the azctl binary, the window.
 pub fn start() {
-    todo!()
+    let parsed = match args::parse(std::env::args().skip(1)) {
+        Ok(a) => a,
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(2);
+        }
+    };
+    if parsed.help {
+        println!("{}", args::usage());
+        return;
+    }
+    let screen = parsed.kit.screen.clone();
+    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &[], parsed.kit.clone());
+    kit::pin_theme(&kit_ref, azul_appkit::Theme::Flora);
+    let remembered = {
+        let mut k = kit_ref.clone();
+        k.downcast_ref::<kit::Kit>()
+            .and_then(|k| k.settings.get(ENV_KEY).map(str::to_string))
+            .filter(|e| ENVS.contains(&e.as_str()))
+    };
+    let (env, env_source) = match (parsed.env.clone(), remembered) {
+        (Some(e), _) => (Some(e), EnvSource::Flag),
+        (None, Some(e)) => (Some(e), EnvSource::Setting),
+        (None, None) => (None, EnvSource::Azctl),
+    };
+    let state = AzCtl {
+        kit: kit_ref.clone(),
+        page: screen.as_deref().and_then(Page::named).unwrap_or_default(),
+        env,
+        env_source,
+        lookup: args::lookup_now(parsed.azctl.as_deref()),
+        slots: BTreeMap::new(),
+        jobs: Vec::new(),
+        next_job: 1,
+        filters: Filters::default(),
+        forms: Forms::default(),
+        confirm: None,
+        tables: BTreeMap::new(),
+        follow: Follow::default(),
+        outcome: None,
+        notice: String::new(),
+        report_pick: None,
+        layouts: 0,
+        window: parsed.kit.size.unwrap_or((1240.0, 820.0)),
+    };
+    let config = kit::app_config(&kit_ref);
+    let window = kit::window_options(
+        &kit_ref,
+        layout,
+        (1240.0, 820.0),
+        (900.0, 600.0),
+        on_window_created,
+    );
+    App::create(RefAny::new(state), config).run(window);
 }
 
 #[cfg(test)]
 mod tests {
-    //! No azul types here.
+    //! The screens, the page keys and the routing's helpers (no window).
 
     use super::*;
-    use crate::pages::Page;
 
     #[test]
     fn every_page_is_a_screen_in_the_sidebars_order() {
         let names: Vec<&str> = Page::ALL.iter().map(|p| p.name()).collect();
         assert_eq!(names, SCREENS);
+    }
+
+    #[test]
+    fn the_first_ten_pages_have_a_key() {
+        assert_eq!(digit(VirtualKeyCode::Key1), Some(0));
+        assert_eq!(digit(VirtualKeyCode::Key0), Some(9));
+        assert_eq!(digit(VirtualKeyCode::A), None);
+        assert_eq!(Page::at(9), Page::Releases);
+    }
+
+    #[test]
+    fn a_refresh_fetches_the_cheap_reads_again_but_not_the_checks() {
+        assert_eq!(refetched_with("live:b1"), Some(Page::Overview));
+        assert_eq!(refetched_with("disk-status"), Some(Page::Disks));
+        assert_eq!(refetched_with("report-show"), Some(Page::Customers));
+        assert_eq!(refetched_with("speed"), None);
+        assert_eq!(refetched_with("net"), None);
+        assert_eq!(refetched_with("selftest"), None);
+    }
+
+    #[test]
+    fn output_without_a_document_shows_what_azctl_said() {
+        let tail = vec!["error: unexpected argument '--json' found".to_string()];
+        match with_stderr(Parsed::Bad("azctl printed nothing".to_string()), &tail) {
+            Parsed::Bad(why) => assert!(why.contains("unexpected argument"), "{why}"),
+            other => panic!("{other:?}"),
+        }
     }
 }

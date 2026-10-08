@@ -1,0 +1,141 @@
+//! AzCtl's DOM ids, each carrying the app's `__azctl_` prefix (the apps' prefix ruling, like the
+//! widgets' `__azul_`): no clash with a widget's or another app's names. The E2E script
+//! (`apps/azctl/e2e/azctl_gui_e2e.py`) addresses the window through them.
+
+/// The prefix of every id.
+pub const PREFIX: &str = "__azctl_";
+
+/// `__azctl_<stem>`.
+#[must_use]
+pub fn id(stem: &str) -> String {
+    format!("{PREFIX}{stem}")
+}
+
+/// A sidebar row: `__azctl_nav-<page name>`.
+#[must_use]
+pub fn nav(page: &str) -> String {
+    id(&format!("nav-{page}"))
+}
+
+// ---- the window's parts ----
+pub const SIDEBAR: &str = "sidebar";
+pub const PAGE: &str = "page";
+pub const PAGE_TITLE: &str = "page-title";
+pub const FETCHED: &str = "fetched";
+pub const REFRESH: &str = "refresh";
+pub const ERROR: &str = "error";
+pub const FINDINGS: &str = "findings";
+pub const OUTCOME: &str = "outcome";
+pub const OUTCOME_DISMISS: &str = "outcome-dismiss";
+pub const PROGRESS: &str = "progress";
+pub const CANCEL: &str = "cancel";
+pub const EMPTY: &str = "empty";
+
+// ---- the confirm ----
+pub const CONFIRM: &str = "confirm";
+pub const CONFIRM_RUN: &str = "confirm-run";
+pub const CONFIRM_CANCEL: &str = "confirm-cancel";
+
+// ---- Overview ----
+pub const BLOCKS: &str = "blocks";
+pub const OPEN_PAGES: &str = "open-pages";
+
+// ---- Capacity & orders ----
+pub const CAPACITY: &str = "capacity";
+pub const SUGGESTIONS: &str = "suggestions";
+pub const ORDER_TYPE: &str = "order-type";
+pub const ORDER_COUNT: &str = "order-count";
+pub const ORDER_LOCATIONS: &str = "order-locations";
+pub const ORDER_UPLINK: &str = "order-uplink";
+pub const ORDER_PLAN: &str = "order-plan";
+pub const PROV_SERVER: &str = "prov-server";
+pub const PROV_BLOCK: &str = "prov-block";
+pub const PROV_SLOT: &str = "prov-slot";
+pub const PROV_CLOUD: &str = "prov-cloud";
+pub const PROV_LOCATION: &str = "prov-location";
+pub const PROV_IP: &str = "prov-ip";
+pub const PROV_PLAN: &str = "prov-plan";
+pub const OVF_ENDPOINT: &str = "ovf-endpoint";
+pub const OVF_BUCKET: &str = "ovf-bucket";
+pub const OVF_NAME: &str = "ovf-name";
+pub const OVF_LAYOUT: &str = "ovf-layout";
+pub const OVF_PLAN: &str = "ovf-plan";
+pub const HETZNER: &str = "hetzner";
+
+// ---- Logs ----
+pub const LOGS_TABLE: &str = "logs-table";
+pub const LOGS_SINCE: &str = "logs-since";
+pub const LOGS_LEVEL: &str = "logs-level";
+pub const LOGS_NODE: &str = "logs-node";
+pub const FOLLOW: &str = "follow";
+pub const TRACE_ID: &str = "trace-id";
+pub const TRACE_RUN: &str = "trace-run";
+pub const TRACE: &str = "trace";
+pub const RING: &str = "ring";
+
+// ---- Disks ----
+pub const DISKS_TABLE: &str = "disks-table";
+pub const DISK_STATUS: &str = "disk-status";
+pub const DISK_EVACUATE: &str = "disk-evacuate";
+pub const DISK_REBALANCE: &str = "disk-rebalance";
+pub const NODE_DISKS: &str = "node-disks";
+
+// ---- Network, Self-test ----
+pub const NET_RUN: &str = "net-run";
+pub const NET_PING: &str = "net-ping";
+pub const NET: &str = "net";
+pub const SPEED_RUN: &str = "speed-run";
+pub const SPEED_SIZE: &str = "speed-size";
+pub const SPEED_COUNT: &str = "speed-count";
+pub const SPEED_NODES: &str = "speed-nodes";
+pub const SPEED: &str = "speed";
+pub const SELFTEST_RUN: &str = "selftest-run";
+pub const SELFTEST_SIZE: &str = "selftest-size";
+pub const SELFTEST_NODES: &str = "selftest-nodes";
+pub const SELFTEST: &str = "selftest";
+
+// ---- Keys & secrets ----
+pub const SECRETS: &str = "secrets";
+pub const ROTATE_MASTER: &str = "rotate-master";
+pub const ISSUER_YEAR: &str = "issuer-year";
+pub const ISSUER_PLAN: &str = "issuer-plan";
+pub const REPO_FILES: &str = "repo-files";
+
+// ---- Customers ----
+pub const CUSTOMERS_TAB: &str = "customers-tab";
+pub const REPORTS_ALL: &str = "reports-all";
+pub const REPORTS: &str = "reports";
+pub const REPORT: &str = "report";
+pub const DECISION: &str = "decision";
+pub const DECIDE_BLOCK: &str = "decide-block";
+pub const DECIDE_PLAN: &str = "decide-plan";
+pub const ADD_URL: &str = "add-url";
+pub const ADD_REASON: &str = "add-reason";
+pub const ADD_CATEGORY: &str = "add-category";
+pub const ADD_EMAIL: &str = "add-email";
+pub const ADD_SUBMIT: &str = "add-submit";
+pub const INCIDENTS: &str = "incidents";
+pub const DRIVE_ID: &str = "drive-id";
+pub const DRIVE_SHOW: &str = "drive-show";
+pub const DRIVE: &str = "drive";
+pub const REVOKE_MEMBER: &str = "revoke-member";
+pub const REVOKE_PLAN: &str = "revoke-plan";
+pub const LINKS: &str = "links";
+
+// ---- Releases ----
+pub const ROLLOUT: &str = "rollout";
+pub const RELEASE_VERSION: &str = "release-version";
+pub const RELEASE_BLOCK: &str = "release-block";
+pub const ROLLOUT_PLAN: &str = "rollout-plan";
+pub const HALT_REASON: &str = "halt-reason";
+pub const HALT_PLAN: &str = "halt-plan";
+pub const RESUME_PLAN: &str = "resume-plan";
+pub const ROLLBACK_VERSION: &str = "rollback-version";
+pub const ROLLBACK_PLAN: &str = "rollback-plan";
+
+// ---- Settings ----
+pub const AZCTL_PATH: &str = "azctl-path";
+pub const ENV: &str = "env";
+pub const CONFIG: &str = "config";
+pub const DEV_STATUS: &str = "dev-status";
+pub const KIT_SETTINGS: &str = "kit-settings";

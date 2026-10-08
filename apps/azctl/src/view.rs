@@ -1,0 +1,2371 @@
+//! The pages: each renders the documents of its slots (`AzCtl::slots`) and offers its actions.
+//!
+//! Every page has the same frame ([`page`]): its title, when its data came and Refresh; the
+//! outcome of the last action on it; the progress of its long commands (with Cancel); the error
+//! of a slot whose fetch failed (over the data it still holds); then its body.
+
+use azul::{prelude::*, shells::ShellEmptyState};
+
+use crate::{
+    format,
+    forms::{Field, Toggle},
+    ids, look,
+    model::{
+        BlockStatus, Body, CapacityDoc, DiskStatusDoc, DisksDoc, Document, HetznerDoc,
+        IncidentDriveDoc, IncidentListDoc, LinkListDoc, LogEvent, NetDoc, Probe, ReportShowDoc,
+        ReportsDoc, RolloutStatusDoc, SecretsStatusDoc, SelfTestDoc, SpeedDoc,
+    },
+    pages::{Page, CUSTOMER_TABS, LOG_LEVELS, LOG_SINCE},
+    ui::{
+        self, badge, big, button, card, card_row, card_with, data_table, facts, field, form_row,
+        hrow, icon_button, or_dash, para, primary, quiet, segmented, table, text, toggle, unable,
+        vcol, Row, Tone,
+    },
+    Act, AzCtl, Seg,
+};
+
+// ==== The frame ====
+
+/// The slot whose arrival time the page's head shows.
+fn main_slot(page: Page, s: &AzCtl) -> Option<String> {
+    page.fetches(&s.filters).into_iter().next().map(|f| f.key)
+}
+
+/// "fetched 05:06:40 UTC, 12 s ago", "fetching...", "not fetched yet".
+fn fetched_words(s: &AzCtl, key: Option<&str>) -> String {
+    let Some(key) = key else {
+        return "runs on its buttons".to_string();
+    };
+    let Some(slot) = s.slots.get(key) else {
+        return if s.env.is_none() {
+            "waiting for azctl's environment".to_string()
+        } else {
+            "not fetched yet".to_string()
+        };
+    };
+    let when = slot.fetched_at.map(|at| {
+        format!(
+            "fetched {} UTC, {}",
+            format::utc_time(at),
+            format::ago(at, format::now())
+        )
+    });
+    match (slot.running.is_some(), when) {
+        (true, Some(w)) => format!("{w}; fetching again..."),
+        (true, None) => "fetching...".to_string(),
+        (false, Some(w)) => w,
+        (false, None) => "no data".to_string(),
+    }
+}
+
+/// The page's head: its title, when its data came, Refresh.
+fn head(s: &AzCtl, app: &RefAny) -> Dom {
+    let key = main_slot(s.page, s);
+    let mut children = vec![
+        para(s.page.title().to_string(), look::PAGE_TITLE).with_id(ids::id(ids::PAGE_TITLE)),
+        quiet(fetched_words(s, key.as_deref())).with_id(ids::id(ids::FETCHED)),
+        ui::spacer(),
+    ];
+    if s.is_live() {
+        children.push(badge("LIVE", Tone::Bad).with_css("margin-right: 8px;"));
+    }
+    if key.is_some() {
+        children.push(icon_button("Refresh", "refresh", ids::REFRESH, app, Act::Refresh));
+    }
+    hrow(look::PAGE_HEAD, children)
+}
+
+/// The page pane.
+#[must_use]
+pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut pane = Dom::create_div()
+        .with_css(look::PAGE)
+        .with_id(ids::id(ids::PAGE));
+    pane.add_child(head(s, app));
+    if let Some(o) = s.outcome.as_ref().filter(|o| o.page == s.page) {
+        pane.add_child(ui::outcome_banner(o, app));
+    }
+    for job in s.long_jobs(s.page) {
+        pane.add_child(ui::progress_panel(job, app));
+    }
+    if s.lookup.path.is_none() && s.page != Page::Settings {
+        pane.add_child(
+            ShellEmptyState::create("AzCtl found no azctl")
+                .with_icon("terminal")
+                .with_detail(format!(
+                    "{}. Tried: {}",
+                    s.lookup.rule.describe(),
+                    s.lookup
+                        .tried
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+                .dom()
+                .with_id(ids::id(ids::EMPTY)),
+        );
+        return pane;
+    }
+    let body = match s.page {
+        Page::Overview => overview(s, app),
+        Page::Connections => connections(s, app),
+        Page::Capacity => capacity(s, app),
+        Page::Logs => logs(s, app),
+        Page::Disks => disks(s, app),
+        Page::Network => network(s, app),
+        Page::SelfTest => selftest(s, app),
+        Page::Keys => keys(s, app),
+        Page::Customers => customers(s, app),
+        Page::Releases => releases(s, app),
+        Page::Settings => settings(s, app),
+    };
+    pane.add_child(body);
+    pane
+}
+
+/// The slot `key`'s document and its error banner (if its last fetch failed); `what` names it.
+fn slot<'a>(s: &'a AzCtl, key: &str, what: &str, col: &mut Dom) -> Option<&'a Document> {
+    if let Some(f) = s.slots.get(key).and_then(|slot| slot.error.as_ref()) {
+        col.add_child(ui::error_banner(what, f));
+    }
+    let doc = s.doc(key);
+    if let Some(d) = doc {
+        if d.findings {
+            col.add_child(ui::findings_banner(what));
+        }
+    }
+    doc
+}
+
+/// What a page shows before its first document.
+fn pending(s: &AzCtl, key: &str, what: &str) -> Dom {
+    let (title, detail) = if s.fetching(key) {
+        (format!("Fetching {what}\u{2026}"), "azctl runs on a background thread.".to_string())
+    } else if s.slots.get(key).is_some_and(|slot| slot.error.is_some()) {
+        (format!("No {what}"), "The error above says why; Refresh tries again.".to_string())
+    } else {
+        (format!("No {what} yet"), "Refresh fetches it.".to_string())
+    };
+    ShellEmptyState::create(title)
+        .with_icon("hourglass_empty")
+        .with_detail(detail)
+        .dom()
+        .with_id(ids::id(ids::EMPTY))
+}
+
+/// A probe's cell: ok and its time, or what went wrong.
+fn probe_words(p: &Probe) -> String {
+    if p.ok {
+        match p.status {
+            Some(st) => format!("{st} in {}", format::millis(p.ms)),
+            None => format!("ok in {}", format::millis(p.ms)),
+        }
+    } else {
+        format!("FAILED: {}", or_dash(p.error.as_deref()))
+    }
+}
+
+/// A probe as a badge-led cell.
+fn probe_cell(p: Option<&Probe>) -> Dom {
+    match p {
+        None => quiet("-"),
+        Some(p) => hrow(
+            "gap: 4px; min-width: 0px;",
+            vec![
+                badge(if p.ok { "ok" } else { "fail" }, if p.ok { Tone::Ok } else { Tone::Bad }),
+                text(probe_words(p)),
+            ],
+        ),
+    }
+}
+
+/// `yes` / `no`.
+fn yes_no(v: bool) -> String {
+    if v { "yes" } else { "no" }.to_string()
+}
+
+/// A time as `2026-10-08 05:06:40 UTC (3 h ago)`, `-` for none.
+fn when(at: Option<i64>) -> String {
+    match at {
+        Some(t) if t > 0 => format!("{} ({})", format::utc(t), format::ago(t, format::now())),
+        _ => "-".to_string(),
+    }
+}
+
+// ==== Overview ====
+
+fn health_badge(health: &str) -> Dom {
+    match health {
+        "healthy" => badge("healthy", Tone::Ok),
+        "degraded" => badge("degraded", Tone::Warn),
+        "cannot_serve" => badge("CANNOT SERVE", Tone::Bad),
+        other => badge(other.to_string(), Tone::Muted),
+    }
+}
+
+fn state_badge(state: &str) -> Dom {
+    match state {
+        "up" => badge("up", Tone::Ok),
+        "not_ready" => badge("not ready", Tone::Warn),
+        "down" => badge("DOWN", Tone::Bad),
+        other => badge(other.to_string(), Tone::Muted),
+    }
+}
+
+fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    body.add_child(facts(vec![
+        ("Endpoint", b.endpoint.clone()),
+        ("Layout", format!("{}+{} ({})", b.k, b.m, b.backend)),
+        (
+            "Fill",
+            format!(
+                "{} of the target ({} of {} raw)",
+                format::percent(b.fill),
+                format::bytes(b.used_bytes),
+                format::bytes(b.total_bytes)
+            ),
+        ),
+    ]));
+    let tone = if b.fill >= 0.85 {
+        Tone::Bad
+    } else if b.fill >= 0.5 {
+        Tone::Warn
+    } else {
+        Tone::Ok
+    };
+    body.add_child(ui::meter(b.fill, &[0.4, 0.5, 0.85], tone, &format!("Fill of {}", b.name)));
+    if let Some(page) = &b.page {
+        body.add_child(
+            vcol(
+                &format!("{} {}", look::BANNER, look::BANNER_BAD),
+                vec![para(format!("PAGE: {page}"), look::BANNER_TITLE)],
+            ),
+        );
+    }
+    let rows: Vec<Row> = b
+        .nodes
+        .iter()
+        .map(|n| {
+            let repair = if n.missing_pieces > 0 {
+                format!(
+                    "{} pieces, {} left, eta {}",
+                    n.missing_pieces,
+                    format::bytes(n.repair_bytes_left),
+                    n.repair_eta_secs.map_or_else(|| "-".to_string(), format::duration)
+                )
+            } else {
+                "-".to_string()
+            };
+            let release = match (&n.release, &n.desired_release) {
+                (Some(r), Some(d)) if r != d => format!("{r} -> {d}"),
+                (r, _) => or_dash(r.as_deref()),
+            };
+            let mut disk = format!("{} / {}", format::bytes(n.disk_used), format::bytes(n.disk_total));
+            if !n.failed_disks.is_empty() {
+                disk.push_str(&format!(" FAILED {}", n.failed_disks.join(",")));
+            }
+            Row {
+                label: format!("{} {}", n.name, n.state),
+                cells: vec![
+                    text(n.name.clone()),
+                    text(n.slot.to_string()),
+                    state_badge(&n.state),
+                    text(or_dash(n.role.as_deref())),
+                    text(n.term.map_or_else(|| "-".to_string(), |t| t.to_string())),
+                    text(n.applied_index.map_or_else(|| "-".to_string(), |t| t.to_string())),
+                    text(release),
+                    text(
+                        n.heartbeat_age_secs
+                            .map_or_else(|| "never".to_string(), |a| format!("{a} s ago")),
+                    ),
+                    text(disk),
+                    text(repair),
+                ],
+                pick: None,
+                picked: false,
+            }
+        })
+        .collect();
+    body.add_child(table(
+        &format!("nodes-{}", b.name),
+        &[
+            ("Node", 8.0),
+            ("Slot", 5.0),
+            ("State", 10.0),
+            ("Role", 9.0),
+            ("Term", 6.0),
+            ("Applied", 8.0),
+            ("Release", 12.0),
+            ("Heartbeat", 10.0),
+            ("Disk", 16.0),
+            ("Repair", 16.0),
+        ],
+        rows,
+        app,
+    ));
+    let live_key = format!("live:{}", b.name);
+    if let Some(Body::Status(live)) = s.doc(&live_key).map(|d| &d.body) {
+        if let Some(lb) = live.blocks.iter().find(|x| x.name == b.name) {
+            let rows: Vec<Row> = lb
+                .nodes
+                .iter()
+                .map(|n| match &n.live {
+                    Some(l) => Row::texts(vec![
+                        n.name.clone(),
+                        format::duration(l.uptime_secs),
+                        l.objects.to_string(),
+                        format::bytes(l.stored_bytes),
+                        format::bytes(l.garbage_bytes),
+                        l.requests.to_string(),
+                        l.errors.to_string(),
+                        l.s3_connections.map_or_else(|| "-".to_string(), |c| c.to_string()),
+                        yes_no(l.control_fresh),
+                    ]),
+                    None => Row::texts(vec![n.name.clone(), "did not answer".to_string()]),
+                })
+                .collect();
+            body.add_child(para("Live figures".to_string(), "font-weight: 600; padding-top: 10px;"));
+            body.add_child(table(
+                &format!("live-{}", b.name),
+                &[
+                    ("Node", 10.0),
+                    ("Uptime", 12.0),
+                    ("Objects", 10.0),
+                    ("Stored", 12.0),
+                    ("Garbage", 11.0),
+                    ("Requests", 11.0),
+                    ("Errors", 9.0),
+                    ("S3 conns", 12.0),
+                    ("Control fresh", 13.0),
+                ],
+                rows,
+                app,
+            ));
+        }
+    }
+    let live_button = if s.fetching(&live_key) {
+        unable("Live figures", "fetching", &format!("live-{}", b.name))
+    } else {
+        button(
+            "Live figures",
+            &format!("live-{}", b.name),
+            app,
+            Act::Live(b.name.clone()),
+        )
+    };
+    card_with(
+        &format!("Block {}", b.name),
+        vec![health_badge(&b.health), live_button],
+        body,
+    )
+}
+
+fn overview(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::BLOCKS));
+    let Some(Body::Status(st)) = slot(s, "status", "the fleet's status", &mut col).map(|d| &d.body) else {
+        col.add_child(pending(s, "status", "status"));
+        return col;
+    };
+    col.add_child(quiet(format!("Control plane: {}", st.control_url)));
+    if !st.open_pages.is_empty() {
+        let rows = st
+            .open_pages
+            .iter()
+            .map(|p| Row::texts(vec![p.kind.clone(), p.message.clone(), when(Some(p.sent_at))]))
+            .collect();
+        col.add_child(
+            card(
+                "Open pages",
+                table("open-pages", &[("Kind", 18.0), ("Message", 52.0), ("Since", 30.0)], rows, app),
+            )
+            .with_id(ids::id(ids::OPEN_PAGES)),
+        );
+    }
+    if st.blocks.is_empty() {
+        col.add_child(quiet("No blocks yet (`azctl block create`)."));
+    }
+    for b in &st.blocks {
+        col.add_child(block_card(s, app, b));
+    }
+    col
+}
+
+// ==== Connections ====
+
+fn connections(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new());
+    let Some(Body::Connections(c)) = slot(s, "connections", "the connections", &mut col).map(|d| &d.body)
+    else {
+        col.add_child(pending(s, "connections", "connections"));
+        return col;
+    };
+    col.add_child(card_row(vec![
+        card(
+            "Drives",
+            big(
+                "active drives",
+                format!("{} of {}", c.drives.active, c.drives.total),
+                format!(
+                    "{} signups and {} cancellations in 24 h; {} read-only, {} cancelled, {} locked down",
+                    c.drives.signups_24h,
+                    c.drives.cancellations_24h,
+                    c.drives.read_only,
+                    c.drives.cancelled,
+                    c.drives.locked_down
+                ),
+            ),
+        ),
+        card(
+            "Devices",
+            big(
+                "devices active in 24 h",
+                format!("{} of {}", c.devices.active_24h, c.devices.total),
+                format!(
+                    "{} in the last hour, {} in 30 days, {} revoked; {} members",
+                    c.devices.active_1h, c.devices.active_30d, c.devices.revoked, c.members.total
+                ),
+            ),
+        ),
+        card(
+            "Open S3 connections",
+            big(
+                "on the nodes",
+                c.s3_connections.map_or_else(|| "-".to_string(), |n| n.to_string()),
+                match c.lb.connections {
+                    Some(n) => format!("{n} through the load balancer ({})", c.lb.source),
+                    None => format!(
+                        "the load balancer ({}) keeps no count{}",
+                        c.lb.source,
+                        c.lb.note.as_deref().map(|n| format!(": {n}")).unwrap_or_default()
+                    ),
+                },
+            ),
+        ),
+    ]));
+    let rows: Vec<Row> = c
+        .nodes
+        .iter()
+        .map(|n| Row {
+            label: format!("{} {}", n.name, if n.reachable { "reachable" } else { "unreachable" }),
+            cells: vec![
+                text(n.name.clone()),
+                text(n.block.clone()),
+                if n.reachable {
+                    badge("reachable", Tone::Ok)
+                } else {
+                    badge("unreachable", Tone::Bad)
+                },
+                text(n.s3_connections.map_or_else(|| "-".to_string(), |x| x.to_string())),
+                text(n.requests.to_string()),
+                text(n.errors.to_string()),
+                text(or_dash(n.error.as_deref())),
+            ],
+            pick: None,
+            picked: false,
+        })
+        .collect();
+    col.add_child(card(
+        "Nodes",
+        table(
+            "connections-nodes",
+            &[
+                ("Node", 10.0),
+                ("Block", 8.0),
+                ("Reachable", 14.0),
+                ("S3 conns", 12.0),
+                ("Requests", 12.0),
+                ("Errors", 10.0),
+                ("Error", 34.0),
+            ],
+            rows,
+            app,
+        ),
+    ));
+    col.add_child(card(
+        "Load balancer",
+        facts(vec![
+            ("Source", c.lb.source.clone()),
+            (
+                "Connections",
+                c.lb.connections.map_or_else(|| "-".to_string(), |n| n.to_string()),
+            ),
+            ("Healthy backends", format!("{} of {}", c.lb.healthy, c.lb.backends)),
+            ("Note", or_dash(c.lb.note.as_deref())),
+        ]),
+    ));
+    col
+}
+
+// ==== Capacity & orders ====
+
+fn level_tone(level: &str) -> Tone {
+    match level {
+        "ok" => Tone::Ok,
+        "warn" => Tone::Warn,
+        "order" | "stop_placing" => Tone::Bad,
+        _ => Tone::Muted,
+    }
+}
+
+fn capacity(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::CAPACITY));
+    match slot(s, "capacity", "the capacity", &mut col).map(|d| &d.body) {
+        Some(Body::Capacity(c)) => capacity_blocks(&mut col, c, app),
+        _ => col.add_child(pending(s, "capacity", "capacity figures")),
+    }
+    // ---- order servers ----
+    let f = &s.forms;
+    col.add_child(card(
+        "Order servers at Hetzner (Robot)",
+        vcol(
+            "",
+            vec![
+                form_row(vec![
+                    field("Server type", Field::OrderType, s, app, ids::ORDER_TYPE, "sx65-2", 120.0),
+                    field("Count", Field::OrderCount, s, app, ids::ORDER_COUNT, "3", 60.0),
+                    field(
+                        "Locations",
+                        Field::OrderLocations,
+                        s,
+                        app,
+                        ids::ORDER_LOCATIONS,
+                        "fsn1,hel1",
+                        140.0,
+                    ),
+                    toggle("10G uplink", f.order_uplink, ids::ORDER_UPLINK, app, Toggle::OrderUplink),
+                    primary("Plan the order", ids::ORDER_PLAN, app, Act::PlanOrder),
+                ]),
+                quiet(
+                    "The plan lists the matching products and prices; nothing is ordered until you \
+                     confirm. Delivered servers appear under Hetzner below.",
+                ),
+            ],
+        ),
+    ));
+    // ---- provision a server ----
+    col.add_child(card(
+        "Provision a server into a block slot",
+        vcol(
+            "",
+            vec![
+                form_row(vec![
+                    field(
+                        "Server (Robot number or Cloud name)",
+                        Field::ProvServer,
+                        s,
+                        app,
+                        ids::PROV_SERVER,
+                        "2345003",
+                        200.0,
+                    ),
+                    field("Block", Field::ProvBlock, s, app, ids::PROV_BLOCK, "b2", 70.0),
+                    field("Slot", Field::ProvSlot, s, app, ids::PROV_SLOT, "0", 50.0),
+                    field(
+                        "Cloud type (empty: Robot)",
+                        Field::ProvCloud,
+                        s,
+                        app,
+                        ids::PROV_CLOUD,
+                        "cx32",
+                        150.0,
+                    ),
+                    field("Location", Field::ProvLocation, s, app, ids::PROV_LOCATION, "fsn1", 80.0),
+                    field("IPv4 (optional)", Field::ProvIp, s, app, ids::PROV_IP, "", 130.0),
+                    primary("Plan provisioning", ids::PROV_PLAN, app, Act::PlanProvision),
+                ]),
+                quiet(
+                    "Provisioning wipes the server's disks and writes the image; with a Cloud type the \
+                     server is created first (that costs money).",
+                ),
+            ],
+        ),
+    ));
+    // ---- overflow ----
+    col.add_child(card(
+        "Overflow to Backblaze B2",
+        vcol(
+            "",
+            vec![
+                form_row(vec![
+                    field(
+                        "S3 endpoint",
+                        Field::OvfEndpoint,
+                        s,
+                        app,
+                        ids::OVF_ENDPOINT,
+                        "https://s3.eu-central-003.backblazeb2.com",
+                        280.0,
+                    ),
+                    field("Bucket", Field::OvfBucket, s, app, ids::OVF_BUCKET, "azlin-overflow", 150.0),
+                    field("Block name", Field::OvfName, s, app, ids::OVF_NAME, "b-overflow", 110.0),
+                    field("Layout", Field::OvfLayout, s, app, ids::OVF_LAYOUT, "2+1", 60.0),
+                    primary("Plan the overflow block", ids::OVF_PLAN, app, Act::PlanOverflow),
+                ]),
+                quiet(
+                    "The B2 key comes from azctl's secrets (<env>/backblaze.key_id and \
+                     application_key), never from AzCtl. Empty fields take azctl's defaults.",
+                ),
+            ],
+        ),
+    ));
+    // ---- Hetzner's view ----
+    let mut hz = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::HETZNER));
+    match slot(s, "hetzner", "Hetzner's view", &mut hz).map(|d| &d.body) {
+        Some(Body::Hetzner(h)) => hetzner_tables(&mut hz, h, app),
+        _ => hz.add_child(pending(s, "hetzner", "Hetzner view")),
+    }
+    col.add_child(card("Hetzner's servers next to ours", hz));
+    col
+}
+
+fn capacity_blocks(col: &mut Dom, c: &CapacityDoc, app: &RefAny) {
+    let t = &c.thresholds;
+    col.add_child(quiet(format!(
+        "Fill is the share of the {} target; warn at {}, order the next block at {}, stop placing \
+         buckets at {}.",
+        format::percent(t.fill_target),
+        format::percent(t.warn),
+        format::percent(t.order),
+        format::percent(t.stop_placing)
+    )));
+    for b in &c.blocks {
+        let tone = level_tone(&b.level);
+        let body = vcol(
+            "",
+            vec![
+                ui::meter(b.fill, &[t.warn, t.order, t.stop_placing], tone, &format!("Fill of {}", b.name)),
+                facts(vec![
+                    ("Fill", format::percent(b.fill)),
+                    (
+                        "Used",
+                        format!("{} of {} raw", format::bytes(b.used_bytes), format::bytes(b.total_bytes)),
+                    ),
+                    ("Sellable", format::bytes(b.sellable_bytes)),
+                    ("Quota sold", format::bytes(b.quota_sold_bytes)),
+                    ("Growth", format!("{} a day", format::rate(b.growth_bytes_per_day).replace("/s", ""))),
+                    (
+                        "Order the next block",
+                        match b.order_by.as_deref() {
+                            Some("now") => "now".to_string(),
+                            Some(d) => format!("by {d}"),
+                            None => "no growth data yet".to_string(),
+                        },
+                    ),
+                    ("Layout", format!("{}+{} on {} nodes ({})", b.k, b.m, b.nodes, b.backend)),
+                ]),
+            ],
+        );
+        col.add_child(card_with(
+            &format!("Block {}", b.name),
+            vec![badge(b.flag.clone(), tone)],
+            body,
+        ));
+    }
+    if !c.suggestions.is_empty() {
+        let mut list = vcol("", Vec::new()).with_id(ids::id(ids::SUGGESTIONS));
+        for (i, sug) in c.suggestions.iter().enumerate() {
+            list.add_child(hrow(
+                "gap: 8px; padding: 4px 0px;",
+                vec![
+                    badge(sug.level.clone(), level_tone(&sug.level)),
+                    text(format!("{}: {}", sug.block, sug.message)),
+                    ui::spacer(),
+                    quiet(format!("azctl {}", sug.command.join(" "))),
+                    primary("Plan", &format!("suggestion-{i}"), app, Act::Suggestion(i)),
+                ],
+            ));
+        }
+        col.add_child(card("What to do", list));
+    }
+}
+
+fn hetzner_tables(col: &mut Dom, h: &HetznerDoc, app: &RefAny) {
+    if let Some(e) = &h.robot_error {
+        col.add_child(quiet(format!("Robot: {e}")));
+    }
+    let robot = h
+        .robot
+        .iter()
+        .map(|r| {
+            Row::texts(vec![
+                format!("#{}", r.server_number),
+                r.ip.clone(),
+                r.product.clone(),
+                r.dc.clone(),
+                r.status.clone(),
+                yes_no(r.cancelled),
+                or_dash(r.ours.as_deref()),
+            ])
+        })
+        .collect();
+    col.add_child(para("Dedicated (Robot)".to_string(), "font-weight: 600;"));
+    col.add_child(table(
+        "hetzner-robot",
+        &[
+            ("Server", 13.0),
+            ("IP", 17.0),
+            ("Product", 15.0),
+            ("DC", 13.0),
+            ("Status", 14.0),
+            ("Cancelled", 12.0),
+            ("Ours", 16.0),
+        ],
+        robot,
+        app,
+    ));
+    if let Some(e) = &h.cloud_error {
+        col.add_child(quiet(format!("Cloud: {e}")));
+    }
+    let cloud = h
+        .cloud
+        .iter()
+        .map(|c| {
+            Row::texts(vec![
+                format!("#{}", c.id),
+                c.ip.clone(),
+                c.server_type.clone(),
+                c.location.clone(),
+                c.status.clone(),
+                or_dash(c.ours.as_deref()),
+            ])
+        })
+        .collect();
+    col.add_child(para("Cloud".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(table(
+        "hetzner-cloud",
+        &[
+            ("Server", 14.0),
+            ("IP", 20.0),
+            ("Type", 14.0),
+            ("Location", 14.0),
+            ("Status", 18.0),
+            ("Ours", 20.0),
+        ],
+        cloud,
+        app,
+    ));
+    col.add_child(quiet(format!("{} API calls", h.calls)));
+}
+
+// ==== Logs ====
+
+/// The rows of the logs table: the fetched events, then what `--follow` brought (newer ids).
+fn log_rows(s: &AzCtl) -> Vec<LogEvent> {
+    let mut rows: Vec<LogEvent> = match s.doc("logs").map(|d| &d.body) {
+        Some(Body::Logs(l)) => l.events.clone(),
+        _ => Vec::new(),
+    };
+    let newest = rows.iter().filter_map(|e| e.id).max().unwrap_or(0);
+    rows.extend(
+        s.follow
+            .events
+            .iter()
+            .filter(|e| e.id.map_or(true, |id| id > newest))
+            .cloned(),
+    );
+    rows
+}
+
+fn logs(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new());
+    let following = s.follow.job.is_some();
+    col.add_child(form_row(vec![
+        vcol(
+            "",
+            vec![
+                para("Since".to_string(), look::FIELD_LABEL),
+                segmented(&LOG_SINCE, s.filters.logs_since, ids::LOGS_SINCE, app, Seg::LogsSince),
+            ],
+        ),
+        vcol(
+            "",
+            vec![
+                para("Level".to_string(), look::FIELD_LABEL),
+                segmented(&LOG_LEVELS, s.filters.logs_level, ids::LOGS_LEVEL, app, Seg::LogsLevel),
+            ],
+        ),
+        field("Node (its live ring too)", Field::LogsNode, s, app, ids::LOGS_NODE, "n1", 110.0),
+        if following {
+            icon_button("Stop following", "stop", ids::FOLLOW, app, Act::FollowStop)
+        } else {
+            icon_button("Follow", "play_arrow", ids::FOLLOW, app, Act::FollowStart)
+        },
+        field("Request id", Field::TraceId, s, app, ids::TRACE_ID, "n1-4711", 120.0),
+        button("Trace", ids::TRACE_RUN, app, Act::Trace),
+    ]));
+    if let Some(f) = &s.follow.error {
+        col.add_child(ui::error_banner("following the logs", f));
+    }
+    let doc = slot(s, "logs", "the logs", &mut col);
+    if doc.is_none() && s.follow.events.is_empty() {
+        col.add_child(pending(s, "logs", "events"));
+    }
+    if let Some(Body::Logs(l)) = doc.map(|d| &d.body) {
+        if l.truncated {
+            col.add_child(quiet("The 2000-event cap was hit: narrow the time, the node or the level."));
+        }
+        if !l.rollups.is_empty() {
+            let rows = l
+                .rollups
+                .iter()
+                .map(|r| {
+                    Row::texts(vec![
+                        r.day.clone(),
+                        r.node.clone(),
+                        r.level.clone(),
+                        r.kind.clone(),
+                        r.count.to_string(),
+                        or_dash(r.sample.as_deref()),
+                    ])
+                })
+                .collect();
+            col.add_child(card(
+                "Daily rollups (older than the 3 days of raw events)",
+                table(
+                    "rollups",
+                    &[
+                        ("Day", 12.0),
+                        ("Node", 8.0),
+                        ("Level", 8.0),
+                        ("Kind", 18.0),
+                        ("Count", 8.0),
+                        ("Sample", 46.0),
+                    ],
+                    rows,
+                    app,
+                ),
+            ));
+        }
+    }
+    let rows = log_rows(s);
+    if !rows.is_empty() || doc.is_some() {
+        let width = ui::content_width(s);
+        let message_w = (width - 150.0 - 70.0 - 70.0 - 150.0 - 60.0 - 24.0).max(200.0);
+        let cells: Vec<Vec<(String, f64)>> = rows
+            .iter()
+            .map(|e| {
+                #[allow(clippy::cast_precision_loss)] // unix seconds and counts
+                let (at, count) = (e.at as f64, e.count as f64);
+                vec![
+                    (format::utc(e.at).trim_end_matches(" UTC").to_string(), at),
+                    (e.node.clone(), 0.0),
+                    (e.level.clone(), 0.0),
+                    (e.kind.clone(), 0.0),
+                    (e.message.clone(), 0.0),
+                    (e.count.to_string(), count),
+                ]
+            })
+            .collect();
+        let height = (s.window.1 - 360.0).max(220.0);
+        col.add_child(card(
+            &format!(
+                "{} events{}",
+                rows.len(),
+                if following {
+                    format!(" (following: {} lines)", s.follow.lines)
+                } else {
+                    String::new()
+                }
+            ),
+            data_table(
+                s,
+                app,
+                ids::LOGS_TABLE,
+                "Events",
+                &[
+                    ("Time (UTC)", 150.0, false),
+                    ("Node", 70.0, false),
+                    ("Level", 70.0, false),
+                    ("Kind", 150.0, false),
+                    ("Message", message_w, false),
+                    ("Count", 60.0, true),
+                ],
+                cells,
+                (width - 24.0, height),
+            ),
+        ));
+    }
+    if let Some(Body::Logs(l)) = doc.map(|d| &d.body) {
+        if let Some(ring) = &l.ring {
+            let mut lines = vcol("max-height: 320px; overflow-y: auto;", Vec::new()).with_id(ids::id(ids::RING));
+            if let Some(e) = &ring.error {
+                lines.add_child(quiet(format!("The live ring is unavailable: {e}")));
+            }
+            let skip = ring.lines.len().saturating_sub(200);
+            for line in ring.lines.iter().skip(skip) {
+                lines.add_child(para(line.clone(), look::MONO));
+            }
+            col.add_child(card(&format!("Live log ring of {}", ring.node), lines));
+        }
+    }
+    let mut tr = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::TRACE));
+    if let Some(Body::Trace(t)) = slot(s, "trace", "the trace", &mut tr).map(|d| &d.body) {
+        let rows: Vec<Row> = t
+            .events
+            .iter()
+            .map(|e| {
+                Row::texts(vec![
+                    format::utc(e.at),
+                    e.node.clone(),
+                    e.level.clone(),
+                    e.kind.clone(),
+                    e.message.clone(),
+                ])
+            })
+            .collect();
+        tr.add_child(table(
+            "trace-events",
+            &[("Time", 22.0), ("Node", 8.0), ("Level", 8.0), ("Kind", 16.0), ("Message", 46.0)],
+            rows,
+            app,
+        ));
+        for r in &t.ring {
+            tr.add_child(para(format!("{} ring: {}", r.node, r.line), look::MONO));
+        }
+        if t.events.is_empty() && t.ring.is_empty() {
+            tr.add_child(quiet(format!(
+                "Nothing mentions {} (raw events are kept 3 days).",
+                t.request_id
+            )));
+        }
+        col.add_child(card(&format!("Trace of {}", t.request_id), tr));
+    } else if s.slots.contains_key("trace") {
+        col.add_child(tr);
+    }
+    col
+}
+
+// ==== Disks ====
+
+fn disk_state_tone(state: &str) -> Tone {
+    match state {
+        "ok" => Tone::Ok,
+        "unhealthy" => Tone::Warn,
+        "failed" => Tone::Bad,
+        _ => Tone::Muted,
+    }
+}
+
+fn disks(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new());
+    let doc = slot(s, "disks", "the disks", &mut col);
+    match doc.map(|d| &d.body) {
+        Some(Body::Disks(d)) => disks_table(&mut col, s, app, d),
+        _ => col.add_child(pending(s, "disks", "disk health")),
+    }
+    let picked = s.picked_disk();
+    let node = picked
+        .as_ref()
+        .map(|(n, _)| n.clone())
+        .unwrap_or_else(|| s.forms.get(Field::DiskNode).trim().to_string());
+    let mut actions = vec![field("Node", Field::DiskNode, s, app, "disk-node", "n1", 80.0)];
+    actions.push(quiet(match &picked {
+        Some((n, d)) => format!("Picked: {n}/{d}"),
+        None => "Pick a disk in the table (arrows, Enter) or type a node".to_string(),
+    }));
+    if node.is_empty() {
+        actions.push(unable("Disk status", "pick a disk or type a node", ids::DISK_STATUS));
+        actions.push(unable("Rebalance", "pick a disk or type a node", ids::DISK_REBALANCE));
+    } else {
+        actions.push(button(&format!("Disks of {node}"), ids::DISK_STATUS, app, Act::DiskStatus));
+        actions.push(button(
+            &format!("Rebalance {node}"),
+            ids::DISK_REBALANCE,
+            app,
+            Act::PlanRebalance,
+        ));
+    }
+    match &picked {
+        Some((_, d)) => actions.push(primary(
+            &format!("Evacuate {d}"),
+            ids::DISK_EVACUATE,
+            app,
+            Act::PlanEvacuate,
+        )),
+        None => actions.push(unable("Evacuate", "pick the disk in the table", ids::DISK_EVACUATE)),
+    }
+    col.add_child(card("A node's disks", vcol("", vec![form_row(actions)])));
+    let mut nd = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::NODE_DISKS));
+    if let Some(Body::DiskStatus(ds)) = slot(s, "disk-status", "the node's disks", &mut nd).map(|d| &d.body) {
+        node_disks(&mut nd, ds, app);
+        col.add_child(card(&format!("Disks of {}", ds.node), nd));
+    } else if s.slots.contains_key("disk-status") {
+        col.add_child(nd);
+    }
+    col
+}
+
+fn disks_table(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &DisksDoc) {
+    let width = ui::content_width(s);
+    let cells: Vec<Vec<(String, f64)>> = d
+        .disks
+        .iter()
+        .map(|x| {
+            #[allow(clippy::cast_precision_loss)] // small counts
+            let n = |v: i64| (v.to_string(), v as f64);
+            let opt = |v: Option<i64>| match v {
+                #[allow(clippy::cast_precision_loss)] // small counts
+                Some(v) => (v.to_string(), v as f64),
+                None => ("-".to_string(), -1.0),
+            };
+            vec![
+                (x.node.clone(), 0.0),
+                (x.disk.clone(), 0.0),
+                (x.state.clone(), 0.0),
+                n(x.pending),
+                n(x.reallocated),
+                opt(x.temp_c),
+                opt(x.power_on_hours),
+                n(x.io_errors),
+                (format::utc(x.at), 0.0),
+            ]
+        })
+        .collect();
+    let failed = d.disks.iter().filter(|x| x.state != "ok").count();
+    let height = (34.0 + 24.0 * d.disks.len() as f32).clamp(120.0, 340.0);
+    col.add_child(card_with(
+        &format!("{} disks, worst first", d.disks.len()),
+        vec![if failed == 0 {
+            badge("all ok", Tone::Ok)
+        } else {
+            badge(format!("{failed} not ok"), disk_state_tone("failed"))
+        }],
+        data_table(
+            s,
+            app,
+            ids::DISKS_TABLE,
+            "Disks, worst first",
+            &[
+                ("Node", 70.0, false),
+                ("Disk", 120.0, false),
+                ("State", 90.0, false),
+                ("Pending", 70.0, true),
+                ("Realloc", 70.0, true),
+                ("Temp C", 60.0, true),
+                ("Hours", 70.0, true),
+                ("IO errors", 80.0, true),
+                ("Seen", 200.0, false),
+            ],
+            cells,
+            ((width - 24.0).min(860.0), height),
+        ),
+    ));
+}
+
+fn node_disks(col: &mut Dom, d: &DiskStatusDoc, app: &RefAny) {
+    let rows = d
+        .disks
+        .iter()
+        .map(|x| Row {
+            label: format!("{} {}", x.label, if x.failed { "failed" } else { "ok" }),
+            cells: vec![
+                text(x.label.clone()),
+                text(format::bytes(x.used)),
+                text(format::bytes(x.total)),
+                if x.failed {
+                    badge("FAILED", Tone::Bad)
+                } else if x.evacuating {
+                    badge("evacuating", Tone::Warn)
+                } else {
+                    badge("ok", Tone::Ok)
+                },
+            ],
+            pick: None,
+            picked: false,
+        })
+        .collect();
+    col.add_child(table(
+        "node-disks-table",
+        &[("Disk", 30.0), ("Used", 22.0), ("Total", 22.0), ("State", 26.0)],
+        rows,
+        app,
+    ));
+    for e in &d.evacuations {
+        col.add_child(text(format!(
+            "Evacuation of {}: {} ({} pieces, {}){}",
+            e.label,
+            e.state,
+            e.moved,
+            format::bytes(e.bytes),
+            e.error.as_deref().map(|x| format!(": {x}")).unwrap_or_default()
+        )));
+    }
+    if !d.evacuated.is_empty() {
+        col.add_child(text(format!("Evacuated, can be pulled: {}", d.evacuated.join(", "))));
+    }
+    if d.rebalancing {
+        col.add_child(text("Rebalancing".to_string()));
+    } else if let Some(r) = &d.last_rebalance {
+        col.add_child(quiet(format!(
+            "Last rebalance: {} ({} pieces, {})",
+            r.state,
+            r.moved,
+            format::bytes(r.bytes)
+        )));
+    }
+}
+
+// ==== Network ====
+
+fn network(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new());
+    let f = &s.forms;
+    let net_running = s.fetching("net");
+    col.add_child(card(
+        "DNS, reverse DNS, ping, TCP and /health",
+        vcol(
+            "",
+            vec![
+                form_row(vec![
+                    toggle("Ping", f.net_ping, ids::NET_PING, app, Toggle::NetPing),
+                    if net_running {
+                        unable("Check the network", "a check runs", ids::NET_RUN)
+                    } else {
+                        primary("Check the network", ids::NET_RUN, app, Act::NetCheck)
+                    },
+                ]),
+                quiet(
+                    "Every node and block name against Turso, the Cloudflare zone and this \
+                     machine's resolver; reverse DNS of every node IP; per node a ping, a TCP connect \
+                     to its S3 port and GET /health on its public URL and admin port.",
+                ),
+            ],
+        ),
+    ));
+    let mut net = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::NET));
+    if let Some(Body::Net(n)) = slot(s, "net", "the network check", &mut net).map(|d| &d.body) {
+        net_tables(&mut net, n, app);
+        col.add_child(card_with(
+            "Network",
+            vec![if n.ok {
+                badge("all ok", Tone::Ok)
+            } else {
+                badge("problems", Tone::Bad)
+            }],
+            net,
+        ));
+    } else if s.slots.contains_key("net") {
+        col.add_child(net);
+    }
+    let speed_running = s.fetching("speed");
+    col.add_child(card(
+        "Speed",
+        vcol(
+            "",
+            vec![
+                form_row(vec![
+                    field("Object size", Field::SpeedSize, s, app, ids::SPEED_SIZE, "8MB", 80.0),
+                    field("Objects", Field::SpeedCount, s, app, ids::SPEED_COUNT, "3", 60.0),
+                    toggle("Every node too", f.speed_nodes, ids::SPEED_NODES, app, Toggle::SpeedNodes),
+                    if speed_running {
+                        unable("Run the speed test", "a test runs", ids::SPEED_RUN)
+                    } else {
+                        primary("Run the speed test", ids::SPEED_RUN, app, Act::SpeedTest)
+                    },
+                ]),
+                quiet(
+                    "Uploads and downloads the objects through each block's endpoint (and each node), \
+                     then deletes them.",
+                ),
+            ],
+        ),
+    ));
+    let mut sp = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::SPEED));
+    if let Some(Body::Speed(sd)) = slot(s, "speed", "the speed test", &mut sp).map(|d| &d.body) {
+        speed_table(&mut sp, sd, app);
+        col.add_child(card(&format!("Throughput into {}", sd.bucket), sp));
+    } else if s.slots.contains_key("speed") {
+        col.add_child(sp);
+    }
+    col
+}
+
+fn net_tables(col: &mut Dom, n: &NetDoc, app: &RefAny) {
+    if n.names.is_empty() {
+        col.add_child(quiet(format!(
+            "No DNS names checked (the dev environment addresses its nodes by IP, or --no-dns). \
+             Domain: {}",
+            or_dash(Some(n.domain.as_str()))
+        )));
+    } else {
+        let rows = n
+            .names
+            .iter()
+            .map(|x| Row {
+                label: format!("{} {}", x.name, if x.ok { "ok" } else { "problem" }),
+                cells: vec![
+                    text(x.name.clone()),
+                    text(x.expected.join(", ")),
+                    text(match &x.cloudflare {
+                        Some(c) => match &c.error {
+                            Some(e) => format!("error: {e}"),
+                            None => c.records.join(", "),
+                        },
+                        None => "-".to_string(),
+                    }),
+                    text(match &x.resolver {
+                        Some(r) => match &r.error {
+                            Some(e) => format!("error: {e}"),
+                            None => format!("{} ({})", r.addrs.join(", "), format::millis(r.ms)),
+                        },
+                        None => "-".to_string(),
+                    }),
+                    if x.ok {
+                        badge("ok", Tone::Ok)
+                    } else {
+                        badge(x.problems.join("; "), Tone::Bad)
+                    },
+                ],
+                pick: None,
+                picked: false,
+            })
+            .collect();
+        col.add_child(para("Names".to_string(), "font-weight: 600;"));
+        col.add_child(table(
+            "net-names",
+            &[
+                ("Name", 24.0),
+                ("Turso", 16.0),
+                ("Cloudflare", 18.0),
+                ("Resolver", 22.0),
+                ("Check", 20.0),
+            ],
+            rows,
+            app,
+        ));
+    }
+    if !n.reverse.is_empty() {
+        let rows = n
+            .reverse
+            .iter()
+            .map(|r| {
+                Row::texts(vec![
+                    r.ip.clone(),
+                    r.expected.clone(),
+                    match &r.error {
+                        Some(e) => format!("error: {e}"),
+                        None => r.ptr.join(", "),
+                    },
+                    if r.ok { "ok" } else { "MISMATCH" }.to_string(),
+                ])
+            })
+            .collect();
+        col.add_child(para("Reverse DNS".to_string(), "font-weight: 600; padding-top: 8px;"));
+        col.add_child(table(
+            "net-reverse",
+            &[("IP", 22.0), ("Expected", 30.0), ("PTR", 34.0), ("Check", 14.0)],
+            rows,
+            app,
+        ));
+    }
+    let rows = n
+        .nodes
+        .iter()
+        .map(|x| Row {
+            label: x.name.clone(),
+            cells: vec![
+                text(x.name.clone()),
+                text(format!("{}:{}", x.host, x.port)),
+                probe_cell(x.ping.as_ref()),
+                probe_cell(Some(&x.tcp)),
+                probe_cell(Some(&x.health)),
+                probe_cell(Some(&x.admin)),
+            ],
+            pick: None,
+            picked: false,
+        })
+        .collect();
+    col.add_child(para("Nodes".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(table(
+        "net-nodes",
+        &[
+            ("Node", 8.0),
+            ("Address", 18.0),
+            ("Ping", 16.0),
+            ("TCP", 18.0),
+            ("/health", 20.0),
+            ("Admin", 20.0),
+        ],
+        rows,
+        app,
+    ));
+    let rows = n
+        .endpoints
+        .iter()
+        .map(|e| Row {
+            label: e.block.clone(),
+            cells: vec![
+                text(e.block.clone()),
+                text(e.url.clone()),
+                probe_cell(Some(&e.tcp)),
+                probe_cell(Some(&e.health)),
+            ],
+            pick: None,
+            picked: false,
+        })
+        .collect();
+    col.add_child(para("Block endpoints".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(table(
+        "net-endpoints",
+        &[("Block", 10.0), ("URL", 40.0), ("TCP", 25.0), ("/health", 25.0)],
+        rows,
+        app,
+    ));
+}
+
+fn speed_table(col: &mut Dom, sd: &SpeedDoc, app: &RefAny) {
+    col.add_child(quiet(format!(
+        "{} objects of {} each",
+        sd.count,
+        format::bytes(sd.size)
+    )));
+    let rows = sd
+        .results
+        .iter()
+        .map(|r| Row {
+            label: r.target.clone(),
+            cells: vec![
+                text(match &r.node {
+                    Some(n) => format!("{} ({n})", r.block),
+                    None => r.target.clone(),
+                }),
+                text(r.kind.clone()),
+                text(format::rate(r.upload_bytes_per_sec)),
+                text(format::rate(r.download_bytes_per_sec)),
+                text(format::millis(r.first_byte_ms)),
+                if r.ok {
+                    badge("ok", Tone::Ok)
+                } else {
+                    badge(or_dash(r.error.as_deref()), Tone::Bad)
+                },
+            ],
+            pick: None,
+            picked: false,
+        })
+        .collect();
+    col.add_child(table(
+        "speed-results",
+        &[
+            ("Target", 18.0),
+            ("Through", 12.0),
+            ("Upload", 18.0),
+            ("Download", 18.0),
+            ("First byte", 14.0),
+            ("Result", 20.0),
+        ],
+        rows,
+        app,
+    ));
+}
+
+// ==== Self-test ====
+
+fn selftest(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new());
+    let running = s.fetching("selftest");
+    col.add_child(card(
+        "Put a test object, read it back, compare, delete",
+        vcol(
+            "",
+            vec![
+                form_row(vec![
+                    field("Object size", Field::SelftestSize, s, app, ids::SELFTEST_SIZE, "1MB", 80.0),
+                    toggle(
+                        "Read through every node",
+                        s.forms.selftest_nodes,
+                        ids::SELFTEST_NODES,
+                        app,
+                        Toggle::SelftestNodes,
+                    ),
+                    if running {
+                        unable("Run the self-test", "a test runs", ids::SELFTEST_RUN)
+                    } else {
+                        primary("Run the self-test", ids::SELFTEST_RUN, app, Act::SelfTest)
+                    },
+                ]),
+                quiet("The object goes into the test bucket (dev: its test drive, else azlin-selftest)."),
+            ],
+        ),
+    ));
+    let mut st = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::SELFTEST));
+    if let Some(Body::SelfTest(t)) = slot(s, "selftest", "the self-test", &mut st).map(|d| &d.body) {
+        selftest_targets(&mut st, t, app);
+        col.add_child(card_with(
+            "Self-test",
+            vec![if t.ok {
+                badge("passed", Tone::Ok)
+            } else {
+                badge("FAILED", Tone::Bad)
+            }],
+            st,
+        ));
+    } else if s.slots.contains_key("selftest") {
+        col.add_child(st);
+    }
+    col
+}
+
+fn selftest_targets(col: &mut Dom, t: &SelfTestDoc, app: &RefAny) {
+    col.add_child(facts(vec![
+        ("Bucket", t.bucket.clone()),
+        ("Object", t.key.clone()),
+        ("Size", format::bytes(t.size)),
+        ("BLAKE3", t.blake3.clone()),
+    ]));
+    for (i, target) in t.targets.iter().enumerate() {
+        let rows = target
+            .steps
+            .iter()
+            .map(|st| Row {
+                label: format!("{} {}", st.step, if st.ok { "ok" } else { "failed" }),
+                cells: vec![
+                    text(st.step.clone()),
+                    if st.ok {
+                        badge("ok", Tone::Ok)
+                    } else {
+                        badge("FAILED", Tone::Bad)
+                    },
+                    text(format::millis(st.ms)),
+                    text(st.detail.clone()),
+                ],
+                pick: None,
+                picked: false,
+            })
+            .collect();
+        col.add_child(para(
+            format!(
+                "{} ({}){}",
+                target.target,
+                target.url,
+                if target.ok { "" } else { ": FAILED" }
+            ),
+            "font-weight: 600; padding-top: 8px;",
+        ));
+        col.add_child(table(
+            &format!("selftest-steps-{i}"),
+            &[("Step", 16.0), ("Result", 14.0), ("Time", 14.0), ("Detail", 56.0)],
+            rows,
+            app,
+        ));
+    }
+}
+
+// ==== Keys & secrets ====
+
+fn keys(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::SECRETS));
+    match slot(s, "secrets-status", "the keys' ages", &mut col).map(|d| &d.body) {
+        Some(Body::SecretsStatus(st)) => secrets_cards(&mut col, s, app, st),
+        _ => col.add_child(pending(s, "secrets-status", "keys")),
+    }
+    let mut repo = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::REPO_FILES));
+    match slot(s, "secrets-list", "the secrets repo", &mut repo).map(|d| &d.body) {
+        Some(Body::SecretsList(l)) => {
+            repo.add_child(quiet(format!("Repository: {}", l.repo)));
+            let rows = l
+                .files
+                .iter()
+                .map(|f| {
+                    Row::texts(vec![
+                        f.path.clone(),
+                        or_dash(f.env.as_deref()),
+                        when(f.changed_at),
+                    ])
+                })
+                .collect();
+            repo.add_child(table(
+                "repo-files-table",
+                &[("File", 45.0), ("Env", 15.0), ("Changed", 40.0)],
+                rows,
+                app,
+            ));
+        }
+        _ => {
+            if !s.fetching("secrets-list") && !s.slots.contains_key("secrets-list") {
+                repo.add_child(quiet("Not fetched yet."));
+            }
+        }
+    }
+    col.add_child(card("Secrets repo (age-encrypted, per environment)", repo));
+    col
+}
+
+fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) {
+    col.add_child(quiet(format!("Keychain: {}", st.keychain)));
+    let master = vcol(
+        "",
+        vec![
+            facts(vec![
+                ("Present", yes_no(st.token_master.present)),
+                ("Rotated", when(st.token_master.rotated_at)),
+                ("JWT seed", yes_no(st.jwt_seed.present)),
+            ]),
+            form_row(vec![primary(
+                "Rotate the token master",
+                ids::ROTATE_MASTER,
+                app,
+                Act::PlanRotate,
+            )]),
+            quiet(
+                "The plan says what the rotation re-seals and how the token server gets the new \
+                 master; nothing changes until you confirm.",
+            ),
+        ],
+    );
+    let blocks = st
+        .block_secrets
+        .iter()
+        .map(|b| {
+            Row::texts(vec![
+                b.block.clone(),
+                b.epochs
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                when(b.valid_until),
+            ])
+        })
+        .collect();
+    let admins = st
+        .node_admin_tokens
+        .iter()
+        .map(|n| Row {
+            label: format!("{} {}", n.node, if n.present { "present" } else { "missing" }),
+            cells: vec![
+                text(n.node.clone()),
+                if n.present {
+                    badge("in the keychain", Tone::Ok)
+                } else {
+                    badge("missing", Tone::Warn)
+                },
+            ],
+            pick: None,
+            picked: false,
+        })
+        .collect();
+    col.add_child(card_row(vec![
+        card("Token master", master),
+        card(
+            "Block secrets",
+            table(
+                "block-secrets",
+                &[("Block", 20.0), ("Sealed epochs", 35.0), ("Valid until", 45.0)],
+                blocks,
+                app,
+            ),
+        ),
+    ]));
+    let issuers = st
+        .issuer_keys
+        .iter()
+        .map(|k| Row::texts(vec![k.tier.clone(), k.year.to_string()]))
+        .collect();
+    col.add_child(card_row(vec![
+        card(
+            "Node admin tokens",
+            vcol(
+                "",
+                vec![
+                    table("admin-tokens", &[("Node", 40.0), ("Token", 60.0)], admins, app),
+                    quiet(
+                        "A node's admin token lives in its node.toml (its hash); rotating it means \
+                         re-provisioning the node (node move / node replace).",
+                    ),
+                ],
+            ),
+        ),
+        card_with(
+            "Blind-RSA issuer keys",
+            vec![if st.issuer_year_complete {
+                badge(format!("{} complete", st.issuer_year), Tone::Ok)
+            } else {
+                badge(format!("{} incomplete", st.issuer_year), Tone::Warn)
+            }],
+            vcol(
+                "",
+                vec![
+                    table("issuer-keys", &[("Tier", 60.0), ("Year", 40.0)], issuers, app),
+                    form_row(vec![
+                        field("Year", Field::IssuerYear, s, app, ids::ISSUER_YEAR, "this year", 90.0),
+                        primary("Plan issuer keys", ids::ISSUER_PLAN, app, Act::PlanIssuerKeys),
+                    ]),
+                ],
+            ),
+        ),
+    ]));
+    let expiring = st
+        .access_keys
+        .expiring_14d
+        .iter()
+        .map(|k| Row::texts(vec![k.id.clone(), k.bucket.clone(), when(Some(k.expires_at))]))
+        .collect();
+    col.add_child(card(
+        &format!("Long-lived S3 keys ({} active)", st.access_keys.active),
+        vcol(
+            "",
+            vec![
+                quiet("Expiring within 14 days:"),
+                table(
+                    "expiring-keys",
+                    &[("Key", 35.0), ("Bucket", 25.0), ("Expires", 40.0)],
+                    expiring,
+                    app,
+                ),
+            ],
+        ),
+    ));
+    if let Some(e) = &st.repo_error {
+        col.add_child(quiet(format!("Secrets repo: {e}")));
+    }
+}
+
+// ==== Customers ====
+
+fn customers(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new());
+    col.add_child(form_row(vec![segmented(
+        &CUSTOMER_TABS,
+        s.filters.customers_tab,
+        ids::CUSTOMERS_TAB,
+        app,
+        Seg::CustomersTab,
+    )]));
+    match s.filters.customers_tab {
+        1 => incidents(&mut col, s, app),
+        2 => link_blocks(&mut col, s, app),
+        _ => reports(&mut col, s, app),
+    }
+    col
+}
+
+fn reports(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    col.add_child(form_row(vec![toggle(
+        "Every report (not only the open ones)",
+        s.filters.reports_all,
+        ids::REPORTS_ALL,
+        app,
+        Toggle::ReportsAll,
+    )]));
+    let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::REPORTS));
+    match slot(s, "reports", "the content reports", &mut list).map(|d| &d.body) {
+        Some(Body::Reports(r)) => report_rows(&mut list, s, app, r),
+        _ => list.add_child(pending(s, "reports", "content reports")),
+    }
+    col.add_child(card("Content reports (DSA notices: the customers' complaints)", list));
+    let mut detail = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::REPORT));
+    if let Some(Body::ReportShow(r)) = slot(s, "report-show", "the report", &mut detail).map(|d| &d.body)
+    {
+        report_detail(&mut detail, s, app, r);
+        col.add_child(card(&format!("Report #{}", r.report.id), detail));
+    } else if s.slots.contains_key("report-show") {
+        col.add_child(detail);
+    }
+    col.add_child(card(
+        "Enter a notice received by mail",
+        vcol(
+            "",
+            vec![
+                form_row(vec![
+                    field(
+                        "Reported link",
+                        Field::AddUrl,
+                        s,
+                        app,
+                        ids::ADD_URL,
+                        "https://dl.azlin.io/l/...",
+                        260.0,
+                    ),
+                    field("Category", Field::AddCategory, s, app, ids::ADD_CATEGORY, "copyright", 110.0),
+                    field("Reporter's email", Field::AddEmail, s, app, ids::ADD_EMAIL, "optional", 180.0),
+                ]),
+                form_row(vec![
+                    field("Reason", Field::AddReason, s, app, ids::ADD_REASON, "what the notice says", 480.0),
+                    primary("Enter the notice", ids::ADD_SUBMIT, app, Act::SubmitReport),
+                ]),
+            ],
+        ),
+    ));
+}
+
+fn report_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, r: &ReportsDoc) {
+    let rows = r
+        .reports
+        .iter()
+        .map(|x| {
+            let status = match x.status.as_str() {
+                "open" => badge("open", Tone::Warn),
+                "actioned" => badge("actioned", Tone::Ok),
+                other => badge(other.to_string(), Tone::Muted),
+            };
+            Row {
+                label: format!("Report {} {} {}", x.id, x.category, x.status),
+                cells: vec![
+                    text(format!("#{}", x.id)),
+                    text(format::utc(x.received_at)),
+                    text(x.category.clone()),
+                    status,
+                    text(x.url.clone()),
+                    text(x.reason.clone()),
+                ],
+                pick: None,
+                picked: false,
+            }
+            .picks(Act::ShowReport(x.id), s.report_pick == Some(x.id))
+        })
+        .collect();
+    col.add_child(table(
+        "reports-table",
+        &[
+            ("ID", 6.0),
+            ("Received", 19.0),
+            ("Category", 11.0),
+            ("Status", 10.0),
+            ("Link", 22.0),
+            ("Reason", 32.0),
+        ],
+        rows,
+        app,
+    ));
+    col.add_child(quiet("Click a report (or Enter on it) to read it and decide."));
+}
+
+fn report_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, r: &ReportShowDoc) {
+    let x = &r.report;
+    col.add_child(facts(vec![
+        ("Received", when(Some(x.received_at))),
+        ("Link", x.url.clone()),
+        ("Category", x.category.clone()),
+        ("Status", x.status.clone()),
+        ("Reporter", or_dash(x.reporter_name.as_deref())),
+        ("Reporter's email", or_dash(x.reporter_email.as_deref())),
+        ("Reason", x.reason.clone()),
+        ("Decided", when(x.decided_at)),
+        ("Decision", or_dash(x.decision.as_deref())),
+        ("Appeal", when(x.appeal_at)),
+        ("Link key sent", yes_no(x.has_key_material)),
+    ]));
+    match &r.link {
+        Some(l) => col.add_child(facts(vec![
+            ("Bucket", l.bucket.clone()),
+            ("Object", l.object_key.clone()),
+            ("Downloads", l.downloads.to_string()),
+            ("Created", when(Some(l.created_at))),
+            ("Revoked", when(l.revoked_at)),
+        ])),
+        None => col.add_child(quiet("No public link has the reported id.")),
+    }
+    for b in &r.link_blocks {
+        col.add_child(text(format!(
+            "Blocked {} ({}){}",
+            format::utc(b.created_at),
+            b.reason,
+            b.lifted_at
+                .map(|t| format!(", lifted {}", format::utc(t)))
+                .unwrap_or_default()
+        )));
+    }
+    col.add_child(form_row(vec![
+        field(
+            "Decision (the statement of reasons)",
+            Field::Decision,
+            s,
+            app,
+            ids::DECISION,
+            "copyright: confirmed",
+            320.0,
+        ),
+        toggle(
+            "Block the link",
+            s.forms.decide_block,
+            ids::DECIDE_BLOCK,
+            app,
+            Toggle::DecideBlock,
+        ),
+        primary("Plan the decision", ids::DECIDE_PLAN, app, Act::PlanDecide),
+    ]));
+}
+
+fn incidents(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::INCIDENTS));
+    match slot(s, "incidents", "the incidents", &mut list).map(|d| &d.body) {
+        Some(Body::IncidentList(i)) => incident_tables(&mut list, app, i),
+        _ => list.add_child(pending(s, "incidents", "incidents")),
+    }
+    col.add_child(card(
+        &format!("The last {} days", s.filters.incident_days),
+        list,
+    ));
+    col.add_child(card(
+        "A drive",
+        vcol(
+            "",
+            vec![
+                form_row(vec![
+                    field("Drive id", Field::DriveId, s, app, ids::DRIVE_ID, "d_...", 160.0),
+                    button("Show the drive", ids::DRIVE_SHOW, app, Act::ShowDriveField),
+                    field("Member (empty: the whole drive)", Field::RevokeMember, s, app, ids::REVOKE_MEMBER, "", 180.0),
+                    primary("Plan the revocation", ids::REVOKE_PLAN, app, Act::PlanRevoke),
+                ]),
+                quiet("A revocation cuts the drive (or one member) off on every node at its next poll."),
+            ],
+        ),
+    ));
+    let mut drive = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::DRIVE));
+    if let Some(Body::IncidentDrive(d)) = slot(s, "incident-drive", "the drive", &mut drive).map(|d| &d.body) {
+        drive_detail(&mut drive, app, d);
+        col.add_child(card(&format!("Drive {}", d.drive.id), drive));
+    } else if s.slots.contains_key("incident-drive") {
+        col.add_child(drive);
+    }
+}
+
+fn incident_tables(col: &mut Dom, app: &RefAny, i: &IncidentListDoc) {
+    let drive_cell = |d: &Option<String>| or_dash(d.as_deref());
+    let lockdowns = i
+        .lockdowns
+        .iter()
+        .map(|l| {
+            let row = Row::texts(vec![
+                drive_cell(&l.drive),
+                format::utc(l.at),
+                l.action.clone(),
+                l.authorized_by.clone(),
+                l.detail.clone(),
+            ]);
+            match &l.drive {
+                Some(d) => row.picks(Act::ShowDrive(d.clone()), false),
+                None => row,
+            }
+        })
+        .collect();
+    col.add_child(para("Lockdowns".to_string(), "font-weight: 600;"));
+    col.add_child(table(
+        "lockdowns",
+        &[("Drive", 16.0), ("At", 22.0), ("Action", 14.0), ("By", 14.0), ("Detail", 34.0)],
+        lockdowns,
+        app,
+    ));
+    let revocations = i
+        .revocations
+        .iter()
+        .map(|r| {
+            Row::texts(vec![
+                drive_cell(&r.drive),
+                or_dash(r.member.as_deref()),
+                format::utc(r.created_at),
+            ])
+        })
+        .collect();
+    col.add_child(para("Revocations".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(table(
+        "revocations",
+        &[("Drive", 30.0), ("Member (none: the whole drive)", 35.0), ("At", 35.0)],
+        revocations,
+        app,
+    ));
+    let restores = i
+        .restores
+        .iter()
+        .map(|r| {
+            Row::texts(vec![
+                or_dash(r.bucket.as_deref()),
+                r.status.clone(),
+                format::utc(r.requested_at),
+                or_dash(r.error.as_deref()),
+            ])
+        })
+        .collect();
+    col.add_child(para("Restores".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(table(
+        "restores",
+        &[("Bucket", 22.0), ("Status", 14.0), ("Requested", 30.0), ("Error", 34.0)],
+        restores,
+        app,
+    ));
+    let reuse = i
+        .token_reuse
+        .iter()
+        .map(|t| {
+            Row::texts(vec![
+                drive_cell(&t.drive),
+                t.member.clone(),
+                format::utc(t.revoked_at),
+                t.reason.clone(),
+            ])
+        })
+        .collect();
+    col.add_child(para(
+        "Refresh-token reuse (a leaked device token)".to_string(),
+        "font-weight: 600; padding-top: 8px;",
+    ));
+    col.add_child(table(
+        "token-reuse",
+        &[("Drive", 22.0), ("Member", 22.0), ("Revoked", 30.0), ("Reason", 26.0)],
+        reuse,
+        app,
+    ));
+    let errors = i
+        .client_errors
+        .iter()
+        .map(|e| {
+            Row::texts(vec![
+                e.day.clone(),
+                e.code.clone(),
+                e.app_version.clone(),
+                e.os.clone(),
+                or_dash(e.block.as_deref()),
+                e.count.to_string(),
+            ])
+        })
+        .collect();
+    col.add_child(para(
+        "Client errors (opt-in diagnostics)".to_string(),
+        "font-weight: 600; padding-top: 8px;",
+    ));
+    col.add_child(table(
+        "client-errors",
+        &[
+            ("Day", 16.0),
+            ("Code", 22.0),
+            ("Version", 14.0),
+            ("OS", 14.0),
+            ("Block", 14.0),
+            ("Count", 20.0),
+        ],
+        errors,
+        app,
+    ));
+}
+
+fn drive_detail(col: &mut Dom, app: &RefAny, d: &IncidentDriveDoc) {
+    let x = &d.drive;
+    col.add_child(facts(vec![
+        ("Bucket", x.bucket.clone()),
+        ("Block", x.block_id.to_string()),
+        ("Tier", x.tier.clone()),
+        ("Status", x.status.clone()),
+        ("Created", when(Some(x.created_at))),
+        (
+            "Lockdown",
+            match x.lockdown_at {
+                Some(t) => format!(
+                    "since {} by {}",
+                    format::utc(t),
+                    or_dash(x.lockdown_by.as_deref())
+                ),
+                None => "none".to_string(),
+            },
+        ),
+    ]));
+    let members = d
+        .members
+        .iter()
+        .map(|m| {
+            Row::texts(vec![
+                m.member.clone(),
+                m.role.clone(),
+                format::utc(m.added_at),
+                m.removed_at.map_or_else(|| "-".to_string(), format::utc),
+            ])
+        })
+        .collect();
+    col.add_child(para("Members".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(table(
+        "drive-members",
+        &[("Member", 25.0), ("Role", 15.0), ("Added", 30.0), ("Removed", 30.0)],
+        members,
+        app,
+    ));
+    let log = d
+        .lockdown_log
+        .iter()
+        .map(|l| {
+            Row::texts(vec![
+                format::utc(l.at),
+                l.action.clone(),
+                l.authorized_by.clone(),
+                l.detail.clone(),
+            ])
+        })
+        .collect();
+    col.add_child(para("Lockdown log".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(table(
+        "drive-lockdowns",
+        &[("At", 26.0), ("Action", 18.0), ("By", 16.0), ("Detail", 40.0)],
+        log,
+        app,
+    ));
+    let events = d
+        .events
+        .iter()
+        .map(|e| {
+            Row::texts(vec![
+                format::utc(e.at),
+                format!("node {}", e.node_id),
+                e.level.clone(),
+                e.kind.clone(),
+                e.message.clone(),
+            ])
+        })
+        .collect();
+    col.add_child(para(
+        "Node events naming the bucket".to_string(),
+        "font-weight: 600; padding-top: 8px;",
+    ));
+    col.add_child(table(
+        "drive-events",
+        &[("At", 22.0), ("Node", 10.0), ("Level", 8.0), ("Kind", 18.0), ("Message", 42.0)],
+        events,
+        app,
+    ));
+}
+
+fn link_blocks(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LINKS));
+    match slot(s, "links", "the link blocks", &mut list).map(|d| &d.body) {
+        Some(Body::LinkList(l)) => link_rows(&mut list, app, l),
+        _ => list.add_child(pending(s, "links", "link blocks")),
+    }
+    col.add_child(card("Blocked public links (newest first)", list));
+}
+
+fn link_rows(col: &mut Dom, app: &RefAny, l: &LinkListDoc) {
+    let rows = l
+        .blocks
+        .iter()
+        .map(|b| {
+            let link = or_dash(b.link_id.as_deref());
+            let action = match (&b.link_id, b.lifted_at) {
+                (Some(id), None) => button(
+                    "Unblock",
+                    &format!("unblock-{id}"),
+                    app,
+                    Act::PlanUnblock(id.clone()),
+                ),
+                (_, Some(t)) => quiet(format!("lifted {}", format::utc(t))),
+                (None, None) => quiet("-"),
+            };
+            Row {
+                label: format!("Block {} of {link}", b.id),
+                cells: vec![
+                    text(format!("#{}", b.id)),
+                    text(link),
+                    text(b.bucket.clone()),
+                    text(or_dash(b.object_key.as_deref())),
+                    text(b.reason.clone()),
+                    text(b.report_id.map_or_else(|| "-".to_string(), |r| format!("#{r}"))),
+                    text(format::utc(b.created_at)),
+                    action,
+                ],
+                pick: None,
+                picked: false,
+            }
+        })
+        .collect();
+    col.add_child(table(
+        "links-table",
+        &[
+            ("ID", 6.0),
+            ("Link", 12.0),
+            ("Bucket", 10.0),
+            ("Object", 16.0),
+            ("Reason", 16.0),
+            ("Report", 8.0),
+            ("Blocked", 18.0),
+            ("", 14.0),
+        ],
+        rows,
+        app,
+    ));
+}
+
+// ==== Releases ====
+
+fn releases(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::ROLLOUT));
+    match slot(s, "rollout", "the rollout status", &mut col).map(|d| &d.body) {
+        Some(Body::RolloutStatus(r)) => rollout_tables(&mut col, s, app, r),
+        _ => col.add_child(pending(s, "rollout", "rollout status")),
+    }
+    col.add_child(card(
+        "Roll a release out (canary first, one node at a time)",
+        vcol(
+            "",
+            vec![
+                form_row(vec![
+                    field("Version", Field::RolloutVersion, s, app, ids::RELEASE_VERSION, "v0.2.0", 120.0),
+                    field("Block (empty: all)", Field::RolloutBlock, s, app, ids::RELEASE_BLOCK, "b1", 100.0),
+                    primary("Plan the rollout", ids::ROLLOUT_PLAN, app, Act::PlanRollout),
+                ]),
+                quiet(
+                    "The run waits for each node to report the release and soak 10 minutes before the \
+                     next; it shows its progress and Cancel stops waiting (the halt stops the rollout).",
+                ),
+            ],
+        ),
+    ));
+    col.add_child(card(
+        "Halt, resume, roll back",
+        vcol(
+            "",
+            vec![
+                form_row(vec![
+                    field("Halt reason", Field::HaltReason, s, app, ids::HALT_REASON, "operator halt", 220.0),
+                    primary("Plan a halt", ids::HALT_PLAN, app, Act::PlanHalt),
+                    button("Plan resume", ids::RESUME_PLAN, app, Act::PlanResume),
+                ]),
+                form_row(vec![
+                    field(
+                        "Roll back to",
+                        Field::RollbackVersion,
+                        s,
+                        app,
+                        ids::ROLLBACK_VERSION,
+                        "v0.1.0",
+                        120.0,
+                    ),
+                    primary("Plan the rollback", ids::ROLLBACK_PLAN, app, Act::PlanRollback),
+                ]),
+            ],
+        ),
+    ));
+    col
+}
+
+fn rollout_tables(col: &mut Dom, _s: &AzCtl, app: &RefAny, r: &RolloutStatusDoc) {
+    if r.halted {
+        col.add_child(vcol(
+            &format!("{} {}", look::BANNER, look::BANNER_BAD),
+            vec![
+                para("ROLLOUTS HALTED".to_string(), look::BANNER_TITLE),
+                para(
+                    "Nodes do not pick up desired_release changes; `rollout start` refuses until a \
+                     resume."
+                        .to_string(),
+                    "",
+                ),
+            ],
+        ));
+    }
+    let mut rows = Vec::new();
+    for b in &r.blocks {
+        for n in &b.nodes {
+            rows.push(Row {
+                label: format!("{}/{}", b.name, n.name),
+                cells: vec![
+                    text(b.name.clone()),
+                    text(n.name.clone()),
+                    text(or_dash(n.running.as_deref())),
+                    text(or_dash(n.desired.as_deref())),
+                    if n.pending {
+                        badge("pending", Tone::Warn)
+                    } else {
+                        badge("current", Tone::Ok)
+                    },
+                ],
+                pick: None,
+                picked: false,
+            });
+        }
+    }
+    col.add_child(card(
+        "Nodes: running against desired",
+        table(
+            "rollout-nodes",
+            &[("Block", 14.0), ("Node", 16.0), ("Running", 24.0), ("Desired", 24.0), ("", 22.0)],
+            rows,
+            app,
+        ),
+    ));
+    let releases = r
+        .releases
+        .iter()
+        .map(|x| {
+            Row::texts(vec![x.version.clone(), format::utc(x.created_at), x.targets.join(", ")])
+                .picks(Act::PickRelease(x.version.clone()), false)
+        })
+        .collect();
+    col.add_child(card(
+        "Published releases (a click fills the forms below)",
+        table(
+            "releases-table",
+            &[("Version", 20.0), ("Published", 35.0), ("Targets", 45.0)],
+            releases,
+            app,
+        ),
+    ));
+    let recent = r
+        .recent
+        .iter()
+        .map(|x| Row::texts(vec![format::utc(x.at), x.action.clone(), or_dash(x.detail.as_deref())]))
+        .collect();
+    col.add_child(card(
+        "Recent rollout steps",
+        table(
+            "rollout-recent",
+            &[("At", 30.0), ("Action", 20.0), ("Detail", 50.0)],
+            recent,
+            app,
+        ),
+    ));
+}
+
+// ==== Settings ====
+
+fn settings(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new());
+    let tried: Vec<String> = s.lookup.tried.iter().map(|p| p.display().to_string()).collect();
+    col.add_child(
+        card(
+            "azctl",
+            facts(vec![
+                (
+                    "Binary",
+                    s.lookup
+                        .path
+                        .as_ref()
+                        .map_or_else(|| "not found".to_string(), |p| p.display().to_string()),
+                ),
+                ("Found by", s.lookup.rule.describe().to_string()),
+                ("Places tried", if tried.is_empty() { "-".to_string() } else { tried.join(", ") }),
+            ]),
+        )
+        .with_id(ids::id(ids::AZCTL_PATH)),
+    );
+    let env_index = crate::args::ENVS
+        .iter()
+        .position(|e| Some(*e) == s.env.as_deref())
+        .unwrap_or(0);
+    col.add_child(card(
+        "Environment",
+        vcol(
+            "",
+            vec![
+                segmented(&crate::args::ENVS, env_index, ids::ENV, app, Seg::Env),
+                quiet(format!(
+                    "Every command runs with --env {} (from: {}). dev is `azctl dev up --processes` \
+                     on this machine; trial and live are Turso and real servers.",
+                    s.env_or_dev(),
+                    s.env_source.describe()
+                )),
+            ],
+        ),
+    ));
+    let mut cfg = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::CONFIG));
+    if let Some(Body::Config(c)) = slot(s, "config", "azctl's configuration", &mut cfg).map(|d| &d.body) {
+        cfg.add_child(facts(vec![
+            ("Turso URL in use", or_dash(c.effective.turso_url.as_deref())),
+            ("For environment", c.effective.env.clone()),
+            ("Domain", c.effective.domain.clone()),
+            ("azctl's default", c.default_env.clone()),
+            ("Configuration file", c.config_path.clone()),
+            ("Keychain", c.keychain.clone()),
+            ("Secrets repo", or_dash(c.secrets.repo.as_deref())),
+        ]));
+        let rows = c
+            .envs
+            .iter()
+            .map(|(name, e)| {
+                Row::texts(vec![
+                    name.clone(),
+                    or_dash(e.turso_url.as_deref()),
+                    or_dash(e.domain.as_deref()),
+                    e.admin_port.map_or_else(|| "9100".to_string(), |p| p.to_string()),
+                ])
+            })
+            .collect();
+        cfg.add_child(table(
+            "config-envs",
+            &[("Env", 12.0), ("Turso URL", 48.0), ("Domain", 28.0), ("Admin port", 12.0)],
+            rows,
+            app,
+        ));
+    }
+    col.add_child(card("azctl's configuration (config show)", cfg));
+    let mut dev = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::DEV_STATUS));
+    dev.add_child(form_row(vec![button(
+        "Check the dev environment",
+        "dev-status-run",
+        app,
+        Act::DevStatus,
+    )]));
+    if let Some(Body::DevStatus(d)) = slot(s, "dev-status", "the dev environment", &mut dev).map(|d| &d.body) {
+        dev.add_child(facts(vec![
+            ("Mode", format!("{} ({}, block {})", d.mode, d.layout, d.block)),
+            ("Endpoint", d.endpoint.clone()),
+            ("Control (sqld)", d.control_url.clone()),
+            ("Token server", d.token_url.clone()),
+        ]));
+        let nodes = d
+            .nodes
+            .iter()
+            .map(|n| Row {
+                label: format!("{} {}", n.name, if n.alive { "up" } else { "down" }),
+                cells: vec![
+                    text(n.name.clone()),
+                    text(n.pid.map_or_else(|| "-".to_string(), |p| p.to_string())),
+                    if n.alive {
+                        badge("up", Tone::Ok)
+                    } else {
+                        badge("down", Tone::Bad)
+                    },
+                    text(match &n.admin {
+                        Some(a) => format!(
+                            "{} ready {} applied {} objects {}",
+                            a.role,
+                            a.ready,
+                            a.applied_index.map_or_else(|| "-".to_string(), |x| x.to_string()),
+                            a.objects.map_or_else(|| "-".to_string(), |x| x.to_string())
+                        ),
+                        None => or_dash(n.error.as_deref()),
+                    }),
+                ],
+                pick: None,
+                picked: false,
+            })
+            .collect();
+        dev.add_child(table(
+            "dev-nodes",
+            &[("Node", 12.0), ("PID", 12.0), ("State", 14.0), ("Admin status", 62.0)],
+            nodes,
+            app,
+        ));
+        let services = d
+            .services
+            .iter()
+            .map(|x| {
+                Row::texts(vec![
+                    x.name.clone(),
+                    x.pid.map_or_else(|| "-".to_string(), |p| p.to_string()),
+                    if x.alive { "up" } else { "down" }.to_string(),
+                ])
+            })
+            .collect();
+        dev.add_child(table(
+            "dev-services",
+            &[("Service", 40.0), ("PID", 30.0), ("State", 30.0)],
+            services,
+            app,
+        ));
+    }
+    col.add_child(card("Dev environment", dev));
+    col.add_child(card(
+        "Appearance, shortcuts, About",
+        vcol(
+            "",
+            vec![
+                form_row(vec![button(
+                    "Open the settings page",
+                    ids::KIT_SETTINGS,
+                    app,
+                    Act::OpenKitSettings,
+                )]),
+                quiet("AzCtl always shows flora; the light / dark mode is shared with every Azlin app (Mod+,)."),
+            ],
+        ),
+    ));
+    col
+}
