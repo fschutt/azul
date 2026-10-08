@@ -562,3 +562,21 @@ fn iroh_id(node: &Node) -> Option<String> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_open_s3_connections_count_up_and_down_with_the_connections() {
+        let s = Stats::default();
+        assert_eq!(s.open_connections(), 0);
+        s.opened();
+        s.opened();
+        assert_eq!(s.open_connections(), 2);
+        s.closed();
+        assert_eq!(s.open_connections(), 1);
+        let v = serde_json::json!({ "s3_connections": s.open_connections() });
+        assert_eq!(v["s3_connections"], 1, "/admin/status reports it as a number");
+    }
+}
