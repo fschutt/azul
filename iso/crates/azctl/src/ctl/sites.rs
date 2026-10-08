@@ -588,13 +588,14 @@ pub fn disk_status_from(node: &str, v: &Value) -> DiskStatusDoc {
             })
             .unwrap_or_default(),
         rebalancing: v["rebalancing"].as_bool().unwrap_or(false),
-        last_rebalance: v.get("last_rebalance").filter(|r| !r.is_null()).map(|r| {
-            Rebalance {
+        last_rebalance: v
+            .get("last_rebalance")
+            .filter(|r| !r.is_null())
+            .map(|r| Rebalance {
                 state: s(r, "state"),
                 moved: r["moved"].as_u64().unwrap_or(0),
                 bytes: r["bytes"].as_u64().unwrap_or(0),
-            }
-        }),
+            }),
     }
 }
 

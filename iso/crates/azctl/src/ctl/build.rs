@@ -231,9 +231,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
             .env("GOPATH", dir.join("go"))
             .status();
         if !st.map(|s| s.success()).unwrap_or(false) {
-            say!(
-                "minio    install failed or no Go toolchain (the differential suite skips it)"
-            );
+            say!("minio    install failed or no Go toolchain (the differential suite skips it)");
         }
     }
     if wanted("warp") && !tools.join("bin").join("warp").exists() {
@@ -450,7 +448,9 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
         say!("== image binaries (musl, static)");
         let zig = ensure_zig(&cache)?;
         // the pinned cargo-zigbuild, installed into the cache (not over the user's own)
-        let zigbuild_root = cache.join("tools").join(format!("cargo-zigbuild-{ZIGBUILD_VERSION}"));
+        let zigbuild_root = cache
+            .join("tools")
+            .join(format!("cargo-zigbuild-{ZIGBUILD_VERSION}"));
         let path = format!(
             "{}:{}:{}",
             zigbuild_root.join("bin").display(),

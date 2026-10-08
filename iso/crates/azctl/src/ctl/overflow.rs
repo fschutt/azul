@@ -136,8 +136,10 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
         ));
     }
     if ctl.block_by_name(&o.name).await.is_ok() {
-        a.warnings
-            .push(format!("a block named {} exists already: the run fails", o.name));
+        a.warnings.push(format!(
+            "a block named {} exists already: the run fails",
+            o.name
+        ));
     }
     a.details = json!({
         "name": o.name,

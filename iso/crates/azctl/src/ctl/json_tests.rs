@@ -99,7 +99,8 @@ fn every_document_starts_with_the_contract_the_command_the_environment_and_the_t
 
 #[test]
 fn a_document_without_a_parsed_command_says_null_rather_than_guessing() {
-    let v: Value = serde_json::from_str(&out::envelope(&json!({}), None, None, 1).unwrap()).unwrap();
+    let v: Value =
+        serde_json::from_str(&out::envelope(&json!({}), None, None, 1).unwrap()).unwrap();
     assert_eq!(v["command"], Value::Null);
     assert_eq!(v["env"], Value::Null);
 }
@@ -116,7 +117,10 @@ fn an_error_document_names_its_kind_and_its_message() {
 
 #[test]
 fn the_kind_of_an_error_comes_from_its_cause() {
-    assert_eq!(out::kind_of(&out::err(out::NO_ENVIRONMENT, "x")), "no_environment");
+    assert_eq!(
+        out::kind_of(&out::err(out::NO_ENVIRONMENT, "x")),
+        "no_environment"
+    );
     let turso_down: anyhow::Error = HranaError::Transport("connection refused".into()).into();
     assert_eq!(out::kind_of(&turso_down), "unreachable");
     let bad_token: anyhow::Error = HranaError::Http(401, "unauthorized".into()).into();
@@ -145,7 +149,11 @@ fn a_question_under_json_is_an_error_that_tells_how_to_answer_it() {
 
 #[test]
 fn an_action_document_has_the_fields_the_confirm_dialog_reads() {
-    let mut a = Action::new("node provision", true, "Provision server #2345003 as n2345003");
+    let mut a = Action::new(
+        "node provision",
+        true,
+        "Provision server #2345003 as n2345003",
+    );
     a.steps.push("node add".into());
     a.warnings.push("wipes the server's disks".into());
     a.destructive = true;
@@ -207,7 +215,10 @@ fn a_node_is_up_down_or_not_ready_by_its_heartbeat() {
     let late = status(1, now - 31, true);
     assert_eq!(ops::node_row(&n, Some(&late), now, 30).state, "down");
     let starting = status(1, now - 4, false);
-    assert_eq!(ops::node_row(&n, Some(&starting), now, 30).state, "not_ready");
+    assert_eq!(
+        ops::node_row(&n, Some(&starting), now, 30).state,
+        "not_ready"
+    );
     let never = ops::node_row(&n, None, now, 30);
     assert_eq!(never.state, "down");
     assert_eq!(never.heartbeat_age_secs, None);
@@ -292,8 +303,14 @@ fn the_status_text_still_reads_as_before() {
         open_pages: vec![],
     };
     let t = ops::status_text(&doc);
-    assert!(t.starts_with("block b1   2+1  http://127.0.0.1:9001  1 nodes  fill "), "{t}");
-    assert!(t.contains("  n1   slot 0  up        follower term 3    applied 120"), "{t}");
+    assert!(
+        t.starts_with("block b1   2+1  http://127.0.0.1:9001  1 nodes  fill "),
+        "{t}"
+    );
+    assert!(
+        t.contains("  n1   slot 0  up        follower term 3    applied 120"),
+        "{t}"
+    );
     assert!(t.contains("heartbeat 4s ago"), "{t}");
 }
 
@@ -346,7 +363,7 @@ fn the_order_date_is_when_the_fill_reaches_the_order_threshold() {
     let now = 1_759_900_000;
     let b = block(1, "b1");
     let total = 3_000_000_000_000_i64; // 3 TB raw, 2+1: 2 TB usable, 1.6 TB sellable
-    // nothing used, 10 GB a day: the order point (50 % of 1.6 TB = 800 GB) in 80 days
+                                       // nothing used, 10 GB a day: the order point (50 % of 1.6 TB = 800 GB) in 80 days
     let usable_per_day = 10_000_000_000.0;
     let c = ops::capacity_block(&b, 3, 0, total, 0, usable_per_day, now);
     assert_eq!(c.level, "ok");
@@ -433,7 +450,12 @@ fn disks_are_listed_worst_first() {
         power_on_hours: None,
         io_errors: 0,
         at: 0,
-        score: ops::disk_score(state == "failed", state != "unhealthy", pending, reallocated),
+        score: ops::disk_score(
+            state == "failed",
+            state != "unhealthy",
+            pending,
+            reallocated,
+        ),
     };
     let mut rows = vec![
         row("n1", "ok", 0, 0),
@@ -457,15 +479,15 @@ fn a_reported_url_names_its_link_by_the_last_path_segment() {
 fn a_rollout_goes_canary_first_and_skips_the_nodes_already_on_the_version() {
     let blocks = vec![block(1, "b1")];
     let nodes = vec![node(1, 1, 0), node(2, 1, 1), node(3, 1, 2)];
-    let mut statuses = vec![
-        status(1, 0, true),
-        status(2, 0, true),
-        status(3, 0, true),
-    ];
+    let mut statuses = vec![status(1, 0, true), status(2, 0, true), status(3, 0, true)];
     statuses[1].release = Some("v0.2.0".into());
     let order = release::rollout_order(&blocks, &nodes, &statuses, "v0.2.0");
     let names: Vec<&str> = order.iter().map(|s| s.node.as_str()).collect();
-    assert_eq!(names, vec!["n3", "n1"], "the highest slot first, n2 is there already");
+    assert_eq!(
+        names,
+        vec!["n3", "n1"],
+        "the highest slot first, n2 is there already"
+    );
     assert_eq!(order[0].from.as_deref(), Some("v0.1.0"));
     assert_eq!(order[0].to, "v0.2.0");
     assert_eq!(order[0].block, "b1");
@@ -475,7 +497,10 @@ fn a_rollout_goes_canary_first_and_skips_the_nodes_already_on_the_version() {
 
 #[test]
 fn the_connection_total_sums_what_the_nodes_reported() {
-    assert_eq!(connections::sum_reported(&[Some(2), None, Some(3)]), Some(5));
+    assert_eq!(
+        connections::sum_reported(&[Some(2), None, Some(3)]),
+        Some(5)
+    );
     assert_eq!(
         connections::sum_reported(&[None, None]),
         None,
@@ -587,7 +612,15 @@ fn the_issuer_year_is_complete_when_every_tier_has_a_key_for_it() {
         ("1TB".to_string(), 2026),
         ("100GB".to_string(), 2025),
     ];
-    assert!(secrets::issuer_year_complete(&rows, &["100GB", "1TB"], 2026));
-    assert!(!secrets::issuer_year_complete(&rows, &["100GB", "1TB", "12TB"], 2026));
+    assert!(secrets::issuer_year_complete(
+        &rows,
+        &["100GB", "1TB"],
+        2026
+    ));
+    assert!(!secrets::issuer_year_complete(
+        &rows,
+        &["100GB", "1TB", "12TB"],
+        2026
+    ));
     assert!(!secrets::issuer_year_complete(&rows, &["100GB"], 2027));
 }

@@ -420,7 +420,10 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     let epochs = ctl.block_secrets_rotate(&block, &master).await?;
     say!(
         "block b1: id {} layout {}+{} secrets for epochs {:?}",
-        block.id, k, m, epochs
+        block.id,
+        k,
+        m,
+        epochs
     );
     let mut nodes = Vec::new();
     for slot in 0..n {
@@ -493,7 +496,10 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         }
         // a local relay (`AZLIN_DEV_IROH_RELAY`, as the host sees it): the nodes register there and
         // stay out of n0's DNS; VMs reach the host's loopback at the slirp address
-        if let Some(relay) = std::env::var("AZLIN_DEV_IROH_RELAY").ok().filter(|s| !s.is_empty()) {
+        if let Some(relay) = std::env::var("AZLIN_DEV_IROH_RELAY")
+            .ok()
+            .filter(|s| !s.is_empty())
+        {
             let relay = if vm_target.is_some() {
                 relay
                     .replace("127.0.0.1", super::vm::SLIRP_HOST)
@@ -600,7 +606,8 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         } else {
             say!(
                 "{}: NOT healthy after 90 s; see {}/s3d.log",
-                nd.name, nd.dir
+                nd.name,
+                nd.dir
             );
             ok = false;
         }
@@ -643,7 +650,8 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
     say!(
         "\nendpoint {endpoint} (load balancer), control {}, token server {}",
-        dev.control_url, dev.token_url
+        dev.control_url,
+        dev.token_url
     );
     say!("next: `azctl test e2e --processes`, or `curl -X POST {}/v1/drives -d '{{\"tier\":\"100GB\"}}'`", dev.token_url);
     anyhow::ensure!(ok, "some nodes did not become healthy");
@@ -1146,9 +1154,10 @@ pub fn logs(node: Option<&str>, lines: usize) -> anyhow::Result<DevLogsDoc> {
     let dev = load_dev()?;
     let targets: Vec<(String, PathBuf)> = match node {
         Some(n) => {
-            let nd = dev.nodes.iter().find(|x| x.name == n).ok_or_else(|| {
-                super::out::err(super::out::NOT_FOUND, format!("no node {n}"))
-            })?;
+            let nd =
+                dev.nodes.iter().find(|x| x.name == n).ok_or_else(|| {
+                    super::out::err(super::out::NOT_FOUND, format!("no node {n}"))
+                })?;
             vec![(nd.name.clone(), PathBuf::from(&nd.dir).join("s3d.log"))]
         }
         None => {
@@ -1259,11 +1268,16 @@ pub fn dev_creds_for(
 /// suite does the same through the same pid files).
 pub fn node(action: &str, name: &str) -> anyhow::Result<()> {
     let dev = load_dev()?;
-    let nd = dev
-        .nodes
-        .iter()
-        .find(|n| n.name == name)
-        .ok_or_else(|| anyhow::anyhow!("no node {name} (the environment has {})", dev.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ")))?;
+    let nd = dev.nodes.iter().find(|n| n.name == name).ok_or_else(|| {
+        anyhow::anyhow!(
+            "no node {name} (the environment has {})",
+            dev.nodes
+                .iter()
+                .map(|n| n.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })?;
     let dir = Path::new(&nd.dir);
     match action {
         "stop" => stop(dir, "s3d"),

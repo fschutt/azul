@@ -1800,7 +1800,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let q = quota.map(|q| control::parse_size(&q)).transpose()?;
                     ctl.bucket_set(&name, read_only, canary, q, retention_days)
                         .await?;
-                    let a = done("bucket set", format!("updated {name}"), json!({ "bucket": name }));
+                    let a = done(
+                        "bucket set",
+                        format!("updated {name}"),
+                        json!({ "bucket": name }),
+                    );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 BucketCmd::Move { name, to, finish } => {
@@ -1853,7 +1857,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     // the one document that carries a secret: shown once, as the text does
                     out::emit(
                         &json!({"access_key_id": akid, "secret_access_key": secret}),
-                        |_| format!("access_key_id={akid}\nsecret_access_key={secret}\n(shown once; nodes accept it after their next poll)\n"),
+                        |_| {
+                            format!("access_key_id={akid}\nsecret_access_key={secret}\n(shown once; nodes accept it after their next poll)\n")
+                        },
                     )?;
                 }
                 KeyCmd::Revoke { id } => {
@@ -2274,7 +2280,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 };
                 say!(
                     "== sim: {} seeds from {}, {}+{}, {} clients x {} ops",
-                    seeds, start_seed, k, m, clients, ops
+                    seeds,
+                    start_seed,
+                    k,
+                    m,
+                    clients,
+                    ops
                 );
                 let suite = tokio::task::spawn_blocking(move || testing::sim::run(&o)).await?;
                 return Ok(testing::summary(&[suite]));
@@ -2349,7 +2360,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 SecretsCmd::Set { path, value } => {
                     secrets::set(&cfg, &path, &value)?;
-                    let a = done("secrets set", format!("set {path}"), json!({ "path": path }));
+                    let a = done(
+                        "secrets set",
+                        format!("set {path}"),
+                        json!({ "path": path }),
+                    );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 SecretsCmd::List => {
@@ -2368,16 +2383,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 SecretsCmd::Rotate { name, dry_run } => {
                     live_guard_unless(dry_run, &e, yes)?;
                     let a = secrets::rotate(&cfg, &e, &name, yes, dry_run).await?;
-                    out::emit(&a, |a| {
-                        action_text(a, |a| format!("{}: done\n", a.summary))
-                    })?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 SecretsCmd::IssuerKeys { year, dry_run } => {
                     live_guard_unless(dry_run, &e, yes)?;
                     let a = secrets::issuer_keys(&cfg, &e, year, dry_run).await?;
-                    out::emit(&a, |a| {
-                        action_text(a, |a| format!("{}: done\n", a.summary))
-                    })?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 SecretsCmd::AddRecipient { pubkey } => secrets::add_recipient(&cfg, &pubkey)?,
             }
@@ -2481,7 +2492,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     }
                     out::emit(&a, |a| {
                         action_text(a, |a| {
-                            format!("{} PTR records set\n", a.result["set"].as_u64().unwrap_or(0))
+                            format!(
+                                "{} PTR records set\n",
+                                a.result["set"].as_u64().unwrap_or(0)
+                            )
                         })
                     })?;
                 }
@@ -3127,7 +3141,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         }
                     }
                     let a = ops.report_decide(id, &decision, block, dry_run).await?;
-                    out::emit(&a, |a| action_text(a, |_| format!("report #{id} decided\n")))?;
+                    out::emit(&a, |a| {
+                        action_text(a, |_| format!("report #{id} decided\n"))
+                    })?;
                 }
             }
         }

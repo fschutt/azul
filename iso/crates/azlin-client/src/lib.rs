@@ -577,7 +577,10 @@ mod tests {
             let head = String::from_utf8_lossy(&buf[..n]).to_string();
             let line = head.lines().next().unwrap_or_default().to_string();
             let (status, body) = if line.starts_with("POST /v1/drives/d_x/credentials ") {
-                ("200 OK", r#"{"drive":{"id":"d_x"},"credentials":{},"drive_token":"dt_new"}"#)
+                (
+                    "200 OK",
+                    r#"{"drive":{"id":"d_x"},"credentials":{},"drive_token":"dt_new"}"#,
+                )
             } else {
                 ("404 Not Found", r#"{"error":"not_found"}"#)
             };

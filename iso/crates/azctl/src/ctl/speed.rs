@@ -254,7 +254,10 @@ pub async fn speed(ops: &Ops, o: &SpeedOpts) -> anyhow::Result<SpeedDoc> {
                     if st != 200 {
                         return Err(format!(
                             "put {k}: {st} {}",
-                            String::from_utf8_lossy(&b).chars().take(120).collect::<String>()
+                            String::from_utf8_lossy(&b)
+                                .chars()
+                                .take(120)
+                                .collect::<String>()
                         ));
                     }
                     r.upload_bytes += o.size;
@@ -406,7 +409,13 @@ pub async fn selftest(ops: &Ops, o: &SelftestOpts) -> anyhow::Result<SelftestDoc
         let t = Instant::now();
         let put = send_timed(
             &ops.http,
-            c.put_object(now(), &key, body.clone(), "application/octet-stream", vec![]),
+            c.put_object(
+                now(),
+                &key,
+                body.clone(),
+                "application/octet-stream",
+                vec![],
+            ),
         )
         .await
         .and_then(|(st, ..)| {
@@ -430,8 +439,8 @@ pub async fn selftest(ops: &Ops, o: &SelftestOpts) -> anyhow::Result<SelftestDoc
                 }
                 let resp = req.send().await.map_err(|e| e.to_string())?;
                 let st = resp.status().as_u16();
-                let len = header(resp.headers(), "content-length")
-                    .and_then(|l| l.parse::<u64>().ok());
+                let len =
+                    header(resp.headers(), "content-length").and_then(|l| l.parse::<u64>().ok());
                 match (st, len) {
                     (200, Some(l)) if l == o.size => Ok(format!("200, {l} bytes")),
                     (200, l) => Err(format!("200, length {l:?}, expected {}", o.size)),
@@ -472,22 +481,19 @@ pub async fn selftest(ops: &Ops, o: &SelftestOpts) -> anyhow::Result<SelftestDoc
                 },
             ));
             let t = Instant::now();
-            let listed = send_timed(
-                &ops.http,
-                c.list_v2(now(), &key, None, 10, None, None),
-            )
-            .await
-            .and_then(|(st, _, _, b)| {
-                if st != 200 {
-                    return Err(format!("{st}"));
-                }
-                let page = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&b));
-                if page.contents.iter().any(|x| x.key == key) {
-                    Ok("listed".into())
-                } else {
-                    Err("not in the listing".into())
-                }
-            });
+            let listed = send_timed(&ops.http, c.list_v2(now(), &key, None, 10, None, None))
+                .await
+                .and_then(|(st, _, _, b)| {
+                    if st != 200 {
+                        return Err(format!("{st}"));
+                    }
+                    let page = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&b));
+                    if page.contents.iter().any(|x| x.key == key) {
+                        Ok("listed".into())
+                    } else {
+                        Err("not in the listing".into())
+                    }
+                });
             steps.push(step("list", t, listed));
             // the object through every node of the block, while it is there
             for p in site.places.iter().filter(|p| p.kind == "node") {

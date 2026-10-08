@@ -226,8 +226,10 @@ impl Ops {
         if secs > 3 * DAY {
             doc.rollups = self.rollups(&nodes, t - secs, level, node_id).await?;
             if raw {
-                doc.events
-                    .extend(self.archive_events(t - secs, level, node_id, &nodes).await?);
+                doc.events.extend(
+                    self.archive_events(t - secs, level, node_id, &nodes)
+                        .await?,
+                );
             }
         }
         let (events, _, truncated) = self
@@ -310,7 +312,9 @@ impl Ops {
             .iter()
             .filter(|r| {
                 level_ok(level, &col(r, "level"))
-                    && node_id.map(|id| opt_int(r, "node_id") == Some(id)).unwrap_or(true)
+                    && node_id
+                        .map(|id| opt_int(r, "node_id") == Some(id))
+                        .unwrap_or(true)
             })
             .map(|r| LogRollup {
                 day: col(r, "day"),
@@ -803,7 +807,15 @@ impl Ops {
                 )
             };
             let per_day = growth_per_day(growth.first().map(point), growth.last().map(point));
-            out.push(capacity_block(b, bnodes.len(), used, total, quota, per_day, t));
+            out.push(capacity_block(
+                b,
+                bnodes.len(),
+                used,
+                total,
+                quota,
+                per_day,
+                t,
+            ));
         }
         Ok(CapacityDoc {
             thresholds: thresholds(),
@@ -964,8 +976,9 @@ impl Ops {
             },
         );
         a.destructive = block_link;
-        a.steps
-            .push(format!("record the decision on report #{id}: {status}, \"{decision}\""));
+        a.steps.push(format!(
+            "record the decision on report #{id}: {status}, \"{decision}\""
+        ));
         if block_link {
             a.steps.push(format!(
                 "block link {link_id} (bucket {}, object {}); the nodes refuse it on their next poll",
@@ -1889,9 +1902,7 @@ pub fn repair_text(doc: &RepairDoc) -> String {
             n.missing_pieces,
             human_bytes(n.bytes_left.max(0) as u64),
             format!("{}/s", human_bytes(n.rate_bytes_per_sec.max(0) as u64)),
-            n.eta_secs
-                .map(human_secs)
-                .unwrap_or_else(|| "-".into()),
+            n.eta_secs.map(human_secs).unwrap_or_else(|| "-".into()),
             n.last_scrub_at
                 .map(rfc3339)
                 .unwrap_or_else(|| "never".into())

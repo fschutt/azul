@@ -70,10 +70,7 @@ pub fn set_env(env: &str) {
 }
 
 fn context() -> (Option<String>, Option<String>) {
-    CONTEXT
-        .lock()
-        .map(|c| c.clone())
-        .unwrap_or((None, None))
+    CONTEXT.lock().map(|c| c.clone()).unwrap_or((None, None))
 }
 
 /// A line for the person at the terminal: stdout, or stderr under `--json`.
@@ -174,7 +171,9 @@ pub fn err(kind: &'static str, message: impl Into<String>) -> anyhow::Error {
 pub fn needs_confirmation(question: &str) -> anyhow::Error {
     err(
         NEEDS_CONFIRMATION,
-        format!("{question} (azctl asks this; see the plan with --dry-run, then run it with --yes)"),
+        format!(
+            "{question} (azctl asks this; see the plan with --dry-run, then run it with --yes)"
+        ),
     )
 }
 

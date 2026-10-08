@@ -108,7 +108,7 @@ pub fn repo(cfg: &CtlConfig, sync: bool) -> anyhow::Result<PathBuf> {
         }
     } else if sync && cfg.secrets.repo.is_some() {
         if let Err(e) = git(&dir, &["pull", "-q", "--ff-only"]) {
-            esay!("secrets: working from the local clone ({e})");
+            eprintln!("secrets: working from the local clone ({e})");
         }
     }
     Ok(dir)
@@ -139,7 +139,7 @@ fn commit_and_push(cfg: &CtlConfig, repo: &Path, msg: &str) -> anyhow::Result<()
             .unwrap_or(false)
     {
         if let Err(e) = git(repo, &["push", "-q"]) {
-            esay!("secrets: committed locally; push later ({e})");
+            eprintln!("secrets: committed locally; push later ({e})");
         }
     }
     Ok(())
@@ -350,7 +350,6 @@ fn walk(repo: &Path) -> Vec<PathBuf> {
     out.sort();
     out
 }
-
 
 /// `azctl secrets push token-server --env live`: the Worker's secrets through `wrangler secret put`.
 /// Nothing talks to Cloudflare from here; wrangler does, with the operator's login (`--dry-run` prints).
@@ -775,9 +774,8 @@ pub async fn rotate(
             "seal the block secrets of {} from it for the epochs not sealed yet",
             names.join(", ")
         ));
-        a.steps.push(
-            "install it in the token server: `azctl secrets push token-server`".into(),
-        );
+        a.steps
+            .push("install it in the token server: `azctl secrets push token-server`".into());
         a.warnings.push(format!(
             "epochs {epochs:?} keep the secrets sealed from the old master: credentials the token server mints with the new one verify from epoch {} on; push the new master to the token server when that epoch begins",
             current + 2
@@ -900,7 +898,8 @@ pub async fn issuer_keys(
         ),
     );
     for id in &new {
-        a.steps.push(format!("generate the blind-RSA issuer key {id}"));
+        a.steps
+            .push(format!("generate the blind-RSA issuer key {id}"));
     }
     if dev {
         a.steps.push(format!(
@@ -923,7 +922,10 @@ pub async fn issuer_keys(
     }
     for id in &new {
         let issuer = azlin_token::blind::Issuer::generate().map_err(|e| anyhow::anyhow!("{e}"))?;
-        have.insert(id.clone(), issuer.to_pem().map_err(|e| anyhow::anyhow!("{e}"))?);
+        have.insert(
+            id.clone(),
+            issuer.to_pem().map_err(|e| anyhow::anyhow!("{e}"))?,
+        );
     }
     if dev {
         state["issuer_keys"] = json!(have);

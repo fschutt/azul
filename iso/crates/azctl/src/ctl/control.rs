@@ -100,9 +100,9 @@ impl Ctl {
             .client
             .query("select * from blocks where name = ?", args![name])
             .await?;
-        r.first().map(row_block).ok_or_else(|| {
-            super::out::err(super::out::NOT_FOUND, format!("no block named {name}"))
-        })
+        r.first()
+            .map(row_block)
+            .ok_or_else(|| super::out::err(super::out::NOT_FOUND, format!("no block named {name}")))
     }
 
     pub async fn nodes(&self, block_id: Option<i64>) -> anyhow::Result<Vec<Node>> {
@@ -129,9 +129,9 @@ impl Ctl {
             .client
             .query("select * from nodes where name = ?", args![name])
             .await?;
-        r.first().map(row_node).ok_or_else(|| {
-            super::out::err(super::out::NOT_FOUND, format!("no node named {name}"))
-        })
+        r.first()
+            .map(row_node)
+            .ok_or_else(|| super::out::err(super::out::NOT_FOUND, format!("no node named {name}")))
     }
 
     pub async fn buckets(&self, block_id: Option<i64>) -> anyhow::Result<Vec<Bucket>> {
@@ -245,7 +245,13 @@ impl Ctl {
             self.client
                 .execute(
                     sql,
-                    args![block.id, epoch as i64, sealed, start - EPOCH_LEAD_SECS, end + EPOCH_SECS],
+                    args![
+                        block.id,
+                        epoch as i64,
+                        sealed,
+                        start - EPOCH_LEAD_SECS,
+                        end + EPOCH_SECS
+                    ],
                 )
                 .await?;
             written.push(epoch as i64);

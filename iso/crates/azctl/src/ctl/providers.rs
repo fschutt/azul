@@ -1172,7 +1172,8 @@ mod tests {
     }
 
     #[test]
-    fn a_dry_run_reads_from_the_live_api_or_the_stand_in_but_the_dev_environment_from_the_fixtures() {
+    fn a_dry_run_reads_from_the_live_api_or_the_stand_in_but_the_dev_environment_from_the_fixtures()
+    {
         assert_eq!(read_through(None, false), Some(Pick::Live));
         assert_eq!(
             read_through(Some(format!("{MOCK}/")), false),
@@ -1188,7 +1189,10 @@ mod tests {
 
     #[test]
     fn a_robot_price_is_read_from_its_net_amount() {
-        assert_eq!(price_of(&json!({"net": "104.00", "gross": "123.76"})), Some("104.00".into()));
+        assert_eq!(
+            price_of(&json!({"net": "104.00", "gross": "123.76"})),
+            Some("104.00".into())
+        );
         assert_eq!(price_of(&json!("39.00")), Some("39.00".into()));
         assert_eq!(price_of(&Value::Null), None);
         assert_eq!(total_of(&["104.00".to_string()], 3), Some("312.00".into()));

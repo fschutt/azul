@@ -42,9 +42,7 @@ pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
         .await?
         .into_iter()
         .find(|x| x.name == o.bucket)
-        .ok_or_else(|| {
-            super::out::err(super::out::NOT_FOUND, format!("no bucket {}", o.bucket))
-        })?;
+        .ok_or_else(|| super::out::err(super::out::NOT_FOUND, format!("no bucket {}", o.bucket)))?;
     let block = ctl
         .blocks()
         .await?

@@ -240,7 +240,10 @@ fn keys(args: &[String]) -> anyhow::Result<i32> {
             continue;
         }
         let issuer = azlin_token::blind::Issuer::generate().map_err(|e| anyhow::anyhow!("{e}"))?;
-        keys.insert(id.clone(), issuer.to_pem().map_err(|e| anyhow::anyhow!("{e}"))?);
+        keys.insert(
+            id.clone(),
+            issuer.to_pem().map_err(|e| anyhow::anyhow!("{e}"))?,
+        );
         new.push(id);
     }
     let text = serde_json::to_string(&keys)?;
@@ -346,6 +349,9 @@ mod tests {
         let new: Vec<String> = stored.keys().cloned().collect();
         let doc = keys_document(&stored, &new, Some(f.as_path()), 2031).to_string();
         assert!(!doc.contains("PRIVATE KEY"), "{doc}");
-        assert!(doc.contains("/2031") && doc.contains("\"new\":true"), "{doc}");
+        assert!(
+            doc.contains("/2031") && doc.contains("\"new\":true"),
+            "{doc}"
+        );
     }
 }

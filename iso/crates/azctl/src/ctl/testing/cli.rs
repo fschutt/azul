@@ -130,10 +130,12 @@ fn no_error(v: &Value) -> Result<(), String> {
 }
 
 fn is_array(v: &Value, key: &str) -> Result<usize, String> {
-    v[key]
-        .as_array()
-        .map(|a| a.len())
-        .ok_or_else(|| format!("no array {key} in {}", v.to_string().chars().take(300).collect::<String>()))
+    v[key].as_array().map(|a| a.len()).ok_or_else(|| {
+        format!(
+            "no array {key} in {}",
+            v.to_string().chars().take(300).collect::<String>()
+        )
+    })
 }
 
 /// The machine mode (iso/docs/AZCTL-JSON.md) against the dev environment: every read document, the
@@ -144,21 +146,30 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
     let bucket = dev.dev.test_bucket.clone();
     check_json(s, "--json status", &["status"], 0, |v| {
         no_error(v)?;
-        let n = v["blocks"][0]["nodes"].as_array().map(|a| a.len()).unwrap_or(0);
+        let n = v["blocks"][0]["nodes"]
+            .as_array()
+            .map(|a| a.len())
+            .unwrap_or(0);
         if n == 0 || !v["blocks"][0]["health"].is_string() {
             return Err(format!("{v}"));
         }
         Ok(format!("{n} nodes, {}", v["blocks"][0]["health"]))
     })
     .await;
-    check_json(s, "--json status <block> has each node's open S3 connections", &["status", &b1], 0, |v| {
-        no_error(v)?;
-        let live = &v["blocks"][0]["nodes"][0]["live"];
-        if !live["s3_connections"].is_i64() {
-            return Err(format!("live: {live}"));
-        }
-        Ok(format!("s3_connections {}", live["s3_connections"]))
-    })
+    check_json(
+        s,
+        "--json status <block> has each node's open S3 connections",
+        &["status", &b1],
+        0,
+        |v| {
+            no_error(v)?;
+            let live = &v["blocks"][0]["nodes"][0]["live"];
+            if !live["s3_connections"].is_i64() {
+                return Err(format!("live: {live}"));
+            }
+            Ok(format!("s3_connections {}", live["s3_connections"]))
+        },
+    )
     .await;
     check_json(s, "--json connections", &["connections"], 0, |v| {
         no_error(v)?;
@@ -170,7 +181,10 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
         }
         Ok(format!(
             "{} drives, {} devices, {} S3 connections, lb {}",
-            v["drives"]["total"], v["devices"]["total"], v["s3_connections"], v["lb"]["connections"]
+            v["drives"]["total"],
+            v["devices"]["total"],
+            v["s3_connections"],
+            v["lb"]["connections"]
         ))
     })
     .await;
@@ -182,10 +196,16 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
         Ok(format!("{} blocks", is_array(v, "blocks")?))
     })
     .await;
-    check_json(s, "--json logs --since 1h", &["logs", "--since", "1h"], 0, |v| {
-        no_error(v)?;
-        Ok(format!("{} events", is_array(v, "events")?))
-    })
+    check_json(
+        s,
+        "--json logs --since 1h",
+        &["logs", "--since", "1h"],
+        0,
+        |v| {
+            no_error(v)?;
+            Ok(format!("{} events", is_array(v, "events")?))
+        },
+    )
     .await;
     check_json(
         s,
@@ -197,7 +217,10 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
             if v["ring"]["node"] != n1.as_str() {
                 return Err(format!("ring: {}", v["ring"]));
             }
-            Ok(format!("{} ring lines", v["ring"]["lines"].as_array().map(|a| a.len()).unwrap_or(0)))
+            Ok(format!(
+                "{} ring lines",
+                v["ring"]["lines"].as_array().map(|a| a.len()).unwrap_or(0)
+            ))
         },
     )
     .await;
@@ -205,7 +228,11 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
         ("--json disks", vec!["disks"], "disks"),
         ("--json rollout status", vec!["rollout", "status"], "blocks"),
         ("--json reports", vec!["reports"], "reports"),
-        ("--json incident list", vec!["incident", "list"], "lockdowns"),
+        (
+            "--json incident list",
+            vec!["incident", "list"],
+            "lockdowns",
+        ),
         ("--json link list", vec!["link", "list"], "blocks"),
         ("--json voucher list", vec!["voucher", "list"], "vouchers"),
         ("--json trial report", vec!["trial", "report"], "items"),
@@ -213,7 +240,11 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
         ("--json block list", vec!["block", "list"], "blocks"),
         ("--json bucket list", vec!["bucket", "list"], "buckets"),
         ("--json dev status", vec!["dev", "status"], "nodes"),
-        ("--json hetzner status --dry-run", vec!["hetzner", "status", "--dry-run"], "robot"),
+        (
+            "--json hetzner status --dry-run",
+            vec!["hetzner", "status", "--dry-run"],
+            "robot",
+        ),
     ] {
         check_json(s, name, &args, 0, |v| {
             no_error(v)?;
@@ -223,33 +254,61 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
     }
     check_json(s, "--json report", &["report"], 0, |v| {
         no_error(v)?;
-        v["date"].as_str().map(String::from).ok_or_else(|| format!("{v}"))
+        v["date"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| format!("{v}"))
     })
     .await;
-    check_json(s, "--json config show names the dev environment", &["config", "show"], 0, |v| {
-        no_error(v)?;
-        if v["effective"]["env"] != "dev" || !v["dev"]["running"].as_bool().unwrap_or(false) {
-            return Err(format!("{v}"));
-        }
-        Ok(format!("turso {}", v["effective"]["turso_url"]))
-    })
+    check_json(
+        s,
+        "--json config show names the dev environment",
+        &["config", "show"],
+        0,
+        |v| {
+            no_error(v)?;
+            if v["effective"]["env"] != "dev" || !v["dev"]["running"].as_bool().unwrap_or(false) {
+                return Err(format!("{v}"));
+            }
+            Ok(format!("turso {}", v["effective"]["turso_url"]))
+        },
+    )
     .await;
-    check_json(s, "--json secrets status in dev", &["secrets", "status"], 0, |v| {
-        no_error(v)?;
-        if v["token_master"]["present"] != true {
-            return Err(format!("{}", v["token_master"]));
-        }
-        Ok(format!("{} blocks with sealed secrets", is_array(v, "block_secrets")?))
-    })
+    check_json(
+        s,
+        "--json secrets status in dev",
+        &["secrets", "status"],
+        0,
+        |v| {
+            no_error(v)?;
+            if v["token_master"]["present"] != true {
+                return Err(format!("{}", v["token_master"]));
+            }
+            Ok(format!(
+                "{} blocks with sealed secrets",
+                is_array(v, "block_secrets")?
+            ))
+        },
+    )
     .await;
-    check_json(s, "--json net --no-ping reaches every node", &["net", "--no-ping"], 0, |v| {
-        no_error(v)?;
-        let nodes = v["nodes"].as_array().cloned().unwrap_or_default();
-        if nodes.is_empty() || nodes.iter().any(|n| n["tcp"]["ok"] != true || n["health"]["ok"] != true) {
-            return Err(format!("{}", v["nodes"]));
-        }
-        Ok(format!("{} nodes reachable", nodes.len()))
-    })
+    check_json(
+        s,
+        "--json net --no-ping reaches every node",
+        &["net", "--no-ping"],
+        0,
+        |v| {
+            no_error(v)?;
+            let nodes = v["nodes"].as_array().cloned().unwrap_or_default();
+            if nodes.is_empty()
+                || nodes
+                    .iter()
+                    .any(|n| n["tcp"]["ok"] != true || n["health"]["ok"] != true)
+            {
+                return Err(format!("{}", v["nodes"]));
+            }
+            Ok(format!("{} nodes reachable", nodes.len()))
+        },
+    )
     .await;
     check_json(
         s,
@@ -265,18 +324,24 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
         },
     )
     .await;
-    check_json(s, "--json speed", &["speed", "--size", "256KB", "--count", "2"], 0, |v| {
-        no_error(v)?;
-        let r = &v["results"][0];
-        if r["ok"] != true || r["upload_bytes_per_sec"].as_f64().unwrap_or(0.0) <= 0.0 {
-            return Err(format!("{r}"));
-        }
-        Ok(format!(
-            "up {:.0} B/s, down {:.0} B/s",
-            r["upload_bytes_per_sec"].as_f64().unwrap_or(0.0),
-            r["download_bytes_per_sec"].as_f64().unwrap_or(0.0)
-        ))
-    })
+    check_json(
+        s,
+        "--json speed",
+        &["speed", "--size", "256KB", "--count", "2"],
+        0,
+        |v| {
+            no_error(v)?;
+            let r = &v["results"][0];
+            if r["ok"] != true || r["upload_bytes_per_sec"].as_f64().unwrap_or(0.0) <= 0.0 {
+                return Err(format!("{r}"));
+            }
+            Ok(format!(
+                "up {:.0} B/s, down {:.0} B/s",
+                r["upload_bytes_per_sec"].as_f64().unwrap_or(0.0),
+                r["download_bytes_per_sec"].as_f64().unwrap_or(0.0)
+            ))
+        },
+    )
     .await;
     check_json(
         s,
@@ -294,7 +359,16 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
     check_json(
         s,
         "--json node provision --dry-run is a plan",
-        &["node", "provision", "2345003", "--block", &b1, "--slot", "9", "--dry-run"],
+        &[
+            "node",
+            "provision",
+            "2345003",
+            "--block",
+            &b1,
+            "--slot",
+            "9",
+            "--dry-run",
+        ],
         0,
         |v| {
             no_error(v)?;
@@ -308,11 +382,24 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
     check_json(
         s,
         "--json block order --dry-run lists products and the monthly cost",
-        &["block", "order", "--type", "sx65-2", "--count", "3", "--dry-run"],
+        &[
+            "block",
+            "order",
+            "--type",
+            "sx65-2",
+            "--count",
+            "3",
+            "--dry-run",
+        ],
         0,
         |v| {
             no_error(v)?;
-            if v["costs_money"] != true || v["details"]["products"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
+            if v["costs_money"] != true
+                || v["details"]["products"]
+                    .as_array()
+                    .map(|a| a.is_empty())
+                    .unwrap_or(true)
+            {
                 return Err(format!("{v}"));
             }
             Ok(format!("{}", v["summary"]))
@@ -323,8 +410,17 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
         s,
         "--json overflow up --dry-run takes its keys and never shows the secret",
         &[
-            "overflow", "up", "--dry-run", "--endpoint", "http://127.0.0.1:9", "--bucket", "ov",
-            "--access-key", "AKOV", "--secret-key", "never-shown",
+            "overflow",
+            "up",
+            "--dry-run",
+            "--endpoint",
+            "http://127.0.0.1:9",
+            "--bucket",
+            "ov",
+            "--access-key",
+            "AKOV",
+            "--secret-key",
+            "never-shown",
         ],
         0,
         |v| {
@@ -340,13 +436,34 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
     )
     .await;
     for (name, args) in [
-        ("--json secrets rotate --dry-run", vec!["secrets", "rotate", "token-master", "--dry-run"]),
-        ("--json secrets issuer-keys --dry-run", vec!["secrets", "issuer-keys", "--dry-run"]),
-        ("--json rollout halt --dry-run", vec!["rollout", "halt", "--dry-run"]),
-        ("--json rollout resume --dry-run", vec!["rollout", "resume", "--dry-run"]),
-        ("--json revoke --dry-run", vec!["revoke", "d_nope", "--dry-run"]),
-        ("--json disk rebalance --dry-run", vec!["disk", "rebalance", n1.as_str(), "--dry-run"]),
-        ("--json dns rdns --dry-run", vec!["dns", "rdns", "--dry-run"]),
+        (
+            "--json secrets rotate --dry-run",
+            vec!["secrets", "rotate", "token-master", "--dry-run"],
+        ),
+        (
+            "--json secrets issuer-keys --dry-run",
+            vec!["secrets", "issuer-keys", "--dry-run"],
+        ),
+        (
+            "--json rollout halt --dry-run",
+            vec!["rollout", "halt", "--dry-run"],
+        ),
+        (
+            "--json rollout resume --dry-run",
+            vec!["rollout", "resume", "--dry-run"],
+        ),
+        (
+            "--json revoke --dry-run",
+            vec!["revoke", "d_nope", "--dry-run"],
+        ),
+        (
+            "--json disk rebalance --dry-run",
+            vec!["disk", "rebalance", n1.as_str(), "--dry-run"],
+        ),
+        (
+            "--json dns rdns --dry-run",
+            vec!["dns", "rdns", "--dry-run"],
+        ),
     ] {
         check_json(s, name, &args, 0, |v| {
             no_error(v)?;
@@ -363,8 +480,14 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
         s,
         "--json reports add records a notice",
         &[
-            "reports", "add", "--url", "https://dl.example/l/clilink", "--reason", "cli test notice",
-            "--category", "copyright",
+            "reports",
+            "add",
+            "--url",
+            "https://dl.example/l/clilink",
+            "--reason",
+            "cli test notice",
+            "--category",
+            "copyright",
         ],
         0,
         |v| {
@@ -378,13 +501,19 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
     .await;
     if let Some(id) = added["result"]["id"].as_i64() {
         let id = id.to_string();
-        check_json(s, "--json reports show", &["reports", "show", &id], 0, |v| {
-            no_error(v)?;
-            if v["report"]["link_id"] != "clilink" || v["report"]["status"] != "open" {
-                return Err(format!("{}", v["report"]));
-            }
-            Ok("open, link clilink".into())
-        })
+        check_json(
+            s,
+            "--json reports show",
+            &["reports", "show", &id],
+            0,
+            |v| {
+                no_error(v)?;
+                if v["report"]["link_id"] != "clilink" || v["report"]["status"] != "open" {
+                    return Err(format!("{}", v["report"]));
+                }
+                Ok("open, link clilink".into())
+            },
+        )
         .await;
         check_json(
             s,

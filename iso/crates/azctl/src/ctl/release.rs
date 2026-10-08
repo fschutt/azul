@@ -1055,7 +1055,10 @@ pub async fn rollout(
             ctl.rollout_log(
                 "ctl",
                 "rollout-stopped",
-                Some(&format!("{} {}: did not reach {version}", b.name, step.node)),
+                Some(&format!(
+                    "{} {}: did not reach {version}",
+                    b.name, step.node
+                )),
             )
             .await?;
             anyhow::bail!("rollout stopped at {}/{}", b.name, step.node);

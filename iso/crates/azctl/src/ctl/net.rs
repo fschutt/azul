@@ -314,8 +314,7 @@ async fn http_probe(http: &reqwest::Client, url: &str) -> HttpProbe {
                 ok: st.is_success(),
                 status: Some(st.as_u16()),
                 ms: Some(ms(t)),
-                error: (!st.is_success())
-                    .then(|| st.canonical_reason().unwrap_or("").to_string()),
+                error: (!st.is_success()).then(|| st.canonical_reason().unwrap_or("").to_string()),
             }
         }
         Err(e) => HttpProbe {
@@ -378,12 +377,7 @@ async fn ping_probe(host: &str) -> Option<Probe> {
 
 async fn resolve(name: &str) -> Resolved {
     let t = Instant::now();
-    match tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::net::lookup_host((name, 443)),
-    )
-    .await
-    {
+    match tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((name, 443))).await {
         Ok(Ok(addrs)) => {
             let mut v: Vec<String> = addrs.map(|a| a.ip().to_string()).collect();
             v.sort();
@@ -565,8 +559,7 @@ pub async fn report(ops: &Ops, o: &NetOpts) -> anyhow::Result<NetDoc> {
     }
     let mut probes = Vec::new();
     for n in &nodes {
-        let (host, port) =
-            host_port(&n.public_url).unwrap_or_else(|| (n.public_url.clone(), 0));
+        let (host, port) = host_port(&n.public_url).unwrap_or_else(|| (n.public_url.clone(), 0));
         let ping = if o.no_ping {
             None
         } else {
@@ -606,9 +599,7 @@ pub async fn report(ops: &Ops, o: &NetOpts) -> anyhow::Result<NetDoc> {
     }
     let ok = names.iter().all(|n| n.ok)
         && reverse_checks.iter().all(|r| r.ok)
-        && probes
-            .iter()
-            .all(|p| p.tcp.ok && p.health.ok && p.admin.ok)
+        && probes.iter().all(|p| p.tcp.ok && p.health.ok && p.admin.ok)
         && endpoints.iter().all(|e| e.tcp.ok && e.health.ok);
     Ok(NetDoc {
         domain,
@@ -629,12 +620,10 @@ pub fn text(d: &NetDoc) -> String {
             format!("FAILED ({})", p.error.clone().unwrap_or_default())
         }
     };
-    let http = |p: &HttpProbe| {
-        match (p.ok, p.status) {
-            (true, Some(s)) => format!("{s} in {:.1} ms", p.ms.unwrap_or(0.0)),
-            (_, Some(s)) => format!("FAILED {s}"),
-            _ => format!("FAILED ({})", p.error.clone().unwrap_or_default()),
-        }
+    let http = |p: &HttpProbe| match (p.ok, p.status) {
+        (true, Some(s)) => format!("{s} in {:.1} ms", p.ms.unwrap_or(0.0)),
+        (_, Some(s)) => format!("FAILED {s}"),
+        _ => format!("FAILED ({})", p.error.clone().unwrap_or_default()),
     };
     let mut out = String::new();
     if !d.names.is_empty() {
@@ -681,10 +670,7 @@ pub fn text(d: &NetDoc) -> String {
             n.block,
             n.host,
             n.port,
-            n.ping
-                .as_ref()
-                .map(probe)
-                .unwrap_or_else(|| "-".into()),
+            n.ping.as_ref().map(probe).unwrap_or_else(|| "-".into()),
             probe(&n.tcp),
             http(&n.health),
             http(&n.admin)

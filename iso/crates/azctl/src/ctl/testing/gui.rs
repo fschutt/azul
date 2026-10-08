@@ -57,7 +57,10 @@ pub async fn run(o: GuiOpts) -> Suite {
     let Some(azul) = azul_dir(o.azul.as_deref()) else {
         suite
             .run("azul checkout", || async {
-                Err("no azul checkout with scripts/azcloud_e2e.py: pass --azul or set AZUL_DIR".to_string())
+                Err(
+                    "no azul checkout with scripts/azcloud_e2e.py: pass --azul or set AZUL_DIR"
+                        .to_string(),
+                )
             })
             .await;
         return suite;
@@ -92,9 +95,7 @@ fn run_one(o: &GuiOpts, azul: &Path, script: &str, args: &[&str]) -> Result<Stri
     if std::env::var_os("DYLD_LIBRARY_PATH").is_none() {
         cmd.env("DYLD_LIBRARY_PATH", azul.join("target").join("azul-lib"));
     }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("python3 {script}: {e}"))?;
+    let out = cmd.output().map_err(|e| format!("python3 {script}: {e}"))?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -107,8 +108,7 @@ fn run_one(o: &GuiOpts, azul: &Path, script: &str, args: &[&str]) -> Result<Stri
             .map(|l| super::truncate(l.trim(), 300))
     };
     if out.status.success() {
-        Ok(verdict(&|l| l.contains("PASS"))
-            .unwrap_or_else(|| "exit 0".to_string()))
+        Ok(verdict(&|l| l.contains("PASS")).unwrap_or_else(|| "exit 0".to_string()))
     } else {
         Err(format!(
             "exit {}: {}",

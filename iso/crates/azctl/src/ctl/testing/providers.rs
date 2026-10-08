@@ -160,7 +160,9 @@ pub async fn run(ctl: &Ctl) -> Suite {
                 format!("the IP from Robot's server list: {}", plan.details),
             )?;
             expect(
-                plan.steps.iter().any(|s| s.contains("/boot/2345003/rescue"))
+                plan.steps
+                    .iter()
+                    .any(|s| s.contains("/boot/2345003/rescue"))
                     && plan.steps.iter().any(|s| s.contains("/reset/2345003")),
                 format!("{:?}", plan.steps),
             )?;

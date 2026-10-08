@@ -595,6 +595,9 @@ mod tests {
         s.closed();
         assert_eq!(s.open_connections(), 1);
         let v = serde_json::json!({ "s3_connections": s.open_connections() });
-        assert_eq!(v["s3_connections"], 1, "/admin/status reports it as a number");
+        assert_eq!(
+            v["s3_connections"], 1,
+            "/admin/status reports it as a number"
+        );
     }
 }

@@ -699,8 +699,10 @@ pub async fn link_unblock(ctl: &Ctl, link_id: &str, dry_run: bool) -> anyhow::Re
         dry_run,
         format!("Lift the {n} active block(s) on link {link_id}"),
     );
-    a.steps
-        .push("set lifted_at on the link's active blocks; the nodes serve it again on their next poll".into());
+    a.steps.push(
+        "set lifted_at on the link's active blocks; the nodes serve it again on their next poll"
+            .into(),
+    );
     if n == 0 {
         a.warnings
             .push(format!("link {link_id} has no active block"));

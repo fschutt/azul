@@ -380,8 +380,9 @@ pub async fn provision(
         "over SSH into the rescue system: write the {target} image ({image_url}) to the boot disk, node.toml to the ESP, XFS on {}",
         disks.join(", ")
     ));
-    a.steps
-        .push(format!("reboot and wait up to 10 minutes for {hostname}/health"));
+    a.steps.push(format!(
+        "reboot and wait up to 10 minutes for {hostname}/health"
+    ));
     if let Some(n) = &slot_taken_by {
         a.warnings.push(format!(
             "slot {} of {} is taken by {n}: the run refuses (`azctl node replace {n} <server>` swaps a node)",
@@ -389,8 +390,9 @@ pub async fn provision(
         ));
     }
     if name_taken {
-        a.warnings
-            .push(format!("a node named {name} exists already: the run refuses"));
+        a.warnings.push(format!(
+            "a node named {name} exists already: the run refuses"
+        ));
     }
     if ip.is_none() && o.cloud.is_none() {
         a.warnings.push(format!(
