@@ -42,7 +42,59 @@ S3 clients talk to `http://127.0.0.1:9000` (the balancer) with credentials from 
 or a long-lived key from `azctl --env dev key create --bucket d-devtest`. `aws s3api`, `rclone` and
 `s3cmd` work with path-style addressing and SigV4.
 
-## 3. First-time setup for a real environment
+## 3. The fully local stack
+
+Everything production talks to, on this machine: the apps, `azctl` and the test scripts run against it
+without Turso, Hetzner or Cloudflare. [HARDCODED.md](HARDCODED.md) (and azul's `docs/HARDCODED.md`)
+lists every value that used to point elsewhere and what replaces it.
+
+| Service | Address | Started by |
+|---|---|---|
+| sqld (Turso's stand-in, JWT auth) | `http://127.0.0.1:8080` (`libsql://127.0.0.1:8080?tls=0`) | `azctl dev up` |
+| token server (native `azctl token`) | `http://127.0.0.1:8081` (its `pay_url` / `account_url` say so: `--base-url`) | `azctl dev up` |
+| S3 load balancer over n1..n3 | `http://127.0.0.1:9000` (admin `:9090`; nodes `:9001-9003`, admin `:9101-9103`) | `azctl dev up --processes`, or `--vms --target <t>` for three QEMU nodes (`ntp = ["off"]`: they keep the host's clock) |
+| meet Worker (AzMeet's rooms) | `http://127.0.0.1:8790` | `cd cf-workers/meet && node dev-server.mjs --port 8790` (or `npx wrangler dev --port 8790`) |
+| iroh relay | `http://127.0.0.1:3340` | `iroh-relay --dev` |
+| the token / watcher Worker builds (optional) | `:8787` / `:8788` | `cd iso/azworker/token && npx wrangler dev --env local` (secrets in `.dev.vars`, see the `[env.local]` comments) |
+| a Hetzner / Cloudflare stand-in (optional) | e.g. `http://127.0.0.1:8099` | any HTTP mock answering `/<fixture folder><path>` (`fixtures/README.md`); `AZLIN_PROVIDER_API` sends `ctl`'s provider calls there |
+| a tile server (optional) | e.g. `http://127.0.0.1:8099/{z}/{x}/{y}.pbf` | AzMaps reads it from `--tiles`, `AZMAPS_TILES` or `endpoints.tiles` |
+
+Then make the profile and load it into the shell that starts the apps and the scripts:
+
+```sh
+python3 local/mkprofile.py --dir /tmp/azlin-local    # from the repository root; --meet-port etc. for other ports
+. /tmp/azlin-local/azlin-local.env
+```
+
+`mkprofile.py` writes `/tmp/azlin-local/azlin-config.json` - the shared Azlin config every app reads
+(`AZLIN_CONFIG` names it): its `endpoints` section (`profile`, `token`, `s3`, `meet`, `relay`, and
+`tiles` with `--tiles`); the apps write the look they are given back into it, never into
+`~/.azlin/config.json` - and `azlin-local.env`, which sets
+
+- the same addresses as variables, which outrank the file: `AZLIN_TOKEN_URL` / `AZLIN_TOKEN_SERVER`,
+  `AZLIN_S3_URL`, `AZMEET_WORKER`, `AZMEET_RELAY`, `AZLIN_PROFILE=local`;
+- every data folder under `/tmp/azlin-local`, so a run never touches the user's: `AZLIN_DATA` (the
+  Azlin root), `AZTASKS_DATA`, `AZCAL_DATA` (AzCalendar does not read `AZLIN_DATA` for its events),
+  `AZMAIL_DATA` (without it AzMail moves the user's `<data dir>/AzMail` into the root once),
+  `AZDRIVE_HOME`, `AZDRIVE_DOWNLOADS`, `AZUL_DRIVES`;
+- `AZ_E2E_ALLOW_HTTP=http://127.0.0.1:*,http://localhost:*` (a scripted `AZ_E2E` run refuses every
+  other unmocked request), `NO_PROXY`, `AZ_TELEMETRY=off`.
+
+`local/azlin-local.env` in the repository is the same file for `/tmp/azlin-local`.
+
+The order every app weighs a setting in: its switch (`--worker`, `--tiles`, `--data-dir`, ...) > the
+environment variable > the shared config the profile wrote > the profile's built-in addresses > the
+app's default. AzMeet and AzCalendar keep the meeting server last chosen in the app (their settings
+file) above `AZMEET_WORKER`; pass `--worker` to override it for one run. Operator commands need nothing
+of this: `azctl --env dev ...` reads `iso/dev/state/dev.json`.
+
+What the profile cannot redirect (yet): the OS keyring (every app's secrets are entries of one service;
+run headless or with `AZ_E2E_TEST` to get the in-memory store); AzMail's sending route (per account,
+`sending.json`: the default is direct delivery to the recipients' mail servers); the iroh endpoints of
+the nodes and of azlin-client (n0's public relays, being made configurable); the engine's own folders
+(`~/.azul`, the shader cache) - point `HOME` at a temporary folder to re-root those too.
+
+## 4. First-time setup for a real environment
 
 ```sh
 azctl init                       # asks for the Turso URL and token, creates the keys, stores them in the OS keychain
@@ -57,12 +109,12 @@ Secrets `azctl` keeps in the OS keychain: `<env>/turso-token`, `<env>/jwt-seed`,
 `secrets/age-identity`. On a machine without a keychain (CI, a container) an argon2id-encrypted file with
 `AZLIN_KEYCHAIN_PASSPHRASE` is used; `AZLIN_SECRET_<ENV>_<NAME>` environment variables override any entry.
 
-## 4. The first server
+## 5. The first server
 
 See [RUNBOOKS.md](RUNBOOKS.md) "The first SX65" for the full sequence: order, build the image, publish a
 release, create the block, provision, `lb sync`, create a bucket, run `aws s3api` and `azctl verify`.
 
-## 5. Where things are
+## 6. Where things are
 
 ```
 crates/azlin-proto   types shared with the token server, the Workers and the client
@@ -79,4 +131,5 @@ fixtures/            recorded Hetzner / Cloudflare answers for `azctl test provi
 releases/<tag>/      SHA256SUMS of every prepared release (committed)
 dev/state/           local state (ignored);  out/  build artifacts (ignored)
 docs/                this folder
+../local/            the `local` profile: mkprofile.py, the config template, the environment file
 ```
