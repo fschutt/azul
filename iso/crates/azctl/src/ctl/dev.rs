@@ -311,6 +311,18 @@ pub struct UpOpts {
     pub target: Option<String>,
 }
 
+/// The dev provider's webhook secret in the state dir (the keychain's `<env>/token-webhook-secret`
+/// elsewhere): what the dev token server checks `x-provider-signature` with
+/// (`--webhook-secret`), what the local stack gives the Worker (`WEBHOOK_SECRET`) and what the
+/// test suites sign with.
+pub const WEBHOOK_SECRET_FILE: &str = "token-webhook-secret";
+
+/// The dev webhook secret ([`WEBHOOK_SECRET_FILE`]); `None` before the dev state exists.
+pub fn webhook_secret() -> Option<String> {
+    let s = std::fs::read_to_string(state_dir().join(WEBHOOK_SECRET_FILE)).ok()?;
+    Some(s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// The dev environment's own keychain-free secrets: everything is throwaway and lives in the state dir.
 fn dev_secret_env(dir: &Path) {
     // The keychain module reads AZLIN_SECRET_<NAME>; point the dev env's secrets at files in the state dir.
@@ -323,7 +335,18 @@ fn dev_secret_env(dir: &Path) {
         std::fs::write(&master_path, azlin_proto::b64(&azlin_proto::random_vec(32)))
             .expect("write");
     }
-    for (name, path) in [("jwt-seed", seed_path), ("token-master", master_path)] {
+    // the dev provider's webhook secret: the token server checks `x-provider-signature` with it
+    let hook_path = dir.join(WEBHOOK_SECRET_FILE);
+    if !hook_path.exists() {
+        let secret = format!("whsec_{}", azlin_proto::b64url(&azlin_proto::random_vec(32)));
+        std::fs::write(&hook_path, secret).expect("write");
+    }
+    let secrets = [
+        ("jwt-seed", seed_path),
+        ("token-master", master_path),
+        (WEBHOOK_SECRET_FILE, hook_path),
+    ];
+    for (name, path) in secrets {
         let v = std::fs::read_to_string(path)
             .expect("read")
             .trim()

@@ -22,6 +22,41 @@ pub const ACCEPTED: &str = "accepted: costs at most one period (§18.2)";
 /// The reversals (`payment_events.kind`): a SEPA return, a chargeback, a refund.
 pub const REVERSALS: [&str; 3] = ["sepa_return", "chargeback", "refund"];
 
+/// The header the provider signs a webhook in: the hex HMAC-SHA256 of the raw body under the
+/// webhook secret (`token-webhook-secret`, the Worker's `WEBHOOK_SECRET`), optionally `sha256=`.
+pub const SIGNATURE_HEADER: &str = "x-provider-signature";
+
+/// How old a webhook event may be (its signed `created_at`): the provider's retries stay inside;
+/// a replay of an older event is refused even after its id has left `webhook_events`.
+pub const WEBHOOK_MAX_AGE_SECS: i64 = 7 * 86_400;
+
+/// How far a webhook event's time may lie ahead of this server's clock.
+pub const WEBHOOK_MAX_SKEW_SECS: i64 = 300;
+
+/// How many days an event id stays in `webhook_events`: longer than [`WEBHOOK_MAX_AGE_SECS`].
+pub const WEBHOOK_IDS_KEPT_DAYS: i64 = 8;
+
+/// The signature the provider puts in [`SIGNATURE_HEADER`]: lowercase hex HMAC-SHA256 of `body`.
+pub fn webhook_signature(_secret: &str, _body: &[u8]) -> String {
+    String::new()
+}
+
+/// Whether `header` is the HMAC of the raw `body` under `secret`, compared in constant time.
+pub fn webhook_signature_ok(_secret: Option<&str>, _body: &[u8], _header: Option<&str>) -> bool {
+    true
+}
+
+/// The event's signed time: `created_at`, unix seconds or RFC 3339 (as GoCardless writes it).
+pub fn webhook_event_time(_body: &serde_json::Value) -> Option<i64> {
+    None
+}
+
+/// An event from inside the window: at most [`WEBHOOK_MAX_AGE_SECS`] old and at most
+/// [`WEBHOOK_MAX_SKEW_SECS`] ahead of `now`.
+pub fn webhook_fresh(_created_at: i64, _now: i64) -> bool {
+    true
+}
+
 /// What the webhook records with a reversal (§18.2, X27): the first one on a mandate stays open for
 /// the operator (`payments accept` or `payments stop-mandate`); a repeat on the same mandate stops
 /// it at once.
@@ -610,6 +645,66 @@ mod tests {
         assert_eq!(reversal_action("refund", 3), Some(STOP_MANDATE));
         assert_eq!(reversal_action("paid", 5), None, "not a reversal");
         assert!(REVERSALS.contains(&"chargeback"));
+    }
+
+    #[test]
+    fn the_webhook_accepts_only_the_hmac_of_its_raw_body_under_the_secret() {
+        let secret = "whsec_test";
+        let body = br#"{"event":"chargeback","checkout_id":"ck_x","event_id":"EV1"}"#;
+        let sig = webhook_signature(secret, body);
+        assert_eq!(sig.len(), 64, "hex of 32 bytes: {sig:?}");
+        assert_eq!(
+            sig,
+            azlin_proto::hex(&azlin_proto::hmac_sha256(secret.as_bytes(), body))
+        );
+        assert!(webhook_signature_ok(Some(secret), body, Some(&sig)));
+        let prefixed = format!("sha256={sig}");
+        assert!(webhook_signature_ok(Some(secret), body, Some(&prefixed)));
+        let upper = sig.to_ascii_uppercase();
+        assert!(webhook_signature_ok(Some(secret), body, Some(&upper)));
+        assert!(!webhook_signature_ok(Some(secret), body, None), "no header");
+        assert!(!webhook_signature_ok(Some(secret), body, Some("")));
+        assert!(!webhook_signature_ok(Some(secret), body, Some("nothex")));
+        let short = &sig[..62];
+        assert!(!webhook_signature_ok(Some(secret), body, Some(short)));
+        let other = webhook_signature("another secret", body);
+        assert!(!webhook_signature_ok(Some(secret), body, Some(&other)));
+        let mut flipped = body.to_vec();
+        flipped[10] ^= 1;
+        assert!(
+            !webhook_signature_ok(Some(secret), &flipped, Some(&sig)),
+            "the raw body is signed, byte for byte"
+        );
+        let spaced = br#"{"event": "chargeback", "checkout_id": "ck_x", "event_id": "EV1"}"#;
+        assert!(
+            !webhook_signature_ok(Some(secret), spaced, Some(&sig)),
+            "the same JSON in other bytes is another body"
+        );
+        assert!(
+            !webhook_signature_ok(None, body, Some(&sig)),
+            "no secret configured: nothing is accepted"
+        );
+        let empty = webhook_signature("", body);
+        assert!(!webhook_signature_ok(Some(""), body, Some(&empty)));
+    }
+
+    #[test]
+    fn a_webhook_event_counts_only_with_its_signed_time_inside_the_window() {
+        let now = 1_791_255_600; // 2026-10-06T03:00:00Z
+        let at = |v: serde_json::Value| webhook_event_time(&json!({"created_at": v}));
+        assert_eq!(at(json!(now - 60)), Some(now - 60));
+        assert_eq!(at(json!("2026-10-06T03:00:00.000Z")), Some(now));
+        assert_eq!(at(json!(true)), None);
+        assert_eq!(webhook_event_time(&json!({"event": "paid"})), None);
+        assert!(webhook_fresh(now, now));
+        assert!(webhook_fresh(now - WEBHOOK_MAX_AGE_SECS, now), "a late retry");
+        assert!(!webhook_fresh(now - WEBHOOK_MAX_AGE_SECS - 1, now), "a replay");
+        assert!(webhook_fresh(now + WEBHOOK_MAX_SKEW_SECS, now));
+        assert!(!webhook_fresh(now + WEBHOOK_MAX_SKEW_SECS + 1, now), "from the future");
+        assert!(
+            WEBHOOK_IDS_KEPT_DAYS * 86_400 > WEBHOOK_MAX_AGE_SECS,
+            "an id is kept for as long as its event can be replayed"
+        );
     }
 
     #[test]

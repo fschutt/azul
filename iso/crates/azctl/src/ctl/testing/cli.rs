@@ -600,14 +600,8 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
     .await;
 }
 
-/// A paid checkout of the dev token server's fake provider (IBAN approved at once), then a reversal
-/// of it through the provider's webhook; the checkout id.
-async fn reversed_checkout(
-    http: &reqwest::Client,
-    base: &str,
-    event: &str,
-    mandate: Option<&str>,
-) -> Result<String, String> {
+/// A paid checkout of the dev token server's fake provider (IBAN approved at once); its id.
+async fn paid_checkout(http: &reqwest::Client, base: &str) -> Result<String, String> {
     let checkout = json!({"tier": "1TB", "method": "sepa", "months": 1});
     let c = token_post(http, base, "/v1/checkout", checkout).await?;
     let id = c["checkout_id"]
@@ -619,15 +613,151 @@ async fn reversed_checkout(
     if paid["status"] != "approved" {
         return Err(format!("not approved: {paid}"));
     }
-    let hook = json!({
-        "event": event,
-        "checkout_id": id,
-        "amount_cents": 499,
-        "provider_ref": format!("PM-{id}"),
-        "mandate_ref": mandate,
-    });
-    token_post(http, base, "/v1/webhook/provider", hook).await?;
     Ok(id)
+}
+
+/// One provider event about `checkout`: a fresh event id and the time now, both signed with it.
+fn provider_event(event: &str, checkout: &str, mandate: Option<&str>) -> Value {
+    json!({
+        "event": event,
+        "event_id": azlin_proto::random_id("EV-"),
+        "created_at": azinit::util::now(),
+        "checkout_id": checkout,
+        "amount_cents": 499,
+        "provider_ref": format!("PM-{checkout}"),
+        "mandate_ref": mandate,
+    })
+}
+
+/// Posts `event` to the provider webhook as the provider does: the raw bytes, their HMAC under
+/// `secret` in `x-provider-signature` (`None`: unsigned); the status and the answer.
+async fn webhook_post(
+    http: &reqwest::Client,
+    base: &str,
+    event: &Value,
+    secret: Option<&str>,
+) -> Result<(u16, Value), String> {
+    let raw = serde_json::to_vec(event).map_err(|e| e.to_string())?;
+    let mut req = http
+        .post(format!("{base}/v1/webhook/provider"))
+        .header("content-type", "application/json")
+        .timeout(Duration::from_secs(20));
+    if let Some(secret) = secret {
+        let sig = azlin_token::payments::webhook_signature(secret, &raw);
+        req = req.header(azlin_token::payments::SIGNATURE_HEADER, sig);
+    }
+    let r = req.body(raw).send().await.map_err(|e| e.to_string())?;
+    let status = r.status().as_u16();
+    let v: Value = r.json().await.unwrap_or(Value::Null);
+    Ok((status, v))
+}
+
+/// A paid checkout, then a reversal of it through the provider's webhook, signed with the dev
+/// webhook secret; the checkout id.
+async fn reversed_checkout(
+    http: &reqwest::Client,
+    base: &str,
+    event: &str,
+    mandate: Option<&str>,
+) -> Result<String, String> {
+    let id = paid_checkout(http, base).await?;
+    let hook = provider_event(event, &id, mandate);
+    let secret = dev::webhook_secret();
+    let (status, answer) = webhook_post(http, base, &hook, secret.as_deref()).await?;
+    if status != 200 {
+        return Err(format!("webhook {status}: {answer}"));
+    }
+    Ok(id)
+}
+
+/// The events `payments list --all` shows for `checkout` of `kind`.
+fn events_of(list: &Value, checkout: &str, kind: &str) -> usize {
+    let events = list["events"].as_array().cloned().unwrap_or_default();
+    let ours = events
+        .iter()
+        .filter(|e| e["checkout_id"] == checkout && e["kind"] == kind);
+    ours.count()
+}
+
+/// The provider webhook (AZLINSEC17 fix 2): only events signed with the webhook secret count,
+/// each event id once, and none from outside the replay window.
+async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
+    let http = super::http_client();
+    let base = dev.dev.token_url.clone();
+    let secret = dev::webhook_secret();
+    let id = match paid_checkout(&http, &base).await {
+        Ok(id) => id,
+        Err(why) => {
+            s.run("a paid checkout for the webhook checks", || async { Err(why) }).await;
+            return;
+        }
+    };
+    let forged = provider_event("chargeback", &id, Some("MD-FORGED"));
+    let unsigned = webhook_post(&http, &base, &forged, None).await;
+    s.run("an unsigned webhook is refused with 401", || async {
+        match unsigned? {
+            (401, v) => Ok(format!("401 {}", v["error"])),
+            (st, v) => Err(format!("{st} {v}")),
+        }
+    })
+    .await;
+    let wrong = webhook_post(&http, &base, &forged, Some("not the webhook secret")).await;
+    s.run("a webhook signed with another secret is refused with 401", || async {
+        match wrong? {
+            (401, v) => Ok(format!("401 {}", v["error"])),
+            (st, v) => Err(format!("{st} {v}")),
+        }
+    })
+    .await;
+    check_json(
+        s,
+        "--json payments list --all: the refused webhooks recorded nothing",
+        &["payments", "list", "--all"],
+        0,
+        |v| {
+            no_error(v)?;
+            match events_of(v, &id, "chargeback") {
+                0 => Ok("no chargeback recorded".into()),
+                n => Err(format!("{n} forged chargebacks recorded for {id}")),
+            }
+        },
+    )
+    .await;
+    // the same signed event twice: the provider's retry, or a replay by whoever saw it
+    let event = provider_event("sepa_return", &id, None);
+    let first = webhook_post(&http, &base, &event, secret.as_deref()).await;
+    let again = webhook_post(&http, &base, &event, secret.as_deref()).await;
+    s.run("a signed webhook is taken, its replay changes nothing", || async {
+        match (first?, again?) {
+            ((200, _), (200, v)) if v["duplicate"] == true => Ok("taken once".into()),
+            (a, b) => Err(format!("first {a:?}, again {b:?}")),
+        }
+    })
+    .await;
+    check_json(
+        s,
+        "--json payments list --all: the replayed event is recorded once",
+        &["payments", "list", "--all"],
+        0,
+        |v| {
+            no_error(v)?;
+            match events_of(v, &id, "sepa_return") {
+                1 => Ok("one sepa_return".into()),
+                n => Err(format!("{n} sepa_return events for {id}")),
+            }
+        },
+    )
+    .await;
+    let mut stale = provider_event("refund", &id, None);
+    stale["created_at"] = json!(azinit::util::now() - 8 * 86_400);
+    let old = webhook_post(&http, &base, &stale, secret.as_deref()).await;
+    s.run("a signed webhook from outside the replay window is refused", || async {
+        match old? {
+            (400, v) if v["error"] == "stale_event" => Ok("400 stale_event".into()),
+            (st, v) => Err(format!("{st} {v}")),
+        }
+    })
+    .await;
 }
 
 /// The first element of the array `list` whose `key` reads `want` (a string, or a number as text).
@@ -1452,6 +1582,7 @@ pub async fn run(dev: &DevView) -> Suite {
     .await;
     json_mode(&mut s, dev).await;
     payments_and_authority(&mut s, dev).await;
+    webhook_signatures(&mut s, dev).await;
     keys_and_tokens(&mut s, dev).await;
     check(&mut s, "--version", &["--version"], 0, "azctl").await;
     s
