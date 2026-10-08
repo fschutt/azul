@@ -873,6 +873,8 @@ pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
         .arg(dir.join("admin.jwt"))
         .arg("--token-master")
         .arg(dir.join("token-master"))
+        .arg("--base-url")
+        .arg(&dev.token_url)
         .arg("--dev");
     spawn(dir, "token", cmd).map(|_| ())
 }

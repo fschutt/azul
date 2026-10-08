@@ -78,6 +78,18 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 master_set = true;
                 i += 1;
             }
+            "--base-url" => {
+                o.base_url = Some(next()?);
+                i += 1;
+            }
+            "--issuer-year" => {
+                let v = next()?;
+                o.issuer_year = Some(
+                    v.parse()
+                        .map_err(|_| anyhow::anyhow!("--issuer-year: not a year: {v}"))?,
+                );
+                i += 1;
+            }
             "--dev" => o.dev = true,
             "--long-lived" => o.long_lived = true,
             other => anyhow::bail!("unknown argument {other}"),
@@ -89,10 +101,13 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
     Ok(o)
 }
 
-/// The public base URL the server writes into `pay_url` and a drive's `account_url`.
+/// The public base URL the server writes into `pay_url` and a drive's `account_url`: `--base-url`,
+/// else the one `token.json` keeps, else where the server listens. No trailing slash.
 fn base_url(flag: Option<&str>, saved: &str, listen: &str) -> String {
-    let _ = (flag, listen);
-    saved.to_string()
+    let pick = |v: &str| Some(v.trim().trim_end_matches('/').to_string()).filter(|v| !v.is_empty());
+    flag.and_then(pick)
+        .or_else(|| pick(saved))
+        .unwrap_or_else(|| format!("http://{}", listen.trim()))
 }
 
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {

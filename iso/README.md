@@ -66,7 +66,9 @@ curl -s -X POST 127.0.0.1:8081/v1/drives -H 'content-type: application/json' -d 
 
 The answer carries `drive` (for `drives.json`), `credentials` (for the keyring), `failover`, `nodes` and the
 `drive_token`. `azctl token --long-lived` returns a long-lived key with `{"type":"keyring"}` instead, for
-today's AzDrive (§10.1).
+today's AzDrive (§10.1). `--base-url <url>` is the address clients reach the server at (`pay_url`, a
+drive's `account_url`; default `http://<--listen>`, which `dev up` passes), `--issuer-year <yyyy>` the year
+of new issuer keys - the Worker's `BASE_URL` and `ISSUER_YEAR` vars.
 
 ## The CLI
 
