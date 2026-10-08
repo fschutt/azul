@@ -13,9 +13,14 @@ pub struct NodeToml {
     /// Dev builds only (cargo feature `dev`): overrides the compiled-in control URL (§10).
     #[serde(default)]
     pub control_url: Option<String>,
-    /// SHA-256 (hex) of the admin bearer token (§7.2).
+    /// SHA-256 (hex) of the admin bearer token (§7.2). Changed only through `POST /admin/admin-token`
+    /// with the current token, never through Turso.
     #[serde(default)]
     pub admin_token_sha256: Option<String>,
+    /// The token-master generations this node trusts from the start (§4.9 "Generations"):
+    /// `g<N>:<base64 Ed25519 public key>`. Empty: the node pins what it first sees.
+    #[serde(default)]
+    pub master_keys: Vec<String>,
     #[serde(default)]
     pub net: Vec<Net>,
     #[serde(default)]
@@ -123,6 +128,10 @@ pub struct Dev {
     /// interval + DNS TTL; 2 s in dev).
     #[serde(default)]
     pub drain_secs: Option<u64>,
+    /// How long a superseded token-master generation keeps working after the next one's activation
+    /// (default 13 h, §4.9); the tests shorten it. Release builds never go below 13 h.
+    #[serde(default)]
+    pub generation_overlap_secs: Option<i64>,
 }
 
 /// The NTP servers `init` asks when `node.toml` names none: Hetzner's, then the public pool.
@@ -165,6 +174,14 @@ impl NodeToml {
     }
 }
 
+/// `text` (a node.toml) with its top-level `key` set to `value`. Every other key - one
+/// [`NodeToml`] knows or one a newer release wrote - is kept, and the result must still parse as a
+/// [`NodeToml`]: the two keys that change at runtime (`admin_token_sha256`, `master_keys`, §4.8) are
+/// written through this.
+pub fn set_key(text: &str, key: &str, value: toml::Value) -> Result<String, String> {
+    todo!("set_key({}, {key}, {value:?})", text.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +194,7 @@ mod tests {
             control_token: "eyJ".into(),
             control_url: Some("libsql://127.0.0.1:8080?tls=0".into()),
             admin_token_sha256: None,
+            master_keys: vec!["g0:AAAA".into()],
             net: vec![Net {
                 iface: "eth0".into(),
                 dhcp: true,
@@ -200,9 +218,63 @@ mod tests {
         assert_eq!(back.ports.s3, 9000);
         assert_eq!(back.iroh, n.iroh);
         assert!(!back.iroh.n0_lookup());
+        assert_eq!(back.master_keys, vec!["g0:AAAA".to_string()]);
+        assert_eq!(back.dev.generation_overlap_secs, None);
         // a node.toml from before the section: n0's defaults
         let old = s.split("[iroh]").next().unwrap();
         assert_eq!(NodeToml::parse(old).unwrap().iroh, Iroh::default());
+    }
+
+    #[test]
+    fn set_key_changes_one_key_and_keeps_every_other_one() {
+        let n = NodeToml {
+            node_id: 7,
+            seed: Seed::generate(),
+            control_token: "eyJ".into(),
+            control_url: None,
+            admin_token_sha256: Some("aa".repeat(32)),
+            master_keys: vec![],
+            net: vec![Net {
+                iface: "eth0".into(),
+                addr: vec!["203.0.113.10/32".into()],
+                gateway4: Some("203.0.113.1".into()),
+                ..Default::default()
+            }],
+            dns: vec!["185.12.64.1".into()],
+            ntp: vec![],
+            ports: Ports::default(),
+            data_dirs: vec![],
+            bind: None,
+            dev: Dev {
+                generation_overlap_secs: Some(20),
+                ..Default::default()
+            },
+            iroh: Iroh::default(),
+        };
+        // a key from a newer release this one does not know
+        let text = format!("future_knob = 3\n{}", n.to_toml());
+        let out = set_key(
+            &text,
+            "admin_token_sha256",
+            toml::Value::String("bb".repeat(32)),
+        )
+        .unwrap();
+        let back = NodeToml::parse(&out).unwrap();
+        assert_eq!(back.admin_token_sha256, Some("bb".repeat(32)));
+        assert_eq!((back.node_id, back.seed.0), (7, n.seed.0));
+        assert_eq!(back.control_token, "eyJ");
+        assert_eq!(back.net[0].gateway4.as_deref(), Some("203.0.113.1"));
+        assert_eq!(back.dev.generation_overlap_secs, Some(20));
+        assert!(out.contains("future_knob"), "unknown keys stay: {out}");
+        let anchors = toml::Value::Array(vec![toml::Value::String("g1:AAAA".into())]);
+        let out = set_key(&out, "master_keys", anchors).unwrap();
+        let keys = NodeToml::parse(&out).unwrap().master_keys;
+        assert_eq!(keys, vec!["g1:AAAA".to_string()]);
+        let one = toml::Value::Integer(1);
+        assert!(set_key("not = [toml", "x", one).is_err());
+        let word = toml::Value::String("one".into());
+        let broken = set_key(&out, "node_id", word);
+        assert!(broken.is_err(), "the result must still be a node.toml");
     }
 
     #[test]

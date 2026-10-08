@@ -344,6 +344,7 @@ impl Control {
                 sealed: r.str("sealed"),
                 not_before: r.i64("not_before"),
                 not_after: r.i64("not_after"),
+                sig: r.opt_str("sig"),
             })
             .collect();
         snap.buckets = results[4].iter().map(row_bucket).collect();
@@ -372,6 +373,7 @@ impl Control {
                 created_at: r.i64("created_at"),
                 expires_at: r.i64("expires_at"),
                 revoked_at: r.opt_i64("revoked_at"),
+                sig: r.opt_str("sig"),
             })
             .collect();
         snap.link_blocks = results[7]
