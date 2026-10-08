@@ -201,16 +201,24 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     }
 }
 
-/// `azctl token keys [--file KEYS.json] [--year YYYY]`: the blind-RSA issuer keys of every tier for the
-/// Worker's `ISSUER_KEYS` secret (`{"<tier>/<year>": "<PEM>"}`), printed as JSON. A Worker cannot keep a
-/// key it generates (no disk, and every isolate would mint its own), so they are made here: `--file`
-/// keeps them (created, or extended with the missing tiers and years), and the previous years' keys stay
-/// in it for the tokens they signed. The year defaults to the current UTC year.
+/// `azctl token keys [--file KEYS.json] [--year YYYY] [--json]`: the blind-RSA issuer keys of every
+/// tier for the Worker's `ISSUER_KEYS` secret (`{"<tier>/<year>": "<PEM>"}`), printed as JSON. A Worker
+/// cannot keep a key it generates (no disk, and every isolate would mint its own), so they are made
+/// here: `--file` keeps them (created, or extended with the missing tiers and years), and the previous
+/// years' keys stay in it for the tokens they signed. The year defaults to the current UTC year. With
+/// `--json` (iso/docs/AZCTL-JSON.md) the document names the keys and which are new, never a private
+/// key: those stay in the file.
 fn keys(args: &[String]) -> anyhow::Result<i32> {
     let mut file = None;
     let mut year = azlin_proto::time::civil_from_days(azinit::util::now().div_euclid(86_400)).0;
+    let mut json = false;
     let mut i = 0;
     while i < args.len() {
+        if args[i] == "--json" {
+            json = true;
+            i += 1;
+            continue;
+        }
         let value = args
             .get(i + 1)
             .ok_or_else(|| anyhow::anyhow!("{} needs a value", args[i]));
@@ -225,23 +233,50 @@ fn keys(args: &[String]) -> anyhow::Result<i32> {
         Some(f) if f.exists() => serde_json::from_slice(&std::fs::read(f)?)?,
         _ => Default::default(),
     };
+    let mut new = Vec::new();
     for tier in azlin_token::tiers::TIERS.iter() {
         let id = format!("{}/{year}", tier.id);
         if keys.contains_key(&id) {
             continue;
         }
         let issuer = azlin_token::blind::Issuer::generate().map_err(|e| anyhow::anyhow!("{e}"))?;
-        keys.insert(id, issuer.to_pem().map_err(|e| anyhow::anyhow!("{e}"))?);
+        keys.insert(id.clone(), issuer.to_pem().map_err(|e| anyhow::anyhow!("{e}"))?);
+        new.push(id);
     }
-    let json = serde_json::to_string(&keys)?;
+    let text = serde_json::to_string(&keys)?;
     if let Some(f) = &file {
         if let Some(dir) = f.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(f, &json)?;
+        std::fs::write(f, &text)?;
     }
-    println!("{json}");
+    if json {
+        let doc = keys_document(&keys, &new, file.as_deref(), year);
+        println!(
+            "{}",
+            crate::ctl::out::envelope(&doc, Some("token keys"), None, azinit::util::now())?
+        );
+    } else {
+        println!("{text}");
+    }
     Ok(0)
+}
+
+/// The `--json` document of `token keys`: the key ids and which of them are new, never a key.
+fn keys_document(
+    keys: &std::collections::BTreeMap<String, String>,
+    new: &[String],
+    file: Option<&std::path::Path>,
+    year: i64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "file": file.map(|f| f.display().to_string()),
+        "year": year,
+        "keys": keys
+            .keys()
+            .map(|id| serde_json::json!({"id": id, "new": new.contains(id)}))
+            .collect::<Vec<_>>(),
+    })
 }
 
 #[cfg(test)]
@@ -285,5 +320,32 @@ mod tests {
         let o = parse(&args(&["--issuer-year", "2027"])).expect("parses");
         assert_eq!(o.issuer_year, Some(2027));
         assert!(parse(&args(&["--issuer-year", "next"])).is_err());
+    }
+
+    #[test]
+    fn the_keys_document_names_the_keys_and_never_holds_a_private_one() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let f = dir.path().join("keys.json");
+        let args: Vec<String> = [
+            "--file",
+            f.to_str().expect("utf-8"),
+            "--year",
+            "2031",
+            "--json",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(keys(&args).expect("keys"), 0);
+        let stored: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&std::fs::read_to_string(&f).expect("file")).expect("JSON");
+        assert!(
+            stored.values().all(|pem| pem.contains("PRIVATE KEY")),
+            "the file keeps the keys"
+        );
+        let new: Vec<String> = stored.keys().cloned().collect();
+        let doc = keys_document(&stored, &new, Some(f.as_path()), 2031).to_string();
+        assert!(!doc.contains("PRIVATE KEY"), "{doc}");
+        assert!(doc.contains("/2031") && doc.contains("\"new\":true"), "{doc}");
     }
 }
