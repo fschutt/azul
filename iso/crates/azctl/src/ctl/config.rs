@@ -64,6 +64,23 @@ pub struct EnvConfig {
     /// The nodes' admin port (9100 in production, §7.1).
     #[serde(default)]
     pub admin_port: Option<u16>,
+    /// The resolvers `node provision` writes into node.toml ([`EnvConfig::node_dns`]).
+    #[serde(default)]
+    pub dns: Vec<String>,
+    /// The NTP servers `node provision` writes into node.toml (none: the node's defaults,
+    /// `azlin_proto::node_toml::DEFAULT_NTP`; `off`: none).
+    #[serde(default)]
+    pub ntp: Vec<String>,
+}
+
+/// The resolvers of Hetzner's network: what a provisioned node asks unless `dns` says otherwise.
+pub const HETZNER_DNS: [&str; 2] = ["185.12.64.1", "185.12.64.2"];
+
+impl EnvConfig {
+    /// The resolvers for a provisioned node's node.toml.
+    pub fn node_dns(&self) -> Vec<String> {
+        HETZNER_DNS.iter().map(|s| s.to_string()).collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -355,6 +372,29 @@ mod tests {
         assert_eq!(
             domain_from(None, cfg.env_config("trial").domain.as_deref(), "trial"),
             "s3.example.test"
+        );
+    }
+
+    #[test]
+    fn a_provisioned_node_asks_the_resolvers_and_ntp_servers_its_environment_names() {
+        let mut cfg = CtlConfig::default();
+        cfg.set("envs.trial.dns", "1.1.1.1, 9.9.9.9").unwrap();
+        cfg.set("envs.trial.ntp", "time.cloudflare.com").unwrap();
+        let e = cfg.env_config("trial");
+        assert_eq!(
+            e.node_dns(),
+            vec!["1.1.1.1".to_string(), "9.9.9.9".to_string()]
+        );
+        assert_eq!(e.ntp, vec!["time.cloudflare.com".to_string()]);
+        assert_eq!(
+            EnvConfig::default().node_dns(),
+            HETZNER_DNS.map(String::from).to_vec(),
+            "Hetzner's resolvers unless the environment names others"
+        );
+        cfg.set("envs.trial.ntp", "").unwrap();
+        assert!(
+            cfg.env_config("trial").ntp.is_empty(),
+            "empty: the node's defaults"
         );
     }
 }
