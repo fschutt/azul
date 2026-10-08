@@ -27,6 +27,7 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("nodes", "target", "text"),
     ("block_secrets", "sig", "text"),
     ("access_keys", "sig", "text"),
+    ("checkouts", "claim_key", "text"),
 ];
 
 /// A `master_generations` row, written or replaced (§4.9).
@@ -101,6 +102,10 @@ impl Ctl {
                 )
                 .await?;
             added += 1;
+        }
+        // CLAIM CONTRACT v1: the handoff from before held plaintext drive tokens; it is dropped
+        if azlin_token::payments::migrate_handoff(&self.client).await? {
+            say!("signup_handoff: dropped its plaintext table from before CLAIM CONTRACT v1");
         }
         Ok(added)
     }

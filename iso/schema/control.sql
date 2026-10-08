@@ -171,7 +171,11 @@ create table if not exists checkouts (         -- payment side: §18.2 fields on
   amount_cents integer not null, vat_country text, vat_rate_permille integer,
   status text not null default 'pending',                  -- pending | approved | declined | reversed
   created_at integer not null, approved_at integer, tokens_issued integer not null default 0,
-  provider_ref text, mandate_ref text, business_vat_id text);
+  provider_ref text, mandate_ref text, business_vat_id text,
+  claim_key text);                                         -- CLAIM CONTRACT v1: the app's X25519 key, until approval
+create table if not exists signup_handoff (    -- CLAIM CONTRACT v1: the signup sealed to the claim key, nothing else
+  checkout_id text primary key, sealed text not null,
+  day integer not null);                                   -- unix seconds / 86400 (retention only: 30 days)
 create table if not exists period_tokens (     -- redeemed blind tokens (D37): the nonce hash and the tier, nothing else
   nonce_hash text primary key, tier text not null);
 create table if not exists issuer_keys (       -- one blind-RSA issuer key per tier and year (public half here)

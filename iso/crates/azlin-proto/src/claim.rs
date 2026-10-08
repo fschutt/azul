@@ -14,6 +14,10 @@
 //! sealed  = standard padded base64(eph_pk[32] || nonce[12] || ct)
 //! ```
 
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use x25519_dalek_v2::{x25519, X25519_BASEPOINT_BYTES};
+
 /// HKDF's `info` of the claim seal.
 pub const INFO: &[u8] = b"azlin-claim-v1";
 
@@ -38,14 +42,24 @@ pub enum ClaimError {
     Open,
 }
 
+/// A fixed scalar for the low-order test of a claim key: X25519 maps a small-order point to zero
+/// under every clamped scalar, and a point of large order to zero under none but multiples of the
+/// group order (this one is not).
+const PROBE: [u8; KEY_LEN] = [0x5a; KEY_LEN];
+
 /// The 32 bytes of a claim key: standard base64 (padding optional), never a low-order point.
-pub fn parse_key(_b64: &str) -> Result<[u8; KEY_LEN], ClaimError> {
-    Err(ClaimError::BadKey)
+pub fn parse_key(b64: &str) -> Result<[u8; KEY_LEN], ClaimError> {
+    let raw = crate::b64_decode(b64.trim()).ok_or(ClaimError::BadKey)?;
+    let key: [u8; KEY_LEN] = raw.try_into().map_err(|_| ClaimError::BadKey)?;
+    if x25519(PROBE, key) == [0u8; KEY_LEN] {
+        return Err(ClaimError::WeakKey);
+    }
+    Ok(key)
 }
 
 /// The public half of a claim secret (the app side and the tests).
-pub fn public_key(_secret: &[u8; KEY_LEN]) -> [u8; KEY_LEN] {
-    [0; KEY_LEN]
+pub fn public_key(secret: &[u8; KEY_LEN]) -> [u8; KEY_LEN] {
+    x25519(*secret, X25519_BASEPOINT_BYTES)
 }
 
 /// A fresh claim key pair `(secret, public)` (the app side and the tests).
@@ -71,23 +85,72 @@ pub fn seal(
 
 /// [`seal`] with a given ephemeral secret and nonce.
 fn seal_with(
-    _eph: [u8; KEY_LEN],
-    _nonce: [u8; NONCE_LEN],
-    _claim_pk: &[u8; KEY_LEN],
-    _checkout_id: &str,
-    _signup: &[u8],
+    eph: [u8; KEY_LEN],
+    nonce: [u8; NONCE_LEN],
+    claim_pk: &[u8; KEY_LEN],
+    checkout_id: &str,
+    signup: &[u8],
 ) -> Result<String, ClaimError> {
-    Err(ClaimError::BadKey)
+    let shared = x25519(eph, *claim_pk);
+    if shared == [0u8; KEY_LEN] {
+        return Err(ClaimError::WeakKey);
+    }
+    let eph_pk = x25519(eph, X25519_BASEPOINT_BYTES);
+    let payload = Payload {
+        msg: signup,
+        aad: checkout_id.as_bytes(),
+    };
+    let ct = cipher(&shared, &eph_pk, claim_pk)
+        .encrypt(Nonce::from_slice(&nonce), payload)
+        .map_err(|_| ClaimError::Malformed)?;
+    let mut out = Vec::with_capacity(KEY_LEN + NONCE_LEN + ct.len());
+    out.extend_from_slice(&eph_pk);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ct);
+    Ok(crate::b64(&out))
+}
+
+/// The AEAD of one seal: its key is HKDF-SHA256(ikm = shared, salt = eph_pk || claim_pk, info =
+/// [`INFO`]).
+fn cipher(
+    shared: &[u8; KEY_LEN],
+    eph_pk: &[u8; KEY_LEN],
+    claim_pk: &[u8; KEY_LEN],
+) -> ChaCha20Poly1305 {
+    let mut salt = [0u8; 2 * KEY_LEN];
+    salt[..KEY_LEN].copy_from_slice(eph_pk);
+    salt[KEY_LEN..].copy_from_slice(claim_pk);
+    let hk = hkdf::Hkdf::<sha2_v010::Sha256>::new(Some(&salt), shared);
+    let mut key = [0u8; KEY_LEN];
+    hk.expand(INFO, &mut key).expect("32 bytes is a valid HKDF-SHA256 output");
+    ChaCha20Poly1305::new(Key::from_slice(&key))
 }
 
 /// Opens what [`seal`] made: the signup JSON's bytes, if `claim_secret` is the key the checkout
 /// was created with and `checkout_id` is that checkout.
 pub fn open(
-    _claim_secret: &[u8; KEY_LEN],
-    _checkout_id: &str,
-    _sealed: &str,
+    claim_secret: &[u8; KEY_LEN],
+    checkout_id: &str,
+    sealed: &str,
 ) -> Result<Vec<u8>, ClaimError> {
-    Err(ClaimError::Open)
+    let raw = crate::b64_decode(sealed.trim()).ok_or(ClaimError::Malformed)?;
+    if raw.len() < KEY_LEN + NONCE_LEN + TAG_LEN {
+        return Err(ClaimError::Malformed);
+    }
+    let (eph_pk, rest) = raw.split_at(KEY_LEN);
+    let (nonce, ct) = rest.split_at(NONCE_LEN);
+    let eph_pk: [u8; KEY_LEN] = eph_pk.try_into().map_err(|_| ClaimError::Malformed)?;
+    let shared = x25519(*claim_secret, eph_pk);
+    if shared == [0u8; KEY_LEN] {
+        return Err(ClaimError::Open);
+    }
+    let payload = Payload {
+        msg: ct,
+        aad: checkout_id.as_bytes(),
+    };
+    cipher(&shared, &eph_pk, &public_key(claim_secret))
+        .decrypt(Nonce::from_slice(nonce), payload)
+        .map_err(|_| ClaimError::Open)
 }
 
 #[cfg(test)]
@@ -138,9 +201,6 @@ mod tests {
 
     #[test]
     fn the_seal_follows_the_contract_byte_for_byte() {
-        use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-        use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-
         let (secret, claim_pk) = generate();
         let eph = [7u8; KEY_LEN];
         let nonce = [9u8; NONCE_LEN];

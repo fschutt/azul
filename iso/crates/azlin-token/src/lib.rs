@@ -272,11 +272,19 @@ impl<H: HttpPost> Service<H> {
         self.db
             .apply_schema(SCHEMA_SQL)
             .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // the plaintext handoff from before CLAIM CONTRACT v1 goes (payments::migrate_handoff)
+        if payments::migrate_handoff(&self.db)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            log_err("signup_handoff: dropped the table from before CLAIM CONTRACT v1");
+        }
+        Ok(())
     }
 
-    /// Periodic work: delayed checkout approvals, recovery-key lockdowns past 48 h.
+    /// Periodic work: delayed checkout approvals, recovery-key lockdowns past 48 h, sealed signups
+    /// past their 30 days.
     pub async fn tick(&self, now: i64) {
         let due: Vec<String> = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -302,6 +310,7 @@ impl<H: HttpPost> Service<H> {
         if let Err(e) = drives::finish_pending_lockdowns(self, now).await {
             log_err(&format!("lockdowns: {}", String::from_utf8_lossy(&e.body)));
         }
+        payments::purge_handoffs(self, now).await;
     }
 
     /// Signup rate limit per client IP (S1): 20 per 10 minutes.

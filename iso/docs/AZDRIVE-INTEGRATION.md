@@ -128,3 +128,46 @@ outbound UDP, or use HTTPS.
 
 The image binaries are built with the `iroh` feature from now on (`azctl build --image-binaries`,
 `iso.yml`); the first boot on hardware should record the binary size and the idle CPU of the iroh endpoint.
+
+## 4. Paying for a drive: the claim (CLAIM CONTRACT v1, 2026-10-08)
+
+A paid drive is handed to the app that paid for it, and to nothing else. The token server never keeps
+the drive token in plaintext, and nothing it stores names the drive next to the checkout (D37).
+
+1. **The claim key.** For every checkout the app makes a fresh X25519 key pair and keeps the secret
+   until the drive is saved (with the checkout id, in the keyring or the app's own state: the user may
+   close the app and come back). `POST /v1/checkout` carries the public half:
+   `{"tier", "method", "months", "claim_key": "<standard padded base64 of 32 bytes>"}`. Without it, or
+   with a malformed or low-order key, the answer is `400 {"error": "claim_key_required", "message"}`.
+2. **The seal.** On approval the server builds the signup response (exactly the old `signup` field:
+   `drive`, `credentials`, `failover`, `nodes`, `quota_bytes`, `read_only`, `period_until`,
+   `drive_token`, `tier`) and seals its JSON bytes to the claim key:
+   ```text
+   eph     = a fresh X25519 secret
+   shared  = X25519(eph, claim_pk)
+   key     = HKDF-SHA256(ikm = shared, salt = eph_pk || claim_pk, info = "azlin-claim-v1"), 32 bytes
+   nonce   = 12 random bytes
+   ct      = ChaCha20Poly1305(key, nonce, plaintext = the signup JSON, aad = the checkout id)
+   sealed  = standard padded base64(eph_pk[32] || nonce[12] || ct)
+   ```
+   It stores only `signup_handoff(checkout_id, sealed, day)`; the day is retention only.
+3. **The poll.** `GET /v1/checkout/{id}` answers `pending`, `declined`, `reversed`, or `approved`
+   with `"sealed_signup": "<sealed>"`. The plaintext `signup` field is gone. The row is not deleted
+   on read: polling again (after a crash, or days later with the app closed meanwhile) returns the
+   same sealed text until it is purged 30 days after its day. `azlin_proto::claim::open(secret,
+   checkout_id, sealed)` opens it (Rust); any X25519 + HKDF-SHA256 + ChaCha20Poly1305 implementation
+   does too (the crates are x25519-dalek 2.0.1, hkdf 0.12.4, sha2 0.10.9, chacha20poly1305 0.10.1).
+
+What the app must know besides the format:
+
+- **Save before the first refresh.** The sealed signup holds the family's FIRST drive token. Once the
+  app has used it (`POST /v1/drives/{id}/credentials` rotates it), a later poll still returns the
+  first one, and using that again is a reuse: the whole family is revoked (`token_reuse`). So: open,
+  save `drive` + `drive_token` + `credentials`, then refresh; on a restart after the refresh, use the
+  saved token, never the polled one.
+- **The first credentials are issued for a coarse window** (D37, see REVIEW-2026-10.md F3): they may
+  expire sooner than 12 h after the poll. Refresh when `expires_at` is past or near, as at any time.
+- **Approved without `sealed_signup`** means the handoff is gone (purged after 30 days, or a checkout
+  from before this contract): the app cannot get that drive; say so and offer support.
+- **Keep the claim secret until the drive is saved, then delete it.** Whoever holds it and the
+  checkout id can open the signup within the 30 days; the server cannot.

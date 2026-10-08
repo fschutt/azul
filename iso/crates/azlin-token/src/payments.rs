@@ -6,11 +6,21 @@
 //! bank transfer approves after 5 s; vouchers `AZLIN-TEST-1M` / `AZLIN-TEST-EUR10`; a "fail the next
 //! debit" switch tests the read-only path.
 
-use azlin_proto::hrana::{HttpPost, Stmt};
-use azlin_proto::{args, voucher};
+use azlin_proto::hrana::{Client, HranaError, HttpPost, Stmt};
+use azlin_proto::{args, claim, voucher};
 use serde_json::json;
 
-use crate::{db_err, drives, tiers, ApiResult, Request, Response, Service};
+use crate::{db_err, drives, log_err, tiers, ApiResult, Request, Response, Service};
+
+/// How long a sealed signup stays for its app to fetch (CLAIM CONTRACT v1): it is not deleted on
+/// read, so an app that crashed before it saved the drive gets it again; purged this many days
+/// after its `day`.
+pub const HANDOFF_KEPT_DAYS: i64 = 30;
+
+/// The handoff of CLAIM CONTRACT v1: only the sealed signup, keyed by the checkout, and the day
+/// (retention only). No drive id, no drive token, no exact time.
+const HANDOFF_TABLE: &str = "create table if not exists signup_handoff(\
+    checkout_id text primary key, sealed text not null, day integer not null)";
 
 /// The action a stopped mandate's events carry (§18.2: "a repeat: stop issuing tokens to that
 /// mandate"); the token server refuses period tokens for every checkout of that mandate.
@@ -137,6 +147,13 @@ pub fn iban_ok(iban: &str) -> bool {
 
 pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
     let body = req.json();
+    // CLAIM CONTRACT v1: the app's X25519 key for this checkout; the signup is sealed to it
+    let claim_key = body
+        .get("claim_key")
+        .and_then(|k| k.as_str())
+        .ok_or(claim::ClaimError::BadKey)
+        .and_then(claim::parse_key)
+        .map_err(|e| Response::error(400, "claim_key_required", e.to_string()))?;
     let tier = tiers::find(body.get("tier").and_then(|t| t.as_str()).unwrap_or(""))
         .ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
     let method = body
@@ -182,13 +199,27 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         .map(String::from);
     let amount = tiers::price_cents(&tier, months);
     let id = azlin_proto::random_id("ck_");
-    svc.db
-        .execute(
-            "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id) values(?,?,?,?,?,?,?,'pending',?,?)",
-            args![id.clone(), tier.id, method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), now, business_vat],
-        )
-        .await
-        .map_err(db_err)?;
+    let insert = Stmt::new(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key) values(?,?,?,?,?,?,?,'pending',?,?,?)",
+        args![id.clone(), tier.id, method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), now, business_vat, azlin_proto::b64(&claim_key)],
+    );
+    match svc.db.execute(&insert.sql, insert.args.clone()).await {
+        Ok(_) => {}
+        // a database `schema apply` has not reached yet: the column, then once more
+        Err(HranaError::Stmt(msg, _)) if msg.contains("claim_key") => {
+            let add = "alter table checkouts add column claim_key text";
+            if let Err(e) = svc.db.execute(add, vec![]).await {
+                if !e.to_string().contains("duplicate column") {
+                    return Err(db_err(e));
+                }
+            }
+            svc.db
+                .execute(&insert.sql, insert.args)
+                .await
+                .map_err(db_err)?;
+        }
+        Err(e) => return Err(db_err(e)),
+    }
     let cfg = svc.config();
     let pay_url = format!("{}/v1/pay/{id}", cfg.base_url.trim_end_matches('/'));
     Ok(Response::json(
@@ -351,8 +382,9 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
     }
 }
 
-/// Approval: creates the drive and records the payment event. The drive is created at approval; the
-/// first debit comes after the free month (§13.4). Idempotent.
+/// Approval: creates the drive, seals its signup to the checkout's claim key and records the
+/// payment event; the first debit comes after the free month (§13.4). Idempotent: a second
+/// approval of a checkout changes nothing (the handoff's key admits one).
 pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Result<(), Response> {
     let r = svc
         .db
@@ -365,45 +397,113 @@ pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Resul
     if row.str("status") != "pending" {
         return Ok(());
     }
-    svc.db
-        .execute_many(&[
-            Stmt::new("update checkouts set status = 'approved', approved_at = ? where id = ?", args![now, id]),
-            Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![now, id, row.i64("amount_cents"), row.opt_str("vat_country")]),
-        ])
-        .await
-        .map_err(db_err)?;
-    // The drive side: created without any link to the checkout (D37); the app learns about it only
-    // through the checkout poll it started, which is the one unavoidable link, and it is not stored.
+    let paid = [
+        Stmt::new("update checkouts set status = 'approved', approved_at = ? where id = ?", args![now, id]),
+        Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![now, id, row.i64("amount_cents"), row.opt_str("vat_country")]),
+    ];
+    let claim_key = row
+        .opt_str("claim_key")
+        .and_then(|k| claim::parse_key(&k).ok());
+    let Some(claim_key) = claim_key else {
+        // a checkout from before CLAIM CONTRACT v1: no key to seal a drive to, so none is made
+        log_err("approve: a checkout without a claim key is approved without a drive");
+        svc.db.transaction(&paid).await.map_err(db_err)?;
+        return Ok(());
+    };
+    // The drive side: created without any link to the checkout (D37). The app learns about it
+    // only by opening the sealed signup with the key it made for this checkout; the plaintext
+    // never rests anywhere.
     let (drive, token) = drives::create_drive(svc, &row.str("tier"), false, 0, None, now).await?;
-    let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-    drop(st);
-    stash_signup(svc, id, &drive.id, &token, now).await
+    let signup =
+        drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, now).await?;
+    let plain = serde_json::to_vec(&signup).expect("json");
+    let sealed = claim::seal(&claim_key, id, &plain)
+        .map_err(|e| Response::error(500, "internal", e.to_string()))?;
+    let day = now.div_euclid(86_400);
+    let mut stmts = vec![Stmt::new(
+        "insert into signup_handoff(checkout_id, sealed, day) values(?,?,?)",
+        args![id, sealed, day],
+    )];
+    stmts.extend(paid);
+    stmts.push(Stmt::new(
+        "update checkouts set claim_key = null where id = ?",
+        args![id],
+    ));
+    let mut done = svc.db.transaction(&stmts).await;
+    if let Err(HranaError::Stmt(msg, _)) = &done {
+        if old_handoff(msg) && !msg.contains("UNIQUE") {
+            migrate_handoff(&svc.db).await.map_err(db_err)?;
+            done = svc.db.transaction(&stmts).await;
+        }
+    }
+    match done {
+        Ok(_) => Ok(()),
+        // another approval of this checkout came first (its handoff row exists): this one's drive
+        // stays unused, and nothing about it is logged next to the checkout
+        Err(HranaError::Stmt(msg, _)) if msg.contains("UNIQUE") => {
+            log_err("approve: a second approval of one checkout; the first one stands");
+            Ok(())
+        }
+        Err(e) => Err(db_err(e)),
+    }
 }
 
-/// The signup result is handed to the polling app once, through a short-lived in-memory handoff table
-/// (never joined with checkouts afterwards; evicted after 14 days with the logs).
-async fn stash_signup<H: HttpPost>(
+/// A statement failed because `signup_handoff` is missing or still has its shape from before
+/// CLAIM CONTRACT v1.
+fn old_handoff(msg: &str) -> bool {
+    msg.contains("signup_handoff") || msg.contains("no such column")
+}
+
+/// Makes `signup_handoff` the table of CLAIM CONTRACT v1. The table from before held the drive id
+/// and the PLAINTEXT drive token next to the checkout id (a stored payer-drive link, and a leaked
+/// Turso token stole the drive): it is dropped, not migrated, since none of its drives can be
+/// handed over sealed. `true` when it dropped one. Run by `schema apply`, the native server's start
+/// and lazily by the Worker.
+pub async fn migrate_handoff<H: HttpPost>(db: &Client<H>) -> Result<bool, HranaError> {
+    let cols = db.query("pragma table_info(signup_handoff)", vec![]).await?;
+    let old = cols.iter().any(|c| c.str("name") == "token");
+    let mut stmts = Vec::new();
+    if old {
+        stmts.push(Stmt::new("drop table signup_handoff", vec![]));
+    }
+    stmts.push(Stmt::new(HANDOFF_TABLE, vec![]));
+    db.execute_many(&stmts).await?;
+    Ok(old)
+}
+
+/// Purges the sealed signups older than [`HANDOFF_KEPT_DAYS`] (from `tick`).
+pub async fn purge_handoffs<H: HttpPost>(svc: &Service<H>, now: i64) {
+    let day = now.div_euclid(86_400);
+    let sql = "delete from signup_handoff where day < ?";
+    match svc.db.execute(sql, args![day - HANDOFF_KEPT_DAYS]).await {
+        Ok(_) => {}
+        Err(HranaError::Stmt(msg, _)) if old_handoff(&msg) => {
+            if let Err(e) = migrate_handoff(&svc.db).await {
+                log_err(&format!("signup_handoff: {e}"));
+            }
+        }
+        Err(e) => log_err(&format!("signup_handoff purge: {e}")),
+    }
+}
+
+/// The sealed signup of an approved checkout, if its handoff row is still there.
+async fn sealed_signup<H: HttpPost>(
     svc: &Service<H>,
-    checkout: &str,
-    drive: &str,
-    token: &str,
-    now: i64,
-) -> Result<(), Response> {
-    svc.db
-        .execute("create table if not exists signup_handoff(checkout_id text primary key, drive text not null, token text not null, at integer not null)", vec![])
-        .await
-        .map_err(db_err)?;
-    svc.db
-        .execute(
-            "insert or replace into signup_handoff(checkout_id, drive, token, at) values(?,?,?,?)",
-            args![checkout, drive, token, now],
-        )
-        .await
-        .map_err(db_err)?;
-    Ok(())
+    id: &str,
+) -> Result<Option<String>, Response> {
+    let sql = "select sealed from signup_handoff where checkout_id = ?";
+    match svc.db.query(sql, args![id]).await {
+        Ok(rows) => Ok(rows.first().map(|r| r.str("sealed"))),
+        Err(HranaError::Stmt(msg, _)) if old_handoff(&msg) => {
+            migrate_handoff(&svc.db).await.map_err(db_err)?;
+            Ok(None)
+        }
+        Err(e) => Err(db_err(e)),
+    }
 }
 
-/// `GET /v1/checkout/{id}`: pending | approved (+ the signup response once) | declined.
+/// `GET /v1/checkout/{id}`: pending | approved (+ `sealed_signup`, the signup response sealed to the
+/// checkout's claim key, CLAIM CONTRACT v1) | declined | reversed.
 pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiResult {
     svc.tick(now).await;
     let r = svc
@@ -419,41 +519,11 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
         .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
     let status = row.str("status");
     let mut out = json!({"checkout_id": id, "status": status, "tier": row.str("tier"), "months": row.i64("months"), "amount_cents": row.i64("amount_cents")});
+    // the sealed text only; the row stays for the next poll (the app may crash before it saves the
+    // drive) until purge_handoffs removes it
     if status == "approved" {
-        let h = svc
-            .db
-            .query(
-                "select drive, token from signup_handoff where checkout_id = ?",
-                args![id],
-            )
-            .await
-            .unwrap_or_default();
-        if let Some(hr) = h.first() {
-            let drive = drives::load_drive(svc, &hr.str("drive")).await?;
-            let signup = drives::signup_response(
-                svc,
-                &drive,
-                "Azlin Storage",
-                "owner",
-                &hr.str("token"),
-                now,
-            )
-            .await?;
-            svc.db
-                .execute(
-                    "delete from signup_handoff where checkout_id = ?",
-                    args![id],
-                )
-                .await
-                .map_err(db_err)?;
-            svc.db
-                .execute(
-                    "delete from signup_handoff where at < ?",
-                    args![now - 14 * 86_400],
-                )
-                .await
-                .map_err(db_err)?;
-            out["signup"] = signup;
+        if let Some(sealed) = sealed_signup(svc, id).await? {
+            out["sealed_signup"] = json!(sealed);
         }
     }
     Ok(Response::json(200, out))
