@@ -1,6 +1,6 @@
 # azctl command reference
 
-Generated from `azctl --help`, one section per subcommand. Every command also takes `--env trial|live` (the default comes from `azctl config`; the local environment is `dev`) and `--yes` (answer confirmations; scripted tests only). `azctl <command>` and `azctl ctl <command>` are the same.
+Generated from `azctl --help`, one section per subcommand. Every command also takes `--env trial|live` (the default comes from `azctl config`; the local environment is `dev`), `--yes` (answer confirmations; scripted tests only) and `--json` (one JSON document on stdout instead of text: the machine mode the AzCtl GUI drives, specified in [AZCTL-JSON.md](AZCTL-JSON.md)). Every paid or destructive command takes `--dry-run`: it shows the plan and changes nothing. `azctl <command>` and `azctl ctl <command>` are the same.
 
 The node binary has two roles: `azinit` (PID 1 of the image) and `azinit s3d --node-toml <path> [--data-dir <dir>]... [--max-volume-bytes N] [--fast-raft]`; `azctl dev up` starts it for you.
 
@@ -33,6 +33,10 @@ Commands:
   disk         A node's disks at runtime (§7.14): status, evacuate one to pull it, rebalance, pick up a new one
   repair       Repair progress and ETA per node of a block
   capacity     Fill per block vs the 40 / 50 / 85 % thresholds and the date to order the next block
+  connections  Who is connected: drives, members and devices in Turso, each node's open S3 connections, the load balancer's count
+  net          DNS (Turso, the Cloudflare zone, the system resolver), reverse DNS, and per node a ping, a TCP connect, /health and the admin port; every probe timed
+  speed        Upload and download throughput through each block's endpoint (and with --nodes each node)
+  selftest     A test object end to end: put, head, get and blake3, list, delete, gone; every step timed
   reports      Content reports (DSA): list the open ones, decide one
   trace        Find a request id (`<node>-<seq>`) in the node's events and live ring
   watch        The watcher, natively: evaluate the paging rules once (or every --interval seconds)
@@ -53,6 +57,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
   -V, --version    Print version
@@ -67,6 +72,7 @@ azctl init [OPTIONS]
 
 Options:
       --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --non-interactive  Non-interactive: take AZLIN_TURSO_URL / AZLIN_TURSO_TOKEN from the environment
       --yes              Answer yes to confirmations (scripted tests against a test account only)
   -h, --help             Print help
@@ -85,6 +91,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -96,6 +103,7 @@ azctl config show [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -111,6 +119,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -127,6 +136,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -138,6 +148,7 @@ azctl schema apply [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -158,6 +169,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -169,6 +181,7 @@ azctl block create [OPTIONS] --name <NAME> --endpoint <ENDPOINT>
 
 Options:
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
+      --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --name <NAME>          
       --endpoint <ENDPOINT>  
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
@@ -184,6 +197,7 @@ azctl block list [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -198,6 +212,7 @@ azctl block secret-rotate [OPTIONS] --block <BLOCK>
 Options:
       --block <BLOCK>  
       --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
+      --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes            Answer yes to confirmations (scripted tests against a test account only)
   -h, --help           Print help
 ```
@@ -213,6 +228,7 @@ Options:
       --block <BLOCK>            
       --env <ENV>                Environment: trial | live (dev commands use their own `dev` environment)
       --endpoint <ENDPOINT>      
+      --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes                      Answer yes to confirmations (scripted tests against a test account only)
       --bucket <BUCKET>          
       --access-key <ACCESS_KEY>  
@@ -229,6 +245,7 @@ azctl block order [OPTIONS]
 
 Options:
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --type <SERVER_TYPE>     [default: sx65-2]
       --locations <LOCATIONS>  
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
@@ -258,6 +275,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -275,6 +293,7 @@ Arguments:
 Options:
       --cloud <CLOUD>          Create a Hetzner Cloud server of this type (cx32, ccx23, ...) instead of using a Robot server
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --location <LOCATION>    Cloud location for --cloud [default: fsn1]
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
       --block <BLOCK>          
@@ -305,6 +324,7 @@ Arguments:
 Options:
       --cloud <CLOUD>          
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --location <LOCATION>    [default: fsn1]
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
       --site <SITE>            
@@ -332,6 +352,7 @@ Arguments:
 
 Options:
       --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --site <SITE>      
       --target <TARGET>  
       --yes              Answer yes to confirmations (scripted tests against a test account only)
@@ -352,6 +373,7 @@ Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --hard       
       --dry-run    
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -368,6 +390,7 @@ Arguments:
 
 Options:
       --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --ssh-key <SSH_KEY>  
       --dry-run            
       --yes                Answer yes to confirmations (scripted tests against a test account only)
@@ -389,6 +412,7 @@ Options:
       --cancel-old  
       --env <ENV>   Environment: trial | live (dev commands use their own `dev` environment)
       --dry-run     
+      --json        One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes         Answer yes to confirmations (scripted tests against a test account only)
   -h, --help        Print help
 ```
@@ -401,6 +425,7 @@ azctl node add [OPTIONS] --block <BLOCK> --slot <SLOT> --name <NAME> --cluster-a
 Options:
       --block <BLOCK>                
       --env <ENV>                    Environment: trial | live (dev commands use their own `dev` environment)
+      --json                         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --slot <SLOT>                  
       --yes                          Answer yes to confirmations (scripted tests against a test account only)
       --name <NAME>                  
@@ -424,6 +449,7 @@ azctl node list [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -444,6 +470,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -460,6 +487,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --to <TO>    
       --finish     
       --yes        Answer yes to confirmations (scripted tests against a test account only)
@@ -498,6 +526,7 @@ azctl bucket list [OPTIONS]
 Options:
       --block <BLOCK>  
       --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
+      --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes            Answer yes to confirmations (scripted tests against a test account only)
   -h, --help           Print help
 ```
@@ -537,6 +566,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -554,6 +584,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -566,6 +597,7 @@ azctl key create [OPTIONS] --bucket <BUCKET>
 Options:
       --bucket <BUCKET>    
       --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --perms <PERMS>      [default: rw]
       --yes                Answer yes to confirmations (scripted tests against a test account only)
       --expires <EXPIRES>  [default: 365d]
@@ -582,6 +614,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -597,6 +630,7 @@ Options:
       --bucket <BUCKET>  
       --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
       --drive <DRIVE>    [default: d_ctl]
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes              Answer yes to confirmations (scripted tests against a test account only)
       --perms <PERMS>    [default: rw]
   -h, --help             Print help
@@ -617,6 +651,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -662,6 +697,7 @@ azctl dev down [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --wipe       
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
@@ -674,6 +710,7 @@ azctl dev status [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -685,6 +722,7 @@ azctl dev logs [OPTIONS]
 
 Options:
       --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
+      --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --node <NODE>    
       --lines <LINES>  [default: 40]
       --yes            Answer yes to confirmations (scripted tests against a test account only)
@@ -715,6 +753,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -728,6 +767,7 @@ azctl test e2e [OPTIONS]
 
 Options:
       --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --processes    
       --vms          
       --yes          Answer yes to confirmations (scripted tests against a test account only)
@@ -746,6 +786,7 @@ azctl test chaos [OPTIONS]
 
 Options:
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
+      --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --processes            
       --vms                  
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
@@ -776,6 +817,7 @@ azctl test gui [OPTIONS]
 Options:
       --azul <AZUL>  The azul checkout (else $AZUL_DIR, else ../azul next to this repository)
       --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --only <ONLY>  Only these suites (token, azcloud, azmail)
       --yes          Answer yes to confirmations (scripted tests against a test account only)
   -h, --help         Print help
@@ -793,6 +835,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --no-suites  
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
@@ -807,6 +850,7 @@ azctl test differential [OPTIONS]
 
 Options:
       --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --processes    
       --ops <OPS>    [default: 2000]
       --yes          Answer yes to confirmations (scripted tests against a test account only)
@@ -824,6 +868,7 @@ azctl test s3tests [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --processes  
       --no-up      
       --yes        Answer yes to confirmations (scripted tests against a test account only)
@@ -839,6 +884,7 @@ azctl test warp [OPTIONS]
 
 Options:
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
+      --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --processes            
       --duration <DURATION>  [default: 1m]
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
@@ -855,6 +901,7 @@ azctl test overflow [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --processes  
       --no-up      
       --yes        Answer yes to confirmations (scripted tests against a test account only)
@@ -870,6 +917,7 @@ azctl test providers [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --no-up      
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
@@ -884,6 +932,7 @@ azctl test cli [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --no-up      
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
@@ -899,6 +948,7 @@ azctl test client [OPTIONS]
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --iroh       Also run the "S3 over iroh" test (needs `azinit` and the crate built with the `iroh` feature)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -912,6 +962,7 @@ azctl test kernel [OPTIONS]
 
 Options:
       --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --target <TARGET>  cloud-x86, sx65, qemu-arm64 or all (default: every kernel present in out/)
       --keep             
       --yes              Answer yes to confirmations (scripted tests against a test account only)
@@ -927,6 +978,7 @@ azctl test sim [OPTIONS]
 
 Options:
       --env <ENV>                Environment: trial | live (dev commands use their own `dev` environment)
+      --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --seeds <SEEDS>            [default: 20]
       --start-seed <START_SEED>  [default: 1]
       --yes                      Answer yes to confirmations (scripted tests against a test account only)
@@ -951,6 +1003,7 @@ Commands:
 
 Options:
       --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes              Answer yes to confirmations (scripted tests against a test account only)
       --all              
       --host             
@@ -972,6 +1025,7 @@ azctl build fetch [OPTIONS]
 
 Options:
       --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --only <ONLY>  Comma-separated input names (kernel, limine, zig, sqld, crates, image, s3s-fs, minio, warp)
       --sync         Also mirror the cache into the build-cache bucket
       --yes          Answer yes to confirmations (scripted tests against a test account only)
@@ -990,8 +1044,8 @@ Options:
       --kernel     
       --cves       
       --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --all        
-      --json       
   -h, --help       Print help
 ```
 
@@ -1007,6 +1061,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1022,7 +1077,9 @@ Arguments:
   <DRIVE>  
 
 Options:
+      --dry-run          Show what would be revoked; change nothing
       --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --member <MEMBER>  
       --yes              Answer yes to confirmations (scripted tests against a test account only)
   -h, --help             Print help
@@ -1041,6 +1098,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1057,6 +1115,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1071,6 +1130,7 @@ azctl logs [OPTIONS]
 Options:
       --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
   -f, --follow         
+      --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --node <NODE>    
       --yes            Answer yes to confirmations (scripted tests against a test account only)
       --level <LEVEL>  
@@ -1089,6 +1149,7 @@ azctl report [OPTIONS]
 Options:
       --discord    
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1102,6 +1163,7 @@ azctl disks [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1124,6 +1186,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1137,6 +1200,7 @@ azctl site create [OPTIONS] --name <NAME>
 
 Options:
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
+      --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --name <NAME>          
       --provider <PROVIDER>  hetzner-robot | hetzner-cloud | own [default: hetzner-robot]
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
@@ -1154,6 +1218,7 @@ azctl site list [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1167,6 +1232,7 @@ azctl site status [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1181,6 +1247,7 @@ Arguments:
 
 Options:
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
+      --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --weight <WEIGHT>      
       --target <TARGET>      
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
@@ -1202,6 +1269,7 @@ Arguments:
 
 Options:
       --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --weight <WEIGHT>  [default: 200]
       --others <OTHERS>  [default: 50]
       --yes              Answer yes to confirmations (scripted tests against a test account only)
@@ -1220,6 +1288,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --move       
       --finish     
       --yes        Answer yes to confirmations (scripted tests against a test account only)
@@ -1236,6 +1305,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1255,6 +1325,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1271,6 +1342,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1287,7 +1359,9 @@ Arguments:
   <DISK>  
 
 Options:
+      --dry-run    
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1303,7 +1377,9 @@ Arguments:
   <NODE>  
 
 Options:
+      --dry-run    
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1320,6 +1396,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1336,6 +1413,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1349,8 +1427,77 @@ azctl capacity [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
+```
+
+### `azctl connections`
+
+Who is connected: drives, members and devices in Turso, each node's open S3 connections, the load balancer's count
+
+```
+azctl connections [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+### `azctl net`
+
+DNS (Turso, the Cloudflare zone, the system resolver), reverse DNS, and per node a ping, a TCP connect, /health and the admin port; every probe timed
+
+```
+azctl net [OPTIONS]
+
+Options:
+      --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
+      --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --no-dns         
+      --no-ping        
+      --node <NODE>    Only this node (no block names, no endpoints)
+      --yes            Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help           Print help
+```
+
+### `azctl speed`
+
+Upload and download throughput through each block's endpoint (and with --nodes each node)
+
+```
+azctl speed [OPTIONS]
+
+Options:
+      --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --block <BLOCK>    
+      --bucket <BUCKET>  The bucket (default: the dev test bucket, else azlin-selftest-<block>)
+      --count <COUNT>    [default: 3]
+      --nodes            
+      --size <SIZE>      Bytes per object, e.g. 8MB [default: 8MB]
+      --yes              Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help             Print help
+```
+
+### `azctl selftest`
+
+A test object end to end: put, head, get and blake3, list, delete, gone; every step timed
+
+```
+azctl selftest [OPTIONS]
+
+Options:
+      --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --block <BLOCK>    
+      --bucket <BUCKET>  The bucket (default: the dev test bucket, else azlin-selftest-<block>)
+      --nodes            Also read the object through every node of the block
+      --size <SIZE>      [default: 1MB]
+      --yes              Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help             Print help
 ```
 
 ### `azctl reports`
@@ -1362,10 +1509,13 @@ azctl reports [OPTIONS] [COMMAND]
 
 Commands:
   all     All reports, newest first
+  show    One report, the public link it names and the blocks on that link
+  add     Record a notice received by mail (the report form's stand-in) as an open report
   decide  Decide a report: `--block` blocks the reported link (Art. 16-17)
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1379,8 +1529,45 @@ azctl reports all [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
+```
+
+#### `azctl reports show`
+
+One report, the public link it names and the blocks on that link
+
+```
+azctl reports show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl reports add`
+
+Record a notice received by mail (the report form's stand-in) as an open report
+
+```
+azctl reports add [OPTIONS] --url <URL> --reason <REASON>
+
+Options:
+      --env <ENV>                        Environment: trial | live (dev commands use their own `dev` environment)
+      --json                             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --category <CATEGORY>              csam | copyright | other [default: other]
+      --reason <REASON>                  
+      --reporter-email <REPORTER_EMAIL>  
+      --reporter-name <REPORTER_NAME>    
+      --url <URL>                        The reported link's URL
+      --yes                              Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help                             Print help
 ```
 
 #### `azctl reports decide`
@@ -1395,8 +1582,10 @@ Arguments:
   <DECISION>  
 
 Options:
+      --dry-run    
       --block      
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1413,6 +1602,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1428,6 +1618,7 @@ Options:
       --dry-run              
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
       --interval <INTERVAL>  
+      --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
   -h, --help                 Print help
 ```
@@ -1447,10 +1638,13 @@ Commands:
   list           
   push           Install the token server's secrets into the Worker (`push token-server --env live`)
   rotate         A new value for what ctl mints itself (token-master); provider keys rotate at the provider
+  status         The presence and age of every secret ctl rotates or renews (never a value)
+  issuer-keys    The blind-RSA issuer keys of every tier for a year, added to the token server's set
   add-recipient  
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1464,6 +1658,7 @@ azctl secrets init [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --local      
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
@@ -1481,6 +1676,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1497,6 +1693,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1512,6 +1709,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1523,6 +1721,7 @@ azctl secrets list [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1540,6 +1739,7 @@ Arguments:
 Options:
       --dry-run    
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1555,9 +1755,41 @@ Arguments:
   <NAME>  
 
 Options:
+      --dry-run    Show the plan; change nothing
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
+```
+
+#### `azctl secrets status`
+
+The presence and age of every secret ctl rotates or renews (never a value)
+
+```
+azctl secrets status [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl secrets issuer-keys`
+
+The blind-RSA issuer keys of every tier for a year, added to the token server's set
+
+```
+azctl secrets issuer-keys [OPTIONS]
+
+Options:
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --dry-run      Show the plan; change nothing
+      --year <YEAR>  The year (default: this year)
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help         Print help
 ```
 
 #### `azctl secrets add-recipient`
@@ -1570,6 +1802,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1586,6 +1819,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1598,6 +1832,7 @@ azctl hetzner status [OPTIONS]
 Options:
       --dry-run    
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1620,6 +1855,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1632,6 +1868,7 @@ azctl dns rdns [OPTIONS]
 Options:
       --dry-run    
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1651,6 +1888,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1667,6 +1905,7 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1680,6 +1919,7 @@ azctl release sign [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --offline    
       --dev        
       --yes        Answer yes to confirmations (scripted tests against a test account only)
@@ -1699,6 +1939,7 @@ Arguments:
 Options:
       --dry-run    
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --offline    
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
@@ -1713,6 +1954,7 @@ azctl release keygen [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1732,6 +1974,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1750,6 +1993,7 @@ Options:
       --block <BLOCK>          
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
       --dry-run                
+      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
       --wait-secs <WAIT_SECS>  Seconds to wait for a node to report the new release (then the rollout stops) [default: 1800]
       --soak-secs <SOAK_SECS>  Healthy seconds on the new release before the next node (§7.6: 10 minutes) [default: 600]
@@ -1765,7 +2009,9 @@ Freeze every rollout (nodes stop picking up desired_release changes; start refus
 azctl rollout halt [OPTIONS]
 
 Options:
+      --dry-run          
       --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --reason <REASON>  [default: "operator halt"]
       --yes              Answer yes to confirmations (scripted tests against a test account only)
   -h, --help             Print help
@@ -1779,7 +2025,9 @@ Lift the halt
 azctl rollout resume [OPTIONS]
 
 Options:
+      --dry-run    
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1793,6 +2041,7 @@ azctl rollout status [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1811,6 +2060,7 @@ Options:
       --block <BLOCK>  
       --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
       --dry-run        
+      --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes            Answer yes to confirmations (scripted tests against a test account only)
   -h, --help           Print help
 ```
@@ -1824,9 +2074,11 @@ azctl incident [OPTIONS] <COMMAND>
 
 Commands:
   drive  One drive's recent lockdowns, restores, member changes, revocations and node events
+  list   Every drive's lockdowns, revocations, restores and token reuse of the last days, and the opt-in client error counts
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1843,8 +2095,24 @@ Arguments:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
+```
+
+#### `azctl incident list`
+
+Every drive's lockdowns, revocations, restores and token reuse of the last days, and the opt-in client error counts
+
+```
+azctl incident list [OPTIONS]
+
+Options:
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --days <DAYS>  [default: 7]
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help         Print help
 ```
 
 ### `azctl link`
@@ -1861,6 +2129,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1876,7 +2145,9 @@ Arguments:
   <LINK_ID>  
 
 Options:
+      --dry-run          
       --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --reason <REASON>  [default: "notice (DSA Art. 16)"]
       --report <REPORT>  The content report this acts on, if any
       --yes              Answer yes to confirmations (scripted tests against a test account only)
@@ -1894,7 +2165,9 @@ Arguments:
   <LINK_ID>  
 
 Options:
+      --dry-run    
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1908,6 +2181,7 @@ azctl link list [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1925,6 +2199,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -1934,20 +2209,21 @@ Options:
 Create the overflow block: the block row, the sealed remote credentials, 3 cloud VMs (dev: 3 processes)
 
 ```
-azctl overflow up [OPTIONS] --endpoint <ENDPOINT> --bucket <BUCKET> --access-key <ACCESS_KEY> --secret-key <SECRET_KEY>
+azctl overflow up [OPTIONS]
 
 Options:
       --env <ENV>                  Environment: trial | live (dev commands use their own `dev` environment)
+      --json                       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --name <NAME>                [default: b-overflow]
       --layout <LAYOUT>            [default: 2+1]
       --yes                        Answer yes to confirmations (scripted tests against a test account only)
-      --endpoint <ENDPOINT>        The external S3 endpoint (B2: https://s3.eu-central-003.backblazeb2.com)
-      --bucket <BUCKET>            
-      --access-key <ACCESS_KEY>    
-      --secret-key <SECRET_KEY>    
+      --endpoint <ENDPOINT>        The external S3 endpoint (B2: https://s3.eu-central-003.backblazeb2.com); default: the secrets repo's <env>/backblaze.endpoint
+      --bucket <BUCKET>            Default: <env>/backblaze.bucket
+      --access-key <ACCESS_KEY>    Default: <env>/backblaze.key_id
+      --secret-key <SECRET_KEY>    Default: <env>/backblaze.application_key (keeps the secret off the command line)
       --server-type <SERVER_TYPE>  [default: cx32]
       --location <LOCATION>        [default: fsn1]
-      --dry-run                    
+      --dry-run
   -h, --help                       Print help
 ```
 
@@ -1961,6 +2237,7 @@ azctl overflow drill [OPTIONS]
 Options:
       --block <BLOCK>      
       --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --objects <OBJECTS>  [default: 20]
       --yes                Answer yes to confirmations (scripted tests against a test account only)
       --size <SIZE>        Bytes per object [default: 1048576]
@@ -1977,6 +2254,7 @@ azctl verify [OPTIONS] --bucket <BUCKET>
 Options:
       --bucket <BUCKET>    
       --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --records <RECORDS>  `{"key": "<blake3 hex>"}` from the load generator or a test drive's metadata repo
       --yes                Answer yes to confirmations (scripted tests against a test account only)
       --rate <RATE>        Read rate cap (low priority), e.g. 20MB [default: 20MB]
@@ -1997,6 +2275,7 @@ Commands:
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -2008,6 +2287,7 @@ azctl trial report [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -2020,10 +2300,26 @@ Vouchers for cash by post (D57): codes into Turso, a PDF of QR codes to print
 azctl voucher [OPTIONS] <COMMAND>
 
 Commands:
+  list   The issued vouchers (hashes, never a code) and how many were redeemed
   issue  
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl voucher list`
+
+The issued vouchers (hashes, never a code) and how many were redeemed
+
+```
+azctl voucher list [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -2035,6 +2331,7 @@ azctl voucher issue [OPTIONS]
 
 Options:
       --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --tier <TIER>        
       --months <MONTHS>    [default: 0]
       --yes                Answer yes to confirmations (scripted tests against a test account only)
@@ -2056,6 +2353,7 @@ Options:
       --access <ACCESS>    [default: rw]
       --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
       --expires <EXPIRES>  [default: 30d]
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes                Answer yes to confirmations (scripted tests against a test account only)
       --sub <SUB>          
       --dev                Dev environment: take the seed from the dev state dir

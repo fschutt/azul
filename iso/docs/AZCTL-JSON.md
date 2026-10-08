@@ -28,9 +28,16 @@ renaming or removing one, or changing its type, bumps the contract.
   `warnings` and `costs_money`, asks the operator, then runs the same arguments with `--dry-run`
   replaced by `--yes`; that run answers with the same action document, `dry_run` false and `done`
   true.
-- **Secrets never appear** in a document (no tokens, keys, passwords, PEMs, voucher codes except
-  `voucher issue`'s one-time codes); azctl reads them from the keychain and the secrets repo as it
-  always does.
+- **Secrets never appear** in a document (no tokens, keys, passwords, PEMs) - except the one-time
+  outputs of `key create`, `creds` and `voucher issue`, which exist to show them once. Commands that
+  print a secret for a person (`secrets get`, `release keygen`, `jwt`) refuse `--json` (kind
+  `refused`). azctl reads secrets from the keychain and the secrets repo as it always does.
+- **Every command answers with a document under `--json`.** A command without a document of its
+  own prints `{"exit": <code>}` in the envelope (`test ...`, `build ...`, `dev up`, `node move`,
+  `bucket move`, `site drain`, `release prepare | publish`, `secrets init | edit | push`); one whose
+  text has no structure prints `{"text": "..."}` (`site status`); the small mutating commands
+  (`config set`, `bucket create | set | delete`, `key revoke`, `node add`, `node-config`, ...) answer
+  with an action document with `done` true.
 - Times are unix seconds (`*_at`), durations `*_secs` (integers) or `*_ms` (floats), sizes `*_bytes`
   (integers), rates `*_bytes_per_sec` (floats), shares `fill` (0..1, may exceed 1).
 
@@ -377,15 +384,18 @@ device token), and the opt-in client error counts.
 
 ```json
 {"contract":1,"command":"block list","env":"dev","at":1759900000,
- "blocks":[{"id":1,"name":"b1","endpoint":"http://127.0.0.1:9000","k":2,"m":1,"backend":"local","created_at":1759000000}]}
+ "blocks":[{"id":1,"name":"b1","endpoint":"http://127.0.0.1:9000","box_pubkey":"...","k":2,"m":1,"backend":"local","created_at":1759000000}]}
 ```
 
 ```json
 {"contract":1,"command":"node list","env":"dev","at":1759900000,
- "nodes":[{"id":1,"name":"n1","block_id":1,"slot":0,"cluster_addr":"127.0.0.1:17001","public_url":"http://127.0.0.1:9001",
-   "ipv4":"127.0.0.1","ipv6":null,"site":null,"target":null,"desired_release":null,"release":"v0.1.0",
-   "ready":true,"reported_at":1759899996,"heartbeat_age_secs":4}]}
+ "nodes":[{"id":1,"name":"n1","block_id":1,"slot":0,"sign_pubkey":"...","box_pubkey":"...",
+   "cluster_addr":"127.0.0.1:17001","public_url":"http://127.0.0.1:9001","desired_release":null,
+   "created_at":1759000000,"ipv4":"127.0.0.1","ipv6":null,"site":null,"target":null,
+   "release":"v0.1.0","ready":true,"reported_at":1759899996,"heartbeat_age_secs":4}]}
 ```
+
+(The public keys are the node's identity and box keys, never a secret.)
 
 ```json
 {"contract":1,"command":"bucket list","env":"dev","at":1759900000,
@@ -419,7 +429,7 @@ The age and presence of everything azctl can rotate or must renew - never a valu
  "issuer_keys":[{"tier":"100GB","year":2026}],
  "issuer_year":2026,"issuer_year_complete":true,
  "access_keys":{"active":1,"expiring_14d":[{"id":"AZLL...","bucket":"d-x","expires_at":1760000000}]},
- "repo_files":[{"path":"trial/hetzner.yaml.age","changed_at":1759000000}]}
+ "repo_files":[{"path":"trial/hetzner.yaml.age","env":"trial","changed_at":1759000000}]}
 ```
 
 - `rotated_at`: the last `secrets rotate token-master` in `rollout_log`, null when never.
@@ -509,6 +519,16 @@ Fails with `no_environment` when the dev environment is not running.
 ```
 
 A failed drill is a finding (exit 1).
+
+### `site list` / `site create` / `site set` / `site prefer`
+
+`{"sites": [<site>]}` (or `{"site": <site>}`), a site being `{"name","provider","location","target",
+"weight","draining","notes","created_at"}`.
+
+### `watch [--dry-run] [--interval N]`
+
+`{"open":[key],"opened":[{"key","message"}],"resolved":[key],"status":{...}}`; with `--interval`
+one JSON line per run.
 
 ### `token keys [--file KEYS.json] [--year YYYY] --json`
 
