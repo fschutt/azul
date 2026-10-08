@@ -33,6 +33,62 @@ azctl secrets list | get <name> | edit <file> | rotate <name> | add-recipient <a
 azctl secrets push token-server --env trial    # installs the Worker's secrets with wrangler
 ```
 
+## Rotating keys (§4.9, §7.2, §18.9)
+
+```sh
+azctl secrets status                                   # generations, what each node trusts, admin tokens, epochs
+azctl secrets rotate token-master --dry-run            # the plan: generation g -> g+1, the blocks, the overlap
+azctl secrets rotate token-master --yes                # token server first, then one Turso transaction; effective
+                                                       # within a node poll, the old generation works 13 h more
+azctl secrets rotate node-admin n2 --dry-run           # or --all
+azctl secrets rotate node-admin --all --yes            # through each node, authorised by its current token
+azctl secrets anchor --all --dry-run                   # pin the current generation on every node (node.toml)
+azctl block secret-rotate --block b1                   # monthly: the next epoch, sealed and signed
+```
+
+- **The token master** may have leaked (the keychain, the secrets repo, the token server): rotate it. A
+  failed push to the token server stops the rotation before anything changed. An interrupted run leaves
+  the new master in the keychain as `<env>/token-master-next`; the next run finishes it.
+- **The admin tokens** may have leaked (a laptop): rotate them while the keychain still has the current
+  ones. A node that does not confirm keeps its old token, and so does the keychain (the run says which);
+  run it again when the node answers. Without the current token only the hard reset below helps.
+- **Turso may have leaked:** after a master rotation, `secrets anchor --all`, so no node follows a
+  generation someone else vouched for with the old master (§18.9).
+
+## Hard reset of a node (rescue system; §18.9)
+
+When a node's admin token is lost, its trust is wrong (`secrets status` shows a node trusting a
+generation the keychain does not hold), or it does not answer at all:
+
+```sh
+azctl node rescue n2                                  # optional: the rescue system, for a look at the disks
+azctl node move n2 <its own server number> --keep-data --dry-run
+azctl node move n2 <its own server number> --keep-data --yes
+```
+
+`node move` onto the node's own (Robot) server is the hard reset: rescue system and hardware reset through
+the Robot API, the image onto the boot disk, the node's own node.toml (from `~/.config/azlin/nodes/n2.toml`)
+with a **new admin token** (the keychain keeps the old one until `/health` answers) and the keychain's
+current `master_keys`, the `azlin-data*` disks kept, the row updated, `/health` awaited. The node keeps its
+identity and catches up from the Raft log. A Hetzner Cloud node cannot be re-provisioned in place (`node
+move --cloud` creates a new server): move it to a new one (without `--keep-data`: the slot refills).
+
+When the node's seed may have leaked, or `~/.config/azlin/nodes/n2.toml` is gone:
+
+```sh
+azctl node replace n2 <server number> [--cancel-old]  # a new identity (n2r) in the slot; the disks are wiped
+                                                     # and refilled from the peers (about a week per SX65)
+```
+
+Without azctl's Hetzner credentials (the Robot web UI login is the last resort): Robot -> the server ->
+Rescue (Linux, your SSH key) -> Reset (hardware), then from the laptop
+
+```sh
+# node.toml: ~/.config/azlin/nodes/n2.toml with admin_token_sha256 = sha256 of a new token you keep
+scp ~/.config/azlin/nodes/n2.toml root@<ip>:/tmp/node.toml
+ssh root@<ip> 'KEEP_DATA=1 bash -s' < iso/image/provision-rescue.sh -- <image url> /tmp/node.toml /dev/sdb /dev/sdc /dev/sdd
+```
+
 ## The first SX65 (trial)
 
 One server is enough to boot the image and run the suites against real hardware; a `1+0` block has no
@@ -194,6 +250,31 @@ azctl revoke <drive> [--member <m>]   # immediate cut-off; nodes poll revocation
 
 The user's own lockdown (`POST /v1/drives/{id}/lockdown`) revokes every other device's token family,
 freezes deletes for 24 h and lets the owner restore. `azctl incident drive` is the audit trail.
+
+## Chargebacks and SEPA returns (§18.2, §18.10)
+
+```sh
+azctl payments list                    # the reversals of the last 90 days, open ones first (--all: every kind)
+azctl payments show 7                  # the event, its checkout, the mandate's other reversals
+azctl payments accept 7 --dry-run      # then --yes: the loss of one period is accepted (the plan's rule)
+azctl payments stop-mandate 9 --yes    # a repeat: no more period tokens for that mandate
+```
+
+Payment events never name a drive (D37): there is no drive to lock. An unpaid drive turns read-only by
+itself when no period token arrives after the grace period. Refunds happen at the payment provider.
+
+## Authority requests (police, prosecutors, courts; §18.10)
+
+```sh
+azctl authority add --authority "LKA Berlin" --legal-basis "§ 100j StPO" --scope "d_x" --deadline 2026-10-20 [--gag-order]
+azctl authority list                   # open ones, deadline first; overdue marked
+azctl authority show 1                 # the request and what we hold for each id in its scope
+azctl authority respond 1 --decision "partially complied" --provided "tier, creation date, status of d_x" --dry-run
+```
+
+Hand over only what exists: no names, email addresses, IP logs or payer-drive links are kept (§18.2), and
+contents are end-to-end encrypted. A gag order means the customer is not told. Early deletion happens only
+by court order, recorded here; azctl has no command that purges early. Not legal advice (D41).
 
 ## Trial exit (§7.13)
 
