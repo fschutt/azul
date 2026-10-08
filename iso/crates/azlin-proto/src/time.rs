@@ -52,6 +52,12 @@ pub fn amz_date(unix: i64) -> String {
     format!("{y:04}{m:02}{d:02}T{hh:02}{mm:02}{ss:02}Z")
 }
 
+/// The start (00:00:00 UTC) of the day of `unix`: the only time the token server keeps where a
+/// value could line up with a payment (D37, AZLINSEC17 F3).
+pub fn day_start(unix: i64) -> i64 {
+    unix
+}
+
 /// `2026-10-06`.
 pub fn ymd(unix: i64) -> String {
     let (y, m, d, ..) = parts(unix);
@@ -148,5 +154,14 @@ mod tests {
         assert_eq!(http_date(1_791_255_600), "Tue, 06 Oct 2026 03:00:00 GMT");
         assert_eq!(rfc3339(1_767_225_600), "2026-01-01T00:00:00Z");
         assert_eq!(parse_duration_secs("30d"), Some(2_592_000));
+    }
+
+    #[test]
+    fn a_day_start_is_midnight_utc_of_the_same_day() {
+        assert_eq!(day_start(1_791_255_600), 1_791_244_800, "2026-10-06T03:00:00Z");
+        assert_eq!(rfc3339(day_start(1_791_255_600)), "2026-10-06T00:00:00Z");
+        assert_eq!(day_start(1_791_244_800), 1_791_244_800, "midnight stays");
+        assert_eq!(day_start(1_791_331_199), 1_791_244_800, "the last second of the day");
+        assert_eq!(day_start(-1), -86_400, "before 1970");
     }
 }

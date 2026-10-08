@@ -72,6 +72,16 @@ async fn token_post(
     r.json().await.map_err(|e| e.to_string())
 }
 
+async fn token_get(http: &reqwest::Client, base: &str, path: &str) -> Result<Value, String> {
+    let r = http
+        .get(format!("{base}{path}"))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    r.json().await.map_err(|e| e.to_string())
+}
+
 /// `azctl --env dev --json <args>` (no `--yes`): the exit code, stdout as one JSON document (`Null`
 /// when it is not one), and both streams for the failure message.
 fn azctl_json(args: &[&str]) -> (i32, Value, String) {
@@ -679,6 +689,123 @@ fn events_of(list: &Value, checkout: &str, kind: &str) -> usize {
         .iter()
         .filter(|e| e["checkout_id"] == checkout && e["kind"] == kind);
     ours.count()
+}
+
+/// The `name` of every bucket in a `bucket list` document.
+fn bucket_names(doc: &Value) -> Vec<String> {
+    let buckets = doc["buckets"].as_array().cloned().unwrap_or_default();
+    buckets
+        .iter()
+        .filter_map(|b| b["name"].as_str().map(String::from))
+        .collect()
+}
+
+/// A paid checkout with a claim key, polled until approved and opened: `(checkout id, signup)`.
+async fn claimed_checkout(http: &reqwest::Client, base: &str) -> Result<(String, Value), String> {
+    let (secret, public) = azlin_proto::claim::generate();
+    let claim_key = azlin_proto::b64(&public);
+    let checkout = json!({"tier": "100GB", "method": "sepa", "months": 1, "claim_key": claim_key});
+    let c = token_post(http, base, "/v1/checkout", checkout).await?;
+    let id = c["checkout_id"]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| format!("no checkout: {c}"))?;
+    let iban = json!({"iban": "DE89 3704 0044 0532 0130 00"});
+    let paid = token_post(http, base, &format!("/v1/checkout/{id}/pay"), iban).await?;
+    if paid["status"] != "approved" {
+        return Err(format!("not approved: {paid}"));
+    }
+    let poll = token_get(http, base, &format!("/v1/checkout/{id}")).await?;
+    let sealed = poll["sealed_signup"]
+        .as_str()
+        .ok_or_else(|| format!("no sealed_signup: {poll}"))?;
+    let plain = azlin_proto::claim::open(&secret, &id, sealed).map_err(|e| e.to_string())?;
+    let signup = serde_json::from_slice(&plain).map_err(|e| e.to_string())?;
+    Ok((id, signup))
+}
+
+/// D37 (AZLINSEC17 fix 3): nothing on the drive side lines up with a payment. The paid drive was
+/// provisioned before its checkout existed (its bucket was listed already), its rows carry a day's
+/// start and no finer time, the payment side keeps the day only, and its first credentials start
+/// at a 6-hour slot.
+async fn d37_timing(s: &mut Suite, dev: &DevView) {
+    let http = super::http_client();
+    let base = dev.dev.token_url.clone();
+    // the token server's tick refills the drive pool (every 5 s natively, every 5 min as a Worker)
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let (_, before, _) = azctl_json(&["bucket", "list"]);
+    let listed = bucket_names(&before);
+    let (id, signup) = match claimed_checkout(&http, &base).await {
+        Ok(x) => x,
+        Err(why) => {
+            s.run("a paid and claimed checkout", || async { Err(why) }).await;
+            return;
+        }
+    };
+    let drive = signup["drive"]["id"].as_str().unwrap_or("").to_string();
+    let bucket = signup["drive"]["location"]["bucket"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let ahead = listed.contains(&bucket);
+    s.run("the paid drive was provisioned before its checkout existed", || async {
+        if ahead {
+            Ok(format!("{bucket} was in the pool"))
+        } else {
+            Err(format!("{bucket} is new ({} buckets before)", listed.len()))
+        }
+    })
+    .await;
+    check_json(
+        s,
+        "--json incident drive: the paid drive's rows carry a day's start only",
+        &["incident", "drive", &drive],
+        0,
+        |v| {
+            no_error(v)?;
+            let created = v["drive"]["created_at"].as_i64().unwrap_or(1);
+            let added: Vec<i64> = v["members"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|m| m["added_at"].as_i64()).collect())
+                .unwrap_or_default();
+            if created % 86_400 != 0 || added.iter().any(|t| t % 86_400 != 0) {
+                return Err(format!("created_at {created}, added_at {added:?}"));
+            }
+            Ok(format!("created_at {created}"))
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json payments list --all: the payment side keeps the day only",
+        &["payments", "list", "--all"],
+        0,
+        |v| {
+            no_error(v)?;
+            let events = v["events"].as_array().cloned().unwrap_or_default();
+            let ours: Vec<i64> = events
+                .iter()
+                .filter(|e| e["checkout_id"] == id.as_str())
+                .filter_map(|e| e["at"].as_i64())
+                .collect();
+            if ours.is_empty() || ours.iter().any(|t| t % 86_400 != 0) {
+                return Err(format!("{id}: at {ours:?}"));
+            }
+            Ok(format!("{} events at a day's start", ours.len()))
+        },
+    )
+    .await;
+    let expires = signup["credentials"]["expires_at"]
+        .as_str()
+        .and_then(azlin_proto::time::parse_iso);
+    s.run("the paid drive's first credentials start at a 6-hour slot", || async {
+        let lifetime = azlin_proto::creds::TEMP_LIFETIME_SECS;
+        match expires {
+            Some(e) if (e - lifetime) % (6 * 3600) == 0 => Ok(format!("expires {e}")),
+            other => Err(format!("expires_at {other:?}")),
+        }
+    })
+    .await;
 }
 
 /// The provider webhook (AZLINSEC17 fix 2): only events signed with the webhook secret count,
@@ -1585,6 +1712,7 @@ pub async fn run(dev: &DevView) -> Suite {
     json_mode(&mut s, dev).await;
     payments_and_authority(&mut s, dev).await;
     webhook_signatures(&mut s, dev).await;
+    d37_timing(&mut s, dev).await;
     keys_and_tokens(&mut s, dev).await;
     check(&mut s, "--version", &["--version"], 0, "azctl").await;
     s

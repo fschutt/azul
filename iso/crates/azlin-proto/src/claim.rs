@@ -153,6 +153,21 @@ pub fn open(
         .map_err(|_| ClaimError::Open)
 }
 
+/// Seals a secret only its writer reads back (the token server's drive pool): ChaCha20Poly1305
+/// under `key` with a random nonce and `aad` bound; standard base64(nonce[12] || ct).
+pub fn seal_secret(_key: &[u8; KEY_LEN], _aad: &[u8], _plaintext: &[u8]) -> String {
+    String::new()
+}
+
+/// Opens what [`seal_secret`] made with the same key and `aad`.
+pub fn open_secret(
+    _key: &[u8; KEY_LEN],
+    _aad: &[u8],
+    _sealed: &str,
+) -> Result<Vec<u8>, ClaimError> {
+    Err(ClaimError::Open)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,6 +243,25 @@ mod tests {
         };
         let plain = cipher.decrypt(Nonce::from_slice(&nonce), payload).unwrap();
         assert_eq!(plain, signup());
+    }
+
+    #[test]
+    fn a_sealed_secret_opens_only_with_its_key_and_aad() {
+        let key = [3u8; KEY_LEN];
+        let sealed = seal_secret(&key, b"p_slot", b"{\"drive\":\"d_x\"}");
+        assert_eq!(
+            open_secret(&key, b"p_slot", &sealed).unwrap(),
+            b"{\"drive\":\"d_x\"}"
+        );
+        assert_ne!(seal_secret(&key, b"p_slot", b"x"), seal_secret(&key, b"p_slot", b"x"));
+        assert_eq!(open_secret(&[4u8; KEY_LEN], b"p_slot", &sealed), Err(ClaimError::Open));
+        assert_eq!(open_secret(&key, b"p_other", &sealed), Err(ClaimError::Open));
+        let mut raw = crate::b64_decode(&sealed).unwrap();
+        raw[NONCE_LEN] ^= 1;
+        let flipped = crate::b64(&raw);
+        assert_eq!(open_secret(&key, b"p_slot", &flipped), Err(ClaimError::Open));
+        let short = crate::b64(&raw[..NONCE_LEN + TAG_LEN - 1]);
+        assert_eq!(open_secret(&key, b"p_slot", &short), Err(ClaimError::Malformed));
     }
 
     #[test]
