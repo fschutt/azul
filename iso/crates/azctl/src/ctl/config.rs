@@ -427,6 +427,10 @@ mod tests {
     #[test]
     fn under_json_a_question_is_an_error_unless_yes_answers_it() {
         assert!(confirm("anything?", true).unwrap(), "--yes answers every question");
+        super::super::out::set_json(true);
+        let e = confirm("order 3 servers?", false).expect_err("nobody reads stdin under --json");
+        assert_eq!(super::super::out::kind_of(&e), "needs_confirmation");
+        assert!(e.to_string().contains("order 3 servers?"), "{e}");
     }
 
     #[test]
