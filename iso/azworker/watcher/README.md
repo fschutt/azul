@@ -1,7 +1,7 @@
 # The watcher Worker (§7.8)
 
 ```sh
-cd iso/workers/watcher
+cd iso/azworker/watcher
 cargo check                              # wasm32 target from .cargo/config.toml
 npx wrangler secret put CONTROL_URL
 npx wrangler secret put CONTROL_TOKEN    # azctl jwt --env trial --rw --expires 90d

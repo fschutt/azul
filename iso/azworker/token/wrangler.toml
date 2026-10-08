@@ -1,11 +1,13 @@
-# `wrangler deploy` from iso/workers/token. Secrets (never in this file): see README.md.
+# `wrangler deploy` from iso/azworker/token. Secrets (never in this file): see README.md.
 name = "azlin-token"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-09-01"
 workers_dev = false
 
 [build]
-command = "cargo install -q worker-build && worker-build --release"
+# worker-build pinned to the `worker` crate of Cargo.lock (0.8.7): an unpinned install builds with
+# whatever crates.io serves that day
+command = "cargo install -q worker-build --version 0.8.7 --locked && worker-build --release"
 
 [vars]
 # non-secret settings; the secrets are CONTROL_URL, CONTROL_TOKEN, TOKEN_MASTER, ISSUER_KEYS

@@ -361,7 +361,7 @@ pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::R
         &format!("{env}/token-server.yaml"),
     ))?)?)
     .to_string();
-    let workers = super::build::iso_dir()?.join("workers").join("token");
+    let workers = super::build::iso_dir()?.join("azworker").join("token");
     for (key, var) in [
         ("token_master", "TOKEN_MASTER"),
         ("control_token", "CONTROL_TOKEN"),
