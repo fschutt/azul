@@ -23,6 +23,11 @@ pub enum ActionKind {
     Revoke,
     LinkUnblock,
     ReportsDecide,
+    PaymentsAccept,
+    PaymentsStopMandate,
+    AuthorityRespond,
+    NodeAdminRotate,
+    SecretsAnchor,
 }
 
 impl ActionKind {
@@ -44,6 +49,11 @@ impl ActionKind {
             ActionKind::Revoke => "revoke",
             ActionKind::LinkUnblock => "link unblock",
             ActionKind::ReportsDecide => "reports decide",
+            ActionKind::PaymentsAccept
+            | ActionKind::PaymentsStopMandate
+            | ActionKind::AuthorityRespond
+            | ActionKind::NodeAdminRotate
+            | ActionKind::SecretsAnchor => todo!("the new actions' command paths"),
         }
     }
 
@@ -400,6 +410,68 @@ pub fn reports_decide(id: &str, decision: &str, block_link: bool) -> Result<Acti
         args.push("--block".to_string());
     }
     Ok(ActionRequest::new(ActionKind::ReportsDecide, args))
+}
+
+/// `payments accept <id> [--note N]`: the loss of one period is accepted (PLAN.md §18.2).
+///
+/// # Errors
+/// An id that is not a whole number above zero.
+pub fn payments_accept(id: &str, note: &str) -> Result<ActionRequest, String> {
+    let _ = (id, note);
+    todo!("payments accept")
+}
+
+/// `payments stop-mandate <id>`: no more period tokens for the event's mandate.
+///
+/// # Errors
+/// An id that is not a whole number above zero.
+pub fn payments_stop_mandate(id: &str) -> Result<ActionRequest, String> {
+    let _ = id;
+    todo!("payments stop-mandate")
+}
+
+/// `authority respond <id> --decision D --provided P [--notes N]`.
+///
+/// # Errors
+/// An id that is not a whole number above zero, a missing decision or a missing "provided".
+pub fn authority_respond(
+    id: &str,
+    decision: &str,
+    provided: &str,
+    notes: &str,
+) -> Result<ActionRequest, String> {
+    let _ = (id, decision, provided, notes);
+    todo!("authority respond")
+}
+
+/// `secrets rotate node-admin <node>`.
+///
+/// # Errors
+/// A missing node.
+pub fn node_admin_rotate(node: &str) -> Result<ActionRequest, String> {
+    let _ = node;
+    todo!("secrets rotate node-admin")
+}
+
+/// `secrets rotate node-admin --all`.
+#[must_use]
+pub fn node_admin_rotate_all() -> ActionRequest {
+    todo!("secrets rotate node-admin --all")
+}
+
+/// `secrets anchor <node>`.
+///
+/// # Errors
+/// A missing node.
+pub fn secrets_anchor(node: &str) -> Result<ActionRequest, String> {
+    let _ = node;
+    todo!("secrets anchor")
+}
+
+/// `secrets anchor --all`.
+#[must_use]
+pub fn secrets_anchor_all() -> ActionRequest {
+    todo!("secrets anchor --all")
 }
 
 /// The action a capacity suggestion names (`["block", "order", ...]`, `["overflow", "up"]`);

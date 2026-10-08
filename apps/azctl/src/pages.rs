@@ -195,6 +195,10 @@ pub struct Filters {
     pub customers_tab: usize,
     /// The days `incident list` looks back.
     pub incident_days: u32,
+    /// Every payment event, not only the reversals.
+    pub payments_all: bool,
+    /// Every authority request, the answered ones too.
+    pub authority_all: bool,
 }
 
 impl Default for Filters {
@@ -206,6 +210,8 @@ impl Default for Filters {
             reports_all: false,
             customers_tab: 0,
             incident_days: 7,
+            payments_all: false,
+            authority_all: false,
         }
     }
 }

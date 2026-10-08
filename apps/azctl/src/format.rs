@@ -120,6 +120,13 @@ pub fn percent(fraction: f64) -> String {
     format!("{:.1} %", fraction * 100.0)
 }
 
+/// An amount in euro cents: `EUR 4.99`, `-EUR 0.50`.
+#[must_use]
+pub fn eur(cents: i64) -> String {
+    let _ = cents;
+    todo!("eur")
+}
+
 /// A probe's time: `12.3 ms`, `-` when there is none.
 #[must_use]
 pub fn millis(ms: Option<f64>) -> String {

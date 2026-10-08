@@ -31,6 +31,10 @@ const FIXTURES: &[(&str, &str, i32)] = &[
     ("incident-list", fixture!("incident-list.json"), 0),
     ("incident-drive", fixture!("incident-drive.json"), 0),
     ("link-list", fixture!("link-list.json"), 0),
+    ("payments-list", fixture!("payments-list.json"), 0),
+    ("payments-show", fixture!("payments-show.json"), 0),
+    ("authority-list", fixture!("authority-list.json"), 0),
+    ("authority-show", fixture!("authority-show.json"), 0),
     ("rollout-status", fixture!("rollout-status.json"), 0),
     ("dev-status", fixture!("dev-status.json"), 0),
     ("block-order-plan", fixture!("block-order-plan.json"), 0),
@@ -51,6 +55,12 @@ const FIXTURES: &[(&str, &str, i32)] = &[
     ("rollback-plan", fixture!("rollback-plan.json"), 0),
     ("disk-evacuate-plan", fixture!("disk-evacuate-plan.json"), 0),
     ("disk-rebalance-plan", fixture!("disk-rebalance-plan.json"), 0),
+    ("secrets-rotate-node-admin-plan", fixture!("secrets-rotate-node-admin-plan.json"), 0),
+    ("secrets-anchor-plan", fixture!("secrets-anchor-plan.json"), 0),
+    ("payments-accept-plan", fixture!("payments-accept-plan.json"), 0),
+    ("payments-stop-mandate-plan", fixture!("payments-stop-mandate-plan.json"), 0),
+    ("authority-respond-plan", fixture!("authority-respond-plan.json"), 0),
+    ("authority-add-done", fixture!("authority-add-done.json"), 0),
 ];
 
 fn doc(text: &str) -> Document {
@@ -269,6 +279,151 @@ fn keys_and_secrets_never_carry_a_value() {
     assert_eq!(s.block_secrets[0].epochs, vec![8, 9, 10]);
     assert!(!s.issuer_year_complete);
     assert_eq!(s.access_keys.expiring_14d[0].bucket, "d-devtest");
+}
+
+#[test]
+fn keys_show_the_generations_what_every_node_trusts_and_unfinished_rotations() {
+    let Body::SecretsStatus(s) = doc(fixture!("secrets-status.json")).body else {
+        panic!("not a secrets status document")
+    };
+    assert_eq!(s.token_master.generation, Some(1));
+    assert!(!s.token_master.pending);
+    let states: Vec<&str> = s.generations.iter().map(|g| g.state.as_str()).collect();
+    assert_eq!(states, ["retired", "active", "refused"]);
+    assert_eq!((s.generations[0].vouched_by, s.generations[0].vouch_ok), (None, None), "the root");
+    assert_eq!(s.generations[1].vouch_ok, Some(true));
+    assert_eq!(s.generations[2].vouch_ok, Some(false));
+    assert_eq!(s.generations[1].key_id, "03ab77e1");
+    assert_eq!(s.generations[0].retires_at, Some(1_759_046_800));
+    assert!(s.node_admin_tokens[1].pending && !s.node_admin_tokens[0].pending);
+    let n1 = &s.node_trust[0];
+    assert_eq!((n1.mode.as_str(), n1.newest), ("anchored", Some(1)));
+    assert_eq!(n1.trusted, vec![0, 1]);
+    assert_eq!(n1.refused[0].gen, 2);
+    assert_eq!(s.node_trust[1].mode, "tofu");
+    let n3 = &s.node_trust[2];
+    assert_eq!(n3.mode, "", "a node that did not answer has no mode");
+    assert_eq!(n3.error.as_deref(), Some("connection refused"));
+    assert_eq!(s.block_secrets[0].generations, vec![0, 1]);
+}
+
+#[test]
+fn a_secrets_status_from_before_generations_still_reads() {
+    let text = r#"{"contract":1,"command":"secrets status","env":"trial","at":1,
+        "keychain":"macOS Keychain","repo":null,"repo_error":null,
+        "token_master":{"present":true,"rotated_at":null},
+        "jwt_seed":{"present":false},
+        "node_admin_tokens":[{"node":"n1","present":true}],
+        "block_secrets":[{"block":"b1","epochs":[8,9,10],"valid_until":1}]}"#;
+    let Body::SecretsStatus(s) = doc(text).body else {
+        panic!("not a secrets status document")
+    };
+    assert_eq!(s.token_master.generation, None);
+    assert!(!s.token_master.pending);
+    assert!(s.generations.is_empty() && s.node_trust.is_empty());
+    assert!(!s.node_admin_tokens[0].pending);
+    assert!(s.block_secrets[0].generations.is_empty());
+}
+
+#[test]
+fn payment_events_name_a_checkout_never_a_drive() {
+    let Body::Payments(p) = doc(fixture!("payments-list.json")).body else {
+        panic!("not a payments document")
+    };
+    assert!(!p.all);
+    assert_eq!((p.days, p.kind.as_deref()), (90, None));
+    let e = &p.events[0];
+    assert_eq!((e.id, e.kind.as_str(), e.amount_cents), (7, "chargeback", 499));
+    assert!(e.open && e.action.is_none());
+    assert_eq!(e.mandate_ref.as_deref(), Some("MD0001"));
+    assert_eq!(e.checkout_status.as_deref(), Some("reversed"));
+    assert!(!p.events[1].open);
+    assert_eq!(p.events[1].checkout_status, None, "a checkout that is gone");
+    assert_eq!((p.summary.open, p.summary.reversals, p.summary.reversed_cents), (1, 2, 1798));
+    assert!(!fixture!("payments-list.json").contains("\"drive"), "unlinkable (D37)");
+    let Body::PaymentShow(s) = doc(fixture!("payments-show.json")).body else {
+        panic!("not a payments show document")
+    };
+    assert_eq!(s.event.id, 7);
+    let c = s.checkout.as_ref().expect("the checkout");
+    assert_eq!((c.tokens_issued, c.status.as_str(), c.months), (1, "reversed", 1));
+    assert_eq!(c.approved_at, Some(1_759_000_100));
+    assert_eq!(s.checkout_events.len(), 2);
+    assert_eq!(s.checkout_events[0].kind, "paid");
+    let m = s.mandate.as_ref().expect("a mandate");
+    assert_eq!((m.reference.as_str(), m.checkouts, m.reversals, m.stopped), ("MD0001", 3, 1, false));
+    assert_eq!(s.actions, vec!["accept".to_string(), "stop-mandate".to_string()]);
+    assert_eq!(s.notes.len(), 3);
+}
+
+#[test]
+fn authority_requests_carry_their_deadline_their_status_and_what_we_hold() {
+    let Body::Authority(a) = doc(fixture!("authority-list.json")).body else {
+        panic!("not an authority list document")
+    };
+    assert!(!a.all);
+    assert_eq!((a.requests[0].status.as_str(), a.requests[0].days_left), ("overdue", Some(-1)));
+    let r = &a.requests[1];
+    assert!(r.gag_order);
+    assert_eq!((r.decision.clone(), r.responded_at), (None, None));
+    assert_eq!(r.notes.as_deref(), Some("letter of 2026-10-07"));
+    assert_eq!((a.summary.open, a.summary.overdue, a.summary.answered), (1, 1, 0));
+    let Body::AuthorityShow(s) = doc(fixture!("authority-show.json")).body else {
+        panic!("not an authority show document")
+    };
+    assert_eq!(s.request.authority, "LKA Berlin");
+    assert_eq!(s.holdings.len(), 3);
+    let drive = &s.holdings[0];
+    assert!(drive.exists);
+    assert_eq!(drive.kind, "drive");
+    assert_eq!(
+        drive
+            .facts
+            .as_ref()
+            .and_then(|f| f.get("tier"))
+            .and_then(serde_json::Value::as_str),
+        Some("100GB")
+    );
+    assert_eq!(s.holdings[1].kind, "link");
+    assert!(!s.holdings[2].exists && s.holdings[2].facts.is_none(), "nothing held");
+    assert!(s.notes.iter().any(|n| n.contains("gag order")));
+}
+
+#[test]
+fn the_new_actions_plan_first_and_name_no_secret() {
+    for (name, text, action) in [
+        ("rotate", fixture!("secrets-rotate-node-admin-plan.json"), "secrets rotate"),
+        ("anchor", fixture!("secrets-anchor-plan.json"), "secrets anchor"),
+        ("accept", fixture!("payments-accept-plan.json"), "payments accept"),
+        ("stop", fixture!("payments-stop-mandate-plan.json"), "payments stop-mandate"),
+        ("respond", fixture!("authority-respond-plan.json"), "authority respond"),
+    ] {
+        let Body::Action(a) = doc(text).body else {
+            panic!("{name}: not an action document")
+        };
+        assert_eq!(a.action, action, "{name}");
+        assert!(a.dry_run && !a.done && a.result.is_null(), "{name}: a plan");
+    }
+    let Body::Action(rot) = doc(fixture!("secrets-rotate-node-admin-plan.json")).body else {
+        panic!("not an action document")
+    };
+    assert_eq!(rot.details["name"], "node-admin");
+    assert_eq!(rot.details["nodes"][0]["node"], "n1");
+    assert!(rot.destructive);
+    let Body::Action(tm) = doc(fixture!("secrets-rotate-plan.json")).body else {
+        panic!("not an action document")
+    };
+    let generation = &tm.details["generation"];
+    assert_eq!(
+        (generation["from"].as_i64(), generation["to"].as_i64()),
+        (Some(1), Some(2))
+    );
+    assert_eq!(tm.details["overlap_secs"], 46_800);
+    let Body::Action(add) = doc(fixture!("authority-add-done.json")).body else {
+        panic!("not an action document")
+    };
+    assert!(add.done && !add.dry_run);
+    assert_eq!(add.result["id"], 3);
 }
 
 #[test]

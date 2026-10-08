@@ -14,6 +14,8 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
 - an action answers `<action>-plan.json` with `--dry-run`, `<action>-done.json` (or the plan
   turned into a done document) with `--yes`, and a `needs_confirmation` error document with
   neither: the E2E checks that `--yes` only ever follows the operator's Confirm;
+- `reports add` and `authority add` (no confirmation) answer their done documents at once;
+- `payments list --all` and `authority list --all` answer their lists with `all` set;
 - $AZCTL_FAKE_FAIL=`<command>=<kind>` makes that command answer an error document of that kind.
 
 No network, no real azctl, no secrets: it only reads the fixtures.
@@ -29,6 +31,12 @@ FIXTURES = os.environ.get("AZCTL_FAKE_FIXTURES") or os.path.join(HERE, "..", "fi
 
 # The actions AzCtl drives: the command's words and the fixtures' stem.
 ACTIONS = [
+    # the longer prefix first: `secrets rotate node-admin` before `secrets rotate`
+    (("secrets", "rotate", "node-admin"), "secrets-rotate-node-admin"),
+    (("secrets", "anchor"), "secrets-anchor"),
+    (("payments", "accept"), "payments-accept"),
+    (("payments", "stop-mandate"), "payments-stop-mandate"),
+    (("authority", "respond"), "authority-respond"),
     (("block", "order"), "block-order"),
     (("node", "provision"), "node-provision"),
     (("overflow", "up"), "overflow-up"),
@@ -61,6 +69,8 @@ READS = [
     (("incident", "list"), "incident-list.json"),
     (("incident", "drive"), "incident-drive.json"),
     (("link", "list"), "link-list.json"),
+    (("payments", "show"), "payments-show.json"),
+    (("authority", "show"), "authority-show.json"),
     (("rollout", "status"), "rollout-status.json"),
     (("dev", "status"), "dev-status.json"),
 ]
@@ -96,7 +106,7 @@ def progress(line):
 
 # The switches that never take a value.
 BOOLEAN = {"--json", "--dry-run", "--yes", "--follow", "--nodes", "--no-ping", "--uplink-10g",
-           "--raw", "--no-dns", "--no-wait"}
+           "--raw", "--no-dns", "--no-wait", "--all", "--gag-order"}
 
 
 def split(argv):
@@ -191,6 +201,14 @@ def main(argv):
             doc["command"] = "reports all"
     elif words[:2] == ["reports", "add"]:
         doc = load("reports-add-done.json")
+    elif words[:2] == ["authority", "add"]:
+        doc = load("authority-add-done.json")
+    elif words[:2] == ["payments", "list"]:
+        doc = load("payments-list.json")
+        doc["all"] = "--all" in flags
+    elif words[:2] == ["authority", "list"]:
+        doc = load("authority-list.json")
+        doc["all"] = "--all" in flags
     elif words[:1] == ["net"]:
         doc = load("net.json")
         doc["env"] = env
