@@ -109,12 +109,25 @@ pub const DEFAULT_NTP: [&str; 4] = [
     "pool.ntp.org",
 ];
 
-/// The NTP servers to ask for `node.toml`'s `ntp`.
+/// The NTP servers to ask for `node.toml`'s `ntp`: the list (blank entries dropped), else
+/// [`DEFAULT_NTP`]; `["off"]` asks none - a VM keeps its host's clock, and a node without a way
+/// out would otherwise wait for an answer at every boot.
 pub fn ntp_servers(configured: &[String]) -> Vec<String> {
-    if configured.is_empty() {
+    if configured
+        .iter()
+        .any(|s| s.trim().eq_ignore_ascii_case("off"))
+    {
+        return Vec::new();
+    }
+    let given: Vec<String> = configured
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if given.is_empty() {
         DEFAULT_NTP.iter().map(|s| s.to_string()).collect()
     } else {
-        configured.to_vec()
+        given
     }
 }
 

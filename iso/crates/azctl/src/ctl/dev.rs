@@ -470,7 +470,9 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         if vm_target.is_none() {
             toml.bind = Some("127.0.0.1".into());
         } else {
-            toml.ntp = vec![];
+            // A QEMU guest keeps the host's clock (its RTC): no NTP, so a laptop without a way
+            // out boots without waiting for one.
+            toml.ntp = vec!["off".into()];
         }
         std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
         nodes.push(DevNode {
