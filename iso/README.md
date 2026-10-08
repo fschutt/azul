@@ -73,12 +73,15 @@ of new issuer keys - the Worker's `BASE_URL` and `ISSUER_YEAR` vars.
 
 ## The CLI
 
-The full list with every flag is [docs/COMMANDS.md](docs/COMMANDS.md); the groups are:
+The full list with every flag is [docs/COMMANDS.md](docs/COMMANDS.md); `--json` turns any command's text
+into one JSON document ([docs/AZCTL-JSON.md](docs/AZCTL-JSON.md), what the AzCtl GUI in `apps/azctl` reads),
+and every paid or destructive command shows its plan with `--dry-run`. The groups are:
 
 ```
 azctl init | config | schema apply                      setup (keys to the keychain, Turso URL, secrets repo)
 azctl block | node | bucket | key | creds | revoke     the fleet and its tenants
 azctl status | logs | report | disks | repair | capacity | trace | reports | watch   operating it (§7)
+azctl connections | net | speed | selftest                who is connected, DNS and reachability, throughput, an object end to end
 azctl secrets ...                                       the age-encrypted secrets repo (D26)
 azctl block order | node provision|reset|rescue|replace | hetzner | lb | dns   Hetzner and Cloudflare (--dry-run prints the calls)
 azctl release | rollout | rollback                      releases and upgrades (docs/RELEASES.md)
