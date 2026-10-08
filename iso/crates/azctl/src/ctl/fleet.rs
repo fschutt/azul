@@ -333,7 +333,9 @@ pub async fn provision(
         )
         .await?;
     toml.net = vec![net];
-    toml.dns = vec!["185.12.64.1".into(), "185.12.64.2".into()];
+    let env_cfg = cfg.env_config(env);
+    toml.dns = env_cfg.node_dns();
+    toml.ntp = env_cfg.ntp;
     ctl.client
         .execute(
             "update nodes set site = ?, target = ? where id = ?",

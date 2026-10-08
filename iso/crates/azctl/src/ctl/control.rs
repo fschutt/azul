@@ -278,11 +278,9 @@ impl Ctl {
                 ..Default::default()
             }],
             dns: vec![],
-            ntp: vec![
-                "ntp1.hetzner.de".into(),
-                "ntp2.hetzner.com".into(),
-                "ntp3.hetzner.net".into(),
-            ],
+            // none named: the node's defaults (azlin_proto::node_toml::DEFAULT_NTP); `node
+            // provision` writes the environment's `ntp`
+            ntp: vec![],
             ports,
             data_dirs,
             bind: None,

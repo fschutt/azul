@@ -77,9 +77,13 @@ pub struct EnvConfig {
 pub const HETZNER_DNS: [&str; 2] = ["185.12.64.1", "185.12.64.2"];
 
 impl EnvConfig {
-    /// The resolvers for a provisioned node's node.toml.
+    /// The resolvers for a provisioned node's node.toml: `dns`, else [`HETZNER_DNS`].
     pub fn node_dns(&self) -> Vec<String> {
-        HETZNER_DNS.iter().map(|s| s.to_string()).collect()
+        if self.dns.is_empty() {
+            HETZNER_DNS.iter().map(|s| s.to_string()).collect()
+        } else {
+            self.dns.clone()
+        }
     }
 }
 
@@ -175,6 +179,8 @@ impl CtlConfig {
                     "token_server" => e.token_server = some(value),
                     "healthchecks_ping" => e.healthchecks_ping = some(value),
                     "admin_port" => e.admin_port = value.parse().ok(),
+                    "dns" => e.dns = list(value),
+                    "ntp" => e.ntp = list(value),
                     other => anyhow::bail!("unknown field envs.{env}.{other}"),
                 }
             }
@@ -186,6 +192,15 @@ impl CtlConfig {
 
 fn some(v: &str) -> Option<String> {
     (!v.is_empty()).then(|| v.to_string())
+}
+
+/// A comma-separated `config set` value as a list (blank entries dropped).
+fn list(v: &str) -> Vec<String> {
+    v.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// [`CtlConfig::domain`] from its sources: `var` (`AZLIN_DOMAIN`), the environment's `domain`, the
