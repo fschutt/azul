@@ -84,6 +84,9 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
 }
 
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
+    if args.first().map(String::as_str) == Some("keys") {
+        return keys(&args[1..]);
+    }
     let o = parse(&args)?;
     azinit::util::logging::init("[token] ", azinit::util::logging::level_from_env(), true);
     std::fs::create_dir_all(&o.state)?;
@@ -161,4 +164,47 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
                 .await;
         });
     }
+}
+
+/// `azctl token keys [--file KEYS.json] [--year YYYY]`: the blind-RSA issuer keys of every tier for the
+/// Worker's `ISSUER_KEYS` secret (`{"<tier>/<year>": "<PEM>"}`), printed as JSON. A Worker cannot keep a
+/// key it generates (no disk, and every isolate would mint its own), so they are made here: `--file`
+/// keeps them (created, or extended with the missing tiers and years), and the previous years' keys stay
+/// in it for the tokens they signed. The year defaults to the current UTC year.
+fn keys(args: &[String]) -> anyhow::Result<i32> {
+    let mut file = None;
+    let mut year = azlin_proto::time::civil_from_days(azinit::util::now().div_euclid(86_400)).0;
+    let mut i = 0;
+    while i < args.len() {
+        let value = args
+            .get(i + 1)
+            .ok_or_else(|| anyhow::anyhow!("{} needs a value", args[i]));
+        match args[i].as_str() {
+            "--file" => file = Some(std::path::PathBuf::from(value?)),
+            "--year" => year = value?.parse()?,
+            other => anyhow::bail!("unknown argument {other}"),
+        }
+        i += 2;
+    }
+    let mut keys: std::collections::BTreeMap<String, String> = match &file {
+        Some(f) if f.exists() => serde_json::from_slice(&std::fs::read(f)?)?,
+        _ => Default::default(),
+    };
+    for tier in azlin_token::tiers::TIERS.iter() {
+        let id = format!("{}/{year}", tier.id);
+        if keys.contains_key(&id) {
+            continue;
+        }
+        let issuer = azlin_token::blind::Issuer::generate().map_err(|e| anyhow::anyhow!("{e}"))?;
+        keys.insert(id, issuer.to_pem().map_err(|e| anyhow::anyhow!("{e}"))?);
+    }
+    let json = serde_json::to_string(&keys)?;
+    if let Some(f) = &file {
+        if let Some(dir) = f.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(f, &json)?;
+    }
+    println!("{json}");
+    Ok(0)
 }
