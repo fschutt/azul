@@ -32,6 +32,30 @@ pub struct NodeToml {
     pub bind: Option<String>,
     #[serde(default)]
     pub dev: Dev,
+    /// "S3 over iroh": which relays the node's endpoint uses and whether it publishes its addresses.
+    #[serde(default)]
+    pub iroh: Iroh,
+}
+
+/// The node's iroh endpoint. Nothing set: n0's defaults (their public relays, and the node's address
+/// published to and resolved from n0's DNS, iroh.link). A block that runs its own relay names it; a
+/// local stack names its relay and keeps its nodes out of n0's DNS.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct Iroh {
+    /// Relay URLs (`https://relay.example`); empty means n0's public relays when `address_lookup` is
+    /// n0's, none otherwise.
+    #[serde(default)]
+    pub relays: Vec<String>,
+    /// `n0` (the default) or `none`: no publishing to or resolving from n0's DNS.
+    #[serde(default)]
+    pub address_lookup: Option<String>,
+}
+
+impl Iroh {
+    /// Whether the node announces itself to n0's DNS (`address_lookup` unset or `n0`).
+    pub fn n0_lookup(&self) -> bool {
+        !matches!(self.address_lookup.as_deref(), Some("none"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -132,11 +156,20 @@ mod tests {
             data_dirs: vec!["/tmp/d0".into()],
             bind: None,
             dev: Dev::default(),
+            iroh: Iroh {
+                relays: vec!["http://10.0.2.2:3340".into()],
+                address_lookup: Some("none".into()),
+            },
         };
         let s = n.to_toml();
         let back = NodeToml::parse(&s).unwrap();
         assert_eq!(back.node_id, 1);
         assert_eq!(back.seed.0, n.seed.0);
         assert_eq!(back.ports.s3, 9000);
+        assert_eq!(back.iroh, n.iroh);
+        assert!(!back.iroh.n0_lookup());
+        // a node.toml from before the section: n0's defaults
+        let old = s.split("[iroh]").next().unwrap();
+        assert_eq!(NodeToml::parse(old).unwrap().iroh, Iroh::default());
     }
 }

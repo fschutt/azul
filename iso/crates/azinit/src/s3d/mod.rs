@@ -1003,11 +1003,42 @@ fn s3_service(node: &Arc<Node>) -> s3s::service::S3Service {
 /// network dials them directly without relay discovery).
 pub static IROH_ADDRS: OnceLock<Vec<String>> = OnceLock::new();
 
+/// The node's iroh endpoint as node.toml's `[iroh]` says: n0's presets (their relays, their DNS) unless
+/// it names relays of its own or turns the lookup off.
+#[cfg(feature = "iroh")]
+fn iroh_builder(cfg: &azlin_proto::node_toml::Iroh) -> Result<iroh::endpoint::Builder, String> {
+    let mut b = if cfg.n0_lookup() {
+        iroh::Endpoint::builder(iroh::endpoint::presets::N0)
+    } else {
+        // no address lookup and no relays until named: what a local block wants
+        iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+    };
+    if !cfg.relays.is_empty() {
+        let urls = cfg
+            .relays
+            .iter()
+            .map(|u| {
+                u.parse::<iroh::RelayUrl>()
+                    .map_err(|e| format!("relay {u}: {e}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        b = b.relay_mode(iroh::RelayMode::Custom(iroh::RelayMap::from_iter(urls)));
+    }
+    Ok(b)
+}
+
 #[cfg(feature = "iroh")]
 async fn s3_serve_iroh(node: Arc<Node>) {
     pub const IROH_ALPN: &[u8] = b"azlin/s3/1";
     let sk = iroh::SecretKey::from_bytes(&node.cfg.seed.identity().to_bytes());
-    let ep = match iroh::Endpoint::builder(iroh::endpoint::presets::N0)
+    let builder = match iroh_builder(&node.cfg.iroh) {
+        Ok(b) => b,
+        Err(e) => {
+            log::error!(target: "azlin::iroh", "iroh endpoint: {e}");
+            return;
+        }
+    };
+    let ep = match builder
         .secret_key(sk)
         .alpns(vec![IROH_ALPN.to_vec()])
         .bind()

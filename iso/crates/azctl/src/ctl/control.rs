@@ -287,6 +287,7 @@ impl Ctl {
             data_dirs,
             bind: None,
             dev,
+            iroh: Default::default(),
         };
         Ok((node, toml))
     }

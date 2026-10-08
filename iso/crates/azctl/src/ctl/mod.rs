@@ -270,6 +270,9 @@ pub enum Cmd {
         /// Dev environment: take the seed from the dev state dir.
         #[arg(long)]
         dev: bool,
+        /// Print the seed's public key instead, the PEM file sqld verifies with (`--auth-jwt-key-file`).
+        #[arg(long)]
+        public_pem: bool,
     },
 }
 
@@ -840,6 +843,12 @@ pub enum DevCmd {
         node: Option<String>,
         #[arg(long, default_value_t = 40)]
         lines: usize,
+    },
+    /// One node of the running environment: `stop` (SIGTERM; a VM loses power), `kill` (SIGKILL),
+    /// `start` (with the arguments `up` gave it), `restart`.
+    Node {
+        action: String,
+        name: String,
     },
 }
 
@@ -1569,6 +1578,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             DevCmd::Down { wipe } => dev::down(wipe).await?,
             DevCmd::Status => dev::status().await?,
             DevCmd::Logs { node, lines } => dev::logs(node.as_deref(), lines)?,
+            DevCmd::Node { action, name } => dev::node(&action, &name)?,
         },
         Cmd::Test { cmd } => match cmd {
             TestCmd::E2e {
@@ -2287,6 +2297,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             expires,
             sub,
             dev: use_dev,
+            public_pem,
         } => {
             let e = if use_dev {
                 dev::DEV_ENV.to_string()
@@ -2298,6 +2309,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             }
             let seed = control::jwt_seed(&e)
                 .ok_or_else(|| anyhow::anyhow!("no jwt-seed for env {e}: run `azctl init`"))?;
+            if public_pem {
+                print!("{}", control::jwt_public_pem(&seed));
+                return Ok(0);
+            }
             let secs = azlin_proto::time::parse_duration_secs(&expires)
                 .ok_or_else(|| anyhow::anyhow!("bad duration"))?;
             println!(

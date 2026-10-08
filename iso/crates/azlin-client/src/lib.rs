@@ -270,11 +270,25 @@ pub mod iroh_transport {
         Ok((status, headers, body))
     }
 
-    /// A client endpoint (random key, no relay unless `relay` is given).
+    /// A client endpoint (random key) with n0's defaults: their relays and DNS.
     pub async fn endpoint() -> anyhow::Result<iroh::Endpoint> {
-        Ok(iroh::Endpoint::builder(iroh::endpoint::presets::N0)
-            .bind()
-            .await?)
+        endpoint_with(None).await
+    }
+
+    /// A client endpoint (random key). `relay`: `None` or `default` = n0's relays and DNS; `off` = no
+    /// relay and no DNS (the node's direct addresses only); a URL = that relay and no n0 DNS (a
+    /// block's own relay, the local stack's) - azul-appkit's `relay` endpoint setting.
+    pub async fn endpoint_with(relay: Option<&str>) -> anyhow::Result<iroh::Endpoint> {
+        let b = match relay.map(str::trim) {
+            None | Some("") | Some("default") => {
+                iroh::Endpoint::builder(iroh::endpoint::presets::N0)
+            }
+            Some("off") => iroh::Endpoint::builder(iroh::endpoint::presets::Minimal),
+            Some(url) => iroh::Endpoint::builder(iroh::endpoint::presets::Minimal).relay_mode(
+                iroh::RelayMode::Custom(iroh::RelayMap::from(url.parse::<iroh::RelayUrl>()?)),
+            ),
+        };
+        Ok(b.bind().await?)
     }
 }
 

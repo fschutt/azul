@@ -91,6 +91,7 @@ fn throwaway_node_toml(dir: &std::path::Path) -> anyhow::Result<(PathBuf, String
         data_dirs: vec![],
         bind: None,
         dev: Default::default(),
+        iroh: Default::default(),
     };
     let p = dir.join("node.toml");
     std::fs::write(&p, toml.to_toml())?;

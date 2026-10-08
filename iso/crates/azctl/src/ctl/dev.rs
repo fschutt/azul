@@ -46,6 +46,12 @@ pub struct DevJson {
     pub canary_release: Option<String>,
     #[serde(default = "two")]
     pub disks_per_node: u32,
+    /// VM mode: each machine's memory and cores (`AZLIN_VM_MEMORY_MB`, `AZLIN_VM_CPUS` at `up`), kept
+    /// for the restarts.
+    #[serde(default)]
+    pub vm_memory_mb: Option<u32>,
+    #[serde(default)]
+    pub vm_cpus: Option<u32>,
 }
 
 fn two() -> u32 {
@@ -322,6 +328,12 @@ fn dev_secret_env(dir: &Path) {
 }
 
 pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
+    // the load balancer and the fault proxy are `azctl lb` / `azctl proxy` of the dev build: without
+    // it the nodes came up and nothing listened on the endpoint
+    anyhow::ensure!(
+        cfg!(feature = "dev"),
+        "`azctl dev` needs the dev build: cargo build -p azctl -p azinit --features azctl/dev,azinit/dev"
+    );
     let vm_target = if opts.processes {
         None
     } else {
@@ -472,6 +484,21 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         } else {
             toml.ntp = vec![];
         }
+        // a local relay (`AZLIN_DEV_IROH_RELAY`, as the host sees it): the nodes register there and
+        // stay out of n0's DNS; VMs reach the host's loopback at the slirp address
+        if let Some(relay) = std::env::var("AZLIN_DEV_IROH_RELAY").ok().filter(|s| !s.is_empty()) {
+            let relay = if vm_target.is_some() {
+                relay
+                    .replace("127.0.0.1", super::vm::SLIRP_HOST)
+                    .replace("localhost", super::vm::SLIRP_HOST)
+            } else {
+                relay
+            };
+            toml.iroh = azlin_proto::node_toml::Iroh {
+                relays: vec![relay],
+                address_lookup: Some("none".into()),
+            };
+        }
         std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
         nodes.push(DevNode {
             id: node.id,
@@ -522,6 +549,8 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
             .then(|| format!("127.0.0.1:{PROXY_ADMIN_PORT}")),
         canary_release: opts.canary_release.clone(),
         disks_per_node: opts.disks_per_node.max(1),
+        vm_memory_mb: env_u32("AZLIN_VM_MEMORY_MB"),
+        vm_cpus: env_u32("AZLIN_VM_CPUS"),
     };
 
     // 3. the fault proxy, then the nodes
@@ -577,6 +606,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     let lb_client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()?;
+    let mut lb_healthy = false;
     for _ in 0..60 {
         if let Ok(r) = lb_client
             .get(format!("http://127.0.0.1:{LB_ADMIN_PORT}/status"))
@@ -585,11 +615,19 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         {
             if let Ok(v) = r.json::<serde_json::Value>().await {
                 if v["healthy"].as_array().map(|a| a.len()).unwrap_or(0) == nodes.len() {
+                    lb_healthy = true;
                     break;
                 }
             }
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    if !lb_healthy {
+        println!(
+            "load balancer: NOT every node healthy behind 127.0.0.1:{LB_PORT}; see {}",
+            dir.join("lb.log").display()
+        );
+        ok = false;
     }
     dev.nodes = nodes;
     std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
@@ -851,12 +889,17 @@ pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
         node_toml: ndir.join("node.toml"),
         disks,
         forwards: vec![(nd.s3, 9000), (nd.cluster, 7000), (nd.admin, 9100)],
-        memory_mb: 1024,
-        cpus: 2,
+        // three VMs of the default size want 3 GiB and 6 cores: a smaller host sets less
+        memory_mb: dev.vm_memory_mb.unwrap_or(1024),
+        cpus: dev.vm_cpus.unwrap_or(2),
         monitor: ndir.join("monitor.sock"),
     };
     let cmd = super::vm::command(&spec)?;
     spawn(&ndir, "s3d", cmd).map(|_| ())
+}
+
+fn env_u32(name: &str) -> Option<u32> {
+    std::env::var(name).ok()?.trim().parse().ok()
 }
 
 pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
@@ -1072,6 +1115,41 @@ pub fn dev_creds_for(
 }
 
 /// Exposes the dev state's secrets to the keychain module (for `azctl jwt --dev` etc.).
+/// `azctl dev node stop|kill|start|restart <name>`: a fault or a repair for one node by hand (the chaos
+/// suite does the same through the same pid files).
+pub fn node(action: &str, name: &str) -> anyhow::Result<()> {
+    let dev = load_dev()?;
+    let nd = dev
+        .nodes
+        .iter()
+        .find(|n| n.name == name)
+        .ok_or_else(|| anyhow::anyhow!("no node {name} (the environment has {})", dev.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ")))?;
+    let dir = Path::new(&nd.dir);
+    match action {
+        "stop" => stop(dir, "s3d"),
+        "kill" => {
+            if let Some(pid) = read_pid(dir, "s3d") {
+                kill_pid(pid, true);
+                let _ = std::fs::remove_file(pid_path(dir, "s3d"));
+            }
+        }
+        "start" => {
+            anyhow::ensure!(
+                read_pid(dir, "s3d").is_none_or(|p| !pid_alive(p)),
+                "{name} is running"
+            );
+            spawn_node(&dev, nd)?;
+        }
+        "restart" => {
+            stop(dir, "s3d");
+            spawn_node(&dev, nd)?;
+        }
+        other => anyhow::bail!("{other}: stop, kill, start or restart"),
+    }
+    println!("{name}: {action}");
+    Ok(())
+}
+
 pub fn dev_secret_env_public() {
     dev_secret_env(&state_dir());
 }
