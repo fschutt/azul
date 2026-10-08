@@ -124,9 +124,16 @@ impl CtlConfig {
             .or_else(|| keychain::get(&secret_name(env, "turso-token")))
     }
 
-    /// The public domain of the environment's blocks and nodes (`b1.<domain>`, `n1.<domain>`).
+    /// The public domain of the environment's blocks and nodes (`b1.<domain>`, `n1.<domain>`):
+    /// `AZLIN_DOMAIN` wins (CI, a local stack), then the environment's `domain`, then live's
+    /// `s3.azlin.io` or every other environment's `s3-trial.azlin.io`. One answer for every command
+    /// (`node provision`, `overflow up`, `lb sync`, `dns rdns`).
     pub fn domain(&self, env: &str) -> String {
-        domain_from(None, self.env_config(env).domain.as_deref(), env)
+        domain_from(
+            std::env::var("AZLIN_DOMAIN").ok().as_deref(),
+            self.env_config(env).domain.as_deref(),
+            env,
+        )
     }
 
     /// `key=value` from `ctl config set`: dotted keys `env`, `envs.<env>.<field>`, `secrets.repo`, `build.<field>`.
@@ -167,10 +174,19 @@ fn some(v: &str) -> Option<String> {
 /// [`CtlConfig::domain`] from its sources: `var` (`AZLIN_DOMAIN`), the environment's `domain`, the
 /// built-in default.
 fn domain_from(var: Option<&str>, configured: Option<&str>, env: &str) -> String {
-    let _ = (var, env);
-    configured
-        .map(String::from)
-        .unwrap_or_else(|| "s3.azlin.io".into())
+    let given = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+    given(var)
+        .or_else(|| given(configured))
+        .unwrap_or_else(|| default_domain(env).to_string())
+}
+
+/// The built-in public domain of an environment: live's, or the trial's for every other one.
+pub fn default_domain(env: &str) -> &'static str {
+    if env == "live" {
+        "s3.azlin.io"
+    } else {
+        "s3-trial.azlin.io"
+    }
 }
 
 pub fn secret_name(env: &str, name: &str) -> String {
@@ -279,7 +295,7 @@ pub async fn init_interactive(
         println!("\nOptional, for later commands (enter to skip):");
         e.domain = some(&prompt(
             "Public domain for blocks and nodes",
-            e.domain.as_deref().or(Some("s3.azlin.io")),
+            e.domain.as_deref().or(Some(default_domain(&env))),
         )?);
         e.failover_domain = some(&prompt(
             "Failover domain at Hetzner DNS (empty = off)",
@@ -317,7 +333,10 @@ mod tests {
         assert_eq!(domain_from(None, None, "trial"), "s3-trial.azlin.io");
         assert_eq!(domain_from(None, None, "live"), "s3.azlin.io");
         let cfg = CtlConfig::default();
-        assert_eq!(cfg.domain("trial"), "s3-trial.azlin.io");
+        assert_eq!(
+            domain_from(None, cfg.env_config("trial").domain.as_deref(), "trial"),
+            "s3-trial.azlin.io"
+        );
     }
 
     #[test]
@@ -333,6 +352,9 @@ mod tests {
         assert_eq!(domain_from(Some(""), None, "live"), "s3.azlin.io");
         let mut cfg = CtlConfig::default();
         cfg.set("envs.trial.domain", "s3.example.test").unwrap();
-        assert_eq!(cfg.domain("trial"), "s3.example.test");
+        assert_eq!(
+            domain_from(None, cfg.env_config("trial").domain.as_deref(), "trial"),
+            "s3.example.test"
+        );
     }
 }

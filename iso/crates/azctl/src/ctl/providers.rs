@@ -502,18 +502,7 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         .unwrap_or_else(|| "zone".into());
     let account = secrets::provider(&api.cfg, &api.env, "cloudflare", "account_id")
         .unwrap_or_else(|| "account".into());
-    let domain = api
-        .cfg
-        .envs
-        .get(&api.env)
-        .and_then(|e| e.domain.clone())
-        .unwrap_or_else(|| {
-            if api.env == "live" {
-                "s3.azlin.io".into()
-            } else {
-                "s3-trial.azlin.io".into()
-            }
-        });
+    let domain = api.cfg.domain(&api.env);
     let blocks = ctl.blocks().await?;
     let nodes = ctl.nodes(None).await?;
     let mut plan = LbPlan {
