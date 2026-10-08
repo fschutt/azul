@@ -34,7 +34,8 @@ routes = [{ pattern = "token.azlin.io", custom_domain = true }]
 # build of the token server on wrangler's port 8787 next to the native `azctl token` of `dev up`
 # (8081). Its secrets come from `.dev.vars` (ignored by git): CONTROL_URL=http://127.0.0.1:8080
 # (the dev sqld), CONTROL_TOKEN=<iso/dev/state/admin.jwt>, TOKEN_MASTER=<iso/dev/state/token-master>,
-# ISSUER_KEYS={}.
+# ISSUER_KEYS=<the JSON of `azctl token keys --file <state>/issuer-keys.json --year 2026`, one
+# "<tier>/<year>" key per tier of ISSUER_YEAR>.
 [env.local]
 name = "azlin-token-local"
 vars = { BASE_URL = "http://127.0.0.1:8787", DEV = "1", LONG_LIVED = "0", ISSUER_YEAR = "2026" }
