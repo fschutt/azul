@@ -770,19 +770,27 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 env_from_config(app, s, info);
             }
         }
-        Purpose::Plan(request) => match parsed {
-            Parsed::Doc(Document {
-                body: Body::Action(plan),
-                ..
-            }) if plan.dry_run => {
-                println!("AZCTL_PLAN {}", request.label());
-                s.confirm = Some(Confirm {
-                    request,
-                    plan,
-                    page,
-                });
-            }
-            Parsed::Error(f) => {
+        Purpose::Plan(request) => {
+            let failure = match parsed {
+                Parsed::Doc(Document {
+                    body: Body::Action(plan),
+                    ..
+                }) if plan.dry_run => {
+                    println!("AZCTL_PLAN {}", request.label());
+                    s.confirm = Some(Confirm {
+                        request: request.clone(),
+                        plan,
+                        page,
+                    });
+                    None
+                }
+                Parsed::Error(f) => Some(f),
+                Parsed::Bad(why) => Some(bad(why)),
+                Parsed::Doc(_) => Some(bad(
+                    "azctl answered with no plan (is it older than AzCtl?)".to_string(),
+                )),
+            };
+            if let Some(f) = failure {
                 println!("AZCTL_ERROR {} {}", page.name(), f.kind);
                 s.outcome = Some(Outcome::failed(
                     page,
@@ -790,19 +798,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                     &f,
                 ));
             }
-            Parsed::Doc(_) | Parsed::Bad(_) => {
-                let f = match parsed {
-                    Parsed::Bad(why) => bad(why),
-                    _ => bad("azctl answered with no plan (is it older than AzCtl?)".to_string()),
-                };
-                println!("AZCTL_ERROR {} failed", page.name());
-                s.outcome = Some(Outcome::failed(
-                    page,
-                    &format!("No plan for {}", request.label()),
-                    &f,
-                ));
-            }
-        },
+        }
         Purpose::Run(request) => {
             finish_change(s, page, request.label(), parsed);
             fetch_page(app, s, info, page, true);

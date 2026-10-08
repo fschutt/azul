@@ -131,14 +131,31 @@ def called(log_path, *needles):
 
 
 def page(app, name, *markers):
-    """Clicks page `name` in the sidebar and waits for its markers (`LOADED <slot>`,
-    `FINDINGS <slot>`, `ERROR <kind>`) printed after the click."""
-    before = {m: count(app, m, name) for m in markers}
+    """Clicks page `name` in the sidebar and waits until its markers (`LOADED <slot>`,
+    `FINDINGS <slot>`, `ERROR <kind>`) were printed (a page shown again within half a minute
+    keeps its documents and fetches nothing new)."""
+    shown = len(app.printed("AZCTL_PAGE", re_escape(name)))
     app.click(selector=P + "nav-" + name)
-    app.until("AZCTL_PAGE %s" % name, lambda: app.last("AZCTL_PAGE") == name)
+    app.until("AZCTL_PAGE %s" % name,
+              lambda: len(app.printed("AZCTL_PAGE", re_escape(name))) > shown)
     for m in markers:
-        app.until("%s on %s" % (m, name), lambda m=m: count(app, m, name) > before[m])
+        app.until("%s on %s" % (m, name), lambda m=m: count(app, m, name) > 0)
     app.frame(2)
+
+
+def re_escape(text):
+    import re
+    return re.escape(text)
+
+
+def replace_text(app, stem, text):
+    """Replaces a field's text: a click into it, Mod+A, Backspace, then the text."""
+    app.click(selector=P + stem)
+    app.key("a", primary=True)
+    app.key("backspace")
+    if text:
+        app.must("text_input", text=text)
+        app.frame(2)
 
 
 def count(app, marker, page_name):
@@ -380,7 +397,6 @@ def real_body(args, logs, out):
         if errors:
             raise Failure("error documents on the read pages: %s" % errors)
         page(app, "selftest")
-        app.text_input(P + "selftest-size", "")
         app.click(selector=P + "selftest-run")
         app.until("the self-test", lambda: count(app, "LOADED selftest", "selftest") > 0)
         app.screenshot(os.path.join(out, "r-selftest.png"))
@@ -388,7 +404,8 @@ def real_body(args, logs, out):
         app.click(selector=P + "net-run")
         app.until("the network check",
                   lambda: count(app, "LOADED net", "network") + count(app, "FINDINGS net", "network") > 0)
-        app.text_input(P + "speed-count", "")
+        replace_text(app, "speed-size", "1MB")
+        replace_text(app, "speed-count", "2")
         app.click(selector=P + "speed-run")
         app.until("the speed test",
                   lambda: count(app, "LOADED speed", "network") + count(app, "FINDINGS speed", "network") > 0)

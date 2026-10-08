@@ -328,7 +328,7 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
                 .collect();
             body.add_child(para("Live figures".to_string(), "font-weight: 600; padding-top: 10px;"));
             body.add_child(table(
-                &format!("live-{}", b.name),
+                &format!("live-table-{}", b.name),
                 &[
                     ("Node", 10.0),
                     ("Uptime", 12.0),
@@ -378,7 +378,7 @@ fn overview(s: &AzCtl, app: &RefAny) -> Dom {
         col.add_child(
             card(
                 "Open pages",
-                table("open-pages", &[("Kind", 18.0), ("Message", 52.0), ("Since", 30.0)], rows, app),
+                table("open-pages-table", &[("Kind", 18.0), ("Message", 52.0), ("Since", 30.0)], rows, app),
             )
             .with_id(ids::id(ids::OPEN_PAGES)),
         );
