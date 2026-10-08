@@ -284,11 +284,7 @@ pub async fn provision(
         Some(_) => o.server.clone(),
         None => format!("n{}", o.server),
     });
-    let domain = cfg
-        .envs
-        .get(env)
-        .and_then(|e| e.domain.clone())
-        .unwrap_or_else(|| "s3.azlin.io".into());
+    let domain = cfg.domain(env);
     let what = match &o.cloud {
         Some(t) => format!(
             "create a {t} cloud server {} in {} and provision it as {name} in block {} slot {}?",

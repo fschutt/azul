@@ -746,12 +746,7 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
 /// `azctl dns rdns`: PTR records for every node IP (Robot for dedicated servers; Cloud servers carry
 /// theirs in the server object).
 pub async fn rdns(api: &Api, ctl: &Ctl) -> anyhow::Result<u32> {
-    let domain = api
-        .cfg
-        .envs
-        .get(&api.env)
-        .and_then(|e| e.domain.clone())
-        .unwrap_or_else(|| "s3.azlin.io".into());
+    let domain = api.cfg.domain(&api.env);
     let mut n = 0;
     for node in ctl.nodes(None).await? {
         if let Some(ip) = &node.ipv4 {

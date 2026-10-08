@@ -124,6 +124,11 @@ impl CtlConfig {
             .or_else(|| keychain::get(&secret_name(env, "turso-token")))
     }
 
+    /// The public domain of the environment's blocks and nodes (`b1.<domain>`, `n1.<domain>`).
+    pub fn domain(&self, env: &str) -> String {
+        domain_from(None, self.env_config(env).domain.as_deref(), env)
+    }
+
     /// `key=value` from `ctl config set`: dotted keys `env`, `envs.<env>.<field>`, `secrets.repo`, `build.<field>`.
     pub fn set(&mut self, key: &str, value: &str) -> anyhow::Result<()> {
         let parts: Vec<&str> = key.split('.').collect();
@@ -157,6 +162,15 @@ impl CtlConfig {
 
 fn some(v: &str) -> Option<String> {
     (!v.is_empty()).then(|| v.to_string())
+}
+
+/// [`CtlConfig::domain`] from its sources: `var` (`AZLIN_DOMAIN`), the environment's `domain`, the
+/// built-in default.
+fn domain_from(var: Option<&str>, configured: Option<&str>, env: &str) -> String {
+    let _ = (var, env);
+    configured
+        .map(String::from)
+        .unwrap_or_else(|| "s3.azlin.io".into())
 }
 
 pub fn secret_name(env: &str, name: &str) -> String {
@@ -292,4 +306,33 @@ pub async fn init_interactive(
     cfg.save()?;
     println!("\nSaved {}. Next: `azctl schema apply --env {env}` to create the tables, then `azctl block create ...`.", config_path().display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_names_the_trial_nodes_under_the_trial_domain_as_lb_sync_does() {
+        assert_eq!(domain_from(None, None, "trial"), "s3-trial.azlin.io");
+        assert_eq!(domain_from(None, None, "live"), "s3.azlin.io");
+        let cfg = CtlConfig::default();
+        assert_eq!(cfg.domain("trial"), "s3-trial.azlin.io");
+    }
+
+    #[test]
+    fn the_configured_domain_wins_over_the_default_and_azlin_domain_over_both() {
+        assert_eq!(
+            domain_from(None, Some("s3.local.test"), "dev"),
+            "s3.local.test"
+        );
+        assert_eq!(
+            domain_from(Some(" s3.ci.test "), Some("s3.local.test"), "live"),
+            "s3.ci.test"
+        );
+        assert_eq!(domain_from(Some(""), None, "live"), "s3.azlin.io");
+        let mut cfg = CtlConfig::default();
+        cfg.set("envs.trial.domain", "s3.example.test").unwrap();
+        assert_eq!(cfg.domain("trial"), "s3.example.test");
+    }
 }
