@@ -146,10 +146,20 @@ pub enum EnvSource {
     Flag,
     /// The setting (chosen in an earlier run).
     Setting,
-    /// azctl's own default (`config show`'s `default_env`).
-    Azctl,
-    /// azctl did not say: dev, which touches nothing real.
+    /// Nothing named one: dev, which touches nothing real.
     Fallback,
+}
+
+/// The environment a run starts on: `--env`, else the setting of an earlier run, else dev, which
+/// touches nothing real. Trial and live are always chosen on purpose, never taken from azctl's own
+/// default (usually trial): the user's call, 2026-10-08.
+#[must_use]
+pub fn initial_env(flag: Option<String>, remembered: Option<String>) -> (Option<String>, EnvSource) {
+    match (flag, remembered) {
+        (Some(e), _) => (Some(e), EnvSource::Flag),
+        (None, Some(e)) => (Some(e), EnvSource::Setting),
+        (None, None) => (Some(String::from("dev")), EnvSource::Fallback),
+    }
 }
 
 impl EnvSource {
@@ -159,7 +169,6 @@ impl EnvSource {
         match self {
             EnvSource::Flag => "flag",
             EnvSource::Setting => "setting",
-            EnvSource::Azctl => "azctl",
             EnvSource::Fallback => "fallback",
         }
     }
@@ -562,13 +571,13 @@ fn show_page(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, page: Page) {
 
 /// Every command runs against `env` from now on: the documents of the old one go.
 fn set_env(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, env: &str, source: EnvSource) {
-    if s.env.as_deref() == Some(env) && source != EnvSource::Azctl {
+    if s.env.as_deref() == Some(env) {
         return;
     }
     s.env = Some(env.to_string());
     s.env_source = source;
     println!("AZCTL_ENV {env} {}", source.describe());
-    if source != EnvSource::Azctl && source != EnvSource::Fallback {
+    if source != EnvSource::Fallback {
         // a choice: the old environment's documents are not this one's
         stop_follow(s);
         s.slots.clear();
@@ -579,21 +588,6 @@ fn set_env(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, env: &str, sour
     }
     let page = s.page;
     fetch_page(app, s, info, page, false);
-}
-
-/// The environment from azctl's `config show` (the first command), when nothing named one.
-fn env_from_config(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
-    if s.env.is_some() {
-        return;
-    }
-    let default = match s.doc("config").map(|d| &d.body) {
-        Some(Body::Config(c)) if ENVS.contains(&c.default_env.as_str()) => Some(c.default_env.clone()),
-        _ => None,
-    };
-    match default {
-        Some(env) => set_env(app, s, info, &env, EnvSource::Azctl),
-        None => set_env(app, s, info, "dev", EnvSource::Fallback),
-    }
 }
 
 /// Plans an action: its `--dry-run`, then the confirm.
@@ -761,14 +755,11 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
     match job.purpose {
         Purpose::Fetch { key } => {
             mark(page, &key, &parsed);
-            let taken = s
+            let _ = s
                 .slots
                 .entry(key.clone())
                 .or_default()
                 .finish(id, parsed, format::now());
-            if key == "config" && taken {
-                env_from_config(app, s, info);
-            }
         }
         Purpose::Plan(request) => {
             let failure = match parsed {
@@ -1484,11 +1475,7 @@ pub fn start() {
             .and_then(|k| k.settings.get(ENV_KEY).map(str::to_string))
             .filter(|e| ENVS.contains(&e.as_str()))
     };
-    let (env, env_source) = match (parsed.env.clone(), remembered) {
-        (Some(e), _) => (Some(e), EnvSource::Flag),
-        (None, Some(e)) => (Some(e), EnvSource::Setting),
-        (None, None) => (None, EnvSource::Azctl),
-    };
+    let (env, env_source) = initial_env(parsed.env.clone(), remembered);
     let state = AzCtl {
         kit: kit_ref.clone(),
         page: screen.as_deref().and_then(Page::named).unwrap_or_default(),

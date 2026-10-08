@@ -203,7 +203,7 @@ def fake_body(args, logs, out):
         ready = app.until("AZCTL_READY", lambda: app.last("AZCTL_READY"))
         if ready != FAKE:
             raise Failure("AzCtl drives %r, not the fake %r" % (ready, FAKE))
-        app.until("the environment from azctl", lambda: app.last("AZCTL_ENV") == "dev azctl")
+        app.until("dev when nothing names an environment", lambda: app.last("AZCTL_ENV") == "dev fallback")
         app.until("the overview", lambda: count(app, "LOADED status", "overview") > 0)
         app.frame(3)
         must_show(app, "Block b1", "leader", "DOWN", "node-down")

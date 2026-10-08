@@ -122,3 +122,20 @@ fn the_repository_is_the_folder_holding_iso_plan_md() {
     assert_eq!(repo_root(Path::new("/w/azul-apps"), &disk), Some(p("/w/azul-apps")));
     assert_eq!(repo_root(Path::new("/elsewhere/bin"), &disk), None);
 }
+
+/// A run that names no environment starts on dev, which touches nothing real: trial and live are
+/// always chosen on purpose (--env, or the Settings page, remembered) - never taken from azctl's
+/// own default, which is usually trial (the user's call, 2026-10-08).
+#[test]
+fn a_run_that_names_no_environment_starts_on_dev() {
+    use crate::{initial_env, EnvSource};
+    assert_eq!(initial_env(None, None), (Some(String::from("dev")), EnvSource::Fallback));
+    assert_eq!(
+        initial_env(None, Some(String::from("trial"))),
+        (Some(String::from("trial")), EnvSource::Setting)
+    );
+    assert_eq!(
+        initial_env(Some(String::from("live")), Some(String::from("trial"))),
+        (Some(String::from("live")), EnvSource::Flag)
+    );
+}
