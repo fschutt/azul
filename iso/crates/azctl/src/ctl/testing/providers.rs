@@ -125,11 +125,11 @@ pub async fn run(ctl: &Ctl) -> Suite {
     })
     .await;
     s.run(
-        "node provision --dry-run: node add, rescue, reset, the script command",
+        "node provision --dry-run plans the server, its calls and its image and writes nothing",
         || async {
             let api = api();
             let cfg = CtlConfig::load().unwrap_or_default();
-            fleet::provision(
+            let plan = fleet::provision(
                 &cfg,
                 dev::DEV_ENV,
                 ctl,
@@ -149,38 +149,37 @@ pub async fn run(ctl: &Ctl) -> Suite {
                     site: None,
                     target: None,
                     dry_run: true,
-                    yes: true,
+                    yes: false,
                 },
             )
             .await
             .map_err(|e| e.to_string())?;
+            expect(plan.dry_run && !plan.done, format!("{plan:?}"))?;
+            expect(
+                plan.details["server"]["ip"] == "203.0.113.12",
+                format!("the IP from Robot's server list: {}", plan.details),
+            )?;
+            expect(
+                plan.steps.iter().any(|s| s.contains("/boot/2345003/rescue"))
+                    && plan.steps.iter().any(|s| s.contains("/reset/2345003")),
+                format!("{:?}", plan.steps),
+            )?;
+            expect(
+                ctl.node_by_name("nprov").await.is_err(),
+                "a plan registers no node".into(),
+            )?;
             let calls = api.calls();
             expect(
-                calls.iter().any(|c| c.path == "/boot/2345003/rescue")
-                    && calls.iter().any(|c| c.path == "/reset/2345003"),
+                calls.iter().all(|c| c.method == "GET"),
                 format!(
-                    "{:?}",
-                    calls.iter().map(|c| c.path.clone()).collect::<Vec<_>>()
+                    "a plan only reads: {:?}",
+                    calls
+                        .iter()
+                        .map(|c| format!("{} {}", c.method, c.path))
+                        .collect::<Vec<_>>()
                 ),
             )?;
-            let n = ctl.node_by_name("nprov").await.map_err(|e| e.to_string())?;
-            expect(
-                n.ipv4.as_deref() == Some("203.0.113.12"),
-                format!("registered with {:?}", n.ipv4),
-            )?;
-            // leave the dev block as it was
-            let _ = ctl
-                .client
-                .execute(
-                    "delete from block_keys where node_id = ?",
-                    azlin_proto::args![n.id],
-                )
-                .await;
-            let _ = ctl
-                .client
-                .execute("delete from nodes where id = ?", azlin_proto::args![n.id])
-                .await;
-            Ok("rescue + reset recorded, node registered and removed again".into())
+            Ok("planned rescue + reset of 2345003 at 203.0.113.12; nothing registered".into())
         },
     )
     .await;
