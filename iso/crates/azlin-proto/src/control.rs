@@ -464,6 +464,8 @@ mod tests {
             created_at: 0,
             ipv4: None,
             ipv6: None,
+            site: None,
+            target: None,
         }
     }
 

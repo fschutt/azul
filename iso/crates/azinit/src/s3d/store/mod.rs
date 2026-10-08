@@ -377,16 +377,37 @@ impl Store {
     }
 }
 
+/// `(used, total)` bytes of the filesystem a data disk is, as `df` counts them (statvfs). Process mode
+/// sets `AZLIN_DISK_TOTAL`: its "disks" are directories on the developer's own filesystem, so the
+/// directory's size is what it uses.
 #[cfg(unix)]
+#[allow(unsafe_code)]
 pub fn fs_usage(path: &Path) -> (u64, u64) {
-    // Without `unsafe` (statvfs needs it), approximate from the directory's own size and a large total;
-    // the init process reports real disk sizes from `/sys/class/block` (§4.8).
-    let used = dir_size(path);
-    let total = std::env::var("AZLIN_DISK_TOTAL")
+    if let Some(total) = std::env::var("AZLIN_DISK_TOTAL")
         .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(used.max(1) * 8);
-    (used, total.max(used))
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        let used = dir_size(path);
+        return (used, total.max(used));
+    }
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return (0, 0);
+    };
+    // SAFETY: `c` is a NUL-terminated path, `st` a writable statvfs the call fills in.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        log::warn!(
+            "statvfs {}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        );
+        return (dir_size(path), 0);
+    }
+    let unit = st.f_frsize as u64;
+    let total = st.f_blocks as u64 * unit;
+    let free = st.f_bfree as u64 * unit;
+    (total.saturating_sub(free), total)
 }
 
 #[cfg(not(unix))]
@@ -411,6 +432,25 @@ pub fn dir_size(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A data disk's total is its filesystem's size. It used to be eight times the bytes in the
+    /// directory, so a node's fill was 12.5 % whatever it held: capacity planning and the full-disk
+    /// refusal never saw a disk fill up.
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_reports_its_filesystem_not_a_multiple_of_its_files() {
+        if std::env::var_os("AZLIN_DISK_TOTAL").is_some() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f"), vec![0u8; 4096]).unwrap();
+        let (used, total) = fs_usage(dir.path());
+        assert!(
+            total > 64 * 1024 * 1024,
+            "total {total} B: the filesystem's size, not 8 x the directory's 4 KiB"
+        );
+        assert!(used > 0 && used <= total, "used {used} of {total}");
+    }
 
     #[tokio::test]
     async fn put_get_corrupt() {
