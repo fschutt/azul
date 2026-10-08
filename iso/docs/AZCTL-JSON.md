@@ -131,9 +131,11 @@ Cloudflare's DNS-only balancer keeps none).
 
 - `devices`: refresh-token families (one per signed-in device), by `last_used_at`; `revoked` counts
   the revoked ones.
-- node `s3_connections`: null when the node runs a release without the counter.
-- `lb.source`: `dev-lb` | `cloudflare` | `none`; `connections` null when the source keeps no count
-  (`note` says why).
+- node `s3_connections`: null when the node runs a release without the counter; `requests`,
+  `errors` and `s3_connections` are null and `reachable` false (with `error`) when the node did
+  not answer.
+- `lb.source`: `dev-lb` | `cloudflare` | `none`; `connections`, `backends` and `healthy` are null
+  when the source keeps no count (`note` says why).
 - `s3_connections`: the sum over the reachable nodes (null when none reported one).
 
 ### `capacity`
