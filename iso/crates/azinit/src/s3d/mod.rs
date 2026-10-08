@@ -1,6 +1,7 @@
 //! `s3d`: the service (§4.1). One tokio runtime: the control poller, the volume store, Raft, the
 //! cluster RPC, the S3 server and the admin server.
 
+pub mod admin;
 pub mod cluster;
 pub mod coldexport;
 pub mod compaction;
