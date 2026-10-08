@@ -105,3 +105,96 @@ keys, `s3tests` from `ceph/s3-tests` at HEAD, `warp` 1 MiB x 16, `kernel` on 919
 prices / test cards / IBAN / `AZLIN-TEST-1M`, `us-east-1` for aws / rclone, 2 s dev poll assumed by
 the revocation waits) are test constants and fine as such; the e2e token-flow expectations fail
 against a token server with other prices (read `/v1/tiers` instead) - OPEN.
+
+## 2. The node (iso/crates/azinit)
+
+| file:line | value | what it is | risk | config key | status |
+|---|---|---|---|---|---|
+| s3d/mod.rs:47, 753-761; ctl/build.rs:465-470 | `option_env!("AZLIN_CONTROL_URL")` wins over node.toml's `control_url` in release builds | the control plane (Turso) of a node | high: a release image built in a shell that exported it ignores the local sqld | `azctl build --control-url`; log which URL won | DESIGN (D3: the image names its Turso) + LEAD (build.rs) |
+| init/sntp.rs:36-46 (was the list), init/mod.rs:164-174 | `ntp1.hetzner.de`, `ntp2.hetzner.com`, `ntp3.hetzner.net`, `pool.ntp.org` when node.toml names none; 90 s boot wait; resync every 1800 s | SNTP | med: offline VMs waited 90 s; no way to say "no NTP" | node.toml `ntp` (`azlin_proto::node_toml::DEFAULT_NTP`, `["off"]` = none) | FIXED 4ba3759 / c43960e |
+| init/net.rs:440 | `185.12.64.1`, `185.12.64.2` | resolvers when node.toml and DHCP give none | med: Hetzner's resolvers only answer inside its network | node.toml `dns` | DESIGN (node.toml wins); ctl writes `envs.<env>.dns` (16c84e5) |
+| init/config.rs:10-13, 29-55 | fw_cfg `opt/azlin/node.toml`, ESP label `AZLINESP`, `169.254.169.254:80` `GET /hetzner/v1/userdata` | where node.toml comes from | high for other clouds (AWS IMDSv2, GCP, DO use other paths and headers) | cmdline `azlin.metadata_url=` | DESIGN (Hetzner first) / OPEN for other clouds |
+| init/supervisor.rs:12, 80-119 | uid 1000, `env_clear()`, `PATH=/`, `HOME=/run/azlin`, `AZLIN_LOG=info`; only `--node-toml` / `--data-dir` passed | s3d under init | med: `AZLIN_LOG`, `AZLIN_TEST_HOOKS`, `AZLIN_DISK_TOTAL`, `--fast-raft`, `--max-volume-bytes` never reach s3d in an image | node.toml `log_level`, `dev.fast_raft`, `dev.max_volume_bytes` | OPEN |
+| s3d/store/mod.rs:380-390 | `AZLIN_DISK_TOTAL`, else `used x 8` | disk total reported to node_status and placement | high: an image node (environment cleared) reports 8x its use, so fill and capacity thresholds mean nothing | `statvfs`, or node.toml `disk_total_bytes` | OPEN |
+| s3d/mod.rs:1008-1013; azlin-client/src/lib.rs:21, 274-277 | `iroh::endpoint::presets::N0`, random UDP port; ALPN `azlin/s3/1` written twice | S3 over iroh: n0's public relays and discovery | high: the local relay on :3340 cannot be used, VMs need the Internet, ids are published to n0 | node.toml `iroh.relay_url`, `iroh.port`; client `AZLIN_IROH_RELAY` | LEAD |
+| s3d/status.rs:431 | heartbeat 10 s (dev feature) / 30 s | node_status heartbeat | med: release VM images in the `dev` env (30 s threshold) flap | node.toml `heartbeat_secs` | OPEN |
+| s3d/status.rs:123-126, 239, 321; s3d/s3/auth.rs:58-61 | `/admin/*` open when `admin_token_sha256` is unset; `AZLIN_TEST_HOOKS` turns on fault injection, a wildcard key and CreateBucket in release builds | admin / test hooks | med (security): a node started by hand without a token exposes admin on 0.0.0.0 | require the token; hooks only with the `dev` feature | OPEN |
+| s3d/upgrade.rs:33-41; s3d/repair.rs:118-129; azlin-proto node_toml.rs `Dev` | `dev.release_pubkeys`, `dev.delete_purge_secs`, ... honoured by release builds | "dev-only" knobs | med (security): node.toml can add trusted signing keys or cut retention below 14 days on a production node | gate the `[dev]` table on the `dev` feature | OPEN |
+| s3d/s3/auth.rs:64 | `azlin-releases` (anonymous reads) | releases bucket | med: fixed name | `node_config.releases_bucket` | OPEN |
+| s3d/compaction.rs:84-114; s3d/coldexport.rs:76-91 | writes through `node.public_url()` | archive / cold-export self-calls | med: inside QEMU the public URL is a host address | loopback `s3_addr` / node.toml `self_url` | OPEN |
+| azlin-proto/src/s3req.rs:34, 46 (used by s3d/remote.rs:40, coldexport.rs:67) | region `us-east-1`, no caller sets it | SigV4 region of outgoing S3 requests (overflow, cold export) | high for B2 (`us-west-00x`), R2 (`auto`) and region-checking MinIO | `node_config remote_s3:<block>:region`, `cold_export_region` | OPEN |
+| s3d/mod.rs:858; util/http.rs:26-27, 59 | 60 s total timeout for node HTTP (kernels, B2 chunks, 256 MiB bundles); UA `azctl/<ver>` on node traffic | node HTTP client | med: a 256 MiB bundle needs > 4.3 MB/s | node.toml `http.timeout_secs`; UA `azinit/<ver>` | OPEN |
+| s3d/cluster/mod.rs:134-243; s3d/raft/mod.rs:46-58 | RPC 5 s / 10 s, Raft heartbeat 500 ms, election 1.5-3 s (`--fast-raft` 150 / 450-900 ms) | cluster timing | med: elections flap on loaded TCG VMs | node.toml `[raft]`, `cluster.rpc_timeout_secs` | OPEN |
+| init/upgrade.rs:126-137 | probe `127.0.0.1:<admin>/health` | slot promotion health check | med: with node.toml `bind` set elsewhere promotion never happens | probe the `bind` address | LEAD (init/upgrade.rs) |
+| init/disks.rs:90-132 | `/data/<label>`, `azlin-data*`, `mq-deadline`, `read_ahead_kb 4096` | data disks | low/med: NVMe wants `none` | node.toml `disks.scheduler` | OPEN |
+| init/net.rs:25-34, 220, 363-366 | DHCP on the first interface in `read_dir` order; DHCP hostname `azlin` | network defaults | med: multi-NIC hosts | node.toml `[[net]]` (not applied on the metadata path) | OPEN |
+| init/mod.rs:30-31, upgrade.rs:18, s3d/upgrade.rs:25, s3d/disks.rs:19, ... | `/run/azlin/*`, `/sys/firmware/qemu_fw_cfg/...`, `/dev/kmsg`, `/etc/resolv.conf` | image-internal paths between init and s3d | low (guarded by `is_dir()` in process mode) | - | DESIGN |
+| s3d/mod.rs:768; azlin-proto node_toml.rs `Dev::poll_interval_secs` | control poll 10 s (the doc says 30 s in production) | Turso poll | low/med | node.toml `control.poll_secs` | OPEN |
+
+## 3. Shared crates (azlin-proto, azlin-client)
+
+| file:line | value | what it is | risk | config key | status |
+|---|---|---|---|---|---|
+| azlin-proto/src/node_toml.rs `Ports::default` | ports 9000 / 7000 / 9100 | node listeners | low | node.toml `ports` | DESIGN |
+| azlin-proto/src/creds.rs:18-21, 105, 110 | 12 h credentials, 30-day epochs, 7-day lead; epoch base 2026-01-01 written twice | credential lifetimes | med: a stack nobody rotates (`azctl` writes the sealed rows) stops accepting credentials after about two epochs | token `temp_lifetime_secs`; automatic rotation | OPEN |
+| azlin-proto/src/control.rs:444-447 | fill target 0.80, warn 0.40, order 0.50, stop 0.85 | capacity policy | low/med | `node_config` | OPEN |
+| azlin-proto/src/paging.rs:16 | 120 s | heartbeat age counted as down | low | Worker `DOWN_SECS` | DESIGN |
+| azlin-client/src/lib.rs:156 vs azlin-token/src/lib.rs:279 | `POST /v1/drives/{id}/refresh`; the server routes `/credentials` | credential refresh | high: every refresh 404s (found by AZCLOUD15) | - (a bug) | OPEN |
+| azlin-client/src/lib.rs:133-255 | token client 30 s, S3 120 s total, iroh connect 20 s, Host fallback `azlin` | client timeouts | low/med | `TokenServer::with_client` | OPEN |
+| azlin-client/examples/azdrive.rs:10 | `http://127.0.0.1:8081` | the example's token URL | low (argv[1] wins) | `AZLIN_TOKEN_URL`, as tests/vm.rs | OPEN |
+
+## 4. The token server (azlin-token, native and Worker) and the Workers
+
+| file:line | value | what it is | risk | config key | status |
+|---|---|---|---|---|---|
+| azlin-token/src/lib.rs:108-110, 142 with payments.rs:121, drives.rs:401 | `base_url` empty natively | `pay_url` and a drive's `account_url` | high: relative `pay_url`, empty `account_url` | `azctl token --base-url` (default `http://<listen>`), Worker `BASE_URL` | FIXED af5b954 / d268677 (native) |
+| azworker/token/wrangler.toml `[env.live]`; azworker/watcher/wrangler.toml `[env.trial]`, `[env.live]` | no `vars` (wrangler does not inherit them) | Worker settings | high: `wrangler deploy --env live` ran with an empty BASE_URL and the code's DEV / LONG_LIVED / ISSUER_YEAR | every `[env.*]` names every var (azctl's test checks it); `[env.local]` for `wrangler dev` | FIXED dee8de5 / 3d32112 / 1824fc3 |
+| azlin-token/src/lib.rs:119-121; azworker/token/src/lib.rs:67; blind.rs:51, 225-232 | issuer year `2026`; the accepted window [year-3, year] follows the config, not the clock | blind-RSA issuer keys | high: goes stale on 2027-01-01 - new keys stay 2026, a client using the current year is rejected | native `--issuer-year` (d268677), Worker `ISSUER_YEAR`; the clock as the default | USER (follow the clock?) |
+| azworker/token/src/lib.rs:5 vs blind.rs:51 | docs `"<tier>-<year>"`, code `"{tier}/{year}"`; no `azctl token keys` | ISSUER_KEYS format and generator | high: a missing key made each isolate mint its own issuer | `azctl token keys --file F --year Y`; the Worker refuses to start without one key per tier | LEAD |
+| azlin-token/src/lib.rs:238-248; schema/control.sql:181-182 | 20 signups / 600 s per IP, in memory; `token_rate_limits` unused | signup rate limit | med: per isolate in the Worker | `SIGNUP_RATE_LIMIT`, `SIGNUP_RATE_WINDOW_SECS`, kept in the table | OPEN |
+| azlin-token/src/payments.rs:87-152, 207-228; tiers.rs:13-75 | months {1,3,6,12,24}; a VAT table; EUR; tier prices; test cards / IBAN / vouchers in dev mode | billing policy | med: operator- and law-specific, goes stale | `TIERS` / `VAT_RATES` vars or tables | USER |
+| azlin-token/src/drives.rs:13-16, 391, 409, 435-477, 507 | family idle 90 d, lockdown 48 h, long-lived keys 366 d, region `us-east-1`, bucket `d-<id>`, tier `100GB`, name `Azlin Storage`, 14 d grace | account policy and drive defaults | low/med | token config | OPEN |
+| azworker/token/wrangler.toml routes; azworker/watcher/wrangler.toml routes | `token-trial.azlin.io`, `token.azlin.io`, `status-trial.azlin.io`, `status.azlin.io` | custom-domain routes | med: another operator edits wrangler.toml; a plain `wrangler deploy` has no route and `workers_dev = false` | generate from `AZLIN_DOMAIN` / `envs.<env>.domain` | OPEN |
+| azworker/token/wrangler.toml, azworker/watcher/wrangler.toml `[triggers]` | cron `*/5 * * * *` (the native tick runs every 5 s) | `Service::tick` cadence | low/med: "approves after 5 s" takes up to 5 min in the Worker | - | DESIGN |
+| azworker/watcher/src/lib.rs:93, 125-126 | the Discord body and username, `max-age=60`, CORS `*` | paging / status.json | low | `WEBHOOK_FORMAT` | OPEN |
+
+## 5. The meet Worker (cf-workers/meet) - AZMEET15
+
+| file:line | value | what it is | risk | config key | status |
+|---|---|---|---|---|---|
+| cf-workers/meet/src/db/libsql-http.js:39-42 | `libsql://` -> `https://` always | DB URL mapping | med: `libsql://127.0.0.1:8080?tls=0` (the dev sqld) becomes `https://127.0.0.1:8080?tls=0/v2/pipeline` | honour `?tls=0` as azlin-proto's hrana.rs does | AZMEET15 |
+| cf-workers/meet/dev-server.mjs:23-32; README.md:77-108 | port 8787, `.meet-dev.sqlite` | the local mock | low: the stack runs it on 8790 (`--port` / `PORT`) | `PORT=8790` | AZMEET15 (DESIGN) |
+| cf-workers/meet/src/handler.js:53-54; wrangler.toml:35 | `https://azul.rs/`, `azlin://meet/` | download link (`DOWNLOAD_URL`), deep-link prefix (no var) | low/med: no staging scheme | `APP_LINK_PREFIX` var | AZMEET15 |
+| cf-workers/meet/wrangler.toml:3-15 | `LIBSQL_URL` / `LIBSQL_AUTH_TOKEN` | secret names | low: the other Workers say `CONTROL_URL` / `CONTROL_TOKEN` | align the names | AZMEET15 |
+
+## 6. Image, build configuration, shared code
+
+| file:line | value | what it is | risk | config key | status |
+|---|---|---|---|---|---|
+| iso/.cargo/config.toml:5, 8 | `target-cpu=x86-64-v3`, `target-cpu=neoverse-n1` | ISA baseline of the image binaries | high under TCG: `azctl` runs arm64 VMs as `-cpu cortex-a72` (Armv8.0, no LSE); x86-64-v3 needs AVX2 / BMI2 | `AZLIN_TARGET_CPU` read by `azctl build` | OPEN (LEAD owns build.rs) |
+| iso/image/build.sh:121-123; limine.conf:11-16 | `console=ttyAMA0` / `ttyS0,115200`, `panic=10`, `loglevel=5`, `mitigations=off` (sx65) | built-in kernel command line | med: other consoles need a rebuild | `AZLIN_KERNEL_CMDLINE_EXTRA` | LEAD (build.sh) |
+| iso/image/mkdata.sh:7-12; mkdisk.sh:13-26 | 2 x 8 GiB data disks, ESP 256 MiB, 300 MiB image | image geometry | low | `DATA_DISKS`, `DATA_DISK_SIZE` | OPEN |
+| iso/image/build.sh:7-23; Dockerfile:4-17 | the build cache, pinned kernel / limine / Debian snapshot / zig | pinned inputs | low | `AZLIN_BUILD_CACHE`, `AZLIN_BUILD_WORK` | DESIGN / LEAD |
+| shared/azlin-kit/src/harness.rs:156-176 | `~/Library/Application Support/Azlin/<app>`, `%APPDATA%\Azlin`, `$XDG_DATA_HOME/azlin` | the harness apps' data folder | low (`--data-dir` wins; the folder's case differs per OS) | - | DESIGN |
+| apps/notes/src/lib.rs:424-426; model.rs:272 | sample library epoch 2026-09-14, twice | `--sample` data | low (stable screenshots) | one const | DESIGN |
+
+## 7. Bugs found while tracing (not configuration)
+
+- **Native vs Worker token server**: pending approvals and the rate limiter live in memory, so in the
+  Worker they exist per isolate; a delayed approval fires only if a later request hits the same
+  isolate. The payment webhook (payments.rs:390-424) checks no signature although its doc names an
+  HMAC under `token-webhook-secret`; nothing configures that secret.
+- **The trial Worker runs `DEV=1`**: unpaid signups, test vouchers, the mock `/pay` page, `/v1/dev/*`
+  and an unauthenticated `set_read_only` (drives.rs:909-911) are reachable on a public URL - fine only
+  while the trial stays private. `GET /v1/pay/<id>` is served even with dev mode off (lib.rs:272).
+- **azlin-client**: `refresh()` posts to a route the server does not have; `signup()` uses the
+  dev-only `POST /v1/drives`, so the client only works against dev token servers.
+- **`dev up` message**: waits 600 s for VMs but always prints "NOT healthy after 90 s" (dev.rs:563).
+- **Releases bucket quota**: 100 GB from `dev up`, 50 GB from `release publish`.
+- **Retention interval** is read once at start (repair.rs:200-206) although control.sql says
+  `node_config` is read on each poll.
+- **`azctl creds`** picks the dev stack whenever a dev.json exists and no `--env` is given, unlike
+  every other command (mod.rs:1511).
+- **Docs vs code**: secrets.rs's doc says "repo first, then `AZLIN_SECRET_...`" but the variable
+  wins; `build.cache_endpoint` beats `AZLIN_CACHE_ENDPOINT` while `AZLIN_BUILD_CACHE` beats
+  `build.cache_dir`.
