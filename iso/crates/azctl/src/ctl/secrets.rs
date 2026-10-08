@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use age::secrecy::ExposeSecret;
+use azlin_proto::master::{GenerationRow, MasterKey};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -466,8 +467,12 @@ pub struct StatusDoc {
     pub repo: Option<String>,
     pub repo_error: Option<String>,
     pub token_master: TokenMaster,
+    /// `master_generations` as the chain judges them (§4.9).
+    pub generations: Vec<GenerationState>,
     pub jwt_seed: Present,
     pub node_admin_tokens: Vec<NodeToken>,
+    /// What each node trusts (its `/admin/status` `master_trust`).
+    pub node_trust: Vec<NodeTrust>,
     pub block_secrets: Vec<BlockSecrets>,
     pub issuer_keys: Vec<IssuerKey>,
     pub issuer_year: i64,
@@ -480,6 +485,10 @@ pub struct StatusDoc {
 pub struct TokenMaster {
     pub present: bool,
     pub rotated_at: Option<i64>,
+    /// The keychain's generation.
+    pub generation: Option<u32>,
+    /// An unfinished rotation left the next master in the keychain.
+    pub pending: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -491,12 +500,54 @@ pub struct Present {
 pub struct NodeToken {
     pub node: String,
     pub present: bool,
+    /// An unfinished admin-token rotation left a second token.
+    pub pending: bool,
+}
+
+/// What one node trusts of the token-master generations.
+#[derive(Debug, Clone, Serialize)]
+pub struct NodeTrust {
+    pub node: String,
+    /// `legacy` | `tofu` | `pinned` | `anchored`; none when the node did not answer.
+    pub mode: Option<String>,
+    pub trusted: Vec<u32>,
+    pub newest: Option<u32>,
+    pub refused: Vec<Value>,
+    pub error: Option<String>,
+}
+
+/// A node's `/admin/status` `master_trust` (an older release has none: `mode` stays empty).
+pub fn node_trust_from(node: &str, status: &Value) -> NodeTrust {
+    let t = &status["master_trust"];
+    NodeTrust {
+        node: node.to_string(),
+        mode: t["mode"].as_str().map(String::from),
+        trusted: gens_of(&t["trusted"]),
+        newest: t["newest"].as_u64().map(|g| g as u32),
+        refused: t["refused"].as_array().cloned().unwrap_or_default(),
+        error: None,
+    }
+}
+
+/// The generation numbers of a JSON array.
+fn gens_of(v: &Value) -> Vec<u32> {
+    let Some(items) = v.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|g| g.as_u64())
+        .map(|g| g as u32)
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BlockSecrets {
     pub block: String,
+    /// Epoch numbers (the generation stripped from the words).
     pub epochs: Vec<i64>,
+    /// The generations with sealed rows.
+    pub generations: Vec<i64>,
     pub valid_until: Option<i64>,
 }
 
@@ -552,8 +603,31 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
         .map(|n| NodeToken {
             node: n.name.clone(),
             present: ops.admin_token(n).is_some(),
+            pending: super::node_admin::pending_token(env, &n.name).is_some(),
         })
         .collect();
+    let mut node_trust = Vec::new();
+    for n in &nodes {
+        node_trust.push(match ops.admin_get(n, "/admin/status").await {
+            Ok(text) => {
+                let v: Value = serde_json::from_str(&text).unwrap_or_default();
+                node_trust_from(&n.name, &v)
+            }
+            Err(e) => NodeTrust {
+                node: n.name.clone(),
+                mode: None,
+                trusted: Vec::new(),
+                newest: None,
+                refused: Vec::new(),
+                error: Some(e),
+            },
+        });
+    }
+    let master = ctl.token_master().ok();
+    let gens = ctl.generations().await.unwrap_or_default();
+    let overlap = azlin_proto::master::DEFAULT_OVERLAP_SECS;
+    let generations = generation_states(&gens, t, overlap);
+    let pending = !super::dev::is_dev(env) && ctl.token_master_next().is_some();
     let mut block_secrets = Vec::new();
     for b in ctl.blocks().await? {
         let rows = ctl
@@ -562,9 +636,12 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
                 azlin_proto::args![b.id],
             )
             .await?;
+        let words: Vec<i64> = rows.iter().filter_map(|r| num(r, "epoch")).collect();
+        let (epochs, generations) = epochs_and_generations(&words);
         block_secrets.push(BlockSecrets {
             block: b.name.clone(),
-            epochs: rows.iter().filter_map(|r| num(r, "epoch")).collect(),
+            epochs,
+            generations,
             valid_until: rows.iter().filter_map(|r| num(r, "not_after")).max(),
         });
     }
@@ -626,13 +703,17 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
         repo: repo_dir,
         repo_error,
         token_master: TokenMaster {
-            present: ctl.token_master().is_ok(),
+            present: master.is_some(),
             rotated_at,
+            generation: master.as_ref().map(|m| m.gen),
+            pending,
         },
+        generations,
         jwt_seed: Present {
             present: super::control::jwt_seed(env).is_some(),
         },
         node_admin_tokens,
+        node_trust,
         block_secrets,
         issuer_year_complete: issuer_year_complete(&pairs, &tiers, year),
         issuer_keys,
@@ -660,13 +741,36 @@ pub fn status_text(d: &StatusDoc) -> String {
     ));
     out.push_str(&format!(
         "token master: {}, last rotated {}\n",
-        if d.token_master.present {
-            "present"
-        } else {
-            "MISSING"
+        match d.token_master.generation {
+            Some(g) => format!("generation {g}"),
+            None => "MISSING".to_string(),
         },
         when(d.token_master.rotated_at)
     ));
+    if d.token_master.pending {
+        out.push_str("  an unfinished rotation: `azctl secrets rotate token-master` finishes it\n");
+    }
+    for g in &d.generations {
+        let by = g
+            .vouched_by
+            .map(|v| format!("vouched for by {v}"))
+            .unwrap_or_else(|| "root".to_string());
+        out.push_str(&format!(
+            "  generation {} key {} {by}, active since {}: {}\n",
+            g.gen,
+            g.key_id,
+            when(Some(g.activated_at)),
+            g.state
+        ));
+    }
+    for n in &d.node_trust {
+        let line = match (&n.mode, &n.error) {
+            (Some(mode), _) => format!("{mode}, trusts {:?}", n.trusted),
+            (None, Some(e)) => format!("unknown ({e})"),
+            (None, None) => "a release without generations".to_string(),
+        };
+        out.push_str(&format!("node {} token-master trust: {line}\n", n.node));
+    }
     out.push_str(&format!(
         "jwt seed: {}\n",
         if d.jwt_seed.present {
@@ -677,16 +781,22 @@ pub fn status_text(d: &StatusDoc) -> String {
     ));
     for n in &d.node_admin_tokens {
         out.push_str(&format!(
-            "node {} admin token: {}\n",
+            "node {} admin token: {}{}\n",
             n.node,
-            if n.present { "present" } else { "MISSING" }
+            if n.present { "present" } else { "MISSING" },
+            if n.pending {
+                " (and a pending one: `secrets rotate node-admin` finishes it)"
+            } else {
+                ""
+            }
         ));
     }
     for b in &d.block_secrets {
         out.push_str(&format!(
-            "block {} secrets: epochs {:?}, valid until {}\n",
+            "block {} secrets: epochs {:?}, generations {:?}, valid until {}\n",
             b.block,
             b.epochs,
+            b.generations,
             when(b.valid_until)
         ));
     }
@@ -736,16 +846,61 @@ pub struct GenerationState {
 /// The generations as the chain from the oldest root judges them (what a node trusting on first
 /// use would accept), at `now` with the nodes' overlap.
 pub fn generation_states(
-    rows: &[azlin_proto::master::GenerationRow],
+    rows: &[GenerationRow],
     now: i64,
     overlap: i64,
 ) -> Vec<GenerationState> {
-    todo!("generation_states({}, {now}, {overlap})", rows.len())
+    let trust = azlin_proto::master::evaluate(&[], &[], rows);
+    let mut sorted: Vec<&GenerationRow> = rows.iter().collect();
+    sorted.sort_by_key(|r| r.gen);
+    sorted
+        .iter()
+        .map(|r| {
+            let voucher = r.vouched_by.and_then(|v| rows.iter().find(|x| x.gen == v));
+            let vouch_ok = r
+                .vouched_by
+                .map(|_| voucher.is_some_and(|v| r.vouch_verifies(&v.pubkey)));
+            let trusted = trust.pin(r.gen).is_some_and(|p| p.pubkey == r.pubkey);
+            let retires_at = if trusted {
+                trust.retires_at(r.gen, overlap)
+            } else {
+                None
+            };
+            let state = match (trusted, retires_at) {
+                (false, _) => "refused",
+                (true, None) => "active",
+                (true, Some(end)) if now < end => "retiring",
+                (true, Some(_)) => "retired",
+            };
+            GenerationState {
+                gen: r.gen,
+                key_id: azlin_proto::master::key_id(&r.pubkey),
+                vouched_by: r.vouched_by,
+                vouch_ok,
+                activated_at: r.activated_at,
+                retires_at,
+                state: state.to_string(),
+            }
+        })
+        .collect()
 }
 
 /// The epoch numbers and the generations of a block's `block_secrets` words, each sorted, no repeats.
 pub fn epochs_and_generations(words: &[i64]) -> (Vec<i64>, Vec<i64>) {
-    todo!("epochs_and_generations({})", words.len())
+    let word = |w: &i64| *w as u32;
+    let mut epochs: Vec<i64> = words
+        .iter()
+        .map(|w| azlin_proto::creds::word_epoch(word(w)) as i64)
+        .collect();
+    let mut gens: Vec<i64> = words
+        .iter()
+        .map(|w| azlin_proto::creds::word_gen(word(w)) as i64)
+        .collect();
+    epochs.sort_unstable();
+    epochs.dedup();
+    gens.sort_unstable();
+    gens.dedup();
+    (epochs, gens)
 }
 
 /// What a token-master rotation's plan is made of.
@@ -767,18 +922,95 @@ pub struct RotationFacts<'a> {
     pub dry_run: bool,
 }
 
+/// The overlap in words (`13 h`).
+fn overlap_words() -> String {
+    azinit::util::human_secs(azlin_proto::master::DEFAULT_OVERLAP_SECS)
+}
+
 /// The plan of `secrets rotate token-master` (the run follows it step by step).
 pub fn rotation_plan(f: &RotationFacts<'_>) -> Action {
-    todo!("rotation_plan({}, {})", f.env, f.from_gen)
+    let (from, to, env) = (f.from_gen, f.from_gen + 1, f.env);
+    let summary = format!("Rotate the token master of {env}: generation {from} -> {to}");
+    let mut a = Action::new("secrets rotate", f.dry_run, summary);
+    a.destructive = true;
+    let blocks = f.blocks.join(", ");
+    let epochs: Vec<String> = f.epochs.iter().map(|e| e.to_string()).collect();
+    let epochs = epochs.join(" and ");
+    let overlap = overlap_words();
+    a.steps.push(format!(
+        "make token-master generation {to} and its signing key"
+    ));
+    if f.transition {
+        a.steps.push(format!(
+            "publish generation {from} as the root first: the current epochs of {blocks} re-sealed and signed, the long-lived keys signed"
+        ));
+    }
+    if f.dev {
+        a.steps.push(format!(
+            "give the dev token server generations {to} and {from} (its state file) and restart it: it keeps minting with {from} until {to} is active"
+        ));
+    } else {
+        a.steps.push(format!(
+            "keep generation {to} in the keychain ({env}/token-master-next) and, with {from}, in the secrets repo ({env}/token-server.token_master)"
+        ));
+        a.steps.push(format!(
+            "install both in the token server (`secrets push token-server`): it keeps minting with {from} until {to} is active; a failed push stops here, nothing changed"
+        ));
+    }
+    a.steps.push(format!(
+        "activate generation {to} in one Turso transaction: its sealed and signed secrets for epochs {epochs} of {blocks}, the {} long-lived key(s) re-signed, its master_generations row vouched for by generation {from}",
+        f.access_keys
+    ));
+    a.steps.push(format!(
+        "the nodes accept generation {to} at their next poll (a node that meets one of its keys first polls at once); the token server mints with it from then on"
+    ));
+    a.steps.push(format!(
+        "generation {from} keeps working for the overlap ({overlap} unless a node's [dev] setting is shorter), then the nodes drop it"
+    ));
+    let store = if f.dev {
+        "the dev state".to_string()
+    } else {
+        format!("the keychain ({env}/token-master)")
+    };
+    a.steps.push(format!(
+        "keep generation {to} as the current master in {store}"
+    ));
+    if let Some(p) = f.pending {
+        a.warnings.push(format!(
+            "an unfinished rotation left generation {p} in the keychain ({env}/token-master-next): this run replaces it"
+        ));
+    }
+    a.warnings.push(format!(
+        "credentials of generation {from} stop working {overlap} after the activation; devices refresh every 6 h, long before"
+    ));
+    if !f.dev {
+        a.warnings
+            .push("the push runs wrangler with your Cloudflare login".into());
+    }
+    let token_server = if f.dev {
+        "restart (dev)"
+    } else {
+        "push (secrets push token-server)"
+    };
+    a.details = json!({
+        "name": "token-master",
+        "blocks": f.blocks,
+        "epochs": f.epochs,
+        "generation": {"from": from, "to": to},
+        "overlap_secs": azlin_proto::master::DEFAULT_OVERLAP_SECS,
+        "access_keys": f.access_keys,
+        "token_server": token_server,
+    });
+    a
 }
 
 // ---- rotation ------------------------------------------------------------------------------------------
 
-/// `azctl secrets rotate <name> [--dry-run]`: a new value for what `ctl` can mint itself (the token
-/// master); provider keys are rotated at the provider and then stored with `secrets set`. In the dev
-/// environment the new master takes effect at once (its state file, the block secrets re-sealed in
-/// place, the token server restarted); elsewhere the block secrets of the epochs not sealed yet come
-/// from it and the token server gets it with `secrets push token-server`.
+/// `azctl secrets rotate token-master [--dry-run]` (PLAN.md §4.9 "Generations"): generation `g+1`
+/// of the token master, given to the token server first, then activated in one Turso transaction
+/// vouched for by `g`; effective within a node poll, `g` keeps working for the overlap. Provider keys
+/// are rotated at the provider and stored with `secrets set`; `secrets rotate node-admin` rotates a
+/// node's admin token (`node_admin`).
 pub async fn rotate(
     cfg: &CtlConfig,
     env: &str,
@@ -798,90 +1030,155 @@ pub async fn rotate(
     } else {
         super::control::Ctl::connect(cfg, env)?
     };
+    let current = ctl.token_master()?;
+    let gens = ctl.generations().await?;
+    let pending = if dev { None } else { ctl.token_master_next() };
+    // an interrupted run: the new master is active in Turso already, only the keychain lags
+    let resumed = pending.as_ref().filter(|n| is_active(&gens, n));
+    if let Some(next) = resumed {
+        return finish_interrupted(env, next, yes, dry_run);
+    }
     let blocks = ctl.blocks().await?;
     let names: Vec<String> = blocks.iter().map(|b| b.name.clone()).collect();
-    let current = azlin_proto::creds::epoch_of(azinit::util::now()) as i64;
-    let epochs = vec![(current - 1).max(0), current, current + 1];
-    let mut a = Action::new(
-        "secrets rotate",
+    let epoch = azlin_proto::creds::epoch_of(azinit::util::now());
+    let epochs = [epoch, epoch + 1];
+    let active_keys = ctl
+        .rows(
+            "select count(*) as n from access_keys where revoked_at is null and expires_at > ?",
+            azlin_proto::args![azinit::util::now()],
+        )
+        .await?
+        .first()
+        .and_then(|r| r.get("n").and_then(|n| n.parse().ok()))
+        .unwrap_or(0);
+    let mut a = rotation_plan(&RotationFacts {
+        env,
+        dev,
+        from_gen: current.gen,
+        blocks: names,
+        epochs: epochs.iter().map(|e| *e as i64).collect(),
+        access_keys: active_keys,
+        pending: pending.as_ref().map(|p| p.gen),
+        transition: gens.is_empty(),
         dry_run,
-        format!("Rotate the token master of {env}"),
-    );
-    a.destructive = true;
-    a.steps.push("make a new 32-byte token master".into());
-    if dev {
-        a.steps.push(
-            "write it to the dev state (token-master), where the dev token server and ctl read it"
-                .into(),
-        );
-        a.steps.push(format!(
-            "re-seal the block secrets of {} for epochs {epochs:?} from it, replacing the old ones",
-            names.join(", ")
-        ));
-        a.steps
-            .push("restart the dev token server so it mints with the new master".into());
-        a.warnings.push(
-            "credentials minted with the old master stop verifying when the nodes poll the new block secrets (a few seconds)".into(),
-        );
-    } else {
-        a.steps.push(format!(
-            "store it in the keychain ({env}/token-master) and the secrets repo ({env}/token-server.token_master)"
-        ));
-        a.steps.push(format!(
-            "seal the block secrets of {} from it for the epochs not sealed yet",
-            names.join(", ")
-        ));
-        a.steps
-            .push("install it in the token server: `azctl secrets push token-server`".into());
-        a.warnings.push(format!(
-            "epochs {epochs:?} keep the secrets sealed from the old master: credentials the token server mints with the new one verify from epoch {} on; push the new master to the token server when that epoch begins",
-            current + 2
-        ));
-    }
-    a.details = json!({
-        "name": name,
-        "blocks": names,
-        "epochs": epochs,
-        "token_server": if dev { "restart (dev)" } else { "push (secrets push token-server)" },
     });
     if dry_run {
         return Ok(a);
     }
-    anyhow::ensure!(
-        config::confirm(
-            &format!("rotate the token master of {env}? Nodes keep the previous epochs; the token server must get the new value (`secrets push token-server`)"),
-            yes
-        )?,
-        "cancelled"
+    let question = format!(
+        "rotate the token master of {env} (generation {} -> {})?",
+        current.gen,
+        current.gen + 1
     );
-    let master = azlin_proto::random_vec(32);
-    let b64 = azlin_proto::b64(&master);
-    let m: [u8; 32] = master.as_slice().try_into().expect("32");
-    let mut sealed = Vec::new();
-    if dev {
-        std::fs::write(super::dev::state_dir().join("token-master"), &b64)?;
-        std::env::set_var("AZLIN_SECRET_DEV_TOKEN_MASTER", &b64);
-        for b in &blocks {
-            let e = ctl.block_secrets_reseal(b, &m).await?;
-            say!("block {}: re-sealed epochs {e:?}", b.name);
-            sealed.push(json!({"block": b.name, "epochs": e}));
-        }
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    // 0. the root (the first run with generations), and Turso's chain ends in the keychain's
+    if let Some(note) = ctl.ensure_generations(&current).await? {
+        say!("{note}");
+    }
+    // 1. the new master
+    let next = MasterKey::generate(current.gen + 1);
+    let both = MasterKey::list_string(&[next.clone(), current.clone()]);
+    // 2. the token server first: it holds both and keeps minting the active one
+    let token_server = if dev {
+        std::fs::write(super::dev::state_dir().join("token-master"), &both)?;
+        std::env::set_var("AZLIN_SECRET_DEV_TOKEN_MASTER", &both);
         if super::dev::restart_token()? {
-            say!("dev token server restarted");
+            "restarted"
+        } else {
+            "none (dev up --no-token)"
         }
     } else {
-        keychain::set(&config::secret_name(env, "token-master"), &b64)
-            .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
-        set(cfg, &format!("{env}/token-server.token_master"), &b64)?;
-        for b in &blocks {
-            let e = ctl.block_secrets_rotate(b, &m).await?;
-            say!("block {}: sealed epochs {e:?}", b.name);
-            sealed.push(json!({"block": b.name, "epochs": e}));
-        }
+        let pending_name = config::secret_name(env, "token-master-next");
+        keep(&pending_name, &next.entry())?;
+        set(cfg, &format!("{env}/token-server.token_master"), &both)?;
+        push_token_server(cfg, env, false).map_err(|e| {
+            out::err(
+                out::FAILED,
+                format!(
+                    "the push to the token server failed, so nothing changed for the nodes and the token server keeps minting with generation {} ({e:#}); run the rotation again",
+                    current.gen
+                ),
+            )
+        })?;
+        "pushed"
+    };
+    // 3. the activation: one transaction
+    let activated_at = azinit::util::now();
+    let resigned = ctl
+        .activate_generation(&current, &next, &blocks, &epochs, activated_at)
+        .await?;
+    say!(
+        "generation {} active at {}; {resigned} long-lived key(s) re-signed",
+        next.gen,
+        azlin_proto::time::rfc3339(activated_at)
+    );
+    // 4. the keychain (dev: the state file holds both already)
+    if !dev {
+        keep(&config::secret_name(env, "token-master"), &next.entry())?;
+        let _ = keychain::delete(&config::secret_name(env, "token-master-next"));
     }
     ctl.rollout_log("ctl", "secrets-rotate", Some("token-master"))
         .await?;
-    a.finish(json!({ "blocks": sealed }));
+    let sealed: Vec<Value> = blocks
+        .iter()
+        .map(|b| json!({"block": b.name, "epochs": epochs}))
+        .collect();
+    a.finish(json!({
+        "blocks": sealed,
+        "generation": next.gen,
+        "activated_at": activated_at,
+        "old_generation_until": activated_at + azlin_proto::master::DEFAULT_OVERLAP_SECS,
+        "access_keys_resigned": resigned,
+        "token_server": token_server,
+    }));
+    Ok(a)
+}
+
+/// `value` into the keychain as `name`.
+fn keep(name: &str, value: &str) -> anyhow::Result<()> {
+    keychain::set(name, value).map_err(|e| anyhow::anyhow!("keychain: {e}"))
+}
+
+/// Whether `m` is a generation `master_generations` names, with its key.
+fn is_active(gens: &[GenerationRow], m: &MasterKey) -> bool {
+    let key = m.public_b64();
+    gens.iter().any(|g| g.gen == m.gen && g.pubkey == key)
+}
+
+/// An interrupted rotation whose generation is active in Turso already: only the keychain lags.
+fn finish_interrupted(
+    env: &str,
+    next: &MasterKey,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let summary = format!(
+        "Finish the rotation of {env}: generation {} is active; store it in the keychain",
+        next.gen
+    );
+    let mut a = Action::new("secrets rotate", dry_run, summary);
+    a.steps.push(format!(
+        "keep generation {} as {env}/token-master and drop {env}/token-master-next",
+        next.gen
+    ));
+    a.details = json!({
+        "name": "token-master",
+        "blocks": [],
+        "epochs": [],
+        "generation": {"from": next.gen.saturating_sub(1), "to": next.gen},
+        "overlap_secs": azlin_proto::master::DEFAULT_OVERLAP_SECS,
+        "access_keys": 0,
+        "token_server": "unchanged",
+        "resumed": true,
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    let question = format!("store generation {} in the keychain?", next.gen);
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    keep(&config::secret_name(env, "token-master"), &next.entry())?;
+    let _ = keychain::delete(&config::secret_name(env, "token-master-next"));
+    a.finish(json!({"generation": next.gen, "resumed": true}));
     Ok(a)
 }
 

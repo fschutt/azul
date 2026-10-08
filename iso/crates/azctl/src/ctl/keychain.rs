@@ -99,6 +99,33 @@ pub fn set(name: &str, value: &str) -> Result<(), String> {
     }
 }
 
+/// Removes `name`; nothing happens when it is not there.
+pub fn delete(name: &str) -> Result<(), String> {
+    match backend() {
+        Backend::MacOs => {
+            let args = ["delete-generic-password", "-a", SERVICE, "-s", name];
+            run(Command::new("security").args(args), None);
+            Ok(())
+        }
+        Backend::SecretTool => {
+            let args = ["clear", "service", SERVICE, "key", name];
+            run(Command::new("secret-tool").args(args), None);
+            Ok(())
+        }
+        Backend::Windows => {
+            let script = format!(
+                "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$v=New-Object Windows.Security.Credentials.PasswordVault;try{{$v.Remove($v.Retrieve('{SERVICE}','{name}'))}}catch{{}}"
+            );
+            run(
+                Command::new("powershell").args(["-NoProfile", "-Command", &script]),
+                None,
+            );
+            Ok(())
+        }
+        Backend::File => file::delete(name),
+    }
+}
+
 fn run(cmd: &mut Command, stdin: Option<&str>) -> Option<String> {
     cmd.stdin(if stdin.is_some() {
         Stdio::piped()
@@ -198,5 +225,13 @@ mod file {
         let (salt, mut m) = load()?;
         m.insert(name.to_string(), value.to_string());
         save(&salt, &m)
+    }
+
+    pub fn delete(name: &str) -> Result<(), String> {
+        let (salt, mut m) = load()?;
+        if m.remove(name).is_some() {
+            save(&salt, &m)?;
+        }
+        Ok(())
     }
 }
