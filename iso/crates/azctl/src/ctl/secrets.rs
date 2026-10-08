@@ -715,6 +715,63 @@ pub fn status_text(d: &StatusDoc) -> String {
     out
 }
 
+// ---- token-master generations (§4.9 "Generations") ----------------------------------------------------
+
+/// One `master_generations` row as `secrets status` shows it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct GenerationState {
+    pub gen: u32,
+    /// The first 8 hex characters of SHA-256 of the generation's public key.
+    pub key_id: String,
+    pub vouched_by: Option<u32>,
+    /// None for the root; whether the vouch verifies under the voucher's key.
+    pub vouch_ok: Option<bool>,
+    pub activated_at: i64,
+    /// The next generation's activation + the overlap; none for the newest.
+    pub retires_at: Option<i64>,
+    /// `active` | `retiring` | `retired` | `refused`.
+    pub state: String,
+}
+
+/// The generations as the chain from the oldest root judges them (what a node trusting on first
+/// use would accept), at `now` with the nodes' overlap.
+pub fn generation_states(
+    rows: &[azlin_proto::master::GenerationRow],
+    now: i64,
+    overlap: i64,
+) -> Vec<GenerationState> {
+    todo!("generation_states({}, {now}, {overlap})", rows.len())
+}
+
+/// The epoch numbers and the generations of a block's `block_secrets` words, each sorted, no repeats.
+pub fn epochs_and_generations(words: &[i64]) -> (Vec<i64>, Vec<i64>) {
+    todo!("epochs_and_generations({})", words.len())
+}
+
+/// What a token-master rotation's plan is made of.
+#[derive(Debug, Clone)]
+pub struct RotationFacts<'a> {
+    pub env: &'a str,
+    pub dev: bool,
+    /// The keychain's generation (the next is one more).
+    pub from_gen: u32,
+    pub blocks: Vec<String>,
+    /// The epochs the new generation gets secrets for (the current and the next).
+    pub epochs: Vec<i64>,
+    /// Active long-lived keys, re-signed by the new generation.
+    pub access_keys: i64,
+    /// A new master an interrupted run left in the keychain.
+    pub pending: Option<u32>,
+    /// No generation published yet: the run publishes the keychain's master as the root first.
+    pub transition: bool,
+    pub dry_run: bool,
+}
+
+/// The plan of `secrets rotate token-master` (the run follows it step by step).
+pub fn rotation_plan(f: &RotationFacts<'_>) -> Action {
+    todo!("rotation_plan({}, {})", f.env, f.from_gen)
+}
+
 // ---- rotation ------------------------------------------------------------------------------------------
 
 /// `azctl secrets rotate <name> [--dry-run]`: a new value for what `ctl` can mint itself (the token

@@ -13,6 +13,7 @@ macro_rules! say {
     };
 }
 
+pub mod authority;
 pub mod build;
 pub mod config;
 pub mod connections;
@@ -23,9 +24,11 @@ pub mod incident;
 pub mod inputs;
 pub mod keychain;
 pub mod net;
+pub mod node_admin;
 pub mod ops;
 pub mod out;
 pub mod overflow;
+pub mod payments;
 pub mod providers;
 pub mod release;
 pub mod secrets;
@@ -39,6 +42,8 @@ pub mod voucher;
 
 #[cfg(test)]
 mod json_tests;
+#[cfg(test)]
+mod keyrot_tests;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::json;

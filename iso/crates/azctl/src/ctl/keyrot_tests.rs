@@ -1,0 +1,292 @@
+//! The pure parts of KEYROT16 (PLAN.md §4.9 "Generations", §7.2, §18.9, §18.10): token-master
+//! generation states, the rotation plan, the admin-token rotation's decisions (never lose both
+//! tokens), payment events and authority requests. No Turso, no network.
+
+use azlin_proto::master::{GenerationRow, MasterKey, DEFAULT_OVERLAP_SECS};
+use serde_json::json;
+
+use super::authority::{self, RequestRow};
+use super::node_admin::{self, AfterPost, Resume};
+use super::payments::{self, EventRow, MandateRow};
+use super::secrets;
+
+const T: i64 = 1_759_900_000;
+const HOUR: i64 = 3600;
+const DAY: i64 = 86_400;
+
+fn m(gen: u32, fill: u8) -> MasterKey {
+    MasterKey::new(gen, [fill; 32])
+}
+
+// ---- token-master generations ---------------------------------------------------------------------
+
+#[test]
+fn the_newest_generation_is_active_and_the_one_before_retires_after_the_overlap() {
+    let (g0, g1) = (m(0, 1), m(1, 2));
+    let rows = vec![
+        GenerationRow::root(&g0, T - DAY),
+        GenerationRow::vouched(&g0, &g1, T),
+    ];
+    let now = T + HOUR;
+    let s = secrets::generation_states(&rows, now, DEFAULT_OVERLAP_SECS);
+    assert_eq!(s.len(), 2);
+    assert_eq!((s[0].gen, s[0].state.as_str()), (0, "retiring"));
+    assert_eq!(s[0].retires_at, Some(T + DEFAULT_OVERLAP_SECS));
+    assert_eq!(s[0].vouch_ok, None, "a root has no vouch");
+    assert_eq!((s[1].gen, s[1].state.as_str()), (1, "active"));
+    assert_eq!((s[1].vouched_by, s[1].vouch_ok), (Some(0), Some(true)));
+    assert_eq!(s[1].retires_at, None);
+    assert_eq!(s[1].key_id.len(), 8);
+    let later = T + DEFAULT_OVERLAP_SECS + 1;
+    let s = secrets::generation_states(&rows, later, DEFAULT_OVERLAP_SECS);
+    assert_eq!(s[0].state, "retired");
+}
+
+#[test]
+fn a_generation_nobody_with_the_master_vouched_for_is_shown_as_refused() {
+    let (g0, g1) = (m(0, 1), m(1, 2));
+    let rows = vec![
+        GenerationRow::root(&g0, T - DAY),
+        GenerationRow::vouched(&g0, &g1, T),
+        GenerationRow::vouched(&m(1, 66), &m(2, 67), T + 60),
+    ];
+    let s = secrets::generation_states(&rows, T + HOUR, DEFAULT_OVERLAP_SECS);
+    assert_eq!(s[2].state, "refused");
+    assert_eq!(s[2].vouch_ok, Some(false));
+    assert_eq!(s[1].state, "active", "the forged one does not supersede");
+}
+
+#[test]
+fn a_rows_epoch_word_splits_into_the_epoch_and_the_generation() {
+    let words = vec![9, (1 << 20) | 9, (1 << 20) | 10, 10];
+    let (epochs, gens) = secrets::epochs_and_generations(&words);
+    assert_eq!(epochs, vec![9, 10]);
+    assert_eq!(gens, vec![0, 1]);
+}
+
+#[test]
+fn the_rotation_gives_the_token_server_the_new_master_before_anything_trusts_it() {
+    let plan = secrets::rotation_plan(&secrets::RotationFacts {
+        env: "trial",
+        dev: false,
+        from_gen: 0,
+        blocks: vec!["b1".into(), "b2".into()],
+        epochs: vec![9, 10],
+        access_keys: 3,
+        pending: None,
+        transition: true,
+        dry_run: true,
+    });
+    assert!(plan.dry_run && plan.destructive && !plan.done);
+    assert_eq!(plan.action, "secrets rotate");
+    let d = &plan.details;
+    assert_eq!(d["generation"], json!({"from": 0, "to": 1}));
+    assert_eq!(d["epochs"], json!([9, 10]));
+    assert_eq!(d["blocks"], json!(["b1", "b2"]));
+    assert_eq!(d["access_keys"], 3);
+    assert_eq!(d["overlap_secs"], DEFAULT_OVERLAP_SECS);
+    assert_eq!(d["token_server"], "push (secrets push token-server)");
+    let at = |needle: &str| plan.steps.iter().position(|s| s.contains(needle));
+    let push = at("secrets push token-server").expect("a push step");
+    let activate = at("transaction").expect("an activation step");
+    assert!(push < activate, "the token server first: {:?}", plan.steps);
+    assert!(at("root").is_some(), "the transition publishes the root");
+    let dev = secrets::rotation_plan(&secrets::RotationFacts {
+        env: "dev",
+        dev: true,
+        from_gen: 1,
+        blocks: vec!["b1".into()],
+        epochs: vec![9, 10],
+        access_keys: 0,
+        pending: Some(2),
+        transition: false,
+        dry_run: true,
+    });
+    assert_eq!(dev.details["generation"], json!({"from": 1, "to": 2}));
+    assert_eq!(dev.details["token_server"], "restart (dev)");
+    let warned = dev.warnings.iter().any(|w| w.contains("unfinished"));
+    assert!(warned, "{:?}", dev.warnings);
+}
+
+// ---- the admin-token rotation: never lose both tokens -----------------------------------------------
+
+#[test]
+fn a_node_that_took_the_new_token_promotes_it_and_one_that_refused_keeps_the_old() {
+    assert_eq!(node_admin::after_post(Some(200), ""), AfterPost::Promote);
+    for refused in [400, 401, 403, 404] {
+        let a = node_admin::after_post(Some(refused), "no");
+        assert!(matches!(a, AfterPost::DiscardNext(_)), "{refused}: {a:?}");
+    }
+    let fw_cfg = r#"{"error":"node.toml was not changed: fw_cfg"}"#;
+    let a = node_admin::after_post(Some(409), fw_cfg);
+    assert!(matches!(a, AfterPost::DiscardNext(_)), "{a:?}");
+}
+
+#[test]
+fn an_answer_that_leaves_the_outcome_open_keeps_both_tokens() {
+    for open in [None, Some(500), Some(502)] {
+        let a = node_admin::after_post(open, "");
+        assert!(matches!(a, AfterPost::KeepBoth(_)), "{open:?}: {a:?}");
+    }
+    let late = concat!(
+        r#"{"error":"node.toml was not changed: init did not answer in time; "#,
+        r#"it may have written node.toml"}"#
+    );
+    let a = node_admin::after_post(Some(409), late);
+    assert!(matches!(a, AfterPost::KeepBoth(_)), "{a:?}");
+}
+
+#[test]
+fn an_interrupted_rotation_is_finished_by_asking_the_node_which_token_it_takes() {
+    assert_eq!(node_admin::resume(true, false), Resume::Current);
+    assert_eq!(node_admin::resume(false, true), Resume::Pending);
+    assert_eq!(node_admin::resume(true, true), Resume::Current);
+    assert_eq!(node_admin::resume(false, false), Resume::Neither);
+    let a = node_admin::new_token();
+    let b = node_admin::new_token();
+    assert!(a.len() >= 32 && a != b);
+}
+
+// ---- payment events -----------------------------------------------------------------------------------
+
+fn event(id: i64, kind: &str, action: Option<&str>, at: i64) -> EventRow {
+    EventRow {
+        id,
+        at,
+        checkout_id: format!("ck_{id}"),
+        kind: kind.into(),
+        amount_cents: 499,
+        vat_country: Some("DE".into()),
+        provider_ref: None,
+        reason: None,
+        action: action.map(String::from),
+        open: payments::is_open(kind, action),
+        tier: Some("1TB".into()),
+        method: Some("sepa".into()),
+        mandate_ref: Some("MD1".into()),
+        checkout_status: Some("reversed".into()),
+    }
+}
+
+#[test]
+fn a_reversal_without_an_action_is_open_and_a_payment_never_is() {
+    assert!(payments::is_open("chargeback", None));
+    assert!(payments::is_open("sepa_return", Some("")));
+    let accepted = Some(azlin_token::payments::ACCEPTED);
+    assert!(!payments::is_open("chargeback", accepted));
+    assert!(!payments::is_open("paid", None));
+    assert!(!payments::is_open("declined", None));
+}
+
+#[test]
+fn the_list_shows_open_reversals_first_then_the_newest_and_sums_them() {
+    let mut events = vec![
+        event(1, "chargeback", Some("accepted"), T - 3 * DAY),
+        event(2, "paid", None, T - DAY),
+        event(3, "sepa_return", None, T - 2 * DAY),
+        event(4, "refund", None, T - HOUR),
+    ];
+    payments::sort_events(&mut events);
+    let ids: Vec<i64> = events.iter().map(|e| e.id).collect();
+    assert_eq!(ids, vec![4, 3, 2, 1]);
+    let s = payments::summary(&events);
+    assert_eq!((s.open, s.reversals, s.reversed_cents), (2, 3, 3 * 499));
+}
+
+#[test]
+fn the_actions_offered_are_the_plans_accept_the_loss_or_stop_the_mandate() {
+    let open = event(3, "sepa_return", None, T);
+    let free = MandateRow {
+        reference: "MD1".into(),
+        checkouts: 2,
+        reversals: 1,
+        stopped: false,
+    };
+    assert_eq!(
+        payments::actions_for(&open, Some(&free)),
+        vec!["accept".to_string(), "stop-mandate".to_string()]
+    );
+    let stopped = MandateRow {
+        stopped: true,
+        ..free.clone()
+    };
+    let only_accept = payments::actions_for(&open, Some(&stopped));
+    assert_eq!(only_accept, vec!["accept".to_string()]);
+    let done = event(1, "chargeback", Some("accepted"), T);
+    let only_stop = payments::actions_for(&done, Some(&free));
+    assert_eq!(only_stop, vec!["stop-mandate".to_string()]);
+    let nothing = payments::actions_for(&done, None);
+    assert!(nothing.is_empty(), "no mandate, nothing open");
+    let paid = event(2, "paid", None, T);
+    let none = payments::actions_for(&paid, Some(&free));
+    assert!(none.is_empty(), "no refund, no lock");
+    let notes = payments::notes().join(" ");
+    assert!(notes.contains("D37") && notes.contains("§18.2"), "{notes}");
+}
+
+// ---- authority requests ---------------------------------------------------------------------------------
+
+#[test]
+fn a_request_is_open_overdue_or_answered_with_the_whole_days_left() {
+    let at = |responded, deadline| authority::status_of(responded, deadline, T);
+    assert_eq!(at(None, None), ("open", None));
+    assert_eq!(at(None, Some(T + 3 * DAY + 5)), ("open", Some(3)));
+    assert_eq!(at(None, Some(T - 1)), ("overdue", Some(-1)));
+    assert_eq!(at(None, Some(T - 2 * DAY)), ("overdue", Some(-2)));
+    assert_eq!(at(Some(T), Some(T - DAY)), ("answered", None));
+}
+
+#[test]
+fn a_deadline_is_a_date_an_rfc3339_time_or_unix_seconds() {
+    let end_of_day = azlin_proto::time::parse_iso("2026-10-20T23:59:59Z");
+    assert_eq!(authority::parse_when("2026-10-20"), end_of_day);
+    let exact = azlin_proto::time::parse_iso("2026-10-20T12:00:00Z");
+    assert_eq!(authority::parse_when("2026-10-20T12:00:00Z"), exact);
+    assert_eq!(authority::parse_when("1760000000"), Some(1_760_000_000));
+    assert_eq!(authority::parse_when("next week"), None);
+}
+
+#[test]
+fn the_scope_names_drives_buckets_and_links() {
+    let ids = authority::scope_ids("d_abc, d-abc  lnk123\nd_def");
+    assert_eq!(
+        ids,
+        vec![
+            ("d_abc".to_string(), "drive"),
+            ("d-abc".to_string(), "bucket"),
+            ("lnk123".to_string(), "link"),
+            ("d_def".to_string(), "drive"),
+        ]
+    );
+    assert!(authority::scope_ids("  ,  ").is_empty());
+}
+
+fn request(gag: bool, deadline: Option<i64>, responded: Option<i64>) -> RequestRow {
+    let (status, days_left) = authority::status_of(responded, deadline, T);
+    RequestRow {
+        id: 1,
+        received_at: T - DAY,
+        authority: "LKA Berlin".into(),
+        legal_basis: "§ 100j StPO".into(),
+        scope: "d_x".into(),
+        deadline,
+        gag_order: gag,
+        decision: None,
+        provided: None,
+        responded_at: responded,
+        notes: None,
+        status: status.into(),
+        days_left,
+    }
+}
+
+#[test]
+fn the_legal_notes_say_what_the_plan_says_and_warn_of_a_gag_order_and_a_missed_deadline() {
+    let plain = authority::notes(&request(false, None, None)).join(" ");
+    assert!(plain.contains("§18.2") && plain.contains("D41"), "{plain}");
+    assert!(plain.contains("court order"), "no early purge: {plain}");
+    assert!(!plain.contains("gag order"), "{plain}");
+    let gagged = authority::notes(&request(true, Some(T - DAY), None)).join(" ");
+    assert!(gagged.contains("gag order"), "{gagged}");
+    assert!(gagged.contains("deadline passed"), "{gagged}");
+}

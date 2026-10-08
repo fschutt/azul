@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use azlin_proto::s3req::S3Client;
 use serde_json::json;
 
 use super::dev_helpers::{self as dh, DevView, Proxy};
@@ -212,6 +213,12 @@ pub const CATALOGUE: &[Scenario] = &[
     Scenario {
         name: "secret-rotation",
         about: "block secrets rotated under load: old credentials keep working, new ones work at once",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "master-rotation",
+        about: "the token master rotates under load: both generations work, then only the new one",
         needs_proxy: false,
         quick: false,
     },
@@ -1920,6 +1927,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             )
             .await;
         }
+        "master-rotation" => master_rotation(cx, &mut suite).await,
         "disk-hot-add" | "disk-evacuate" => {
             let load = cx.load(name);
             tokio::time::sleep(cx.hold(4)).await;
@@ -3030,6 +3038,139 @@ pub fn quick_list(with_proxy: bool) -> Vec<&'static str> {
 }
 
 /// The ops view of the dev environment (`azctl status` etc. against the same Turso).
+/// The token-master generation of a temporary key ID (`u32::MAX` for anything else).
+fn gen_of(akid: &str) -> u32 {
+    azlin_proto::creds::parse_access_key_id(akid)
+        .map(|(_, word, _)| azlin_proto::creds::word_gen(word))
+        .unwrap_or(u32::MAX)
+}
+
+/// A put of a small object with `client`: the HTTP status.
+async fn put_with(cx: &Ctx, client: &S3Client, key: &str) -> Result<u16, String> {
+    let req = client.put_object((cx.target.now)(), key, b"gen".to_vec(), "", vec![]);
+    let reply = send(&cx.target.http, req).await.map_err(|e| e.to_string())?;
+    Ok(reply.0)
+}
+
+/// §4.9 "Generations": `secrets rotate token-master` under load takes effect at once on every node,
+/// credentials of both generations work for the overlap (the dev nodes' `[dev]
+/// generation_overlap_secs`), then only the new generation's.
+async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
+    let dev = &cx.dev;
+    let m = dev.m as usize;
+    let load = cx.load("master-rotation");
+    tokio::time::sleep(cx.hold(3)).await;
+    let old = cx.target.client.clone();
+    let before = gen_of(&old.access_key_id);
+    let cfg = super::super::config::CtlConfig::load().unwrap_or_default();
+    let rotated = super::super::secrets::rotate(&cfg, dev::DEV_ENV, "token-master", true, false)
+        .await
+        .map_err(|e| format!("{e:#}"));
+    suite
+        .run("`secrets rotate token-master`: the next generation is active", || async {
+            let a = rotated.as_ref().map_err(|e| e.clone())?;
+            let to = a.result["generation"].as_u64().unwrap_or(0) as u32;
+            let why = format!("{before} -> {to}: {}", a.summary);
+            expect(a.done && to == before + 1, why)?;
+            Ok(format!("generation {before} -> {to}"))
+        })
+        .await;
+    let activated = rotated
+        .as_ref()
+        .ok()
+        .and_then(|a| a.result["activated_at"].as_i64())
+        .unwrap_or_else(azinit::util::now);
+    let fresh = dev::dev_creds_for(&dev.dev, &cx.target.bucket, "d_rotated_master")
+        .map(|c| S3Client::new(&dev.dev.endpoint, &cx.target.bucket, &c))
+        .map_err(|e| e.to_string());
+    suite
+        .run("credentials of the new generation work on every node at once", || async {
+            let new = fresh.as_ref().map_err(|e| e.clone())?;
+            let g = gen_of(&new.access_key_id);
+            expect(g == before + 1, format!("minted in generation {g}"))?;
+            for url in &cx.target.nodes {
+                let mut direct = new.clone();
+                direct.endpoint = url.clone();
+                let st = put_with(cx, &direct, "chaos/master-new.txt").await?;
+                expect(st == 200, format!("{url}: put {st}"))?;
+            }
+            Ok(format!("{} nodes", cx.target.nodes.len()))
+        })
+        .await;
+    suite
+        .run("credentials of the old generation still work in the overlap", || async {
+            let st = put_with(cx, &old, "chaos/master-old.txt").await?;
+            expect(st == 200, format!("put {st}"))?;
+            Ok(format!("generation {before} accepted"))
+        })
+        .await;
+    suite
+        .run("the token server mints the new generation", || async {
+            let url = cx.target.token_url.clone().ok_or("no token server")?;
+            let body = json!({"tier": "100GB", "name": "master rotation"});
+            let r = cx.target.http.post(format!("{url}/v1/drives")).json(&body);
+            let v: serde_json::Value = r
+                .send()
+                .await
+                .map_err(|e| e.to_string())?
+                .json()
+                .await
+                .map_err(|e| e.to_string())?;
+            let akid = v["credentials"]["access_key_id"].as_str().unwrap_or("");
+            let g = gen_of(akid);
+            let why = format!("signup credentials in generation {g}: {v}");
+            expect(g == before + 1, why)?;
+            Ok(format!("generation {g}"))
+        })
+        .await;
+    // the invariants with credentials of the new generation (the load's are the old one's)
+    let mut target = cx.target.clone();
+    if let Ok(c) = &fresh {
+        target.client = c.clone();
+    }
+    let cx2 = Ctx {
+        dev: cx.dev.clone(),
+        target,
+        res: cx.res.clone(),
+        quick: cx.quick,
+        proxy: None,
+    };
+    finish(
+        &cx2,
+        suite,
+        load,
+        Expect {
+            nodes_down: 0,
+            m,
+            expect_serving: true,
+            expect_page: false,
+            ..Default::default()
+        },
+    )
+    .await;
+    let n1 = dev.nodes[0].clone();
+    let trust = dh::admin_json(&n1, "/admin/status").await;
+    let overlap = trust["master_trust"]["overlap_secs"].as_i64().unwrap_or(-1);
+    let title = format!("after the overlap ({overlap} s) only the new generation works");
+    suite
+        .run(&title, || async {
+            let why = format!("overlap {overlap} s: needs `dev up` by this azctl");
+            expect((0..=300).contains(&overlap), why)?;
+            let end = activated + overlap + 3;
+            let wait = (end - azinit::util::now()).max(0) as u64;
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            let st = put_with(cx, &old, "chaos/master-old-late.txt").await?;
+            let why = format!("old generation: put {st}");
+            expect((400..500).contains(&st), why)?;
+            let new = fresh.as_ref().map_err(|e| e.clone())?;
+            let st = put_with(cx, new, "chaos/master-new-late.txt").await?;
+            expect(st == 200, format!("new generation: put {st}"))?;
+            let after = before + 1;
+            Ok(format!("generation {before} refused, {after} accepted"))
+        })
+        .await;
+}
+
 fn ops_for_dev() -> anyhow::Result<super::super::ops::Ops> {
     let cfg = super::super::config::CtlConfig::load().unwrap_or_default();
     super::super::ops::Ops::new(cfg, dev::DEV_ENV.to_string())
