@@ -195,7 +195,7 @@ def run_id(app, needle):
 LOGS_TABLE = P + "logs-table"
 KINDS = ("disk_failed", "repair_started", "s3_error", "repair_finished", "heartbeat_late")
 # A sorted column's header: its title and the arrow of the direction.
-UP, DOWN = "▲", "▼"
+UP, DOWN = "\u25b2", "\u25bc"
 
 
 def kinds_shown(app):
