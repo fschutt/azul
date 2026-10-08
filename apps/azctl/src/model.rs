@@ -201,8 +201,9 @@ pub struct NodeConnections {
     pub block: String,
     pub reachable: bool,
     pub s3_connections: Option<i64>,
-    pub requests: i64,
-    pub errors: i64,
+    /// None when the node did not answer.
+    pub requests: Option<i64>,
+    pub errors: Option<i64>,
     pub error: Option<String>,
 }
 
@@ -212,8 +213,9 @@ pub struct LbConnections {
     /// `dev-lb` | `cloudflare` | `none`.
     pub source: String,
     pub connections: Option<i64>,
-    pub backends: i64,
-    pub healthy: i64,
+    /// None where the source keeps no counts (Cloudflare's DNS-only balancer, none).
+    pub backends: Option<i64>,
+    pub healthy: Option<i64>,
     pub note: Option<String>,
 }
 
@@ -996,7 +998,8 @@ pub struct DevNodeStatus {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DevNodeAdmin {
-    pub role: String,
+    /// The node's Raft role from its /admin/status (none before it knows).
+    pub role: Option<String>,
     pub ready: bool,
     pub leader: Option<i64>,
     pub applied_index: Option<i64>,
@@ -1067,9 +1070,30 @@ fn failure_of(head: &Head, v: &Value) -> Option<Failure> {
     })
 }
 
-/// `v` as `T`, or why not.
-fn read<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, String> {
+/// `v` as `T`, or why not. A `null` reads as the field's default (as a missing field does):
+/// the contract may print null where a newer azctl knows no value, and one null must not break
+/// a whole page.
+fn read<T: serde::de::DeserializeOwned>(mut v: Value) -> Result<T, String> {
+    drop_nulls(&mut v);
     serde_json::from_value(v).map_err(|e| e.to_string())
+}
+
+/// Removes every `null` member of every object in `v` (array elements stay where they are).
+fn drop_nulls(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            map.retain(|_, x| !x.is_null());
+            for x in map.values_mut() {
+                drop_nulls(x);
+            }
+        }
+        Value::Array(items) => {
+            for x in items.iter_mut() {
+                drop_nulls(x);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The body of a document of `command`.
@@ -1114,7 +1138,7 @@ pub fn parse(stdout: &str, exit: Option<i32>) -> Parsed {
             format!("azctl printed no document: {shown}")
         });
     };
-    let head: Head = match serde_json::from_value(v.clone()) {
+    let head: Head = match read(v.clone()) {
         Ok(h) => h,
         Err(e) => return Parsed::Bad(format!("no envelope: {e}")),
     };
@@ -1160,7 +1184,7 @@ pub fn parse_line(line: &str) -> Option<FollowLine> {
         return None;
     }
     let v: Value = serde_json::from_str(line).ok()?;
-    let head: Head = serde_json::from_value(v.clone()).ok()?;
+    let head: Head = read(v.clone()).ok()?;
     if head.contract != CONTRACT {
         return None;
     }

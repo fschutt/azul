@@ -458,8 +458,8 @@ fn connections(s: &AzCtl, app: &RefAny) -> Dom {
                     badge("unreachable", Tone::Bad)
                 },
                 text(n.s3_connections.map_or_else(|| "-".to_string(), |x| x.to_string())),
-                text(n.requests.to_string()),
-                text(n.errors.to_string()),
+                text(n.requests.map_or_else(|| "-".to_string(), |x| x.to_string())),
+                text(n.errors.map_or_else(|| "-".to_string(), |x| x.to_string())),
                 text(or_dash(n.error.as_deref())),
             ],
             pick: None,
@@ -491,7 +491,13 @@ fn connections(s: &AzCtl, app: &RefAny) -> Dom {
                 "Connections",
                 c.lb.connections.map_or_else(|| "-".to_string(), |n| n.to_string()),
             ),
-            ("Healthy backends", format!("{} of {}", c.lb.healthy, c.lb.backends)),
+            (
+                "Healthy backends",
+                match (c.lb.healthy, c.lb.backends) {
+                    (Some(h), Some(b)) => format!("{h} of {b}"),
+                    _ => "- (no counts from this source)".to_string(),
+                },
+            ),
             ("Note", or_dash(c.lb.note.as_deref())),
         ]),
     ));
@@ -2315,7 +2321,7 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
                     text(match &n.admin {
                         Some(a) => format!(
                             "{} ready {} applied {} objects {}",
-                            a.role,
+                            or_dash(a.role.as_deref()),
                             a.ready,
                             a.applied_index.map_or_else(|| "-".to_string(), |x| x.to_string()),
                             a.objects.map_or_else(|| "-".to_string(), |x| x.to_string())
