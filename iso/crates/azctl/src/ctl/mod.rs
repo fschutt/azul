@@ -2533,7 +2533,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 SecretsCmd::Anchor { node, all, dry_run } => {
                     live_guard_unless(dry_run, &e, yes)?;
-                    let a = node_admin::anchor(&cfg, &e, node.as_deref(), all, yes, dry_run).await?;
+                    let a =
+                        node_admin::anchor(&cfg, &e, node.as_deref(), all, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, node_admin_text))?;
                     return Ok(finding(dry_run || node_admin::all_done(&a, "anchored")));
                 }

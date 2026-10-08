@@ -766,17 +766,19 @@ mod tests {
         let f = fx();
         let (m0, m1) = (master(0, 1), master(1, 2));
         let c = control(&f, vec![anchor(&m0)], None, 20);
+        // vouched 10 s ago: the snapshot is installed in the overlap (a row that is already
+        // retired when it arrives is dropped then), which ends 10 s from now
         let gens = vec![
             GenerationRow::root(&m0, f.now - 7200),
-            GenerationRow::vouched(&m0, &m1, f.now - 30),
+            GenerationRow::vouched(&m0, &m1, f.now - 10),
         ];
         let rows = vec![row(&f, &m0, Some(&m0)), row(&f, &m1, Some(&m1))];
         c.install(snapshot(&f, rows, gens));
         let st = c.get();
         let w0 = m0.word(f.epoch);
-        assert!(st.epoch_secret(w0, f.now - 15).is_some(), "in the overlap");
-        assert!(st.epoch_secret(w0, f.now).is_none(), "after it");
-        assert!(st.epoch_secret(m1.word(f.epoch), f.now).is_some());
+        assert!(st.epoch_secret(w0, f.now).is_some(), "in the overlap");
+        assert!(st.epoch_secret(w0, f.now + 15).is_none(), "after it");
+        assert!(st.epoch_secret(m1.word(f.epoch), f.now + 15).is_some());
     }
 
     #[test]

@@ -845,11 +845,7 @@ pub struct GenerationState {
 
 /// The generations as the chain from the oldest root judges them (what a node trusting on first
 /// use would accept), at `now` with the nodes' overlap.
-pub fn generation_states(
-    rows: &[GenerationRow],
-    now: i64,
-    overlap: i64,
-) -> Vec<GenerationState> {
+pub fn generation_states(rows: &[GenerationRow], now: i64, overlap: i64) -> Vec<GenerationState> {
     let trust = azlin_proto::master::evaluate(&[], &[], rows);
     let mut sorted: Vec<&GenerationRow> = rows.iter().collect();
     sorted.sort_by_key(|r| r.gen);

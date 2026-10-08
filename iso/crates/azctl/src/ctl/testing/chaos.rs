@@ -3068,13 +3068,16 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
         .await
         .map_err(|e| format!("{e:#}"));
     suite
-        .run("`secrets rotate token-master`: the next generation is active", || async {
-            let a = rotated.as_ref().map_err(|e| e.clone())?;
-            let to = a.result["generation"].as_u64().unwrap_or(0) as u32;
-            let why = format!("{before} -> {to}: {}", a.summary);
-            expect(a.done && to == before + 1, why)?;
-            Ok(format!("generation {before} -> {to}"))
-        })
+        .run(
+            "`secrets rotate token-master`: the next generation is active",
+            || async {
+                let a = rotated.as_ref().map_err(|e| e.clone())?;
+                let to = a.result["generation"].as_u64().unwrap_or(0) as u32;
+                let why = format!("{before} -> {to}: {}", a.summary);
+                expect(a.done && to == before + 1, why)?;
+                Ok(format!("generation {before} -> {to}"))
+            },
+        )
         .await;
     let activated = rotated
         .as_ref()
@@ -3085,25 +3088,31 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
         .map(|c| S3Client::new(&dev.dev.endpoint, &cx.target.bucket, &c))
         .map_err(|e| e.to_string());
     suite
-        .run("credentials of the new generation work on every node at once", || async {
-            let new = fresh.as_ref().map_err(|e| e.clone())?;
-            let g = gen_of(&new.access_key_id);
-            expect(g == before + 1, format!("minted in generation {g}"))?;
-            for url in &cx.target.nodes {
-                let mut direct = new.clone();
-                direct.endpoint = url.clone();
-                let st = put_with(cx, &direct, "chaos/master-new.txt").await?;
-                expect(st == 200, format!("{url}: put {st}"))?;
-            }
-            Ok(format!("{} nodes", cx.target.nodes.len()))
-        })
+        .run(
+            "credentials of the new generation work on every node at once",
+            || async {
+                let new = fresh.as_ref().map_err(|e| e.clone())?;
+                let g = gen_of(&new.access_key_id);
+                expect(g == before + 1, format!("minted in generation {g}"))?;
+                for url in &cx.target.nodes {
+                    let mut direct = new.clone();
+                    direct.endpoint = url.clone();
+                    let st = put_with(cx, &direct, "chaos/master-new.txt").await?;
+                    expect(st == 200, format!("{url}: put {st}"))?;
+                }
+                Ok(format!("{} nodes", cx.target.nodes.len()))
+            },
+        )
         .await;
     suite
-        .run("credentials of the old generation still work in the overlap", || async {
-            let st = put_with(cx, &old, "chaos/master-old.txt").await?;
-            expect(st == 200, format!("put {st}"))?;
-            Ok(format!("generation {before} accepted"))
-        })
+        .run(
+            "credentials of the old generation still work in the overlap",
+            || async {
+                let st = put_with(cx, &old, "chaos/master-old.txt").await?;
+                expect(st == 200, format!("put {st}"))?;
+                Ok(format!("generation {before} accepted"))
+            },
+        )
         .await;
     suite
         .run("the token server mints the new generation", || async {
