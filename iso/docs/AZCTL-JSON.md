@@ -449,13 +449,15 @@ The age and presence of everything azctl can rotate or must renew - never a valu
   the vouch verifies under the previous generation's key. `retires_at`: the next generation's
   activation + 13 h (the nodes' default overlap), null for the newest. `state`: `active` (the
   newest trusted) | `retiring` (superseded, inside the overlap) | `retired` | `refused` (a vouch that
-  does not verify, or a key the chain from the keychain's generation does not reach).
+  does not verify, or one not made by the newest trusted generation: the chain from the oldest
+  generation, as a node trusting on first use sees it, does not reach the key).
 - `node_admin_tokens[].pending`: an unfinished admin-token rotation left a second token for the node
   in the keychain (the next `secrets rotate node-admin` finds out which one the node takes).
 - `node_trust`: each node's `/admin/status` `master_trust`: `mode` `legacy` (no generation known: a
   database from before) | `tofu` (trusts what it saw first) | `pinned` (its pinned file) |
   `anchored` (node.toml `master_keys`); `trusted` the generations it accepts now; `refused`
-  `[{"gen","why"}]`; `error` when the node did not answer (then the rest is empty).
+  `[{"gen","why"}]`; `error` when the node did not answer (then the rest is empty); `mode` null and
+  no `error`: a release from before generations.
 - `block_secrets[].epochs`: epoch numbers (the generation stripped from the word);
   `generations`: the generations with sealed rows for the block.
 - `issuer_keys`: the tiers and years Turso holds public issuer keys for; `issuer_year_complete` says
@@ -559,6 +561,7 @@ answered ones too (newest first after the open ones).
 - `status`: `open` | `overdue` (open and past its deadline) | `answered` (`responded_at` set).
 - `days_left`: whole days until the deadline (negative when overdue); null without a deadline or
   once answered.
+- `summary`: every request, listed or not (disjoint: an overdue request is not counted as open).
 
 ### `authority show <id>`
 
@@ -574,7 +577,10 @@ answered ones too (newest first after the open ones).
 ```
 
 - `holdings`: every id in the scope (words split at spaces and commas): `kind` `drive` (`d_...`) |
-  `bucket` (`d-...`) | `link` (a public link id) | `unknown`; `facts` null when nothing exists.
+  `bucket` (`d-...`) | `link` (a public link id) | `unknown` (no link of that id either); `facts`
+  null when nothing exists, else for a drive `{"bucket","tier","status","created_at","period_until",
+  "members"}`, a bucket `{"block_id","quota_bytes","read_only","retention_days","created_at",
+  "deleted_at"}`, a link `{"bucket","object_key","created_at","expires_at","downloads","revoked_at"}`.
 - `notes`: the plan's legal notes (hand over only what exists; the gag order; no early purge;
   overdue; not legal advice).
 
@@ -651,7 +657,7 @@ Each answers with the action document; `details` and `result` per command:
 | `rollback <version> [--block b]` | `{"version","nodes":[{"block","node","from"}]}` | `{"set":[{"block","node"}]}` |
 | `disk evacuate <node> <disk>` | `{"node","disk","pieces_move_to":[disk labels]}` | `{"reply"}` |
 | `disk rebalance <node>` | `{"node"}` | `{"reply"}` |
-| `secrets rotate token-master` | `{"name","blocks":[..],"epochs":[..],"generation":{"from","to"},"overlap_secs","access_keys":n,"token_server":"restart (dev)" or "push (secrets push token-server)"}` | `{"blocks":[{"block","epochs":[..]}],"generation","activated_at","old_generation_until","access_keys_resigned","token_server":"restarted" or "pushed"}` |
+| `secrets rotate token-master` | `{"name","blocks":[..],"epochs":[..],"generation":{"from","to"},"overlap_secs","access_keys":n,"token_server":"restart (dev)" or "push (secrets push token-server)"}`; finishing an interrupted rotation (its generation is active in Turso, the keychain lags): `"resumed":true`, `"token_server":"unchanged"` | `{"blocks":[{"block","epochs":[..]}],"generation","activated_at","old_generation_until","access_keys_resigned","token_server":"restarted" or "pushed" or "none (dev up --no-token)"}`; resumed: `{"generation","resumed":true}` |
 | `secrets rotate node-admin <node>` / `--all` | `{"name":"node-admin","nodes":[{"node","admin_url","token":"present" or "missing","pending":bool}]}` | `{"nodes":[{"node","rotated":bool,"verified":bool,"error"}]}`; a node not rotated is a finding (exit 1) |
 | `secrets anchor [<node>]` / `--all` | `{"generation","key_id","nodes":[{"node","admin_url","token"}]}` | `{"nodes":[{"node","anchored":bool,"error"}]}`; a node not anchored is a finding (exit 1) |
 | `payments accept <id> [--note ..]` | `{"id","checkout_id","kind","amount_cents","action"}` | `{"action"}` |
