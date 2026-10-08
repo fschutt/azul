@@ -601,7 +601,11 @@ mod tests {
 
     #[test]
     fn a_first_reversal_stays_open_and_a_repeat_on_the_mandate_stops_it() {
-        assert_eq!(reversal_action("chargeback", 0), None, "open for the operator");
+        assert_eq!(
+            reversal_action("chargeback", 0),
+            None,
+            "open for the operator"
+        );
         assert_eq!(reversal_action("sepa_return", 1), Some(STOP_MANDATE));
         assert_eq!(reversal_action("refund", 3), Some(STOP_MANDATE));
         assert_eq!(reversal_action("paid", 5), None, "not a reversal");

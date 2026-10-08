@@ -3037,7 +3037,6 @@ pub fn quick_list(with_proxy: bool) -> Vec<&'static str> {
         .collect()
 }
 
-/// The ops view of the dev environment (`azctl status` etc. against the same Turso).
 /// The token-master generation of a temporary key ID (`u32::MAX` for anything else).
 fn gen_of(akid: &str) -> u32 {
     azlin_proto::creds::parse_access_key_id(akid)
@@ -3048,7 +3047,9 @@ fn gen_of(akid: &str) -> u32 {
 /// A put of a small object with `client`: the HTTP status.
 async fn put_with(cx: &Ctx, client: &S3Client, key: &str) -> Result<u16, String> {
     let req = client.put_object((cx.target.now)(), key, b"gen".to_vec(), "", vec![]);
-    let reply = send(&cx.target.http, req).await.map_err(|e| e.to_string())?;
+    let reply = send(&cx.target.http, req)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(reply.0)
 }
 
@@ -3171,6 +3172,7 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
         .await;
 }
 
+/// The ops view of the dev environment (`azctl status` etc. against the same Turso).
 fn ops_for_dev() -> anyhow::Result<super::super::ops::Ops> {
     let cfg = super::super::config::CtlConfig::load().unwrap_or_default();
     super::super::ops::Ops::new(cfg, dev::DEV_ENV.to_string())

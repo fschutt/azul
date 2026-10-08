@@ -105,7 +105,10 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
         let _ = super::sys::umount(&at);
     }
     let _ = super::upgrade::remount(false);
-    crate::initlog!("node.toml: {n} change(s) from s3d, {} file(s)", targets.len());
+    crate::initlog!(
+        "node.toml: {n} change(s) from s3d, {} file(s)",
+        targets.len()
+    );
 }
 
 /// Hetzner Cloud: `user_data` from the metadata service (plain HTTP, link-local).
