@@ -16,7 +16,9 @@ pub struct Opts {
     pub state: std::path::PathBuf,
     pub control_url: String,
     pub control_token: Option<String>,
-    pub token_master: [u8; 32],
+    /// Every token-master generation the server holds (`--token-master`: a file or the value itself,
+    /// `g1:<base64>,g0:<base64>` or one bare base64 key).
+    pub token_masters: Vec<azlin_proto::master::MasterKey>,
     pub dev: bool,
     pub long_lived: bool,
     /// `--base-url`: the address clients reach this server at (`pay_url`, a drive's `account_url`).
@@ -31,7 +33,7 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
         state: "dev/state/token".into(),
         control_url: String::new(),
         control_token: None,
-        token_master: [0; 32],
+        token_masters: Vec::new(),
         dev: false,
         long_lived: false,
         base_url: None,
@@ -72,9 +74,8 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 let s = std::fs::read_to_string(&v)
                     .map(|s| s.trim().to_string())
                     .unwrap_or(v);
-                o.token_master = azlin_proto::b64_decode(&s)
-                    .and_then(|b| b.try_into().ok())
-                    .ok_or_else(|| anyhow::anyhow!("token master must be 32 bytes base64"))?;
+                o.token_masters = azlin_proto::master::MasterKey::parse_list(&s)
+                    .map_err(|e| anyhow::anyhow!("--token-master: {e}"))?;
                 master_set = true;
                 i += 1;
             }
@@ -119,7 +120,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     std::fs::create_dir_all(&o.state)?;
     let db = azinit::util::http::control_client(&o.control_url, o.control_token.clone());
     let mut config =
-        azlin_token::Config::load_or_create(&o.state, o.token_master, o.dev, o.long_lived)
+        azlin_token::Config::load_or_create(&o.state, &o.token_masters, o.dev, o.long_lived)
             .map_err(|e| anyhow::anyhow!("token config: {e}"))?;
     config.base_url = base_url(o.base_url.as_deref(), &config.base_url, &o.listen);
     if let Some(year) = o.issuer_year {
@@ -316,6 +317,20 @@ mod tests {
             base_url(None, " https://token.example/ ", &o.listen),
             "https://token.example"
         );
+    }
+
+    #[test]
+    fn the_token_master_switch_takes_every_generation() {
+        let o = parse(&args(&[])).expect("parses");
+        assert_eq!(o.token_masters.len(), 1, "a bare key is generation 0");
+        assert_eq!(o.token_masters[0].gen, 0);
+        let g1 = azlin_proto::master::MasterKey::new(1, [8; 32]);
+        let both = format!("{},g0:{}", g1.entry(), azlin_proto::b64(&[7u8; 32]));
+        let mut a = args(&[]);
+        a[1] = both;
+        let o = parse(&a).expect("parses");
+        let gens: Vec<u32> = o.token_masters.iter().map(|k| k.gen).collect();
+        assert_eq!(gens, vec![1, 0]);
     }
 
     #[test]

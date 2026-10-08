@@ -19,7 +19,7 @@ pub mod tiers;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use azlin_proto::hrana::{Client, HttpPost};
+use azlin_proto::hrana::{Client, HranaError, HttpPost};
 use azlin_proto::master::MasterKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -130,23 +130,41 @@ fn default_year() -> i64 {
 /// key)` of `master_generations`) whose key belongs to a master this server holds. Without such a row
 /// (a database before generations, or a generation this server was not given) its newest master.
 pub fn pick_master(held: &[MasterKey], rows: &[(u32, String)]) -> Option<MasterKey> {
-    todo!("pick_master({}, {})", held.len(), rows.len())
+    let mut newest_first: Vec<&(u32, String)> = rows.iter().collect();
+    newest_first.sort_by(|a, b| b.0.cmp(&a.0));
+    for (gen, pubkey) in newest_first {
+        let ours = held
+            .iter()
+            .find(|m| m.gen == *gen && m.public_b64() == *pubkey);
+        if let Some(m) = ours {
+            return Some(m.clone());
+        }
+    }
+    held.iter().max_by_key(|m| m.gen).cloned()
 }
 
 impl Config {
     /// Every master this server holds, newest first: [`Config::token_masters`], else (a `token.json`
     /// from before generations) `token_master` as generation 0.
     pub fn masters(&self) -> Vec<MasterKey> {
-        todo!("Config::masters({})", self.token_masters.len())
+        match MasterKey::parse_list(&self.token_masters.join(",")) {
+            Ok(keys) => keys,
+            Err(_) => vec![MasterKey::new(0, self.token_master)],
+        }
     }
 
-    /// Native: `state/token.json` holds everything; keys are generated lazily per tier.
+    /// Native: `state/token.json` holds everything; keys are generated lazily per tier. `masters`:
+    /// every token-master generation the server holds (`--token-master`).
     pub fn load_or_create(
         dir: &std::path::Path,
-        token_master: [u8; 32],
+        masters: &[MasterKey],
         dev: bool,
         long_lived: bool,
     ) -> Result<Config, String> {
+        let newest = masters
+            .iter()
+            .max_by_key(|m| m.gen)
+            .ok_or("no token master")?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let p = dir.join("token.json");
         let mut cfg = if p.exists() {
@@ -154,7 +172,8 @@ impl Config {
                 .map_err(|e| e.to_string())?
         } else {
             Config {
-                token_master,
+                token_master: newest.key,
+                token_masters: Vec::new(),
                 dev,
                 long_lived,
                 issuer_keys: BTreeMap::new(),
@@ -163,7 +182,8 @@ impl Config {
                 year: default_year(),
             }
         };
-        cfg.token_master = token_master;
+        cfg.token_master = newest.key;
+        cfg.token_masters = masters.iter().map(MasterKey::entry).collect();
         cfg.dev = dev;
         cfg.long_lived = long_lived;
         cfg.state_dir = Some(dir.to_string_lossy().to_string());
@@ -216,6 +236,30 @@ impl<H: HttpPost> Service<H> {
 
     pub fn config(&self) -> Config {
         self.cfg.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The master to mint with now: [`pick_master`] over `master_generations` (§4.9). A database
+    /// without the table (before `schema apply`) is a database before generations.
+    pub async fn current_master(&self) -> Result<MasterKey, Response> {
+        let held = self.config().masters();
+        let sql = "select gen, pubkey from master_generations";
+        let rows: Vec<(u32, String)> = match self.db.query(sql, vec![]).await {
+            Ok(r) => r
+                .iter()
+                .map(|r| (r.i64("gen") as u32, r.str("pubkey")))
+                .collect(),
+            Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Vec::new(),
+            Err(e) => return Err(db_err(e)),
+        };
+        let picked = pick_master(&held, &rows)
+            .ok_or_else(|| Response::error(500, "internal", "no token master"))?;
+        if rows.iter().any(|(gen, _)| *gen > picked.gen) {
+            log_err(&format!(
+                "minting with generation {}; a newer one is active (`secrets push token-server`)",
+                picked.gen
+            ));
+        }
+        Ok(picked)
     }
 
     pub async fn ensure_schema(&self) -> Result<(), String> {

@@ -5,6 +5,7 @@
 use azlin_proto::control::{semver_key, ControlSnapshot, Node, NodeStatus};
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{HttpPost, Stmt, Value};
+use azlin_proto::master::{AccessKeyFields, MasterKey};
 use azlin_proto::{args, keys};
 use serde_json::{json, Value as J};
 
@@ -319,9 +320,9 @@ pub async fn node_list<H: HttpPost>(
     Ok((list, urls))
 }
 
-/// Temporary credentials for a drive from the token master (the same derivation nodes verify).
+/// Temporary credentials for a drive in the master's generation (the derivation nodes verify, §4.9).
 pub fn issue_creds(
-    master: &[u8; 32],
+    master: &MasterKey,
     block_id: i64,
     drive: &Drive,
     member: &str,
@@ -341,8 +342,7 @@ pub fn issue_creds(
         None,
         Some(member.to_string()),
     );
-    let secret = creds::derive_block_secret(master, block_id as u32, p.epoch);
-    creds::issue(&secret, &p)
+    master.issue(p)
 }
 
 /// The response AzDrive stores: `drive` for `drives.json`, `credentials` for the keyring (§10.1).
@@ -380,6 +380,7 @@ pub async fn signup_response<H: HttpPost>(
         .map(|r| (r.bool("canary"), r.bool("read_only")))
         .unwrap_or((false, false));
     let (nodes, failover) = node_list(svc, drive.block_id, is_canary).await?;
+    let master = svc.current_master().await?;
     let (auth, credentials) = if cfg.long_lived {
         // Today's AzDrive (before C5): a long-lived key, shown once (§10.1).
         let akid = format!(
@@ -390,8 +391,18 @@ pub async fn signup_response<H: HttpPost>(
         let secret = azlin_proto::b64url(&azlin_proto::random_vec(30));
         let sealed = keys::seal_to_b64(&b.str("box_pubkey"), secret.as_bytes())
             .map_err(|e| Response::error(500, "internal", e.to_string()))?;
+        let expires_at = now + 366 * 86_400;
+        // signed by the current generation: nodes accept no unsigned key (§4.9)
+        let sig = master.sign_access_key(&AccessKeyFields {
+            id: &akid,
+            bucket: &drive.bucket,
+            perms: "rw",
+            created_at: now,
+            expires_at,
+            secret_sealed: &sealed,
+        });
         svc.db
-            .execute("insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at) values(?,?,?,'rw',?,?)", args![akid.clone(), drive.bucket.clone(), sealed, now, now + 366 * 86_400])
+            .execute("insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,'rw',?,?,?)", args![akid.clone(), drive.bucket.clone(), sealed, now, expires_at, sig])
             .await
             .map_err(db_err)?;
         (
@@ -399,7 +410,7 @@ pub async fn signup_response<H: HttpPost>(
             json!({"access_key_id": akid, "secret_access_key": secret}),
         )
     } else {
-        let c = issue_creds(&cfg.token_master, drive.block_id, drive, member, now);
+        let c = issue_creds(&master, drive.block_id, drive, member, now);
         (
             json!({"type": "azlin", "drive_id": drive.id, "account_url": cfg.base_url}),
             json!({"access_key_id": c.access_key_id, "secret_access_key": c.secret_access_key, "session_token": c.session_token, "expires_at": azlin_proto::time::rfc3339(c.expires_at)}),
@@ -618,8 +629,19 @@ pub async fn create_key<H: HttpPost>(
     let secret = azlin_proto::b64url(&azlin_proto::random_vec(30));
     let sealed = keys::seal_to_b64(&pk, secret.as_bytes())
         .map_err(|e| Response::error(500, "internal", e.to_string()))?;
+    let expires_at = now + days * 86_400;
+    let master = svc.current_master().await?;
+    // signed by the current generation: nodes accept no unsigned key (§4.9)
+    let sig = master.sign_access_key(&AccessKeyFields {
+        id: &akid,
+        bucket: &drive.bucket,
+        perms,
+        created_at: now,
+        expires_at,
+        secret_sealed: &sealed,
+    });
     svc.db
-        .execute("insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at) values(?,?,?,?,?,?)", args![akid.clone(), drive.bucket, sealed, perms, now, now + days * 86_400])
+        .execute("insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,?,?,?,?)", args![akid.clone(), drive.bucket, sealed, perms, now, expires_at, sig])
         .await
         .map_err(db_err)?;
     Ok(Response::json(
