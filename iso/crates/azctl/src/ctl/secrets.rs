@@ -361,7 +361,7 @@ pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::R
         &format!("{env}/token-server.yaml"),
     ))?)?)
     .to_string();
-    let workers = super::build::iso_dir()?.join("azworker").join("token");
+    let workers = token_worker_dir(&super::build::iso_dir()?);
     for (key, var) in [
         ("token_master", "TOKEN_MASTER"),
         ("control_token", "CONTROL_TOKEN"),
@@ -389,6 +389,12 @@ pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::R
         println!("{var}: installed");
     }
     Ok(())
+}
+
+/// The token server Worker's folder under `iso/`: `wrangler secret put` runs there, next to its
+/// `wrangler.toml`.
+fn token_worker_dir(iso: &Path) -> PathBuf {
+    iso.join("azworker").join("token")
 }
 
 /// `azctl secrets rotate <name>`: a new value for what `ctl` can mint itself (the token master, a node's
@@ -428,4 +434,57 @@ pub fn provider(cfg: &CtlConfig, env: &str, file: &str, key: &str) -> Option<Str
     get(cfg, &format!("{env}/{file}.{key}"))
         .ok()
         .filter(|v| !v.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    /// The `[vars]` names of a Worker's wrangler.toml, and each `[env.<name>]`'s.
+    fn worker_vars(worker: &str) -> (BTreeSet<String>, Vec<(String, BTreeSet<String>)>) {
+        let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let path = iso.join("azworker").join(worker).join("wrangler.toml");
+        let text = std::fs::read_to_string(&path).expect("wrangler.toml");
+        let doc: toml::Table = toml::from_str(&text).expect("TOML");
+        let names = |v: Option<&toml::Value>| -> BTreeSet<String> {
+            v.and_then(toml::Value::as_table)
+                .map(|t| t.keys().cloned().collect())
+                .unwrap_or_default()
+        };
+        let envs: Vec<(String, BTreeSet<String>)> = doc
+            .get("env")
+            .and_then(toml::Value::as_table)
+            .map(|t| {
+                t.iter()
+                    .map(|(name, env)| (name.clone(), names(env.get("vars"))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (names(doc.get("vars")), envs)
+    }
+
+    #[test]
+    fn every_environment_of_the_workers_names_every_var_since_wrangler_does_not_inherit_them() {
+        for worker in ["token", "watcher"] {
+            let (top, envs) = worker_vars(worker);
+            assert!(!top.is_empty(), "{worker}: no [vars]");
+            assert!(!envs.is_empty(), "{worker}: no [env.*]");
+            for (name, vars) in envs {
+                assert_eq!(vars, top, "{worker}: the vars of [env.{name}]");
+            }
+        }
+    }
+
+    #[test]
+    fn the_token_server_secrets_are_pushed_from_the_folder_that_holds_the_workers_wrangler_toml() {
+        let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let dir = token_worker_dir(&iso);
+        assert!(
+            dir.join("wrangler.toml").is_file(),
+            "no wrangler.toml in {}",
+            dir.display()
+        );
+    }
 }

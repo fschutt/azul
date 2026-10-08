@@ -20,6 +20,8 @@ pub struct NodeToml {
     pub net: Vec<Net>,
     #[serde(default)]
     pub dns: Vec<String>,
+    /// The NTP servers `init` sets the clock from ([`ntp_servers`]: none named = [`DEFAULT_NTP`],
+    /// `["off"]` = none).
     #[serde(default)]
     pub ntp: Vec<String>,
     #[serde(default)]
@@ -123,6 +125,36 @@ pub struct Dev {
     pub drain_secs: Option<u64>,
 }
 
+/// The NTP servers `init` asks when `node.toml` names none: Hetzner's, then the public pool.
+pub const DEFAULT_NTP: [&str; 4] = [
+    "ntp1.hetzner.de",
+    "ntp2.hetzner.com",
+    "ntp3.hetzner.net",
+    "pool.ntp.org",
+];
+
+/// The NTP servers to ask for `node.toml`'s `ntp`: the list (blank entries dropped), else
+/// [`DEFAULT_NTP`]; `["off"]` asks none - a VM keeps its host's clock, and a node without a way
+/// out would otherwise wait for an answer at every boot.
+pub fn ntp_servers(configured: &[String]) -> Vec<String> {
+    if configured
+        .iter()
+        .any(|s| s.trim().eq_ignore_ascii_case("off"))
+    {
+        return Vec::new();
+    }
+    let given: Vec<String> = configured
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if given.is_empty() {
+        DEFAULT_NTP.iter().map(|s| s.to_string()).collect()
+    } else {
+        given
+    }
+}
+
 impl NodeToml {
     pub fn parse(s: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(s)
@@ -171,5 +203,17 @@ mod tests {
         // a node.toml from before the section: n0's defaults
         let old = s.split("[iroh]").next().unwrap();
         assert_eq!(NodeToml::parse(old).unwrap().iroh, Iroh::default());
+    }
+
+    #[test]
+    fn ntp_off_asks_no_server_so_an_offline_vm_boots_without_waiting_for_one() {
+        assert!(ntp_servers(&["off".to_string()]).is_empty());
+        assert!(ntp_servers(&[" OFF ".to_string()]).is_empty());
+        assert_eq!(
+            ntp_servers(&["10.0.2.2".to_string(), " ".to_string()]),
+            vec!["10.0.2.2".to_string()],
+            "blank entries are dropped"
+        );
+        assert_eq!(ntp_servers(&[]), DEFAULT_NTP.map(String::from).to_vec());
     }
 }

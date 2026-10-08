@@ -17,7 +17,8 @@ Everything under `iso/` is the storage node, the operator CLI, the token server 
 
 | Document | What |
 |---|---|
-| [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) | build, the local environment, first-time setup of a real environment, where things are |
+| [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) | build, the local environment, the fully local stack (the `local` profile), first-time setup of a real environment, where things are |
+| [docs/HARDCODED.md](docs/HARDCODED.md) | every value fixed in code that a local stack or another operator has to replace, what replaces it, what is still open |
 | [docs/COMMANDS.md](docs/COMMANDS.md) | every `azctl` command with every flag (generated from `--help`) |
 | [docs/RUNBOOKS.md](docs/RUNBOOKS.md) | daily operation, secrets, the first SX65, adding a block, a dead server, moving a node or a bucket, adding disks, overflow, DSA, a hacked user, trial exit, outages |
 | [docs/RELEASES.md](docs/RELEASES.md) | build, sign, publish and roll out a release; what the node and `init` do; rollback |
@@ -66,7 +67,9 @@ curl -s -X POST 127.0.0.1:8081/v1/drives -H 'content-type: application/json' -d 
 
 The answer carries `drive` (for `drives.json`), `credentials` (for the keyring), `failover`, `nodes` and the
 `drive_token`. `azctl token --long-lived` returns a long-lived key with `{"type":"keyring"}` instead, for
-today's AzDrive (§10.1).
+today's AzDrive (§10.1). `--base-url <url>` is the address clients reach the server at (`pay_url`, a
+drive's `account_url`; default `http://<--listen>`, which `dev up` passes), `--issuer-year <yyyy>` the year
+of new issuer keys - the Worker's `BASE_URL` and `ISSUER_YEAR` vars.
 
 ## The CLI
 

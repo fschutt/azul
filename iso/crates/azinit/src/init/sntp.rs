@@ -32,22 +32,16 @@ fn query(server: &str) -> Result<i64, String> {
     Ok((secs - NTP_EPOCH_OFFSET) as i64)
 }
 
-/// Sets the clock from the first server that answers; retries for `timeout`.
+/// Sets the clock from the first server that answers; retries for `timeout`. `servers` is what
+/// `azlin_proto::node_toml::ntp_servers` made of node.toml (none: nothing to ask).
 pub fn sync(servers: &[String], timeout: Duration) -> bool {
-    let servers: Vec<String> = if servers.is_empty() {
-        vec![
-            "ntp1.hetzner.de".into(),
-            "ntp2.hetzner.com".into(),
-            "ntp3.hetzner.net".into(),
-            "pool.ntp.org".into(),
-        ]
-    } else {
-        servers.to_vec()
-    };
+    if servers.is_empty() {
+        return false;
+    }
     let deadline = Instant::now() + timeout;
     let mut round = 0;
     while Instant::now() < deadline {
-        for s in &servers {
+        for s in servers {
             match query(s) {
                 Ok(t) => {
                     let before = super::sys::now();

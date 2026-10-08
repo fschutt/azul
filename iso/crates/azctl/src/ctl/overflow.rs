@@ -54,11 +54,7 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
         return Ok(());
     }
     let (k, m) = super::control::parse_layout(&o.layout)?;
-    let domain = cfg
-        .envs
-        .get(env)
-        .and_then(|e| e.domain.clone())
-        .unwrap_or_else(|| "s3.azlin.io".into());
+    let domain = cfg.domain(env);
     anyhow::ensure!(
         o.dry_run
             || confirm(

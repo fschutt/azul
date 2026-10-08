@@ -161,10 +161,16 @@ pub fn main(_args: &[String]) {
     if let Some(name) = node.as_ref().map(|n| format!("n{}", n.node_id)) {
         let _ = sys::set_hostname(&name);
     }
-    if !sntp::sync(&ntp, Duration::from_secs(90)) {
-        initwarn!("sntp: no server answered; continuing with the hardware clock");
+    // node.toml's `ntp`, else the defaults; `["off"]`: none (a VM keeps its host's clock).
+    let ntp = azlin_proto::node_toml::ntp_servers(&ntp);
+    if ntp.is_empty() {
+        initlog!("sntp: off (node.toml); keeping the hardware clock");
+    } else {
+        if !sntp::sync(&ntp, Duration::from_secs(90)) {
+            initwarn!("sntp: no server answered; continuing with the hardware clock");
+        }
+        sntp::thread(ntp.clone());
     }
-    sntp::thread(ntp.clone());
 
     let mut data_dirs = disks::mount_data(supervisor::S3D_UID);
     if data_dirs.is_empty() {

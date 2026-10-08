@@ -64,6 +64,27 @@ pub struct EnvConfig {
     /// The nodes' admin port (9100 in production, §7.1).
     #[serde(default)]
     pub admin_port: Option<u16>,
+    /// The resolvers `node provision` writes into node.toml ([`EnvConfig::node_dns`]).
+    #[serde(default)]
+    pub dns: Vec<String>,
+    /// The NTP servers `node provision` writes into node.toml (none: the node's defaults,
+    /// `azlin_proto::node_toml::DEFAULT_NTP`; `off`: none).
+    #[serde(default)]
+    pub ntp: Vec<String>,
+}
+
+/// The resolvers of Hetzner's network: what a provisioned node asks unless `dns` says otherwise.
+pub const HETZNER_DNS: [&str; 2] = ["185.12.64.1", "185.12.64.2"];
+
+impl EnvConfig {
+    /// The resolvers for a provisioned node's node.toml: `dns`, else [`HETZNER_DNS`].
+    pub fn node_dns(&self) -> Vec<String> {
+        if self.dns.is_empty() {
+            HETZNER_DNS.iter().map(|s| s.to_string()).collect()
+        } else {
+            self.dns.clone()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -124,6 +145,18 @@ impl CtlConfig {
             .or_else(|| keychain::get(&secret_name(env, "turso-token")))
     }
 
+    /// The public domain of the environment's blocks and nodes (`b1.<domain>`, `n1.<domain>`):
+    /// `AZLIN_DOMAIN` wins (CI, a local stack), then the environment's `domain`, then live's
+    /// `s3.azlin.io` or every other environment's `s3-trial.azlin.io`. One answer for every command
+    /// (`node provision`, `overflow up`, `lb sync`, `dns rdns`).
+    pub fn domain(&self, env: &str) -> String {
+        domain_from(
+            std::env::var("AZLIN_DOMAIN").ok().as_deref(),
+            self.env_config(env).domain.as_deref(),
+            env,
+        )
+    }
+
     /// `key=value` from `ctl config set`: dotted keys `env`, `envs.<env>.<field>`, `secrets.repo`, `build.<field>`.
     pub fn set(&mut self, key: &str, value: &str) -> anyhow::Result<()> {
         let parts: Vec<&str> = key.split('.').collect();
@@ -146,6 +179,8 @@ impl CtlConfig {
                     "token_server" => e.token_server = some(value),
                     "healthchecks_ping" => e.healthchecks_ping = some(value),
                     "admin_port" => e.admin_port = value.parse().ok(),
+                    "dns" => e.dns = list(value),
+                    "ntp" => e.ntp = list(value),
                     other => anyhow::bail!("unknown field envs.{env}.{other}"),
                 }
             }
@@ -157,6 +192,33 @@ impl CtlConfig {
 
 fn some(v: &str) -> Option<String> {
     (!v.is_empty()).then(|| v.to_string())
+}
+
+/// A comma-separated `config set` value as a list (blank entries dropped).
+fn list(v: &str) -> Vec<String> {
+    v.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// [`CtlConfig::domain`] from its sources: `var` (`AZLIN_DOMAIN`), the environment's `domain`, the
+/// built-in default.
+fn domain_from(var: Option<&str>, configured: Option<&str>, env: &str) -> String {
+    let given = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+    given(var)
+        .or_else(|| given(configured))
+        .unwrap_or_else(|| default_domain(env).to_string())
+}
+
+/// The built-in public domain of an environment: live's, or the trial's for every other one.
+pub fn default_domain(env: &str) -> &'static str {
+    if env == "live" {
+        "s3.azlin.io"
+    } else {
+        "s3-trial.azlin.io"
+    }
 }
 
 pub fn secret_name(env: &str, name: &str) -> String {
@@ -265,7 +327,7 @@ pub async fn init_interactive(
         println!("\nOptional, for later commands (enter to skip):");
         e.domain = some(&prompt(
             "Public domain for blocks and nodes",
-            e.domain.as_deref().or(Some("s3.azlin.io")),
+            e.domain.as_deref().or(Some(default_domain(&env))),
         )?);
         e.failover_domain = some(&prompt(
             "Failover domain at Hetzner DNS (empty = off)",
@@ -292,4 +354,62 @@ pub async fn init_interactive(
     cfg.save()?;
     println!("\nSaved {}. Next: `azctl schema apply --env {env}` to create the tables, then `azctl block create ...`.", config_path().display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_names_the_trial_nodes_under_the_trial_domain_as_lb_sync_does() {
+        assert_eq!(domain_from(None, None, "trial"), "s3-trial.azlin.io");
+        assert_eq!(domain_from(None, None, "live"), "s3.azlin.io");
+        let cfg = CtlConfig::default();
+        assert_eq!(
+            domain_from(None, cfg.env_config("trial").domain.as_deref(), "trial"),
+            "s3-trial.azlin.io"
+        );
+    }
+
+    #[test]
+    fn the_configured_domain_wins_over_the_default_and_azlin_domain_over_both() {
+        assert_eq!(
+            domain_from(None, Some("s3.local.test"), "dev"),
+            "s3.local.test"
+        );
+        assert_eq!(
+            domain_from(Some(" s3.ci.test "), Some("s3.local.test"), "live"),
+            "s3.ci.test"
+        );
+        assert_eq!(domain_from(Some(""), None, "live"), "s3.azlin.io");
+        let mut cfg = CtlConfig::default();
+        cfg.set("envs.trial.domain", "s3.example.test").unwrap();
+        assert_eq!(
+            domain_from(None, cfg.env_config("trial").domain.as_deref(), "trial"),
+            "s3.example.test"
+        );
+    }
+
+    #[test]
+    fn a_provisioned_node_asks_the_resolvers_and_ntp_servers_its_environment_names() {
+        let mut cfg = CtlConfig::default();
+        cfg.set("envs.trial.dns", "1.1.1.1, 9.9.9.9").unwrap();
+        cfg.set("envs.trial.ntp", "time.cloudflare.com").unwrap();
+        let e = cfg.env_config("trial");
+        assert_eq!(
+            e.node_dns(),
+            vec!["1.1.1.1".to_string(), "9.9.9.9".to_string()]
+        );
+        assert_eq!(e.ntp, vec!["time.cloudflare.com".to_string()]);
+        assert_eq!(
+            EnvConfig::default().node_dns(),
+            HETZNER_DNS.map(String::from).to_vec(),
+            "Hetzner's resolvers unless the environment names others"
+        );
+        cfg.set("envs.trial.ntp", "").unwrap();
+        assert!(
+            cfg.env_config("trial").ntp.is_empty(),
+            "empty: the node's defaults"
+        );
+    }
 }

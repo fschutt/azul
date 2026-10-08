@@ -19,6 +19,10 @@ pub struct Opts {
     pub token_master: [u8; 32],
     pub dev: bool,
     pub long_lived: bool,
+    /// `--base-url`: the address clients reach this server at (`pay_url`, a drive's `account_url`).
+    pub base_url: Option<String>,
+    /// `--issuer-year`: the year of new issuer keys (the Worker's `ISSUER_YEAR`).
+    pub issuer_year: Option<i64>,
 }
 
 fn parse(args: &[String]) -> anyhow::Result<Opts> {
@@ -30,6 +34,8 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
         token_master: [0; 32],
         dev: false,
         long_lived: false,
+        base_url: None,
+        issuer_year: None,
     };
     let mut i = 0;
     let mut master_set = false;
@@ -72,6 +78,18 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 master_set = true;
                 i += 1;
             }
+            "--base-url" => {
+                o.base_url = Some(next()?);
+                i += 1;
+            }
+            "--issuer-year" => {
+                let v = next()?;
+                o.issuer_year = Some(
+                    v.parse()
+                        .map_err(|_| anyhow::anyhow!("--issuer-year: not a year: {v}"))?,
+                );
+                i += 1;
+            }
             "--dev" => o.dev = true,
             "--long-lived" => o.long_lived = true,
             other => anyhow::bail!("unknown argument {other}"),
@@ -83,6 +101,15 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
     Ok(o)
 }
 
+/// The public base URL the server writes into `pay_url` and a drive's `account_url`: `--base-url`,
+/// else the one `token.json` keeps, else where the server listens. No trailing slash.
+fn base_url(flag: Option<&str>, saved: &str, listen: &str) -> String {
+    let pick = |v: &str| Some(v.trim().trim_end_matches('/').to_string()).filter(|v| !v.is_empty());
+    flag.and_then(pick)
+        .or_else(|| pick(saved))
+        .unwrap_or_else(|| format!("http://{}", listen.trim()))
+}
+
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     if args.first().map(String::as_str) == Some("keys") {
         return keys(&args[1..]);
@@ -91,7 +118,15 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     azinit::util::logging::init("[token] ", azinit::util::logging::level_from_env(), true);
     std::fs::create_dir_all(&o.state)?;
     let db = azinit::util::http::control_client(&o.control_url, o.control_token.clone());
-    let config = azlin_token::Config::load_or_create(&o.state, o.token_master, o.dev, o.long_lived)
+    let mut config =
+        azlin_token::Config::load_or_create(&o.state, o.token_master, o.dev, o.long_lived)
+            .map_err(|e| anyhow::anyhow!("token config: {e}"))?;
+    config.base_url = base_url(o.base_url.as_deref(), &config.base_url, &o.listen);
+    if let Some(year) = o.issuer_year {
+        config.year = year;
+    }
+    config
+        .save()
         .map_err(|e| anyhow::anyhow!("token config: {e}"))?;
     let service = Arc::new(Service::new(db, config));
     service
@@ -207,4 +242,48 @@ fn keys(args: &[String]) -> anyhow::Result<i32> {
     }
     println!("{json}");
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The two required switches, then `extra`.
+    fn args(extra: &[&str]) -> Vec<String> {
+        let mut v = vec![
+            "--token-master".to_string(),
+            azlin_proto::b64(&[7u8; 32]),
+            "--control-url".to_string(),
+            "libsql://127.0.0.1:8080?tls=0".to_string(),
+        ];
+        v.extend(extra.iter().map(|s| s.to_string()));
+        v
+    }
+
+    #[test]
+    fn the_base_url_switch_names_the_address_clients_reach_the_server_at() {
+        let o = parse(&args(&["--base-url", "http://127.0.0.1:8081/"])).expect("parses");
+        assert_eq!(o.base_url.as_deref(), Some("http://127.0.0.1:8081/"));
+        assert_eq!(
+            base_url(o.base_url.as_deref(), "https://saved.example", &o.listen),
+            "http://127.0.0.1:8081"
+        );
+    }
+
+    #[test]
+    fn without_a_base_url_the_server_is_reached_where_it_listens_unless_its_state_names_one() {
+        let o = parse(&args(&["--listen", "127.0.0.1:18081"])).expect("parses");
+        assert_eq!(base_url(None, "", &o.listen), "http://127.0.0.1:18081");
+        assert_eq!(
+            base_url(None, " https://token.example/ ", &o.listen),
+            "https://token.example"
+        );
+    }
+
+    #[test]
+    fn the_issuer_year_switch_sets_the_year_of_new_issuer_keys() {
+        let o = parse(&args(&["--issuer-year", "2027"])).expect("parses");
+        assert_eq!(o.issuer_year, Some(2027));
+        assert!(parse(&args(&["--issuer-year", "next"])).is_err());
+    }
 }

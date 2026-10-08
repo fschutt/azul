@@ -482,7 +482,9 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         if vm_target.is_none() {
             toml.bind = Some("127.0.0.1".into());
         } else {
-            toml.ntp = vec![];
+            // A QEMU guest keeps the host's clock (its RTC): no NTP, so a laptop without a way
+            // out boots without waiting for one.
+            toml.ntp = vec!["off".into()];
         }
         // a local relay (`AZLIN_DEV_IROH_RELAY`, as the host sees it): the nodes register there and
         // stay out of n0's DNS; VMs reach the host's loopback at the slirp address
@@ -916,6 +918,8 @@ pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
         .arg(dir.join("admin.jwt"))
         .arg("--token-master")
         .arg(dir.join("token-master"))
+        .arg("--base-url")
+        .arg(&dev.token_url)
         .arg("--dev");
     spawn(dir, "token", cmd).map(|_| ())
 }

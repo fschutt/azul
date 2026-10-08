@@ -5,3 +5,9 @@ Recorded answers of the Hetzner Robot, Hetzner Cloud, Hetzner DNS and Cloudflare
 `ctl` provider command replay them instead of calling the API; `azctl test providers` runs the
 commands against them and checks the call sequences. `--dry-run` prints the calls and also answers
 from here. The live APIs are never called by any test.
+
+`AZLIN_PROVIDER_API=http://127.0.0.1:8099` sends every provider call to a stand-in server instead (a
+local mock with state, e.g. one that "orders", rescues and resets QEMU nodes): `<base>/<folder><path>`
+with the folder names above (`/hetzner-robot/order/server/product`, `/cloudflare/zones/...`), the
+environment's credentials when it has them (`AZLIN_SECRET_<ENV>_HETZNER_ROBOT_USER`, ...), also for
+`--env dev`. `AZLIN_PROVIDER_FIXTURES` and `--dry-run` win over it.

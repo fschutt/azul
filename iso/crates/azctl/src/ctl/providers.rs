@@ -51,10 +51,52 @@ pub struct Call {
 pub enum Transport {
     /// The real APIs, with credentials from the secrets repo. Never used by tests.
     Live { http: reqwest::Client },
+    /// A stand-in server for every provider (`AZLIN_PROVIDER_API=<base>`, a local mock): each call
+    /// goes to `<base>/<provider folder><path>` (`/hetzner-robot/server`, the fixtures' folder
+    /// names), with the environment's credentials when it has them. Never the real APIs.
+    Mock { base: String, http: reqwest::Client },
     /// Prints every call and answers with the fixture when one exists, else an empty object.
     DryRun,
     /// Recorded answers from `iso/fixtures/`; the calls are kept for assertions.
     Fixtures { dir: PathBuf },
+}
+
+/// The transport [`Api::new`] picks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Pick {
+    Fixtures(PathBuf),
+    Mock(String),
+    DryRun,
+    Live,
+}
+
+/// The transport from `AZLIN_PROVIDER_FIXTURES` (`fixtures`), `AZLIN_PROVIDER_API` (`mock`),
+/// `--dry-run` and whether the environment is the dev one.
+fn pick_transport(
+    fixtures: Option<String>,
+    mock: Option<String>,
+    dry_run: bool,
+    dev: bool,
+) -> Pick {
+    let mock = mock
+        .map(|m| m.trim().trim_end_matches('/').to_string())
+        .filter(|m| !m.is_empty());
+    match (fixtures, mock) {
+        (Some(dir), _) => Pick::Fixtures(PathBuf::from(dir)),
+        _ if dry_run => Pick::DryRun,
+        (None, Some(base)) => Pick::Mock(base),
+        (None, None) if dev => Pick::DryRun,
+        (None, None) => Pick::Live,
+    }
+}
+
+/// Where a call goes: the stand-in server's `<base>/<provider folder><path>` when one is named
+/// (`mock`), else the provider's own API.
+fn call_url(p: Provider, mock: Option<&str>, path: &str) -> String {
+    match mock {
+        Some(base) => format!("{}/{}{path}", base.trim_end_matches('/'), p.dir()),
+        None => format!("{}{path}", p.base()),
+    }
 }
 
 pub struct Api {
@@ -66,16 +108,21 @@ pub struct Api {
 
 impl Api {
     pub fn new(cfg: CtlConfig, env: String, dry_run: bool) -> Api {
-        let transport = if let Ok(d) = std::env::var("AZLIN_PROVIDER_FIXTURES") {
-            Transport::Fixtures {
-                dir: PathBuf::from(d),
-            }
-        } else if dry_run || super::dev::is_dev(&env) {
-            Transport::DryRun
-        } else {
-            Transport::Live {
+        let transport = match pick_transport(
+            std::env::var("AZLIN_PROVIDER_FIXTURES").ok(),
+            std::env::var("AZLIN_PROVIDER_API").ok(),
+            dry_run,
+            super::dev::is_dev(&env),
+        ) {
+            Pick::Fixtures(dir) => Transport::Fixtures { dir },
+            Pick::Mock(base) => Transport::Mock {
+                base,
                 http: super::testing::http_client(),
-            }
+            },
+            Pick::DryRun => Transport::DryRun,
+            Pick::Live => Transport::Live {
+                http: super::testing::http_client(),
+            },
         };
         Api {
             transport,
@@ -168,9 +215,17 @@ impl Api {
                     self.fixtures_dir().join(p.dir()).display()
                 )
             }),
-            Transport::Live { http } => {
-                let (basic, bearer) = self.auth(p)?;
-                let url = format!("{}{path}", p.base());
+            Transport::Live { http } | Transport::Mock { http, .. } => {
+                let mock = match &self.transport {
+                    Transport::Mock { base, .. } => Some(base.as_str()),
+                    _ => None,
+                };
+                // A stand-in server gets the environment's credentials when it has them.
+                let (basic, bearer) = match mock {
+                    Some(_) => self.auth(p).unwrap_or((None, None)),
+                    None => self.auth(p)?,
+                };
+                let url = call_url(p, mock, path);
                 let mut req = http.request(reqwest::Method::from_bytes(method.as_bytes())?, &url);
                 if let Some((u, pw)) = basic {
                     req = req.basic_auth(u, Some(pw));
@@ -502,18 +557,7 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         .unwrap_or_else(|| "zone".into());
     let account = secrets::provider(&api.cfg, &api.env, "cloudflare", "account_id")
         .unwrap_or_else(|| "account".into());
-    let domain = api
-        .cfg
-        .envs
-        .get(&api.env)
-        .and_then(|e| e.domain.clone())
-        .unwrap_or_else(|| {
-            if api.env == "live" {
-                "s3.azlin.io".into()
-            } else {
-                "s3-trial.azlin.io".into()
-            }
-        });
+    let domain = api.cfg.domain(&api.env);
     let blocks = ctl.blocks().await?;
     let nodes = ctl.nodes(None).await?;
     let mut plan = LbPlan {
@@ -746,12 +790,7 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
 /// `azctl dns rdns`: PTR records for every node IP (Robot for dedicated servers; Cloud servers carry
 /// theirs in the server object).
 pub async fn rdns(api: &Api, ctl: &Ctl) -> anyhow::Result<u32> {
-    let domain = api
-        .cfg
-        .envs
-        .get(&api.env)
-        .and_then(|e| e.domain.clone())
-        .unwrap_or_else(|| "s3.azlin.io".into());
+    let domain = api.cfg.domain(&api.env);
     let mut n = 0;
     for node in ctl.nodes(None).await? {
         if let Some(ip) = &node.ipv4 {
@@ -812,4 +851,54 @@ pub async fn status(api: &Api, ctl: &Ctl) -> anyhow::Result<String> {
     let calls = api.calls();
     out.push_str(&format!("({} API calls)\n", calls.len()));
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MOCK: &str = "http://127.0.0.1:8099";
+
+    #[test]
+    fn a_named_stand_in_server_takes_the_calls_even_in_the_dev_environment() {
+        assert_eq!(
+            pick_transport(None, Some(format!("{MOCK}/")), false, true),
+            Pick::Mock(MOCK.to_string())
+        );
+        assert_eq!(
+            pick_transport(None, Some(MOCK.to_string()), false, false),
+            Pick::Mock(MOCK.to_string())
+        );
+        assert_eq!(
+            pick_transport(None, Some(MOCK.to_string()), true, false),
+            Pick::DryRun,
+            "--dry-run still sends nothing"
+        );
+        assert_eq!(
+            pick_transport(Some("fx".into()), Some(MOCK.to_string()), false, false),
+            Pick::Fixtures(PathBuf::from("fx")),
+            "recorded fixtures win"
+        );
+        assert_eq!(
+            pick_transport(None, Some("  ".into()), false, true),
+            Pick::DryRun
+        );
+        assert_eq!(pick_transport(None, None, false, false), Pick::Live);
+    }
+
+    #[test]
+    fn a_stand_in_server_is_asked_under_the_providers_fixture_folder() {
+        assert_eq!(
+            call_url(Provider::Robot, Some(MOCK), "/order/server/product"),
+            "http://127.0.0.1:8099/hetzner-robot/order/server/product"
+        );
+        assert_eq!(
+            call_url(Provider::Cloudflare, Some(MOCK), "/zones/z/dns_records"),
+            "http://127.0.0.1:8099/cloudflare/zones/z/dns_records"
+        );
+        assert_eq!(
+            call_url(Provider::Cloud, None, "/servers"),
+            "https://api.hetzner.cloud/v1/servers"
+        );
+    }
 }
