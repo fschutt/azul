@@ -420,7 +420,7 @@ pub async fn selftest(ops: &Ops, o: &SelftestOpts) -> anyhow::Result<SelftestDoc
         steps.push(step("put", t, put));
         if stored {
             let t = Instant::now();
-            let head = async {
+            let head: Result<String, String> = async {
                 let r = c.head_object(now(), &key);
                 let method =
                     reqwest::Method::from_bytes(r.method.as_bytes()).map_err(|e| e.to_string())?;
