@@ -361,7 +361,7 @@ pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::R
         &format!("{env}/token-server.yaml"),
     ))?)?)
     .to_string();
-    let workers = super::build::iso_dir()?.join("workers").join("token");
+    let workers = token_worker_dir(&super::build::iso_dir()?);
     for (key, var) in [
         ("token_master", "TOKEN_MASTER"),
         ("control_token", "CONTROL_TOKEN"),
@@ -389,6 +389,12 @@ pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::R
         println!("{var}: installed");
     }
     Ok(())
+}
+
+/// The token server Worker's folder under `iso/`: `wrangler secret put` runs there, next to its
+/// `wrangler.toml`.
+fn token_worker_dir(iso: &Path) -> PathBuf {
+    iso.join("workers").join("token")
 }
 
 /// `azctl secrets rotate <name>`: a new value for what `ctl` can mint itself (the token master, a node's
@@ -428,4 +434,20 @@ pub fn provider(cfg: &CtlConfig, env: &str, file: &str, key: &str) -> Option<Str
     get(cfg, &format!("{env}/{file}.{key}"))
         .ok()
         .filter(|v| !v.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_token_server_secrets_are_pushed_from_the_folder_that_holds_the_workers_wrangler_toml() {
+        let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let dir = token_worker_dir(&iso);
+        assert!(
+            dir.join("wrangler.toml").is_file(),
+            "no wrangler.toml in {}",
+            dir.display()
+        );
+    }
 }
