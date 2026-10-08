@@ -1,0 +1,9 @@
+{"contract":1,"command":"rollout halt","env":"dev","at":1759900000,
+ "action":"rollout halt","dry_run":true,
+ "summary":"Halt every rollout: operator halt",
+ "steps":["node_config rollout_halt = 1: nodes stop picking up desired_release changes",
+          "`rollout start` refuses to run until `rollout resume`"],
+ "warnings":[],
+ "costs_money":false,"destructive":false,"done":false,
+ "details":{"reason":"operator halt"},
+ "result":null}

@@ -1,0 +1,220 @@
+//! No azul types here: the arguments AzCtl hands azctl, tested without a window.
+
+use super::*;
+
+fn v(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
+}
+
+#[test]
+fn a_plan_is_the_arguments_with_dry_run_and_the_run_the_same_with_yes() {
+    let r = block_order("sx65-2", "3", "fsn1", false).expect("valid");
+    assert_eq!(r.kind, ActionKind::BlockOrder);
+    assert_eq!(
+        r.args,
+        v(&["block", "order", "--type", "sx65-2", "--count", "3", "--locations", "fsn1"])
+    );
+    assert_eq!(r.plan_args().last().map(String::as_str), Some("--dry-run"));
+    assert_eq!(r.run_args().last().map(String::as_str), Some("--yes"));
+    assert!(!r.run_args().iter().any(|a| a == "--dry-run"));
+    assert_eq!(run_args_from_plan(&r.plan_args()), r.run_args());
+    assert_eq!(r.label(), "block order");
+}
+
+#[test]
+fn every_command_runs_with_json_and_its_environment_first() {
+    assert_eq!(full_args(Some("dev"), &v(&["status"])), v(&["--json", "--env", "dev", "status"]));
+    assert_eq!(full_args(None, &v(&["config", "show"])), v(&["--json", "config", "show"]));
+}
+
+#[test]
+fn the_server_order_checks_its_fields() {
+    assert!(block_order("", "3", "", false).is_err(), "a server type");
+    assert!(block_order("sx65-2", "three", "", false).is_err());
+    assert!(block_order("sx65-2", "0", "", false).is_err());
+    assert!(block_order("sx65-2", "21", "", false).is_err());
+    let r = block_order(" SX65-2 ", "6", " fsn1, hel1 ", true).expect("valid");
+    assert_eq!(
+        r.args,
+        v(&[
+            "block",
+            "order",
+            "--type",
+            "SX65-2",
+            "--count",
+            "6",
+            "--locations",
+            "fsn1,hel1",
+            "--uplink-10g"
+        ])
+    );
+    let r = block_order("sx65-2", "3", "", false).expect("valid");
+    assert!(!r.args.iter().any(|a| a == "--locations"), "no locations: azctl's choice");
+}
+
+#[test]
+fn provisioning_takes_a_robot_server_or_creates_a_cloud_one() {
+    let robot = node_provision(&ProvisionForm {
+        server: "2345003",
+        block: "b1",
+        slot: "2",
+        location: "fsn1",
+        ..ProvisionForm::default()
+    })
+    .expect("valid");
+    assert_eq!(robot.args, v(&["node", "provision", "2345003", "--block", "b1", "--slot", "2"]));
+    assert!(robot.long_running());
+    let cloud = node_provision(&ProvisionForm {
+        server: "test-1",
+        block: "b2",
+        slot: "0",
+        cloud: "cx32",
+        location: "nbg1",
+        ip: "203.0.113.9",
+    })
+    .expect("valid");
+    assert_eq!(
+        cloud.args,
+        v(&[
+            "node",
+            "provision",
+            "test-1",
+            "--block",
+            "b2",
+            "--slot",
+            "0",
+            "--cloud",
+            "cx32",
+            "--location",
+            "nbg1",
+            "--ip",
+            "203.0.113.9"
+        ])
+    );
+    assert!(node_provision(&ProvisionForm { block: "b1", slot: "0", ..ProvisionForm::default() }).is_err());
+    assert!(node_provision(&ProvisionForm { server: "1", slot: "0", ..ProvisionForm::default() }).is_err());
+    assert!(node_provision(&ProvisionForm { server: "1", block: "b1", slot: "x", ..ProvisionForm::default() }).is_err());
+}
+
+#[test]
+fn the_overflow_names_no_key_only_where_and_how() {
+    let r = overflow_up(&OverflowForm {
+        endpoint: "https://s3.eu-central-003.backblazeb2.com",
+        bucket: "azlin-overflow",
+        ..OverflowForm::default()
+    })
+    .expect("valid");
+    assert_eq!(
+        r.args,
+        v(&[
+            "overflow",
+            "up",
+            "--endpoint",
+            "https://s3.eu-central-003.backblazeb2.com",
+            "--bucket",
+            "azlin-overflow"
+        ])
+    );
+    assert!(!r.args.iter().any(|a| a.contains("key")), "keys come from azctl's secrets");
+    let all = overflow_up(&OverflowForm {
+        endpoint: "",
+        bucket: "",
+        name: "b-ovf",
+        layout: "4+2",
+        server_type: "cx42",
+        location: "hel1",
+    })
+    .expect("valid");
+    assert_eq!(
+        all.args,
+        v(&["overflow", "up", "--name", "b-ovf", "--layout", "4+2", "--server-type", "cx42", "--location", "hel1"])
+    );
+    assert!(overflow_up(&OverflowForm { layout: "two", ..OverflowForm::default() }).is_err());
+}
+
+#[test]
+fn releases_disks_secrets_and_customers_build_their_arguments() {
+    assert_eq!(rollout_start("v0.2.0", "").expect("valid").args, v(&["rollout", "start", "v0.2.0"]));
+    assert_eq!(
+        rollout_start("v0.2.0", "b1").expect("valid").args,
+        v(&["rollout", "start", "v0.2.0", "--block", "b1"])
+    );
+    assert!(rollout_start(" ", "").is_err());
+    assert!(rollout_start("v0.2.0", "").expect("valid").long_running());
+    assert_eq!(rollout_halt("").expect("valid").args, v(&["rollout", "halt"]));
+    assert_eq!(
+        rollout_halt("bad canary").expect("valid").args,
+        v(&["rollout", "halt", "--reason", "bad canary"])
+    );
+    assert!(!rollout_halt("").expect("valid").long_running());
+    assert_eq!(rollout_resume().args, v(&["rollout", "resume"]));
+    assert_eq!(rollback("v0.1.0", "").expect("valid").args, v(&["rollback", "v0.1.0"]));
+    assert_eq!(
+        disk_evacuate("n2", "azlin-data1").expect("valid").args,
+        v(&["disk", "evacuate", "n2", "azlin-data1"])
+    );
+    assert!(disk_evacuate("n2", "").is_err());
+    assert_eq!(disk_rebalance("n2").expect("valid").args, v(&["disk", "rebalance", "n2"]));
+    assert_eq!(
+        secrets_rotate("token-master").expect("valid").args,
+        v(&["secrets", "rotate", "token-master"])
+    );
+    assert_eq!(issuer_keys("").expect("valid").args, v(&["secrets", "issuer-keys"]));
+    assert_eq!(
+        issuer_keys("2027").expect("valid").args,
+        v(&["secrets", "issuer-keys", "--year", "2027"])
+    );
+    assert!(issuer_keys("twenty").is_err());
+    assert!(issuer_keys("1999").is_err());
+    assert_eq!(revoke("d_7f3a", "").expect("valid").args, v(&["revoke", "d_7f3a"]));
+    assert_eq!(
+        revoke("d_7f3a", "m_phone").expect("valid").args,
+        v(&["revoke", "d_7f3a", "--member", "m_phone"])
+    );
+    assert!(revoke("", "m").is_err());
+    assert_eq!(link_unblock("qq1234").expect("valid").args, v(&["link", "unblock", "qq1234"]));
+    assert_eq!(
+        reports_decide("1", "copyright: confirmed", true).expect("valid").args,
+        v(&["reports", "decide", "1", "copyright: confirmed", "--block"])
+    );
+    assert_eq!(
+        reports_decide("2", "no breach", false).expect("valid").args,
+        v(&["reports", "decide", "2", "no breach"])
+    );
+    assert!(reports_decide("x", "y", false).is_err());
+    assert!(reports_decide("1", " ", false).is_err());
+}
+
+#[test]
+fn a_capacity_suggestion_becomes_the_action_it_names() {
+    let order = from_suggestion(&v(&["block", "order", "--type", "sx65-2", "--count", "3"])).expect("known");
+    assert_eq!(order.kind, ActionKind::BlockOrder);
+    assert_eq!(order.args, v(&["block", "order", "--type", "sx65-2", "--count", "3"]));
+    assert_eq!(from_suggestion(&v(&["overflow", "up"])).expect("known").kind, ActionKind::OverflowUp);
+    assert!(from_suggestion(&v(&["dev", "down", "--wipe"])).is_none(), "only the actions AzCtl knows");
+    assert!(from_suggestion(&v(&["block", "order", "--yes"])).is_none(), "never a suggested --yes");
+    assert!(from_suggestion(&[]).is_none());
+}
+
+#[test]
+fn every_action_has_its_command_path() {
+    let kinds = [
+        (ActionKind::BlockOrder, "block order"),
+        (ActionKind::NodeProvision, "node provision"),
+        (ActionKind::OverflowUp, "overflow up"),
+        (ActionKind::RolloutStart, "rollout start"),
+        (ActionKind::RolloutHalt, "rollout halt"),
+        (ActionKind::RolloutResume, "rollout resume"),
+        (ActionKind::Rollback, "rollback"),
+        (ActionKind::DiskEvacuate, "disk evacuate"),
+        (ActionKind::DiskRebalance, "disk rebalance"),
+        (ActionKind::SecretsRotate, "secrets rotate"),
+        (ActionKind::IssuerKeys, "secrets issuer-keys"),
+        (ActionKind::Revoke, "revoke"),
+        (ActionKind::LinkUnblock, "link unblock"),
+        (ActionKind::ReportsDecide, "reports decide"),
+    ];
+    for (kind, label) in kinds {
+        assert_eq!(kind.label(), label);
+    }
+}

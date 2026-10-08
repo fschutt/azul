@@ -1,0 +1,7 @@
+{"contract":1,"command":"speed","env":"dev","at":1759900000,"size":8000000,"count":3,"bucket":"d-devtest",
+ "results":[
+  {"target":"b1","kind":"endpoint","block":"b1","node":null,"url":"http://127.0.0.1:9000",
+   "upload_bytes":24000000,"upload_secs":0.52,"upload_bytes_per_sec":46153846.1,
+   "download_bytes":24000000,"download_secs":0.31,"download_bytes_per_sec":77419354.8,
+   "first_byte_ms":3.2,"ok":true,"error":null}],
+ "ok":true}

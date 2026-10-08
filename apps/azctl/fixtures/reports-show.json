@@ -1,0 +1,8 @@
+{"contract":1,"command":"reports show","env":"dev","at":1759900000,
+ "report":{"id":1,"received_at":1759800000,"url":"https://dl.azlin.io/l/abc123","link_id":"abc123",
+   "reason":"This link shares a copy of my photo book without permission.","category":"copyright",
+   "reporter_name":"Ada Example","reporter_email":"ada@example.org","status":"open","decided_at":null,"decision":null,
+   "statement_sent_at":null,"appeal_at":null,"appeal_decision":null,"has_key_material":false},
+ "link":{"id":"abc123","bucket":"d-x","object_key":"photos/book.pdf","expires_at":null,"downloads":4,
+   "created_at":1759000000,"revoked_at":null},
+ "link_blocks":[]}

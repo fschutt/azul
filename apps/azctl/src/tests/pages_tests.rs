@@ -1,0 +1,135 @@
+//! No azul types here: the pages, their fetches and the slots' states, tested without a window.
+
+use super::*;
+use crate::model::{self, Body, Head};
+
+fn keys(fetches: &[Fetch]) -> Vec<&str> {
+    fetches.iter().map(|f| f.key.as_str()).collect()
+}
+
+fn args(fetches: &[Fetch], key: &str) -> Vec<String> {
+    fetches
+        .iter()
+        .find(|f| f.key == key)
+        .map(|f| f.args.clone())
+        .unwrap_or_default()
+}
+
+fn v(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
+}
+
+fn status_doc() -> Parsed {
+    model::parse(include_str!("../../fixtures/status.json"), Some(0))
+}
+
+#[test]
+fn every_page_has_a_name_a_title_an_icon_and_a_place() {
+    for (i, page) in Page::ALL.iter().enumerate() {
+        assert_eq!(page.index(), i);
+        assert_eq!(Page::at(i), *page);
+        assert_eq!(Page::named(page.name()), Some(*page));
+        assert!(!page.title().is_empty() && !page.icon().is_empty(), "{page:?}");
+        assert!(page.name().chars().all(|c| c.is_ascii_lowercase()), "{page:?}");
+    }
+    assert_eq!(Page::named("SelfTest"), Some(Page::SelfTest), "any case");
+    assert_eq!(Page::named("nope"), None);
+    assert_eq!(Page::at(99), Page::Settings, "past the end: the last");
+    assert_eq!(Page::default(), Page::Overview);
+}
+
+#[test]
+fn each_page_fetches_its_commands() {
+    let f = Filters::default();
+    assert_eq!(keys(&Page::Overview.fetches(&f)), ["status"]);
+    assert_eq!(args(&Page::Overview.fetches(&f), "status"), v(&["status"]));
+    assert_eq!(keys(&Page::Connections.fetches(&f)), ["connections"]);
+    let capacity = Page::Capacity.fetches(&f);
+    assert_eq!(keys(&capacity), ["capacity", "hetzner"]);
+    assert_eq!(args(&capacity, "hetzner"), v(&["hetzner", "status"]));
+    assert_eq!(args(&Page::Logs.fetches(&f), "logs"), v(&["logs", "--since", "24h"]));
+    assert_eq!(keys(&Page::Disks.fetches(&f)), ["disks"]);
+    assert!(Page::Network.fetches(&f).is_empty(), "the checks run on a button");
+    assert!(Page::SelfTest.fetches(&f).is_empty(), "the test runs on a button");
+    assert_eq!(keys(&Page::Keys.fetches(&f)), ["secrets-status", "secrets-list"]);
+    assert_eq!(args(&Page::Keys.fetches(&f), "secrets-list"), v(&["secrets", "list"]));
+    assert_eq!(args(&Page::Customers.fetches(&f), "reports"), v(&["reports"]));
+    assert_eq!(args(&Page::Releases.fetches(&f), "rollout"), v(&["rollout", "status"]));
+    assert_eq!(keys(&Page::Settings.fetches(&f)), ["config", "dev-status"]);
+    assert_eq!(args(&Page::Settings.fetches(&f), "dev-status"), v(&["dev", "status"]));
+}
+
+#[test]
+fn the_logs_and_customers_controls_change_their_fetches() {
+    let logs = Filters {
+        logs_since: 0,
+        logs_level: 1,
+        logs_node: " n1 ".to_string(),
+        ..Filters::default()
+    };
+    assert_eq!(
+        args(&Page::Logs.fetches(&logs), "logs"),
+        v(&["logs", "--since", "1h", "--node", "n1", "--level", "warn"])
+    );
+    let all = Filters {
+        reports_all: true,
+        ..Filters::default()
+    };
+    assert_eq!(args(&Page::Customers.fetches(&all), "reports"), v(&["reports", "all"]));
+    let incidents = Filters {
+        customers_tab: 1,
+        incident_days: 30,
+        ..Filters::default()
+    };
+    assert_eq!(
+        args(&Page::Customers.fetches(&incidents), "incidents"),
+        v(&["incident", "list", "--days", "30"])
+    );
+    let links = Filters {
+        customers_tab: 2,
+        ..Filters::default()
+    };
+    assert_eq!(args(&Page::Customers.fetches(&links), "links"), v(&["link", "list"]));
+}
+
+#[test]
+fn a_slot_keeps_its_document_while_it_refetches_and_after_a_failed_refetch() {
+    let mut s = Slot::default();
+    assert!(s.doc.is_none() && s.running.is_none());
+    s.begin(7, v(&["status"]));
+    assert_eq!(s.running, Some(7));
+    assert!(s.finish(7, status_doc(), 100));
+    assert!(s.running.is_none() && s.error.is_none());
+    assert!(matches!(s.doc.as_ref().map(|d| &d.body), Some(Body::Status(_))));
+    assert_eq!(s.fetched_at, Some(100));
+
+    s.begin(8, v(&["status"]));
+    assert!(s.doc.is_some(), "kept while it refetches");
+    let failure = Failure {
+        head: Head::default(),
+        kind: "unreachable".to_string(),
+        message: "sqld".to_string(),
+    };
+    assert!(s.finish(8, Parsed::Error(failure), 130));
+    assert!(s.doc.is_some(), "kept after a failed refetch");
+    assert_eq!(s.error.as_ref().map(|e| e.kind.as_str()), Some("unreachable"));
+    assert_eq!(s.fetched_at, Some(100), "the data is still from 100");
+
+    assert!(!s.finish(8, status_doc(), 140), "no job runs: nothing to take");
+    s.begin(9, v(&["status"]));
+    assert!(!s.finish(8, status_doc(), 150), "an older job's answer is dropped");
+    assert_eq!(s.running, Some(9));
+    assert!(s.finish(9, Parsed::Bad("garbage".to_string()), 160));
+    assert_eq!(s.error.as_ref().map(|e| e.kind.as_str()), Some("failed"), "bad output is a failure");
+}
+
+#[test]
+fn a_page_fetches_again_when_its_data_is_older_than_half_a_minute() {
+    let mut s = Slot::default();
+    assert!(s.stale(100), "never fetched");
+    s.begin(1, v(&["status"]));
+    assert!(!s.stale(100), "a fetch runs");
+    s.finish(1, status_doc(), 100);
+    assert!(!s.stale(100 + STALE_SECS));
+    assert!(s.stale(101 + STALE_SECS));
+}

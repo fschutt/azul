@@ -1,0 +1,11 @@
+{"contract":1,"command":"reports decide","env":"dev","at":1759900020,
+ "action":"reports decide","dry_run":false,
+ "summary":"Decide report #1: block the link abc123 (actioned)",
+ "steps":["report #1: status actioned, decision \"copyright: confirmed\"",
+          "link_blocks: block abc123 (d-x/photos/book.pdf); every node refuses it on its next poll",
+          "rollout_log: report-decide"],
+ "warnings":[],
+ "costs_money":false,"destructive":true,"done":true,
+ "details":{"id":1,"url":"https://dl.azlin.io/l/abc123","link_id":"abc123","decision":"copyright: confirmed",
+   "status":"actioned","block_link":true,"link":{"bucket":"d-x","object_key":"photos/book.pdf"}},
+ "result":{"status":"actioned"}}

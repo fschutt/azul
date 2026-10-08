@@ -1,0 +1,378 @@
+//! No azul types here: every document of the contract, read from the fixtures the fake azctl
+//! of the E2E answers with (apps/azctl/fixtures/).
+
+use super::*;
+
+macro_rules! fixture {
+    ($name:literal) => {
+        include_str!(concat!("../../fixtures/", $name))
+    };
+}
+
+/// Every fixture with the exit code azctl gives it.
+const FIXTURES: &[(&str, &str, i32)] = &[
+    ("config-show", fixture!("config-show.json"), 0),
+    ("status", fixture!("status.json"), 0),
+    ("status-b1", fixture!("status-b1.json"), 0),
+    ("connections", fixture!("connections.json"), 0),
+    ("capacity", fixture!("capacity.json"), 0),
+    ("hetzner-status", fixture!("hetzner-status.json"), 0),
+    ("logs", fixture!("logs.json"), 0),
+    ("trace", fixture!("trace.json"), 0),
+    ("disks", fixture!("disks.json"), 0),
+    ("disk-status", fixture!("disk-status.json"), 0),
+    ("net", fixture!("net.json"), 1),
+    ("speed", fixture!("speed.json"), 0),
+    ("selftest", fixture!("selftest.json"), 0),
+    ("secrets-status", fixture!("secrets-status.json"), 0),
+    ("secrets-list-error", fixture!("secrets-list-error.json"), 1),
+    ("reports", fixture!("reports.json"), 0),
+    ("reports-show", fixture!("reports-show.json"), 0),
+    ("incident-list", fixture!("incident-list.json"), 0),
+    ("incident-drive", fixture!("incident-drive.json"), 0),
+    ("link-list", fixture!("link-list.json"), 0),
+    ("rollout-status", fixture!("rollout-status.json"), 0),
+    ("dev-status", fixture!("dev-status.json"), 0),
+    ("block-order-plan", fixture!("block-order-plan.json"), 0),
+    ("block-order-done", fixture!("block-order-done.json"), 0),
+    ("node-provision-plan", fixture!("node-provision-plan.json"), 0),
+    ("overflow-up-plan", fixture!("overflow-up-plan.json"), 0),
+    ("secrets-rotate-plan", fixture!("secrets-rotate-plan.json"), 0),
+    ("secrets-rotate-done", fixture!("secrets-rotate-done.json"), 0),
+    ("issuer-keys-plan", fixture!("issuer-keys-plan.json"), 0),
+    ("reports-decide-plan", fixture!("reports-decide-plan.json"), 0),
+    ("reports-decide-done", fixture!("reports-decide-done.json"), 0),
+    ("reports-add-done", fixture!("reports-add-done.json"), 0),
+    ("revoke-plan", fixture!("revoke-plan.json"), 0),
+    ("link-unblock-plan", fixture!("link-unblock-plan.json"), 0),
+    ("rollout-start-plan", fixture!("rollout-start-plan.json"), 0),
+    ("rollout-halt-plan", fixture!("rollout-halt-plan.json"), 0),
+    ("rollout-resume-plan", fixture!("rollout-resume-plan.json"), 0),
+    ("rollback-plan", fixture!("rollback-plan.json"), 0),
+    ("disk-evacuate-plan", fixture!("disk-evacuate-plan.json"), 0),
+    ("disk-rebalance-plan", fixture!("disk-rebalance-plan.json"), 0),
+];
+
+fn doc(text: &str) -> Document {
+    match parse(text, Some(0)) {
+        Parsed::Doc(d) => d,
+        other => panic!("not a document: {other:?}"),
+    }
+}
+
+#[test]
+fn every_fixture_is_a_document_of_its_command_or_an_error() {
+    for (name, text, exit) in FIXTURES {
+        match parse(text, Some(*exit)) {
+            Parsed::Doc(d) => {
+                assert!(!matches!(d.body, Body::Other(_)), "{name}: read as an unknown command");
+                assert_eq!(d.head.contract, CONTRACT, "{name}");
+                assert_eq!(d.findings, *exit != 0, "{name}: findings follow the exit code");
+            }
+            Parsed::Error(f) => assert!(name.ends_with("-error"), "{name}: {f:?}"),
+            Parsed::Bad(why) => panic!("{name}: {why}"),
+        }
+    }
+}
+
+#[test]
+fn status_reads_blocks_nodes_and_open_pages() {
+    let d = doc(fixture!("status.json"));
+    assert_eq!(d.head.env.as_deref(), Some("dev"));
+    assert_eq!(d.head.command.as_deref(), Some("status"));
+    assert_eq!(d.head.at, 1_759_900_000);
+    let Body::Status(s) = d.body else {
+        panic!("not a status document")
+    };
+    assert_eq!(s.control_url, "libsql://127.0.0.1:8080?tls=0");
+    let b = &s.blocks[0];
+    assert_eq!((b.name.as_str(), b.k, b.m, b.health.as_str()), ("b1", 2, 1, "degraded"));
+    assert!((b.fill - 0.012).abs() < 1e-9);
+    assert_eq!(b.nodes.len(), 3);
+    assert_eq!(b.nodes[0].role.as_deref(), Some("leader"));
+    assert_eq!(b.nodes[1].failed_disks, vec!["azlin-data1".to_string()]);
+    assert_eq!(b.nodes[1].repair_eta_secs, Some(3));
+    assert_eq!(b.nodes[2].state, "down");
+    assert_eq!(b.nodes[2].role, None);
+    assert_eq!(b.nodes[2].desired_release.as_deref(), Some("v0.2.0"));
+    assert!(b.nodes.iter().all(|n| n.live.is_none()), "no live figures without a block");
+    assert_eq!(s.open_pages[0].kind, "node-down");
+}
+
+#[test]
+fn the_live_figures_come_with_a_block_argument() {
+    let Body::Status(s) = doc(fixture!("status-b1.json")).body else {
+        panic!("not a status document")
+    };
+    let nodes = &s.blocks[0].nodes;
+    let n1 = nodes[0].live.as_ref().expect("n1 answered");
+    assert_eq!((n1.objects, n1.requests, n1.s3_connections), (7, 4211, Some(4)));
+    assert!(n1.control_fresh);
+    assert_eq!(nodes[1].live.as_ref().and_then(|l| l.s3_connections), None, "an older release");
+    assert!(nodes[2].live.is_none(), "a node that did not answer");
+}
+
+#[test]
+fn connections_count_drives_devices_nodes_and_the_balancer() {
+    let Body::Connections(c) = doc(fixture!("connections.json")).body else {
+        panic!("not a connections document")
+    };
+    assert_eq!((c.drives.total, c.drives.signups_24h), (2, 2));
+    assert_eq!(c.members.total, 3);
+    assert_eq!((c.devices.active_1h, c.devices.active_24h, c.devices.active_30d), (1, 3, 4));
+    assert_eq!(c.nodes[2].error.as_deref(), Some("connection refused"));
+    assert!(!c.nodes[2].reachable);
+    assert_eq!((c.lb.source.as_str(), c.lb.connections), ("dev-lb", Some(3)));
+    assert_eq!(c.s3_connections, Some(5));
+}
+
+#[test]
+fn capacity_carries_the_thresholds_and_what_to_do() {
+    let Body::Capacity(c) = doc(fixture!("capacity.json")).body else {
+        panic!("not a capacity document")
+    };
+    assert!((c.thresholds.order - 0.5).abs() < 1e-9);
+    let b = &c.blocks[0];
+    assert_eq!((b.level.as_str(), b.order_by.as_deref()), ("order", Some("now")));
+    assert_eq!(c.suggestions[0].command[..2], ["block".to_string(), "order".to_string()]);
+}
+
+#[test]
+fn logs_trace_and_disks() {
+    let Body::Logs(l) = doc(fixture!("logs.json")).body else {
+        panic!("not a logs document")
+    };
+    assert_eq!(l.since_secs, 86_400);
+    assert_eq!(l.events.len(), 3);
+    assert_eq!((l.events[2].level.as_str(), l.events[2].count), ("error", 2));
+    assert!(l.ring.is_none() && !l.truncated);
+    let Body::Trace(t) = doc(fixture!("trace.json")).body else {
+        panic!("not a trace document")
+    };
+    assert_eq!(t.request_id, "n1-4711");
+    assert_eq!(t.ring[0].node, "n1");
+    let Body::Disks(d) = doc(fixture!("disks.json")).body else {
+        panic!("not a disks document")
+    };
+    assert_eq!((d.disks[0].state.as_str(), d.disks[0].temp_c), ("failed", Some(51)));
+    assert_eq!(d.disks[1].temp_c, None);
+    let Body::DiskStatus(s) = doc(fixture!("disk-status.json")).body else {
+        panic!("not a disk status document")
+    };
+    assert!(s.disks[1].failed);
+    assert_eq!(s.evacuations[0].state, "running");
+    assert_eq!(s.last_rebalance.map(|r| r.moved), Some(3));
+}
+
+#[test]
+fn an_error_document_is_an_error_whatever_the_exit_code() {
+    for exit in [Some(1), Some(0), None] {
+        match parse(fixture!("secrets-list-error.json"), exit) {
+            Parsed::Error(f) => {
+                assert_eq!(f.kind, "not_configured");
+                assert!(f.message.contains("secrets repo"));
+                assert_eq!(f.head.command.as_deref(), Some("secrets list"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_document_with_a_nonzero_exit_is_a_finding_not_an_error() {
+    let d = match parse(fixture!("net.json"), Some(1)) {
+        Parsed::Doc(d) => d,
+        other => panic!("{other:?}"),
+    };
+    assert!(d.findings);
+    let Body::Net(n) = d.body else {
+        panic!("not a net document")
+    };
+    assert!(!n.ok);
+    assert_eq!(n.nodes[1].tcp.error.as_deref(), Some("connection refused"));
+    assert_eq!(n.nodes[0].health.status, Some(200));
+    assert!(n.nodes[0].ping.as_ref().is_some_and(|p| p.ok));
+    assert!(!doc(fixture!("selftest.json")).findings);
+}
+
+#[test]
+fn speed_and_selftest_report_per_target() {
+    let Body::Speed(s) = doc(fixture!("speed.json")).body else {
+        panic!("not a speed document")
+    };
+    assert_eq!((s.size, s.count, s.bucket.as_str()), (8_000_000, 3, "d-devtest"));
+    assert!(s.results[0].download_bytes_per_sec > s.results[0].upload_bytes_per_sec);
+    let Body::SelfTest(t) = doc(fixture!("selftest.json")).body else {
+        panic!("not a selftest document")
+    };
+    assert!(t.ok);
+    let steps: Vec<&str> = t.targets[0].steps.iter().map(|s| s.step.as_str()).collect();
+    assert_eq!(steps, ["put", "head", "get", "compare", "list", "delete", "gone"]);
+}
+
+#[test]
+fn keys_and_secrets_never_carry_a_value() {
+    let Body::SecretsStatus(s) = doc(fixture!("secrets-status.json")).body else {
+        panic!("not a secrets status document")
+    };
+    assert!(s.token_master.present);
+    assert_eq!(s.token_master.rotated_at, Some(1_759_000_000));
+    assert!(s.repo.is_none() && s.repo_error.is_some());
+    assert!(!s.node_admin_tokens[2].present);
+    assert_eq!(s.block_secrets[0].epochs, vec![8, 9, 10]);
+    assert!(!s.issuer_year_complete);
+    assert_eq!(s.access_keys.expiring_14d[0].bucket, "d-devtest");
+}
+
+#[test]
+fn customers_reports_incidents_and_link_blocks() {
+    let Body::Reports(r) = doc(fixture!("reports.json")).body else {
+        panic!("not a reports document")
+    };
+    assert!(!r.all);
+    assert_eq!(r.reports[0].link_id.as_deref(), Some("abc123"));
+    assert_eq!(r.reports[1].reporter_email, None);
+    let Body::ReportShow(s) = doc(fixture!("reports-show.json")).body else {
+        panic!("not a reports show document")
+    };
+    assert!(!s.report.has_key_material);
+    assert_eq!(s.link.map(|l| l.object_key), Some("photos/book.pdf".to_string()));
+    let Body::IncidentList(i) = doc(fixture!("incident-list.json")).body else {
+        panic!("not an incident list document")
+    };
+    assert_eq!(i.lockdowns[0].drive.as_deref(), Some("d_7f3a"));
+    assert_eq!(i.client_errors[0].count, 4);
+    let Body::IncidentDrive(d) = doc(fixture!("incident-drive.json")).body else {
+        panic!("not an incident drive document")
+    };
+    assert_eq!(d.drive.tier, "100GB");
+    assert_eq!(d.members[1].removed_at, Some(1_759_800_100));
+    assert_eq!(d.revoked_token_families[0].family.as_deref(), Some("f_19"));
+    let Body::LinkList(l) = doc(fixture!("link-list.json")).body else {
+        panic!("not a link list document")
+    };
+    assert_eq!(l.blocks[0].report_id, Some(1));
+}
+
+#[test]
+fn releases_settings_and_providers() {
+    let Body::RolloutStatus(r) = doc(fixture!("rollout-status.json")).body else {
+        panic!("not a rollout status document")
+    };
+    assert!(!r.halted);
+    assert!(r.blocks[0].nodes[2].pending);
+    assert_eq!(r.releases[0].version, "v0.2.0");
+    let Body::Config(c) = doc(fixture!("config-show.json")).body else {
+        panic!("not a config document")
+    };
+    assert_eq!(c.default_env, "dev");
+    assert_eq!(c.effective.turso_url.as_deref(), Some("libsql://127.0.0.1:8080?tls=0"));
+    assert!(c.dev.as_ref().is_some_and(|d| d.running));
+    assert_eq!(
+        c.envs.get("trial").and_then(|e| e.turso_url.clone()).as_deref(),
+        Some("libsql://azlin-trial-ops.turso.io")
+    );
+    let Body::DevStatus(d) = doc(fixture!("dev-status.json")).body else {
+        panic!("not a dev status document")
+    };
+    assert_eq!(d.nodes[0].admin.as_ref().map(|a| a.role.as_str()), Some("leader"));
+    assert!(d.nodes[1].admin.is_none());
+    assert_eq!(d.services.len(), 4);
+    let Body::Hetzner(h) = doc(fixture!("hetzner-status.json")).body else {
+        panic!("not a hetzner document")
+    };
+    assert_eq!(h.robot[0].ours.as_deref(), Some("n1"));
+    assert_eq!(h.cloud[0].server_type, "cx32");
+}
+
+#[test]
+fn an_action_document_carries_its_plan_and_then_its_result() {
+    let Body::Action(a) = doc(fixture!("block-order-plan.json")).body else {
+        panic!("not an action document")
+    };
+    assert_eq!(a.action, "block order");
+    assert!(a.dry_run && !a.done && a.costs_money && !a.destructive);
+    assert_eq!(a.steps.len(), 3);
+    assert_eq!(a.details["count"], 3);
+    assert!(a.result.is_null());
+    let Body::Action(done) = doc(fixture!("block-order-done.json")).body else {
+        panic!("not an action document")
+    };
+    assert!(done.done && !done.dry_run);
+    assert_eq!(done.result["transactions"].as_array().map(Vec::len), Some(3));
+    let Body::Action(p) = doc(fixture!("node-provision-plan.json")).body else {
+        panic!("not an action document")
+    };
+    assert!(p.destructive && !p.warnings.is_empty());
+    assert_eq!(p.details["slot_taken_by"], "n3");
+}
+
+#[test]
+fn output_that_is_no_document_says_so() {
+    assert!(matches!(parse("", Some(0)), Parsed::Bad(_)));
+    assert!(matches!(parse("error: unrecognized subcommand 'connections'", Some(2)), Parsed::Bad(_)));
+    assert!(matches!(parse("[1, 2]", Some(0)), Parsed::Bad(_)));
+    assert!(
+        matches!(
+            parse("{\"contract\":2,\"command\":\"status\",\"env\":\"dev\",\"at\":1}", Some(0)),
+            Parsed::Bad(_)
+        ),
+        "another contract"
+    );
+    // A line of text before the document still finds it.
+    let noisy = format!("note: something\n{}", fixture!("status.json").replace('\n', " "));
+    assert!(matches!(parse(&noisy, Some(0)), Parsed::Doc(_)));
+}
+
+#[test]
+fn a_document_of_a_command_without_a_page_is_kept_as_it_came() {
+    let text = "{\"contract\":1,\"command\":\"voucher list\",\"env\":\"dev\",\"at\":1,\"vouchers\":[]}";
+    match parse(text, Some(0)) {
+        Parsed::Doc(Document {
+            body: Body::Other(v),
+            ..
+        }) => assert!(v["vouchers"].is_array()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn follow_lines_are_events_and_rollups() {
+    let lines: Vec<FollowLine> = fixture!("logs-follow.jsonl").lines().filter_map(parse_line).collect();
+    assert_eq!(lines.len(), 3);
+    match &lines[0] {
+        FollowLine::Rollup(r) => assert_eq!((r.kind.as_str(), r.count), ("slow_disk", 3)),
+        other => panic!("{other:?}"),
+    }
+    match &lines[1] {
+        FollowLine::Event(e) => {
+            assert_eq!(e.at, 1_759_900_001, "the event's own time, not the line's");
+            assert_eq!((e.node.as_str(), e.id), ("n1", Some(18)));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(parse_line("").is_none());
+    assert!(parse_line("   ").is_none());
+    assert!(parse_line("not json").is_none());
+    let error = "{\"contract\":1,\"command\":\"logs\",\"env\":\"dev\",\"at\":1,\"error\":{\"kind\":\"unreachable\",\"message\":\"sqld\"}}";
+    assert!(matches!(parse_line(error), Some(FollowLine::Error(f)) if f.kind == "unreachable"));
+}
+
+#[test]
+fn every_error_kind_has_a_hint() {
+    for kind in [
+        "usage",
+        "needs_confirmation",
+        "no_environment",
+        "not_configured",
+        "not_found",
+        "refused",
+        "unreachable",
+        "denied",
+        "failed",
+    ] {
+        assert!(!hint(kind).is_empty(), "{kind}");
+    }
+    assert!(hint("no_environment").contains("dev up --processes"));
+    assert_eq!(hint("a kind from a newer azctl"), hint("failed"));
+}

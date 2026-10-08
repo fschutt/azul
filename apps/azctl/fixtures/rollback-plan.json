@@ -1,0 +1,9 @@
+{"contract":1,"command":"rollback","env":"dev","at":1759900000,
+ "action":"rollback","dry_run":true,
+ "summary":"Roll 3 nodes back to v0.1.0 at once",
+ "steps":["b1/n1: desired_release -> v0.1.0","b1/n2: desired_release -> v0.1.0","b1/n3: desired_release -> v0.1.0"],
+ "warnings":["no canary and no soak: every node switches at its next poll"],
+ "costs_money":false,"destructive":true,"done":false,
+ "details":{"version":"v0.1.0","nodes":[{"block":"b1","node":"n1","from":"v0.1.0"},
+   {"block":"b1","node":"n2","from":"v0.1.0"},{"block":"b1","node":"n3","from":"v0.2.0"}]},
+ "result":null}

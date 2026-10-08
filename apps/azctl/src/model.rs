@@ -1,0 +1,1057 @@
+//! The documents `azctl --json` prints (iso/docs/AZCTL-JSON.md, contract 1), as serde structs -
+//! plain Rust, no azul types.
+//!
+//! [`parse`] turns a command's stdout and exit code into a [`Parsed`]: a [`Document`] (a
+//! result or an action; `findings` when azctl exited nonzero without an `error`), an error
+//! document's [`Failure`], or [`Parsed::Bad`] when the output is no document of contract 1.
+//! Every struct takes missing fields as their defaults and ignores unknown ones: the contract
+//! may grow fields without breaking AzCtl.
+
+use serde::Deserialize;
+use serde_json::Value;
+
+/// The contract version AzCtl reads.
+pub const CONTRACT: u32 = 1;
+
+/// The envelope of every document.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Head {
+    pub contract: u32,
+    pub command: Option<String>,
+    pub env: Option<String>,
+    pub at: i64,
+}
+
+/// An error document's `error`, with its envelope.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Failure {
+    pub head: Head,
+    pub kind: String,
+    pub message: String,
+}
+
+/// A result or action document.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Document {
+    pub head: Head,
+    pub body: Body,
+    /// azctl exited nonzero but printed its document: what it found is the news.
+    pub findings: bool,
+}
+
+/// What a command's stdout was.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Parsed {
+    Doc(Document),
+    Error(Failure),
+    /// No document of this contract (the text says what was there).
+    Bad(String),
+}
+
+/// One document's body, by its command.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Body {
+    Status(StatusDoc),
+    Connections(ConnectionsDoc),
+    Capacity(CapacityDoc),
+    Logs(LogsDoc),
+    Trace(TraceDoc),
+    Disks(DisksDoc),
+    DiskStatus(DiskStatusDoc),
+    Net(NetDoc),
+    Speed(SpeedDoc),
+    SelfTest(SelfTestDoc),
+    Reports(ReportsDoc),
+    ReportShow(ReportShowDoc),
+    IncidentList(IncidentListDoc),
+    IncidentDrive(IncidentDriveDoc),
+    LinkList(LinkListDoc),
+    RolloutStatus(RolloutStatusDoc),
+    SecretsStatus(SecretsStatusDoc),
+    SecretsList(SecretsListDoc),
+    Hetzner(HetznerDoc),
+    Config(ConfigDoc),
+    DevStatus(DevStatusDoc),
+    Action(ActionDoc),
+    /// A command AzCtl shows as it came (a document of a command it has no page for).
+    Other(Value),
+}
+
+// ==== status ====
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct StatusDoc {
+    pub control_url: String,
+    pub blocks: Vec<BlockStatus>,
+    pub open_pages: Vec<OpenPage>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct BlockStatus {
+    pub name: String,
+    pub id: i64,
+    pub k: u32,
+    pub m: u32,
+    pub endpoint: String,
+    pub backend: String,
+    /// `healthy` | `degraded` | `cannot_serve` | `unknown`.
+    pub health: String,
+    pub page: Option<String>,
+    pub fill: f64,
+    pub used_bytes: i64,
+    pub total_bytes: i64,
+    pub nodes: Vec<NodeStatus>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NodeStatus {
+    pub name: String,
+    pub id: i64,
+    pub slot: u32,
+    /// `up` | `down` | `not_ready`.
+    pub state: String,
+    pub role: Option<String>,
+    pub term: Option<i64>,
+    pub applied_index: Option<i64>,
+    pub release: Option<String>,
+    pub desired_release: Option<String>,
+    pub heartbeat_age_secs: Option<i64>,
+    pub disk_used: i64,
+    pub disk_total: i64,
+    pub missing_pieces: i64,
+    pub repair_bytes_left: i64,
+    pub repair_rate: i64,
+    pub repair_eta_secs: Option<i64>,
+    pub failed_disks: Vec<String>,
+    pub live: Option<NodeLive>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NodeLive {
+    pub uptime_secs: i64,
+    pub objects: i64,
+    pub stored_bytes: i64,
+    pub garbage_bytes: i64,
+    pub tombstones: i64,
+    pub requests: i64,
+    pub errors: i64,
+    pub control_fresh: bool,
+    pub s3_connections: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct OpenPage {
+    pub kind: String,
+    pub message: String,
+    pub sent_at: i64,
+}
+
+// ==== connections ====
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ConnectionsDoc {
+    pub control_url: String,
+    pub drives: DriveCounts,
+    pub members: MemberCounts,
+    pub devices: DeviceCounts,
+    pub nodes: Vec<NodeConnections>,
+    pub lb: LbConnections,
+    pub s3_connections: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DriveCounts {
+    pub total: i64,
+    pub active: i64,
+    pub read_only: i64,
+    pub cancelled: i64,
+    pub locked_down: i64,
+    pub signups_24h: i64,
+    pub cancellations_24h: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MemberCounts {
+    pub total: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DeviceCounts {
+    pub total: i64,
+    pub active_1h: i64,
+    pub active_24h: i64,
+    pub active_30d: i64,
+    pub revoked: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NodeConnections {
+    pub name: String,
+    pub block: String,
+    pub reachable: bool,
+    pub s3_connections: Option<i64>,
+    pub requests: i64,
+    pub errors: i64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LbConnections {
+    /// `dev-lb` | `cloudflare` | `none`.
+    pub source: String,
+    pub connections: Option<i64>,
+    pub backends: i64,
+    pub healthy: i64,
+    pub note: Option<String>,
+}
+
+// ==== capacity ====
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CapacityDoc {
+    pub thresholds: Thresholds,
+    pub blocks: Vec<BlockCapacity>,
+    pub suggestions: Vec<Suggestion>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Thresholds {
+    pub fill_target: f64,
+    pub warn: f64,
+    pub order: f64,
+    pub stop_placing: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct BlockCapacity {
+    pub name: String,
+    pub id: i64,
+    pub k: u32,
+    pub m: u32,
+    pub backend: String,
+    pub nodes: i64,
+    pub fill: f64,
+    pub used_bytes: i64,
+    pub total_bytes: i64,
+    pub sellable_bytes: i64,
+    pub quota_sold_bytes: i64,
+    pub growth_bytes_per_day: f64,
+    /// `YYYY-MM-DD`, `now`, or none (no growth data).
+    pub order_by: Option<String>,
+    /// `ok` | `warn` | `order` | `stop_placing`.
+    pub level: String,
+    pub flag: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Suggestion {
+    pub block: String,
+    pub level: String,
+    pub message: String,
+    /// The azctl arguments that act on it (run with `--dry-run` first).
+    pub command: Vec<String>,
+}
+
+// ==== logs and trace ====
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LogsDoc {
+    pub since_secs: i64,
+    pub node: Option<String>,
+    pub level: Option<String>,
+    pub rollups: Vec<LogRollup>,
+    pub events: Vec<LogEvent>,
+    pub ring: Option<LogRing>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LogEvent {
+    pub id: Option<i64>,
+    /// When it happened (in a `--follow` line: its `event_at`).
+    pub at: i64,
+    pub node: String,
+    pub level: String,
+    pub kind: String,
+    pub message: String,
+    pub count: i64,
+    /// `events` | `archive`.
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LogRollup {
+    pub day: String,
+    pub node: String,
+    pub level: String,
+    pub kind: String,
+    pub count: i64,
+    pub sample: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LogRing {
+    pub node: String,
+    pub lines: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// One line of `logs --follow`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FollowLine {
+    Event(LogEvent),
+    Rollup(LogRollup),
+    Error(Failure),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TraceDoc {
+    pub request_id: String,
+    pub events: Vec<TraceEvent>,
+    pub ring: Vec<TraceRingLine>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TraceEvent {
+    pub at: i64,
+    pub node: String,
+    pub level: String,
+    pub kind: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TraceRingLine {
+    pub node: String,
+    pub line: String,
+}
+
+// ==== disks ====
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DisksDoc {
+    pub disks: Vec<DiskHealth>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DiskHealth {
+    pub node: String,
+    pub node_id: i64,
+    pub disk: String,
+    /// `failed` | `unhealthy` | `ok`.
+    pub state: String,
+    pub pending: i64,
+    pub reallocated: i64,
+    pub temp_c: Option<i64>,
+    pub power_on_hours: Option<i64>,
+    pub io_errors: i64,
+    pub at: i64,
+    pub score: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DiskStatusDoc {
+    pub node: String,
+    pub disks: Vec<NodeDisk>,
+    pub evacuations: Vec<Evacuation>,
+    pub evacuated: Vec<String>,
+    pub rebalancing: bool,
+    pub last_rebalance: Option<Rebalance>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NodeDisk {
+    pub label: String,
+    pub used: i64,
+    pub total: i64,
+    pub failed: bool,
+    pub evacuating: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Evacuation {
+    pub label: String,
+    pub state: String,
+    pub moved: i64,
+    pub bytes: i64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Rebalance {
+    pub state: String,
+    pub moved: i64,
+    pub bytes: i64,
+}
+
+// ==== net, speed, selftest ====
+
+/// A probe: `ok`, how long it took, what went wrong.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Probe {
+    pub ok: bool,
+    pub ms: Option<f64>,
+    pub error: Option<String>,
+    /// The HTTP status (`health`, `admin`).
+    pub status: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NetDoc {
+    pub domain: String,
+    pub names: Vec<NetName>,
+    pub reverse: Vec<NetReverse>,
+    pub nodes: Vec<NetNode>,
+    pub endpoints: Vec<NetEndpoint>,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NetName {
+    pub name: String,
+    pub kind: String,
+    pub block: Option<String>,
+    pub node: Option<String>,
+    pub expected: Vec<String>,
+    pub cloudflare: Option<CloudflareRecords>,
+    pub resolver: Option<ResolverAnswer>,
+    pub ok: bool,
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CloudflareRecords {
+    pub records: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ResolverAnswer {
+    pub addrs: Vec<String>,
+    pub ms: Option<f64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NetReverse {
+    pub ip: String,
+    pub expected: String,
+    pub ptr: Vec<String>,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NetNode {
+    pub name: String,
+    pub block: String,
+    pub public_url: String,
+    pub host: String,
+    pub port: i64,
+    pub ping: Option<Probe>,
+    pub tcp: Probe,
+    pub health: Probe,
+    pub admin: Probe,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NetEndpoint {
+    pub block: String,
+    pub url: String,
+    pub tcp: Probe,
+    pub health: Probe,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SpeedDoc {
+    pub size: i64,
+    pub count: i64,
+    pub bucket: String,
+    pub results: Vec<SpeedResult>,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SpeedResult {
+    pub target: String,
+    /// `endpoint` | `node`.
+    pub kind: String,
+    pub block: String,
+    pub node: Option<String>,
+    pub url: String,
+    pub upload_bytes: i64,
+    pub upload_secs: f64,
+    pub upload_bytes_per_sec: f64,
+    pub download_bytes: i64,
+    pub download_secs: f64,
+    pub download_bytes_per_sec: f64,
+    pub first_byte_ms: Option<f64>,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SelfTestDoc {
+    pub bucket: String,
+    pub key: String,
+    pub size: i64,
+    pub blake3: String,
+    pub targets: Vec<SelfTestTarget>,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SelfTestTarget {
+    pub target: String,
+    pub kind: String,
+    pub block: String,
+    pub node: Option<String>,
+    pub url: String,
+    pub steps: Vec<SelfTestStep>,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SelfTestStep {
+    pub step: String,
+    pub ok: bool,
+    pub ms: Option<f64>,
+    pub detail: String,
+}
+
+// ==== customers: reports, incidents, link blocks ====
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ReportsDoc {
+    pub all: bool,
+    pub reports: Vec<Report>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Report {
+    pub id: i64,
+    pub received_at: i64,
+    pub url: String,
+    pub link_id: Option<String>,
+    pub reason: String,
+    pub category: String,
+    pub reporter_name: Option<String>,
+    pub reporter_email: Option<String>,
+    /// `open` | `actioned` | `rejected`.
+    pub status: String,
+    pub decided_at: Option<i64>,
+    pub decision: Option<String>,
+    pub statement_sent_at: Option<i64>,
+    pub appeal_at: Option<i64>,
+    pub appeal_decision: Option<String>,
+    /// Only in `reports show`.
+    pub has_key_material: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ReportShowDoc {
+    pub report: Report,
+    pub link: Option<PublicLink>,
+    pub link_blocks: Vec<ReportLinkBlock>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PublicLink {
+    pub id: String,
+    pub bucket: String,
+    pub object_key: String,
+    pub expires_at: Option<i64>,
+    pub downloads: i64,
+    pub created_at: i64,
+    pub revoked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ReportLinkBlock {
+    pub id: i64,
+    pub reason: String,
+    pub created_at: i64,
+    pub lifted_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct IncidentListDoc {
+    pub days: i64,
+    pub lockdowns: Vec<Lockdown>,
+    pub revocations: Vec<RevocationRow>,
+    pub restores: Vec<RestoreRow>,
+    pub token_reuse: Vec<TokenReuse>,
+    pub client_errors: Vec<ClientError>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Lockdown {
+    /// In `incident list` (the drive's own document has none).
+    pub drive: Option<String>,
+    pub at: i64,
+    pub action: String,
+    pub authorized_by: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RevocationRow {
+    pub drive: Option<String>,
+    pub member: Option<String>,
+    pub not_before: Option<i64>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RestoreRow {
+    pub id: i64,
+    pub bucket: Option<String>,
+    pub prefix: Option<String>,
+    pub as_of: Option<i64>,
+    pub status: String,
+    pub requested_at: i64,
+    pub done_at: Option<i64>,
+    pub objects: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TokenReuse {
+    pub drive: Option<String>,
+    pub family: Option<String>,
+    pub member: String,
+    pub revoked_at: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ClientError {
+    pub day: String,
+    pub code: String,
+    pub app_version: String,
+    pub os: String,
+    pub block: Option<String>,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct IncidentDriveDoc {
+    pub drive: DriveRow,
+    pub lockdown_log: Vec<Lockdown>,
+    pub members: Vec<MemberRow>,
+    pub revocations: Vec<RevocationRow>,
+    pub revoked_token_families: Vec<TokenReuse>,
+    pub restores: Vec<RestoreRow>,
+    pub events: Vec<DriveEvent>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DriveRow {
+    pub id: String,
+    pub bucket: String,
+    pub block_id: i64,
+    pub tier: String,
+    pub status: String,
+    pub created_at: i64,
+    pub lockdown_at: Option<i64>,
+    pub lockdown_by: Option<String>,
+    pub lockdown_pending_until: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MemberRow {
+    pub member: String,
+    pub role: String,
+    pub added_at: i64,
+    pub removed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DriveEvent {
+    pub node_id: i64,
+    pub at: i64,
+    pub level: String,
+    pub kind: String,
+    pub message: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LinkListDoc {
+    pub blocks: Vec<LinkBlockRow>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LinkBlockRow {
+    pub id: i64,
+    pub bucket: String,
+    pub link_id: Option<String>,
+    pub object_key: Option<String>,
+    pub reason: String,
+    pub report_id: Option<i64>,
+    pub created_at: i64,
+    pub lifted_at: Option<i64>,
+}
+
+// ==== releases ====
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RolloutStatusDoc {
+    pub halted: bool,
+    pub blocks: Vec<RolloutBlock>,
+    pub recent: Vec<RolloutLogRow>,
+    pub releases: Vec<ReleaseRow>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RolloutBlock {
+    pub name: String,
+    pub nodes: Vec<RolloutNode>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RolloutNode {
+    pub name: String,
+    pub running: Option<String>,
+    pub desired: Option<String>,
+    pub pending: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RolloutLogRow {
+    pub at: i64,
+    pub action: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ReleaseRow {
+    pub version: String,
+    pub created_at: i64,
+    pub targets: Vec<String>,
+}
+
+// ==== keys and secrets ====
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SecretsStatusDoc {
+    pub keychain: String,
+    pub repo: Option<String>,
+    pub repo_error: Option<String>,
+    pub token_master: TokenMaster,
+    pub jwt_seed: Presence,
+    pub node_admin_tokens: Vec<NodeAdminToken>,
+    pub block_secrets: Vec<BlockSecrets>,
+    pub issuer_keys: Vec<IssuerKey>,
+    pub issuer_year: i64,
+    pub issuer_year_complete: bool,
+    pub access_keys: AccessKeys,
+    pub repo_files: Vec<RepoFile>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TokenMaster {
+    pub present: bool,
+    pub rotated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Presence {
+    pub present: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NodeAdminToken {
+    pub node: String,
+    pub present: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct BlockSecrets {
+    pub block: String,
+    pub epochs: Vec<i64>,
+    pub valid_until: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct IssuerKey {
+    pub tier: String,
+    pub year: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AccessKeys {
+    pub active: i64,
+    pub expiring_14d: Vec<ExpiringKey>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ExpiringKey {
+    pub id: String,
+    pub bucket: String,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RepoFile {
+    pub path: String,
+    /// In `secrets list`.
+    pub env: Option<String>,
+    pub changed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SecretsListDoc {
+    pub repo: String,
+    pub files: Vec<RepoFile>,
+}
+
+// ==== providers ====
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct HetznerDoc {
+    pub robot: Vec<RobotServer>,
+    pub cloud: Vec<CloudServer>,
+    pub robot_error: Option<String>,
+    pub cloud_error: Option<String>,
+    pub calls: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RobotServer {
+    pub server_number: i64,
+    pub ip: String,
+    pub product: String,
+    pub dc: String,
+    pub status: String,
+    pub cancelled: bool,
+    pub ours: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CloudServer {
+    pub id: i64,
+    pub ip: String,
+    #[serde(rename = "type")]
+    pub server_type: String,
+    pub location: String,
+    pub status: String,
+    pub ours: Option<String>,
+}
+
+// ==== settings: config show, dev status ====
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ConfigDoc {
+    pub default_env: String,
+    pub config_path: String,
+    pub keychain: String,
+    pub envs: std::collections::BTreeMap<String, EnvConfig>,
+    pub secrets: SecretsConfig,
+    pub effective: Effective,
+    pub dev: Option<DevSummary>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct EnvConfig {
+    pub turso_url: Option<String>,
+    pub domain: Option<String>,
+    pub failover_domain: Option<String>,
+    pub hetzner_project: Option<String>,
+    pub cloudflare_zone: Option<String>,
+    pub token_server: Option<String>,
+    pub healthchecks_ping: Option<String>,
+    pub admin_port: Option<i64>,
+    pub dns: Vec<String>,
+    pub ntp: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SecretsConfig {
+    pub repo: Option<String>,
+    pub clone_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Effective {
+    pub env: String,
+    pub turso_url: Option<String>,
+    pub domain: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DevSummary {
+    pub running: bool,
+    pub control_url: String,
+    pub endpoint: String,
+    pub token_url: String,
+    pub state_dir: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DevStatusDoc {
+    pub mode: String,
+    pub layout: String,
+    pub block: String,
+    pub endpoint: String,
+    pub control_url: String,
+    pub token_url: String,
+    pub nodes: Vec<DevNodeStatus>,
+    pub services: Vec<DevService>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DevNodeStatus {
+    pub name: String,
+    pub pid: Option<i64>,
+    pub alive: bool,
+    pub admin: Option<DevNodeAdmin>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DevNodeAdmin {
+    pub role: String,
+    pub ready: bool,
+    pub leader: Option<i64>,
+    pub applied_index: Option<i64>,
+    pub missing_pieces: Option<i64>,
+    pub objects: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DevService {
+    pub name: String,
+    pub pid: Option<i64>,
+    pub alive: bool,
+}
+
+// ==== the action document ====
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ActionDoc {
+    pub action: String,
+    pub dry_run: bool,
+    pub summary: String,
+    pub steps: Vec<String>,
+    pub warnings: Vec<String>,
+    pub costs_money: bool,
+    pub destructive: bool,
+    pub done: bool,
+    pub details: Value,
+    pub result: Value,
+}
+
+// ==== parsing ====
+
+/// A command's stdout and exit code (`None`: killed) as what it printed.
+#[must_use]
+pub fn parse(stdout: &str, exit: Option<i32>) -> Parsed {
+    let _ = (stdout, exit);
+    todo!()
+}
+
+/// One line of `logs --follow` (`None`: a blank line or no line of the contract).
+#[must_use]
+pub fn parse_line(line: &str) -> Option<FollowLine> {
+    let _ = line;
+    todo!()
+}
+
+/// What AzCtl tells the operator about an error kind (the contract's table).
+#[must_use]
+pub fn hint(kind: &str) -> &'static str {
+    let _ = kind;
+    todo!()
+}
+
+#[cfg(test)]
+#[path = "tests/model_tests.rs"]
+mod tests;

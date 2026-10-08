@@ -1,0 +1,8 @@
+{"contract":1,"command":"link unblock","env":"dev","at":1759900000,
+ "action":"link unblock","dry_run":true,
+ "summary":"Lift the 1 block on link qq1234",
+ "steps":["link_blocks: lifted_at = now for qq1234","every node serves the link again after its next poll"],
+ "warnings":[],
+ "costs_money":false,"destructive":false,"done":false,
+ "details":{"link_id":"qq1234","active_blocks":1},
+ "result":null}

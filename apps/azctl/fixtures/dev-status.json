@@ -1,0 +1,8 @@
+{"contract":1,"command":"dev status","env":"dev","at":1759900000,
+ "mode":"processes","layout":"2+1","block":"b1","endpoint":"http://127.0.0.1:9000",
+ "control_url":"libsql://127.0.0.1:8080?tls=0","token_url":"http://127.0.0.1:8081",
+ "nodes":[{"name":"n1","pid":4242,"alive":true,
+   "admin":{"role":"leader","ready":true,"leader":1,"applied_index":120,"missing_pieces":0,"objects":7},"error":null},
+  {"name":"n3","pid":null,"alive":false,"admin":null,"error":"unreachable (connection refused)"}],
+ "services":[{"name":"sqld","pid":4240,"alive":true},{"name":"lb","pid":4250,"alive":true},
+   {"name":"token","pid":4251,"alive":true},{"name":"proxy","pid":null,"alive":false}]}

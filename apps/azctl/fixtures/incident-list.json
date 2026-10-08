@@ -1,0 +1,6 @@
+{"contract":1,"command":"incident list","env":"dev","at":1759900000,"days":7,
+ "lockdowns":[{"drive":"d_7f3a","at":1759800000,"action":"lockdown","authorized_by":"recovery","detail":"owner asked: lost phone"}],
+ "revocations":[{"drive":"d_7f3a","member":"m_phone","created_at":1759800100}],
+ "restores":[{"id":2,"bucket":"d-7f3a","status":"done","requested_at":1759800200,"done_at":1759800300,"error":null}],
+ "token_reuse":[{"drive":"d_7f3a","member":"m_phone","revoked_at":1759800050,"reason":"reuse"}],
+ "client_errors":[{"day":"2026-10-07","code":"E_TIMEOUT","app_version":"0.3.1","os":"macos","block":"b1","count":4}]}

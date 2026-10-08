@@ -1,0 +1,9 @@
+{"contract":1,"command":"disk evacuate","env":"dev","at":1759900000,
+ "action":"disk evacuate","dry_run":true,
+ "summary":"Evacuate azlin-data1 on n2: its pieces move to the node's other disks",
+ "steps":["POST /admin/disks/evacuate {\"label\":\"azlin-data1\"} on n2",
+          "pull the disk once `azctl disk status n2` says evacuated"],
+ "warnings":["the node's other disks need room for the pieces"],
+ "costs_money":false,"destructive":true,"done":false,
+ "details":{"node":"n2","disk":"azlin-data1","pieces_move_to":["azlin-data0"]},
+ "result":null}
