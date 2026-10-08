@@ -20,6 +20,7 @@ Everything under `iso/` is the storage node, the operator CLI, the token server 
 | [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) | build, the local environment, the fully local stack (the `local` profile), first-time setup of a real environment, where things are |
 | [docs/HARDCODED.md](docs/HARDCODED.md) | every value fixed in code that a local stack or another operator has to replace, what replaces it, what is still open |
 | [docs/COMMANDS.md](docs/COMMANDS.md) | every `azctl` command with every flag (generated from `--help`) |
+| [docs/AZCTL-JSON.md](docs/AZCTL-JSON.md) | `azctl --json`: the envelope, the error kinds, every command's document, the plan / confirm / run of the paid and destructive commands (the AzCtl GUI's contract) |
 | [docs/RUNBOOKS.md](docs/RUNBOOKS.md) | daily operation, secrets, the first SX65, adding a block, a dead server, moving a node or a bucket, adding disks, overflow, DSA, a hacked user, trial exit, outages |
 | [docs/RELEASES.md](docs/RELEASES.md) | build, sign, publish and roll out a release; what the node and `init` do; rollback |
 | [docs/AZDRIVE-INTEGRATION.md](docs/AZDRIVE-INTEGRATION.md) | what AzDrive needs (the `azlin-client` crate and its tests), "S3 over iroh" and whether it is faster |
