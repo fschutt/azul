@@ -78,19 +78,25 @@ fn pick_transport(
     dry_run: bool,
     dev: bool,
 ) -> Pick {
-    let _ = mock;
-    match fixtures {
-        Some(dir) => Pick::Fixtures(PathBuf::from(dir)),
-        None if dry_run || dev => Pick::DryRun,
-        None => Pick::Live,
+    let mock = mock
+        .map(|m| m.trim().trim_end_matches('/').to_string())
+        .filter(|m| !m.is_empty());
+    match (fixtures, mock) {
+        (Some(dir), _) => Pick::Fixtures(PathBuf::from(dir)),
+        _ if dry_run => Pick::DryRun,
+        (None, Some(base)) => Pick::Mock(base),
+        (None, None) if dev => Pick::DryRun,
+        (None, None) => Pick::Live,
     }
 }
 
 /// Where a call goes: the stand-in server's `<base>/<provider folder><path>` when one is named
 /// (`mock`), else the provider's own API.
 fn call_url(p: Provider, mock: Option<&str>, path: &str) -> String {
-    let _ = mock;
-    format!("{}{path}", p.base())
+    match mock {
+        Some(base) => format!("{}/{}{path}", base.trim_end_matches('/'), p.dir()),
+        None => format!("{}{path}", p.base()),
+    }
 }
 
 pub struct Api {
