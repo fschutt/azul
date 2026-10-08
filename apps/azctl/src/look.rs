@@ -382,7 +382,7 @@ pub const METER_MARK: &str = themed!(
     "background: #E7E7E7;",
 );
 
-// ==== forms, progress, the confirm ====
+// ==== forms, progress ====
 
 /// A form's row: its fields side by side.
 pub const FORM_ROW: &str =
@@ -411,12 +411,4 @@ pub const PROGRESS: &str = themed!(
     "background: #1B1B1B; border: 1px solid #3F3F3F;",
 );
 
-/// The confirm's content in its modal.
-pub const CONFIRM: &str =
-    "display: flex; flex-direction: column; min-width: 420px; max-width: 640px; \
-     padding: 4px 4px 0px 4px; font-size: 13px;";
-
-/// The confirm's buttons.
-pub const CONFIRM_BUTTONS: &str =
-    "display: flex; flex-direction: row; justify-content: flex-end; gap: 8px; \
-     padding: 12px 0px 4px 0px;";
+// The confirm is azul's MessageBox: the widget's own look in the theme AzCtl pins.

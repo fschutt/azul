@@ -31,10 +31,8 @@ pub const PROGRESS: &str = "progress";
 pub const CANCEL: &str = "cancel";
 pub const EMPTY: &str = "empty";
 
-// ---- the confirm ----
+// ---- the confirm (azul's MessageBox; its buttons are addressed by their labels) ----
 pub const CONFIRM: &str = "confirm";
-pub const CONFIRM_RUN: &str = "confirm-run";
-pub const CONFIRM_CANCEL: &str = "confirm-cancel";
 
 // ---- Overview ----
 pub const BLOCKS: &str = "blocks";

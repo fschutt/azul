@@ -15,11 +15,13 @@
 //! AZCTL STAYS THE ONE IMPLEMENTATION: every page runs `azctl --json --env <env> ...` as a
 //! subprocess on an azul Thread ([`runner`]) and renders the document it prints
 //! (iso/docs/AZCTL-JSON.md, [`model`]). A paid or destructive action is PLANNED first (its
-//! arguments and `--dry-run`), its plan shown in a confirm (what happens, the warnings, whether
-//! it costs money, LIVE when it is), and RUN with `--yes` only after the operator's confirm
-//! ([`actions`]). Long commands show their progress (azctl's stderr) and can be cancelled (the
-//! child is killed). AzCtl never sees a secret: azctl reads them from the keychain and the
-//! secrets repo.
+//! arguments and `--dry-run`), its plan shown in a confirm (azul's MessageBox: what it costs or
+//! destroys, LIVE when it is, the warnings, the steps numbered, Confirm red when it costs money,
+//! cannot be undone or runs on LIVE), and RUN with `--yes` only after the operator's confirm
+//! ([`actions`]). The DataTables (Logs, Disks) sort by a header click and order a refetch's or a
+//! follow line's rows by that sort again. Long commands show their progress (azctl's stderr) and
+//! can be cancelled (the child is killed). AzCtl never sees a secret: azctl reads them from the
+//! keychain and the secrets repo.
 //!
 //! Switches: azul-appkit's (`--screen <page>`, `--size`, `--theme`, `--mode`, `--shot`,
 //! `--data-dir`), and `--azctl <path>` (else `AZCTL_BIN`, else `azctl` on PATH, else the
@@ -67,7 +69,8 @@ use azul::{
     task::{Thread, ThreadId},
     widgets::{
         DataTableCell, DataTableCellRef, DataTableEvent, DataTableView, ModalState,
-        OnTextInputReturn, SegmentedState, TextInputState, TextInputValid,
+        OnTextInputReturn, SegmentedState, StandardDialogEvent, StandardDialogEventKind,
+        TextInputState, TextInputValid,
     },
 };
 use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::Shortcut, ui as kit};
@@ -208,6 +211,12 @@ pub struct Confirm {
     pub plan: ActionDoc,
     pub page: Page,
 }
+
+/// The confirm's buttons, left to right.
+pub const CONFIRM_BUTTONS: [&str; 2] = ["Cancel", "Confirm"];
+
+/// The confirm's Confirm: its place among [`CONFIRM_BUTTONS`].
+pub const CONFIRM_BUTTON: usize = 1;
 
 /// What the last action came to, shown on its page.
 #[derive(Debug, Clone, PartialEq)]
@@ -360,8 +369,6 @@ pub enum Act {
     Refresh,
     Cancel(u64),
     DismissOutcome,
-    ConfirmRun,
-    ConfirmCancel,
     Live(String),
     Suggestion(usize),
     PlanOrder,
@@ -699,6 +706,28 @@ fn with_stderr(parsed: Parsed, stderr_tail: &[String]) -> Parsed {
     }
 }
 
+/// The DataTables whose rows the slot `key`'s document fills: a refetch changes their rows (the
+/// Logs table's rows are also what `logs --follow` brings).
+#[must_use]
+pub fn tables_of(key: &str) -> &'static [&'static str] {
+    match key {
+        "logs" => &[ids::LOGS_TABLE],
+        "disks" => &[ids::DISKS_TABLE],
+        _ => &[],
+    }
+}
+
+/// The rows of `which` changed: each table orders them again by the sort and the filters its
+/// view keeps (azul's DataTable cannot tell by itself); the scroll position and the selection
+/// stay.
+fn rows_changed(tables: &mut BTreeMap<String, DataTableView>, which: &[&str]) {
+    for table in which {
+        if let Some(view) = tables.get_mut(*table) {
+            view.invalidate_order();
+        }
+    }
+}
+
 /// The marker of a fetch's answer.
 fn mark(page: Page, key: &str, parsed: &Parsed) {
     match parsed {
@@ -760,6 +789,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 .entry(key.clone())
                 .or_default()
                 .finish(id, parsed, format::now());
+            rows_changed(&mut s.tables, tables_of(&key));
         }
         Purpose::Plan(request) => {
             let failure = match parsed {
@@ -855,6 +885,7 @@ fn take_follow_lines(s: &mut AzCtl, lines: Vec<String>) {
         let drop = s.follow.events.len() - FOLLOW_CAP;
         s.follow.events.drain(..drop);
     }
+    rows_changed(&mut s.tables, tables_of("logs"));
     println!("AZCTL_LINES {}", s.follow.lines);
 }
 
@@ -923,8 +954,6 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::Refresh => fetch_page(app, s, info, page, true),
         Act::Cancel(id) => cancel_job(s, id),
         Act::DismissOutcome => s.outcome = None,
-        Act::ConfirmRun => run_confirmed(app, s, info),
-        Act::ConfirmCancel => decline(s),
         Act::Live(block) => fetch(
             app,
             s,
@@ -1269,6 +1298,26 @@ pub extern "C" fn table_cell(mut data: RefAny, at: DataTableCellRef) -> DataTabl
         Some((text, value)) => DataTableCell::create(text.as_str(), *value),
         None => DataTableCell::empty(),
     }
+}
+
+/// The confirm's answer (its MessageBox's buttons): Confirm runs the plan with `--yes`, Cancel runs
+/// nothing.
+pub extern "C" fn on_confirm_answer(
+    mut data: RefAny,
+    mut info: CallbackInfo,
+    event: StandardDialogEvent,
+) -> Update {
+    let handle = data.clone();
+    let Some(mut guard) = data.downcast_mut::<AzCtl>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    match (event.kind, event.index) {
+        (StandardDialogEventKind::Button, CONFIRM_BUTTON) => run_confirmed(&handle, s, &mut info),
+        (StandardDialogEventKind::Button | StandardDialogEventKind::Cancel, _) => decline(s),
+        _ => return Update::DoNothing,
+    }
+    Update::RefreshDom
 }
 
 /// The confirm's own close (its close button, a click outside): nothing runs.

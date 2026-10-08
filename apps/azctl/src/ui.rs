@@ -5,24 +5,26 @@
 use azul::{
     callbacks::{
         ButtonOnClickCallbackType, DataTableDataSourceCallbackType, DataTableOnEventCallbackType,
-        ModalOnCloseCallbackType, SegmentedOnChangeCallbackType, TextInputOnTextInputCallbackType,
+        ModalOnCloseCallbackType, SegmentedOnChangeCallbackType, StandardDialogOnEventCallbackType,
+        TextInputOnTextInputCallbackType,
     },
     dom::TabIndex,
     prelude::*,
     str::String as AzString,
     vec::StringVec,
     widgets::{
-        Button, ButtonType, DataTable, DataTableColumn, DataTableSortKind, DataTableView, Modal,
-        Segmented, StatusBar, StatusBarSegment, TextInput,
+        Button, ButtonType, DataTable, DataTableColumn, DataTableSortKind, DataTableView,
+        MessageBox, MessageBoxKind, Modal, Segmented, StatusBar, StatusBarSegment, TextInput,
     },
 };
 
 use crate::{
     act_ref, format, ids, look,
-    model::{Body, Failure},
-    on_act, on_confirm_closed, on_field, on_seg, on_table,
+    model::{ActionDoc, Body, Failure},
+    on_act, on_confirm_answer, on_confirm_closed, on_field, on_seg, on_table,
     pages::Page,
     table_cell, Act, AzCtl, Confirm, FieldRef, Job, Outcome, Seg, SegRef, TableRef, TableRows,
+    CONFIRM_BUTTON, CONFIRM_BUTTONS,
     forms::{Field, Toggle},
 };
 
@@ -368,8 +370,10 @@ pub fn table(id_stem: &str, cols: &[(&str, f32)], rows: Vec<Row>, app: &RefAny) 
 /// A DataTable column: its title, its width in px, whether it holds numbers.
 pub type Column<'a> = (&'a str, f32, bool);
 
-/// azul's DataTable over `cells` (in the order given: AzCtl sorts, the table shows), read-only,
-/// one Tab stop, the arrows on its rows; its view is the app's (`AzCtl::tables`).
+/// azul's DataTable over `cells`, read-only, one Tab stop, the arrows on its rows; a header click
+/// sorts it (again: Z to A, a third time: the app's order). Its view is the app's
+/// (`AzCtl::tables`); when its rows change (a refetch, a follow line) the app says so and the
+/// table orders the new rows by the view's sort (`rows_changed`).
 #[must_use]
 pub fn data_table(
     s: &AzCtl,
@@ -388,9 +392,7 @@ pub fn data_table(
             } else {
                 DataTableSortKind::Text
             };
-            DataTableColumn::create(*title, *width, kind)
-                .with_sortable(false)
-                .with_filterable(false)
+            DataTableColumn::create(*title, *width, kind).with_filterable(false)
         })
         .collect();
     let rows = u32::try_from(cells.len()).unwrap_or(u32::MAX);
@@ -684,8 +686,59 @@ pub fn status_bar(s: &AzCtl) -> Dom {
 
 // ==== The confirm ====
 
-/// The plan's confirm: what happens, the warnings, what it costs, LIVE when it is; Confirm runs
-/// it with `--yes`, Cancel (and Escape, and the close button) runs nothing.
+/// What the confirm says under the plan's summary: what it costs or destroys (LIVE first),
+/// azctl's warnings, then the line over the numbered steps - paragraphs, `\n\n` apart.
+#[must_use]
+pub fn confirm_text(plan: &ActionDoc, live: bool) -> String {
+    let mut what = Vec::new();
+    if live {
+        what.push("It runs against the LIVE environment.");
+    }
+    if plan.costs_money {
+        what.push("It costs money.");
+    }
+    if plan.destructive {
+        what.push("It cannot be undone.");
+    }
+    let mut paragraphs = Vec::new();
+    if !what.is_empty() {
+        paragraphs.push(what.join(" "));
+    }
+    for w in &plan.warnings {
+        paragraphs.push(format!("Before you confirm: {w}"));
+    }
+    if !plan.steps.is_empty() {
+        paragraphs.push("What happens:".to_string());
+    }
+    paragraphs.join("\n\n")
+}
+
+/// Why the confirm's Confirm wears the danger face, as a screen reader hears it: what the plan
+/// costs or destroys, or that it runs on LIVE. `None`: it does neither, and Confirm is the plain
+/// primary button.
+#[must_use]
+pub fn confirm_warning(plan: &ActionDoc, live: bool) -> Option<String> {
+    let mut what = Vec::new();
+    if plan.costs_money {
+        what.push("costs money");
+    }
+    if plan.destructive {
+        what.push("cannot be undone");
+    }
+    if live {
+        what.push("runs against the LIVE environment");
+    }
+    match what.as_slice() {
+        [] => None,
+        [one] => Some(format!("This {one}.")),
+        [rest @ .., last] => Some(format!("This {} and {last}.", rest.join(", "))),
+    }
+}
+
+/// The plan's confirm: azul's MessageBox in a Modal - the summary (LIVE: when it is), what it
+/// costs or destroys, the warnings, the steps numbered, the command it runs. Confirm runs it with
+/// `--yes` (in the danger face when it costs money, cannot be undone or runs on LIVE); Cancel (and
+/// Escape, and the close button) runs nothing.
 #[must_use]
 pub fn confirm_dom(s: &AzCtl, c: &Confirm, app: &RefAny) -> Dom {
     let plan = &c.plan;
@@ -695,58 +748,27 @@ pub fn confirm_dom(s: &AzCtl, c: &Confirm, app: &RefAny) -> Dom {
     } else {
         plan.summary.clone()
     };
-    let mut content = vcol(look::CONFIRM, Vec::new()).with_id(ids::id(ids::CONFIRM));
-    content.add_child(para(title, "font-size: 15px; font-weight: 700; padding-bottom: 8px;"));
-    let mut flags = Vec::new();
-    if live {
-        flags.push(badge("LIVE environment", Tone::Bad));
-    }
-    if plan.costs_money {
-        flags.push(badge("Costs money", Tone::Warn));
-    }
-    if plan.destructive {
-        flags.push(badge("Cannot be undone", Tone::Warn));
-    }
-    if !flags.is_empty() {
-        content.add_child(hrow("gap: 6px; padding-bottom: 8px;", flags));
-    }
-    content.add_child(para("What happens:".to_string(), "font-weight: 600;"));
-    for (i, step) in plan.steps.iter().enumerate() {
-        content.add_child(para(format!("{}. {step}", i + 1), "padding: 2px 0px 2px 8px;"));
-    }
-    if !plan.warnings.is_empty() {
-        let mut warn = vcol(&format!("{} {}", look::BANNER, look::BANNER_WARN), Vec::new());
-        warn.add_child(para("Before you confirm".to_string(), look::BANNER_TITLE));
-        for w in &plan.warnings {
-            warn.add_child(para(w.clone(), ""));
-        }
-        content.add_child(div("padding-top: 8px;").with_child(warn));
-    }
-    content.add_child(quiet(format!(
-        "azctl {} --yes ({} environment)",
-        c.request.args.join(" "),
-        s.env_or_dev()
-    )));
-    let run_type = if plan.costs_money || plan.destructive || live {
-        ButtonType::Danger
+    let warning = confirm_warning(plan, live);
+    let kind = if warning.is_some() {
+        MessageBoxKind::Warning
     } else {
-        ButtonType::Primary
+        MessageBoxKind::Question
     };
-    content.add_child(hrow(
-        look::CONFIRM_BUTTONS,
-        vec![
-            Button::create("Cancel")
-                .with_on_click(act_ref(app, Act::ConfirmCancel), on_act as ButtonOnClickCallbackType)
-                .dom()
-                .with_id(ids::id(ids::CONFIRM_CANCEL)),
-            Button::create("Confirm")
-                .with_button_type(run_type)
-                .with_on_click(act_ref(app, Act::ConfirmRun), on_act as ButtonOnClickCallbackType)
-                .dom()
-                .with_id(ids::id(ids::CONFIRM_RUN)),
-        ],
-    ));
-    Modal::create(content)
+    let steps: Vec<AzString> = plan.steps.iter().map(|x| AzString::from(x.as_str())).collect();
+    let buttons: Vec<AzString> = CONFIRM_BUTTONS.iter().map(|b| AzString::from(*b)).collect();
+    let mut message = MessageBox::create(kind, title, confirm_text(plan, live))
+        .with_steps(StringVec::from_vec(steps))
+        .with_detail(format!(
+            "azctl {} --yes ({} environment)",
+            c.request.args.join(" "),
+            s.env_or_dev()
+        ))
+        .with_buttons(StringVec::from_vec(buttons), CONFIRM_BUTTON)
+        .with_on_event(app.clone(), on_confirm_answer as StandardDialogOnEventCallbackType);
+    if let Some(w) = warning {
+        message = message.with_destructive_button(CONFIRM_BUTTON, w);
+    }
+    Modal::create(message.dom().with_id(ids::id(ids::CONFIRM)))
         .with_title(format!("{} - plan", c.request.label()))
         .with_open(true)
         .with_on_close(app.clone(), on_confirm_closed as ModalOnCloseCallbackType)
