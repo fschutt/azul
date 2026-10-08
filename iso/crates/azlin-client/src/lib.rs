@@ -153,7 +153,7 @@ impl TokenServer {
     pub async fn refresh(&self, drive_id: &str, drive_token: &str) -> anyhow::Result<DriveBundle> {
         let r = self
             .http
-            .post(format!("{}/v1/drives/{drive_id}/refresh", self.base))
+            .post(format!("{}/v1/drives/{drive_id}/credentials", self.base))
             .bearer_auth(drive_token)
             .send()
             .await?;
@@ -561,6 +561,38 @@ fn s3_error(body: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The refresh goes where the token server serves it, `POST /v1/drives/{id}/credentials`
+    /// (azlin-token's router): it posted to `/refresh`, which the router answers with 404, so no
+    /// client of this crate ever renewed its credentials.
+    #[tokio::test]
+    async fn the_credential_refresh_posts_to_the_route_the_server_has() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = s.read(&mut buf).await.unwrap();
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let line = head.lines().next().unwrap_or_default().to_string();
+            let (status, body) = if line.starts_with("POST /v1/drives/d_x/credentials ") {
+                ("200 OK", r#"{"drive":{"id":"d_x"},"credentials":{},"drive_token":"dt_new"}"#)
+            } else {
+                ("404 Not Found", r#"{"error":"not_found"}"#)
+            };
+            let reply = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(reply.as_bytes()).await.unwrap();
+            line
+        });
+        let refreshed = TokenServer::new(&base).refresh("d_x", "dt_old").await;
+        let line = server.await.unwrap();
+        let b = refreshed.unwrap_or_else(|e| panic!("refresh via {line:?}: {e}"));
+        assert_eq!(b.drive_token, "dt_new");
+    }
 
     #[test]
     fn bundle_fields() {
