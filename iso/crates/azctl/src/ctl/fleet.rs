@@ -7,9 +7,11 @@ use azlin_proto::args;
 use azlin_proto::control::Block;
 use azlin_proto::node_toml::{Dev, Ports};
 use azlin_proto::s3req::S3Client;
+use serde_json::{json, Value};
 
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
+use super::out::{self, Action};
 use super::providers::{self, Api};
 
 pub struct ProvisionOpts {
@@ -144,14 +146,14 @@ pub fn flash(
         disks.join(" ")
     );
     if dry_run {
-        println!(
+        say!(
             "[dry-run] wait for the rescue system (password {}), then:\n  scp {} root@{ip}:/tmp/node.toml\n  {cmd}",
             if password.is_empty() { "<one-time>" } else { "<set>" },
             toml_path.display()
         );
         return Ok(());
     }
-    println!("waiting for the rescue system on {ip} ...");
+    say!("waiting for the rescue system on {ip} ...");
     wait_ssh(ip, 600)?;
     let st = Command::new("scp")
         .args(["-o", "StrictHostKeyChecking=no"])
@@ -200,7 +202,7 @@ pub async fn cancel_by_ip(api: &Api, ip: &str, yes: bool) -> anyhow::Result<()> 
         .find(|s| s["server_ip"].as_str() == Some(ip))
         .and_then(|s| s["server_number"].as_i64())
     else {
-        println!("no Robot server with IP {ip}; nothing cancelled");
+        say!("no Robot server with IP {ip}; nothing cancelled");
         return Ok(());
     };
     if confirm(
@@ -271,20 +273,60 @@ pub async fn boot_rescue(
 /// `node provision <server-number> --block b2 --slot 0`: `node add` (seed, token, node.toml), rescue
 /// system with a one-time key, reset, the provisioning script over SSH into the rescue system (the
 /// image has no SSH), reboot, wait for `/health`. With `--cloud <type>` the server is created at Hetzner
-/// Cloud first and the positional is its name.
+/// Cloud first and the positional is its name. With `--dry-run` the plan: which server (its IP from
+/// Robot's server list, a read), the node it becomes, the provider calls, the image and the disks -
+/// nothing is registered, ordered or written.
 pub async fn provision(
     cfg: &CtlConfig,
     env: &str,
     ctl: &Ctl,
     api: &Api,
     o: ProvisionOpts,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Action> {
     let block = ctl.block_by_name(&o.block).await?;
     let name = o.name.clone().unwrap_or_else(|| match o.cloud {
         Some(_) => o.server.clone(),
         None => format!("n{}", o.server),
     });
     let domain = cfg.domain(env);
+    let hostname = format!("https://{name}.{domain}");
+    let site = match &o.site {
+        Some(name) => Some(super::sites::site_by_name(ctl, name).await?),
+        None => None,
+    };
+    let planned = match &o.cloud {
+        Some(_) => Server::Cloud(0),
+        None => Server::Robot(o.server.clone()),
+    };
+    let target = o
+        .target
+        .clone()
+        .or_else(|| site.as_ref().map(|s| s.target.clone()))
+        .unwrap_or_else(|| image_for(&planned).to_string());
+    let image_url = image_url_for(ctl, &block, &target, o.image_url.clone()).await;
+    let disks = if o.data_disks.is_empty() {
+        default_disks(&planned)
+    } else {
+        o.data_disks.clone()
+    };
+    let slot_taken_by = ctl
+        .nodes(Some(block.id))
+        .await?
+        .into_iter()
+        .find(|n| n.slot == o.slot)
+        .map(|n| n.name);
+    let name_taken = ctl.node_by_name(&name).await.is_ok();
+    // the server's IP: --ip, else Robot's server list (a read); a Cloud server's once it exists
+    let ip = match (&o.ip, &o.cloud) {
+        (Some(ip), _) => Some(ip.clone()),
+        (None, Some(_)) => None,
+        (None, None) => providers::robot_servers(api)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .find(|s| s["server_number"] == o.server.parse::<i64>().unwrap_or(-1))
+            .and_then(|s| s["server_ip"].as_str().map(String::from)),
+    };
     let what = match &o.cloud {
         Some(t) => format!(
             "create a {t} cloud server {} in {} and provision it as {name} in block {} slot {}?",
@@ -295,7 +337,102 @@ pub async fn provision(
             o.server, block.name, o.slot
         ),
     };
-    anyhow::ensure!(o.dry_run || confirm(&what, o.yes)?, "cancelled");
+    let mut a = Action::new(
+        "node provision",
+        o.dry_run,
+        match &o.cloud {
+            Some(t) => format!(
+                "Create a {t} Hetzner Cloud server {} in {} and provision it as {name} into block {} slot {}",
+                o.server, o.location, block.name, o.slot
+            ),
+            None => format!(
+                "Provision Robot server #{} as {name} into block {} slot {} (wipes its disks)",
+                o.server, block.name, o.slot
+            ),
+        },
+    );
+    a.destructive = true;
+    a.costs_money = o.cloud.is_some();
+    if let Some(t) = &o.cloud {
+        a.steps.push(format!(
+            "POST /servers at Hetzner Cloud: {t} named {} in {}",
+            o.server, o.location
+        ));
+    }
+    a.steps.push(format!(
+        "register node {name} in block {} slot {} (seed, node.toml, sealed block key, admin token in the keychain)",
+        block.name, o.slot
+    ));
+    match &o.cloud {
+        Some(_) => {
+            a.steps.push(
+                "POST /servers/<id>/actions/enable_rescue and /reset: the rescue system".into(),
+            );
+        }
+        None => {
+            a.steps.push(format!(
+                "POST /boot/{}/rescue and /reset/{}: the rescue system, a hardware reset into it",
+                o.server, o.server
+            ));
+        }
+    }
+    a.steps.push(format!(
+        "over SSH into the rescue system: write the {target} image ({image_url}) to the boot disk, node.toml to the ESP, XFS on {}",
+        disks.join(", ")
+    ));
+    a.steps
+        .push(format!("reboot and wait up to 10 minutes for {hostname}/health"));
+    if let Some(n) = &slot_taken_by {
+        a.warnings.push(format!(
+            "slot {} of {} is taken by {n}: the run refuses (`azctl node replace {n} <server>` swaps a node)",
+            o.slot, block.name
+        ));
+    }
+    if name_taken {
+        a.warnings
+            .push(format!("a node named {name} exists already: the run refuses"));
+    }
+    if ip.is_none() && o.cloud.is_none() {
+        a.warnings.push(format!(
+            "Robot does not list server #{}: pass --ip, or wait until it is delivered",
+            o.server
+        ));
+    }
+    if o.cloud.is_some() {
+        a.warnings
+            .push("a Cloud server is billed by the hour from its creation".into());
+    }
+    a.details = json!({
+        "block": block.name,
+        "slot": o.slot,
+        "name": name,
+        "hostname": hostname,
+        "server": match &o.cloud {
+            Some(t) => json!({"provider": "hetzner-cloud", "name": o.server, "type": t, "location": o.location, "ip": ip}),
+            None => json!({"provider": "hetzner-robot", "id": o.server, "type": Value::Null, "location": Value::Null, "ip": ip}),
+        },
+        "site": o.site,
+        "target": target,
+        "image_url": image_url,
+        "data_disks": disks,
+        "slot_taken_by": slot_taken_by,
+    });
+    if o.dry_run {
+        return Ok(a);
+    }
+    if let Some(n) = &slot_taken_by {
+        return Err(out::err(
+            out::REFUSED,
+            format!("slot {} of {} is taken by {n}", o.slot, block.name),
+        ));
+    }
+    if name_taken {
+        return Err(out::err(
+            out::REFUSED,
+            format!("a node named {name} exists already"),
+        ));
+    }
+    anyhow::ensure!(confirm(&what, o.yes)?, "cancelled");
     let (server, ip) = resolve_server(
         api,
         &o.server,
@@ -304,15 +441,6 @@ pub async fn provision(
         o.ip.clone(),
     )
     .await?;
-    let site = match &o.site {
-        Some(name) => Some(super::sites::site_by_name(ctl, name).await?),
-        None => None,
-    };
-    let target = o
-        .target
-        .clone()
-        .or_else(|| site.as_ref().map(|s| s.target.clone()))
-        .unwrap_or_else(|| image_for(&server).to_string());
     let box_key = ctl.block_key(&block.name)?;
     let net = hetzner_net(&ip, o.ipv6.as_deref());
     let (node, mut toml) = ctl
@@ -322,7 +450,7 @@ pub async fn provision(
             o.slot,
             &name,
             &format!("{ip}:7000"),
-            &format!("https://{name}.{domain}"),
+            &hostname,
             Some(&ip),
             o.ipv6.as_deref(),
             None,
@@ -352,7 +480,7 @@ pub async fn provision(
         &toml_path,
         std::os::unix::fs::PermissionsExt::from_mode(0o600),
     )?;
-    println!(
+    say!(
         "node {} ({name}) registered; node.toml at {}",
         node.id,
         toml_path.display()
@@ -370,21 +498,16 @@ pub async fn provision(
     } else {
         o.data_disks.clone()
     };
-    flash(
-        &ip, &image_url, &toml_path, &disks, false, &password, o.dry_run,
-    )?;
-    if o.dry_run {
-        return Ok(());
-    }
-    println!("provisioned; waiting for https://{name}.{domain}/health ...");
-    wait_health(
-        &super::testing::http_client(),
-        &format!("https://{name}.{domain}"),
-        600,
-    )
-    .await?;
-    println!("{name} is healthy");
-    Ok(())
+    flash(&ip, &image_url, &toml_path, &disks, false, &password, false)?;
+    say!("provisioned; waiting for {hostname}/health ...");
+    wait_health(&super::testing::http_client(), &hostname, 600).await?;
+    say!("{name} is healthy");
+    a.finish(json!({
+        "node_id": node.id,
+        "node_toml": toml_path.display().to_string(),
+        "healthy": true,
+    }));
+    Ok(a)
 }
 
 fn gateway_of(ip: &str) -> String {
@@ -446,7 +569,7 @@ pub async fn reset(ctl: &Ctl, api: &Api, node: &str, hard: bool, yes: bool) -> a
         Some(&format!("{node}: {}", if hard { "hw" } else { "sw" })),
     )
     .await?;
-    println!("reset sent to {node}");
+    say!("reset sent to {node}");
     Ok(())
 }
 
@@ -471,7 +594,7 @@ pub async fn rescue(
     } else {
         format!(" (password {pw})")
     };
-    println!("rescue system on {ip}{how}");
+    say!("rescue system on {ip}{how}");
     Ok(())
 }
 
@@ -508,7 +631,7 @@ pub async fn replace(
             .execute("delete from nodes where id = ?", args![o.id])
             .await?;
     }
-    provision(
+    let planned = provision(
         cfg,
         env,
         ctl,
@@ -532,6 +655,9 @@ pub async fn replace(
         },
     )
     .await?;
+    if dry_run {
+        say!("{}", planned.text());
+    }
     if cancel_old {
         if let Some(old_ip) = o.ipv4.as_deref() {
             cancel_by_ip(api, old_ip, yes).await?;
@@ -632,7 +758,7 @@ pub async fn bucket_move(
             Some(&format!("{bucket}: {n} objects deleted on {}", old.name)),
         )
         .await?;
-        println!(
+        say!(
             "deleted the old copy of {bucket} on {} ({n} objects)",
             old.name
         );
@@ -709,7 +835,7 @@ pub async fn bucket_move(
             let (gst, _, data) =
                 super::testing::send(&http, sc.get_object(now(), &o.key, None, vec![])).await?;
             if gst != 200 {
-                println!("  {}: get {gst} (skipped)", o.key);
+                say!("  {}: get {gst} (skipped)", o.key);
                 continue;
             }
             let (pst, _, _) = super::testing::send(
@@ -743,7 +869,7 @@ pub async fn bucket_move(
         )),
     )
     .await?;
-    println!("moved {bucket}: {copied} objects ({}) copied to {}; the old copy stays 7 days (`azctl bucket move {bucket} --to {} --finish`)", azinit::util::human_bytes(bytes), dst.name, dst.name);
+    say!("moved {bucket}: {copied} objects ({}) copied to {}; the old copy stays 7 days (`azctl bucket move {bucket} --to {} --finish`)", azinit::util::human_bytes(bytes), dst.name, dst.name);
     Ok(())
 }
 

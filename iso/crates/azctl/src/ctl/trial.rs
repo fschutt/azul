@@ -3,8 +3,37 @@
 
 use azlin_proto::args;
 use azlin_proto::time::{rfc3339, ymd};
+use serde::Serialize;
 
 use super::control::Ctl;
+
+/// The checklist: each item with its evidence, and whether every one holds.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrialDoc {
+    pub ready: bool,
+    pub items: Vec<TrialItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TrialItem {
+    pub ok: bool,
+    pub what: String,
+    pub evidence: String,
+}
+
+pub fn report_text(d: &TrialDoc) -> String {
+    let mut out = String::from("Trial exit checklist (§7.13)\n\n");
+    for i in &d.items {
+        out.push_str(&format!(
+            "[{}] {}\n      {}\n",
+            if i.ok { "x" } else { " " },
+            i.what,
+            i.evidence
+        ));
+    }
+    out.push_str(&format!("\n{}\n", if d.ready { "READY: every item holds; create the 4+2 live blocks (ctl block order --layout 4+2) and move testers with bucket move" } else { "NOT READY: the unchecked items above are what the trial still has to show" }));
+    out
+}
 
 const DAY: i64 = 86_400;
 
@@ -20,16 +49,15 @@ async fn count(ctl: &Ctl, sql: &str, a: Vec<azlin_proto::hrana::Value>) -> i64 {
         .unwrap_or(0)
 }
 
-pub async fn report(ctl: &Ctl) -> anyhow::Result<String> {
+pub async fn report(ctl: &Ctl) -> anyhow::Result<TrialDoc> {
     let t = azinit::util::now();
-    let mut out = String::from("Trial exit checklist (§7.13)\n\n");
-    let mut all_ok = true;
+    let mut items: Vec<TrialItem> = Vec::new();
     let mut item = |ok: bool, what: &str, evidence: String| {
-        all_ok &= ok;
-        out.push_str(&format!(
-            "[{}] {what}\n      {evidence}\n",
-            if ok { "x" } else { " " }
-        ));
+        items.push(TrialItem {
+            ok,
+            what: what.to_string(),
+            evidence,
+        });
     };
 
     // 1. 0 lost writes and 0 wrong bytes by the D49 checks (verify runs and chaos/differential results)
@@ -170,6 +198,8 @@ pub async fn report(ctl: &Ctl) -> anyhow::Result<String> {
         ),
     );
 
-    out.push_str(&format!("\n{}\n", if all_ok { "READY: every item holds; create the 4+2 live blocks (ctl block order --layout 4+2) and move testers with bucket move" } else { "NOT READY: the unchecked items above are what the trial still has to show" }));
-    Ok(out)
+    Ok(TrialDoc {
+        ready: items.iter().all(|i| i.ok),
+        items,
+    })
 }

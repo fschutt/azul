@@ -1,20 +1,36 @@
 //! `azctl` (the `ctl` role, D14): every operator workflow. `azctl <command>` and `azctl ctl <command>` are
-//! the same; `azctl init` (when not PID 1) is the interactive first-time setup.
+//! the same; `azctl init` (when not PID 1) is the interactive first-time setup. `azctl --json <command>`
+//! is the machine mode the AzCtl GUI drives (iso/docs/AZCTL-JSON.md, [`out`]).
+
+/// A line for the person at the terminal ([`out::say_line`]): stdout, or stderr under `--json`
+/// (stdout then carries only the command's JSON document).
+macro_rules! say {
+    () => {
+        $crate::ctl::out::say_line("")
+    };
+    ($($arg:tt)*) => {
+        $crate::ctl::out::say_line(&format!($($arg)*))
+    };
+}
 
 pub mod build;
 pub mod config;
+pub mod connections;
 pub mod control;
 pub mod dev;
 pub mod fleet;
 pub mod incident;
 pub mod inputs;
 pub mod keychain;
+pub mod net;
 pub mod ops;
+pub mod out;
 pub mod overflow;
 pub mod providers;
 pub mod release;
 pub mod secrets;
 pub mod sites;
+pub mod speed;
 pub mod testing;
 pub mod trial;
 pub mod verify;
@@ -24,10 +40,12 @@ pub mod voucher;
 #[cfg(test)]
 mod json_tests;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use serde_json::json;
 
 use self::config::CtlConfig;
 use self::control::Ctl;
+use self::out::Action;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -43,6 +61,10 @@ pub struct Cli {
     /// Answer yes to confirmations (scripted tests against a test account only).
     #[arg(long, global = true)]
     pub yes: bool,
+    /// One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question
+    /// is an error unless --yes answers it.
+    #[arg(long, global = true)]
+    pub json: bool,
     #[command(subcommand)]
     pub cmd: Cmd,
 }
@@ -130,6 +152,9 @@ pub enum Cmd {
         drive: String,
         #[arg(long)]
         member: Option<String>,
+        /// Show what would be revoked; change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Set a runtime knob nodes read on each poll (§7.7 rule 8), e.g. `delete_rate_per_10s 2000`.
     NodeConfig { key: String, value: String },
@@ -169,6 +194,48 @@ pub enum Cmd {
     Repair { block: String },
     /// Fill per block vs the 40 / 50 / 85 % thresholds and the date to order the next block.
     Capacity,
+    /// Who is connected: drives, members and devices in Turso, each node's open S3 connections, the
+    /// load balancer's count.
+    Connections,
+    /// DNS (Turso, the Cloudflare zone, the system resolver), reverse DNS, and per node a ping, a TCP
+    /// connect, /health and the admin port; every probe timed.
+    Net {
+        /// Only this node (no block names, no endpoints).
+        #[arg(long)]
+        node: Option<String>,
+        #[arg(long)]
+        no_ping: bool,
+        #[arg(long)]
+        no_dns: bool,
+    },
+    /// Upload and download throughput through each block's endpoint (and with --nodes each node).
+    Speed {
+        /// Bytes per object, e.g. 8MB.
+        #[arg(long, default_value = "8MB")]
+        size: String,
+        #[arg(long, default_value_t = 3)]
+        count: u32,
+        #[arg(long)]
+        block: Option<String>,
+        /// The bucket (default: the dev test bucket, else azlin-selftest-<block>).
+        #[arg(long)]
+        bucket: Option<String>,
+        #[arg(long)]
+        nodes: bool,
+    },
+    /// A test object end to end: put, head, get and blake3, list, delete, gone; every step timed.
+    Selftest {
+        #[arg(long, default_value = "1MB")]
+        size: String,
+        #[arg(long)]
+        block: Option<String>,
+        /// The bucket (default: the dev test bucket, else azlin-selftest-<block>).
+        #[arg(long)]
+        bucket: Option<String>,
+        /// Also read the object through every node of the block.
+        #[arg(long)]
+        nodes: bool,
+    },
     /// Content reports (DSA): list the open ones, decide one.
     Reports {
         #[command(subcommand)]
@@ -308,9 +375,23 @@ pub enum SecretsCmd {
     /// A new value for what ctl mints itself (token-master); provider keys rotate at the provider.
     Rotate {
         name: String,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     AddRecipient {
         pubkey: String,
+    },
+    /// The presence and age of every secret ctl rotates or renews (never a value).
+    Status,
+    /// The blind-RSA issuer keys of every tier for a year, added to the token server's set.
+    IssuerKeys {
+        /// The year (default: this year).
+        #[arg(long)]
+        year: Option<i64>,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -368,6 +449,8 @@ pub enum TrialCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum VoucherCmd {
+    /// The issued vouchers (hashes, never a code) and how many were redeemed.
+    List,
     Issue {
         #[arg(long)]
         tier: Option<String>,
@@ -409,9 +492,14 @@ pub enum RolloutCmd {
     Halt {
         #[arg(long, default_value = "operator halt")]
         reason: String,
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Lift the halt.
-    Resume,
+    Resume {
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Desired against running release per node, the halt flag, recent rollout actions.
     Status,
 }
@@ -420,6 +508,12 @@ pub enum RolloutCmd {
 pub enum IncidentCmd {
     /// One drive's recent lockdowns, restores, member changes, revocations and node events.
     Drive { id: String },
+    /// Every drive's lockdowns, revocations, restores and token reuse of the last days, and the
+    /// opt-in client error counts.
+    List {
+        #[arg(long, default_value_t = 7)]
+        days: i64,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -432,9 +526,15 @@ pub enum LinkCmd {
         /// The content report this acts on, if any.
         #[arg(long)]
         report: Option<i64>,
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Lift the block(s) on a link.
-    Unblock { link_id: String },
+    Unblock {
+        link_id: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Every block, newest first.
     List,
 }
@@ -447,15 +547,19 @@ pub enum OverflowCmd {
         name: String,
         #[arg(long, default_value = "2+1")]
         layout: String,
-        /// The external S3 endpoint (B2: https://s3.eu-central-003.backblazeb2.com).
+        /// The external S3 endpoint (B2: https://s3.eu-central-003.backblazeb2.com); default: the
+        /// secrets repo's <env>/backblaze.endpoint.
         #[arg(long)]
-        endpoint: String,
+        endpoint: Option<String>,
+        /// Default: <env>/backblaze.bucket.
         #[arg(long)]
-        bucket: String,
+        bucket: Option<String>,
+        /// Default: <env>/backblaze.key_id.
         #[arg(long)]
-        access_key: String,
+        access_key: Option<String>,
+        /// Default: <env>/backblaze.application_key (keeps the secret off the command line).
         #[arg(long)]
-        secret_key: String,
+        secret_key: Option<String>,
         #[arg(long, default_value = "cx32")]
         server_type: String,
         #[arg(long, default_value = "fsn1")]
@@ -479,12 +583,31 @@ pub enum OverflowCmd {
 pub enum ReportsCmd {
     /// All reports, newest first.
     All,
+    /// One report, the public link it names and the blocks on that link.
+    Show { id: i64 },
+    /// Record a notice received by mail (the report form's stand-in) as an open report.
+    Add {
+        /// The reported link's URL.
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        reason: String,
+        /// csam | copyright | other.
+        #[arg(long, default_value = "other")]
+        category: String,
+        #[arg(long)]
+        reporter_name: Option<String>,
+        #[arg(long)]
+        reporter_email: Option<String>,
+    },
     /// Decide a report: `--block` blocks the reported link (Art. 16-17).
     Decide {
         id: i64,
         decision: String,
         #[arg(long)]
         block: bool,
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -561,9 +684,18 @@ pub enum DiskCmd {
     /// The node's disks: fill, failed, evacuating, evacuations and the last rebalance.
     Status { node: String },
     /// Move every piece off a disk so it can be pulled (progress in `disk status`).
-    Evacuate { node: String, disk: String },
+    Evacuate {
+        node: String,
+        disk: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Spread the pieces over the disks evenly (after adding a disk).
-    Rebalance { node: String },
+    Rebalance {
+        node: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Pick up disks that appeared since boot (`azlin-data*` labels; init mounts them).
     Rescan { node: String },
 }
@@ -1022,11 +1154,20 @@ pub enum BuildCmd {
         cves: bool,
         #[arg(long)]
         all: bool,
-        #[arg(long)]
-        json: bool,
     },
     /// Download and verify a kernel release and rewrite the pin everywhere (the daily job's PR).
     BumpKernel { version: Option<String> },
+}
+
+/// `node list`: a node's row and what its heartbeat says.
+#[derive(serde::Serialize)]
+struct NodeListRow {
+    #[serde(flatten)]
+    node: azlin_proto::control::Node,
+    release: Option<String>,
+    ready: bool,
+    reported_at: Option<i64>,
+    heartbeat_age_secs: Option<i64>,
 }
 
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
@@ -1034,8 +1175,82 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let args: Vec<String> = args.into_iter().skip_while(|a| a == "ctl").collect();
     let mut argv = vec!["azctl".to_string()];
     argv.extend(args);
-    let cli = Cli::parse_from(argv);
-    run(cli.cmd, cli.env, cli.yes).await
+    // known before the parse, so arguments that do not parse answer with a document too
+    out::set_json(argv.iter().any(|a| a == "--json"));
+    let matches = match Cli::command().try_get_matches_from(argv) {
+        Ok(m) => m,
+        Err(e) => {
+            use clap::error::ErrorKind;
+            let shown = matches!(
+                e.kind(),
+                ErrorKind::DisplayHelp
+                    | ErrorKind::DisplayVersion
+                    | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            );
+            if out::json() && !shown {
+                out::print_error(&out::err(out::USAGE, e.to_string().trim().to_string()));
+                return Ok(2);
+            }
+            e.exit()
+        }
+    };
+    out::set_command(&command_path(&matches));
+    let cli = Cli::from_arg_matches(&matches)?;
+    out::set_json(cli.json);
+    if let Some(e) = &cli.env {
+        out::set_env(e);
+    }
+    match run(cli.cmd, cli.env, cli.yes).await {
+        Ok(code) => {
+            if out::json() && !out::emitted() {
+                out::emit(&json!({ "exit": code }), |_| String::new())?;
+            }
+            Ok(code)
+        }
+        Err(e) if out::json() => {
+            out::print_error(&e);
+            Ok(if out::kind_of(&e) == out::USAGE { 2 } else { 1 })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The subcommand path of a parse (`rollout status`), for the envelope.
+fn command_path(m: &clap::ArgMatches) -> String {
+    let mut parts = Vec::new();
+    let mut cur = m;
+    while let Some((name, sub)) = cur.subcommand() {
+        parts.push(name.to_string());
+        cur = sub;
+    }
+    parts.join(" ")
+}
+
+/// A command that prints a secret for a person has no document: secrets never go into one.
+fn no_secret_documents(what: &str) -> anyhow::Result<()> {
+    if out::json() {
+        return Err(out::err(
+            out::REFUSED,
+            format!("{what} prints a secret and has no --json document"),
+        ));
+    }
+    Ok(())
+}
+
+/// A finished action whose text is one line.
+fn done(action: &str, summary: impl Into<String>, result: serde_json::Value) -> Action {
+    let mut a = Action::new(action, false, summary);
+    a.finish(result);
+    a
+}
+
+/// The text of an action: its plan, or `line` once it ran.
+fn action_text(a: &Action, line: impl FnOnce(&Action) -> String) -> String {
+    if a.dry_run {
+        a.text()
+    } else {
+        line(a)
+    }
 }
 
 /// Live commands that change something ask once more (§7.13: the default environment is trial).
@@ -1047,6 +1262,14 @@ fn live_guard(env: &str, yes: bool) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// [`live_guard`], except for a plan: a dry run changes nothing and never asks.
+fn live_guard_unless(dry_run: bool, env: &str, yes: bool) -> anyhow::Result<()> {
+    if dry_run {
+        return Ok(());
+    }
+    live_guard(env, yes)
 }
 
 /// Suite outcomes go to `rollout_log` (`azctl trial report` counts them, §7.13); best effort.
@@ -1076,22 +1299,41 @@ fn env_of(cfg: &CtlConfig, env: &Option<String>) -> String {
     env.clone().unwrap_or_else(|| cfg.env.clone())
 }
 
+/// A finding (the command ran, something is not right) exits 1 with its document.
+fn finding(ok: bool) -> i32 {
+    if ok {
+        0
+    } else {
+        1
+    }
+}
+
 async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
     let cfg = CtlConfig::load()?;
+    out::set_env(&match &cmd {
+        Cmd::Dev { .. } => dev::DEV_ENV.to_string(),
+        _ => env_of(&cfg, &env),
+    });
     match cmd {
         Cmd::Init { non_interactive } => {
             config::init_interactive(env, non_interactive).await?;
         }
         Cmd::Config { cmd } => match cmd {
             ConfigCmd::Show => {
-                println!("{}", toml::to_string_pretty(&cfg)?);
-                println!("# keychain: {}", keychain::describe());
+                let e = env_of(&cfg, &env);
+                let text = format!(
+                    "{}\n# keychain: {}\n",
+                    toml::to_string_pretty(&cfg)?,
+                    keychain::describe()
+                );
+                out::emit(&config::config_doc(&cfg, &e), |_| text)?;
             }
             ConfigCmd::Set { key, value } => {
                 let mut c = cfg;
                 c.set(&key, &value)?;
                 c.save()?;
-                println!("set {key}");
+                let a = done("config set", format!("set {key}"), json!({ "key": key }));
+                out::emit(&a, |_| format!("set {key}\n"))?;
             }
         },
         Cmd::Schema {
@@ -1101,10 +1343,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let ctl = ctl_for(&cfg, &e)?;
             let n = ctl.apply_schema().await?;
             let m = ctl.apply_migrations().await?;
-            println!(
-                "applied {n} statements ({m} column additions) to {} ({e})",
-                ctl.url
+            let a = done(
+                "schema apply",
+                format!(
+                    "applied {n} statements ({m} column additions) to {} ({e})",
+                    ctl.url
+                ),
+                json!({"statements": n, "column_additions": m, "url": ctl.url}),
             );
+            out::emit(&a, |a| format!("{}\n", a.summary))?;
         }
         Cmd::Block { cmd } => {
             let e = env_of(&cfg, &env);
@@ -1128,24 +1375,39 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let (b, _) = ctl.block_create(&name, &endpoint, k, m, &backend).await?;
                     let master = ctl.token_master()?;
                     let epochs = ctl.block_secrets_rotate(&b, &master).await?;
-                    println!(
-                        "block {} id {} layout {k}+{m} endpoint {} secrets {:?}",
-                        b.name, b.id, b.endpoint, epochs
+                    let a = done(
+                        "block create",
+                        format!(
+                            "block {} id {} layout {k}+{m} endpoint {} secrets {:?}",
+                            b.name, b.id, b.endpoint, epochs
+                        ),
+                        json!({"id": b.id, "name": b.name, "epochs": epochs}),
                     );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 BlockCmd::List => {
-                    for b in ctl.blocks().await? {
-                        println!(
-                            "{:<6} id {:<3} {}+{} {:<10} {}",
-                            b.name, b.id, b.k, b.m, b.backend, b.endpoint
-                        );
-                    }
+                    let blocks = ctl.blocks().await?;
+                    out::emit(&json!({ "blocks": blocks }), |_| {
+                        let mut t = String::new();
+                        for b in &blocks {
+                            t.push_str(&format!(
+                                "{:<6} id {:<3} {}+{} {:<10} {}\n",
+                                b.name, b.id, b.k, b.m, b.backend, b.endpoint
+                            ));
+                        }
+                        t
+                    })?;
                 }
                 BlockCmd::SecretRotate { block } => {
                     let b = ctl.block_by_name(&block).await?;
                     let master = ctl.token_master()?;
                     let epochs = ctl.block_secrets_rotate(&b, &master).await?;
-                    println!("sealed epochs {epochs:?} for {}", b.name);
+                    let a = done(
+                        "block secret-rotate",
+                        format!("sealed epochs {epochs:?} for {}", b.name),
+                        json!({"block": b.name, "epochs": epochs}),
+                    );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 BlockCmd::RemoteSet {
                     block,
@@ -1169,9 +1431,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     ] {
                         ctl.node_config_set(&format!("{p}{k}"), &v).await?;
                     }
-                    println!(
-                        "remote backend of {block} set (the nodes pick it up on their next poll)"
+                    let a = done(
+                        "block remote-set",
+                        format!(
+                            "remote backend of {block} set (the nodes pick it up on their next poll)"
+                        ),
+                        json!({ "block": block }),
                     );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 BlockCmd::Order {
                     server_type,
@@ -1181,21 +1448,50 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     ssh_key,
                     dry_run,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    let ids = providers::block_order(
+                    let mut a = providers::block_order_plan(
                         &api,
                         &server_type,
                         &locations,
                         count,
                         uplink_10g,
-                        ssh_key.as_deref(),
-                        yes,
+                        dry_run,
                     )
                     .await?;
-                    ctl.rollout_log("ctl", "block-order", Some(&ids.join(",")))
+                    if !dry_run {
+                        let tx = providers::block_order_tx(
+                            &api,
+                            &server_type,
+                            &locations,
+                            count,
+                            uplink_10g,
+                            ssh_key.as_deref(),
+                            yes,
+                        )
                         .await?;
-                    println!("transactions: {}", ids.join(", "));
+                        let ids: Vec<String> = tx.iter().map(|(id, _)| id.clone()).collect();
+                        ctl.rollout_log("ctl", "block-order", Some(&ids.join(",")))
+                            .await?;
+                        a.finish(json!({
+                            "transactions": tx.iter().map(|(id, status)| json!({"id": id, "status": status})).collect::<Vec<_>>(),
+                        }));
+                    }
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!(
+                                "transactions: {}\n",
+                                a.result["transactions"]
+                                    .as_array()
+                                    .map(|t| t
+                                        .iter()
+                                        .filter_map(|x| x["id"].as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", "))
+                                    .unwrap_or_default()
+                            )
+                        })
+                    })?;
                 }
             }
         }
@@ -1211,7 +1507,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     public_url,
                     ipv4,
                     ipv6,
-                    out,
+                    out: out_path,
                     control_url,
                     data_dir,
                     token,
@@ -1241,9 +1537,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         sites::node_set_site(&ctl, &name, site.as_deref(), target.as_deref())
                             .await?;
                     }
-                    let path = out.unwrap_or_else(|| format!("node-{name}.toml"));
+                    let path = out_path.unwrap_or_else(|| format!("node-{name}.toml"));
                     std::fs::write(&path, toml.to_toml())?;
-                    println!("node {} id {} slot {} -> {path} (keep it secret: it holds the seed and the Turso token)", node.name, node.id, node.slot);
+                    let a = done(
+                        "node add",
+                        format!("node {} id {} slot {} -> {path} (keep it secret: it holds the seed and the Turso token)", node.name, node.id, node.slot),
+                        json!({"id": node.id, "name": node.name, "slot": node.slot, "node_toml": path}),
+                    );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 NodeCmd::Provision {
                     server,
@@ -1261,9 +1562,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     target,
                     dry_run,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    fleet::provision(
+                    let a = fleet::provision(
                         &cfg,
                         &e,
                         &ctl,
@@ -1287,6 +1588,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         },
                     )
                     .await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 NodeCmd::Move {
                     node,
@@ -1304,7 +1606,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     cancel_old,
                     dry_run,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     let ops = ops::Ops::new(cfg.clone(), e.clone())?;
                     sites::node_move(
@@ -1334,18 +1636,23 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 NodeCmd::SetSite { node, site, target } => {
                     sites::node_set_site(&ctl, &node, site.as_deref(), target.as_deref()).await?;
-                    println!(
-                        "{node}: site {} target {}",
-                        site.unwrap_or_else(|| "(unchanged)".into()),
-                        target.unwrap_or_else(|| "(unchanged)".into())
+                    let a = done(
+                        "node set-site",
+                        format!(
+                            "{node}: site {} target {}",
+                            site.clone().unwrap_or_else(|| "(unchanged)".into()),
+                            target.clone().unwrap_or_else(|| "(unchanged)".into())
+                        ),
+                        json!({"node": node, "site": site, "target": target}),
                     );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 NodeCmd::Reset {
                     node,
                     hard,
                     dry_run,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     fleet::reset(&ctl, &api, &node, hard, yes).await?;
                 }
@@ -1354,7 +1661,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     ssh_key,
                     dry_run,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     fleet::rescue(&ctl, &api, &node, ssh_key.as_deref(), yes).await?;
                 }
@@ -1364,7 +1671,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     cancel_old,
                     dry_run,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     fleet::replace(
                         &cfg,
@@ -1381,21 +1688,42 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 NodeCmd::List => {
                     let statuses = ctl.statuses().await?;
-                    for n in ctl.nodes(None).await? {
-                        let st = statuses.iter().find(|s| s.node_id == n.id);
-                        println!(
-                            "{:<4} id {:<3} block {:<3} slot {} {:<22} {:<28} release {:<8} ready {} seen {}",
-                            n.name,
-                            n.id,
-                            n.block_id,
-                            n.slot,
-                            n.cluster_addr,
-                            n.public_url,
-                            st.and_then(|s| s.release.clone()).unwrap_or("-".into()),
-                            st.map(|s| s.ready).unwrap_or(false),
-                            st.and_then(|s| s.reported_at).map(|t| azinit::util::human_secs(azinit::util::now() - t) + " ago").unwrap_or("never".into())
-                        );
-                    }
+                    let t = azinit::util::now();
+                    let nodes: Vec<NodeListRow> = ctl
+                        .nodes(None)
+                        .await?
+                        .into_iter()
+                        .map(|n| {
+                            let st = statuses.iter().find(|s| s.node_id == n.id);
+                            NodeListRow {
+                                release: st.and_then(|s| s.release.clone()),
+                                ready: st.map(|s| s.ready).unwrap_or(false),
+                                reported_at: st.and_then(|s| s.reported_at),
+                                heartbeat_age_secs: st.and_then(|s| s.reported_at).map(|r| t - r),
+                                node: n,
+                            }
+                        })
+                        .collect();
+                    out::emit(&json!({ "nodes": nodes }), |_| {
+                        let mut out = String::new();
+                        for r in &nodes {
+                            out.push_str(&format!(
+                                "{:<4} id {:<3} block {:<3} slot {} {:<22} {:<28} release {:<8} ready {} seen {}\n",
+                                r.node.name,
+                                r.node.id,
+                                r.node.block_id,
+                                r.node.slot,
+                                r.node.cluster_addr,
+                                r.node.public_url,
+                                r.release.clone().unwrap_or("-".into()),
+                                r.ready,
+                                r.heartbeat_age_secs
+                                    .map(|a| azinit::util::human_secs(a) + " ago")
+                                    .unwrap_or("never".into())
+                            ));
+                        }
+                        out
+                    })?;
                 }
             }
         }
@@ -1426,31 +1754,41 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             retention_days,
                         )
                         .await?;
-                    println!(
-                        "bucket {} on block {} quota {} canary {}",
-                        bu.name,
-                        b.name,
-                        azinit::util::human_bytes(bu.quota_bytes as u64),
-                        bu.canary
+                    let a = done(
+                        "bucket create",
+                        format!(
+                            "bucket {} on block {} quota {} canary {}",
+                            bu.name,
+                            b.name,
+                            azinit::util::human_bytes(bu.quota_bytes as u64),
+                            bu.canary
+                        ),
+                        json!({"bucket": bu.name, "block": b.name}),
                     );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 BucketCmd::List { block } => {
                     let bid = match block {
                         Some(b) => Some(ctl.block_by_name(&b).await?.id),
                         None => None,
                     };
-                    for b in ctl.buckets(bid).await? {
-                        println!(
-                            "{:<30} block {:<3} quota {:<10} ro {} canary {} retention {}d{}",
-                            b.name,
-                            b.block_id,
-                            azinit::util::human_bytes(b.quota_bytes as u64),
-                            b.read_only,
-                            b.canary,
-                            b.retention_days,
-                            b.deleted_at.map(|_| " DELETED").unwrap_or("")
-                        );
-                    }
+                    let buckets = ctl.buckets(bid).await?;
+                    out::emit(&json!({ "buckets": buckets }), |_| {
+                        let mut t = String::new();
+                        for b in &buckets {
+                            t.push_str(&format!(
+                                "{:<30} block {:<3} quota {:<10} ro {} canary {} retention {}d{}\n",
+                                b.name,
+                                b.block_id,
+                                azinit::util::human_bytes(b.quota_bytes as u64),
+                                b.read_only,
+                                b.canary,
+                                b.retention_days,
+                                b.deleted_at.map(|_| " DELETED").unwrap_or("")
+                            ));
+                        }
+                        t
+                    })?;
                 }
                 BucketCmd::Set {
                     name,
@@ -1462,7 +1800,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let q = quota.map(|q| control::parse_size(&q)).transpose()?;
                     ctl.bucket_set(&name, read_only, canary, q, retention_days)
                         .await?;
-                    println!("updated {name}");
+                    let a = done("bucket set", format!("updated {name}"), json!({ "bucket": name }));
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 BucketCmd::Move { name, to, finish } => {
                     live_guard(&e, yes)?;
@@ -1476,7 +1815,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         return Ok(1);
                     }
                     ctl.bucket_delete(&name).await?;
-                    println!("bucket {name} marked deleted");
+                    let a = done(
+                        "bucket delete",
+                        format!("bucket {name} marked deleted"),
+                        json!({ "bucket": name }),
+                    );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
             }
         }
@@ -1494,7 +1838,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         .await?
                         .into_iter()
                         .find(|b| b.name == bucket)
-                        .ok_or_else(|| anyhow::anyhow!("no bucket {bucket}"))?;
+                        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no bucket {bucket}")))?;
                     let b = ctl
                         .blocks()
                         .await?
@@ -1502,15 +1846,20 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         .find(|b| b.id == bu.block_id)
                         .ok_or_else(|| anyhow::anyhow!("block gone"))?;
                     let p = azlin_proto::creds::Perms::parse(&perms)
-                        .ok_or_else(|| anyhow::anyhow!("perms rw|ro"))?;
+                        .ok_or_else(|| out::err(out::USAGE, "perms rw|ro"))?;
                     let secs = azlin_proto::time::parse_duration_secs(&expires)
-                        .ok_or_else(|| anyhow::anyhow!("bad duration"))?;
+                        .ok_or_else(|| out::err(out::USAGE, "bad duration"))?;
                     let (akid, secret) = ctl.key_create(&bu, &b, p, secs).await?;
-                    println!("access_key_id={akid}\nsecret_access_key={secret}\n(shown once; nodes accept it after their next poll)");
+                    // the one document that carries a secret: shown once, as the text does
+                    out::emit(
+                        &json!({"access_key_id": akid, "secret_access_key": secret}),
+                        |_| format!("access_key_id={akid}\nsecret_access_key={secret}\n(shown once; nodes accept it after their next poll)\n"),
+                    )?;
                 }
                 KeyCmd::Revoke { id } => {
                     ctl.key_revoke(&id).await?;
-                    println!("revoked {id}");
+                    let a = done("key revoke", format!("revoked {id}"), json!({ "id": id }));
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
             }
         }
@@ -1530,12 +1879,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     .await?
                     .into_iter()
                     .find(|b| b.name == bucket)
-                    .ok_or_else(|| anyhow::anyhow!("no bucket {bucket}"))?;
+                    .ok_or_else(|| out::err(out::NOT_FOUND, format!("no bucket {bucket}")))?;
                 (ctl, bu.block_id)
             };
             let master = ctl.token_master()?;
             let p = azlin_proto::creds::Perms::parse(&perms)
-                .ok_or_else(|| anyhow::anyhow!("perms rw|ro"))?;
+                .ok_or_else(|| out::err(out::USAGE, "perms rw|ro"))?;
             let c = ctl.issue_creds(
                 &master,
                 block_id as u32,
@@ -1544,12 +1893,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 p,
                 Some("ctl".into()),
             );
-            println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &serde_json::json!({"access_key_id": c.access_key_id, "secret_access_key": c.secret_access_key, "session_token": c.session_token, "expires_at": azlin_proto::time::rfc3339(c.expires_at)})
-                )?
-            );
+            let doc = json!({"access_key_id": c.access_key_id, "secret_access_key": c.secret_access_key, "session_token": c.session_token, "expires_at": azlin_proto::time::rfc3339(c.expires_at)});
+            let text = format!("{}\n", serde_json::to_string_pretty(&doc)?);
+            out::emit(&doc, |_| text)?;
         }
         Cmd::Dev { cmd } => match cmd {
             DevCmd::Up {
@@ -1579,9 +1925,23 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 .await?;
             }
             DevCmd::Down { wipe } => dev::down(wipe).await?,
-            DevCmd::Status => dev::status().await?,
-            DevCmd::Logs { node, lines } => dev::logs(node.as_deref(), lines)?,
-            DevCmd::Node { action, name } => dev::node(&action, &name)?,
+            DevCmd::Status => {
+                let d = dev::status().await?;
+                out::emit(&d, dev::status_text)?;
+            }
+            DevCmd::Logs { node, lines } => {
+                let d = dev::logs(node.as_deref(), lines)?;
+                out::emit(&d, dev::logs_text)?;
+            }
+            DevCmd::Node { action, name } => {
+                dev::node(&action, &name)?;
+                let a = done(
+                    "dev node",
+                    format!("{name}: {action}"),
+                    json!({"node": name, "action": action}),
+                );
+                out::emit(&a, |a| format!("{}\n", a.summary))?;
+            }
         },
         Cmd::Test { cmd } => match cmd {
             TestCmd::E2e {
@@ -1912,7 +2272,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     m,
                     verbose,
                 };
-                println!(
+                say!(
                     "== sim: {} seeds from {}, {}+{}, {} clients x {} ops",
                     seeds, start_seed, k, m, clients, ops
                 );
@@ -1932,17 +2292,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             target,
         } => match cmd {
             Some(BuildCmd::Fetch { only, sync }) => build::fetch(only.as_deref(), sync).await?,
-            Some(BuildCmd::CheckInputs {
-                kernel,
-                cves,
-                all,
-                json,
-            }) => {
+            Some(BuildCmd::CheckInputs { kernel, cves, all }) => {
                 return inputs::check(inputs::CheckOpts {
                     kernel,
                     cves,
                     all,
-                    json,
+                    json: out::json(),
                 })
                 .await;
             }
@@ -1961,14 +2316,26 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 .await?
             }
         },
-        Cmd::Revoke { drive, member } => {
+        Cmd::Revoke {
+            drive,
+            member,
+            dry_run,
+        } => {
             let e = env_of(&cfg, &env);
+            live_guard_unless(dry_run, &e, yes)?;
             let ctl = ctl_for(&cfg, &e)?;
-            ctl.revoke(&drive, member.as_deref()).await?;
-            println!(
-                "revoked {drive}{}",
-                member.map(|m| format!(" member {m}")).unwrap_or_default()
-            );
+            let a = incident::revoke(&ctl, &drive, member.as_deref(), dry_run).await?;
+            out::emit(&a, |a| {
+                action_text(a, |_| {
+                    format!(
+                        "revoked {drive}{}\n",
+                        member
+                            .as_ref()
+                            .map(|m| format!(" member {m}"))
+                            .unwrap_or_default()
+                    )
+                })
+            })?;
         }
         Cmd::Secrets { cmd } => {
             let e = env_of(&cfg, &env);
@@ -1976,20 +2343,41 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             match cmd {
                 SecretsCmd::Init { local } => secrets::init(&mut cfg2, local)?,
                 SecretsCmd::Edit { file } => secrets::edit(&cfg, &file)?,
-                SecretsCmd::Get { path } => println!("{}", secrets::get(&cfg, &path)?),
+                SecretsCmd::Get { path } => {
+                    no_secret_documents("secrets get")?;
+                    println!("{}", secrets::get(&cfg, &path)?)
+                }
                 SecretsCmd::Set { path, value } => {
                     secrets::set(&cfg, &path, &value)?;
-                    println!("set {path}");
+                    let a = done("secrets set", format!("set {path}"), json!({ "path": path }));
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
-                SecretsCmd::List => secrets::list(&cfg)?,
+                SecretsCmd::List => {
+                    let d = secrets::list_doc(&cfg)?;
+                    out::emit(&d, secrets::list_text)?;
+                }
+                SecretsCmd::Status => {
+                    let d = secrets::status_doc(&cfg, &e).await?;
+                    out::emit(&d, secrets::status_text)?;
+                }
                 SecretsCmd::Push { what, dry_run } => {
                     anyhow::ensure!(what == "token-server", "only `push token-server` exists");
-                    live_guard(&e, yes)?;
+                    live_guard_unless(dry_run, &e, yes)?;
                     secrets::push_token_server(&cfg, &e, dry_run)?;
                 }
-                SecretsCmd::Rotate { name } => {
-                    live_guard(&e, yes)?;
-                    secrets::rotate(&cfg, &e, &name, yes).await?;
+                SecretsCmd::Rotate { name, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = secrets::rotate(&cfg, &e, &name, yes, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| format!("{}: done\n", a.summary))
+                    })?;
+                }
+                SecretsCmd::IssuerKeys { year, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = secrets::issuer_keys(&cfg, &e, year, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| format!("{}: done\n", a.summary))
+                    })?;
                 }
                 SecretsCmd::AddRecipient { pubkey } => secrets::add_recipient(&cfg, &pubkey)?,
             }
@@ -2000,7 +2388,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             match cmd {
                 HetznerCmd::Status { dry_run } => {
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    print!("{}", providers::status(&api, &ctl).await?);
+                    let d = providers::status_doc(&api, &ctl).await?;
+                    out::emit(&d, providers::status_text)?;
                 }
             }
         }
@@ -2009,18 +2398,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 LbCmd::Sync { dry_run } => {
-                    live_guard(&e, yes)?;
+                    live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    let plan = providers::lb_sync(&api, &ctl, yes).await?;
-                    for c in &plan.creates {
-                        println!("created {c}");
-                    }
-                    for u in &plan.updates {
-                        println!("updated {u}");
-                    }
-                    for d in &plan.deletes {
-                        println!("deleted {d}");
-                    }
+                    let plan = providers::lb_sync(&api, &ctl, yes || dry_run).await?;
                     if !dry_run {
                         ctl.rollout_log(
                             "ctl",
@@ -2034,7 +2414,45 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         )
                         .await?;
                     }
-                    println!("in sync");
+                    let mut a = Action::new(
+                        "lb sync",
+                        dry_run,
+                        format!(
+                            "Make Cloudflare match Turso: {} creates, {} updates, {} deletes",
+                            plan.creates.len(),
+                            plan.updates.len(),
+                            plan.deletes.len()
+                        ),
+                    );
+                    a.destructive = !plan.deletes.is_empty();
+                    for c in &plan.creates {
+                        a.steps.push(format!("create {c}"));
+                    }
+                    for u in &plan.updates {
+                        a.steps.push(format!("update {u}"));
+                    }
+                    for d in &plan.deletes {
+                        a.steps.push(format!("delete {d}"));
+                    }
+                    a.finish(json!({"creates": plan.creates, "updates": plan.updates, "deletes": plan.deletes}));
+                    out::emit(&a, |a| {
+                        let mut t = String::new();
+                        for c in &plan.creates {
+                            t.push_str(&format!("created {c}\n"));
+                        }
+                        for u in &plan.updates {
+                            t.push_str(&format!("updated {u}\n"));
+                        }
+                        for d in &plan.deletes {
+                            t.push_str(&format!("deleted {d}\n"));
+                        }
+                        if a.dry_run {
+                            t.push_str("(dry run: nothing was changed)\n");
+                        } else {
+                            t.push_str("in sync\n");
+                        }
+                        t
+                    })?;
                 }
             }
         }
@@ -2043,10 +2461,29 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 DnsCmd::Rdns { dry_run } => {
-                    live_guard(&e, yes)?;
+                    live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    let n = providers::rdns(&api, &ctl).await?;
-                    println!("{n} PTR records set");
+                    let records = providers::rdns_records(&api, &ctl).await?;
+                    let mut a = Action::new(
+                        "dns rdns",
+                        dry_run,
+                        format!("Set {} PTR records at Hetzner", records.len()),
+                    );
+                    for (ip, ptr) in &records {
+                        a.steps.push(format!("PTR {ip} -> {ptr}"));
+                    }
+                    a.details = json!({
+                        "records": records.iter().map(|(ip, ptr)| json!({"ip": ip, "ptr": ptr})).collect::<Vec<_>>(),
+                    });
+                    if !dry_run {
+                        let n = providers::rdns(&api, &ctl).await?;
+                        a.finish(json!({ "set": n }));
+                    }
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!("{} PTR records set\n", a.result["set"].as_u64().unwrap_or(0))
+                        })
+                    })?;
                 }
             }
         }
@@ -2056,14 +2493,19 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 ReleaseCmd::Prepare { tag } => release::prepare(&tag, yes)?,
                 ReleaseCmd::Sign { offline, dev } => {
                     let kid = release::sign(&cfg, &e, offline, dev)?;
-                    println!("signed with key {kid}");
+                    let a = done(
+                        "release sign",
+                        format!("signed with key {kid}"),
+                        json!({ "key_id": kid }),
+                    );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
                 ReleaseCmd::Publish {
                     tag,
                     dry_run,
                     offline,
                 } => {
-                    live_guard(&e, yes)?;
+                    live_guard_unless(dry_run, &e, yes)?;
                     let ctl = ctl_for(&cfg, &e)?;
                     release::publish(
                         &cfg,
@@ -2080,6 +2522,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     .await?;
                 }
                 ReleaseCmd::Keygen => {
+                    no_secret_documents("release keygen")?;
                     let mut seed = [0u8; 32];
                     azlin_proto::random_bytes(&mut seed);
                     let key = ed25519_dalek::SigningKey::from_bytes(&seed);
@@ -2093,7 +2536,6 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Rollout { cmd } => {
             let e = env_of(&cfg, &env);
-            live_guard(&e, yes)?;
             let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 RolloutCmd::Start {
@@ -2104,7 +2546,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     soak_secs,
                     no_wait,
                 } => {
-                    release::rollout(
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = release::rollout(
                         &ctl,
                         &version,
                         block.as_deref(),
@@ -2112,17 +2555,33 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         yes,
                         (!no_wait).then_some((wait_secs, soak_secs)),
                     )
-                    .await?
+                    .await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            if a.result["complete"].as_bool().unwrap_or(false) {
+                                format!("rollout of {version} complete\n")
+                            } else {
+                                String::new()
+                            }
+                        })
+                    })?;
                 }
-                RolloutCmd::Halt { reason } => {
-                    release::halt(&ctl, &reason).await?;
-                    println!("rollouts halted: {reason}");
+                RolloutCmd::Halt { reason, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = release::halt_action(&ctl, &reason, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |_| format!("rollouts halted: {reason}\n"))
+                    })?;
                 }
-                RolloutCmd::Resume => {
-                    release::resume(&ctl).await?;
-                    println!("rollouts resumed");
+                RolloutCmd::Resume { dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = release::resume_action(&ctl, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, |_| "rollouts resumed\n".into()))?;
                 }
-                RolloutCmd::Status => print!("{}", release::status_text(&ctl).await?),
+                RolloutCmd::Status => {
+                    let d = release::status_doc(&ctl).await?;
+                    out::emit(&d, release::status_text)?;
+                }
             }
         }
         Cmd::Rollback {
@@ -2131,15 +2590,23 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             dry_run,
         } => {
             let e = env_of(&cfg, &env);
-            live_guard(&e, yes)?;
+            live_guard_unless(dry_run, &e, yes)?;
             let ctl = ctl_for(&cfg, &e)?;
-            release::rollback(&ctl, &version, block.as_deref(), dry_run, yes).await?;
+            let a = release::rollback(&ctl, &version, block.as_deref(), dry_run, yes).await?;
+            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
         }
         Cmd::Incident { cmd } => {
             let e = env_of(&cfg, &env);
             let ctl = ctl_for(&cfg, &e)?;
             match cmd {
-                IncidentCmd::Drive { id } => print!("{}", incident::drive_text(&ctl, &id).await?),
+                IncidentCmd::Drive { id } => {
+                    let d = incident::drive_doc(&ctl, &id).await?;
+                    out::emit(&d, incident::drive_text)?;
+                }
+                IncidentCmd::List { days } => {
+                    let d = incident::list_doc(&ctl, days).await?;
+                    out::emit(&d, incident::list_text)?;
+                }
             }
         }
         Cmd::Link { cmd } => {
@@ -2150,23 +2617,40 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     link_id,
                     reason,
                     report,
+                    dry_run,
                 } => {
-                    live_guard(&e, yes)?;
-                    if !config::confirm(
-                        &format!("block public link {link_id} for every node?"),
-                        yes,
-                    )? {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    if !dry_run
+                        && !config::confirm(
+                            &format!("block public link {link_id} for every node?"),
+                            yes,
+                        )?
+                    {
                         return Ok(1);
                     }
-                    incident::link_block(&ctl, &link_id, &reason, report).await?;
-                    println!("link {link_id} blocked (nodes refuse it on their next poll)");
+                    let a = incident::link_block(&ctl, &link_id, &reason, report, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |_| {
+                            format!("link {link_id} blocked (nodes refuse it on their next poll)\n")
+                        })
+                    })?;
                 }
-                LinkCmd::Unblock { link_id } => {
-                    live_guard(&e, yes)?;
-                    let n = incident::link_unblock(&ctl, &link_id).await?;
-                    println!("{n} block(s) on {link_id} lifted");
+                LinkCmd::Unblock { link_id, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = incident::link_unblock(&ctl, &link_id, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!(
+                                "{} block(s) on {link_id} lifted\n",
+                                a.result["lifted"].as_i64().unwrap_or(0)
+                            )
+                        })
+                    })?;
                 }
-                LinkCmd::List => print!("{}", incident::link_blocks_text(&ctl).await?),
+                LinkCmd::List => {
+                    let d = incident::link_blocks_doc(&ctl).await?;
+                    out::emit(&d, incident::link_blocks_text)?;
+                }
             }
         }
         Cmd::Overflow { cmd } => {
@@ -2184,8 +2668,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     location,
                     dry_run,
                 } => {
-                    live_guard(&e, yes)?;
-                    overflow::up(
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = overflow::up(
                         &cfg,
                         &e,
                         &ctl,
@@ -2203,13 +2687,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         },
                     )
                     .await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 OverflowCmd::Drill {
                     block,
                     objects,
                     size,
                 } => {
-                    let ok = overflow::drill(
+                    let d = overflow::drill(
                         &ctl,
                         overflow::DrillOpts {
                             block,
@@ -2218,7 +2703,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         },
                     )
                     .await?;
-                    return Ok(if ok { 0 } else { 1 });
+                    out::emit(&d, overflow::drill_text)?;
+                    return Ok(finding(d.ok));
                 }
             }
         }
@@ -2239,12 +2725,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             };
             loop {
                 let rep = verify::run(&ctl, &o).await?;
-                print!("{}", verify::text(&rep));
-                let bad = !rep.wrong_bytes.is_empty()
-                    || !rep.unreadable.is_empty()
-                    || !rep.missing_from_bucket.is_empty();
-                if !repeat {
-                    return Ok(if bad { 1 } else { 0 });
+                if repeat {
+                    if out::json() {
+                        out::line(&rep)?;
+                    } else {
+                        print!("{}", verify::text(&rep));
+                    }
+                } else {
+                    out::emit(&rep, verify::text)?;
+                    return Ok(finding(rep.ok));
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             }
@@ -2253,13 +2742,20 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let e = env_of(&cfg, &env);
             let ctl = ctl_for(&cfg, &e)?;
             match cmd {
-                TrialCmd::Report => print!("{}", trial::report(&ctl).await?),
+                TrialCmd::Report => {
+                    let d = trial::report(&ctl).await?;
+                    out::emit(&d, trial::report_text)?;
+                }
             }
         }
         Cmd::Voucher { cmd } => {
             let e = env_of(&cfg, &env);
             let ctl = ctl_for(&cfg, &e)?;
             match cmd {
+                VoucherCmd::List => {
+                    let d = voucher::list(&ctl).await?;
+                    out::emit(&d, voucher::list_text)?;
+                }
                 VoucherCmd::Issue {
                     tier,
                     months,
@@ -2281,13 +2777,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         },
                     )
                     .await?;
-                    println!("{} voucher(s) issued (shown once):", r.codes.len());
-                    for c in &r.codes {
-                        println!("  {c}");
-                    }
-                    if let Some(p) = r.pdf {
-                        println!("PDF: {p}");
-                    }
+                    // the vouchers' one showing: the codes are what the command is for
+                    out::emit(&json!({"codes": r.codes, "pdf": r.pdf}), |_| {
+                        let mut t = format!("{} voucher(s) issued (shown once):\n", r.codes.len());
+                        for c in &r.codes {
+                            t.push_str(&format!("  {c}\n"));
+                        }
+                        if let Some(p) = &r.pdf {
+                            t.push_str(&format!("PDF: {p}\n"));
+                        }
+                        t
+                    })?;
                 }
             }
         }
@@ -2298,6 +2798,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             dev: use_dev,
             public_pem,
         } => {
+            no_secret_documents("jwt")?;
             let e = if use_dev {
                 dev::DEV_ENV.to_string()
             } else {
@@ -2321,7 +2822,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Status { block } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
-            print!("{}", ops.status_text(block.as_deref()).await?);
+            let d = ops.status_report(block.as_deref()).await?;
+            out::emit(&d, ops::status_text)?;
         }
         Cmd::Logs {
             follow,
@@ -2331,16 +2833,25 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             raw,
         } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
-            ops.logs(follow, node.as_deref(), level.as_deref(), &since, raw)
-                .await?;
+            if follow {
+                ops.logs_follow(node.as_deref(), level.as_deref(), &since)
+                    .await?;
+            } else {
+                let d = ops
+                    .logs_doc(node.as_deref(), level.as_deref(), &since, raw)
+                    .await?;
+                out::emit(&d, ops::logs_text)?;
+            }
         }
         Cmd::Report { discord } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
-            print!("{}", ops.report(discord).await?);
+            let d = ops.report(discord).await?;
+            out::emit(&d, ops::report_text)?;
         }
         Cmd::Disks => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
-            print!("{}", ops.disks_text().await?);
+            let d = ops.disks_doc().await?;
+            out::emit(&d, ops::disks_text)?;
         }
         Cmd::Site { cmd } => {
             let e = env_of(&cfg, &env);
@@ -2364,33 +2875,38 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         notes.as_deref(),
                     )
                     .await?;
-                    println!(
-                        "site {} ({}, {}) image {} weight {}",
+                    let text = format!(
+                        "site {} ({}, {}) image {} weight {}\n",
                         s.name,
                         s.provider,
-                        s.location.unwrap_or_else(|| "-".into()),
+                        s.location.clone().unwrap_or_else(|| "-".into()),
                         s.target,
                         s.weight
                     );
+                    out::emit(&json!({ "site": s }), |_| text)?;
                 }
                 SiteCmd::List => {
                     let all = sites::sites(&ops.ctl).await?;
-                    if all.is_empty() {
-                        println!("no sites");
-                    }
-                    for s in all {
-                        println!(
-                            "{:<14} {:<13} {:<8} image {:<10} weight {:>4}  {}",
-                            s.name,
-                            s.provider,
-                            s.location.unwrap_or_else(|| "-".into()),
-                            s.target,
-                            s.weight,
-                            if s.draining { "DRAINING" } else { "placing" }
-                        );
-                    }
+                    out::emit(&json!({ "sites": all }), |_| {
+                        let mut t = String::new();
+                        if all.is_empty() {
+                            t.push_str("no sites\n");
+                        }
+                        for s in &all {
+                            t.push_str(&format!(
+                                "{:<14} {:<13} {:<8} image {:<10} weight {:>4}  {}\n",
+                                s.name,
+                                s.provider,
+                                s.location.clone().unwrap_or_else(|| "-".into()),
+                                s.target,
+                                s.weight,
+                                if s.draining { "DRAINING" } else { "placing" }
+                            ));
+                        }
+                        t
+                    })?;
                 }
-                SiteCmd::Status => print!("{}", sites::status_text(&ops).await?),
+                SiteCmd::Status => out::emit_text(&sites::status_text(&ops).await?)?,
                 SiteCmd::Set {
                     name,
                     weight,
@@ -2409,7 +2925,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         notes.as_deref(),
                     )
                     .await?;
-                    println!("site {} image {} weight {}", s.name, s.target, s.weight);
+                    let text = format!("site {} image {} weight {}\n", s.name, s.target, s.weight);
+                    out::emit(&json!({ "site": s }), |_| text)?;
                 }
                 SiteCmd::Prefer {
                     name,
@@ -2417,14 +2934,19 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     others,
                 } => {
                     live_guard(&e, yes)?;
-                    for s in sites::prefer(&ops.ctl, &name, weight, others).await? {
-                        println!(
-                            "{:<14} weight {:>4}{}",
-                            s.name,
-                            s.weight,
-                            if s.name == name { "  <- preferred" } else { "" }
-                        );
-                    }
+                    let all = sites::prefer(&ops.ctl, &name, weight, others).await?;
+                    out::emit(&json!({ "sites": all }), |_| {
+                        let mut t = String::new();
+                        for s in &all {
+                            t.push_str(&format!(
+                                "{:<14} weight {:>4}{}\n",
+                                s.name,
+                                s.weight,
+                                if s.name == name { "  <- preferred" } else { "" }
+                            ));
+                        }
+                        t
+                    })?;
                 }
                 SiteCmd::Drain {
                     name,
@@ -2436,7 +2958,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 SiteCmd::Undrain { name } => {
                     sites::set_draining(&ops.ctl, &name, false).await?;
-                    println!("site {name} takes new buckets again");
+                    let a = done(
+                        "site undrain",
+                        format!("site {name} takes new buckets again"),
+                        json!({ "site": name }),
+                    );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
             }
         }
@@ -2445,61 +2972,192 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let ops = ops::Ops::new(cfg.clone(), e.clone())?;
             match cmd {
                 DiskCmd::Status { node } => {
-                    print!("{}", sites::disk_status_text(&ops, &node).await?)
+                    let d = sites::disk_status_doc(&ops, &node).await?;
+                    out::emit(&d, sites::disk_status_text)?;
                 }
-                DiskCmd::Evacuate { node, disk } => {
-                    live_guard(&e, yes)?;
-                    sites::disk_evacuate(&ops, &node, &disk, yes).await?;
+                DiskCmd::Evacuate {
+                    node,
+                    disk,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = sites::disk_evacuate(&ops, &node, &disk, yes, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!("{}\n", a.result["reply"].as_str().unwrap_or("evacuating"))
+                        })
+                    })?;
                 }
-                DiskCmd::Rebalance { node } => sites::disk_rebalance(&ops, &node).await?,
+                DiskCmd::Rebalance { node, dry_run } => {
+                    let a = sites::disk_rebalance(&ops, &node, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!("{}\n", a.result["reply"].as_str().unwrap_or("rebalancing"))
+                        })
+                    })?;
+                }
                 DiskCmd::Rescan { node } => {
-                    sites::disk_rescan(&ops, &node).await?;
+                    let a = sites::disk_rescan(&ops, &node).await?;
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
             }
         }
         Cmd::Repair { block } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
-            print!("{}", ops.repair_text(&block).await?);
+            let d = ops.repair_doc(&block).await?;
+            out::emit(&d, ops::repair_text)?;
         }
         Cmd::Capacity => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
-            print!("{}", ops.capacity_text().await?);
+            let d = ops.capacity_doc().await?;
+            out::emit(&d, ops::capacity_text)?;
+        }
+        Cmd::Connections => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let d = connections::report(&ops).await?;
+            out::emit(&d, connections::text)?;
+        }
+        Cmd::Net {
+            node,
+            no_ping,
+            no_dns,
+        } => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let d = net::report(
+                &ops,
+                &net::NetOpts {
+                    node,
+                    no_ping,
+                    no_dns,
+                },
+            )
+            .await?;
+            out::emit(&d, net::text)?;
+            return Ok(finding(d.ok));
+        }
+        Cmd::Speed {
+            size,
+            count,
+            block,
+            bucket,
+            nodes,
+        } => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let d = speed::speed(
+                &ops,
+                &speed::SpeedOpts {
+                    size: control::parse_size(&size)?.max(1) as u64,
+                    count: count.max(1),
+                    block,
+                    bucket,
+                    nodes,
+                },
+            )
+            .await?;
+            out::emit(&d, speed::speed_text)?;
+            return Ok(finding(d.ok));
+        }
+        Cmd::Selftest {
+            size,
+            block,
+            bucket,
+            nodes,
+        } => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let d = speed::selftest(
+                &ops,
+                &speed::SelftestOpts {
+                    size: control::parse_size(&size)?.max(1) as u64,
+                    block,
+                    bucket,
+                    nodes,
+                },
+            )
+            .await?;
+            out::emit(&d, speed::selftest_text)?;
+            return Ok(finding(d.ok));
         }
         Cmd::Reports { cmd } => {
-            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let e = env_of(&cfg, &env);
+            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
             match cmd {
-                None => print!("{}", ops.reports_text(false).await?),
-                Some(ReportsCmd::All) => print!("{}", ops.reports_text(true).await?),
+                None => {
+                    let d = ops.reports_doc(false).await?;
+                    out::emit(&d, ops::reports_text)?;
+                }
+                Some(ReportsCmd::All) => {
+                    let d = ops.reports_doc(true).await?;
+                    out::emit(&d, ops::reports_text)?;
+                }
+                Some(ReportsCmd::Show { id }) => {
+                    let d = ops.report_show(id).await?;
+                    out::emit(&d, ops::report_show_text)?;
+                }
+                Some(ReportsCmd::Add {
+                    url,
+                    reason,
+                    category,
+                    reporter_name,
+                    reporter_email,
+                }) => {
+                    let a = ops
+                        .report_add(&ops::NewReport {
+                            url,
+                            reason,
+                            category,
+                            reporter_name,
+                            reporter_email,
+                            received_at: None,
+                        })
+                        .await?;
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
                 Some(ReportsCmd::Decide {
                     id,
                     decision,
                     block,
+                    dry_run,
                 }) => {
-                    if block && !config::confirm(&format!("block the link of report #{id}?"), yes)?
-                    {
-                        return Ok(1);
+                    if !dry_run {
+                        live_guard(&e, yes)?;
+                        if block
+                            && !config::confirm(&format!("block the link of report #{id}?"), yes)?
+                        {
+                            return Ok(1);
+                        }
                     }
-                    ops.report_decide(id, &decision, block).await?;
-                    println!("report #{id} decided");
+                    let a = ops.report_decide(id, &decision, block, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, |_| format!("report #{id} decided\n")))?;
                 }
             }
         }
         Cmd::Trace { request_id } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
-            print!("{}", ops.trace_text(&request_id).await?);
+            let d = ops.trace_doc(&request_id).await?;
+            out::emit(&d, ops::trace_text)?;
         }
         Cmd::Watch { dry_run, interval } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
             loop {
                 let o = ops.watch_once(dry_run).await?;
-                println!(
-                    "{}: {} open page(s), {} opened, {} cleared; status {}",
+                let doc = json!({
+                    "open": o.open,
+                    "opened": o.opened.iter().map(|(_, p)| json!({"key": p.key, "message": p.message})).collect::<Vec<_>>(),
+                    "resolved": o.resolved.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(),
+                    "status": o.status,
+                });
+                let text = format!(
+                    "{}: {} open page(s), {} opened, {} cleared; status {}\n",
                     azlin_proto::time::rfc3339(azinit::util::now()),
                     o.open.len() + o.opened.len(),
                     o.opened.len(),
                     o.resolved.len(),
                     o.status["status"]
                 );
+                match interval {
+                    Some(_) if out::json() => out::line(&doc)?,
+                    _ => out::emit(&doc, |_| text)?,
+                }
                 let Some(secs) = interval else { break };
                 tokio::time::sleep(std::time::Duration::from_secs(secs.max(5))).await;
             }
@@ -2508,7 +3166,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let e = env_of(&cfg, &env);
             let ctl = ctl_for(&cfg, &e)?;
             ctl.node_config_set(&key, &value).await?;
-            println!("node_config {key} = {value}");
+            let a = done(
+                "node-config",
+                format!("node_config {key} = {value}"),
+                json!({"key": key, "value": value}),
+            );
+            out::emit(&a, |a| format!("{}\n", a.summary))?;
         }
     }
     Ok(0)
@@ -2540,7 +3203,7 @@ async fn test_e2e(
     let t = dev_target(&d, "d_e2e")?;
     let want = |name: &str| only.is_empty() || only.iter().any(|o| o == name);
     let mut suites = Vec::new();
-    println!("== e2e against {} ({} nodes)", t.endpoint, t.nodes.len());
+    say!("== e2e against {} ({} nodes)", t.endpoint, t.nodes.len());
     if want("azdrive") {
         suites.push(testing::e2e::azdrive_profile(&t).await);
     }
@@ -2648,7 +3311,7 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
             .map(|s| s.name)
             .collect(),
     };
-    println!(
+    say!(
         "== chaos against {} ({} nodes, layout {}, {} scenarios{}{})",
         cx.target.endpoint,
         cx.dev.nodes.len(),

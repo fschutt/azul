@@ -1070,7 +1070,7 @@ pub fn run(o: &SimOpts) -> Suite {
             }
         );
         if o.verbose {
-            println!("seed {seed}: {detail}");
+            say!("seed {seed}: {detail}");
         }
         suite.add(
             &format!("seed {seed}"),

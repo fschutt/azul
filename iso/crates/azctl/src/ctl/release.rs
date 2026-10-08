@@ -9,12 +9,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use azlin_proto::control::{Block, Node, NodeStatus};
 use azlin_proto::release::{self, Manifest, SumEntry};
 use azlin_proto::s3req::S3Client;
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use super::build::{iso_dir, out_dir};
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
+use super::out::{self, Action};
 use super::secrets;
 
 /// The release-signing public keys compiled into the image (§4.9: current and next). `AZLIN_RELEASE_PUBKEY`
@@ -109,7 +113,7 @@ pub fn prepare(tag: &str, yes: bool) -> anyhow::Result<()> {
     if out.join("manifest.json").exists() {
         std::fs::copy(out.join("manifest.json"), dir.join("manifest.json"))?;
     }
-    println!("{}: {} artifacts", dir.display(), entries.len());
+    say!("{}: {} artifacts", dir.display(), entries.len());
     anyhow::ensure!(
         confirm(&format!("commit releases/{tag} and tag {tag}?"), yes)?,
         "cancelled"
@@ -128,7 +132,7 @@ pub fn prepare(tag: &str, yes: bool) -> anyhow::Result<()> {
         &iso,
         &["tag", "-a", tag, "-m", &format!("Azlin Storage {tag}")],
     )?;
-    println!("committed and tagged {tag}; `git push origin main {tag}` starts iso-release.yml");
+    say!("committed and tagged {tag}; `git push origin main {tag}` starts iso-release.yml");
     Ok(())
 }
 
@@ -151,7 +155,7 @@ pub fn sign(cfg: &CtlConfig, env: &str, offline: bool, dev: bool) -> anyhow::Res
     // the signature verifies against the keys this build trusts
     release::verify_sums(&trusted_pubkeys(), &sums, &sig).map_err(|e| anyhow::anyhow!("the signature does not verify against the compiled-in keys ({e}); set AZLIN_RELEASE_PUBKEY at build time"))?;
     if offline {
-        println!("signed offline (D60): the emergency path; CI re-verifies the bytes once GitHub is back");
+        say!("signed offline (D60): the emergency path; CI re-verifies the bytes once GitHub is back");
     }
     Ok(kid)
 }
@@ -239,7 +243,7 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
         let body = std::fs::read(&p)?;
         for (name, _) in &targets {
             if o.dry_run {
-                println!("[dry-run] put {name}:{bucket}/{key} ({} bytes)", body.len());
+                say!("[dry-run] put {name}:{bucket}/{key} ({} bytes)", body.len());
                 continue;
             }
             let client = match (name.as_str(), &block, &master, &r2) {
@@ -259,7 +263,7 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
                 }
                 ("r2", ..) => {
                     if !o.offline {
-                        println!("r2: no {env}/release.r2_* in the secrets repo; skipped");
+                        say!("r2: no {env}/release.r2_* in the secrets repo; skipped");
                     }
                     None
                 }
@@ -303,7 +307,7 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
         stmts.push(azlin_proto::hrana::Stmt::new("insert or replace into releases(version, target, url, sha256, sig, created_at) values(?,?,?,?,?,?)", azlin_proto::args![o.tag.clone(), target, format!("{base}/{}", e.file), e.sha256.clone(), sig.trim().to_string(), azinit::util::now()]));
     }
     if o.dry_run {
-        println!("[dry-run] {} release rows", stmts.len());
+        say!("[dry-run] {} release rows", stmts.len());
     } else {
         ctl.client.execute_many(&stmts).await?;
         ctl.rollout_log(
@@ -318,7 +322,7 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
         )
         .await?;
     }
-    println!(
+    say!(
         "published {}: {uploaded} uploads, {} release rows",
         o.tag,
         stmts.len()
@@ -437,7 +441,7 @@ pub async fn test_release(ctl: &Ctl, tag: &str, run_suites: bool) -> anyhow::Res
     };
     let kid = release::verify_sums(&trusted_pubkeys(), remote_sums.as_bytes(), &sig)
         .map_err(|e| anyhow::anyhow!("signature of {tag}: {e}"))?;
-    println!("{tag}: signature ok (key {kid})");
+    say!("{tag}: signature ok (key {kid})");
     let local = out_dir()?.join("SHA256SUMS");
     let mut code = 0;
     if local.exists() {
@@ -446,19 +450,19 @@ pub async fn test_release(ctl: &Ctl, tag: &str, run_suites: bool) -> anyhow::Res
             &release::parse_sums(&remote_sums),
         );
         if diff.is_empty() {
-            println!("{tag}: bytes match the local build (reproducible)");
+            say!("{tag}: bytes match the local build (reproducible)");
         } else {
-            println!("{tag}: DIFFERENT from the local build:");
+            say!("{tag}: DIFFERENT from the local build:");
             for d in &diff {
-                println!("  {d}");
+                say!("  {d}");
             }
             code = 1;
         }
     } else {
-        println!("no local build to compare (`azctl build --all`)");
+        say!("no local build to compare (`azctl build --all`)");
     }
     if run_suites && code == 0 {
-        println!("== suites against the running environment");
+        say!("== suites against the running environment");
         let status = Command::new(super::dev::self_exe())
             .args(["test", "e2e", "--processes"])
             .status()?;
@@ -475,9 +479,9 @@ pub async fn test_release(ctl: &Ctl, tag: &str, run_suites: bool) -> anyhow::Res
     Ok(code)
 }
 
-/// `rollout <version> [--block b1] [--dry-run]` (§7.6, a stub until M7): canary first (test-drive
-/// blocks' newest node), one node per block at a time; sets `desired_release`, waits for
-/// `node_status.release` to follow (which no node does before M7), logs every step.
+/// `rollout <version> [--block b1] [--dry-run]` (§7.6): canary first (the highest slot of each block),
+/// one node per block at a time; sets `desired_release`, waits for `node_status.release` to follow,
+/// logs every step.
 pub const HALT_KEY: &str = "rollout_halt";
 
 /// `rollout halt`: freezes every rollout (§18.6). Nodes read the knob on their poll and stop picking up
@@ -494,6 +498,45 @@ pub async fn resume(ctl: &Ctl) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `rollout halt [--dry-run]` as an action.
+pub async fn halt_action(ctl: &Ctl, reason: &str, dry_run: bool) -> anyhow::Result<Action> {
+    let mut a = Action::new(
+        "rollout halt",
+        dry_run,
+        format!("Halt every rollout: {reason}"),
+    );
+    a.steps.push(format!(
+        "set the knob {HALT_KEY} = 1; the nodes stop picking up desired_release changes on their next poll"
+    ));
+    a.steps
+        .push("`rollout start` refuses to run until `rollout resume`".into());
+    if halted(ctl).await? {
+        a.warnings.push("rollouts are halted already".into());
+    }
+    a.details = json!({ "reason": reason });
+    if !dry_run {
+        halt(ctl, reason).await?;
+        a.finish(json!({ "halted": true }));
+    }
+    Ok(a)
+}
+
+/// `rollout resume [--dry-run]` as an action.
+pub async fn resume_action(ctl: &Ctl, dry_run: bool) -> anyhow::Result<Action> {
+    let mut a = Action::new("rollout resume", dry_run, "Lift the rollout halt");
+    a.steps.push(format!(
+        "set the knob {HALT_KEY} = 0; the nodes follow desired_release again"
+    ));
+    if !halted(ctl).await? {
+        a.warnings.push("rollouts are not halted".into());
+    }
+    if !dry_run {
+        resume(ctl).await?;
+        a.finish(json!({ "halted": false }));
+    }
+    Ok(a)
+}
+
 pub async fn halted(ctl: &Ctl) -> anyhow::Result<bool> {
     Ok(ctl
         .rows(
@@ -507,55 +550,201 @@ pub async fn halted(ctl: &Ctl) -> anyhow::Result<bool> {
         .unwrap_or(false))
 }
 
-/// `rollout status`: desired against running release per node, and the halt flag.
-pub async fn status_text(ctl: &Ctl) -> anyhow::Result<String> {
+/// `rollout status`: desired against running release per node, the halt flag, the recent rollout
+/// actions, and the published releases.
+pub async fn status_doc(ctl: &Ctl) -> anyhow::Result<RolloutStatusDoc> {
     let blocks = ctl.blocks().await?;
     let nodes = ctl.nodes(None).await?;
     let statuses = ctl.statuses().await?;
-    let mut out = String::new();
-    if halted(ctl).await? {
-        out.push_str("ROLLOUTS HALTED (`azctl rollout resume` lifts it)\n");
-    }
-    for b in &blocks {
-        out.push_str(&format!("{}:\n", b.name));
-        for n in nodes.iter().filter(|n| n.block_id == b.id) {
-            let running = statuses
-                .iter()
-                .find(|s| s.node_id == n.id)
-                .and_then(|s| s.release.clone())
-                .unwrap_or_else(|| "-".into());
-            let desired = n.desired_release.clone().unwrap_or_else(|| "-".into());
-            out.push_str(&format!(
-                "  {:<8} running {:<12} desired {:<12}{}\n",
-                n.name,
-                running,
-                desired,
-                if desired != "-" && desired != running {
-                    "  <- pending"
-                } else {
-                    ""
-                }
-            ));
-        }
-    }
     let log = ctl
         .rows(
             "select at, action, detail from rollout_log where action like 'roll%' order by at desc limit 10",
             vec![],
         )
         .await?;
-    if !log.is_empty() {
-        out.push_str("recent:\n");
-        for r in &log {
+    let releases = ctl
+        .rows(
+            "select version, target, created_at from releases order by created_at desc",
+            vec![],
+        )
+        .await?;
+    let mut published: Vec<ReleaseRow> = Vec::new();
+    for r in &releases {
+        let version = r.get("version").cloned().unwrap_or_default();
+        let target = r.get("target").cloned().unwrap_or_default();
+        let at = r
+            .get("created_at")
+            .and_then(|a| a.parse().ok())
+            .unwrap_or(0);
+        match published.iter_mut().find(|p| p.version == version) {
+            Some(p) => p.targets.push(target),
+            None => published.push(ReleaseRow {
+                version,
+                created_at: at,
+                targets: vec![target],
+            }),
+        }
+    }
+    Ok(RolloutStatusDoc {
+        halted: halted(ctl).await?,
+        blocks: blocks
+            .iter()
+            .map(|b| RolloutBlock {
+                name: b.name.clone(),
+                nodes: nodes
+                    .iter()
+                    .filter(|n| n.block_id == b.id)
+                    .map(|n| {
+                        let running = statuses
+                            .iter()
+                            .find(|s| s.node_id == n.id)
+                            .and_then(|s| s.release.clone());
+                        let desired = n.desired_release.clone();
+                        RolloutNode {
+                            name: n.name.clone(),
+                            pending: desired.is_some() && desired != running,
+                            running,
+                            desired,
+                        }
+                    })
+                    .collect(),
+            })
+            .collect(),
+        recent: log
+            .iter()
+            .map(|r| LogRow {
+                at: r.get("at").and_then(|a| a.parse().ok()).unwrap_or(0),
+                action: r.get("action").cloned().unwrap_or_default(),
+                detail: r.get("detail").cloned().unwrap_or_default(),
+            })
+            .collect(),
+        releases: published,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RolloutStatusDoc {
+    pub halted: bool,
+    pub blocks: Vec<RolloutBlock>,
+    pub recent: Vec<LogRow>,
+    pub releases: Vec<ReleaseRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RolloutBlock {
+    pub name: String,
+    pub nodes: Vec<RolloutNode>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RolloutNode {
+    pub name: String,
+    pub running: Option<String>,
+    pub desired: Option<String>,
+    pub pending: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogRow {
+    pub at: i64,
+    pub action: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReleaseRow {
+    pub version: String,
+    pub created_at: i64,
+    pub targets: Vec<String>,
+}
+
+pub fn status_text(doc: &RolloutStatusDoc) -> String {
+    let mut out = String::new();
+    if doc.halted {
+        out.push_str("ROLLOUTS HALTED (`azctl rollout resume` lifts it)\n");
+    }
+    for b in &doc.blocks {
+        out.push_str(&format!("{}:\n", b.name));
+        for n in &b.nodes {
             out.push_str(&format!(
-                "  {}  {:<16} {}\n",
-                azlin_proto::time::rfc3339(r.get("at").and_then(|a| a.parse().ok()).unwrap_or(0)),
-                r.get("action").cloned().unwrap_or_default(),
-                r.get("detail").cloned().unwrap_or_default()
+                "  {:<8} running {:<12} desired {:<12}{}\n",
+                n.name,
+                n.running.clone().unwrap_or_else(|| "-".into()),
+                n.desired.clone().unwrap_or_else(|| "-".into()),
+                if n.pending { "  <- pending" } else { "" }
             ));
         }
     }
-    Ok(out)
+    if !doc.recent.is_empty() {
+        out.push_str("recent:\n");
+        for r in &doc.recent {
+            out.push_str(&format!(
+                "  {}  {:<16} {}\n",
+                azlin_proto::time::rfc3339(r.at),
+                r.action,
+                r.detail
+            ));
+        }
+    }
+    out
+}
+
+/// One node's step of a rollout.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RolloutStep {
+    pub block: String,
+    pub node: String,
+    #[serde(skip)]
+    pub node_id: i64,
+    pub from: Option<String>,
+    pub to: String,
+}
+
+/// The order a rollout of `version` goes in: block by block, each block's highest slot first (the
+/// canary: the test drives' node list starts there once it reports), skipping the nodes already on
+/// `version`.
+pub fn rollout_order(
+    blocks: &[Block],
+    nodes: &[Node],
+    statuses: &[NodeStatus],
+    version: &str,
+) -> Vec<RolloutStep> {
+    let mut out = Vec::new();
+    for b in blocks {
+        let mut bnodes: Vec<&Node> = nodes.iter().filter(|n| n.block_id == b.id).collect();
+        bnodes.sort_by_key(|n| std::cmp::Reverse(n.slot));
+        for n in bnodes {
+            let running = statuses
+                .iter()
+                .find(|s| s.node_id == n.id)
+                .and_then(|s| s.release.clone());
+            if running.as_deref() == Some(version) {
+                continue;
+            }
+            out.push(RolloutStep {
+                block: b.name.clone(),
+                node: n.name.clone(),
+                node_id: n.id,
+                from: running,
+                to: version.to_string(),
+            });
+        }
+    }
+    out
+}
+
+async fn known_release(ctl: &Ctl, version: &str) -> anyhow::Result<bool> {
+    Ok(ctl
+        .rows(
+            "select count(*) as n from releases where version = ?",
+            azlin_proto::args![version],
+        )
+        .await?
+        .first()
+        .and_then(|r| r.get("n"))
+        .and_then(|n| n.parse::<i64>().ok())
+        .unwrap_or(0)
+        > 0)
 }
 
 /// `rollback <version>`: every node (of one block) gets `desired_release = version` at once; a node that
@@ -566,18 +755,13 @@ pub async fn rollback(
     block: Option<&str>,
     dry_run: bool,
     yes: bool,
-) -> anyhow::Result<()> {
-    let known = ctl
-        .rows(
-            "select count(*) as n from releases where version = ?",
-            azlin_proto::args![version],
-        )
-        .await?
-        .first()
-        .and_then(|r| r.get("n"))
-        .and_then(|n| n.parse::<i64>().ok())
-        .unwrap_or(0);
-    anyhow::ensure!(known > 0, "no published release {version}");
+) -> anyhow::Result<Action> {
+    if !known_release(ctl, version).await? {
+        return Err(out::err(
+            out::NOT_FOUND,
+            format!("no published release {version}"),
+        ));
+    }
     let blocks: Vec<_> = ctl
         .blocks()
         .await?
@@ -585,47 +769,80 @@ pub async fn rollback(
         .filter(|b| block.map(|x| x == b.name).unwrap_or(true))
         .collect();
     let nodes = ctl.nodes(None).await?;
+    let statuses = ctl.statuses().await?;
     let targets: Vec<_> = nodes
         .iter()
         .filter(|n| blocks.iter().any(|b| b.id == n.block_id))
         .collect();
+    let block_of = |n: &Node| {
+        blocks
+            .iter()
+            .find(|b| b.id == n.block_id)
+            .map(|b| b.name.clone())
+            .unwrap_or_default()
+    };
+    let mut a = Action::new(
+        "rollback",
+        dry_run,
+        format!("Roll {} node(s) back to {version} at once", targets.len()),
+    );
+    a.destructive = true;
+    for n in &targets {
+        a.steps.push(format!(
+            "{}/{}: desired_release -> {version}",
+            block_of(n),
+            n.name
+        ));
+    }
+    a.warnings
+        .push("every node restarts on the release at once, not one at a time".into());
+    a.details = json!({
+        "version": version,
+        "nodes": targets.iter().map(|n| json!({
+            "block": block_of(n),
+            "node": n.name,
+            "from": statuses.iter().find(|s| s.node_id == n.id).and_then(|s| s.release.clone()),
+        })).collect::<Vec<_>>(),
+    });
+    if dry_run {
+        for s in &a.steps {
+            say!("[dry-run] {s}");
+        }
+        return Ok(a);
+    }
     anyhow::ensure!(
-        dry_run
-            || confirm(
-                &format!("roll {} node(s) back to {version} at once?", targets.len()),
-                yes
-            )?,
+        confirm(
+            &format!("roll {} node(s) back to {version} at once?", targets.len()),
+            yes
+        )?,
         "cancelled"
     );
-    for n in targets {
-        if dry_run {
-            println!("[dry-run] {}: desired_release -> {version}", n.name);
-            continue;
-        }
+    let mut set = Vec::new();
+    for n in &targets {
         ctl.client
             .execute(
                 "update nodes set desired_release = ? where id = ?",
                 azlin_proto::args![version, n.id],
             )
             .await?;
-        println!("{}: desired_release -> {version}", n.name);
+        say!("{}: desired_release -> {version}", n.name);
+        set.push(json!({"block": block_of(n), "node": n.name}));
     }
-    if !dry_run {
-        ctl.rollout_log(
-            "ctl",
-            "rollback",
-            Some(&format!(
-                "{} -> {version}",
-                blocks
-                    .iter()
-                    .map(|b| b.name.clone())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            )),
-        )
-        .await?;
-    }
-    Ok(())
+    ctl.rollout_log(
+        "ctl",
+        "rollback",
+        Some(&format!(
+            "{} -> {version}",
+            blocks
+                .iter()
+                .map(|b| b.name.clone())
+                .collect::<Vec<_>>()
+                .join(",")
+        )),
+    )
+    .await?;
+    a.finish(json!({ "set": set }));
+    Ok(a)
 }
 
 /// Waits until `node` reports `version` and ready, then for `soak` healthy seconds (§7.6); `false` on
@@ -643,7 +860,7 @@ async fn wait_for_node(
     loop {
         tokio::time::sleep(Duration::from_secs(if soak_secs < 30 { 1 } else { 5 })).await;
         if halted(ctl).await? {
-            println!("{name}: rollout halted while waiting");
+            say!("{name}: rollout halted while waiting");
             return Ok(false);
         }
         let st = ctl.statuses().await?;
@@ -654,14 +871,14 @@ async fn wait_for_node(
         if on_version {
             let since = *healthy_since.get_or_insert_with(std::time::Instant::now);
             if since.elapsed() >= Duration::from_secs(soak_secs) {
-                println!("{name}: on {version} and healthy for {soak_secs} s");
+                say!("{name}: on {version} and healthy for {soak_secs} s");
                 return Ok(true);
             }
         } else {
             healthy_since = None;
         }
         if started.elapsed() > Duration::from_secs(wait_secs) {
-            println!(
+            say!(
                 "{name}: not on {version} after {wait_secs} s (reports {}); stopping the rollout",
                 mine.and_then(|s| s.release.clone())
                     .unwrap_or_else(|| "-".into())
@@ -671,6 +888,9 @@ async fn wait_for_node(
     }
 }
 
+/// `rollout start <version>`: the plan (`dry_run`: the order, the gate as it stands), or the rollout
+/// node by node behind the health gate; with `wait` (wait, soak seconds) each node must come back on
+/// the version and stay healthy before the next one.
 pub async fn rollout(
     ctl: &Ctl,
     version: &str,
@@ -678,25 +898,19 @@ pub async fn rollout(
     dry_run: bool,
     yes: bool,
     wait: Option<(u64, u64)>,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !halted(ctl).await?,
-        "rollouts are halted (`azctl rollout status`, `azctl rollout resume`)"
-    );
-    let rel = ctl
-        .rows(
-            "select count(*) as n from releases where version = ?",
-            azlin_proto::args![version],
-        )
-        .await?;
-    anyhow::ensure!(
-        rel.first()
-            .and_then(|r| r.get("n"))
-            .and_then(|n| n.parse::<i64>().ok())
-            .unwrap_or(0)
-            > 0,
-        "no published release {version} (`azctl release publish`)"
-    );
+) -> anyhow::Result<Action> {
+    if halted(ctl).await? {
+        return Err(out::err(
+            out::REFUSED,
+            "rollouts are halted (`azctl rollout status`, `azctl rollout resume`)",
+        ));
+    }
+    if !known_release(ctl, version).await? {
+        return Err(out::err(
+            out::NOT_FOUND,
+            format!("no published release {version} (`azctl release publish`)"),
+        ));
+    }
     let blocks = ctl
         .blocks()
         .await?
@@ -705,107 +919,151 @@ pub async fn rollout(
         .collect::<Vec<_>>();
     let nodes = ctl.nodes(None).await?;
     let statuses = ctl.statuses().await?;
+    let order = rollout_order(&blocks, &nodes, &statuses, version);
+    let mut a = Action::new(
+        "rollout start",
+        dry_run,
+        format!(
+            "Roll out {version} to {} node(s) of {} block(s), one node at a time, canary first",
+            order.len(),
+            blocks.len()
+        ),
+    );
+    for s in &order {
+        a.steps.push(format!(
+            "{}/{}: desired_release {} -> {}{}",
+            s.block,
+            s.node,
+            s.from.clone().unwrap_or_else(|| "-".into()),
+            s.to,
+            if wait.is_some() {
+                "; wait until it runs the release and stays healthy"
+            } else {
+                ""
+            }
+        ));
+    }
+    if order.is_empty() {
+        a.warnings
+            .push(format!("every node runs {version} already"));
+    }
+    if wait.is_none() {
+        a.warnings
+            .push("--no-wait: only the first node is set; run it again for the next".into());
+    }
+    a.details = json!({
+        "version": version,
+        "blocks": blocks.iter().map(|b| b.name.clone()).collect::<Vec<_>>(),
+        "order": order,
+    });
+    if dry_run {
+        for s in &a.steps {
+            say!("[dry-run] {s}");
+        }
+        return Ok(a);
+    }
     anyhow::ensure!(
-        dry_run
-            || confirm(
-                &format!(
-                    "roll out {version} to {} block(s), one node at a time?",
-                    blocks.len()
-                ),
-                yes
-            )?,
+        confirm(
+            &format!(
+                "roll out {version} to {} block(s), one node at a time?",
+                blocks.len()
+            ),
+            yes
+        )?,
         "cancelled"
     );
+    let mut set: Vec<Value> = Vec::new();
     for b in &blocks {
-        let mut bnodes: Vec<_> = nodes.iter().filter(|n| n.block_id == b.id).collect();
-        // canary order: the highest slot first (the test drives' node list starts there once it reports)
-        bnodes.sort_by_key(|n| std::cmp::Reverse(n.slot));
-        for n in bnodes {
-            let running = statuses
+        for n in nodes.iter().filter(|n| n.block_id == b.id) {
+            if !order.iter().any(|s| s.node_id == n.id) {
+                say!("{}/{}: already on {version}", b.name, n.name);
+            }
+        }
+    }
+    for step in &order {
+        let Some(b) = blocks.iter().find(|b| b.name == step.block) else {
+            continue;
+        };
+        // the gate (§7.6): every node of the block healthy and no missing pieces; heartbeats
+        // arrive every 30 s (10 s in dev), so the gate is polled for up to two minutes
+        let mut unhealthy: Vec<String> = Vec::new();
+        for attempt in 0..24 {
+            let statuses = ctl.statuses().await?;
+            unhealthy = nodes
                 .iter()
-                .find(|s| s.node_id == n.id)
-                .and_then(|s| s.release.clone())
-                .unwrap_or_default();
-            if running == version {
-                println!("{}/{}: already on {version}", b.name, n.name);
-                continue;
+                .filter(|x| x.block_id == b.id)
+                .filter(|x| {
+                    statuses
+                        .iter()
+                        .find(|s| s.node_id == x.id)
+                        .map(|s| !s.ready || s.missing_pieces.unwrap_or(0) > 0)
+                        .unwrap_or(true)
+                })
+                .map(|x| x.name.clone())
+                .collect();
+            if unhealthy.is_empty() {
+                break;
             }
-            // the gate (§7.6): every node of the block healthy and no missing pieces; heartbeats
-            // arrive every 30 s (10 s in dev), so the gate is polled for up to two minutes
-            let mut unhealthy: Vec<String> = Vec::new();
-            for attempt in 0..24 {
-                let statuses = ctl.statuses().await?;
-                unhealthy = nodes
-                    .iter()
-                    .filter(|x| x.block_id == b.id)
-                    .filter(|x| {
-                        statuses
-                            .iter()
-                            .find(|s| s.node_id == x.id)
-                            .map(|s| !s.ready || s.missing_pieces.unwrap_or(0) > 0)
-                            .unwrap_or(true)
-                    })
-                    .map(|x| x.name.clone())
-                    .collect();
-                if unhealthy.is_empty() || dry_run {
-                    break;
-                }
-                if attempt == 0 {
-                    println!(
-                        "{}: gate closed ({} not healthy or still repairing); waiting",
-                        b.name,
-                        unhealthy.join(", ")
-                    );
-                }
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-            if !unhealthy.is_empty() && !dry_run {
-                println!(
-                    "{}: gate still closed ({}); stopping here",
+            if attempt == 0 {
+                say!(
+                    "{}: gate closed ({} not healthy or still repairing); waiting",
                     b.name,
                     unhealthy.join(", ")
                 );
-                return Ok(());
             }
-            if dry_run {
-                println!(
-                    "[dry-run] {}/{}: desired_release {running} -> {version}",
-                    b.name, n.name
-                );
-                continue;
-            }
-            ctl.client
-                .execute(
-                    "update nodes set desired_release = ? where id = ?",
-                    azlin_proto::args![version, n.id],
-                )
-                .await?;
-            ctl.rollout_log(
-                "ctl",
-                "rollout",
-                Some(&format!("{} {}: {running} -> {version}", b.name, n.name)),
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        if !unhealthy.is_empty() {
+            say!(
+                "{}: gate still closed ({}); stopping here",
+                b.name,
+                unhealthy.join(", ")
+            );
+            a.warnings.push(format!(
+                "{}: the gate stayed closed ({}); stopped before {}",
+                b.name,
+                unhealthy.join(", "),
+                step.node
+            ));
+            a.result = json!({ "set": set, "complete": false });
+            return Ok(a);
+        }
+        let running = step.from.clone().unwrap_or_default();
+        ctl.client
+            .execute(
+                "update nodes set desired_release = ? where id = ?",
+                azlin_proto::args![version, step.node_id],
             )
             .await?;
-            println!(
-                "{}/{}: desired_release set to {version}; the node verifies, drains and kexecs",
-                b.name, n.name
-            );
-            let Some((wait_secs, soak_secs)) = wait else {
-                return Ok(());
-            };
-            if !wait_for_node(ctl, n.id, &n.name, version, wait_secs, soak_secs).await? {
-                ctl.rollout_log(
-                    "ctl",
-                    "rollout-stopped",
-                    Some(&format!("{} {}: did not reach {version}", b.name, n.name)),
-                )
-                .await?;
-                anyhow::bail!("rollout stopped at {}/{}", b.name, n.name);
-            }
+        ctl.rollout_log(
+            "ctl",
+            "rollout",
+            Some(&format!("{} {}: {running} -> {version}", b.name, step.node)),
+        )
+        .await?;
+        say!(
+            "{}/{}: desired_release set to {version}; the node verifies, drains and kexecs",
+            b.name,
+            step.node
+        );
+        set.push(json!({"block": b.name, "node": step.node}));
+        let Some((wait_secs, soak_secs)) = wait else {
+            a.finish(json!({ "set": set, "complete": false }));
+            return Ok(a);
+        };
+        if !wait_for_node(ctl, step.node_id, &step.node, version, wait_secs, soak_secs).await? {
+            ctl.rollout_log(
+                "ctl",
+                "rollout-stopped",
+                Some(&format!("{} {}: did not reach {version}", b.name, step.node)),
+            )
+            .await?;
+            anyhow::bail!("rollout stopped at {}/{}", b.name, step.node);
         }
     }
     ctl.rollout_log("ctl", "rollout-done", Some(version))
         .await?;
-    println!("rollout of {version} complete");
-    Ok(())
+    say!("rollout of {version} complete");
+    a.finish(json!({ "set": set, "complete": true }));
+    Ok(a)
 }

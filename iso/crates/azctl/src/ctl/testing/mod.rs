@@ -51,7 +51,7 @@ impl Suite {
             Ok(d) => (true, d),
             Err(e) => (false, e),
         };
-        println!(
+        say!(
             "  {} {:<52} {:>6} ms  {}",
             if ok { "ok  " } else { "FAIL" },
             name,
@@ -92,13 +92,13 @@ pub fn truncate(s: &str, n: usize) -> String {
 
 /// One-screen summary and the exit code.
 pub fn summary(suites: &[Suite]) -> i32 {
-    println!();
-    println!("{:<34} {:>6} {:>6}", "suite", "passed", "failed");
+    say!();
+    say!("{:<34} {:>6} {:>6}", "suite", "passed", "failed");
     let mut failed = 0;
     for s in suites {
         let f = s.failed();
         failed += f;
-        println!(
+        say!(
             "{:<34} {:>6} {:>6}{}",
             s.name,
             s.checks.len() - f,
@@ -106,15 +106,15 @@ pub fn summary(suites: &[Suite]) -> i32 {
             if f > 0 { "  <--" } else { "" }
         );
     }
-    println!();
+    say!();
     if failed == 0 {
-        println!("result: ok ({} suites)", suites.len());
+        say!("result: ok ({} suites)", suites.len());
         0
     } else {
-        println!("result: FAILED ({failed} checks)");
+        say!("result: FAILED ({failed} checks)");
         for s in suites {
             for c in s.checks.iter().filter(|c| !c.ok) {
-                println!("  {} / {}: {}", s.name, c.name, truncate(&c.detail, 600));
+                say!("  {} / {}: {}", s.name, c.name, truncate(&c.detail, 600));
             }
         }
         1

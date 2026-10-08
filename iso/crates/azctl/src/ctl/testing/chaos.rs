@@ -320,9 +320,9 @@ pub const CATALOGUE: &[Scenario] = &[
 ];
 
 pub fn list() {
-    println!("{:<22} {:<6} what", "scenario", "proxy");
+    say!("{:<22} {:<6} what", "scenario", "proxy");
     for s in CATALOGUE {
-        println!(
+        say!(
             "{:<22} {:<6} {}",
             s.name,
             if s.needs_proxy { "yes" } else { "" },
@@ -412,7 +412,9 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         let ops = ops.as_ref().map_err(|e| e.to_string())?;
                         let deadline = std::time::Instant::now() + Duration::from_secs(60);
                         loop {
-                            let text = ops.status_text(None).await.map_err(|e| e.to_string())?;
+                            let text = super::super::ops::status_text(
+                                &ops.status_report(None).await.map_err(|e| e.to_string())?,
+                            );
                             let line = text
                                 .lines()
                                 .find(|l| l.trim_start().starts_with(&format!("{victim} ")));
@@ -432,7 +434,9 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     "the daily report lists the node, the watcher sends no page",
                     || async {
                         let ops = ops.as_ref().map_err(|e| e.to_string())?;
-                        let report = ops.report_text().await.map_err(|e| e.to_string())?;
+                        let report = super::super::ops::report_text(
+                            &ops.report_doc().await.map_err(|e| e.to_string())?,
+                        );
                         expect(
                             report.contains("NODES DOWN NOW") && report.contains(&victim),
                             "report does not list the node".into(),
@@ -3130,10 +3134,12 @@ async fn compaction(cx: &Ctx, suite: &mut Suite) {
             || async {
                 let ops = ops.as_ref().map_err(|e| e.to_string())?;
                 // the archive is fetched with ctl-minted credentials for the ops bucket
-                ops.logs(false, None, None, "30d", true)
+                let doc = ops
+                    .logs_doc(None, None, "30d", true)
                     .await
                     .map_err(|e| e.to_string())?;
-                Ok("archive decoded".into())
+                let archived = doc.events.iter().filter(|e| e.source == "archive").count();
+                Ok(format!("archive decoded ({archived} archived events)"))
             },
         )
         .await;

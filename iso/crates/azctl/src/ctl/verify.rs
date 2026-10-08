@@ -15,6 +15,7 @@ use super::control::Ctl;
 
 #[derive(Debug, Default, Serialize)]
 pub struct Report {
+    pub bucket: String,
     pub objects: u64,
     pub bytes: u64,
     pub verified_against_records: u64,
@@ -24,6 +25,8 @@ pub struct Report {
     pub etag_mismatch: Vec<String>,
     pub missing_from_bucket: Vec<String>,
     pub secs: f64,
+    /// Nothing lost, wrong, unreadable or mismatched.
+    pub ok: bool,
 }
 
 pub struct VerifyOpts {
@@ -39,7 +42,9 @@ pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
         .await?
         .into_iter()
         .find(|x| x.name == o.bucket)
-        .ok_or_else(|| anyhow::anyhow!("no bucket {}", o.bucket))?;
+        .ok_or_else(|| {
+            super::out::err(super::out::NOT_FOUND, format!("no bucket {}", o.bucket))
+        })?;
     let block = ctl
         .blocks()
         .await?
@@ -63,7 +68,10 @@ pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
     let http = super::testing::http_client();
     let now = azinit::util::now;
     let started = Instant::now();
-    let mut rep = Report::default();
+    let mut rep = Report {
+        bucket: o.bucket.clone(),
+        ..Report::default()
+    };
     let mut seen: Vec<String> = Vec::new();
     let mut token: Option<String> = None;
     'outer: loop {
@@ -144,6 +152,11 @@ pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
         }
     }
     rep.secs = started.elapsed().as_secs_f64();
+    rep.ok = rep.wrong_bytes.is_empty()
+        && rep.unreadable.is_empty()
+        && rep.size_mismatch.is_empty()
+        && rep.etag_mismatch.is_empty()
+        && rep.missing_from_bucket.is_empty();
     ctl.rollout_log(
         "ctl",
         "verify",

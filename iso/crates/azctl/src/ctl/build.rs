@@ -158,10 +158,10 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
     {
         let p = dir.join(i.file);
         if p.exists() && sha256_file(&p)? == i.sha256 {
-            println!("{:<8} {:<10} cached   {}", i.name, i.version, p.display());
+            say!("{:<8} {:<10} cached   {}", i.name, i.version, p.display());
             continue;
         }
-        println!("{:<8} {:<10} fetching {}", i.name, i.version, i.url);
+        say!("{:<8} {:<10} fetching {}", i.name, i.version, i.url);
         let bytes = client
             .get(i.url)
             .send()
@@ -181,7 +181,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
     // vendored crates
     let vendor = dir.join("vendor");
     if wanted("crates") {
-        println!("crates   vendoring into {}", vendor.display());
+        say!("crates   vendoring into {}", vendor.display());
         let st = Command::new("cargo")
             .args(["vendor", "--locked", "--versioned-dirs"])
             .arg(&vendor)
@@ -193,7 +193,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
         if let Some(rt) = container_runtime() {
             let oci = dir.join("debian-build-image.tar");
             if !oci.exists() {
-                println!("image    saving {DEBIAN_IMAGE} as an OCI archive");
+                say!("image    saving {DEBIAN_IMAGE} as an OCI archive");
                 let _ = Command::new(&rt).args(["pull", DEBIAN_IMAGE]).status();
                 let _ = Command::new(&rt)
                     .args(["save", "-o"])
@@ -202,12 +202,12 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
                     .status();
             }
         } else {
-            println!("image    no container runtime: the Debian build image is not cached (fine on Linux)");
+            say!("image    no container runtime: the Debian build image is not cached (fine on Linux)");
         }
     }
     let tools = dir.join("tools");
     if wanted("s3s-fs") && !tools.join("bin").join("s3s-fs").exists() {
-        println!("s3s-fs   cargo install s3s-fs {S3S_FS_VERSION}");
+        say!("s3s-fs   cargo install s3s-fs {S3S_FS_VERSION}");
         let st = Command::new("cargo")
             .args([
                 "install",
@@ -220,24 +220,24 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
             .arg(&tools)
             .status()?;
         if !st.success() {
-            println!("s3s-fs   install failed (the differential suite skips it)");
+            say!("s3s-fs   install failed (the differential suite skips it)");
         }
     }
     if wanted("minio") && !tools.join("bin").join("minio").exists() {
-        println!("minio    go install {MINIO_SOURCE}");
+        say!("minio    go install {MINIO_SOURCE}");
         let st = Command::new("go")
             .args(["install", MINIO_SOURCE])
             .env("GOBIN", tools.join("bin"))
             .env("GOPATH", dir.join("go"))
             .status();
         if !st.map(|s| s.success()).unwrap_or(false) {
-            println!(
+            say!(
                 "minio    install failed or no Go toolchain (the differential suite skips it)"
             );
         }
     }
     if wanted("warp") && !tools.join("bin").join("warp").exists() {
-        println!("warp     fetching {WARP_URL}");
+        say!("warp     fetching {WARP_URL}");
         let bytes = client
             .get(WARP_URL)
             .send()
@@ -265,7 +265,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
     if sync_bucket {
         sync_cache_bucket(&dir).await?;
     }
-    println!("input cache: {}", dir.display());
+    say!("input cache: {}", dir.display());
     Ok(())
 }
 
@@ -273,7 +273,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
 pub async fn sync_cache_bucket(dir: &Path) -> anyhow::Result<()> {
     let cfg = CtlConfig::load()?;
     let Some(bucket) = cfg.build.cache_bucket.clone() else {
-        println!("no build.cache_bucket configured: skipping the bucket sync");
+        say!("no build.cache_bucket configured: skipping the bucket sync");
         return Ok(());
     };
     let endpoint = cfg
@@ -313,7 +313,7 @@ pub async fn sync_cache_bucket(dir: &Path) -> anyhow::Result<()> {
         )
         .await?;
         anyhow::ensure!(r.0 == 200, "upload {key}: http {}", r.0);
-        println!("synced {key}");
+        say!("synced {key}");
     }
     Ok(())
 }
@@ -409,7 +409,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     }
     let profile = if o.release || all { "release" } else { "dev" };
     if all || o.host {
-        println!("== host binaries ({profile})");
+        say!("== host binaries ({profile})");
         // azctl (dev) plus azinit (dev): `dev up --processes` starts azinit next to azctl
         let mut cmd = Command::new("cargo");
         cmd.args([
@@ -447,7 +447,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
         std::fs::copy(&bin, out.join(format!("azctl-host-{suffix}")))?;
     }
     if all || o.image_binaries {
-        println!("== image binaries (musl, static)");
+        say!("== image binaries (musl, static)");
         let zig = ensure_zig(&cache)?;
         // the pinned cargo-zigbuild, installed into the cache (not over the user's own)
         let zigbuild_root = cache.join("tools").join(format!("cargo-zigbuild-{ZIGBUILD_VERSION}"));
@@ -460,7 +460,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
         let mut env2 = env.clone();
         env2.push(("PATH".into(), path));
         if !zigbuild_root.join("bin").join("cargo-zigbuild").is_file() {
-            println!("installing cargo-zigbuild {ZIGBUILD_VERSION}");
+            say!("installing cargo-zigbuild {ZIGBUILD_VERSION}");
             let mut cmd = Command::new("cargo");
             cmd.args([
                 "install",
@@ -518,11 +518,11 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                     .join("azinit"),
                 out.join(format!("azinit-{arch}")),
             )?;
-            println!("   {}", out.join(format!("azinit-{arch}")).display());
+            say!("   {}", out.join(format!("azinit-{arch}")).display());
         }
     }
     if all || o.kernels || o.images {
-        println!("== kernels and images");
+        say!("== kernels and images");
         let mut args = vec![];
         if o.kernels && !o.images && !all {
             args.push("kernels".to_string());
@@ -537,7 +537,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
         run_image_build(&iso, &cache, &args, &env)?;
     }
     write_sums(&out, &iso, sde)?;
-    println!("done: {}", out.display());
+    say!("done: {}", out.display());
     Ok(())
 }
 

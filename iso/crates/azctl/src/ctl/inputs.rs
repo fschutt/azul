@@ -448,9 +448,9 @@ pub async fn check(o: CheckOpts) -> anyhow::Result<i32> {
         || !rep.cve_hits.is_empty()
         || rep.inputs.iter().any(|i| !i.current);
     if o.json {
-        println!("{}", serde_json::to_string_pretty(&rep)?);
+        super::out::emit(&rep, |_| String::new())?;
     } else {
-        println!(
+        say!(
             "kernel: pinned {} latest {}{}",
             rep.kernel_pinned,
             rep.kernel_latest.as_deref().unwrap_or("?"),
@@ -461,10 +461,10 @@ pub async fn check(o: CheckOpts) -> anyhow::Result<i32> {
             }
         );
         for h in &rep.cve_hits {
-            println!("CVE: {} ({}): {}", h.id, h.title, h.files.join(", "));
+            say!("CVE: {} ({}): {}", h.id, h.title, h.files.join(", "));
         }
         for i in &rep.inputs {
-            println!(
+            say!(
                 "{:<8} pinned {:<24} latest {:<24} {}",
                 i.name,
                 i.pinned,
@@ -473,7 +473,7 @@ pub async fn check(o: CheckOpts) -> anyhow::Result<i32> {
             );
         }
         for n in &rep.notes {
-            println!("note: {n}");
+            say!("note: {n}");
         }
     }
     Ok(if todo { 3 } else { 0 })
@@ -496,7 +496,7 @@ pub async fn bump_kernel(version: Option<String>) -> anyhow::Result<()> {
     let sha = kernel_sha256(&new).await?;
     let major = new.split('.').next().unwrap_or("7");
     let url = format!("https://cdn.kernel.org/pub/linux/kernel/v{major}.x/linux-{new}.tar.xz");
-    println!("downloading {url}");
+    say!("downloading {url}");
     let bytes = client()
         .get(&url)
         .send()
@@ -548,11 +548,11 @@ pub async fn bump_kernel(version: Option<String>) -> anyhow::Result<()> {
         if out != text {
             std::fs::write(&p, out)?;
             changed += 1;
-            println!("updated {}", p.display());
+            say!("updated {}", p.display());
         }
     }
     anyhow::ensure!(changed > 0, "nothing referenced {old}");
-    println!(
+    say!(
         "kernel {old} -> {new} (sha256 {sha}); run `azctl build --kernels` and `azctl test kernel`"
     );
     Ok(())

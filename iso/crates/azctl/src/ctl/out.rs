@@ -1,0 +1,319 @@
+//! `--json` (iso/docs/AZCTL-JSON.md): the machine mode the AzCtl GUI drives azctl through. Every
+//! command builds its document first and renders the text a person reads from it ([`emit`]); under
+//! `--json` the document goes to stdout instead, inside the envelope every document shares
+//! (`contract`, `command`, `env`, `at`). Text for a person that a command prints on its way
+//! ([`say_line`], the `say!` macro) goes to stderr while `--json` is on, so stdout carries nothing
+//! but the document. Errors are documents too ([`print_error`]), with a kind the GUI can act on
+//! ([`kind_of`]), and every paid or destructive command answers with an [`Action`]: its plan under
+//! `--dry-run`, its outcome after `--yes`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+/// The contract version every document carries.
+pub const CONTRACT: u32 = 1;
+
+// The error kinds (AZCTL-JSON.md, "Error kinds").
+pub const USAGE: &str = "usage";
+pub const NEEDS_CONFIRMATION: &str = "needs_confirmation";
+pub const NO_ENVIRONMENT: &str = "no_environment";
+pub const NOT_CONFIGURED: &str = "not_configured";
+pub const NOT_FOUND: &str = "not_found";
+pub const REFUSED: &str = "refused";
+pub const UNREACHABLE: &str = "unreachable";
+pub const DENIED: &str = "denied";
+pub const FAILED: &str = "failed";
+
+static JSON: AtomicBool = AtomicBool::new(false);
+
+/// A document went to stdout (`main` prints `{"exit": code}` for a command that printed none).
+static EMITTED: AtomicBool = AtomicBool::new(false);
+
+/// The command path and the environment of this run, for the envelope.
+static CONTEXT: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
+
+/// Turns the machine mode on (`--json`).
+pub fn set_json(on: bool) {
+    JSON.store(on, Ordering::Relaxed);
+}
+
+/// Whether this run prints JSON documents.
+pub fn json() -> bool {
+    JSON.load(Ordering::Relaxed)
+}
+
+/// Whether a document went to stdout already.
+pub fn emitted() -> bool {
+    EMITTED.load(Ordering::Relaxed)
+}
+
+fn print_document(doc: &str) {
+    EMITTED.store(true, Ordering::Relaxed);
+    println!("{doc}");
+}
+
+/// The subcommand path of this run (`"rollout status"`), for the envelope.
+pub fn set_command(command: &str) {
+    if let Ok(mut c) = CONTEXT.lock() {
+        c.0 = Some(command.to_string());
+    }
+}
+
+/// The environment this run works on, for the envelope.
+pub fn set_env(env: &str) {
+    if let Ok(mut c) = CONTEXT.lock() {
+        c.1 = Some(env.to_string());
+    }
+}
+
+fn context() -> (Option<String>, Option<String>) {
+    CONTEXT
+        .lock()
+        .map(|c| c.clone())
+        .unwrap_or((None, None))
+}
+
+/// A line for the person at the terminal: stdout, or stderr under `--json`.
+pub fn say_line(line: &str) {
+    if json() {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
+}
+
+#[derive(Serialize)]
+struct Envelope<'a, T: Serialize> {
+    contract: u32,
+    command: Option<&'a str>,
+    env: Option<&'a str>,
+    at: i64,
+    #[serde(flatten)]
+    body: &'a T,
+}
+
+/// `body` inside the envelope, as one line of JSON.
+pub fn envelope<T: Serialize>(
+    body: &T,
+    command: Option<&str>,
+    env: Option<&str>,
+    at: i64,
+) -> serde_json::Result<String> {
+    serde_json::to_string(&Envelope {
+        contract: CONTRACT,
+        command,
+        env,
+        at,
+        body,
+    })
+}
+
+/// `body` inside this run's envelope.
+pub fn document<T: Serialize>(body: &T) -> anyhow::Result<String> {
+    let (command, env) = context();
+    Ok(envelope(
+        body,
+        command.as_deref(),
+        env.as_deref(),
+        azinit::util::now(),
+    )?)
+}
+
+/// The command's result: its JSON document under `--json`, else the text `text` renders from it.
+pub fn emit<T: Serialize>(body: &T, text: impl FnOnce(&T) -> String) -> anyhow::Result<()> {
+    if json() {
+        print_document(&document(body)?);
+    } else {
+        print!("{}", text(body));
+    }
+    Ok(())
+}
+
+/// One line of a JSON-lines stream (`logs --follow`, `verify --loop`); nothing in text mode.
+pub fn line<T: Serialize>(body: &T) -> anyhow::Result<()> {
+    if json() {
+        print_document(&document(body)?);
+    }
+    Ok(())
+}
+
+/// The plain text of a command that has no document of its own: `{"text": ...}` under `--json`.
+pub fn emit_text(text: &str) -> anyhow::Result<()> {
+    emit(&json!({ "text": text }), |_| text.to_string())
+}
+
+// ---- errors ------------------------------------------------------------------------------------------
+
+/// An error with a kind the GUI acts on (AZCTL-JSON.md, "Error kinds").
+#[derive(Debug)]
+pub struct CtlError {
+    pub kind: &'static str,
+    pub message: String,
+}
+
+impl std::fmt::Display for CtlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CtlError {}
+
+/// An error of `kind`.
+pub fn err(kind: &'static str, message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(CtlError {
+        kind,
+        message: message.into(),
+    })
+}
+
+/// What a question becomes under `--json`, where nobody answers: run the plan, then `--yes`.
+pub fn needs_confirmation(question: &str) -> anyhow::Error {
+    err(
+        NEEDS_CONFIRMATION,
+        format!("{question} (azctl asks this; see the plan with --dry-run, then run it with --yes)"),
+    )
+}
+
+/// The kind of `e`: a typed [`CtlError`] anywhere in its chain, else what its cause says (Turso
+/// or a node not answering, credentials refused), else `failed`.
+pub fn kind_of(e: &anyhow::Error) -> &'static str {
+    use azlin_proto::hrana::HranaError;
+    for cause in e.chain() {
+        if let Some(c) = cause.downcast_ref::<CtlError>() {
+            return c.kind;
+        }
+        if let Some(h) = cause.downcast_ref::<HranaError>() {
+            return match h {
+                HranaError::Transport(_) => UNREACHABLE,
+                HranaError::Http(401 | 403, _) => DENIED,
+                _ => FAILED,
+            };
+        }
+        if let Some(r) = cause.downcast_ref::<reqwest::Error>() {
+            if r.is_connect() || r.is_timeout() {
+                return UNREACHABLE;
+            }
+            if matches!(r.status().map(|s| s.as_u16()), Some(401 | 403)) {
+                return DENIED;
+            }
+        }
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            use std::io::ErrorKind;
+            if matches!(
+                io.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::TimedOut
+                    | ErrorKind::NotConnected
+            ) {
+                return UNREACHABLE;
+            }
+        }
+    }
+    FAILED
+}
+
+/// The body of an error document.
+#[derive(Debug, Serialize)]
+pub struct ErrorBody {
+    pub error: ErrorFields,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ErrorFields {
+    pub kind: &'static str,
+    pub message: String,
+}
+
+/// `e` as an error document's body.
+pub fn error_body(e: &anyhow::Error) -> ErrorBody {
+    ErrorBody {
+        error: ErrorFields {
+            kind: kind_of(e),
+            message: format!("{e:#}"),
+        },
+    }
+}
+
+/// Prints `e` as this run's error document (stdout: the GUI reads one document either way).
+pub fn print_error(e: &anyhow::Error) {
+    match document(&error_body(e)) {
+        Ok(doc) => print_document(&doc),
+        Err(_) => print_document(&format!(
+            "{{\"contract\":{CONTRACT},\"command\":null,\"env\":null,\"at\":0,\"error\":{{\"kind\":\"failed\",\"message\":\"the error could not be serialized\"}}}}"
+        )),
+    }
+}
+
+// ---- the action document --------------------------------------------------------------------------
+
+/// What a paid or destructive command answers: its plan under `--dry-run` (nothing changed), its
+/// outcome after `--yes` (AZCTL-JSON.md, "The action document").
+#[derive(Debug, Clone, Serialize)]
+pub struct Action {
+    pub action: String,
+    pub dry_run: bool,
+    pub summary: String,
+    pub steps: Vec<String>,
+    pub warnings: Vec<String>,
+    pub costs_money: bool,
+    pub destructive: bool,
+    pub done: bool,
+    pub details: Value,
+    pub result: Value,
+}
+
+impl Action {
+    /// The plan (`dry_run`) or the run of `action`, nothing done yet.
+    pub fn new(action: &str, dry_run: bool, summary: impl Into<String>) -> Action {
+        Action {
+            action: action.to_string(),
+            dry_run,
+            summary: summary.into(),
+            steps: Vec::new(),
+            warnings: Vec::new(),
+            costs_money: false,
+            destructive: false,
+            done: false,
+            details: json!({}),
+            result: Value::Null,
+        }
+    }
+
+    /// The run completed with `result`; a plan stays a plan (no result, not done).
+    pub fn finish(&mut self, result: Value) {
+        if self.dry_run {
+            self.done = false;
+            self.result = Value::Null;
+        } else {
+            self.done = true;
+            self.result = result;
+        }
+    }
+
+    /// The text a person reads: the summary, the numbered steps, the warnings, and for a plan
+    /// that nothing changed.
+    pub fn text(&self) -> String {
+        let mut out = format!("{}\n", self.summary);
+        for (i, s) in self.steps.iter().enumerate() {
+            out.push_str(&format!("  {}. {s}\n", i + 1));
+        }
+        for w in &self.warnings {
+            out.push_str(&format!("  warning: {w}\n"));
+        }
+        if self.costs_money {
+            out.push_str("  this costs money\n");
+        }
+        if self.dry_run {
+            out.push_str("(dry run: nothing was changed; run it with --yes)\n");
+        } else if self.done {
+            out.push_str("done\n");
+        }
+        out
+    }
+}

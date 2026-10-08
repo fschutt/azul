@@ -119,10 +119,12 @@ pub fn dev_json_path() -> PathBuf {
 
 pub fn load_dev() -> anyhow::Result<DevJson> {
     let p = dev_json_path();
-    anyhow::ensure!(
-        p.exists(),
-        "no running dev environment: run `azctl dev up` first"
-    );
+    if !p.exists() {
+        return Err(super::out::err(
+            super::out::NO_ENVIRONMENT,
+            "no running dev environment: run `azctl dev up` first",
+        ));
+    }
     Ok(serde_json::from_slice(&std::fs::read(p)?)?)
 }
 
@@ -355,7 +357,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     let dir = state_dir();
     std::fs::create_dir_all(&dir)?;
     if dev_json_path().exists() {
-        println!(
+        say!(
             "dev environment already up ({}); run `azctl dev down` first",
             dev_json_path().display()
         );
@@ -364,7 +366,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     // a previous environment's database and node directories (after `dev down` without --wipe)
     // would clash with the fresh block row; the dev state is throwaway, so start clean
     if dir.join("sqld").exists() || dir.join("nodes").exists() {
-        println!(
+        say!(
             "wiping the previous environment's state in {}",
             dir.display()
         );
@@ -393,7 +395,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     })?;
     stop(&dir, "sqld");
     spawn_sqld_at(&dir, &sqld)?;
-    println!("sqld: starting on 127.0.0.1:{SQLD_PORT}");
+    say!("sqld: starting on 127.0.0.1:{SQLD_PORT}");
     if !wait_http(
         &format!("http://127.0.0.1:{SQLD_PORT}/health"),
         Duration::from_secs(30),
@@ -411,12 +413,12 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     std::fs::write(dir.join("admin.jwt"), &admin_jwt)?;
     let ctl = Ctl::with_token(&control_url(), Some(admin_jwt), DEV_ENV);
     let n_stmts = ctl.apply_schema().await?;
-    println!("schema: {n_stmts} statements applied");
+    say!("schema: {n_stmts} statements applied");
     let endpoint = format!("http://127.0.0.1:{LB_PORT}");
     let (block, box_key) = ctl.block_create("b1", &endpoint, k, m, "local").await?;
     let master = ctl.token_master()?;
     let epochs = ctl.block_secrets_rotate(&block, &master).await?;
-    println!(
+    say!(
         "block b1: id {} layout {}+{} secrets for epochs {:?}",
         block.id, k, m, epochs
     );
@@ -564,12 +566,12 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     // 3. the fault proxy, then the nodes
     if opts.fault_proxy {
         spawn_proxy(&dir, &dev)?;
-        println!("fault proxy: admin 127.0.0.1:{PROXY_ADMIN_PORT}");
+        say!("fault proxy: admin 127.0.0.1:{PROXY_ADMIN_PORT}");
     }
     for nd in &nodes {
         spawn_node(&dev, nd)?;
     }
-    println!("nodes: {} started", nodes.len());
+    say!("nodes: {} started", nodes.len());
 
     // 4. the load balancer
     let mut cmd = Command::new(self_exe());
@@ -594,9 +596,9 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         let url = format!("http://127.0.0.1:{}/health", nd.admin);
         let boot = Duration::from_secs(if vm_target.is_some() { 600 } else { 90 });
         if wait_http(&url, boot).await {
-            println!("{}: healthy (s3 :{}, admin :{})", nd.name, nd.s3, nd.admin);
+            say!("{}: healthy (s3 :{}, admin :{})", nd.name, nd.s3, nd.admin);
         } else {
-            println!(
+            say!(
                 "{}: NOT healthy after 90 s; see {}/s3d.log",
                 nd.name, nd.dir
             );
@@ -605,7 +607,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     }
     if !opts.no_token && !wait_http(&format!("{token_url}/v1/tiers"), Duration::from_secs(30)).await
     {
-        println!(
+        say!(
             "token server: NOT healthy; see {}",
             dir.join("token.log").display()
         );
@@ -631,7 +633,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     if !lb_healthy {
-        println!(
+        say!(
             "load balancer: NOT every node healthy behind 127.0.0.1:{LB_PORT}; see {}",
             dir.join("lb.log").display()
         );
@@ -639,11 +641,11 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
     }
     dev.nodes = nodes;
     std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
-    println!(
+    say!(
         "\nendpoint {endpoint} (load balancer), control {}, token server {}",
         dev.control_url, dev.token_url
     );
-    println!("next: `azctl test e2e --processes`, or `curl -X POST {}/v1/drives -d '{{\"tier\":\"100GB\"}}'`", dev.token_url);
+    say!("next: `azctl test e2e --processes`, or `curl -X POST {}/v1/drives -d '{{\"tier\":\"100GB\"}}'`", dev.token_url);
     anyhow::ensure!(ok, "some nodes did not become healthy");
     Ok(())
 }
@@ -934,6 +936,19 @@ pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
     spawn(dir, "token", cmd).map(|_| ())
 }
 
+/// Restarts the dev token server (it reads the token master and its issuer keys at start); `false`
+/// when the environment runs without one (`dev up --no-token`).
+pub fn restart_token() -> anyhow::Result<bool> {
+    let dir = state_dir();
+    let dev = load_dev()?;
+    if read_pid(&dir, "token").is_none() {
+        return Ok(false);
+    }
+    stop(&dir, "token");
+    spawn_token(&dir, &dev)?;
+    Ok(true)
+}
+
 pub fn spawn_proxy(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
     let admin = dev
         .proxy_admin
@@ -953,7 +968,7 @@ pub fn spawn_proxy(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
 pub async fn down(wipe: bool) -> anyhow::Result<()> {
     let dir = state_dir();
     if !dir.exists() {
-        println!("nothing to stop");
+        say!("nothing to stop");
         return Ok(());
     }
     if let Ok(dev) = load_dev() {
@@ -972,9 +987,9 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(dev_json_path());
     if wipe {
         std::fs::remove_dir_all(&dir)?;
-        println!("stopped and wiped {}", dir.display());
+        say!("stopped and wiped {}", dir.display());
     } else {
-        println!(
+        say!(
             "stopped; data kept in {} (use --wipe to delete)",
             dir.display()
         );
@@ -982,15 +997,13 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn status() -> anyhow::Result<()> {
+/// `dev status`: the environment's processes and what each node's admin endpoint says.
+pub async fn status() -> anyhow::Result<DevStatusDoc> {
     let dev = load_dev()?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()?;
-    println!(
-        "mode {} layout {} block {} endpoint {}",
-        dev.mode, dev.layout, dev.block, dev.endpoint
-    );
+    let mut nodes = Vec::new();
     for nd in &dev.nodes {
         let pid = read_pid(Path::new(&nd.dir), "s3d");
         let alive = pid.map(pid_alive).unwrap_or(false);
@@ -999,55 +1012,143 @@ pub async fn status() -> anyhow::Result<()> {
             .bearer_auth(&nd.admin_token)
             .send()
             .await;
-        let line = match status {
+        let (admin, error) = match status {
             Ok(r) if r.status().is_success() => {
                 let v: serde_json::Value = r.json().await.unwrap_or_default();
-                format!(
-                    "{} ready={} leader={} applied={} missing={} objects={}",
-                    v["role"].as_str().unwrap_or("?"),
-                    v["ready"],
-                    v["leader"],
-                    v["applied_index"],
-                    v["missing_pieces"],
-                    v["objects"]
+                (
+                    Some(DevAdmin {
+                        role: v["role"].as_str().map(String::from),
+                        ready: v["ready"].as_bool().unwrap_or(false),
+                        leader: v["leader"].as_i64(),
+                        applied_index: v["applied_index"].as_i64(),
+                        missing_pieces: v["missing_pieces"].as_i64(),
+                        objects: v["objects"].as_i64(),
+                    }),
+                    None,
                 )
             }
-            Ok(r) => format!("admin http {}", r.status()),
-            Err(e) => format!("unreachable ({e})"),
+            Ok(r) => (None, Some(format!("admin http {}", r.status()))),
+            Err(e) => (None, Some(format!("unreachable ({e})"))),
         };
-        println!(
-            "{:<4} pid {:<7} {} {}",
-            nd.name,
-            pid.map(|p| p.to_string()).unwrap_or("-".into()),
-            if alive { "up  " } else { "down" },
-            line
-        );
+        nodes.push(DevNodeStatus {
+            name: nd.name.clone(),
+            pid,
+            alive,
+            admin,
+            error,
+        });
     }
-    for what in ["sqld", "lb", "token", "proxy"] {
-        let pid = read_pid(&state_dir(), what);
-        println!(
-            "{:<6} pid {:<7} {}",
-            what,
-            pid.map(|p| p.to_string()).unwrap_or("-".into()),
-            if pid.map(pid_alive).unwrap_or(false) {
-                "up"
-            } else {
-                "down"
+    let services = ["sqld", "lb", "token", "proxy"]
+        .iter()
+        .map(|what| {
+            let pid = read_pid(&state_dir(), what);
+            DevService {
+                name: what.to_string(),
+                pid,
+                alive: pid.map(pid_alive).unwrap_or(false),
             }
-        );
-    }
-    Ok(())
+        })
+        .collect();
+    Ok(DevStatusDoc {
+        mode: dev.mode.clone(),
+        layout: dev.layout.clone(),
+        block: dev.block.clone(),
+        endpoint: dev.endpoint.clone(),
+        control_url: dev.control_url.clone(),
+        token_url: dev.token_url.clone(),
+        nodes,
+        services,
+    })
 }
 
-pub fn logs(node: Option<&str>, lines: usize) -> anyhow::Result<()> {
+#[derive(Debug, Clone, Serialize)]
+pub struct DevStatusDoc {
+    pub mode: String,
+    pub layout: String,
+    pub block: String,
+    pub endpoint: String,
+    pub control_url: String,
+    pub token_url: String,
+    pub nodes: Vec<DevNodeStatus>,
+    pub services: Vec<DevService>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DevNodeStatus {
+    pub name: String,
+    pub pid: Option<u32>,
+    pub alive: bool,
+    pub admin: Option<DevAdmin>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DevAdmin {
+    pub role: Option<String>,
+    pub ready: bool,
+    pub leader: Option<i64>,
+    pub applied_index: Option<i64>,
+    pub missing_pieces: Option<i64>,
+    pub objects: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DevService {
+    pub name: String,
+    pub pid: Option<u32>,
+    pub alive: bool,
+}
+
+fn or_null(v: Option<i64>) -> String {
+    v.map(|x| x.to_string()).unwrap_or_else(|| "null".into())
+}
+
+pub fn status_text(d: &DevStatusDoc) -> String {
+    let mut out = format!(
+        "mode {} layout {} block {} endpoint {}\n",
+        d.mode, d.layout, d.block, d.endpoint
+    );
+    for n in &d.nodes {
+        let line = match (&n.admin, &n.error) {
+            (Some(a), _) => format!(
+                "{} ready={} leader={} applied={} missing={} objects={}",
+                a.role.as_deref().unwrap_or("?"),
+                a.ready,
+                or_null(a.leader),
+                or_null(a.applied_index),
+                or_null(a.missing_pieces),
+                or_null(a.objects)
+            ),
+            (None, Some(e)) => e.clone(),
+            (None, None) => String::new(),
+        };
+        out.push_str(&format!(
+            "{:<4} pid {:<7} {} {}\n",
+            n.name,
+            n.pid.map(|p| p.to_string()).unwrap_or("-".into()),
+            if n.alive { "up  " } else { "down" },
+            line
+        ));
+    }
+    for s in &d.services {
+        out.push_str(&format!(
+            "{:<6} pid {:<7} {}\n",
+            s.name,
+            s.pid.map(|p| p.to_string()).unwrap_or("-".into()),
+            if s.alive { "up" } else { "down" }
+        ));
+    }
+    out
+}
+
+/// `dev logs`: the last `lines` lines of each process's log.
+pub fn logs(node: Option<&str>, lines: usize) -> anyhow::Result<DevLogsDoc> {
     let dev = load_dev()?;
     let targets: Vec<(String, PathBuf)> = match node {
         Some(n) => {
-            let nd = dev
-                .nodes
-                .iter()
-                .find(|x| x.name == n)
-                .ok_or_else(|| anyhow::anyhow!("no node {n}"))?;
+            let nd = dev.nodes.iter().find(|x| x.name == n).ok_or_else(|| {
+                super::out::err(super::out::NOT_FOUND, format!("no node {n}"))
+            })?;
             vec![(nd.name.clone(), PathBuf::from(&nd.dir).join("s3d.log"))]
         }
         None => {
@@ -1062,21 +1163,46 @@ pub fn logs(node: Option<&str>, lines: usize) -> anyhow::Result<()> {
             v
         }
     };
-    for (name, path) in targets {
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        println!("==> {name} ({}) <==", path.display());
-        for l in text
-            .lines()
-            .rev()
-            .take(lines)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-        {
-            println!("{l}");
+    let files = targets
+        .into_iter()
+        .map(|(name, path)| {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let all: Vec<&str> = text.lines().collect();
+            DevLogFile {
+                name,
+                path: path.display().to_string(),
+                lines: all[all.len().saturating_sub(lines)..]
+                    .iter()
+                    .map(|l| l.to_string())
+                    .collect(),
+            }
+        })
+        .collect();
+    Ok(DevLogsDoc { files })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DevLogsDoc {
+    pub files: Vec<DevLogFile>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DevLogFile {
+    pub name: String,
+    pub path: String,
+    pub lines: Vec<String>,
+}
+
+pub fn logs_text(d: &DevLogsDoc) -> String {
+    let mut out = String::new();
+    for f in &d.files {
+        out.push_str(&format!("==> {} ({}) <==\n", f.name, f.path));
+        for l in &f.lines {
+            out.push_str(l);
+            out.push('\n');
         }
     }
-    Ok(())
+    out
 }
 
 /// Temporary credentials for a dev bucket, minted by ctl (no token server needed).
@@ -1160,7 +1286,6 @@ pub fn node(action: &str, name: &str) -> anyhow::Result<()> {
         }
         other => anyhow::bail!("{other}: stop, kill, start or restart"),
     }
-    println!("{name}: {action}");
     Ok(())
 }
 

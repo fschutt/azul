@@ -33,7 +33,10 @@ impl Ctl {
     /// Connects with the environment's Turso URL and the ctl token from the keychain (or the env vars).
     pub fn connect(cfg: &CtlConfig, env: &str) -> anyhow::Result<Ctl> {
         let url = cfg.turso_url(env).ok_or_else(|| {
-            anyhow::anyhow!("no Turso URL for env {env}: run `azctl init` or set AZLIN_TURSO_URL")
+            super::out::err(
+                super::out::NOT_CONFIGURED,
+                format!("no Turso URL for env {env}: run `azctl init` or set AZLIN_TURSO_URL"),
+            )
         })?;
         let token = cfg.turso_token(env).or_else(|| {
             // Local sqld: mint a full-access token from the environment's JWT seed.
@@ -97,9 +100,9 @@ impl Ctl {
             .client
             .query("select * from blocks where name = ?", args![name])
             .await?;
-        r.first()
-            .map(row_block)
-            .ok_or_else(|| anyhow::anyhow!("no block named {name}"))
+        r.first().map(row_block).ok_or_else(|| {
+            super::out::err(super::out::NOT_FOUND, format!("no block named {name}"))
+        })
     }
 
     pub async fn nodes(&self, block_id: Option<i64>) -> anyhow::Result<Vec<Node>> {
@@ -126,9 +129,9 @@ impl Ctl {
             .client
             .query("select * from nodes where name = ?", args![name])
             .await?;
-        r.first()
-            .map(row_node)
-            .ok_or_else(|| anyhow::anyhow!("no node named {name}"))
+        r.first().map(row_node).ok_or_else(|| {
+            super::out::err(super::out::NOT_FOUND, format!("no node named {name}"))
+        })
     }
 
     pub async fn buckets(&self, block_id: Option<i64>) -> anyhow::Result<Vec<Bucket>> {
@@ -188,22 +191,52 @@ impl Ctl {
     }
 
     pub fn token_master(&self) -> anyhow::Result<[u8; 32]> {
-        let s = keychain::get(&secret_name(&self.env, "token-master"))
-            .ok_or_else(|| anyhow::anyhow!("no token-master secret: run `azctl init`"))?;
+        let s = keychain::get(&secret_name(&self.env, "token-master")).ok_or_else(|| {
+            super::out::err(
+                super::out::NOT_CONFIGURED,
+                "no token-master secret: run `azctl init`",
+            )
+        })?;
         azlin_proto::b64_decode(&s)
             .and_then(|v| v.try_into().ok())
             .ok_or_else(|| anyhow::anyhow!("token-master is not 32 bytes"))
     }
 
-    /// Seals the block secrets for the current and the next epoch (§4.9: created 7 days ahead).
+    /// Seals the block secrets for the current and the next epoch (§4.9: created 7 days ahead);
+    /// what is sealed already for an epoch stays.
     pub async fn block_secrets_rotate(
         &self,
         block: &Block,
         master: &[u8; 32],
     ) -> anyhow::Result<Vec<i64>> {
+        self.seal_block_secrets(block, master, false).await
+    }
+
+    /// [`Ctl::block_secrets_rotate`] replacing what is sealed for those epochs: a rotated token master
+    /// takes effect at once (the dev environment's `secrets rotate`; credentials minted with the old
+    /// master stop verifying when the nodes poll the new secrets).
+    pub async fn block_secrets_reseal(
+        &self,
+        block: &Block,
+        master: &[u8; 32],
+    ) -> anyhow::Result<Vec<i64>> {
+        self.seal_block_secrets(block, master, true).await
+    }
+
+    async fn seal_block_secrets(
+        &self,
+        block: &Block,
+        master: &[u8; 32],
+        replace: bool,
+    ) -> anyhow::Result<Vec<i64>> {
         let t = now();
         let current = creds::epoch_of(t);
         let mut written = Vec::new();
+        let sql = if replace {
+            "insert or replace into block_secrets(block_id, epoch, sealed, not_before, not_after) values(?,?,?,?,?)"
+        } else {
+            "insert or ignore into block_secrets(block_id, epoch, sealed, not_before, not_after) values(?,?,?,?,?)"
+        };
         for epoch in [current.saturating_sub(1), current, current + 1] {
             let (start, end) = creds::epoch_window(epoch);
             let secret = creds::derive_block_secret(master, block.id as u32, epoch);
@@ -211,7 +244,7 @@ impl Ctl {
             // valid from 7 days before its window to 30 days after it (the previous epoch stays accepted)
             self.client
                 .execute(
-                    "insert or ignore into block_secrets(block_id, epoch, sealed, not_before, not_after) values(?,?,?,?,?)",
+                    sql,
                     args![block.id, epoch as i64, sealed, start - EPOCH_LEAD_SECS, end + EPOCH_SECS],
                 )
                 .await?;

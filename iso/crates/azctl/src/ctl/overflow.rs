@@ -3,7 +3,10 @@
 //!
 //! `overflow up` creates the block row with the `remote-s3` backend, seals the remote credentials into
 //! `node_config` for its nodes, and provisions three Hetzner Cloud VMs into its slots (`node provision
-//! --cloud`); in the dev environment it starts three local `s3d` processes instead.
+//! --cloud`); in the dev environment it starts three local `s3d` processes instead. The remote's
+//! endpoint, bucket and keys come from the flags, else from the secrets repo (`<env>/backblaze.yaml`:
+//! `endpoint`, `bucket`, `key_id`, `application_key`), so the secret key need not pass through a
+//! command line. `--dry-run` is the plan.
 //! `overflow drill` writes, reads back and deletes test objects through the overflow block and records the
 //! result in `rollout_log` (`overflow-drill`), which `azctl trial report` reads.
 
@@ -11,89 +14,202 @@ use std::time::Instant;
 
 use azlin_proto::creds::Perms;
 use azlin_proto::s3req::S3Client;
+use serde::Serialize;
+use serde_json::json;
 
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
+use super::out::{self, Action};
 use super::providers::Api;
-use super::{dev, fleet};
+use super::{dev, fleet, secrets};
 use azinit::util::now;
 
 pub struct UpOpts {
     pub name: String,
     pub layout: String,
-    pub endpoint: String,
-    pub bucket: String,
-    pub access_key: String,
-    pub secret_key: String,
+    pub endpoint: Option<String>,
+    pub bucket: Option<String>,
+    pub access_key: Option<String>,
+    pub secret_key: Option<String>,
     pub server_type: String,
     pub location: String,
     pub dry_run: bool,
     pub yes: bool,
 }
 
-pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Result<()> {
-    if dev::is_dev(env) {
+/// The external S3 the overflow block stores on.
+struct Remote {
+    endpoint: String,
+    bucket: String,
+    access_key: String,
+    secret_key: String,
+    /// Where the secret key came from (never the key).
+    secret_source: String,
+}
+
+/// The remote from the flags, else the secrets repo's `<env>/backblaze.*` (or
+/// `AZLIN_SECRET_<ENV>_BACKBLAZE_<KEY>`).
+fn remote(cfg: &CtlConfig, env: &str, o: &UpOpts) -> anyhow::Result<Remote> {
+    let pick = |flag: &Option<String>, key: &str| -> anyhow::Result<(String, String)> {
+        if let Some(v) = flag.clone().filter(|v| !v.is_empty()) {
+            return Ok((v, "flag".into()));
+        }
+        secrets::provider(cfg, env, "backblaze", key)
+            .map(|v| (v, format!("secrets repo {env}/backblaze.{key}")))
+            .ok_or_else(|| {
+                out::err(
+                    out::NOT_CONFIGURED,
+                    format!("no overflow {key}: pass it, or `azctl secrets set {env}/backblaze.{key} <value>`"),
+                )
+            })
+    };
+    let (endpoint, _) = pick(&o.endpoint, "endpoint")?;
+    let (bucket, _) = pick(&o.bucket, "bucket")?;
+    let (access_key, _) = pick(&o.access_key, "key_id")?;
+    let (secret_key, secret_source) = pick(&o.secret_key, "application_key")?;
+    Ok(Remote {
+        endpoint,
+        bucket,
+        access_key,
+        secret_key,
+        secret_source,
+    })
+}
+
+/// `overflow up`: the plan (`--dry-run`), or the overflow block created.
+pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Result<Action> {
+    let r = remote(cfg, env, &o)?;
+    let (k, m) = super::control::parse_layout(&o.layout)?;
+    let in_dev = dev::is_dev(env);
+    let domain = cfg.domain(env);
+    let block_endpoint = format!("https://{}.{domain}", o.name);
+    let mut a = Action::new(
+        "overflow up",
+        o.dry_run,
+        if in_dev {
+            format!(
+                "Create the overflow block {} ({k}+{m}) on {} bucket {}: {} local s3d processes",
+                o.name,
+                r.endpoint,
+                r.bucket,
+                k + m
+            )
+        } else {
+            format!(
+                "Create the overflow block {} ({k}+{m}) on {} bucket {}, with {} {} Hetzner Cloud servers in {}",
+                o.name,
+                r.endpoint,
+                r.bucket,
+                k + m,
+                o.server_type,
+                o.location
+            )
+        },
+    );
+    a.costs_money = !in_dev;
+    a.steps.push(format!(
+        "create the block {} ({k}+{m}, backend remote-s3) with its box key in the keychain",
+        o.name
+    ));
+    a.steps.push(format!(
+        "seal the remote credentials into node_config for its nodes (key id {}, secret from {})",
+        r.access_key, r.secret_source
+    ));
+    if in_dev {
+        a.steps.push(format!(
+            "start {} local s3d processes for it (ports after the running nodes)",
+            k + m
+        ));
+    } else {
+        a.steps.push(format!(
+            "create {} {} Hetzner Cloud servers in {} and provision them into slots 0..{}",
+            k + m,
+            o.server_type,
+            o.location,
+            k + m - 1
+        ));
+        a.steps
+            .push("`azctl lb sync` publishes the block; `azctl overflow drill` proves it".into());
+        a.warnings.push(format!(
+            "the {} Cloud servers are billed by the hour, the remote bucket by what it stores",
+            k + m
+        ));
+    }
+    if ctl.block_by_name(&o.name).await.is_ok() {
+        a.warnings
+            .push(format!("a block named {} exists already: the run fails", o.name));
+    }
+    a.details = json!({
+        "name": o.name,
+        "layout": o.layout,
+        "endpoint": r.endpoint,
+        "bucket": r.bucket,
+        "access_key": r.access_key,
+        "secret_source": r.secret_source,
+        "block_endpoint": if in_dev { "local processes".to_string() } else { block_endpoint.clone() },
+        "servers": {
+            "count": k + m,
+            "type": if in_dev { "process".to_string() } else { o.server_type.clone() },
+            "location": if in_dev { "local".to_string() } else { o.location.clone() },
+            "provider": if in_dev { "dev" } else { "hetzner-cloud" },
+        },
+    });
+    if o.dry_run {
+        return Ok(a);
+    }
+    if in_dev {
         let nodes = dev::add_block(
             &o.name,
             &o.layout,
             "remote-s3",
             Some((
-                o.endpoint.clone(),
-                o.bucket.clone(),
-                o.access_key.clone(),
-                o.secret_key.clone(),
+                r.endpoint.clone(),
+                r.bucket.clone(),
+                r.access_key.clone(),
+                r.secret_key.clone(),
             )),
         )
         .await?;
-        println!(
+        say!(
             "overflow block {} up: {} local nodes on {}",
             o.name,
             nodes.len(),
-            o.endpoint
+            r.endpoint
         );
-        return Ok(());
+        let block_id = ctl.block_by_name(&o.name).await.map(|b| b.id).ok();
+        a.finish(json!({
+            "block_id": block_id,
+            "nodes": nodes.iter().map(|n| n.name.clone()).collect::<Vec<_>>(),
+        }));
+        return Ok(a);
     }
-    let (k, m) = super::control::parse_layout(&o.layout)?;
-    let domain = cfg.domain(env);
     anyhow::ensure!(
-        o.dry_run
-            || confirm(
-                &format!(
-                    "create overflow block {} ({}+{}, remote S3 {} bucket {}) and {} {} cloud servers in {}?",
-                    o.name,
-                    k,
-                    m,
-                    o.endpoint,
-                    o.bucket,
-                    k + m,
-                    o.server_type,
-                    o.location
-                ),
-                o.yes
-            )?,
+        confirm(
+            &format!(
+                "create overflow block {} ({}+{}, remote S3 {} bucket {}) and {} {} cloud servers in {}?",
+                o.name,
+                k,
+                m,
+                r.endpoint,
+                r.bucket,
+                k + m,
+                o.server_type,
+                o.location
+            ),
+            o.yes
+        )?,
         "cancelled"
     );
-    if o.dry_run {
-        println!(
-            "[dry-run] block create {} --layout {} --backend remote-s3; block remote-set; {} x node provision --cloud {}",
-            o.name,
-            o.layout,
-            k + m,
-            o.server_type
-        );
-        return Ok(());
-    }
-    let endpoint = format!("https://{}.{domain}", o.name);
     let (block, _) = ctl
-        .block_create(&o.name, &endpoint, k, m, "remote-s3")
+        .block_create(&o.name, &block_endpoint, k, m, "remote-s3")
         .await?;
-    let sealed = azlin_proto::keys::seal_to_b64(&block.box_pubkey, o.secret_key.as_bytes())
+    let sealed = azlin_proto::keys::seal_to_b64(&block.box_pubkey, r.secret_key.as_bytes())
         .map_err(|e| anyhow::anyhow!("seal: {e}"))?;
     let p = format!("remote_s3:{}:", block.id);
     for (key, v) in [
-        ("endpoint", o.endpoint.clone()),
-        ("bucket", o.bucket.clone()),
-        ("access_key", o.access_key.clone()),
+        ("endpoint", r.endpoint.clone()),
+        ("bucket", r.bucket.clone()),
+        ("access_key", r.access_key.clone()),
         ("secret_sealed", sealed),
     ] {
         ctl.node_config_set(&format!("{p}{key}"), &v).await?;
@@ -101,10 +217,11 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
     ctl.rollout_log(
         "ctl",
         "overflow-up",
-        Some(&format!("{}: block {} on {}", o.name, block.id, o.endpoint)),
+        Some(&format!("{}: block {} on {}", o.name, block.id, r.endpoint)),
     )
     .await?;
     let api = Api::new(cfg.clone(), env.to_string(), false);
+    let mut names = Vec::new();
     for slot in 0..(k + m) {
         let name = format!("{}n{slot}", o.name);
         fleet::provision(
@@ -113,7 +230,7 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
             ctl,
             &api,
             fleet::ProvisionOpts {
-                server: name,
+                server: name.clone(),
                 cloud: Some(o.server_type.clone()),
                 location: o.location.clone(),
                 block: o.name.clone(),
@@ -131,12 +248,14 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
             },
         )
         .await?;
+        names.push(name);
     }
-    println!(
+    say!(
         "overflow block {} up; `azctl lb sync` publishes it, `azctl overflow drill` proves it",
         o.name
     );
-    Ok(())
+    a.finish(json!({ "block_id": block.id, "nodes": names }));
+    Ok(a)
 }
 
 pub struct DrillOpts {
@@ -145,9 +264,21 @@ pub struct DrillOpts {
     pub size: usize,
 }
 
+/// What a drill came to.
+#[derive(Debug, Clone, Serialize)]
+pub struct DrillDoc {
+    pub block: String,
+    pub ok: bool,
+    pub objects: usize,
+    pub bytes: u64,
+    pub write_secs: Option<f64>,
+    pub read_secs: Option<f64>,
+    pub detail: String,
+}
+
 /// Writes, reads and deletes `objects` test objects through the overflow block; the outcome goes to
 /// `rollout_log` either way so the trial report sees failures too.
-pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<bool> {
+pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<DrillDoc> {
     let blocks = ctl.blocks().await?;
     let block = blocks
         .iter()
@@ -157,7 +288,10 @@ pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<bool> {
         })
         .cloned()
         .ok_or_else(|| {
-            anyhow::anyhow!("no overflow block (backend remote-s3); `azctl overflow up`")
+            out::err(
+                out::NOT_FOUND,
+                "no overflow block (backend remote-s3); `azctl overflow up`",
+            )
         })?;
     let bucket = "azlin-drill".to_string();
     if !ctl
@@ -201,7 +335,7 @@ pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<bool> {
             })
             .collect()
     };
-    let result: Result<String, String> = async {
+    let result: Result<(f64, f64), String> = async {
         let t0 = Instant::now();
         for (i, k) in keys.iter().enumerate() {
             let (st, _, b) = super::testing::send(
@@ -250,22 +384,35 @@ pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<bool> {
                 return Err(format!("head after delete {k}: {st}, expected 404"));
             }
         }
-        let bytes = (o.objects * o.size) as u64;
-        Ok(format!(
-            "ok: {} objects, {} written in {:.1} s, read back in {:.1} s, deleted",
-            o.objects,
-            azinit::util::human_bytes(bytes),
-            wrote.as_secs_f64(),
-            read.as_secs_f64()
-        ))
+        Ok((wrote.as_secs_f64(), read.as_secs_f64()))
     }
     .await;
+    let bytes = (o.objects * o.size) as u64;
     let detail = match &result {
-        Ok(s) => format!("{}: {s}", block.name),
-        Err(e) => format!("{}: FAILED: {e}", block.name),
+        Ok((w, r)) => format!(
+            "ok: {} objects, {} written in {w:.1} s, read back in {r:.1} s, deleted",
+            o.objects,
+            azinit::util::human_bytes(bytes)
+        ),
+        Err(e) => format!("FAILED: {e}"),
     };
-    ctl.rollout_log("ctl", "overflow-drill", Some(&detail))
-        .await?;
-    println!("{detail}");
-    Ok(result.is_ok())
+    ctl.rollout_log(
+        "ctl",
+        "overflow-drill",
+        Some(&format!("{}: {detail}", block.name)),
+    )
+    .await?;
+    Ok(DrillDoc {
+        block: block.name.clone(),
+        ok: result.is_ok(),
+        objects: o.objects,
+        bytes,
+        write_secs: result.as_ref().ok().map(|(w, _)| *w),
+        read_secs: result.as_ref().ok().map(|(_, r)| *r),
+        detail,
+    })
+}
+
+pub fn drill_text(d: &DrillDoc) -> String {
+    format!("{}: {}\n", d.block, d.detail)
 }

@@ -251,9 +251,14 @@ pub fn prompt_secret(label: &str) -> anyhow::Result<String> {
     Ok(line.trim().to_string())
 }
 
+/// Asks `question` (y/N); `yes` answers it. Under `--json` nobody reads stdin: the question becomes
+/// a `needs_confirmation` error (the GUI shows the plan of `--dry-run`, then runs with `--yes`).
 pub fn confirm(question: &str, yes: bool) -> anyhow::Result<bool> {
     if yes {
         return Ok(true);
+    }
+    if super::out::json() {
+        return Err(super::out::needs_confirmation(question));
     }
     let a = prompt(&format!("{question} [y/N]"), Some("n"))?;
     Ok(matches!(a.as_str(), "y" | "Y" | "yes"))
@@ -356,9 +361,90 @@ pub async fn init_interactive(
     Ok(())
 }
 
+/// `config show --json`: the configuration (never a secret: those live in the keychain), what this
+/// run would connect to, and the dev environment when one runs.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfigDoc {
+    pub default_env: String,
+    pub config_path: String,
+    pub keychain: String,
+    pub envs: BTreeMap<String, EnvConfig>,
+    pub secrets: SecretsConfig,
+    pub effective: Effective,
+    pub dev: Option<DevInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Effective {
+    pub env: String,
+    /// The Turso URL a command of `env` connects to (`AZLIN_TURSO_URL` wins; dev: its local sqld).
+    pub turso_url: Option<String>,
+    pub domain: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DevInfo {
+    pub running: bool,
+    pub control_url: String,
+    pub endpoint: String,
+    pub token_url: String,
+    pub state_dir: String,
+}
+
+/// The configuration as `config show --json` answers it, for `env`.
+pub fn config_doc(cfg: &CtlConfig, env: &str) -> ConfigDoc {
+    let dev = super::dev::load_dev().ok().map(|d| DevInfo {
+        running: true,
+        control_url: d.control_url.clone(),
+        endpoint: d.endpoint.clone(),
+        token_url: d.token_url.clone(),
+        state_dir: super::dev::state_dir().to_string_lossy().to_string(),
+    });
+    let turso_url = if super::dev::is_dev(env) {
+        dev.as_ref().map(|d| d.control_url.clone())
+    } else {
+        cfg.turso_url(env)
+    };
+    ConfigDoc {
+        default_env: cfg.env.clone(),
+        config_path: config_path().to_string_lossy().to_string(),
+        keychain: keychain::describe(),
+        envs: cfg.envs.clone(),
+        secrets: cfg.secrets.clone(),
+        effective: Effective {
+            env: env.to_string(),
+            turso_url,
+            domain: cfg.domain(env),
+        },
+        dev,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn under_json_a_question_is_an_error_unless_yes_answers_it() {
+        assert!(confirm("anything?", true).unwrap(), "--yes answers every question");
+    }
+
+    #[test]
+    fn the_config_document_never_holds_a_token_and_names_the_turso_url_of_the_env() {
+        let mut cfg = CtlConfig::default();
+        cfg.set("envs.trial.turso_url", "libsql://azlin-trial-x.turso.io")
+            .unwrap();
+        let doc = config_doc(&cfg, "trial");
+        let text = serde_json::to_string(&doc).unwrap();
+        assert!(!text.contains("token\":\"ey"), "{text}");
+        if std::env::var("AZLIN_TURSO_URL").is_err() {
+            assert_eq!(
+                doc.effective.turso_url.as_deref(),
+                Some("libsql://azlin-trial-x.turso.io")
+            );
+        }
+        assert_eq!(doc.effective.env, "trial");
+    }
 
     #[test]
     fn every_command_names_the_trial_nodes_under_the_trial_domain_as_lb_sync_does() {

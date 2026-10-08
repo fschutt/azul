@@ -6,14 +6,18 @@
 //! Files are standard age files (the `age` CLI reads them with the same identity); `sops` is not
 //! required (X16).
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use age::secrecy::ExposeSecret;
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use super::config::{self, config_dir, CtlConfig};
 use super::keychain;
+use super::out::{self, Action};
 
 pub const IDENTITY_SECRET: &str = "secrets/age-identity";
 
@@ -27,7 +31,10 @@ pub fn clone_dir(cfg: &CtlConfig) -> PathBuf {
 
 fn identity() -> anyhow::Result<age::x25519::Identity> {
     let s = keychain::get(IDENTITY_SECRET).ok_or_else(|| {
-        anyhow::anyhow!("no age identity in the keychain: run `azctl secrets init`")
+        out::err(
+            out::NOT_CONFIGURED,
+            "no age identity in the keychain: run `azctl secrets init`",
+        )
     })?;
     s.trim()
         .parse::<age::x25519::Identity>()
@@ -97,11 +104,11 @@ pub fn repo(cfg: &CtlConfig, sync: bool) -> anyhow::Result<PathBuf> {
                 // a local path or a USB stick: use it in place
                 return Ok(PathBuf::from(local));
             }
-            None => anyhow::bail!("no secrets repo: `azctl config set secrets.repo <git-url|path>` or `azctl secrets init --local`"),
+            None => return Err(out::err(out::NOT_CONFIGURED, "no secrets repo: `azctl config set secrets.repo <git-url|path>` or `azctl secrets init --local`")),
         }
     } else if sync && cfg.secrets.repo.is_some() {
         if let Err(e) = git(&dir, &["pull", "-q", "--ff-only"]) {
-            eprintln!("secrets: working from the local clone ({e})");
+            esay!("secrets: working from the local clone ({e})");
         }
     }
     Ok(dir)
@@ -132,7 +139,7 @@ fn commit_and_push(cfg: &CtlConfig, repo: &Path, msg: &str) -> anyhow::Result<()
             .unwrap_or(false)
     {
         if let Err(e) = git(repo, &["push", "-q"]) {
-            eprintln!("secrets: committed locally; push later ({e})");
+            esay!("secrets: committed locally; push later ({e})");
         }
     }
     Ok(())
@@ -142,7 +149,7 @@ fn commit_and_push(cfg: &CtlConfig, repo: &Path, msg: &str) -> anyhow::Result<()
 pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
     let id = match keychain::get(IDENTITY_SECRET) {
         Some(s) => {
-            println!(
+            say!(
                 "age identity already in the keychain (public key {})",
                 s.trim()
                     .parse::<age::x25519::Identity>()
@@ -157,7 +164,7 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
             let id = age::x25519::Identity::generate();
             keychain::set(IDENTITY_SECRET, id.to_string().expose_secret())
                 .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
-            println!("new age identity stored in the keychain.\n\nPRINTED BACKUP (the emergency kit of §18.8; keep it on paper, not in the repo):\n\n  {}\n", id.to_string().expose_secret());
+            say!("new age identity stored in the keychain.\n\nPRINTED BACKUP (the emergency kit of §18.8; keep it on paper, not in the repo):\n\n  {}\n", id.to_string().expose_secret());
             id
         }
     };
@@ -198,7 +205,7 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
         }
     }
     commit_and_push(cfg, &repo, "secrets: init")?;
-    println!("secrets repo at {} (recipient {pubkey})", repo.display());
+    say!("secrets repo at {} (recipient {pubkey})", repo.display());
     Ok(())
 }
 
@@ -296,7 +303,7 @@ pub fn edit(cfg: &CtlConfig, file: &str) -> anyhow::Result<()> {
     drop(tmp);
     anyhow::ensure!(st.success(), "editor exited with {st}");
     if edited == plain {
-        println!("unchanged");
+        say!("unchanged");
         return Ok(());
     }
     std::fs::write(&p, encrypt(&repo, &edited)?)?;
@@ -325,7 +332,7 @@ pub fn add_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
         &repo,
         &format!("secrets: add recipient ({n} files re-encrypted)"),
     )?;
-    println!("{n} files re-encrypted for {pubkey}");
+    say!("{n} files re-encrypted for {pubkey}");
     Ok(())
 }
 
@@ -344,13 +351,6 @@ fn walk(repo: &Path) -> Vec<PathBuf> {
     out
 }
 
-pub fn list(cfg: &CtlConfig) -> anyhow::Result<()> {
-    let repo = repo(cfg, false)?;
-    for p in walk(&repo) {
-        println!("{}", p.strip_prefix(&repo).unwrap_or(&p).display());
-    }
-    Ok(())
-}
 
 /// `azctl secrets push token-server --env live`: the Worker's secrets through `wrangler secret put`.
 /// Nothing talks to Cloudflare from here; wrangler does, with the operator's login (`--dry-run` prints).
@@ -369,11 +369,11 @@ pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::R
         ("issuer_keys", "ISSUER_KEYS"),
     ] {
         let Some(v) = yaml_get(&plain, key).filter(|v| !v.is_empty()) else {
-            println!("{var}: not set in {env}/token-server.yaml (skipped)");
+            say!("{var}: not set in {env}/token-server.yaml (skipped)");
             continue;
         };
         if dry_run {
-            println!(
+            say!(
                 "wrangler secret put {var} --env {env}   ({} bytes)",
                 v.len()
             );
@@ -386,7 +386,7 @@ pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::R
             .spawn()?;
         c.stdin.take().expect("stdin").write_all(v.as_bytes())?;
         anyhow::ensure!(c.wait()?.success(), "wrangler secret put {var} failed");
-        println!("{var}: installed");
+        say!("{var}: installed");
     }
     Ok(())
 }
@@ -397,27 +397,551 @@ fn token_worker_dir(iso: &Path) -> PathBuf {
     iso.join("azworker").join("token")
 }
 
-/// `azctl secrets rotate <name>`: a new value for what `ctl` can mint itself (the token master, a node's
-/// admin token); provider keys are rotated at the provider and then stored with `secrets set`.
-pub async fn rotate(cfg: &CtlConfig, env: &str, name: &str, yes: bool) -> anyhow::Result<()> {
-    match name {
-        "token-master" => {
-            anyhow::ensure!(config::confirm(&format!("rotate the token master of {env}? Nodes keep the previous epochs; the token server must get the new value (`secrets push token-server`)"), yes)?, "cancelled");
-            let master = azlin_proto::random_vec(32);
-            let b64 = azlin_proto::b64(&master);
-            keychain::set(&config::secret_name(env, "token-master"), &b64).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
-            set(cfg, &format!("{env}/token-server.token_master"), &b64)?;
-            let ctl = super::control::Ctl::connect(cfg, env)?;
-            let m: [u8; 32] = master.as_slice().try_into().expect("32");
-            for b in ctl.blocks().await? {
-                let epochs = ctl.block_secrets_rotate(&b, &m).await?;
-                println!("block {}: sealed epochs {epochs:?}", b.name);
+/// `secrets list`: the files of the secrets repo and when each last changed (its git history).
+#[derive(Debug, Clone, Serialize)]
+pub struct ListDoc {
+    pub repo: String,
+    pub files: Vec<RepoFile>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RepoFile {
+    pub path: String,
+    pub env: String,
+    pub changed_at: Option<i64>,
+}
+
+/// When `file` (relative to the repo) last changed, from git; `None` outside a git repository.
+fn changed_at(repo: &Path, file: &Path) -> Option<i64> {
+    git(
+        repo,
+        &["log", "-1", "--format=%ct", "--", &file.to_string_lossy()],
+    )
+    .ok()?
+    .trim()
+    .parse()
+    .ok()
+}
+
+fn repo_files(repo: &Path) -> Vec<RepoFile> {
+    walk(repo)
+        .into_iter()
+        .map(|p| {
+            let rel = p.strip_prefix(repo).unwrap_or(&p).to_path_buf();
+            RepoFile {
+                path: rel.display().to_string(),
+                env: rel
+                    .components()
+                    .next()
+                    .map(|c| c.as_os_str().to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                changed_at: changed_at(repo, &rel),
             }
-            ctl.rollout_log("ctl", "secrets-rotate", Some("token-master")).await?;
-            Ok(())
-        }
-        other => anyhow::bail!("{other}: rotate it at the provider, then `azctl secrets set {env}/<file>.<key> <value>`"),
+        })
+        .collect()
+}
+
+pub fn list_doc(cfg: &CtlConfig) -> anyhow::Result<ListDoc> {
+    let repo = repo(cfg, false)?;
+    Ok(ListDoc {
+        repo: repo.display().to_string(),
+        files: repo_files(&repo),
+    })
+}
+
+pub fn list_text(doc: &ListDoc) -> String {
+    let mut out = String::new();
+    for f in &doc.files {
+        out.push_str(&f.path);
+        out.push('\n');
     }
+    out
+}
+
+// ---- secrets status ------------------------------------------------------------------------------------
+
+/// `secrets status`: the presence and age of everything azctl can rotate or must renew, never a value.
+#[derive(Debug, Clone, Serialize)]
+pub struct StatusDoc {
+    pub keychain: String,
+    pub repo: Option<String>,
+    pub repo_error: Option<String>,
+    pub token_master: TokenMaster,
+    pub jwt_seed: Present,
+    pub node_admin_tokens: Vec<NodeToken>,
+    pub block_secrets: Vec<BlockSecrets>,
+    pub issuer_keys: Vec<IssuerKey>,
+    pub issuer_year: i64,
+    pub issuer_year_complete: bool,
+    pub access_keys: AccessKeys,
+    pub repo_files: Vec<RepoFile>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TokenMaster {
+    pub present: bool,
+    pub rotated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Present {
+    pub present: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NodeToken {
+    pub node: String,
+    pub present: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BlockSecrets {
+    pub block: String,
+    pub epochs: Vec<i64>,
+    pub valid_until: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IssuerKey {
+    pub tier: String,
+    pub year: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccessKeys {
+    pub active: i64,
+    pub expiring_14d: Vec<ExpiringKey>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExpiringKey {
+    pub id: String,
+    pub bucket: String,
+    pub expires_at: i64,
+}
+
+/// Whether every tier of `tiers` has an issuer key for `year` among `rows` (`(tier, year)`).
+pub fn issuer_year_complete(rows: &[(String, i64)], tiers: &[&str], year: i64) -> bool {
+    tiers
+        .iter()
+        .all(|t| rows.iter().any(|(tier, y)| tier == t && *y == year))
+}
+
+/// The current UTC year.
+fn this_year() -> i64 {
+    azlin_proto::time::civil_from_days(azinit::util::now().div_euclid(86_400)).0
+}
+
+pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc> {
+    let ops = super::ops::Ops::new(cfg.clone(), env.to_string())?;
+    let ctl = &ops.ctl;
+    let t = azinit::util::now();
+    let num = |r: &std::collections::BTreeMap<String, String>, c: &str| -> Option<i64> {
+        r.get(c).and_then(|x| x.parse().ok())
+    };
+    let rotated_at = ctl
+        .rows(
+            "select max(at) as at from rollout_log where action = 'secrets-rotate' and detail = 'token-master'",
+            vec![],
+        )
+        .await?
+        .first()
+        .and_then(|r| num(r, "at"));
+    let nodes = ctl.nodes(None).await?;
+    let node_admin_tokens = nodes
+        .iter()
+        .map(|n| NodeToken {
+            node: n.name.clone(),
+            present: ops.admin_token(n).is_some(),
+        })
+        .collect();
+    let mut block_secrets = Vec::new();
+    for b in ctl.blocks().await? {
+        let rows = ctl
+            .rows(
+                "select epoch, not_after from block_secrets where block_id = ? order by epoch",
+                azlin_proto::args![b.id],
+            )
+            .await?;
+        block_secrets.push(BlockSecrets {
+            block: b.name.clone(),
+            epochs: rows.iter().filter_map(|r| num(r, "epoch")).collect(),
+            valid_until: rows.iter().filter_map(|r| num(r, "not_after")).max(),
+        });
+    }
+    let issuer_keys: Vec<IssuerKey> = ctl
+        .rows(
+            "select tier, year from issuer_keys order by year desc, tier",
+            vec![],
+        )
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| IssuerKey {
+            tier: r.get("tier").cloned().unwrap_or_default(),
+            year: num(r, "year").unwrap_or(0),
+        })
+        .collect();
+    let year = this_year();
+    let pairs: Vec<(String, i64)> = issuer_keys
+        .iter()
+        .map(|k| (k.tier.clone(), k.year))
+        .collect();
+    let tiers: Vec<&str> = azlin_token::tiers::TIERS.iter().map(|t| t.id).collect();
+    let active = ctl
+        .rows(
+            "select count(*) as n from access_keys where revoked_at is null and expires_at > ?",
+            azlin_proto::args![t],
+        )
+        .await?
+        .first()
+        .and_then(|r| num(r, "n"))
+        .unwrap_or(0);
+    let expiring_14d = ctl
+        .rows(
+            "select id, bucket, expires_at from access_keys where revoked_at is null and expires_at > ? and expires_at < ? order by expires_at",
+            azlin_proto::args![t, t + 14 * 86_400],
+        )
+        .await?
+        .iter()
+        .map(|r| ExpiringKey {
+            id: r.get("id").cloned().unwrap_or_default(),
+            bucket: r.get("bucket").cloned().unwrap_or_default(),
+            expires_at: num(r, "expires_at").unwrap_or(0),
+        })
+        .collect();
+    let (repo_dir, repo_error, files) = if super::dev::is_dev(env) {
+        (
+            None,
+            Some("the dev environment keeps its secrets in its state directory".to_string()),
+            Vec::new(),
+        )
+    } else {
+        match repo(cfg, false) {
+            Ok(r) => (Some(r.display().to_string()), None, repo_files(&r)),
+            Err(e) => (None, Some(e.to_string()), Vec::new()),
+        }
+    };
+    Ok(StatusDoc {
+        keychain: keychain::describe(),
+        repo: repo_dir,
+        repo_error,
+        token_master: TokenMaster {
+            present: ctl.token_master().is_ok(),
+            rotated_at,
+        },
+        jwt_seed: Present {
+            present: super::control::jwt_seed(env).is_some(),
+        },
+        node_admin_tokens,
+        block_secrets,
+        issuer_year_complete: issuer_year_complete(&pairs, &tiers, year),
+        issuer_keys,
+        issuer_year: year,
+        access_keys: AccessKeys {
+            active,
+            expiring_14d,
+        },
+        repo_files: files,
+    })
+}
+
+pub fn status_text(d: &StatusDoc) -> String {
+    let when = |t: Option<i64>| {
+        t.map(azlin_proto::time::rfc3339)
+            .unwrap_or_else(|| "never".into())
+    };
+    let mut out = format!("keychain: {}\n", d.keychain);
+    out.push_str(&format!(
+        "secrets repo: {}\n",
+        d.repo
+            .clone()
+            .or_else(|| d.repo_error.clone())
+            .unwrap_or_default()
+    ));
+    out.push_str(&format!(
+        "token master: {}, last rotated {}\n",
+        if d.token_master.present {
+            "present"
+        } else {
+            "MISSING"
+        },
+        when(d.token_master.rotated_at)
+    ));
+    out.push_str(&format!(
+        "jwt seed: {}\n",
+        if d.jwt_seed.present {
+            "present"
+        } else {
+            "missing (Turso Cloud mints its own tokens)"
+        }
+    ));
+    for n in &d.node_admin_tokens {
+        out.push_str(&format!(
+            "node {} admin token: {}\n",
+            n.node,
+            if n.present { "present" } else { "MISSING" }
+        ));
+    }
+    for b in &d.block_secrets {
+        out.push_str(&format!(
+            "block {} secrets: epochs {:?}, valid until {}\n",
+            b.block,
+            b.epochs,
+            when(b.valid_until)
+        ));
+    }
+    out.push_str(&format!(
+        "issuer keys: {} ({} {})\n",
+        d.issuer_keys
+            .iter()
+            .map(|k| format!("{}/{}", k.tier, k.year))
+            .collect::<Vec<_>>()
+            .join(", "),
+        d.issuer_year,
+        if d.issuer_year_complete {
+            "complete"
+        } else {
+            "INCOMPLETE: `azctl secrets issuer-keys`"
+        }
+    ));
+    out.push_str(&format!(
+        "long-lived S3 keys: {} active, {} expiring within 14 days\n",
+        d.access_keys.active,
+        d.access_keys.expiring_14d.len()
+    ));
+    for f in &d.repo_files {
+        out.push_str(&format!("  {} (changed {})\n", f.path, when(f.changed_at)));
+    }
+    out
+}
+
+// ---- rotation ------------------------------------------------------------------------------------------
+
+/// `azctl secrets rotate <name> [--dry-run]`: a new value for what `ctl` can mint itself (the token
+/// master); provider keys are rotated at the provider and then stored with `secrets set`. In the dev
+/// environment the new master takes effect at once (its state file, the block secrets re-sealed in
+/// place, the token server restarted); elsewhere the block secrets of the epochs not sealed yet come
+/// from it and the token server gets it with `secrets push token-server`.
+pub async fn rotate(
+    cfg: &CtlConfig,
+    env: &str,
+    name: &str,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    if name != "token-master" {
+        return Err(out::err(
+            out::REFUSED,
+            format!("{name}: rotate it at the provider, then `azctl secrets set {env}/<file>.<key> <value>`"),
+        ));
+    }
+    let dev = super::dev::is_dev(env);
+    let ctl = if dev {
+        super::dev::dev_ctl(&super::dev::load_dev()?)
+    } else {
+        super::control::Ctl::connect(cfg, env)?
+    };
+    let blocks = ctl.blocks().await?;
+    let names: Vec<String> = blocks.iter().map(|b| b.name.clone()).collect();
+    let current = azlin_proto::creds::epoch_of(azinit::util::now()) as i64;
+    let epochs = vec![(current - 1).max(0), current, current + 1];
+    let mut a = Action::new(
+        "secrets rotate",
+        dry_run,
+        format!("Rotate the token master of {env}"),
+    );
+    a.destructive = true;
+    a.steps.push("make a new 32-byte token master".into());
+    if dev {
+        a.steps.push(
+            "write it to the dev state (token-master), where the dev token server and ctl read it"
+                .into(),
+        );
+        a.steps.push(format!(
+            "re-seal the block secrets of {} for epochs {epochs:?} from it, replacing the old ones",
+            names.join(", ")
+        ));
+        a.steps
+            .push("restart the dev token server so it mints with the new master".into());
+        a.warnings.push(
+            "credentials minted with the old master stop verifying when the nodes poll the new block secrets (a few seconds)".into(),
+        );
+    } else {
+        a.steps.push(format!(
+            "store it in the keychain ({env}/token-master) and the secrets repo ({env}/token-server.token_master)"
+        ));
+        a.steps.push(format!(
+            "seal the block secrets of {} from it for the epochs not sealed yet",
+            names.join(", ")
+        ));
+        a.steps.push(
+            "install it in the token server: `azctl secrets push token-server`".into(),
+        );
+        a.warnings.push(format!(
+            "epochs {epochs:?} keep the secrets sealed from the old master: credentials the token server mints with the new one verify from epoch {} on; push the new master to the token server when that epoch begins",
+            current + 2
+        ));
+    }
+    a.details = json!({
+        "name": name,
+        "blocks": names,
+        "epochs": epochs,
+        "token_server": if dev { "restart (dev)" } else { "push (secrets push token-server)" },
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    anyhow::ensure!(
+        config::confirm(
+            &format!("rotate the token master of {env}? Nodes keep the previous epochs; the token server must get the new value (`secrets push token-server`)"),
+            yes
+        )?,
+        "cancelled"
+    );
+    let master = azlin_proto::random_vec(32);
+    let b64 = azlin_proto::b64(&master);
+    let m: [u8; 32] = master.as_slice().try_into().expect("32");
+    let mut sealed = Vec::new();
+    if dev {
+        std::fs::write(super::dev::state_dir().join("token-master"), &b64)?;
+        std::env::set_var("AZLIN_SECRET_DEV_TOKEN_MASTER", &b64);
+        for b in &blocks {
+            let e = ctl.block_secrets_reseal(b, &m).await?;
+            say!("block {}: re-sealed epochs {e:?}", b.name);
+            sealed.push(json!({"block": b.name, "epochs": e}));
+        }
+        if super::dev::restart_token()? {
+            say!("dev token server restarted");
+        }
+    } else {
+        keychain::set(&config::secret_name(env, "token-master"), &b64)
+            .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+        set(cfg, &format!("{env}/token-server.token_master"), &b64)?;
+        for b in &blocks {
+            let e = ctl.block_secrets_rotate(b, &m).await?;
+            say!("block {}: sealed epochs {e:?}", b.name);
+            sealed.push(json!({"block": b.name, "epochs": e}));
+        }
+    }
+    ctl.rollout_log("ctl", "secrets-rotate", Some("token-master"))
+        .await?;
+    a.finish(json!({ "blocks": sealed }));
+    Ok(a)
+}
+
+/// `azctl secrets issuer-keys [--year YYYY] [--dry-run]`: the blind-RSA issuer keys of every tier
+/// for `year` (default: this year), added to what the token server has: the secrets repo's
+/// `<env>/token-server.issuer_keys` (push it with `secrets push token-server`), or in dev the dev
+/// token server's state, which it reads at its restart. The keys of the earlier years stay for the
+/// tokens they signed; no private key is ever printed.
+pub async fn issuer_keys(
+    cfg: &CtlConfig,
+    env: &str,
+    year: Option<i64>,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let year = year.unwrap_or_else(this_year);
+    let dev = super::dev::is_dev(env);
+    let token_json = super::dev::state_dir().join("token").join("token.json");
+    let (mut state, store) = if dev {
+        super::dev::load_dev()?;
+        let v: Value = std::fs::read(&token_json)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .ok_or_else(|| {
+                out::err(
+                    out::NOT_CONFIGURED,
+                    format!(
+                        "no dev token server state at {} (`dev up` without --no-token)",
+                        token_json.display()
+                    ),
+                )
+            })?;
+        (v, "the dev token server".to_string())
+    } else {
+        let keys = match get(cfg, &format!("{env}/token-server.issuer_keys")) {
+            Ok(v) if !v.trim().is_empty() => serde_json::from_str::<Value>(&v)
+                .map_err(|e| anyhow::anyhow!("{env}/token-server.issuer_keys is not JSON: {e}"))?,
+            _ => json!({}),
+        };
+        (
+            json!({ "issuer_keys": keys }),
+            format!("the secrets repo ({env}/token-server.issuer_keys)"),
+        )
+    };
+    let mut have: BTreeMap<String, String> = state["issuer_keys"]
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let tiers: Vec<&str> = azlin_token::tiers::TIERS.iter().map(|t| t.id).collect();
+    let wanted: Vec<String> = tiers.iter().map(|t| format!("{t}/{year}")).collect();
+    let new: Vec<String> = wanted
+        .iter()
+        .filter(|id| !have.contains_key(*id))
+        .cloned()
+        .collect();
+    let kept: Vec<String> = wanted
+        .iter()
+        .filter(|id| have.contains_key(*id))
+        .cloned()
+        .collect();
+    let mut a = Action::new(
+        "secrets issuer-keys",
+        dry_run,
+        format!(
+            "Issuer keys for {year}: {} new, {} kept, in {store}",
+            new.len(),
+            kept.len()
+        ),
+    );
+    for id in &new {
+        a.steps.push(format!("generate the blind-RSA issuer key {id}"));
+    }
+    if dev {
+        a.steps.push(format!(
+            "set the dev token server's year to {year} and restart it"
+        ));
+    } else {
+        a.steps.push(format!(
+            "store the keys in {store}; install them with `azctl secrets push token-server`"
+        ));
+    }
+    if new.is_empty() {
+        a.warnings
+            .push(format!("every tier has a key for {year} already"));
+    }
+    a.details = json!({
+        "year": year, "tiers": tiers, "new": new, "kept": kept, "store": store,
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    for id in &new {
+        let issuer = azlin_token::blind::Issuer::generate().map_err(|e| anyhow::anyhow!("{e}"))?;
+        have.insert(id.clone(), issuer.to_pem().map_err(|e| anyhow::anyhow!("{e}"))?);
+    }
+    if dev {
+        state["issuer_keys"] = json!(have);
+        state["year"] = json!(year);
+        std::fs::write(&token_json, serde_json::to_vec_pretty(&state)?)?;
+        if super::dev::restart_token()? {
+            say!("dev token server restarted with the {year} keys");
+        }
+    } else {
+        set(
+            cfg,
+            &format!("{env}/token-server.issuer_keys"),
+            &serde_json::to_string(&have)?,
+        )?;
+        say!("stored; install them with `azctl secrets push token-server --env {env}`");
+    }
+    a.finish(json!({ "new": new }));
+    Ok(a)
 }
 
 /// A provider secret for `ctl` commands: the secrets repo first, then `AZLIN_SECRET_<ENV>_<FILE>_<KEY>`.

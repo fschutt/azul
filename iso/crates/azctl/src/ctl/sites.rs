@@ -8,11 +8,13 @@ use std::collections::BTreeMap;
 use azlin_proto::args;
 use azlin_proto::control::rows::row_site;
 use azlin_proto::control::{Block, Bucket, Node, Site};
-use serde_json::Value;
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::ops::Ops;
+use super::out::{self, Action};
 use super::{fleet, providers};
 use azinit::util::{human_bytes, now};
 
@@ -395,7 +397,7 @@ pub async fn drain(
         .collect();
     let moves = pending_moves(ctl).await?;
     let buckets = ctl.buckets(None).await?;
-    println!(
+    say!(
         "site {name} drains: no new buckets go to {}",
         if here.is_empty() {
             "it (no block has a node there)".to_string()
@@ -417,13 +419,13 @@ pub async fn drain(
             }
             match pick_block(ops, Some(p.block.id)).await {
                 Ok(dst) if !dst.sites_overlap(&here) => plan.push((b.clone(), dst)),
-                Ok(dst) => println!("  {}: the best destination {} is at the draining site too; add capacity elsewhere first", b.name, dst.name),
-                Err(e) => println!("  {}: {e}", b.name),
+                Ok(dst) => say!("  {}: the best destination {} is at the draining site too; add capacity elsewhere first", b.name, dst.name),
+                Err(e) => say!("  {}: {e}", b.name),
             }
         }
     }
     for (b, dst) in &plan {
-        println!(
+        say!(
             "  move {} ({}) -> {}",
             b.name,
             human_bytes(b.quota_bytes as u64),
@@ -435,7 +437,7 @@ pub async fn drain(
         .filter(|(_, (old, _))| here.iter().any(|p| p.block.id == *old))
         .collect();
     for (b, (_, at)) in &pending_here {
-        println!(
+        say!(
             "  {b}: moved {} ago; `--finish` deletes the old copy{}",
             azinit::util::human_secs(now() - at),
             if now() - at >= 7 * 86_400 {
@@ -446,7 +448,7 @@ pub async fn drain(
         );
     }
     if !do_move && !finish {
-        println!("(plan only; `--move` moves the buckets, `--finish` deletes the old copies)");
+        say!("(plan only; `--move` moves the buckets, `--finish` deletes the old copies)");
         return Ok(());
     }
     if do_move {
@@ -476,7 +478,7 @@ pub async fn drain(
                 });
             let Some(to) = to else { continue };
             if let Err(e) = fleet::bucket_move(ctl, b, &to, true, yes).await {
-                println!("  {b} (from block {old}): {e}");
+                say!("  {b} (from block {old}): {e}");
             }
         }
     }
@@ -511,69 +513,218 @@ pub async fn admin_post(ops: &Ops, n: &Node, path: &str, body: Value) -> anyhow:
     Ok(text)
 }
 
-pub async fn disk_status_text(ops: &Ops, node: &str) -> anyhow::Result<String> {
+#[derive(Debug, Clone, Serialize)]
+pub struct DiskStatusDoc {
+    pub node: String,
+    pub disks: Vec<DiskState>,
+    pub evacuations: Vec<Evacuation>,
+    pub evacuated: Vec<String>,
+    pub rebalancing: bool,
+    pub last_rebalance: Option<Rebalance>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiskState {
+    pub label: String,
+    pub used: u64,
+    pub total: u64,
+    pub failed: bool,
+    pub evacuating: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Evacuation {
+    pub label: String,
+    pub state: String,
+    pub moved: u64,
+    pub bytes: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Rebalance {
+    pub state: String,
+    pub moved: u64,
+    pub bytes: u64,
+}
+
+/// The node's `/admin/disks` answer as a document.
+pub fn disk_status_from(node: &str, v: &Value) -> DiskStatusDoc {
+    let s = |x: &Value, k: &str| x[k].as_str().unwrap_or("?").to_string();
+    DiskStatusDoc {
+        node: node.to_string(),
+        disks: v["disks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|d| DiskState {
+                label: s(d, "label"),
+                used: d["used"].as_u64().unwrap_or(0),
+                total: d["total"].as_u64().unwrap_or(0),
+                failed: d["failed"].as_bool().unwrap_or(false),
+                evacuating: d["evacuating"].as_bool().unwrap_or(false),
+            })
+            .collect(),
+        evacuations: v["evacuations"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|e| Evacuation {
+                label: s(e, "label"),
+                state: s(e, "state"),
+                moved: e["moved"].as_u64().unwrap_or(0),
+                bytes: e["bytes"].as_u64().unwrap_or(0),
+                error: e["error"].as_str().map(String::from),
+            })
+            .collect(),
+        evacuated: v["evacuated"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        rebalancing: v["rebalancing"].as_bool().unwrap_or(false),
+        last_rebalance: v.get("last_rebalance").filter(|r| !r.is_null()).map(|r| {
+            Rebalance {
+                state: s(r, "state"),
+                moved: r["moved"].as_u64().unwrap_or(0),
+                bytes: r["bytes"].as_u64().unwrap_or(0),
+            }
+        }),
+    }
+}
+
+/// `disk status <node>`.
+pub async fn disk_status_doc(ops: &Ops, node: &str) -> anyhow::Result<DiskStatusDoc> {
     let n = ops.ctl.node_by_name(node).await?;
     let v: Value = serde_json::from_str(
         &ops.admin_get(&n, "/admin/disks")
             .await
-            .map_err(|e| anyhow::anyhow!("{node}: {e}"))?,
+            .map_err(|e| out::err(out::UNREACHABLE, format!("{node}: {e}")))?,
     )?;
-    let mut out = format!("{node}: disks\n");
-    for d in v["disks"].as_array().cloned().unwrap_or_default() {
+    Ok(disk_status_from(node, &v))
+}
+
+pub fn disk_status_text(doc: &DiskStatusDoc) -> String {
+    let mut out = format!("{}: disks\n", doc.node);
+    for d in &doc.disks {
         out.push_str(&format!(
             "  {:<14} used {:>10} of {:>10}  {}{}\n",
-            d["label"].as_str().unwrap_or("?"),
-            human_bytes(d["used"].as_u64().unwrap_or(0)),
-            human_bytes(d["total"].as_u64().unwrap_or(0)),
-            if d["failed"].as_bool().unwrap_or(false) {
-                "FAILED "
-            } else {
-                ""
-            },
-            if d["evacuating"].as_bool().unwrap_or(false) {
-                "evacuating"
-            } else {
-                "ok"
-            }
+            d.label,
+            human_bytes(d.used),
+            human_bytes(d.total),
+            if d.failed { "FAILED " } else { "" },
+            if d.evacuating { "evacuating" } else { "ok" }
         ));
     }
-    for e in v["evacuations"].as_array().cloned().unwrap_or_default() {
+    for e in &doc.evacuations {
         out.push_str(&format!(
             "  evacuation {}: {} ({} pieces, {}){}\n",
-            e["label"].as_str().unwrap_or("?"),
-            e["state"].as_str().unwrap_or("?"),
-            e["moved"].as_u64().unwrap_or(0),
-            human_bytes(e["bytes"].as_u64().unwrap_or(0)),
-            e["error"]
-                .as_str()
+            e.label,
+            e.state,
+            e.moved,
+            human_bytes(e.bytes),
+            e.error
+                .as_ref()
                 .map(|x| format!(": {x}"))
                 .unwrap_or_default()
         ));
     }
-    if let Some(ev) = v["evacuated"].as_array().filter(|a| !a.is_empty()) {
+    if !doc.evacuated.is_empty() {
         out.push_str(&format!(
             "  evacuated, can be pulled: {}\n",
-            ev.iter()
-                .filter_map(|x| x.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+            doc.evacuated.join(", ")
         ));
     }
-    if v["rebalancing"].as_bool().unwrap_or(false) {
+    if doc.rebalancing {
         out.push_str("  rebalancing\n");
-    } else if let Some(r) = v.get("last_rebalance").filter(|r| !r.is_null()) {
+    } else if let Some(r) = &doc.last_rebalance {
         out.push_str(&format!(
             "  last rebalance: {} ({} pieces, {})\n",
-            r["state"].as_str().unwrap_or("?"),
-            r["moved"].as_u64().unwrap_or(0),
-            human_bytes(r["bytes"].as_u64().unwrap_or(0))
+            r.state,
+            r.moved,
+            human_bytes(r.bytes)
         ));
     }
-    Ok(out)
+    out
 }
 
-pub async fn disk_evacuate(ops: &Ops, node: &str, label: &str, yes: bool) -> anyhow::Result<()> {
+/// `disk evacuate <node> <disk>`: the plan (`dry_run`), or every piece of the disk moving to the
+/// node's other disks so it can be pulled.
+pub async fn disk_evacuate(
+    ops: &Ops,
+    node: &str,
+    label: &str,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let n = ops.ctl.node_by_name(node).await?;
+    let disks = disk_status_doc(ops, node).await?;
+    let Some(disk) = disks.disks.iter().find(|d| d.label == label) else {
+        return Err(out::err(
+            out::NOT_FOUND,
+            format!(
+                "no disk {label} on {node} (it has {})",
+                disks
+                    .disks
+                    .iter()
+                    .map(|d| d.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    };
+    let others: Vec<&DiskState> = disks
+        .disks
+        .iter()
+        .filter(|d| d.label != label && !d.failed && !d.evacuating)
+        .collect();
+    let free: u64 = others.iter().map(|d| d.total.saturating_sub(d.used)).sum();
+    let mut a = Action::new(
+        "disk evacuate",
+        dry_run,
+        format!("Evacuate {label} on {node}: its pieces move to the node's other disks"),
+    );
+    a.destructive = true;
+    a.steps.push(format!(
+        "{node} moves the pieces of {label} ({} used) to {}",
+        human_bytes(disk.used),
+        if others.is_empty() {
+            "no other disk".to_string()
+        } else {
+            others
+                .iter()
+                .map(|d| d.label.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    ));
+    a.steps.push(format!(
+        "pull the disk once `azctl disk status {node}` lists it as evacuated"
+    ));
+    if others.is_empty() {
+        a.warnings.push(format!(
+            "{node} has no other healthy disk: the evacuation cannot finish"
+        ));
+    } else if free < disk.used {
+        a.warnings.push(format!(
+            "the other disks have {} free for {} of pieces",
+            human_bytes(free),
+            human_bytes(disk.used)
+        ));
+    }
+    a.details = json!({
+        "node": node,
+        "disk": label,
+        "pieces_move_to": others.iter().map(|d| d.label.clone()).collect::<Vec<_>>(),
+    });
+    if dry_run {
+        return Ok(a);
+    }
     anyhow::ensure!(
         confirm(&format!("evacuate {label} on {node}? Its pieces move to the node's other disks; pull it once `azctl disk status {node}` says evacuated"), yes)?,
         "cancelled"
@@ -588,21 +739,35 @@ pub async fn disk_evacuate(ops: &Ops, node: &str, label: &str, yes: bool) -> any
     ops.ctl
         .rollout_log("ctl", "disk-evacuate", Some(&format!("{node}: {label}")))
         .await?;
-    print!("{r}");
-    Ok(())
+    a.finish(json!({ "reply": r.trim() }));
+    Ok(a)
 }
 
-pub async fn disk_rebalance(ops: &Ops, node: &str) -> anyhow::Result<()> {
+/// `disk rebalance <node>`: the plan (`dry_run`), or the node spreading its pieces over its disks.
+pub async fn disk_rebalance(ops: &Ops, node: &str, dry_run: bool) -> anyhow::Result<Action> {
     let n = ops.ctl.node_by_name(node).await?;
+    let mut a = Action::new(
+        "disk rebalance",
+        dry_run,
+        format!("Rebalance {node}: spread its pieces over its disks evenly"),
+    );
+    a.steps.push(format!(
+        "{node} moves pieces from its fullest disks to its emptiest, in the background"
+    ));
+    a.details = json!({ "node": node });
+    if dry_run {
+        return Ok(a);
+    }
     let r = admin_post(ops, &n, "/admin/disks/rebalance", serde_json::json!({})).await?;
     ops.ctl
         .rollout_log("ctl", "disk-rebalance", Some(node))
         .await?;
-    print!("{r}");
-    Ok(())
+    a.finish(json!({ "reply": r.trim() }));
+    Ok(a)
 }
 
-pub async fn disk_rescan(ops: &Ops, node: &str) -> anyhow::Result<Vec<String>> {
+/// `disk rescan <node>`: the node picks up disks that appeared since boot.
+pub async fn disk_rescan(ops: &Ops, node: &str) -> anyhow::Result<Action> {
     let n = ops.ctl.node_by_name(node).await?;
     let r = admin_post(ops, &n, "/admin/disks/rescan", serde_json::json!({})).await?;
     let v: Value = serde_json::from_str(&r)?;
@@ -614,10 +779,7 @@ pub async fn disk_rescan(ops: &Ops, node: &str) -> anyhow::Result<Vec<String>> {
                 .collect()
         })
         .unwrap_or_default();
-    if added.is_empty() {
-        println!("{node}: no new disks");
-    } else {
-        println!("{node}: added {}", added.join(", "));
+    if !added.is_empty() {
         ops.ctl
             .rollout_log(
                 "ctl",
@@ -626,7 +788,18 @@ pub async fn disk_rescan(ops: &Ops, node: &str) -> anyhow::Result<Vec<String>> {
             )
             .await?;
     }
-    Ok(added)
+    let mut a = Action::new(
+        "disk rescan",
+        false,
+        if added.is_empty() {
+            format!("{node}: no new disks")
+        } else {
+            format!("{node}: added {}", added.join(", "))
+        },
+    );
+    a.details = json!({ "node": node });
+    a.finish(json!({ "added": added }));
+    Ok(a)
 }
 
 // ---- node move (§7.14): the same node identity on another server, with or without its disks
@@ -716,8 +889,8 @@ pub async fn node_move(
     // 1. drain: new requests go elsewhere; the balancer drops the node after its health pass
     if !o.dry_run {
         match admin_post(ops, &n, "/admin/drain", serde_json::json!({})).await {
-            Ok(_) => println!("{} drains", o.node),
-            Err(e) => println!("{} is not answering ({e}); moving anyway", o.node),
+            Ok(_) => say!("{} drains", o.node),
+            Err(e) => say!("{} is not answering ({e}); moving anyway", o.node),
         }
     }
     // 2. the new server: created (cloud) or found (robot), then the rescue system
@@ -764,7 +937,7 @@ pub async fn node_move(
         o.dry_run,
     )?;
     if o.dry_run {
-        println!("[dry-run] then: update nodes row (cluster_addr {ip}:7000, ipv4 {ip}, site {:?}, target {target}), wait for /health", o.site);
+        say!("[dry-run] then: update nodes row (cluster_addr {ip}:7000, ipv4 {ip}, site {:?}, target {target}), wait for /health", o.site);
         return Ok(());
     }
     // 4. the fleet learns the new addresses; the peers re-read `nodes` on their next poll
@@ -791,9 +964,9 @@ pub async fn node_move(
     )
     .await?;
     let url = n.public_url.clone();
-    println!("waiting for {url}/health ...");
+    say!("waiting for {url}/health ...");
     fleet::wait_health(&ops.http, &url, 600).await?;
-    println!(
+    say!(
         "{} is back on {ip}{}",
         o.node,
         if o.keep_data {

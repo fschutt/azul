@@ -23,6 +23,84 @@ pub struct Issued {
     pub pdf: Option<String>,
 }
 
+/// `voucher list`: the issued vouchers (their hashes, never a code) and how many were redeemed.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ListDoc {
+    pub vouchers: Vec<VoucherRow>,
+    pub summary: Summary,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct VoucherRow {
+    pub code_hash: String,
+    pub tier: Option<String>,
+    pub months: Option<i64>,
+    pub value_cents: Option<i64>,
+    pub channel: String,
+    pub redeemed: bool,
+    pub voided: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Summary {
+    pub issued: usize,
+    pub redeemed: usize,
+    pub voided: usize,
+}
+
+pub async fn list(ctl: &Ctl) -> anyhow::Result<ListDoc> {
+    let rows = ctl
+        .rows(
+            "select code_hash, tier, months, value_cents, channel, redeemed, voided from vouchers order by channel, tier",
+            vec![],
+        )
+        .await?;
+    let flag = |r: &std::collections::BTreeMap<String, String>, c: &str| {
+        r.get(c).map(|v| v == "1" || v == "true").unwrap_or(false)
+    };
+    let num = |r: &std::collections::BTreeMap<String, String>, c: &str| -> Option<i64> {
+        r.get(c).and_then(|v| v.parse().ok())
+    };
+    let vouchers: Vec<VoucherRow> = rows
+        .iter()
+        .map(|r| VoucherRow {
+            code_hash: r.get("code_hash").cloned().unwrap_or_default(),
+            tier: r.get("tier").filter(|t| !t.is_empty()).cloned(),
+            months: num(r, "months"),
+            value_cents: num(r, "value_cents"),
+            channel: r.get("channel").cloned().unwrap_or_default(),
+            redeemed: flag(r, "redeemed"),
+            voided: flag(r, "voided"),
+        })
+        .collect();
+    Ok(ListDoc {
+        summary: Summary {
+            issued: vouchers.len(),
+            redeemed: vouchers.iter().filter(|v| v.redeemed).count(),
+            voided: vouchers.iter().filter(|v| v.voided).count(),
+        },
+        vouchers,
+    })
+}
+
+pub fn list_text(d: &ListDoc) -> String {
+    let mut out = format!(
+        "{} voucher(s), {} redeemed, {} voided\n",
+        d.summary.issued, d.summary.redeemed, d.summary.voided
+    );
+    for v in &d.vouchers {
+        out.push_str(&format!(
+            "  {}  {:<8} {:<10} {}{}\n",
+            &v.code_hash[..v.code_hash.len().min(12)],
+            v.tier.clone().unwrap_or_else(|| "any".into()),
+            v.channel,
+            if v.redeemed { "redeemed" } else { "open" },
+            if v.voided { ", voided" } else { "" }
+        ));
+    }
+    out
+}
+
 pub async fn issue(ctl: &Ctl, o: IssueOpts) -> anyhow::Result<Issued> {
     anyhow::ensure!(
         o.months > 0 || o.value_cents > 0,

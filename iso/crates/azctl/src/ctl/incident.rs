@@ -1,130 +1,177 @@
 //! `azctl incident drive <id>` (§18.6, §18.7): what happened to one drive, from the records the fleet
 //! keeps. Metadata only: lockdowns and restores, member changes, revocations, token reuse, and the node
-//! events that name the drive's bucket. `azctl link block|unblock <link-id>` (§7.8, DSA): block one public
-//! link directly, without a report.
+//! events that name the drive's bucket. `azctl incident list` is the same across every drive for the
+//! last days, with the opt-in client error counts. `azctl link block|unblock <link-id>` (§7.8, DSA):
+//! block one public link directly, without a report. `azctl revoke <drive>` cuts a drive or a member off.
+
+use std::collections::BTreeMap;
 
 use azlin_proto::args;
 use azlin_proto::time::rfc3339;
+use serde::Serialize;
+use serde_json::json;
 
 use super::control::Ctl;
+use super::out::{self, Action};
 use azinit::util::now;
 
-fn at(r: &std::collections::BTreeMap<String, String>, col: &str) -> String {
-    r.get(col)
-        .and_then(|a| a.parse().ok())
-        .map(rfc3339)
-        .unwrap_or_else(|| "-".into())
-}
+type Row = BTreeMap<String, String>;
 
-fn col(r: &std::collections::BTreeMap<String, String>, c: &str) -> String {
+fn col(r: &Row, c: &str) -> String {
     r.get(c).cloned().unwrap_or_default()
 }
 
-pub async fn drive_text(ctl: &Ctl, id: &str) -> anyhow::Result<String> {
+fn int(r: &Row, c: &str) -> i64 {
+    r.get(c).and_then(|x| x.parse().ok()).unwrap_or(0)
+}
+
+fn opt_int(r: &Row, c: &str) -> Option<i64> {
+    r.get(c).and_then(|x| x.parse().ok())
+}
+
+fn opt_str(r: &Row, c: &str) -> Option<String> {
+    r.get(c).filter(|x| !x.is_empty()).cloned()
+}
+
+fn time_text(t: Option<i64>) -> String {
+    t.map(rfc3339).unwrap_or_else(|| "-".into())
+}
+
+// ---- incident drive ------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DriveDoc {
+    pub drive: DriveRow,
+    pub lockdown_log: Vec<LockdownRow>,
+    pub members: Vec<MemberRow>,
+    pub revocations: Vec<RevocationRow>,
+    pub revoked_token_families: Vec<TokenFamilyRow>,
+    pub restores: Vec<RestoreRow>,
+    pub events: Vec<EventRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DriveRow {
+    pub id: String,
+    pub bucket: String,
+    pub block_id: i64,
+    pub tier: String,
+    pub status: String,
+    pub created_at: i64,
+    pub lockdown_at: Option<i64>,
+    pub lockdown_by: Option<String>,
+    pub lockdown_pending_until: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LockdownRow {
+    pub at: i64,
+    pub action: String,
+    pub authorized_by: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MemberRow {
+    pub member: String,
+    pub role: String,
+    pub added_at: i64,
+    pub removed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RevocationRow {
+    pub member: Option<String>,
+    pub not_before: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TokenFamilyRow {
+    pub family: String,
+    pub member: String,
+    pub revoked_at: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RestoreRow {
+    pub id: i64,
+    pub prefix: String,
+    pub as_of: Option<i64>,
+    pub requested_at: i64,
+    pub status: String,
+    pub done_at: Option<i64>,
+    pub objects: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EventRow {
+    pub node_id: i64,
+    pub at: i64,
+    pub level: String,
+    pub kind: String,
+    pub message: String,
+    pub count: i64,
+}
+
+fn restore_row(r: &Row) -> RestoreRow {
+    RestoreRow {
+        id: int(r, "id"),
+        prefix: col(r, "prefix"),
+        as_of: opt_int(r, "as_of"),
+        requested_at: int(r, "requested_at"),
+        status: col(r, "status"),
+        done_at: opt_int(r, "done_at"),
+        objects: opt_int(r, "objects"),
+        error: opt_str(r, "error"),
+    }
+}
+
+pub async fn drive_doc(ctl: &Ctl, id: &str) -> anyhow::Result<DriveDoc> {
     let d = ctl
         .rows("select * from drives where id = ?", args![id])
         .await?;
     let Some(d) = d.first() else {
-        anyhow::bail!("no drive {id}");
+        return Err(out::err(out::NOT_FOUND, format!("no drive {id}")));
     };
     let bucket = col(d, "bucket");
-    let mut out = format!(
-        "drive {id}: bucket {bucket}, block {}, tier {}, status {}, created {}\n",
-        col(d, "block_id"),
-        col(d, "tier"),
-        col(d, "status"),
-        at(d, "created_at")
-    );
-    if !col(d, "lockdown_at").is_empty() {
-        out.push_str(&format!(
-            "  LOCKDOWN since {} by {}{}\n",
-            at(d, "lockdown_at"),
-            col(d, "lockdown_by"),
-            if col(d, "lockdown_pending_until").is_empty() {
-                String::new()
-            } else {
-                format!(", pending until {}", at(d, "lockdown_pending_until"))
-            }
-        ));
-    }
-
+    let drive = DriveRow {
+        id: id.to_string(),
+        bucket: bucket.clone(),
+        block_id: int(d, "block_id"),
+        tier: col(d, "tier"),
+        status: col(d, "status"),
+        created_at: int(d, "created_at"),
+        lockdown_at: opt_int(d, "lockdown_at"),
+        lockdown_by: opt_str(d, "lockdown_by"),
+        lockdown_pending_until: opt_int(d, "lockdown_pending_until"),
+    };
     let log = ctl
         .rows(
             "select at, action, authorized_by, detail from lockdown_log where drive = ? order by at desc limit 50",
             args![id],
         )
         .await?;
-    out.push_str(&format!("\nlockdown log ({}):\n", log.len()));
-    for r in &log {
-        out.push_str(&format!(
-            "  {}  {:<20} by {:<10} {}\n",
-            at(r, "at"),
-            col(r, "action"),
-            col(r, "authorized_by"),
-            col(r, "detail")
-        ));
-    }
-
     let members = ctl
         .rows(
             "select member, role, added_at, removed_at from drive_members where drive = ? order by added_at",
             args![id],
         )
         .await?;
-    out.push_str(&format!("\nmembers ({}):\n", members.len()));
-    for r in &members {
-        let removed = col(r, "removed_at");
-        out.push_str(&format!(
-            "  {:<16} {:<8} added {}{}\n",
-            col(r, "member"),
-            col(r, "role"),
-            at(r, "added_at"),
-            if removed.is_empty() {
-                String::new()
-            } else {
-                format!(", removed {}", at(r, "removed_at"))
-            }
-        ));
-    }
-
     let revs = ctl
         .rows(
             "select member, not_before, created_at from revocations where drive = ? order by created_at desc limit 20",
             args![id],
         )
         .await?;
-    out.push_str(&format!("\nrevocations ({}):\n", revs.len()));
-    for r in &revs {
-        out.push_str(&format!(
-            "  {}  {}\n",
-            at(r, "created_at"),
-            if col(r, "member").is_empty() {
-                "whole drive".to_string()
-            } else {
-                format!("member {}", col(r, "member"))
-            }
-        ));
-    }
-
     let reuse = ctl
         .rows(
             "select family, member, revoked_at, revoked_reason from drive_tokens where drive = ? and revoked_at is not null order by revoked_at desc limit 20",
             args![id],
         )
         .await?;
-    if !reuse.is_empty() {
-        out.push_str(&format!("\nrevoked token families ({}):\n", reuse.len()));
-        for r in &reuse {
-            out.push_str(&format!(
-                "  {}  {:<16} {} ({})\n",
-                at(r, "revoked_at"),
-                col(r, "member"),
-                col(r, "revoked_reason"),
-                col(r, "family")
-            ));
-        }
-    }
-
     let restores = ctl
         .rows(
             "select id, prefix, as_of, requested_at, status, done_at, objects, error from restore_requests where bucket = ? order by requested_at desc limit 20",
@@ -132,27 +179,6 @@ pub async fn drive_text(ctl: &Ctl, id: &str) -> anyhow::Result<String> {
         )
         .await
         .unwrap_or_default();
-    out.push_str(&format!("\nrestore requests ({}):\n", restores.len()));
-    for r in &restores {
-        out.push_str(&format!(
-            "  {}  as of {}  prefix '{}'  {}{}{}\n",
-            at(r, "requested_at"),
-            at(r, "as_of"),
-            col(r, "prefix"),
-            col(r, "status"),
-            if col(r, "objects").is_empty() {
-                String::new()
-            } else {
-                format!(" ({} objects)", col(r, "objects"))
-            },
-            if col(r, "error").is_empty() {
-                String::new()
-            } else {
-                format!(" error: {}", col(r, "error"))
-            }
-        ));
-    }
-
     let like = format!("%{bucket}%");
     let events = ctl
         .rows(
@@ -160,35 +186,459 @@ pub async fn drive_text(ctl: &Ctl, id: &str) -> anyhow::Result<String> {
             args![like],
         )
         .await?;
+    Ok(DriveDoc {
+        drive,
+        lockdown_log: log
+            .iter()
+            .map(|r| LockdownRow {
+                at: int(r, "at"),
+                action: col(r, "action"),
+                authorized_by: col(r, "authorized_by"),
+                detail: col(r, "detail"),
+            })
+            .collect(),
+        members: members
+            .iter()
+            .map(|r| MemberRow {
+                member: col(r, "member"),
+                role: col(r, "role"),
+                added_at: int(r, "added_at"),
+                removed_at: opt_int(r, "removed_at"),
+            })
+            .collect(),
+        revocations: revs
+            .iter()
+            .map(|r| RevocationRow {
+                member: opt_str(r, "member"),
+                not_before: int(r, "not_before"),
+                created_at: int(r, "created_at"),
+            })
+            .collect(),
+        revoked_token_families: reuse
+            .iter()
+            .map(|r| TokenFamilyRow {
+                family: col(r, "family"),
+                member: col(r, "member"),
+                revoked_at: int(r, "revoked_at"),
+                reason: col(r, "revoked_reason"),
+            })
+            .collect(),
+        restores: restores.iter().map(restore_row).collect(),
+        events: events
+            .iter()
+            .map(|r| EventRow {
+                node_id: int(r, "node_id"),
+                at: int(r, "at"),
+                level: col(r, "level"),
+                kind: col(r, "kind"),
+                message: col(r, "message"),
+                count: opt_int(r, "count").unwrap_or(1),
+            })
+            .collect(),
+    })
+}
+
+pub fn drive_text(doc: &DriveDoc) -> String {
+    let d = &doc.drive;
+    let mut out = format!(
+        "drive {}: bucket {}, block {}, tier {}, status {}, created {}\n",
+        d.id,
+        d.bucket,
+        d.block_id,
+        d.tier,
+        d.status,
+        rfc3339(d.created_at)
+    );
+    if let Some(t) = d.lockdown_at {
+        out.push_str(&format!(
+            "  LOCKDOWN since {} by {}{}\n",
+            rfc3339(t),
+            d.lockdown_by.clone().unwrap_or_default(),
+            d.lockdown_pending_until
+                .map(|p| format!(", pending until {}", rfc3339(p)))
+                .unwrap_or_default()
+        ));
+    }
+    out.push_str(&format!("\nlockdown log ({}):\n", doc.lockdown_log.len()));
+    for r in &doc.lockdown_log {
+        out.push_str(&format!(
+            "  {}  {:<20} by {:<10} {}\n",
+            rfc3339(r.at),
+            r.action,
+            r.authorized_by,
+            r.detail
+        ));
+    }
+    out.push_str(&format!("\nmembers ({}):\n", doc.members.len()));
+    for r in &doc.members {
+        out.push_str(&format!(
+            "  {:<16} {:<8} added {}{}\n",
+            r.member,
+            r.role,
+            rfc3339(r.added_at),
+            r.removed_at
+                .map(|t| format!(", removed {}", rfc3339(t)))
+                .unwrap_or_default()
+        ));
+    }
+    out.push_str(&format!("\nrevocations ({}):\n", doc.revocations.len()));
+    for r in &doc.revocations {
+        out.push_str(&format!(
+            "  {}  {}\n",
+            rfc3339(r.created_at),
+            r.member
+                .as_ref()
+                .map(|m| format!("member {m}"))
+                .unwrap_or_else(|| "whole drive".into())
+        ));
+    }
+    if !doc.revoked_token_families.is_empty() {
+        out.push_str(&format!(
+            "\nrevoked token families ({}):\n",
+            doc.revoked_token_families.len()
+        ));
+        for r in &doc.revoked_token_families {
+            out.push_str(&format!(
+                "  {}  {:<16} {} ({})\n",
+                rfc3339(r.revoked_at),
+                r.member,
+                r.reason,
+                r.family
+            ));
+        }
+    }
+    out.push_str(&format!("\nrestore requests ({}):\n", doc.restores.len()));
+    for r in &doc.restores {
+        out.push_str(&format!(
+            "  {}  as of {}  prefix '{}'  {}{}{}\n",
+            rfc3339(r.requested_at),
+            time_text(r.as_of),
+            r.prefix,
+            r.status,
+            r.objects
+                .map(|n| format!(" ({n} objects)"))
+                .unwrap_or_default(),
+            r.error
+                .as_ref()
+                .map(|e| format!(" error: {e}"))
+                .unwrap_or_default()
+        ));
+    }
     out.push_str(&format!(
         "\nnode events naming the bucket, last 3 days ({}):\n",
-        events.len()
+        doc.events.len()
     ));
-    for r in &events {
+    for r in &doc.events {
         out.push_str(&format!(
             "  {}  n{:<4} {:<5} {:<24} {}{}\n",
-            at(r, "at"),
-            col(r, "node_id"),
-            col(r, "level"),
-            col(r, "kind"),
-            col(r, "message"),
-            if col(r, "count") == "1" {
+            rfc3339(r.at),
+            r.node_id,
+            r.level,
+            r.kind,
+            r.message,
+            if r.count == 1 {
                 String::new()
             } else {
-                format!(" (x{})", col(r, "count"))
+                format!(" (x{})", r.count)
             }
         ));
     }
-    Ok(out)
+    out
 }
 
-/// Blocks a public link (and the object it maps to) for every node of the fleet.
+// ---- incident list ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ListDoc {
+    pub days: i64,
+    pub lockdowns: Vec<DriveLockdownRow>,
+    pub revocations: Vec<DriveRevocationRow>,
+    pub restores: Vec<BucketRestoreRow>,
+    pub token_reuse: Vec<TokenReuseRow>,
+    pub client_errors: Vec<ClientErrorRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DriveLockdownRow {
+    pub drive: String,
+    pub at: i64,
+    pub action: String,
+    pub authorized_by: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DriveRevocationRow {
+    pub drive: String,
+    pub member: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BucketRestoreRow {
+    pub id: i64,
+    pub bucket: String,
+    pub status: String,
+    pub requested_at: i64,
+    pub done_at: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TokenReuseRow {
+    pub drive: String,
+    pub member: String,
+    pub revoked_at: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ClientErrorRow {
+    pub day: String,
+    pub code: String,
+    pub app_version: String,
+    pub os: String,
+    pub block: String,
+    pub count: i64,
+}
+
+/// `incident list [--days 7]`: what happened to customers lately, newest first.
+pub async fn list_doc(ctl: &Ctl, days: i64) -> anyhow::Result<ListDoc> {
+    let since = now() - days.max(1) * 86_400;
+    let lockdowns = ctl
+        .rows(
+            "select drive, at, action, authorized_by, detail from lockdown_log where at >= ? order by at desc limit 200",
+            args![since],
+        )
+        .await?;
+    let revocations = ctl
+        .rows(
+            "select drive, member, created_at from revocations where created_at >= ? order by created_at desc limit 200",
+            args![since],
+        )
+        .await?;
+    let restores = ctl
+        .rows(
+            "select id, bucket, status, requested_at, done_at, error from restore_requests where requested_at >= ? order by requested_at desc limit 200",
+            args![since],
+        )
+        .await
+        .unwrap_or_default();
+    let reuse = ctl
+        .rows(
+            "select drive, member, revoked_at, revoked_reason from drive_tokens where revoked_at >= ? order by revoked_at desc limit 200",
+            args![since],
+        )
+        .await?;
+    let errors = ctl
+        .rows(
+            "select day, code, app_version, os, block, count from client_error_rollups where day >= ? order by day desc, count desc limit 200",
+            args![azlin_proto::time::ymd(since)],
+        )
+        .await
+        .unwrap_or_default();
+    Ok(ListDoc {
+        days,
+        lockdowns: lockdowns
+            .iter()
+            .map(|r| DriveLockdownRow {
+                drive: col(r, "drive"),
+                at: int(r, "at"),
+                action: col(r, "action"),
+                authorized_by: col(r, "authorized_by"),
+                detail: col(r, "detail"),
+            })
+            .collect(),
+        revocations: revocations
+            .iter()
+            .map(|r| DriveRevocationRow {
+                drive: col(r, "drive"),
+                member: opt_str(r, "member"),
+                created_at: int(r, "created_at"),
+            })
+            .collect(),
+        restores: restores
+            .iter()
+            .map(|r| BucketRestoreRow {
+                id: int(r, "id"),
+                bucket: col(r, "bucket"),
+                status: col(r, "status"),
+                requested_at: int(r, "requested_at"),
+                done_at: opt_int(r, "done_at"),
+                error: opt_str(r, "error"),
+            })
+            .collect(),
+        token_reuse: reuse
+            .iter()
+            .map(|r| TokenReuseRow {
+                drive: col(r, "drive"),
+                member: col(r, "member"),
+                revoked_at: int(r, "revoked_at"),
+                reason: col(r, "revoked_reason"),
+            })
+            .collect(),
+        client_errors: errors
+            .iter()
+            .map(|r| ClientErrorRow {
+                day: col(r, "day"),
+                code: col(r, "code"),
+                app_version: col(r, "app_version"),
+                os: col(r, "os"),
+                block: col(r, "block"),
+                count: int(r, "count"),
+            })
+            .collect(),
+    })
+}
+
+pub fn list_text(doc: &ListDoc) -> String {
+    let mut out = format!("the last {} day(s)\n", doc.days);
+    out.push_str(&format!("\nlockdowns ({}):\n", doc.lockdowns.len()));
+    for r in &doc.lockdowns {
+        out.push_str(&format!(
+            "  {}  {:<16} {:<20} by {:<10} {}\n",
+            rfc3339(r.at),
+            r.drive,
+            r.action,
+            r.authorized_by,
+            r.detail
+        ));
+    }
+    out.push_str(&format!("\nrevocations ({}):\n", doc.revocations.len()));
+    for r in &doc.revocations {
+        out.push_str(&format!(
+            "  {}  {:<16} {}\n",
+            rfc3339(r.created_at),
+            r.drive,
+            r.member
+                .as_ref()
+                .map(|m| format!("member {m}"))
+                .unwrap_or_else(|| "whole drive".into())
+        ));
+    }
+    out.push_str(&format!("\nrestores ({}):\n", doc.restores.len()));
+    for r in &doc.restores {
+        out.push_str(&format!(
+            "  {}  {:<20} {}{}\n",
+            rfc3339(r.requested_at),
+            r.bucket,
+            r.status,
+            r.error
+                .as_ref()
+                .map(|e| format!(" error: {e}"))
+                .unwrap_or_default()
+        ));
+    }
+    out.push_str(&format!(
+        "\nrefresh-token reuse ({}):\n",
+        doc.token_reuse.len()
+    ));
+    for r in &doc.token_reuse {
+        out.push_str(&format!(
+            "  {}  {:<16} {:<16} {}\n",
+            rfc3339(r.revoked_at),
+            r.drive,
+            r.member,
+            r.reason
+        ));
+    }
+    out.push_str(&format!(
+        "\nclient errors, opt-in diagnostics ({}):\n",
+        doc.client_errors.len()
+    ));
+    for r in &doc.client_errors {
+        out.push_str(&format!(
+            "  {}  {:<20} {:<10} {:<8} {:<6} {}\n",
+            r.day, r.code, r.app_version, r.os, r.block, r.count
+        ));
+    }
+    out
+}
+
+// ---- revocations ------------------------------------------------------------------------------------------
+
+/// `revoke <drive> [--member m]`: the plan (`dry_run`), or the revocation the nodes poll.
+pub async fn revoke(
+    ctl: &Ctl,
+    drive: &str,
+    member: Option<&str>,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let d = ctl
+        .rows(
+            "select bucket, tier, status from drives where id = ?",
+            args![drive],
+        )
+        .await?;
+    let members: Vec<String> = ctl
+        .rows(
+            "select member from drive_members where drive = ? and removed_at is null order by added_at",
+            args![drive],
+        )
+        .await?
+        .iter()
+        .map(|r| col(r, "member"))
+        .collect();
+    let mut a = Action::new(
+        "revoke",
+        dry_run,
+        match member {
+            Some(m) => format!("Revoke member {m} of drive {drive}"),
+            None => format!("Revoke drive {drive}: every device of it loses access"),
+        },
+    );
+    a.destructive = true;
+    a.steps.push(format!(
+        "insert a revocation of {}{}; every node refuses its credentials on its next poll",
+        drive,
+        member.map(|m| format!(" member {m}")).unwrap_or_default()
+    ));
+    if d.is_empty() {
+        a.warnings.push(format!(
+            "no drive {drive} in Turso (a typo, or a drive the token server never minted)"
+        ));
+    }
+    if let Some(m) = member {
+        if !members.iter().any(|x| x == m) {
+            a.warnings
+                .push(format!("{m} is not a current member of {drive}"));
+        }
+    }
+    a.details = json!({
+        "drive": drive,
+        "member": member,
+        "bucket": d.first().map(|r| col(r, "bucket")),
+        "tier": d.first().map(|r| col(r, "tier")),
+        "status": d.first().map(|r| col(r, "status")),
+        "members": members,
+    });
+    if !dry_run {
+        ctl.revoke(drive, member).await?;
+        ctl.rollout_log(
+            "ctl",
+            "revoke",
+            Some(&format!(
+                "{drive}{}",
+                member.map(|m| format!(" member {m}")).unwrap_or_default()
+            )),
+        )
+        .await?;
+        a.finish(json!({ "revoked": true }));
+    }
+    Ok(a)
+}
+
+// ---- link blocks -------------------------------------------------------------------------------------------
+
+/// `link block <link-id>`: the plan (`dry_run`), or the link (and the object it maps to) blocked for
+/// every node of the fleet.
 pub async fn link_block(
     ctl: &Ctl,
     link_id: &str,
     reason: &str,
     report: Option<i64>,
-) -> anyhow::Result<()> {
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let link = ctl
         .rows(
             "select bucket, object_key from public_links where id = ?",
@@ -196,8 +646,31 @@ pub async fn link_block(
         )
         .await?;
     let Some(l) = link.first() else {
-        anyhow::bail!("no public link {link_id}");
+        return Err(out::err(
+            out::NOT_FOUND,
+            format!("no public link {link_id}"),
+        ));
     };
+    let mut a = Action::new(
+        "link block",
+        dry_run,
+        format!("Block public link {link_id} for every node"),
+    );
+    a.destructive = true;
+    a.steps.push(format!(
+        "insert a link block (bucket {}, object {}): {reason}",
+        col(l, "bucket"),
+        col(l, "object_key")
+    ));
+    a.steps
+        .push("every node refuses the link on its next poll".into());
+    a.details = json!({
+        "link_id": link_id, "bucket": col(l, "bucket"), "object_key": col(l, "object_key"),
+        "reason": reason, "report": report,
+    });
+    if dry_run {
+        return Ok(a);
+    }
     ctl.client
         .execute(
             "insert into link_blocks(bucket, link_id, object_key, reason, report_id, created_at) values(?,?,?,?,?,?)",
@@ -206,10 +679,12 @@ pub async fn link_block(
         .await?;
     ctl.rollout_log("ctl", "link-block", Some(&format!("{link_id}: {reason}")))
         .await?;
-    Ok(())
+    a.finish(json!({ "blocked": true }));
+    Ok(a)
 }
 
-pub async fn link_unblock(ctl: &Ctl, link_id: &str) -> anyhow::Result<u64> {
+/// `link unblock <link-id>`: the plan (`dry_run`), or every active block on the link lifted.
+pub async fn link_unblock(ctl: &Ctl, link_id: &str, dry_run: bool) -> anyhow::Result<Action> {
     let n = ctl
         .rows(
             "select count(*) as n from link_blocks where link_id = ? and lifted_at is null",
@@ -217,9 +692,23 @@ pub async fn link_unblock(ctl: &Ctl, link_id: &str) -> anyhow::Result<u64> {
         )
         .await?
         .first()
-        .and_then(|r| r.get("n"))
-        .and_then(|n| n.parse::<u64>().ok())
+        .map(|r| int(r, "n"))
         .unwrap_or(0);
+    let mut a = Action::new(
+        "link unblock",
+        dry_run,
+        format!("Lift the {n} active block(s) on link {link_id}"),
+    );
+    a.steps
+        .push("set lifted_at on the link's active blocks; the nodes serve it again on their next poll".into());
+    if n == 0 {
+        a.warnings
+            .push(format!("link {link_id} has no active block"));
+    }
+    a.details = json!({ "link_id": link_id, "active_blocks": n });
+    if dry_run {
+        return Ok(a);
+    }
     ctl.client
         .execute(
             "update link_blocks set lifted_at = ? where link_id = ? and lifted_at is null",
@@ -228,36 +717,68 @@ pub async fn link_unblock(ctl: &Ctl, link_id: &str) -> anyhow::Result<u64> {
         .await?;
     ctl.rollout_log("ctl", "link-unblock", Some(link_id))
         .await?;
-    Ok(n)
+    a.finish(json!({ "lifted": n }));
+    Ok(a)
 }
 
-pub async fn link_blocks_text(ctl: &Ctl) -> anyhow::Result<String> {
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkBlocksDoc {
+    pub blocks: Vec<LinkBlockRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkBlockRow {
+    pub id: i64,
+    pub bucket: String,
+    pub link_id: Option<String>,
+    pub object_key: Option<String>,
+    pub reason: String,
+    pub report_id: Option<i64>,
+    pub created_at: i64,
+    pub lifted_at: Option<i64>,
+}
+
+pub async fn link_blocks_doc(ctl: &Ctl) -> anyhow::Result<LinkBlocksDoc> {
     let rows = ctl
         .rows(
             "select id, bucket, link_id, object_key, reason, report_id, created_at, lifted_at from link_blocks order by created_at desc limit 100",
             vec![],
         )
         .await?;
-    let mut out = format!("link blocks ({}):\n", rows.len());
-    for r in &rows {
+    Ok(LinkBlocksDoc {
+        blocks: rows
+            .iter()
+            .map(|r| LinkBlockRow {
+                id: int(r, "id"),
+                bucket: col(r, "bucket"),
+                link_id: opt_str(r, "link_id"),
+                object_key: opt_str(r, "object_key"),
+                reason: col(r, "reason"),
+                report_id: opt_int(r, "report_id"),
+                created_at: int(r, "created_at"),
+                lifted_at: opt_int(r, "lifted_at"),
+            })
+            .collect(),
+    })
+}
+
+pub fn link_blocks_text(doc: &LinkBlocksDoc) -> String {
+    let mut out = format!("link blocks ({}):\n", doc.blocks.len());
+    for r in &doc.blocks {
         out.push_str(&format!(
             "  #{:<4} {}  {:<24} {:<12} {}{}{}\n",
-            col(r, "id"),
-            at(r, "created_at"),
-            col(r, "link_id"),
-            col(r, "bucket"),
-            col(r, "reason"),
-            if col(r, "report_id").is_empty() {
-                String::new()
-            } else {
-                format!(" (report #{})", col(r, "report_id"))
-            },
-            if col(r, "lifted_at").is_empty() {
-                String::new()
-            } else {
-                format!("  lifted {}", at(r, "lifted_at"))
-            }
+            r.id,
+            rfc3339(r.created_at),
+            r.link_id.clone().unwrap_or_default(),
+            r.bucket,
+            r.reason,
+            r.report_id
+                .map(|id| format!(" (report #{id})"))
+                .unwrap_or_default(),
+            r.lifted_at
+                .map(|t| format!("  lifted {}", rfc3339(t)))
+                .unwrap_or_default()
         ));
     }
-    Ok(out)
+    out
 }

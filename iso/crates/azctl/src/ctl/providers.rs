@@ -7,10 +7,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
+use super::out::{self, Action};
 use super::secrets;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +92,20 @@ fn pick_transport(
     }
 }
 
+fn transport_of(pick: Pick) -> Transport {
+    match pick {
+        Pick::Fixtures(dir) => Transport::Fixtures { dir },
+        Pick::Mock(base) => Transport::Mock {
+            base,
+            http: super::testing::http_client(),
+        },
+        Pick::DryRun => Transport::DryRun,
+        Pick::Live => Transport::Live {
+            http: super::testing::http_client(),
+        },
+    }
+}
+
 /// Where a call goes: the stand-in server's `<base>/<provider folder><path>` when one is named
 /// (`mock`), else the provider's own API.
 fn call_url(p: Provider, mock: Option<&str>, path: &str) -> String {
@@ -101,31 +117,41 @@ fn call_url(p: Provider, mock: Option<&str>, path: &str) -> String {
 
 pub struct Api {
     pub transport: Transport,
+    /// A dry run reads: its GET calls go here (the live API, or the stand-in server) when set;
+    /// its writes are only listed. `None`: the fixtures answer (the dev environment, the tests).
+    pub reads: Option<Transport>,
     pub cfg: CtlConfig,
     pub env: String,
     pub calls: Mutex<Vec<Call>>,
 }
 
+/// Where a dry run's GET calls go: the stand-in server when one is named, else the live API outside
+/// the dev environment, else nowhere (the fixtures answer).
+fn read_through(mock: Option<String>, dev: bool) -> Option<Pick> {
+    let mock = mock
+        .map(|m| m.trim().trim_end_matches('/').to_string())
+        .filter(|m| !m.is_empty());
+    match mock {
+        Some(base) => Some(Pick::Mock(base)),
+        None if dev => None,
+        None => Some(Pick::Live),
+    }
+}
+
 impl Api {
     pub fn new(cfg: CtlConfig, env: String, dry_run: bool) -> Api {
-        let transport = match pick_transport(
-            std::env::var("AZLIN_PROVIDER_FIXTURES").ok(),
-            std::env::var("AZLIN_PROVIDER_API").ok(),
-            dry_run,
-            super::dev::is_dev(&env),
-        ) {
-            Pick::Fixtures(dir) => Transport::Fixtures { dir },
-            Pick::Mock(base) => Transport::Mock {
-                base,
-                http: super::testing::http_client(),
-            },
-            Pick::DryRun => Transport::DryRun,
-            Pick::Live => Transport::Live {
-                http: super::testing::http_client(),
-            },
+        let fixtures = std::env::var("AZLIN_PROVIDER_FIXTURES").ok();
+        let mock = std::env::var("AZLIN_PROVIDER_API").ok();
+        let dev = super::dev::is_dev(&env);
+        let pick = pick_transport(fixtures, mock.clone(), dry_run, dev);
+        let reads = if pick == Pick::DryRun && dry_run {
+            read_through(mock, dev).map(transport_of)
+        } else {
+            None
         };
         Api {
-            transport,
+            transport: transport_of(pick),
+            reads,
             cfg,
             env,
             calls: Mutex::new(Vec::new()),
@@ -156,32 +182,31 @@ impl Api {
         let env = self.env.clone();
         match p {
             Provider::Robot => {
-                let u = secrets::provider(&self.cfg, &env, "hetzner", "robot_user").ok_or_else(
-                    || anyhow::anyhow!("no {env}/hetzner.robot_user in the secrets repo"),
-                )?;
+                let u = secrets::provider(&self.cfg, &env, "hetzner", "robot_user")
+                    .ok_or_else(|| missing(&env, "hetzner.robot_user"))?;
                 let pw = secrets::provider(&self.cfg, &env, "hetzner", "robot_password")
-                    .ok_or_else(|| anyhow::anyhow!("no {env}/hetzner.robot_password"))?;
+                    .ok_or_else(|| missing(&env, "hetzner.robot_password"))?;
                 Ok((Some((u, pw)), None))
             }
             Provider::Cloud => Ok((
                 None,
                 Some(
                     secrets::provider(&self.cfg, &env, "hetzner", "cloud_token")
-                        .ok_or_else(|| anyhow::anyhow!("no {env}/hetzner.cloud_token"))?,
+                        .ok_or_else(|| missing(&env, "hetzner.cloud_token"))?,
                 ),
             )),
             Provider::HetznerDns => Ok((
                 None,
                 Some(
                     secrets::provider(&self.cfg, &env, "hetzner", "dns_token")
-                        .ok_or_else(|| anyhow::anyhow!("no {env}/hetzner.dns_token"))?,
+                        .ok_or_else(|| missing(&env, "hetzner.dns_token"))?,
                 ),
             )),
             Provider::Cloudflare => Ok((
                 None,
                 Some(
                     secrets::provider(&self.cfg, &env, "cloudflare", "token")
-                        .ok_or_else(|| anyhow::anyhow!("no {env}/cloudflare.token"))?,
+                        .ok_or_else(|| missing(&env, "cloudflare.token"))?,
                 ),
             )),
         }
@@ -202,7 +227,12 @@ impl Api {
         });
         match &self.transport {
             Transport::DryRun => {
-                println!(
+                if method == "GET" {
+                    if let Some(reads) = &self.reads {
+                        return self.send(reads, p, method, path, body).await;
+                    }
+                }
+                say!(
                     "[dry-run] {method} {}{path}{}",
                     p.base(),
                     body.as_ref().map(|b| format!(" {b}")).unwrap_or_default()
@@ -215,8 +245,22 @@ impl Api {
                     self.fixtures_dir().join(p.dir()).display()
                 )
             }),
+            live_or_mock => self.send(live_or_mock, p, method, path, body).await,
+        }
+    }
+
+    /// One call over the live API or the stand-in server.
+    async fn send(
+        &self,
+        transport: &Transport,
+        p: Provider,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> anyhow::Result<Value> {
+        match transport {
             Transport::Live { http } | Transport::Mock { http, .. } => {
-                let mock = match &self.transport {
+                let mock = match transport {
                     Transport::Mock { base, .. } => Some(base.as_str()),
                     _ => None,
                 };
@@ -247,15 +291,27 @@ impl Api {
                 let r = req.send().await?;
                 let st = r.status();
                 let v: Value = r.json().await.unwrap_or(Value::Null);
+                if matches!(st.as_u16(), 401 | 403) {
+                    return Err(out::err(out::DENIED, format!("{method} {path}: {st} {v}")));
+                }
                 anyhow::ensure!(st.is_success(), "{method} {path}: {st} {v}");
                 Ok(v)
             }
+            _ => anyhow::bail!("{method} {path}: not a sending transport"),
         }
     }
 
     pub fn calls(&self) -> Vec<Call> {
         self.calls.lock().expect("lock").clone()
     }
+}
+
+/// A provider credential the secrets repo lacks.
+fn missing(env: &str, what: &str) -> anyhow::Error {
+    out::err(
+        out::NOT_CONFIGURED,
+        format!("no {env}/{what} in the secrets repo (`azctl secrets set {env}/{what} <value>`)"),
+    )
 }
 
 /// Robot takes form bodies; lists become `key[]=v`.
@@ -282,20 +338,18 @@ fn flatten_form(v: &Value) -> Vec<(String, String)> {
 
 // ---- Hetzner Robot: ordering, rescue, reset, rDNS ----------------------------------------------------
 
-pub async fn block_order(
+/// Robot's products matching `server_type` (`sx65-2` matches "SX65-2") that are sold in one of
+/// `locations` (any case; none: everywhere).
+pub async fn order_products(
     api: &Api,
     server_type: &str,
     locations: &[String],
-    count: u32,
-    uplink_10g: bool,
-    ssh_key: Option<&str>,
-    yes: bool,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<Vec<Value>> {
     let products = api
         .call(Provider::Robot, "GET", "/order/server/product", None)
         .await?;
     let wanted = server_type.to_ascii_uppercase().replace('-', "");
-    let matching: Vec<Value> = products
+    Ok(products
         .as_array()
         .cloned()
         .unwrap_or_default()
@@ -316,19 +370,174 @@ pub async fn block_order(
                 || p["location"]
                     .as_array()
                     .map(|l| {
-                        l.iter()
-                            .any(|x| locations.iter().any(|w| x.as_str() == Some(w)))
+                        l.iter().any(|x| {
+                            locations.iter().any(|w| {
+                                x.as_str()
+                                    .map(|x| x.eq_ignore_ascii_case(w))
+                                    .unwrap_or(false)
+                            })
+                        })
                     })
                     .unwrap_or(true)
         })
-        .collect();
+        .collect())
+}
+
+/// Where an order of `product` goes: the first wanted location as the product spells it, else the
+/// product's first location.
+fn order_location(product: &Value, locations: &[String]) -> String {
+    let sold: Vec<String> = product["location"]
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    match locations.first() {
+        Some(w) => sold
+            .iter()
+            .find(|x| x.eq_ignore_ascii_case(w))
+            .cloned()
+            .unwrap_or_else(|| w.clone()),
+        None => sold.first().cloned().unwrap_or_default(),
+    }
+}
+
+/// The net amount of a Robot price (`{"net": "104.00", "gross": ...}`, or a plain amount).
+pub fn price_of(v: &Value) -> Option<String> {
+    v["net"].as_str().or_else(|| v.as_str()).map(String::from)
+}
+
+/// `count` times the first of `prices`, two decimals.
+pub fn total_of(prices: &[String], count: u32) -> Option<String> {
+    let p: f64 = prices.first()?.parse().ok()?;
+    Some(format!("{:.2}", p * count as f64))
+}
+
+fn product_row(p: &Value) -> Value {
+    json!({
+        "id": p["id"].as_str().unwrap_or(""),
+        "name": p["name"].as_str().unwrap_or(""),
+        "price_monthly_net": price_of(&p["price"]),
+        "price_setup_net": price_of(&p["price_setup"]),
+        "locations": p["location"]
+            .as_array()
+            .map(|l| l.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>())
+            .unwrap_or_default(),
+    })
+}
+
+/// `block order` as an action: the matching products with their prices, the product and location
+/// the order takes, what it costs a month. Reads only (`dry_run`: the plan).
+pub async fn block_order_plan(
+    api: &Api,
+    server_type: &str,
+    locations: &[String],
+    count: u32,
+    uplink_10g: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let matching = order_products(api, server_type, locations).await?;
+    let Some(product) = matching.first() else {
+        return Err(out::err(
+            out::NOT_FOUND,
+            format!("no product matches {server_type} in {locations:?}"),
+        ));
+    };
+    let location = order_location(product, locations);
+    let name = product["name"].as_str().unwrap_or("").to_string();
+    let monthly = price_of(&product["price"]);
+    let total = monthly
+        .as_ref()
+        .and_then(|m| total_of(std::slice::from_ref(m), count));
+    let mut a = Action::new(
+        "block order",
+        dry_run,
+        format!(
+            "Order {count} x {name} in {location}{} at Hetzner{}",
+            if uplink_10g {
+                " with the 10G uplink"
+            } else {
+                ""
+            },
+            total
+                .as_ref()
+                .map(|t| format!(", EUR {t} a month net"))
+                .unwrap_or_default()
+        ),
+    );
+    a.costs_money = true;
+    a.steps.push(format!(
+        "{count} Robot order transaction(s) for product {} in {location}, delivered into the rescue system",
+        product["id"].as_str().unwrap_or("")
+    ));
+    a.steps.push(
+        "wait for delivery: `azctl hetzner status` lists the servers when they are ready".into(),
+    );
+    a.steps.push(
+        "provision each into a slot of the new block: `azctl node provision <server> --block <b> --slot <n>`"
+            .into(),
+    );
+    if let Some(setup) = price_of(&product["price_setup"]).filter(|p| p != "0.00") {
+        a.warnings
+            .push(format!("a setup fee of EUR {setup} net per server"));
+    }
+    a.warnings
+        .push("dedicated servers are billed monthly from delivery; cancel with notice".into());
+    a.details = json!({
+        "server_type": server_type,
+        "count": count,
+        "locations": locations,
+        "uplink_10g": uplink_10g,
+        "products": matching.iter().map(product_row).collect::<Vec<_>>(),
+        "chosen": {
+            "id": product["id"].as_str().unwrap_or(""),
+            "name": name,
+            "location": location,
+            "price_monthly_net": monthly,
+        },
+        "total_monthly_net": total,
+    });
+    Ok(a)
+}
+
+pub async fn block_order(
+    api: &Api,
+    server_type: &str,
+    locations: &[String],
+    count: u32,
+    uplink_10g: bool,
+    ssh_key: Option<&str>,
+    yes: bool,
+) -> anyhow::Result<Vec<String>> {
+    Ok(
+        block_order_tx(api, server_type, locations, count, uplink_10g, ssh_key, yes)
+            .await?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect(),
+    )
+}
+
+/// Orders `count` servers (after a confirmation): the transactions' ids and statuses.
+pub async fn block_order_tx(
+    api: &Api,
+    server_type: &str,
+    locations: &[String],
+    count: u32,
+    uplink_10g: bool,
+    ssh_key: Option<&str>,
+    yes: bool,
+) -> anyhow::Result<Vec<(String, String)>> {
+    let matching = order_products(api, server_type, locations).await?;
     anyhow::ensure!(
         !matching.is_empty(),
         "no product matches {server_type} in {locations:?}"
     );
-    println!("{:<12} {:<40} {:<10} locations", "id", "name", "price/mo");
+    say!("{:<12} {:<40} {:<10} locations", "id", "name", "price/mo");
     for p in &matching {
-        println!(
+        say!(
             "{:<12} {:<40} {:<10} {}",
             p["id"].as_str().unwrap_or(""),
             p["name"].as_str().unwrap_or(""),
@@ -346,16 +555,7 @@ pub async fn block_order(
         );
     }
     let product = &matching[0];
-    let location = locations
-        .first()
-        .cloned()
-        .or_else(|| {
-            product["location"]
-                .as_array()
-                .and_then(|l| l.first())
-                .and_then(|x| x.as_str().map(String::from))
-        })
-        .unwrap_or_default();
+    let location = order_location(product, locations);
     let addons: Vec<&str> = if uplink_10g {
         vec!["10G_uplink"]
     } else {
@@ -376,7 +576,7 @@ pub async fn block_order(
         )?,
         "cancelled"
     );
-    let mut ids = Vec::new();
+    let mut out = Vec::new();
     for _ in 0..count {
         let mut body = json!({"product_id": product["id"], "location": location, "dist": "Rescue system", "lang": "en"});
         if let Some(k) = ssh_key {
@@ -394,13 +594,14 @@ pub async fn block_order(
             )
             .await?;
         let id = r["transaction"]["id"].as_str().unwrap_or("?").to_string();
-        println!(
-            "transaction {id}: {}",
-            r["transaction"]["status"].as_str().unwrap_or("?")
-        );
-        ids.push(id);
+        let status = r["transaction"]["status"]
+            .as_str()
+            .unwrap_or("?")
+            .to_string();
+        say!("transaction {id}: {status}");
+        out.push((id, status));
     }
-    Ok(ids)
+    Ok(out)
 }
 
 pub async fn transaction_wait(api: &Api, ids: &[String]) -> anyhow::Result<Vec<Value>> {
@@ -779,7 +980,7 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
             }
         }
     } else {
-        println!(
+        say!(
             "failover domain: not configured ({}/hetzner.failover_zone_id empty); skipped (§7.12)",
             api.env
         );
@@ -790,67 +991,151 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
 /// `azctl dns rdns`: PTR records for every node IP (Robot for dedicated servers; Cloud servers carry
 /// theirs in the server object).
 pub async fn rdns(api: &Api, ctl: &Ctl) -> anyhow::Result<u32> {
-    let domain = api.cfg.domain(&api.env);
     let mut n = 0;
-    for node in ctl.nodes(None).await? {
-        if let Some(ip) = &node.ipv4 {
-            rdns_set(api, ip, &format!("{}.{domain}", node.name)).await?;
-            n += 1;
-        }
-        if let Some(ip6) = &node.ipv6 {
-            rdns_set(api, ip6, &format!("{}.{domain}", node.name)).await?;
-            n += 1;
-        }
+    for (ip, ptr) in rdns_records(api, ctl).await? {
+        rdns_set(api, &ip, &ptr).await?;
+        n += 1;
     }
     Ok(n)
 }
 
-/// `azctl hetzner status`: Robot's and Cloud's view next to ours.
-pub async fn status(api: &Api, ctl: &Ctl) -> anyhow::Result<String> {
-    let mut out = String::new();
-    let nodes = ctl.nodes(None).await?;
-    if let Ok(servers) = robot_servers(api).await {
-        out.push_str("dedicated (Robot):\n");
-        for s in servers {
-            let ip = s["server_ip"].as_str().unwrap_or("");
-            let ours = nodes
-                .iter()
-                .find(|n| n.ipv4.as_deref() == Some(ip))
-                .map(|n| n.name.clone())
-                .unwrap_or_else(|| "-".into());
-            out.push_str(&format!(
-                "  #{:<8} {:<16} {:<14} {:<8} status {:<10} cancelled {}  ours: {ours}\n",
-                s["server_number"],
-                ip,
-                s["product"].as_str().unwrap_or(""),
-                s["dc"].as_str().unwrap_or(""),
-                s["status"].as_str().unwrap_or(""),
-                s["cancelled"]
-            ));
+/// The PTR records `dns rdns` sets: every node IP (v4, then v6) to `<node>.<domain>`.
+pub async fn rdns_records(api: &Api, ctl: &Ctl) -> anyhow::Result<Vec<(String, String)>> {
+    let domain = api.cfg.domain(&api.env);
+    let mut out = Vec::new();
+    for node in ctl.nodes(None).await? {
+        for ip in node.ipv4.iter().chain(node.ipv6.iter()) {
+            out.push((ip.clone(), format!("{}.{domain}", node.name)));
         }
     }
-    if let Ok(servers) = cloud_servers(api).await {
-        out.push_str("cloud:\n");
-        for s in servers {
-            let ip = s["public_net"]["ipv4"]["ip"].as_str().unwrap_or("");
-            let ours = nodes
-                .iter()
-                .find(|n| n.ipv4.as_deref() == Some(ip))
-                .map(|n| n.name.clone())
-                .unwrap_or_else(|| "-".into());
-            out.push_str(&format!(
-                "  #{:<8} {:<16} {:<14} {:<8} status {:<10}  ours: {ours}\n",
-                s["id"],
-                ip,
-                s["server_type"]["name"].as_str().unwrap_or(""),
-                s["datacenter"]["location"]["name"].as_str().unwrap_or(""),
-                s["status"].as_str().unwrap_or("")
-            ));
-        }
-    }
-    let calls = api.calls();
-    out.push_str(&format!("({} API calls)\n", calls.len()));
     Ok(out)
+}
+
+/// `azctl hetzner status`: Robot's and Cloud's view next to ours.
+#[derive(Debug, Clone, Serialize)]
+pub struct StatusDoc {
+    pub robot: Vec<RobotServer>,
+    pub cloud: Vec<CloudServer>,
+    pub robot_error: Option<String>,
+    pub cloud_error: Option<String>,
+    pub calls: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RobotServer {
+    pub server_number: i64,
+    pub ip: String,
+    pub product: String,
+    pub dc: String,
+    pub status: String,
+    pub cancelled: bool,
+    /// The node with this IP, if one is ours.
+    pub ours: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CloudServer {
+    pub id: i64,
+    pub ip: String,
+    #[serde(rename = "type")]
+    pub server_type: String,
+    pub location: String,
+    pub status: String,
+    pub ours: Option<String>,
+}
+
+pub async fn status_doc(api: &Api, ctl: &Ctl) -> anyhow::Result<StatusDoc> {
+    let nodes = ctl.nodes(None).await?;
+    let ours = |ip: &str| {
+        nodes
+            .iter()
+            .find(|n| n.ipv4.as_deref() == Some(ip))
+            .map(|n| n.name.clone())
+    };
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let (robot, robot_error) = match robot_servers(api).await {
+        Ok(servers) => (
+            servers
+                .iter()
+                .map(|x| RobotServer {
+                    server_number: x["server_number"].as_i64().unwrap_or(0),
+                    ip: s(&x["server_ip"]),
+                    product: s(&x["product"]),
+                    dc: s(&x["dc"]),
+                    status: s(&x["status"]),
+                    cancelled: x["cancelled"].as_bool().unwrap_or(false),
+                    ours: ours(x["server_ip"].as_str().unwrap_or("")),
+                })
+                .collect(),
+            None,
+        ),
+        Err(e) => (Vec::new(), Some(format!("{e:#}"))),
+    };
+    let (cloud, cloud_error) = match cloud_servers(api).await {
+        Ok(servers) => (
+            servers
+                .iter()
+                .map(|x| CloudServer {
+                    id: x["id"].as_i64().unwrap_or(0),
+                    ip: s(&x["public_net"]["ipv4"]["ip"]),
+                    server_type: s(&x["server_type"]["name"]),
+                    location: s(&x["datacenter"]["location"]["name"]),
+                    status: s(&x["status"]),
+                    ours: ours(x["public_net"]["ipv4"]["ip"].as_str().unwrap_or("")),
+                })
+                .collect(),
+            None,
+        ),
+        Err(e) => (Vec::new(), Some(format!("{e:#}"))),
+    };
+    Ok(StatusDoc {
+        robot,
+        cloud,
+        robot_error,
+        cloud_error,
+        calls: api.calls().len(),
+    })
+}
+
+pub fn status_text(d: &StatusDoc) -> String {
+    let mut out = String::new();
+    let ours = |o: &Option<String>| o.clone().unwrap_or_else(|| "-".into());
+    if d.robot_error.is_none() {
+        out.push_str("dedicated (Robot):\n");
+        for s in &d.robot {
+            out.push_str(&format!(
+                "  #{:<8} {:<16} {:<14} {:<8} status {:<10} cancelled {}  ours: {}\n",
+                s.server_number,
+                s.ip,
+                s.product,
+                s.dc,
+                s.status,
+                s.cancelled,
+                ours(&s.ours)
+            ));
+        }
+    }
+    if d.cloud_error.is_none() {
+        out.push_str("cloud:\n");
+        for s in &d.cloud {
+            out.push_str(&format!(
+                "  #{:<8} {:<16} {:<14} {:<8} status {:<10}  ours: {}\n",
+                s.id,
+                s.ip,
+                s.server_type,
+                s.location,
+                s.status,
+                ours(&s.ours)
+            ));
+        }
+    }
+    out.push_str(&format!("({} API calls)\n", d.calls));
+    out
+}
+
+/// `hetzner status` as text (the providers suite reads it).
+pub async fn status(api: &Api, ctl: &Ctl) -> anyhow::Result<String> {
+    Ok(status_text(&status_doc(api, ctl).await?))
 }
 
 #[cfg(test)]
@@ -884,6 +1169,29 @@ mod tests {
             Pick::DryRun
         );
         assert_eq!(pick_transport(None, None, false, false), Pick::Live);
+    }
+
+    #[test]
+    fn a_dry_run_reads_from_the_live_api_or_the_stand_in_but_the_dev_environment_from_the_fixtures() {
+        assert_eq!(read_through(None, false), Some(Pick::Live));
+        assert_eq!(
+            read_through(Some(format!("{MOCK}/")), false),
+            Some(Pick::Mock(MOCK.to_string()))
+        );
+        assert_eq!(
+            read_through(Some(MOCK.to_string()), true),
+            Some(Pick::Mock(MOCK.to_string())),
+            "a named stand-in answers the dev environment's reads too"
+        );
+        assert_eq!(read_through(None, true), None, "dev: the fixtures answer");
+    }
+
+    #[test]
+    fn a_robot_price_is_read_from_its_net_amount() {
+        assert_eq!(price_of(&json!({"net": "104.00", "gross": "123.76"})), Some("104.00".into()));
+        assert_eq!(price_of(&json!("39.00")), Some("39.00".into()));
+        assert_eq!(price_of(&Value::Null), None);
+        assert_eq!(total_of(&["104.00".to_string()], 3), Some("312.00".into()));
     }
 
     #[test]
