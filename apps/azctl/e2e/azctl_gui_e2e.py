@@ -207,9 +207,12 @@ def until_kinds(app, what, want):
     """Waits until the Logs table shows the kinds `want`, top to bottom."""
     try:
         app.until(what, lambda: kinds_shown(app) == want)
-    except Failure:
-        raise Failure("%s: the Logs table shows the kinds %s, not %s"
-                      % (what, kinds_shown(app), want))
+    except Failure as waited:
+        try:
+            shown = kinds_shown(app)
+        except Exception:  # the app is gone: its own failure says why
+            raise waited
+        raise Failure("%s: the Logs table shows the kinds %s, not %s" % (what, shown, want))
 
 
 def logs_sort_survives_a_refresh(app, out):
@@ -240,9 +243,6 @@ def plan_steps(name):
 def confirm_numbers_the_steps(app, window, steps):
     """The confirm (azul's MessageBox in the plan's window) numbers the plan's `steps` and shows
     its Confirm in the danger face: the plan costs money or cannot be undone."""
-    def texts():
-        return [n.get("text") for n in app.hierarchy(window) if n.get("text")]
-
     def shown():
         nodes = app.hierarchy(window)
         said = [n.get("text") for n in nodes if n.get("text")]
@@ -252,9 +252,13 @@ def confirm_numbers_the_steps(app, window, steps):
 
     try:
         app.until("the confirm's numbered steps and its Confirm in the danger face", shown)
-    except Failure:
+    except Failure as waited:
+        try:
+            said = [n.get("text") for n in app.hierarchy(window) if n.get("text")]
+        except Exception:  # the app is gone: its own failure says why
+            raise waited
         raise Failure("the confirm does not number the steps %s with its Confirm in the danger "
-                      "face: %s" % (steps, texts()))
+                      "face: %s" % (steps, said))
 
 
 def fake_body(args, logs, out):
