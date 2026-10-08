@@ -550,7 +550,8 @@ pub fn progress_panel(job: &Job, app: &RefAny) -> Dom {
 
 // ==== The sidebar ====
 
-/// A row's count: the open pages on Overview, the open reports on Customers; `true` = alert.
+/// A row's count: the open pages on Overview, on Customers the overdue authority requests (an
+/// alert) or else the open reports; `true` = alert.
 fn nav_badge(s: &AzCtl, page: Page) -> Option<(String, bool)> {
     let failed = page
         .fetches(&s.filters)
@@ -566,13 +567,20 @@ fn nav_badge(s: &AzCtl, page: Page) -> Option<(String, bool)> {
             }
             _ => None,
         },
-        Page::Customers => match s.doc("reports").map(|d| &d.body) {
-            Some(Body::Reports(r)) => {
-                let open = r.reports.iter().filter(|x| x.status == "open").count();
-                (open > 0).then(|| (open.to_string(), false))
+        Page::Customers => {
+            if let Some(Body::Authority(a)) = s.doc("authority").map(|d| &d.body) {
+                if a.summary.overdue > 0 {
+                    return Some((a.summary.overdue.to_string(), true));
+                }
             }
-            _ => None,
-        },
+            match s.doc("reports").map(|d| &d.body) {
+                Some(Body::Reports(r)) => {
+                    let open = r.reports.iter().filter(|x| x.status == "open").count();
+                    (open > 0).then(|| (open.to_string(), false))
+                }
+                _ => None,
+            }
+        }
         _ => {
             let running = s.jobs.iter().filter(|j| j.page == page && j.long).count();
             (running > 0).then(|| ("\u{2026}".to_string(), false))

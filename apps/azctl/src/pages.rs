@@ -142,6 +142,14 @@ impl Page {
                     )]
                 }
                 2 => vec![Fetch::new("links", &["link", "list"])],
+                3 if f.payments_all => {
+                    vec![Fetch::new("payments", &["payments", "list", "--all"])]
+                }
+                3 => vec![Fetch::new("payments", &["payments", "list"])],
+                4 if f.authority_all => {
+                    vec![Fetch::new("authority", &["authority", "list", "--all"])]
+                }
+                4 => vec![Fetch::new("authority", &["authority", "list"])],
                 _ if f.reports_all => vec![Fetch::new("reports", &["reports", "all"])],
                 _ => vec![Fetch::new("reports", &["reports"])],
             },
@@ -178,7 +186,13 @@ pub const LOG_SINCE: [&str; 4] = ["1h", "24h", "3d", "30d"];
 pub const LOG_LEVELS: [&str; 3] = ["all", "warn", "error"];
 
 /// The tabs of the Customers page.
-pub const CUSTOMER_TABS: [&str; 3] = ["Content reports", "Incidents", "Link blocks"];
+pub const CUSTOMER_TABS: [&str; 5] = [
+    "Content reports",
+    "Incidents",
+    "Link blocks",
+    "Payments",
+    "Authority requests",
+];
 
 /// What the pages' own controls choose (the arguments of their fetches).
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -260,8 +260,63 @@ pub fn report_add_args(f: &Forms) -> Result<Vec<String>, String> {
 /// # Errors
 /// A missing authority, legal basis or scope; a deadline that is not a date (YYYY-MM-DD).
 pub fn authority_add_args(f: &Forms) -> Result<Vec<String>, String> {
-    let _ = f;
-    todo!("authority add")
+    let authority = f.get(Field::AuthAuthority).trim();
+    let basis = f.get(Field::AuthLegalBasis).trim();
+    let scope = f.get(Field::AuthScope).trim();
+    if authority.is_empty() {
+        return Err("who asks (the authority) is missing".to_string());
+    }
+    if basis.is_empty() {
+        return Err("the legal basis is missing".to_string());
+    }
+    if scope.is_empty() {
+        return Err("the scope (the drive, link or object ids asked for) is missing".to_string());
+    }
+    let mut args: Vec<String> = [
+        "authority",
+        "add",
+        "--authority",
+        authority,
+        "--legal-basis",
+        basis,
+        "--scope",
+        scope,
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    let deadline = f.get(Field::AuthDeadline).trim();
+    if !deadline.is_empty() {
+        if !is_date(deadline) {
+            return Err(format!("the deadline {deadline:?} is not a date (YYYY-MM-DD)"));
+        }
+        args.push("--deadline".to_string());
+        args.push(deadline.to_string());
+    }
+    if f.gag_order {
+        args.push("--gag-order".to_string());
+    }
+    let notes = f.get(Field::AuthNotes).trim();
+    if !notes.is_empty() {
+        args.push("--notes".to_string());
+        args.push(notes.to_string());
+    }
+    Ok(args)
+}
+
+/// `YYYY-MM-DD` with a month from 1 to 12 and a day from 1 to 31.
+fn is_date(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    if parts.len() != 3 {
+        return false;
+    }
+    let digits = |p: &str, n: usize| p.len() == n && p.chars().all(|c| c.is_ascii_digit());
+    if !(digits(parts[0], 4) && digits(parts[1], 2) && digits(parts[2], 2)) {
+        return false;
+    }
+    let month: u32 = parts[1].parse().unwrap_or(0);
+    let day: u32 = parts[2].parse().unwrap_or(0);
+    (1..=12).contains(&month) && (1..=31).contains(&day)
 }
 
 #[cfg(test)]

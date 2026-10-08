@@ -11,8 +11,9 @@ use crate::{
     forms::{Field, Toggle},
     ids, look,
     model::{
-        BlockStatus, Body, CapacityDoc, DiskStatusDoc, DisksDoc, Document, HetznerDoc,
-        IncidentDriveDoc, IncidentListDoc, LinkListDoc, LogEvent, NetDoc, Probe, ReportShowDoc,
+        AuthorityDoc, AuthorityRequest, AuthorityShowDoc, BlockStatus, Body, CapacityDoc,
+        DiskStatusDoc, DisksDoc, Document, HetznerDoc, IncidentDriveDoc, IncidentListDoc,
+        LinkListDoc, LogEvent, NetDoc, PaymentShowDoc, PaymentsDoc, Probe, ReportShowDoc,
         ReportsDoc, RolloutStatusDoc, SecretsStatusDoc, SelfTestDoc, SpeedDoc,
     },
     pages::{Page, CUSTOMER_TABS, LOG_LEVELS, LOG_SINCE},
@@ -1500,26 +1501,41 @@ fn keys(s: &AzCtl, app: &RefAny) -> Dom {
 
 fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) {
     col.add_child(quiet(format!("Keychain: {}", st.keychain)));
-    let master = vcol(
+    let mut master = vcol(
         "",
-        vec![
-            facts(vec![
-                ("Present", yes_no(st.token_master.present)),
-                ("Rotated", when(st.token_master.rotated_at)),
-                ("JWT seed", yes_no(st.jwt_seed.present)),
-            ]),
-            form_row(vec![primary(
-                "Rotate the token master",
-                ids::ROTATE_MASTER,
-                app,
-                Act::PlanRotate,
-            )]),
-            quiet(
-                "The plan says what the rotation re-seals and how the token server gets the new \
-                 master; nothing changes until you confirm.",
+        vec![facts(vec![
+            ("Present", yes_no(st.token_master.present)),
+            (
+                "Generation in the keychain",
+                st.token_master
+                    .generation
+                    .map_or_else(|| "-".to_string(), |g| format!("g{g}")),
             ),
-        ],
+            ("Rotated", when(st.token_master.rotated_at)),
+            ("JWT seed", yes_no(st.jwt_seed.present)),
+        ])],
     );
+    if st.token_master.pending {
+        master.add_child(hrow(
+            "gap: 6px; padding-top: 4px;",
+            vec![
+                badge("rotation unfinished", Tone::Warn),
+                quiet("The next rotation finishes it: the new master waits in the keychain."),
+            ],
+        ));
+    }
+    master.add_child(form_row(vec![primary(
+        "Rotate the token master",
+        ids::ROTATE_MASTER,
+        app,
+        Act::PlanRotate,
+    )]));
+    master.add_child(quiet(
+        "A rotation makes the next generation, vouched for by the current one: every node \
+         accepts it within one poll and the token server mints with it at once. Credentials of \
+         the old generation keep working for the overlap (13 h), then the nodes drop them. The \
+         plan lists every step; nothing changes until you confirm.",
+    ));
     let blocks = st
         .block_secrets
         .iter()
@@ -1531,25 +1547,9 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(", "),
+                generations_words(&b.generations),
                 when(b.valid_until),
             ])
-        })
-        .collect();
-    let admins = st
-        .node_admin_tokens
-        .iter()
-        .map(|n| Row {
-            label: format!("{} {}", n.node, if n.present { "present" } else { "missing" }),
-            cells: vec![
-                text(n.node.clone()),
-                if n.present {
-                    badge("in the keychain", Tone::Ok)
-                } else {
-                    badge("missing", Tone::Warn)
-                },
-            ],
-            pick: None,
-            picked: false,
         })
         .collect();
     col.add_child(card_row(vec![
@@ -1558,9 +1558,117 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
             "Block secrets",
             table(
                 "block-secrets",
-                &[("Block", 20.0), ("Sealed epochs", 35.0), ("Valid until", 45.0)],
+                &[
+                    ("Block", 16.0),
+                    ("Sealed epochs", 26.0),
+                    ("Generations", 22.0),
+                    ("Valid until", 36.0),
+                ],
                 blocks,
                 app,
+            ),
+        ),
+    ]));
+    let generations = st
+        .generations
+        .iter()
+        .map(|g| Row {
+            label: format!("generation {} {}", g.gen, g.state),
+            cells: vec![
+                text(format!("g{}", g.gen)),
+                text(g.key_id.clone()),
+                text(match (g.vouched_by, g.vouch_ok) {
+                    (None, _) => "the root".to_string(),
+                    (Some(v), Some(true)) => format!("g{v}, verified"),
+                    (Some(v), Some(false)) => format!("g{v}, DOES NOT VERIFY"),
+                    (Some(v), None) => format!("g{v}"),
+                }),
+                text(when(Some(g.activated_at))),
+                text(when(g.retires_at)),
+                generation_badge(&g.state),
+            ],
+            pick: None,
+            picked: false,
+        })
+        .collect();
+    let trust = st
+        .node_trust
+        .iter()
+        .map(|n| Row {
+            label: format!("{} trusts {}", n.node, generations_words(&n.trusted)),
+            cells: vec![
+                text(n.node.clone()),
+                if n.error.is_some() {
+                    badge("no answer", Tone::Bad)
+                } else {
+                    trust_badge(&n.mode)
+                },
+                text(generations_words(&n.trusted)),
+                text(n.newest.map_or_else(|| "-".to_string(), |g| format!("g{g}"))),
+                text(match &n.error {
+                    Some(e) => e.clone(),
+                    None if n.refused.is_empty() => "-".to_string(),
+                    None => n
+                        .refused
+                        .iter()
+                        .map(|r| format!("g{}: {}", r.gen, r.why))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                }),
+            ],
+            pick: None,
+            picked: false,
+        })
+        .collect();
+    col.add_child(card_row(vec![
+        card(
+            "Token-master generations",
+            vcol(
+                "",
+                vec![
+                    table(
+                        ids::GENERATIONS,
+                        &[
+                            ("Gen", 8.0),
+                            ("Key", 14.0),
+                            ("Vouched by", 22.0),
+                            ("Activated", 20.0),
+                            ("Retires", 20.0),
+                            ("State", 16.0),
+                        ],
+                        generations,
+                        app,
+                    ),
+                    quiet(
+                        "Only the newest generation vouches for the next; a generation whose \
+                         vouch does not verify is refused by every node.",
+                    ),
+                ],
+            ),
+        ),
+        card(
+            "What the nodes trust",
+            vcol(
+                "",
+                vec![
+                    table(
+                        ids::NODE_TRUST,
+                        &[
+                            ("Node", 12.0),
+                            ("Mode", 16.0),
+                            ("Trusted", 18.0),
+                            ("Newest", 12.0),
+                            ("Refused, or why it did not answer", 42.0),
+                        ],
+                        trust,
+                        app,
+                    ),
+                    quiet(
+                        "anchored: node.toml names the generation; pinned and tofu: trusted on \
+                         first sight and kept on the node's disk; legacy: no generation known \
+                         yet. After a rotation that followed a leak, anchor every node.",
+                    ),
+                ],
             ),
         ),
     ]));
@@ -1569,16 +1677,73 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
         .iter()
         .map(|k| Row::texts(vec![k.tier.clone(), k.year.to_string()]))
         .collect();
+    let admins = st
+        .node_admin_tokens
+        .iter()
+        .map(|n| {
+            let mut token = vec![if n.present {
+                badge("in the keychain", Tone::Ok)
+            } else {
+                badge("missing", Tone::Warn)
+            }];
+            if n.pending {
+                token.push(badge("pending", Tone::Warn));
+            }
+            let action = if n.present {
+                button(
+                    "Rotate",
+                    &format!("{}-{}", ids::ADMIN_ROTATE, n.node),
+                    app,
+                    Act::PlanAdminRotate(n.node.clone()),
+                )
+            } else {
+                quiet("hard reset only")
+            };
+            Row {
+                label: format!(
+                    "{} {}{}",
+                    n.node,
+                    if n.present { "present" } else { "missing" },
+                    if n.pending { ", a rotation pending" } else { "" }
+                ),
+                cells: vec![text(n.node.clone()), hrow("gap: 4px;", token), action],
+                pick: None,
+                picked: false,
+            }
+        })
+        .collect();
     col.add_child(card_row(vec![
         card(
             "Node admin tokens",
             vcol(
                 "",
                 vec![
-                    table("admin-tokens", &[("Node", 40.0), ("Token", 60.0)], admins, app),
+                    table(
+                        ids::ADMIN_TOKENS,
+                        &[("Node", 24.0), ("Token", 46.0), ("", 30.0)],
+                        admins,
+                        app,
+                    ),
+                    form_row(vec![
+                        primary(
+                            "Rotate every node's admin token",
+                            ids::ADMIN_ROTATE_ALL,
+                            app,
+                            Act::PlanAdminRotateAll,
+                        ),
+                        button(
+                            "Anchor every node on this generation",
+                            ids::ANCHOR_ALL,
+                            app,
+                            Act::PlanAnchorAll,
+                        ),
+                    ]),
                     quiet(
-                        "A node's admin token lives in its node.toml (its hash); rotating it means \
-                         re-provisioning the node (node move / node replace).",
+                        "An admin token rotates through its node, authorised by the current \
+                         token in the keychain; Turso never carries one. A node that does not \
+                         confirm keeps its old token, and so does the keychain. Without the \
+                         current token: the hard reset (`azctl node move <node> <its server> \
+                         --keep-data`).",
                     ),
                 ],
             ),
@@ -1628,6 +1793,36 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
     }
 }
 
+/// `g0, g1`, `-` for none.
+fn generations_words(gens: &[i64]) -> String {
+    if gens.is_empty() {
+        return "-".to_string();
+    }
+    gens.iter()
+        .map(|g| format!("g{g}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn generation_badge(state: &str) -> Dom {
+    match state {
+        "active" => badge("active", Tone::Ok),
+        "retiring" => badge("retiring", Tone::Warn),
+        "refused" => badge("refused", Tone::Bad),
+        "" => quiet("-"),
+        other => badge(other.to_string(), Tone::Muted),
+    }
+}
+
+fn trust_badge(mode: &str) -> Dom {
+    match mode {
+        "anchored" | "pinned" => badge(mode.to_string(), Tone::Ok),
+        "tofu" => badge("tofu", Tone::Warn),
+        "" => quiet("-"),
+        other => badge(other.to_string(), Tone::Muted),
+    }
+}
+
 // ==== Customers ====
 
 fn customers(s: &AzCtl, app: &RefAny) -> Dom {
@@ -1642,6 +1837,8 @@ fn customers(s: &AzCtl, app: &RefAny) -> Dom {
     match s.filters.customers_tab {
         1 => incidents(&mut col, s, app),
         2 => link_blocks(&mut col, s, app),
+        3 => payments(&mut col, s, app),
+        4 => authority(&mut col, s, app),
         _ => reports(&mut col, s, app),
     }
     col
@@ -2086,6 +2283,451 @@ fn link_rows(col: &mut Dom, app: &RefAny, l: &LinkListDoc) {
         rows,
         app,
     ));
+}
+
+fn payment_kind_badge(kind: &str) -> Dom {
+    match kind {
+        "chargeback" => badge("chargeback", Tone::Bad),
+        "sepa_return" => badge("SEPA return", Tone::Warn),
+        "refund" => badge("refund", Tone::Warn),
+        "paid" => badge("paid", Tone::Ok),
+        other => badge(other.to_string(), Tone::Muted),
+    }
+}
+
+fn payments(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    col.add_child(form_row(vec![toggle(
+        "Every payment event (not only the reversals)",
+        s.filters.payments_all,
+        ids::PAYMENTS_ALL,
+        app,
+        Toggle::PaymentsAll,
+    )]));
+    let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PAYMENTS));
+    match slot(s, "payments", "the payment events", &mut list).map(|d| &d.body) {
+        Some(Body::Payments(p)) => payment_rows(&mut list, s, app, p),
+        _ => list.add_child(pending(s, "payments", "payment events")),
+    }
+    col.add_child(card("Chargebacks, SEPA returns and refunds", list));
+    let mut detail = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PAYMENT));
+    if let Some(Body::PaymentShow(p)) =
+        slot(s, "payment-show", "the payment event", &mut detail).map(|d| &d.body)
+    {
+        payment_detail(&mut detail, s, app, p);
+        col.add_child(card(&format!("Payment event #{}", p.event.id), detail));
+    } else if s.slots.contains_key("payment-show") {
+        col.add_child(detail);
+    }
+}
+
+fn payment_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentsDoc) {
+    col.add_child(quiet(format!(
+        "{} open, {} reversal(s), {} reversed in the last {} days{}",
+        p.summary.open,
+        p.summary.reversals,
+        format::eur(p.summary.reversed_cents),
+        p.days,
+        if p.all { "; every kind listed" } else { "" }
+    )));
+    let rows = p
+        .events
+        .iter()
+        .map(|e| {
+            let done = match (&e.action, e.open) {
+                (_, true) => badge("open", Tone::Warn),
+                (Some(a), false) => text(a.clone()),
+                (None, false) => quiet("-"),
+            };
+            Row {
+                label: format!(
+                    "Payment event {} {} {}",
+                    e.id,
+                    e.kind,
+                    format::eur(e.amount_cents)
+                ),
+                cells: vec![
+                    text(format!("#{}", e.id)),
+                    text(format::utc(e.at)),
+                    payment_kind_badge(&e.kind),
+                    text(format::eur(e.amount_cents)),
+                    text(e.checkout_id.clone()),
+                    text(or_dash(e.tier.as_deref())),
+                    text(or_dash(e.mandate_ref.as_deref())),
+                    done,
+                ],
+                pick: None,
+                picked: false,
+            }
+            .picks(Act::ShowPayment(e.id), s.payment_pick == Some(e.id))
+        })
+        .collect();
+    col.add_child(table(
+        "payments-table",
+        &[
+            ("ID", 6.0),
+            ("At", 18.0),
+            ("Kind", 12.0),
+            ("Amount", 11.0),
+            ("Checkout", 14.0),
+            ("Tier", 8.0),
+            ("Mandate", 11.0),
+            ("Done", 20.0),
+        ],
+        rows,
+        app,
+    ));
+    col.add_child(quiet(
+        "A payment event names a checkout, never a drive: payer and drive are unlinkable (D37). \
+         Click an event (or Enter on it) to read it and act.",
+    ));
+}
+
+fn payment_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentShowDoc) {
+    let e = &p.event;
+    col.add_child(facts(vec![
+        ("At", when(Some(e.at))),
+        ("Kind", e.kind.clone()),
+        ("Amount", format::eur(e.amount_cents)),
+        ("VAT country", or_dash(e.vat_country.as_deref())),
+        ("Provider reference", or_dash(e.provider_ref.as_deref())),
+        ("Reason", or_dash(e.reason.as_deref())),
+        (
+            "Done about it",
+            match (&e.action, e.open) {
+                (Some(a), _) => a.clone(),
+                (None, true) => "nothing yet (open)".to_string(),
+                (None, false) => "-".to_string(),
+            },
+        ),
+    ]));
+    col.add_child(para("The checkout".to_string(), "font-weight: 600; padding-top: 8px;"));
+    match &p.checkout {
+        Some(c) => col.add_child(facts(vec![
+            ("Checkout", c.id.clone()),
+            (
+                "Tier, method, months",
+                format!("{}, {}, {}", c.tier, c.method, c.months),
+            ),
+            ("Amount", format::eur(c.amount_cents)),
+            ("Status", c.status.clone()),
+            ("Period tokens issued", c.tokens_issued.to_string()),
+            ("Created", when(Some(c.created_at))),
+            ("Approved", when(c.approved_at)),
+            ("Mandate", or_dash(c.mandate_ref.as_deref())),
+        ])),
+        None => col.add_child(quiet("The checkout is gone.")),
+    }
+    let events = p
+        .checkout_events
+        .iter()
+        .map(|x| {
+            Row::texts(vec![
+                format!("#{}", x.id),
+                format::utc(x.at),
+                x.kind.clone(),
+                format::eur(x.amount_cents),
+                or_dash(x.action.as_deref()),
+            ])
+        })
+        .collect();
+    col.add_child(table(
+        "checkout-events",
+        &[("ID", 8.0), ("At", 26.0), ("Kind", 16.0), ("Amount", 14.0), ("Done", 36.0)],
+        events,
+        app,
+    ));
+    match &p.mandate {
+        Some(m) => col.add_child(facts(vec![
+            ("Mandate", m.reference.clone()),
+            ("Its checkouts", m.checkouts.to_string()),
+            ("Its reversals", m.reversals.to_string()),
+            (
+                "Period tokens",
+                if m.stopped {
+                    "stopped for this mandate".to_string()
+                } else {
+                    "still issued".to_string()
+                },
+            ),
+        ])),
+        None => col.add_child(quiet("The provider reported no mandate.")),
+    }
+    for n in &p.notes {
+        col.add_child(quiet(n.clone()));
+    }
+    let mut row = Vec::new();
+    if p.actions.iter().any(|a| a == "accept") {
+        row.push(field(
+            "Note (optional)",
+            Field::PaymentNote,
+            s,
+            app,
+            ids::PAYMENT_NOTE,
+            "first reversal on this mandate",
+            240.0,
+        ));
+        row.push(primary("Plan: accept the loss", ids::ACCEPT_PLAN, app, Act::PlanAccept));
+    }
+    if p.actions.iter().any(|a| a == "stop-mandate") {
+        row.push(button(
+            "Plan: stop the mandate",
+            ids::STOP_MANDATE_PLAN,
+            app,
+            Act::PlanStopMandate,
+        ));
+    }
+    if row.is_empty() {
+        col.add_child(quiet("Nothing to do: the event is handled."));
+    } else {
+        col.add_child(form_row(row));
+    }
+}
+
+fn authority_status_badge(status: &str) -> Dom {
+    match status {
+        "overdue" => badge("overdue", Tone::Bad),
+        "open" => badge("open", Tone::Warn),
+        "answered" => badge("answered", Tone::Ok),
+        other => badge(other.to_string(), Tone::Muted),
+    }
+}
+
+/// `2026-10-11 (3 day(s) left)`, `2026-10-07 (1 day(s) late)`, `-`.
+fn deadline_words(r: &AuthorityRequest) -> String {
+    match (r.deadline, r.days_left) {
+        (None, _) => "-".to_string(),
+        (Some(d), Some(n)) if n < 0 => format!("{} ({} day(s) late)", format::utc_date(d), -n),
+        (Some(d), Some(n)) => format!("{} ({n} day(s) left)", format::utc_date(d)),
+        (Some(d), None) => format::utc_date(d),
+    }
+}
+
+/// What exists for a scope id, as `name: value` pairs (times as dates).
+fn facts_words(facts: Option<&std::collections::BTreeMap<String, serde_json::Value>>) -> String {
+    let Some(f) = facts else {
+        return "-".to_string();
+    };
+    f.iter()
+        .map(|(k, v)| {
+            let shown = match v {
+                serde_json::Value::Number(n) if k.ends_with("_at") || k.ends_with("_until") => {
+                    n.as_i64().map_or_else(|| n.to_string(), format::utc_date)
+                }
+                serde_json::Value::String(t) => t.clone(),
+                other => other.to_string(),
+            };
+            format!("{k}: {shown}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn authority(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    col.add_child(form_row(vec![toggle(
+        "Every request (the answered ones too)",
+        s.filters.authority_all,
+        ids::AUTHORITY_ALL,
+        app,
+        Toggle::AuthorityAll,
+    )]));
+    let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::AUTHORITY));
+    match slot(s, "authority", "the authority requests", &mut list).map(|d| &d.body) {
+        Some(Body::Authority(a)) => authority_rows(&mut list, s, app, a),
+        _ => list.add_child(pending(s, "authority", "authority requests")),
+    }
+    col.add_child(card("Authority requests (police, prosecutors, courts)", list));
+    let mut detail =
+        vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::AUTHORITY_REQUEST));
+    if let Some(Body::AuthorityShow(a)) =
+        slot(s, "authority-show", "the request", &mut detail).map(|d| &d.body)
+    {
+        authority_detail(&mut detail, s, app, a);
+        col.add_child(card(&format!("Request #{}", a.request.id), detail));
+    } else if s.slots.contains_key("authority-show") {
+        col.add_child(detail);
+    }
+    col.add_child(card(
+        "Enter a request received by letter, fax or mail",
+        vcol(
+            "",
+            vec![
+                form_row(vec![
+                    field("Authority", Field::AuthAuthority, s, app, ids::AUTH_AUTHORITY, "LKA Berlin", 200.0),
+                    field("Legal basis", Field::AuthLegalBasis, s, app, ids::AUTH_LEGAL_BASIS, "§ 100j StPO", 150.0),
+                    field(
+                        "Scope (drive, link or object ids)",
+                        Field::AuthScope,
+                        s,
+                        app,
+                        ids::AUTH_SCOPE,
+                        "d_7f3a, abc123",
+                        220.0,
+                    ),
+                ]),
+                form_row(vec![
+                    field("Deadline", Field::AuthDeadline, s, app, ids::AUTH_DEADLINE, "YYYY-MM-DD", 120.0),
+                    field("Notes", Field::AuthNotes, s, app, ids::AUTH_NOTES, "letter of 2026-10-07", 240.0),
+                    toggle("Gag order", s.forms.gag_order, ids::AUTH_GAG, app, Toggle::GagOrder),
+                    primary("Enter the request", ids::AUTH_SUBMIT, app, Act::SubmitAuthority),
+                ]),
+            ],
+        ),
+    ));
+}
+
+fn authority_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityDoc) {
+    col.add_child(quiet(format!(
+        "{} open, {} overdue, {} answered{}",
+        a.summary.open,
+        a.summary.overdue,
+        a.summary.answered,
+        if a.all {
+            ""
+        } else {
+            "; the answered ones are not listed"
+        }
+    )));
+    let rows = a
+        .requests
+        .iter()
+        .map(|r| {
+            Row {
+                label: format!("Request {} {} {}", r.id, r.authority, r.status),
+                cells: vec![
+                    text(format!("#{}", r.id)),
+                    text(format::utc_date(r.received_at)),
+                    text(r.authority.clone()),
+                    text(r.legal_basis.clone()),
+                    text(r.scope.clone()),
+                    text(deadline_words(r)),
+                    authority_status_badge(&r.status),
+                    if r.gag_order {
+                        badge("gag order", Tone::Bad)
+                    } else {
+                        quiet("-")
+                    },
+                ],
+                pick: None,
+                picked: false,
+            }
+            .picks(Act::ShowAuthority(r.id), s.authority_pick == Some(r.id))
+        })
+        .collect();
+    col.add_child(table(
+        "authority-table",
+        &[
+            ("ID", 6.0),
+            ("Received", 12.0),
+            ("Authority", 18.0),
+            ("Legal basis", 12.0),
+            ("Scope", 16.0),
+            ("Deadline", 16.0),
+            ("Status", 10.0),
+            ("", 10.0),
+        ],
+        rows,
+        app,
+    ));
+    col.add_child(quiet(
+        "Click a request (or Enter on it) to see what we hold for its scope and record the \
+         response.",
+    ));
+}
+
+fn authority_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityShowDoc) {
+    let r = &a.request;
+    col.add_child(facts(vec![
+        ("Received", when(Some(r.received_at))),
+        ("Authority", r.authority.clone()),
+        ("Legal basis", r.legal_basis.clone()),
+        ("Scope", r.scope.clone()),
+        ("Deadline", deadline_words(r)),
+        (
+            "Gag order",
+            if r.gag_order {
+                "yes: the customer is not told".to_string()
+            } else {
+                "no".to_string()
+            },
+        ),
+        ("Status", r.status.clone()),
+        ("Decision", or_dash(r.decision.as_deref())),
+        ("Handed over", or_dash(r.provided.as_deref())),
+        ("Responded", when(r.responded_at)),
+        ("Notes", or_dash(r.notes.as_deref())),
+    ]));
+    let holdings = a
+        .holdings
+        .iter()
+        .map(|h| Row {
+            label: format!(
+                "{} {}: {}",
+                h.kind,
+                h.id,
+                if h.exists { "held" } else { "nothing held" }
+            ),
+            cells: vec![
+                text(h.id.clone()),
+                text(h.kind.clone()),
+                if h.exists {
+                    badge("held", Tone::Warn)
+                } else {
+                    badge("nothing", Tone::Muted)
+                },
+                text(facts_words(h.facts.as_ref())),
+            ],
+            pick: None,
+            picked: false,
+        })
+        .collect();
+    col.add_child(para(
+        "What we hold for the scope".to_string(),
+        "font-weight: 600; padding-top: 8px;",
+    ));
+    col.add_child(table(
+        "holdings",
+        &[("Id", 16.0), ("Kind", 10.0), ("Held", 12.0), ("What exists", 62.0)],
+        holdings,
+        app,
+    ));
+    if !a.notes.is_empty() {
+        let mut notes = vcol(
+            &format!("{} {}", look::BANNER, look::BANNER_WARN),
+            vec![para("Before you answer".to_string(), look::BANNER_TITLE)],
+        );
+        for n in &a.notes {
+            notes.add_child(para(n.clone(), ""));
+        }
+        col.add_child(ui::div("padding-top: 8px;").with_child(notes));
+    }
+    if r.status == "answered" {
+        col.add_child(quiet(format!("Answered {}.", when(r.responded_at))));
+        return;
+    }
+    col.add_child(form_row(vec![
+        field(
+            "Decision",
+            Field::RespondDecision,
+            s,
+            app,
+            ids::RESPOND_DECISION,
+            "complied | partially complied | refused | objected",
+            280.0,
+        ),
+        field(
+            "What was handed over",
+            Field::RespondProvided,
+            s,
+            app,
+            ids::RESPOND_PROVIDED,
+            "tier, creation date and status of d_...",
+            300.0,
+        ),
+    ]));
+    col.add_child(form_row(vec![
+        field("Notes (optional)", Field::RespondNotes, s, app, ids::RESPOND_NOTES, "", 300.0),
+        primary("Plan the response", ids::RESPOND_PLAN, app, Act::PlanRespond),
+    ]));
 }
 
 // ==== Releases ====
