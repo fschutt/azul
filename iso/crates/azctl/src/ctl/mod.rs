@@ -21,6 +21,9 @@ pub mod verify;
 pub mod vm;
 pub mod voucher;
 
+#[cfg(test)]
+mod json_tests;
+
 use clap::{Parser, Subcommand};
 
 use self::config::CtlConfig;
