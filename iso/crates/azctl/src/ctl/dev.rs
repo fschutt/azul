@@ -52,6 +52,9 @@ pub struct DevJson {
     pub vm_memory_mb: Option<u32>,
     #[serde(default)]
     pub vm_cpus: Option<u32>,
+    /// The iroh relay the nodes home on (`AZLIN_DEV_IROH_RELAY` at `up`), as the host reaches it.
+    #[serde(default)]
+    pub iroh_relay: Option<String>,
 }
 
 fn two() -> u32 {
@@ -553,6 +556,9 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         disks_per_node: opts.disks_per_node.max(1),
         vm_memory_mb: env_u32("AZLIN_VM_MEMORY_MB"),
         vm_cpus: env_u32("AZLIN_VM_CPUS"),
+        iroh_relay: std::env::var("AZLIN_DEV_IROH_RELAY")
+            .ok()
+            .filter(|s| !s.is_empty()),
     };
 
     // 3. the fault proxy, then the nodes

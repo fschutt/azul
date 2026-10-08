@@ -908,14 +908,14 @@ pub enum TestCmd {
         #[arg(long)]
         keep: bool,
     },
-    /// AzDrive headless (azul's AZ_E2E runner) against the running cluster.
+    /// The azul apps' own end-to-end suites (token, azcloud, azmail) against the running cluster.
     Gui {
-        #[arg(long, default_value = "normal")]
-        account: String,
+        /// The azul checkout (else $AZUL_DIR, else ../azul next to this repository).
         #[arg(long)]
-        azdrive: Option<String>,
+        azul: Option<String>,
+        /// Only these suites (token, azcloud, azmail).
         #[arg(long)]
-        tests: Option<String>,
+        only: Vec<String>,
     },
     /// Verify a published release (signature, bytes vs the local build) and run the suites against it.
     Release {
@@ -1647,18 +1647,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 record_suite("test-chaos", &what, code).await;
                 return Ok(code);
             }
-            TestCmd::Gui {
-                account,
-                azdrive,
-                tests,
-            } => {
+            TestCmd::Gui { azul, only } => {
                 let d = dev::load_dev()?;
                 let suite = testing::gui::run(testing::gui::GuiOpts {
-                    azdrive,
-                    tests,
-                    canary: account == "canary",
+                    azul,
+                    only,
                     token_url: d.token_url.clone(),
-                    endpoint: d.endpoint.clone(),
+                    relay: d.iroh_relay.clone(),
+                    dev_state: dev::state_dir(),
                 })
                 .await;
                 return Ok(testing::summary(&[suite]));

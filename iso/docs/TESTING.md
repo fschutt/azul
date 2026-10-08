@@ -21,7 +21,7 @@ recorded in `rollout_log` (`azctl trial report` counts them).
 | `azctl test s3tests` | the Ceph s3-tests subset of `tests/s3tests-subset.txt` (pytest) | Python, `AZLIN_TEST_HOOKS` builds |
 | `azctl test overflow` | the remote-s3 overflow block against `s3s-fs`, `bucket move` both ways, remote reconciliation | `s3s-fs` |
 | `azctl test warp --duration 5m` | MinIO's warp benchmark | `azctl build fetch --only warp` |
-| `azctl test gui [--account canary]` | AzDrive's AZ_E2E flows against the cluster | `../azul` built |
+| `azctl test gui [--only azcloud]` | the azul apps' own suites against the cluster: the token API as the apps use it, azcloud (files, folder and `.azlin` sync, S3 over iroh), AzMail's Azlin account | `../azul` built (its apps and `examples/azcloud-api`) |
 | `azctl test client [--iroh]` | the AzDrive client crate (`crates/azlin-client`): signup, put/get/list/delete, CAS, a 23 MiB multipart + parallel-range object, failover to a direct node URL, the iroh round trip (`--iroh`, builds with the feature) against the running environment (`dev up --processes` or `--vms`) | a running environment |
 | `azctl test release v2` | signature and bytes of a published release against the local build, then the suites | a published release |
 

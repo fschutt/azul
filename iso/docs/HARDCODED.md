@@ -98,7 +98,7 @@ agent.
 | ctl/voucher.rs:94-112 | `EUR`, `azlin://voucher/<code>`, A4 | voucher PDF | low/med | `voucher issue --currency` | OPEN |
 | ctl/testing/mod.rs:153-159 | 120 s timeout | the one HTTP client, also for providers, ops, release uploads, verify | med: large uploads on slow links | `AZLIN_HTTP_TIMEOUT_SECS` | OPEN |
 | ctl/mod.rs:1800-1829 | `AZLIN_IROH_ADDR=127.0.0.1:<port>`, no relay | `azctl test client --iroh` | med: the local relay (:3340) is never used | `--iroh-relay` | LEAD (iroh relay) |
-| ctl/testing/gui.rs:28-50, 148 | `../azul/target/{release,debug}/azdrive`, tests in `../azul/apps/azdrive/e2e`, `AZLIN_TOKEN_SERVER` | `azctl test gui` | med: the binary is `AzDrive` (only a case-insensitive file system finds it), the test folder does not exist, and the variable is called `AZLIN_TOKEN_URL` everywhere else | `AZDRIVE`, `--azdrive`, `--tests`; one variable name | OPEN |
+| ctl/testing/gui.rs:28-50, 148 | `../azul/target/{release,debug}/azdrive`, tests in `../azul/apps/azdrive/e2e`, `AZLIN_TOKEN_SERVER` | `azctl test gui` | med: the binary is `AzDrive` (only a case-insensitive file system finds it), the test folder does not exist, and the variable is called `AZLIN_TOKEN_URL` everywhere else | `AZDRIVE`, `--azdrive`, `--tests`; one variable name | FIXED (LEAD): `test gui` runs azul's own suites (`--azul`, `$AZUL_DIR`) with the environment's `AZLIN_TOKEN_URL` |
 
 `azctl test ...` suites (TEST): their timings, ports and keys (`differential` on 9301-9303 with static
 keys, `s3tests` from `ceph/s3-tests` at HEAD, `warp` 1 MiB x 16, `kernel` on 9199, the e2e token-flow

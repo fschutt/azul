@@ -766,18 +766,19 @@ Options:
 
 #### `azctl test gui`
 
-AzDrive headless (azul's AZ_E2E runner) against the running cluster
+The azul apps' own end-to-end suites against the running environment: `token`
+(azlin_token_conformance.py), `azcloud` (azcloud_e2e.py: files, folder and `.azlin` sync, S3 over iroh)
+and `azmail` (azmail_e2e.py --phase azlin: AzMail's Azlin account on a drive)
 
 ```
 azctl test gui [OPTIONS]
 
 Options:
-      --account <ACCOUNT>  [default: normal]
-      --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
-      --azdrive <AZDRIVE>  
-      --yes                Answer yes to confirmations (scripted tests against a test account only)
-      --tests <TESTS>      
-  -h, --help               Print help
+      --azul <AZUL>  The azul checkout (else $AZUL_DIR, else ../azul next to this repository)
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --only <ONLY>  Only these suites (token, azcloud, azmail)
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help         Print help
 ```
 
 #### `azctl test release`
