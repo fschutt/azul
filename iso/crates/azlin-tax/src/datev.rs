@@ -192,7 +192,7 @@ fn row(e: &Entry, s: &DatevSettings) -> String {
         Scheme::NonEu => s.revenue_non_eu.clone(),
         Scheme::ReverseCharge => s.revenue_reverse_charge.clone(),
     };
-    f[8] = quote(if e.scheme == Scheme::Oss { &s.bu_oss } else { "" });
+    f[8] = quote(if e.scheme == Scheme::Oss { s.bu_oss.as_str() } else { "" });
     let (_, month, day) = e.day.ymd();
     f[9] = format!("{day:02}{month:02}");
     f[10] = quote(&beleg1(&e.checkout_id));

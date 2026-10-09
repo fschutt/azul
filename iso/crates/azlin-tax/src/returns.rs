@@ -220,7 +220,7 @@ pub fn oss(entries: &[Entry], quarter: Quarter, declared: &[Declared]) -> OssRet
         .into_iter()
         .map(|(country, vat_cents)| OssBalance { country, vat_cents })
         .collect();
-    let total_vat_cents = balances.iter().map(|b| b.vat_cents.max(0)).sum();
+    let total_vat_cents: Cents = balances.iter().map(|b| b.vat_cents.max(0)).sum();
     OssReturn {
         quarter,
         nil: lines.is_empty() && corrections.is_empty(),

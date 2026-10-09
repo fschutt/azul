@@ -45,9 +45,9 @@ impl Day {
         if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
             return None;
         }
-        let year = number(&s[0..4])?;
-        let month = u32::try_from(number(&s[5..7])?).ok()?;
-        let day = u32::try_from(number(&s[8..10])?).ok()?;
+        let year = number(s.get(0..4)?)?;
+        let month = u32::try_from(number(s.get(5..7)?)?).ok()?;
+        let day = u32::try_from(number(s.get(8..10)?)?).ok()?;
         if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
             return None;
         }
@@ -114,8 +114,8 @@ impl Month {
         if b.len() != 7 || b[4] != b'-' {
             return None;
         }
-        let year = number(&s[0..4])?;
-        let month = u32::try_from(number(&s[5..7])?).ok()?;
+        let year = number(s.get(0..4)?)?;
+        let month = u32::try_from(number(s.get(5..7)?)?).ok()?;
         if !(1..=12).contains(&month) {
             return None;
         }
@@ -204,8 +204,8 @@ impl Quarter {
         if b.len() != 7 || b[4] != b'-' || !matches!(b[5], b'Q' | b'q') {
             return None;
         }
-        let year = number(&s[0..4])?;
-        let q = u32::try_from(number(&s[6..7])?).ok()?;
+        let year = number(s.get(0..4)?)?;
+        let q = u32::try_from(number(s.get(6..7)?)?).ok()?;
         if !(1..=4).contains(&q) {
             return None;
         }
