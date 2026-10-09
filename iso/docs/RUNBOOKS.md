@@ -29,6 +29,8 @@ azctl secrets set trial/cloudflare.token ...   # DNS and load balancer; zone_id
 azctl secrets set trial/release.r2_endpoint ...        # optional R2 mirror: r2_endpoint, r2_access_key, r2_secret_key
 azctl secrets set trial/discord.webhook ...    # paging
 azctl secrets set trial/healthchecks.ping ...  # the dead-man's switch
+azctl secrets set trial/token-server.turso_api_token ...  # node tokens: a Turso Platform API token
+                                               # (the trial group, db:mint-token); turso_org, turso_database
 azctl secrets list | get <name> | edit <file> | rotate <name> | add-recipient <age-pubkey>
 azctl secrets push token-server --env trial    # installs the Worker's secrets with wrangler
 ```
@@ -62,8 +64,8 @@ generation the keychain does not hold), or it does not answer at all:
 
 ```sh
 azctl node rescue n2                                  # optional: the rescue system, for a look at the disks
-azctl node move n2 <its own server number> --keep-data --dry-run
-azctl node move n2 <its own server number> --keep-data --yes
+azctl node move n2 <its own server number> --boot-disk /dev/sda --keep-data --dry-run
+azctl node move n2 <its own server number> --boot-disk /dev/sda --keep-data --yes
 ```
 
 `node move` onto the node's own (Robot) server is the hard reset: rescue system and hardware reset through
@@ -76,7 +78,8 @@ move --cloud` creates a new server): move it to a new one (without `--keep-data`
 When the node's seed may have leaked, or `~/.config/azlin/nodes/n2.toml` is gone:
 
 ```sh
-azctl node replace n2 <server number> [--cancel-old]  # a new identity (n2r) in the slot; the disks are wiped
+azctl node replace n2 <server number> --boot-disk /dev/sda [--cancel-old]  # a new identity (n2r) in the
+                                                     # slot; the disks are wiped
                                                      # and refilled from the peers (about a week per SX65)
 ```
 
@@ -86,33 +89,95 @@ Rescue (Linux, your SSH key) -> Reset (hardware), then from the laptop
 ```sh
 # node.toml: ~/.config/azlin/nodes/n2.toml with admin_token_sha256 = sha256 of a new token you keep
 scp ~/.config/azlin/nodes/n2.toml root@<ip>:/tmp/node.toml
-ssh root@<ip> 'KEEP_DATA=1 bash -s' < iso/image/provision-rescue.sh -- <image url> /tmp/node.toml /dev/sdb /dev/sdc /dev/sdd
+ssh root@<ip> "BOOT_DISK=/dev/sda BOOT_DATA=1 KEEP_DATA=1 IMAGE_SHA256=<the release row's sha256> bash -s" \
+  < iso/image/provision-rescue.sh -- '<image url>' /tmp/node.toml /dev/sdb /dev/sdc /dev/sdd
 ```
 
 ## The first SX65 (trial)
 
 One server is enough to boot the image and run the suites against real hardware; a `1+0` block has no
-redundancy and is for testing only (the trial block is 3 x SX65-2 with `2+1`). The same layout runs
-locally: `azctl dev up --processes --nodes 1 --layout 1+0 && azctl test e2e --processes --no-up`.
+redundancy and is for testing only (the trial block is 3 x SX65-2 with `2+1`). **Test data only**:
+nothing is encrypted on the devices yet (C3). The same layout runs locally: `azctl dev up --processes
+--nodes 1 --layout 1+0 && azctl test e2e --processes --no-up`.
 
-1. `azctl init`, `azctl secrets init` and the secrets above, `azctl --env trial schema apply`.
-2. `azctl block order --type sx65-2 --locations fsn1 --count 1 [--uplink-10g]` (Robot; `--dry-run` first),
-   or order in the Robot web UI. Wait for the delivery mail; `azctl hetzner status` shows the order.
-3. `azctl build --all` (Linux, or the Debian container on macOS): `out/sx65.img.zst`, `out/SHA256SUMS`.
-4. `azctl release prepare v1 && azctl release sign --dev && azctl release publish v1` puts the images into
-   the `azlin-releases` bucket. With no block serving yet, pass `--image-url` to `node provision`
-   instead: any HTTPS URL of `sx65.img.zst` works (a GitHub release asset, R2).
-5. `azctl block create --name b1 --endpoint https://b1.s3.azlin.io --layout 1+0` (three servers: `2+1`).
-6. `azctl node provision <server-number> --block b1 --slot 0 [--image-url URL] [--data-disk /dev/sdb --data-disk /dev/sdc]`:
-   `node add` (seed, node.toml, kept under `~/.config/azlin/nodes/`), the rescue system with a one-time
-   key, `image/provision-rescue.sh` over SSH (writes the disk image, puts `node.toml` into the ESP,
-   creates XFS on the data disks), reboot, wait for `/health`. The serial console is Robot's KVM;
-   `init` logs there (`loglevel=5`).
-7. `azctl lb sync` (Cloudflare DNS and the `b1` pool) and `azctl dns rdns`.
-8. `azctl status`, `azctl disks`, then `azctl bucket create --name d-test --block b1 --quota 100GB` and
-   `azctl creds --bucket d-test` for `aws s3api` / `rclone`; `azctl verify --bucket d-test` afterwards.
-9. More servers: `node provision ... --slot 1|2` into a `2+1` block created in step 5 (`1+0` cannot grow;
-   move the test bucket with `bucket move`).
+An SX65-2 has four 16 TB SATA HDDs and no NVMe (Hetzner's SX table): the image goes onto one of them
+and the rest of that disk becomes `azlin-data0`; its NIC is an Intel I210 (`igb`), and Robot's KVM
+console (on request) shows the VGA screen the sx65 kernel writes to (`kernel/probes/README.md`).
+
+1. **Accounts and secrets** (once; `--env trial` on every command, or `azctl config set env trial`):
+   - Turso: a database `azlin-trial` in a group of its own; a token for `azctl` (`turso db tokens
+     create azlin-trial`); a Platform API token scoped to that group and `db:mint-token` only
+     (`POST /v1/auth/api-tokens/<name>` with `{"organization", "group", "scopes": ["db:mint-token"]}`,
+     or `turso auth api-tokens mint`): node tokens are minted with it, never from the local seed.
+   - Cloudflare: the zone of `azlin.io`, a token with DNS edit and Load Balancing.
+   - Hetzner: the Robot webservice user. R2 (or any HTTPS URL) for the first image.
+
+   ```sh
+   azctl init --env trial          # Turso URL (`turso db show azlin-trial`), the ctl token
+   azctl secrets init
+   azctl secrets set trial/token-server.turso_api_token <platform token>
+   azctl secrets set trial/token-server.turso_org <org slug>
+   azctl secrets set trial/token-server.turso_database azlin-trial
+   azctl secrets set trial/cloudflare.token ...   # and cloudflare.zone_id, cloudflare.account_id
+   azctl secrets set trial/hetzner.robot_user ... # and hetzner.robot_password
+   azctl secrets set trial/release.r2_endpoint ...  # and r2_access_key, r2_secret_key
+   azctl config set envs.trial.admin_from <your IP>/32   # 9100 and 22 open to this address only
+   azctl --env trial schema apply
+   ```
+2. `azctl block order --type sx65-2 --locations fsn1 --count 1` (Robot; `--dry-run` first; no
+   `--uplink-10g`: Robot's firewall is not available with it), or order in the Robot web UI. Wait for
+   the delivery mail; `azctl hetzner status` shows the server.
+3. `azctl build --all` (Linux, or the Debian container on macOS; it has clang, lld and llvm for
+   Limine): `out/sx65.img.zst`, `out/SHA256SUMS`.
+4. `azctl release prepare v1 && azctl release sign --dev && azctl release publish v1`. With no block
+   serving yet the files go to R2 only and the release rows point there (`sx65` for upgrades,
+   `sx65.img` for `node provision`); `node provision` presigns the R2 URL for the rescue system and
+   checks the image's SHA-256 from the row. Any other HTTPS URL works with `--image-url URL
+   --image-sha256 HEX` (a GitHub release asset).
+5. `azctl block create --name b1 --endpoint https://b1.s3-trial.azlin.io --layout 1+0` (three
+   servers: `2+1`).
+6. **The certificate**: `azctl cert issue --dry-run`, then `azctl cert issue`. Let's Encrypt with
+   DNS-01 at Cloudflare (two TXT records `_acme-challenge.s3-trial.azlin.io`, removed afterwards) for
+   `*.s3-trial.azlin.io` and `s3-trial.azlin.io`, sealed into `tls_certs` for every block; `azctl cert
+   status` shows it. Five certificates for the same names per week: try `--staging` first if in
+   doubt (its root is not public: nodes refuse it unless node.toml `[tls] extra_roots` names it).
+   Without a certificate yet, provision with `--plain-http` (plain HTTP on :9000 until it is loaded).
+7. **The probe** (once, before or after provisioning): Robot -> the server -> Rescue, then the
+   commands of `kernel/probes/README.md`; commit `kernel/probes/sx65-2.txt`.
+8. `azctl node provision <server-number> --block b1 --slot 0 --boot-disk /dev/sda --dry-run`, then
+   without `--dry-run`. `--boot-disk` is required (the rescue system's disk order is not stable; a
+   `/dev/disk/by-id/...` name is stable); the data disks default to the other three SATA disks
+   (`--data-disk` names them). It mints the node's Turso token at Turso (30 days, its end recorded
+   in `node_tokens`), writes node.toml (S3 over TLS on 443; kept under `~/.config/azlin/nodes/`),
+   boots the rescue system, runs `image/provision-rescue.sh` over SSH (the image onto the boot disk
+   after its hash checks out, node.toml into the ESP, partition 3 of the boot disk and the data
+   disks as XFS), reboots and waits for `https://n<server>.s3-trial.azlin.io/health` **at the
+   server's IP** (DNS comes in step 10). The console is Robot's KVM (`loglevel=5`).
+9. `azctl firewall sync --dry-run`, then `azctl firewall sync`: Robot's firewall with 443 open,
+   7000 only from the block's other nodes, 9100 (admin) and 22 (the rescue system) only from
+   `admin_from`, the replies the node's own connections need. Run it again after a new node or a
+   new admin address.
+10. `azctl lb sync` (Cloudflare DNS and the `b1` pool; its health check validates the certificate
+    for `b1.s3-trial.azlin.io`) and `azctl dns rdns`.
+11. **The token server** (`azctl secrets push token-server --env trial`, then `cd azworker/token &&
+    npx wrangler deploy --env trial`): its cron seals the next block-secret epoch ahead and renews
+    every node's Turso token 10 days before it ends (`TURSO_*` from step 1); the nodes take a
+    renewed token within 10 minutes and write it into node.toml. Without the Worker: `azctl block
+    secret-rotate --block b1` monthly and `azctl node token renew` every three weeks.
+12. `azctl status`, `azctl disks`, `azctl cert status`, then `azctl bucket create --name d-test
+    --block b1 --quota 100GB` and `azctl creds --bucket d-test` for `aws s3api --endpoint-url
+    https://b1.s3-trial.azlin.io` / `rclone`; `azctl verify --bucket d-test` afterwards.
+13. More servers: `node provision ... --slot 1|2` into a `2+1` block created in step 5 (`1+0` cannot
+    grow; move the test bucket with `bucket move`), then `azctl cert renew` (a new block gets the
+    certificate the others have, no new order) and `azctl firewall sync`.
+
+**What renews itself, and what to look at:**
+
+| What | Ends | Renewed by | Watch |
+|---|---|---|---|
+| The block certificate | 90 days (Let's Encrypt's `classic`) | `azctl cert renew` (does nothing until two thirds are over; a monthly calendar entry) | nodes report `azlin::tls` events from 14 days before the end; `azctl cert status` exits 1 when one is due |
+| Node Turso tokens | 30 days | the token Worker's cron (10 days ahead); `azctl node token renew` by hand | nodes report `azlin::control_token` events from 7 days before the end |
+| Block secrets | 30-day epochs | the token Worker's cron (the next epoch, sealed ahead); `azctl block secret-rotate` by hand | credentials stop verifying about 60 days after the last sealed epoch |
 
 ## Adding a block (§7.3)
 
@@ -120,7 +185,9 @@ locally: `azctl dev up --processes --nodes 1 --layout 1+0 && azctl test e2e --pr
 azctl capacity                                    # says when (50 % of the fill target)
 azctl block order --type sx65-2 --locations fsn1 --count 6 --uplink-10g
 azctl block create --name b2 --endpoint https://b2.s3.azlin.io --layout 4+2
-azctl node provision <server> --block b2 --slot 0 ... (x6)
+azctl node provision <server> --block b2 --slot 0 --boot-disk /dev/sda ... (x6)
+azctl cert renew                                  # b2 gets the certificate the other blocks have
+azctl firewall sync
 azctl lb sync
 ```
 
@@ -132,7 +199,7 @@ New buckets go to the block with the most free space; nothing moves.
 azctl status b1                   # which node, since when; repair of the survivors' view
 azctl node reset n3               # Robot or Cloud reset, found by the node's IP; --hard for a power cycle
 azctl node rescue n3              # the rescue system for a look (the node leaves the block until it boots the image)
-azctl node replace n3 <new-server> [--cancel-old]
+azctl node replace n3 <new-server> --boot-disk /dev/sda [--cancel-old]
 ```
 
 `node replace` provisions the new server into the old slot; the leader reconfigures Raft from the `nodes`
@@ -175,7 +242,7 @@ the data disks carry everything else (volumes, `meta.db`, the Raft log on the fi
 self-describing by label.
 
 ```sh
-azctl node move n3 <new-server> --keep-data [--site own-rack1] [--data-disk /dev/sdb ...] [--cancel-old]
+azctl node move n3 <new-server> --boot-disk /dev/sda --keep-data [--site own-rack1] [--data-disk /dev/sdb ...] [--cancel-old]
 ```
 
 `node move` drains n3, boots the new server into the rescue system, writes the image and n3's own
