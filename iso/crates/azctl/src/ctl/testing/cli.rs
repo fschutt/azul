@@ -2,7 +2,8 @@
 //! it (`azctl --env dev <command>`), checking the exit code and a line of the output. It is the smoke
 //! test of the control plane: a command that panics, hangs, or prints nothing useful fails here before
 //! anyone runs it against Turso. Then the machine mode the AzCtl GUI drives (`--json`,
-//! iso/docs/AZCTL-JSON.md): every read document, the plans, the error kinds.
+//! iso/docs/AZCTL-JSON.md): every read document, the plans, the error kinds; and the local
+//! environment for testing apps (`cli_dev.rs`).
 
 use std::process::Command;
 use std::time::Duration;
@@ -1453,6 +1454,7 @@ pub async fn run(dev: &DevView) -> Suite {
     json_mode(&mut s, dev).await;
     payments_and_authority(&mut s, dev).await;
     keys_and_tokens(&mut s, dev).await;
+    super::cli_dev::run(&mut s, dev).await;
     check(&mut s, "--version", &["--version"], 0, "azctl").await;
     s
 }
