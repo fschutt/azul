@@ -35,6 +35,9 @@ pub struct ConfigRequest {
     pub admin_token_sha256: Option<String>,
     #[serde(default)]
     pub master_keys: Option<Vec<String>>,
+    /// The node's renewed Turso token (§4.9 "Node Turso tokens", [`super::node_token`]).
+    #[serde(default)]
+    pub control_token: Option<String>,
 }
 
 impl ConfigRequest {
@@ -241,6 +244,7 @@ impl AdminToken {
             id: request_id(),
             admin_token_sha256: Some(new.clone()),
             master_keys: None,
+            control_token: None,
         };
         persist(&self.persist, &req).await?;
         *self.sha256.write().unwrap_or_else(|p| p.into_inner()) = Some(new);
@@ -304,6 +308,7 @@ mod tests {
             id: "r1".into(),
             admin_token_sha256: Some(hash("new")),
             master_keys: Some(vec!["g1:AAAA".into()]),
+            control_token: None,
         };
         let text = req.apply(&std::fs::read_to_string(&p).unwrap()).unwrap();
         let after = NodeToml::parse(&text).unwrap();

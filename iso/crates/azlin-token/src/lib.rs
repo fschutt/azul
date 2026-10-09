@@ -15,6 +15,7 @@ pub mod blind;
 pub mod drives;
 pub mod payments;
 pub mod tiers;
+pub mod upkeep;
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;

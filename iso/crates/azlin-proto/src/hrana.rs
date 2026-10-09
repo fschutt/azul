@@ -315,6 +315,22 @@ impl<H: HttpPost> Client<H> {
         &self.base
     }
 
+    /// The transport (the token server asks Turso's Platform API through it, §4.9).
+    pub fn http(&self) -> &H {
+        todo!("Client::http")
+    }
+
+    /// The bearer token every request from now on carries: a node takes its renewed Turso token
+    /// without a restart (§4.9 "Node Turso tokens").
+    pub fn set_token(&self, token: Option<String>) {
+        todo!("Client::set_token({})", token.is_some())
+    }
+
+    /// The bearer token requests carry now.
+    pub fn token(&self) -> Option<String> {
+        todo!("Client::token")
+    }
+
     async fn pipeline(
         &self,
         requests: Vec<serde_json::Value>,
@@ -528,6 +544,12 @@ pub struct JwtClaims {
     pub sub: Option<String>,
 }
 
+/// The `exp` claim of a JWT (a Turso or sqld token), unverified: when the token stops working.
+/// `None` for a token without one (Turso's `expiration=never`) or not a JWT.
+pub fn jwt_exp(token: &str) -> Option<i64> {
+    todo!("jwt_exp({})", token.len())
+}
+
 /// One statement result of a Hrana pipeline response (`cols`, `rows`, `affected_row_count`,
 /// `last_insert_rowid`), tolerant of missing fields.
 pub fn rows_from_json(result: &serde_json::Value) -> Rows {
@@ -575,6 +597,71 @@ pub fn rows_from_json(result: &serde_json::Value) -> Rows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A transport that records the bearer of every request and answers one empty result.
+    #[derive(Default)]
+    struct Recorder {
+        bearers: std::sync::Mutex<Vec<Option<String>>>,
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    impl HttpPost for Recorder {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            bearer: Option<&'a str>,
+            _body: Vec<u8>,
+        ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+            self.bearers.lock().unwrap().push(bearer.map(String::from));
+            let ok = r#"{"results":[{"type":"ok","response":{"type":"execute","result":{"cols":[],"rows":[]}}},{"type":"ok","response":{"type":"close"}}]}"#;
+            Box::pin(async move { Ok((200, ok.as_bytes().to_vec())) })
+        }
+    }
+
+    /// Polls a future that never waits (the recorder answers at once).
+    fn ready<F: Future>(f: F) -> F::Output {
+        let mut f = std::pin::pin!(f);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        loop {
+            if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_client_carries_a_new_token_from_its_next_request_on() {
+        let c = Client::new(
+            Recorder::default(),
+            "libsql://db.example",
+            Some("old".into()),
+        );
+        assert_eq!(c.token().as_deref(), Some("old"));
+        ready(c.execute("select 1", vec![])).unwrap();
+        let clone = c.clone();
+        c.set_token(Some("new".into()));
+        ready(c.execute("select 1", vec![])).unwrap();
+        assert_eq!(
+            clone.token().as_deref(),
+            Some("new"),
+            "clones share the token"
+        );
+        let seen = c.http().bearers.lock().unwrap().clone();
+        assert_eq!(seen, vec![Some("old".to_string()), Some("new".to_string())]);
+        c.set_token(Some(String::new()));
+        assert_eq!(c.token(), None, "an empty token is none, as in Client::new");
+    }
+
+    #[test]
+    fn a_tokens_expiry_is_read_from_its_claims() {
+        let claims = br#"{"a":"rw","exp":1798588800,"iat":1790812800}"#;
+        let token = format!("eyJhbGciOiJFZERTQSJ9.{}.c2ln", crate::b64url(claims));
+        assert_eq!(jwt_exp(&token), Some(1_798_588_800));
+        let never = format!("h.{}.s", crate::b64url(br#"{"iat":1,"id":"db"}"#));
+        assert_eq!(jwt_exp(&never), None, "Turso's expiration=never has no exp");
+        assert_eq!(jwt_exp("not a jwt"), None);
+    }
 
     #[test]
     fn url_mapping() {

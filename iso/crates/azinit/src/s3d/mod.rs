@@ -10,6 +10,7 @@ pub mod datapath;
 pub mod disks;
 pub mod ec;
 pub mod meta;
+pub mod node_token;
 pub mod raft;
 pub mod remote;
 pub mod repair;
