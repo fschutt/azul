@@ -233,6 +233,21 @@ pub struct ImageRef {
     pub published: bool,
 }
 
+/// Where a new node's Turso token comes from (§4.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenSource {
+    /// Turso's Platform API (Turso Cloud): a 30-day token, recorded in `node_tokens`.
+    Platform,
+    /// The environment's JWT seed (a local sqld with `--auth-jwt-key-file`).
+    LocalSeed,
+}
+
+/// Turso Cloud accepts only tokens it minted itself; without a platform and a local seed there is
+/// no token at all (never an empty one in node.toml).
+pub fn node_token_source(has_platform: bool, has_seed: bool) -> Result<TokenSource, String> {
+    todo!("node_token_source({has_platform}, {has_seed})")
+}
+
 /// The server behind `--cloud` (created) or a Robot number (looked up), with its IPv4.
 pub async fn resolve_server(
     api: &Api,

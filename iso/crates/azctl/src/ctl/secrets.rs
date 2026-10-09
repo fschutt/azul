@@ -354,6 +354,33 @@ fn walk(repo: &Path) -> Vec<PathBuf> {
 
 /// `azctl secrets push token-server --env live`: the Worker's secrets through `wrangler secret put`.
 /// Nothing talks to Cloudflare from here; wrangler does, with the operator's login (`--dry-run` prints).
+/// The Worker secrets `secrets push token-server` installs: `(key in <env>/token-server.yaml,
+/// Worker secret)`.
+pub const TOKEN_SERVER_SECRETS: &[(&str, &str)] = &[];
+
+/// Turso's Platform API for node tokens (§4.9): `<env>/token-server.turso_api_token`,
+/// `turso_org` and `turso_database`, all three or none.
+pub fn turso_platform_from(
+    api_token: Option<String>,
+    org: Option<String>,
+    database: Option<String>,
+) -> Option<azlin_token::upkeep::TursoPlatform> {
+    todo!(
+        "turso_platform_from({}, {org:?}, {database:?})",
+        api_token.is_some()
+    )
+}
+
+/// [`turso_platform_from`] of the environment's secrets.
+pub fn turso_platform(cfg: &CtlConfig, env: &str) -> Option<azlin_token::upkeep::TursoPlatform> {
+    let get = |k: &str| provider(cfg, env, "token-server", k);
+    turso_platform_from(
+        get("turso_api_token"),
+        get("turso_org"),
+        get("turso_database"),
+    )
+}
+
 pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::Result<()> {
     let repo = repo(cfg, true)?;
     let plain = String::from_utf8_lossy(&decrypt(&std::fs::read(file_path(

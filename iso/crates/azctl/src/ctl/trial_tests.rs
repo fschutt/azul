@@ -7,7 +7,7 @@ use azlin_proto::node_toml::Tls;
 use azlin_proto::release::SumEntry;
 
 use super::fleet::{self, BootDisk, ImageSource, Server};
-use super::{providers, release};
+use super::{providers, release, secrets};
 
 fn robot() -> Server {
     Server::Robot("2345003".into())
@@ -318,4 +318,60 @@ fn every_origin_sends_its_blocks_name_so_the_health_check_has_sni() {
         origins[0]["header"]["Host"],
         serde_json::json!(["b1.s3-trial.azlin.io"])
     );
+}
+
+// ---- node Turso tokens -----------------------------------------------------------------------------
+
+#[test]
+fn a_node_token_comes_from_turso_or_the_local_seed_and_is_never_empty() {
+    use fleet::TokenSource;
+    assert_eq!(
+        fleet::node_token_source(true, true),
+        Ok(TokenSource::Platform)
+    );
+    assert_eq!(
+        fleet::node_token_source(true, false),
+        Ok(TokenSource::Platform)
+    );
+    assert_eq!(
+        fleet::node_token_source(false, true),
+        Ok(TokenSource::LocalSeed)
+    );
+    let err = fleet::node_token_source(false, false).unwrap_err();
+    assert!(err.contains("token-server.turso_api_token"), "{err}");
+}
+
+#[test]
+fn the_turso_platform_needs_its_token_its_org_and_its_database() {
+    let some = |s: &str| Some(s.to_string());
+    let p = secrets::turso_platform_from(some("t"), some("azlin"), some("azlin-trial")).unwrap();
+    assert_eq!((p.api_token.as_str(), p.org.as_str()), ("t", "azlin"));
+    assert_eq!(p.database, "azlin-trial");
+    assert_eq!(p.base, None);
+    assert!(secrets::turso_platform_from(some("t"), None, some("azlin-trial")).is_none());
+    assert!(secrets::turso_platform_from(some(""), some("azlin"), some("db")).is_none());
+}
+
+#[test]
+fn the_token_worker_gets_what_it_mints_node_tokens_with() {
+    let vars: Vec<&str> = secrets::TOKEN_SERVER_SECRETS
+        .iter()
+        .map(|(_, v)| *v)
+        .collect();
+    for v in [
+        "TOKEN_MASTER",
+        "CONTROL_TOKEN",
+        "CONTROL_URL",
+        "ISSUER_KEYS",
+    ] {
+        assert!(vars.contains(&v), "{v} as before: {vars:?}");
+    }
+    for v in ["TURSO_API_TOKEN", "TURSO_ORG", "TURSO_DATABASE"] {
+        assert!(vars.contains(&v), "{v}: {vars:?}");
+    }
+    let keys: Vec<&str> = secrets::TOKEN_SERVER_SECRETS
+        .iter()
+        .map(|(k, _)| *k)
+        .collect();
+    assert!(keys.contains(&"turso_api_token"));
 }
