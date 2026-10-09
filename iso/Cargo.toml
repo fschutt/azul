@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/azlin-proto",
     "crates/azlin-token",
+    "crates/azlin-tax",
     "crates/azinit",
     "crates/azctl",
     "crates/azlin-client",
@@ -21,6 +22,7 @@ rust-version = "1.99"
 [workspace.dependencies]
 azlin-proto = { path = "crates/azlin-proto" }
 azlin-token = { path = "crates/azlin-token" }
+azlin-tax = { path = "crates/azlin-tax" }
 azinit = { path = "crates/azinit" }
 
 # async + http
