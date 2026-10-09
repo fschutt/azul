@@ -153,13 +153,34 @@ pub fn pick_master(held: &[MasterKey], rows: &[(u32, String)]) -> Option<MasterK
 /// (AZLINSEC17 F28): only at a loopback address. A server on a public hostname (trial, live) never
 /// runs them, whatever `DEV` / `--dev` says.
 pub fn dev_allowed(base_url: &str) -> bool {
-    let _ = base_url;
-    true
+    let url = base_url.trim();
+    let scheme = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"));
+    let Some(rest) = scheme else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    let loopback = |ip: std::net::IpAddr| ip.is_loopback();
+    host.eq_ignore_ascii_case("localhost") || host.parse().is_ok_and(loopback)
 }
 
 impl Config {
     /// This config with the dev switches off unless [`dev_allowed`] (AZLINSEC17 F28).
-    pub fn dev_scoped(self) -> Config {
+    pub fn dev_scoped(mut self) -> Config {
+        if self.dev && !dev_allowed(&self.base_url) {
+            let why = format!(
+                "dev switches off: {:?} is not a loopback address (AZLINSEC17 F28)",
+                self.base_url
+            );
+            log_err(&why);
+            self.dev = false;
+        }
         self
     }
 
@@ -243,6 +264,7 @@ pub struct Service<H: HttpPost> {
 
 impl<H: HttpPost> Service<H> {
     pub fn new(db: Client<H>, cfg: Config) -> Service<H> {
+        let cfg = cfg.dev_scoped();
         let mut st = State::default();
         for (tier, pem) in &cfg.issuer_keys {
             if let Ok(i) = blind::Issuer::from_pem(pem) {

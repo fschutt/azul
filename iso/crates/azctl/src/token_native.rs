@@ -154,7 +154,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     log::info!(
         "token server on {} (dev={}, long-lived={})",
         o.listen,
-        o.dev,
+        service.config().dev,
         o.long_lived
     );
     let svc_bg = service.clone();

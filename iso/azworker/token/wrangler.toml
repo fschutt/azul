@@ -25,7 +25,7 @@ crons = ["*/5 * * * *"]
 
 [env.trial]
 name = "azlin-token-trial"
-vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "1", LONG_LIVED = "0", ISSUER_YEAR = "2026" }
+vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "2026" }
 routes = [{ pattern = "token-trial.azlin.io", custom_domain = true }]
 
 [env.live]

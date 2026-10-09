@@ -192,6 +192,9 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 - **The trial Worker runs `DEV=1`**: unpaid signups, test vouchers, the mock `/pay` page, `/v1/dev/*`
   and an unauthenticated `set_read_only` (drives.rs:909-911) are reachable on a public URL - fine only
   while the trial stays private. `GET /v1/pay/<id>` is served even with dev mode off (lib.rs:272).
+  FIXED (AZLINSEC17 F28): the trial Worker runs `DEV = "0"`, and the token server turns the dev
+  switches off whatever `DEV` / `--dev` says unless its `BASE_URL` is a loopback address
+  (`azlin_token::dev_allowed`).
 - **azlin-client**: `refresh()` posts to a route the server does not have; `signup()` uses the
   dev-only `POST /v1/drives`, so the client only works against dev token servers.
 - **`dev up` message**: waits 600 s for VMs but always prints "NOT healthy after 90 s" (dev.rs:563).
