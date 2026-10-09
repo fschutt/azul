@@ -1182,3 +1182,41 @@ pub async fn diagnostics<H: HttpPost>(
 pub fn _value(v: Value) -> Value {
     v
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{post, ready, scripted, Row};
+
+    #[test]
+    fn a_recovery_lockdown_request_counts_once() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let pk = azlin_proto::b64(key.verifying_key().as_bytes());
+        let master = MasterKey::new(0, [7; 32]);
+        let mac = rowsig::row_mac(&master, &rowsig::recovery_msg("d_x", Some(pk.as_str())));
+        let drive: Row = vec![
+            ("id", json!("d_x")),
+            ("bucket", json!("d-x")),
+            ("block_id", json!(1)),
+            ("tier", json!("100GB")),
+            ("quota_bytes", json!(1)),
+            ("status", json!("active")),
+            ("recovery_pubkey", json!(pk)),
+            ("recovery_mac", json!(mac)),
+        ];
+        let used: Row = vec![("used", json!(1))];
+        let (svc, seen) = scripted(vec![
+            ("from drives d", vec![drive]),
+            ("from recovery_nonces", vec![used]),
+        ]);
+        let nonce = "replayed-0123456789abcdef";
+        let sig = keys::ed::sign_b64(&key, format!("lockdown:d_x:{nonce}").as_bytes());
+        let body = json!({"nonce": nonce, "signature": sig}).to_string();
+        let req = post("/v1/drives/d_x/lockdown", &body);
+        let r = ready(lockdown(&svc, "d_x", &req, 1_791_255_600));
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(r.err().map(|e| e.status), Some(409), "{seen:#?}");
+        let family = seen.iter().any(|s| s.contains("insert into drive_tokens"));
+        assert!(!family, "no pending device for a replay: {seen:#?}");
+    }
+}
