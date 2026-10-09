@@ -65,15 +65,17 @@ impl S3Auth for Auth {
     }
 }
 
-/// Dev builds and `AZLIN_TEST_HOOKS`: the wildcard key and CreateBucket exist only here (s3-tests).
+/// The `dev` feature, or `AZLIN_TEST_HOOKS` in a dev build ([`crate::s3d::dev_build`]): the
+/// wildcard key, CreateBucket, `/admin/fault` and raw compaction exist only here (s3-tests, chaos).
+/// A release image ignores the variable (AZLINSEC17 F27).
 pub fn test_hooks() -> bool {
-    cfg!(feature = "dev") || std::env::var("AZLIN_TEST_HOOKS").is_ok()
+    let env_set = std::env::var("AZLIN_TEST_HOOKS").is_ok();
+    cfg!(feature = "dev") || hooks_allowed(crate::s3d::dev_build(), env_set)
 }
 
 /// Whether `AZLIN_TEST_HOOKS` (`env_set`) turns the test hooks on in this build.
 pub fn hooks_allowed(dev_build: bool, env_set: bool) -> bool {
-    let _ = dev_build;
-    env_set
+    dev_build && env_set
 }
 
 /// The bucket release artifacts are published to (§16.2, D27); anonymous reads are allowed on it.

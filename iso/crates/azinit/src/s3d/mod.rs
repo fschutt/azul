@@ -668,7 +668,7 @@ fn parse_args(args: &[String]) -> anyhow::Result<Args> {
 
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let a = parse_args(&args)?;
-    let cfg = NodeToml::parse(
+    let mut cfg = NodeToml::parse(
         &std::fs::read_to_string(&a.node_toml)
             .map_err(|e| anyhow::anyhow!("{}: {e}", a.node_toml.display()))?,
     )?;
@@ -679,6 +679,13 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         true,
     );
     crate::util::logging::tail_kmsg();
+    // a release build takes none of `[dev]` (AZLINSEC17 F27): no extra release keys, no short
+    // retention, overlap or intervals, no clock offset
+    let (knobs, dropped) = dev_knobs(std::mem::take(&mut cfg.dev), dev_build());
+    if dropped {
+        log::warn!("node.toml [dev] ignored: this is a release build");
+    }
+    cfg.dev = knobs;
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
     let node = start(cfg, a).await?;
     disks::resume(&node);
@@ -926,8 +933,10 @@ fn trust_anchors(keys: &[String]) -> Vec<azlin_proto::master::Pin> {
 /// node.toml's `[dev]` as this build takes it (AZLINSEC17 F27): a dev build ([`dev_build`]) all of
 /// it, a release build none of it. `true` when something was dropped (to log).
 pub fn dev_knobs(dev: Dev, dev_build: bool) -> (Dev, bool) {
-    let _ = dev_build;
-    (dev, false)
+    if dev_build || dev == Dev::default() {
+        return (dev, false);
+    }
+    (Dev::default(), true)
 }
 
 fn generation_overlap(configured: Option<i64>) -> i64 {

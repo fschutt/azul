@@ -310,7 +310,7 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
         }
         ("POST", "/admin/compact") => {
-            let raw_secs = if cfg!(feature = "dev") || std::env::var("AZLIN_TEST_HOOKS").is_ok() {
+            let raw_secs = if super::s3::auth::test_hooks() {
                 serde_json::from_slice::<serde_json::Value>(&body)
                     .ok()
                     .and_then(|v| v.get("raw_secs").and_then(|r| r.as_i64()))
@@ -391,9 +391,7 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 "text/plain",
             ),
         },
-        ("POST", "/admin/fault")
-            if cfg!(feature = "dev") || std::env::var("AZLIN_TEST_HOOKS").is_ok() =>
-        {
+        ("POST", "/admin/fault") if super::s3::auth::test_hooks() => {
             let v: serde_json::Value = match serde_json::from_slice(&body) {
                 Ok(v) => v,
                 Err(e) => return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain"),
