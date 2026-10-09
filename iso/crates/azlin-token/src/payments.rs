@@ -896,10 +896,19 @@ mod tests {
         assert_eq!(at(json!(true)), None);
         assert_eq!(webhook_event_time(&json!({"event": "paid"})), None);
         assert!(webhook_fresh(now, now));
-        assert!(webhook_fresh(now - WEBHOOK_MAX_AGE_SECS, now), "a late retry");
-        assert!(!webhook_fresh(now - WEBHOOK_MAX_AGE_SECS - 1, now), "a replay");
+        assert!(
+            webhook_fresh(now - WEBHOOK_MAX_AGE_SECS, now),
+            "a late retry"
+        );
+        assert!(
+            !webhook_fresh(now - WEBHOOK_MAX_AGE_SECS - 1, now),
+            "a replay"
+        );
         assert!(webhook_fresh(now + WEBHOOK_MAX_SKEW_SECS, now));
-        assert!(!webhook_fresh(now + WEBHOOK_MAX_SKEW_SECS + 1, now), "from the future");
+        assert!(
+            !webhook_fresh(now + WEBHOOK_MAX_SKEW_SECS + 1, now),
+            "from the future"
+        );
         assert!(
             WEBHOOK_IDS_KEPT_DAYS * 86_400 > WEBHOOK_MAX_AGE_SECS,
             "an id is kept for as long as its event can be replayed"

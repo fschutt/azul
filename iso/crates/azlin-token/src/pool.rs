@@ -322,10 +322,19 @@ mod tests {
         let key = pool_key(&master(1, 7));
         let sealed = seal_slot(&key, "p_slot1", "d_abc", "dt_f_x.0.secret");
         let opened = open_slot(&key, "p_slot1", &sealed);
-        assert_eq!(opened, Ok(("d_abc".to_string(), "dt_f_x.0.secret".to_string())));
-        assert!(!sealed.contains("d_abc") && !sealed.contains("dt_f_x"), "{sealed}");
+        assert_eq!(
+            opened,
+            Ok(("d_abc".to_string(), "dt_f_x.0.secret".to_string()))
+        );
+        assert!(
+            !sealed.contains("d_abc") && !sealed.contains("dt_f_x"),
+            "{sealed}"
+        );
         let other = pool_key(&master(1, 8));
-        assert!(open_slot(&other, "p_slot1", &sealed).is_err(), "another master");
+        assert!(
+            open_slot(&other, "p_slot1", &sealed).is_err(),
+            "another master"
+        );
         assert!(open_slot(&key, "p_slot2", &sealed).is_err(), "another slot");
     }
 
@@ -334,9 +343,17 @@ mod tests {
         let m = master(0, 7);
         let key = pool_key(&m);
         assert_ne!(key, m.key, "not the master itself");
-        assert_ne!(key, m.signing_key().to_bytes(), "not the generation's signing key");
+        assert_ne!(
+            key,
+            m.signing_key().to_bytes(),
+            "not the generation's signing key"
+        );
         assert_ne!(key, pool_key(&master(1, 9)), "each master its own");
-        assert_eq!(key, pool_key(&master(0, 7)), "the same master, the same key");
+        assert_eq!(
+            key,
+            pool_key(&master(0, 7)),
+            "the same master, the same key"
+        );
     }
 
     #[test]

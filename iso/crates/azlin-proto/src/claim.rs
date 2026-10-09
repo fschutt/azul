@@ -222,11 +222,18 @@ mod tests {
             let mut flipped = raw.clone();
             flipped[i] ^= 0x01;
             let text = crate::b64(&flipped);
-            assert_eq!(open(&secret, CHECKOUT, &text), Err(ClaimError::Open), "byte {i}");
+            assert_eq!(
+                open(&secret, CHECKOUT, &text),
+                Err(ClaimError::Open),
+                "byte {i}"
+            );
         }
         let short = crate::b64(&raw[..KEY_LEN + NONCE_LEN + TAG_LEN - 1]);
         assert_eq!(open(&secret, CHECKOUT, &short), Err(ClaimError::Malformed));
-        assert_eq!(open(&secret, CHECKOUT, "not base64!"), Err(ClaimError::Malformed));
+        assert_eq!(
+            open(&secret, CHECKOUT, "not base64!"),
+            Err(ClaimError::Malformed)
+        );
     }
 
     #[test]
@@ -236,7 +243,11 @@ mod tests {
         let nonce = [9u8; NONCE_LEN];
         let sealed = seal_with(eph, nonce, &claim_pk, CHECKOUT, &signup()).unwrap();
         assert_eq!(sealed.len() % 4, 0, "padded");
-        assert_eq!(crate::b64(&crate::b64_decode(&sealed).unwrap()), sealed, "standard");
+        assert_eq!(
+            crate::b64(&crate::b64_decode(&sealed).unwrap()),
+            sealed,
+            "standard"
+        );
         let raw = crate::b64_decode(&sealed).unwrap();
         assert_eq!(raw.len(), KEY_LEN + NONCE_LEN + signup().len() + TAG_LEN);
         // the contract, step by step, with the crates the apps use
@@ -245,7 +256,11 @@ mod tests {
         assert_eq!(raw[..KEY_LEN], eph_pk, "eph_pk first");
         assert_eq!(raw[KEY_LEN..KEY_LEN + NONCE_LEN], nonce, "then the nonce");
         let shared = x25519_dalek_v2::x25519(secret, eph_pk);
-        assert_eq!(shared, x25519_dalek_v2::x25519(eph, claim_pk), "X25519(eph, claim_pk)");
+        assert_eq!(
+            shared,
+            x25519_dalek_v2::x25519(eph, claim_pk),
+            "X25519(eph, claim_pk)"
+        );
         let mut salt = eph_pk.to_vec();
         salt.extend_from_slice(&claim_pk);
         let hk = hkdf::Hkdf::<sha2_v010::Sha256>::new(Some(&salt), &shared);
@@ -268,15 +283,30 @@ mod tests {
             open_secret(&key, b"p_slot", &sealed).unwrap(),
             b"{\"drive\":\"d_x\"}"
         );
-        assert_ne!(seal_secret(&key, b"p_slot", b"x"), seal_secret(&key, b"p_slot", b"x"));
-        assert_eq!(open_secret(&[4u8; KEY_LEN], b"p_slot", &sealed), Err(ClaimError::Open));
-        assert_eq!(open_secret(&key, b"p_other", &sealed), Err(ClaimError::Open));
+        assert_ne!(
+            seal_secret(&key, b"p_slot", b"x"),
+            seal_secret(&key, b"p_slot", b"x")
+        );
+        assert_eq!(
+            open_secret(&[4u8; KEY_LEN], b"p_slot", &sealed),
+            Err(ClaimError::Open)
+        );
+        assert_eq!(
+            open_secret(&key, b"p_other", &sealed),
+            Err(ClaimError::Open)
+        );
         let mut raw = crate::b64_decode(&sealed).unwrap();
         raw[NONCE_LEN] ^= 1;
         let flipped = crate::b64(&raw);
-        assert_eq!(open_secret(&key, b"p_slot", &flipped), Err(ClaimError::Open));
+        assert_eq!(
+            open_secret(&key, b"p_slot", &flipped),
+            Err(ClaimError::Open)
+        );
         let short = crate::b64(&raw[..NONCE_LEN + TAG_LEN - 1]);
-        assert_eq!(open_secret(&key, b"p_slot", &short), Err(ClaimError::Malformed));
+        assert_eq!(
+            open_secret(&key, b"p_slot", &short),
+            Err(ClaimError::Malformed)
+        );
     }
 
     #[test]
@@ -285,7 +315,11 @@ mod tests {
         let text = crate::b64(&public);
         assert!(text.ends_with('='), "standard padded base64: {text}");
         assert_eq!(parse_key(&text), Ok(public));
-        assert_eq!(parse_key(text.trim_end_matches('=')), Ok(public), "padding optional");
+        assert_eq!(
+            parse_key(text.trim_end_matches('=')),
+            Ok(public),
+            "padding optional"
+        );
         assert_eq!(parse_key(""), Err(ClaimError::BadKey));
         assert_eq!(parse_key("c2hvcnQ="), Err(ClaimError::BadKey), "5 bytes");
         assert_eq!(parse_key(&crate::b64(&[1u8; 33])), Err(ClaimError::BadKey));

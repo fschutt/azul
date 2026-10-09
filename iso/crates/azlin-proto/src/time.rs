@@ -158,10 +158,18 @@ mod tests {
 
     #[test]
     fn a_day_start_is_midnight_utc_of_the_same_day() {
-        assert_eq!(day_start(1_791_255_600), 1_791_244_800, "2026-10-06T03:00:00Z");
+        assert_eq!(
+            day_start(1_791_255_600),
+            1_791_244_800,
+            "2026-10-06T03:00:00Z"
+        );
         assert_eq!(rfc3339(day_start(1_791_255_600)), "2026-10-06T00:00:00Z");
         assert_eq!(day_start(1_791_244_800), 1_791_244_800, "midnight stays");
-        assert_eq!(day_start(1_791_331_199), 1_791_244_800, "the last second of the day");
+        assert_eq!(
+            day_start(1_791_331_199),
+            1_791_244_800,
+            "the last second of the day"
+        );
         assert_eq!(day_start(-1), -86_400, "before 1970");
     }
 }

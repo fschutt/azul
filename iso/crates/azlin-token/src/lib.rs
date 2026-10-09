@@ -493,7 +493,10 @@ mod tests {
             webhook_secret: Some("whsec_x".into()),
         };
         let saved = serde_json::to_string(&cfg).expect("json");
-        assert!(!saved.contains("whsec_x"), "token.json never keeps the webhook secret");
+        assert!(
+            !saved.contains("whsec_x"),
+            "token.json never keeps the webhook secret"
+        );
         assert_eq!(cfg.masters(), vec![m(0, 7)], "a token.json from before");
         cfg.token_masters = vec![m(0, 7).entry(), m(1, 8).entry()];
         let gens: Vec<u32> = cfg.masters().iter().map(|k| k.gen).collect();

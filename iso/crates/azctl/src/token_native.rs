@@ -352,7 +352,11 @@ mod tests {
     #[test]
     fn the_webhook_secret_switch_takes_a_file_or_the_value() {
         let o = parse(&args(&[])).expect("parses");
-        assert_eq!(o.webhook_secret, None, "none given: every webhook is refused");
+        assert_eq!(
+            o.webhook_secret,
+            None,
+            "none given: every webhook is refused"
+        );
         let o = parse(&args(&["--webhook-secret", "whsec_value"])).expect("parses");
         assert_eq!(o.webhook_secret.as_deref(), Some("whsec_value"));
         let dir = tempfile::tempdir().expect("tmp");

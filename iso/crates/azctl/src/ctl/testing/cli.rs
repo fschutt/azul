@@ -817,7 +817,7 @@ async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
     let id = match paid_checkout(&http, &base).await {
         Ok(id) => id,
         Err(why) => {
-            s.run("a paid checkout for the webhook checks", || async { Err(why) }).await;
+            s.run("a paid checkout", || async { Err(why) }).await;
             return;
         }
     };

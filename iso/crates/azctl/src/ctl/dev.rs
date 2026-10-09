@@ -338,8 +338,8 @@ fn dev_secret_env(dir: &Path) {
     // the dev provider's webhook secret: the token server checks `x-provider-signature` with it
     let hook_path = dir.join(WEBHOOK_SECRET_FILE);
     if !hook_path.exists() {
-        let secret = format!("whsec_{}", azlin_proto::b64url(&azlin_proto::random_vec(32)));
-        std::fs::write(&hook_path, secret).expect("write");
+        let random = azlin_proto::b64url(&azlin_proto::random_vec(32));
+        std::fs::write(&hook_path, format!("whsec_{random}")).expect("write");
     }
     let secrets = [
         ("jwt-seed", seed_path),
