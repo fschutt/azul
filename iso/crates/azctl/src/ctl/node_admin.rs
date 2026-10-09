@@ -300,7 +300,10 @@ async fn rotate_one(ops: &Ops, env: &str, n: &Node) -> anyhow::Result<bool> {
     let new = new_token();
     set_pending(env, name, Some(&new))?;
     let hash = azinit::util::sha256_hex(new.as_bytes());
-    let base = ops.checked_admin_url(n).await.map_err(|e| anyhow::anyhow!(e))?;
+    let base = ops
+        .checked_admin_url(n)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
     let url = format!("{base}/admin/admin-token");
     let answer = ops
         .http
@@ -474,7 +477,10 @@ async fn anchor_one(ops: &Ops, env: &str, n: &Node, anchor: &str) -> anyhow::Res
     let token = ops
         .admin_token(n)
         .ok_or_else(|| anyhow::anyhow!("no admin token for {} on this machine", n.name))?;
-    let base = ops.checked_admin_url(n).await.map_err(|e| anyhow::anyhow!(e))?;
+    let base = ops
+        .checked_admin_url(n)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
     let url = format!("{base}/admin/master-keys");
     let r = ops
         .http

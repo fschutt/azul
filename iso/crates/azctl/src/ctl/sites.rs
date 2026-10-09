@@ -499,7 +499,10 @@ impl SitesOverlap for Block {
 // ---- disks (§7.14): the node's runtime disk operations through its admin endpoint
 
 pub async fn admin_post(ops: &Ops, n: &Node, path: &str, body: Value) -> anyhow::Result<String> {
-    let base = ops.checked_admin_url(n).await.map_err(|e| anyhow::anyhow!(e))?;
+    let base = ops
+        .checked_admin_url(n)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
     let mut r = ops
         .http
         .post(format!("{base}{path}"))

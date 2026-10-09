@@ -182,7 +182,9 @@ pub async fn restore_requests(node: &Node) {
         if let Err(why) = st.trust.check_row(&msg, sig.as_deref(), t, st.overlap) {
             let sql = "update restore_requests set status = 'refused', error = ? where id = ? and status = 'queued'";
             let error = format!("refused: {why}");
-            let _ = client.execute(sql, azlin_proto::args![error, id.clone()]).await;
+            let _ = client
+                .execute(sql, azlin_proto::args![error, id.clone()])
+                .await;
             log::warn!(target: "azlin::restore", "restore {id}: refused ({why})");
             continue;
         }
