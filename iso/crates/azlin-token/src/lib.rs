@@ -650,6 +650,23 @@ mod tests {
     }
 
     #[test]
+    fn the_mock_payment_page_exists_only_on_a_dev_server_and_shows_the_id_as_text() {
+        let page = |dev: bool, id: &str| {
+            let get = Request {
+                method: "GET".into(),
+                ..post(&format!("/v1/pay/{id}"), "")
+            };
+            ready(service(dev).handle(get, 1_791_255_600))
+        };
+        let off = page(false, "ck_1");
+        assert_eq!(off.status, 404, "a real server has no mock page");
+        let shown = page(true, "<i>x");
+        let html = String::from_utf8_lossy(&shown.body);
+        assert_eq!(shown.status, 200);
+        assert!(!html.contains("<i>x"), "{html}");
+    }
+
+    #[test]
     fn the_read_only_switch_exists_only_on_a_dev_server() {
         let svc = service(false);
         let lift = post("/v1/drives/d_x/read_only", r#"{"on": false}"#);
