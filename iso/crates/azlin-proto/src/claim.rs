@@ -122,7 +122,8 @@ fn cipher(
     salt[KEY_LEN..].copy_from_slice(claim_pk);
     let hk = hkdf::Hkdf::<sha2_v010::Sha256>::new(Some(&salt), shared);
     let mut key = [0u8; KEY_LEN];
-    hk.expand(INFO, &mut key).expect("32 bytes is a valid HKDF-SHA256 output");
+    hk.expand(INFO, &mut key)
+        .expect("32 bytes is a valid HKDF-SHA256 output");
     ChaCha20Poly1305::new(Key::from_slice(&key))
 }
 

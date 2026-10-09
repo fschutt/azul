@@ -738,7 +738,8 @@ async fn d37_timing(s: &mut Suite, dev: &DevView) {
     let (id, signup) = match claimed_checkout(&http, &base).await {
         Ok(x) => x,
         Err(why) => {
-            s.run("a paid and claimed checkout", || async { Err(why) }).await;
+            s.run("a paid and claimed checkout", || async { Err(why) })
+                .await;
             return;
         }
     };
@@ -842,7 +843,8 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
         Ok(v) if v["drive_token"].is_string() => v,
         other => {
             let why = format!("{other:?}");
-            s.run("a dev drive for the forged rows", || async { Err(why) }).await;
+            s.run("a dev drive for the forged rows", || async { Err(why) })
+                .await;
             return;
         }
     };
@@ -851,28 +853,30 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
         .as_str()
         .unwrap_or("")
         .to_string();
-    // a token of the writer's own, planted as a token family of the drive
-    let theirs = format!("dt_f_forged.0.{}", azlin_proto::random_id(""));
+    // a token of the writer's own, planted as a token family of the drive: without a MAC (503,
+    // "not verified yet") and with one it made up (401)
     let t = azinit::util::now();
-    let plant = "insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at) values('f_forged', ?, 'owner', ?, 0, '', ?, ?)";
-    let hash = azlin_token::token_hash(&theirs);
-    let planted = ctl
-        .client
-        .execute(plant, azlin_proto::args![id.clone(), hash, t, t])
-        .await;
+    let plant = "insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at, mac) values(?, ?, 'owner', ?, 0, '', ?, ?, ?)";
     let url = format!("{base}/v1/drives/{id}/credentials");
-    let refresh = http
-        .post(url)
-        .bearer_auth(&theirs)
-        .json(&json!({}))
-        .send()
-        .await;
-    let status = refresh.map(|r| r.status().as_u16()).unwrap_or(0);
+    let mut got = Vec::new();
+    for (family, mac) in [("f_forged", None), ("f_forged_mac", Some("g0:00"))] {
+        let theirs = format!("dt_{family}.0.{}", azlin_proto::random_id(""));
+        let hash = azlin_token::token_hash(&theirs);
+        let row = azlin_proto::args![family, id.clone(), hash, t, t, mac];
+        let planted = ctl.client.execute(plant, row).await;
+        let refresh = http
+            .post(&url)
+            .bearer_auth(&theirs)
+            .json(&json!({}))
+            .send()
+            .await;
+        let status = refresh.map(|r| r.status().as_u16()).unwrap_or(0);
+        got.push((planted.map_err(|e| e.to_string()), status));
+    }
     s.run("a token family a Turso writer planted gets no credentials", || async {
-        planted.map_err(|e| e.to_string())?;
-        match status {
-            401 => Ok("401".into()),
-            other => Err(format!("a refresh with the planted token: {other}")),
+        match got.as_slice() {
+            [(Ok(_), 503), (Ok(_), 401)] => Ok("503 without a MAC, 401 with a made-up one".into()),
+            other => Err(format!("plant and refresh: {other:?}")),
         }
     })
     .await;

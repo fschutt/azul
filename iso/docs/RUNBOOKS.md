@@ -44,12 +44,22 @@ that grants and is not signed. The order on trial and live:
 azctl schema apply --env trial                 # sig / version / revoked_sig columns, claim_key, drive_pool
 azctl secrets push token-server --env trial    # WEBHOOK_SECRET among them
 (cd iso/azworker/token && npx wrangler deploy --env trial)   # the token server signs what it writes
-azctl rollout start <release> --env trial      # signs every existing row first, then the nodes, each
-                                               # anchored once it runs the release
+azctl rollout start <release> --env trial      # signs every existing row first (and MACs the token
+                                               # server's, adopting the old ones once), then the
+                                               # nodes, each anchored once it runs the release
 ```
 
 `azctl secrets anchor --all` and `azctl secrets rotate token-master` sign every row again too. A row
 a node refuses is in its events (`row refused: ...`, `azctl logs --node <n>`).
+
+The token server's own rows (`drive_tokens`, `drives.recovery_pubkey`) carry a token master's MAC
+(AZLINSEC17 F25). The token server refuses a row without one with a 503 ("not verified yet"; apps
+retry), so between the Worker deploy and the rollout a device from before the upgrade cannot refresh;
+keep the two close. The rollout's signing adopts the rows from before the MACs once and notes it in
+the keychain (`<env>/token-rows-adopted`); later signings MAC only rows a master already MAC'd, and
+print how many they left (`token_rows.left` in the JSON). Rows an older token server wrote after that
+first signing (the order above not kept) are adopted by `AZLIN_ADOPT_TOKEN_ROWS=1 azctl secrets anchor
+--all`; do that only when the rows left are explained by the order, since it adopts a Turso writer's too.
 
 ## Rotating keys (§4.9, §7.2, §18.9)
 

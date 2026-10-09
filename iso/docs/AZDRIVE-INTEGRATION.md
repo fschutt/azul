@@ -169,5 +169,9 @@ What the app must know besides the format:
   expire sooner than 12 h after the poll. Refresh when `expires_at` is past or near, as at any time.
 - **Approved without `sealed_signup`** means the handoff is gone (purged after 30 days, or a checkout
   from before this contract): the app cannot get that drive; say so and offer support.
+- **A refresh answering 503 is retried, never a reason to drop the token.** `not_verified`: the
+  token family is from before the token server MAC'd its rows (AZLINSEC17 F25) and the operator has
+  not adopted it yet (minutes, during an upgrade); `try_again`: the family changed between the
+  check and the rotation. Retry with the SAME token after a pause. Only a 401 says the token is gone.
 - **Keep the claim secret until the drive is saved, then delete it.** Whoever holds it and the
   checkout id can open the signup within the 30 days; the server cannot.

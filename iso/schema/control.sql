@@ -166,6 +166,7 @@ create table if not exists drives (            -- drive side: no payer informati
   id text primary key, bucket text not null, block_id integer not null, tier text not null,
   quota_bytes integer not null, status text not null default 'active',   -- pool | active | read_only | cancelled | retired
   recovery_pubkey text,                                    -- Ed25519 derived from the recovery code (§18.7)
+  recovery_mac text,                                       -- AZLINSEC17 F25: a token master's MAC of the key
   period_until integer,                                    -- paid until (extended by redeemed period tokens)
   lockdown_at integer, lockdown_by text, lockdown_pending_until integer,   -- §18.7
   created_at integer not null, deleted_at integer);
@@ -173,7 +174,8 @@ create table if not exists drive_tokens (      -- refresh-token families (§4.9)
   family text primary key, drive text not null references drives(id), member text not null,
   current_hash text not null, generation integer not null default 0,
   used_hashes text not null default '',                    -- recent previous hashes, reuse means a leak
-  created_at integer not null, last_used_at integer, revoked_at integer, revoked_reason text);
+  created_at integer not null, last_used_at integer, revoked_at integer, revoked_reason text,
+  mac text);                                               -- AZLINSEC17 F25: a token master's MAC of the row
 create table if not exists drive_members (
   drive text not null references drives(id), member text not null, role text not null default 'member',
   added_at integer not null, removed_at integer, primary key (drive, member));

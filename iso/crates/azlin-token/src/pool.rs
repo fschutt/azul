@@ -23,6 +23,7 @@
 use azlin_proto::control::Bucket;
 use azlin_proto::hrana::{HttpPost, Stmt};
 use azlin_proto::master::MasterKey;
+use azlin_proto::rowsig::FamilyRow;
 use azlin_proto::{args, claim, rowsig};
 use serde_json::json;
 
@@ -212,7 +213,19 @@ pub async fn provision<H: HttpPost>(
         };
         stmts.push(rowsig::bucket_insert(&master, &row));
         stmts.push(Stmt::new("insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values(?,?,?,?,?,'pool',?,?)", args![id.clone(), bucket, block_id, tier.id, tier.quota_bytes, until, at]));
-        stmts.push(Stmt::new("insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at) values(?,?,'owner',?,0,'',?,?)", args![family, id.clone(), token_hash(&token), at, at]));
+        // MAC'd like every family (AZLINSEC17 F25)
+        let owner = FamilyRow {
+            family,
+            drive: id.clone(),
+            member: "owner".into(),
+            current_hash: token_hash(&token),
+            generation: 0,
+            used_hashes: String::new(),
+            created_at: at,
+            last_used_at: Some(at),
+            revoked_at: None,
+        };
+        stmts.push(rowsig::family_insert(&master, &owner));
         stmts.push(Stmt::new("insert or ignore into drive_members(drive, member, role, added_at) values(?,'owner','member',?)", args![id, at]));
         stmts.push(Stmt::new("insert into drive_pool(rowid, slot, tier, gen, sealed, day) values(?,?,?,?,?,?)", args![random_rowid(), slot, tier.id, master.gen, sealed, day]));
     }

@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::args;
 use crate::control::rows::{row_block, row_bucket, row_link_block, row_node, row_revocation};
 use crate::control::{Block, Bucket, ControlSnapshot, LinkBlock, Node, Revocation};
-use crate::hrana::{Client, HranaError, HttpPost, Stmt, Value};
+use crate::hrana::{Client, HranaError, HttpPost, Row, Stmt, Value};
 use crate::master::{MasterKey, Trust};
 
 /// How long a node remembers a signed revocation after its `not_before`: the longest credential
@@ -695,6 +695,8 @@ pub struct Resigned {
     pub revoked_keys: usize,
     pub link_blocks: usize,
     pub restores: usize,
+    /// The token server's rows, MAC'd (AZLINSEC17 F25, [`remac_token_rows`]; not in `total`).
+    pub token_rows: Remaced,
 }
 
 impl Resigned {
@@ -842,14 +844,210 @@ pub fn recovery_msg(drive: &str, recovery_pubkey: Option<&str>) -> Vec<u8> {
         .bytes()
 }
 
+/// The key a master MACs the token server's rows with (never the master itself).
+fn mac_key(master: &MasterKey) -> [u8; 32] {
+    blake3::derive_key("azlin token row mac v1", &master.key)
+}
+
 /// The MAC of a token-server row under `master`'s generation: `g<N>:<hex HMAC-SHA256>`.
-pub fn row_mac(_master: &MasterKey, _msg: &[u8]) -> String {
-    String::new()
+pub fn row_mac(master: &MasterKey, msg: &[u8]) -> String {
+    let mac = crate::hmac_sha256(&mac_key(master), msg);
+    format!("g{}:{}", master.gen, hex::encode(mac))
 }
 
 /// Whether `mac` is the MAC of `msg` under the master of its generation among `masters`.
-pub fn mac_ok(_masters: &[MasterKey], _msg: &[u8], _mac: Option<&str>) -> bool {
-    true
+pub fn mac_ok(masters: &[MasterKey], msg: &[u8], mac: Option<&str>) -> bool {
+    let Some((gen, given)) = mac.and_then(|m| m.strip_prefix('g')?.split_once(':')) else {
+        return false;
+    };
+    let (Ok(gen), Some(given)) = (gen.parse::<u32>(), crate::hex_decode(given)) else {
+        return false;
+    };
+    let Some(master) = masters.iter().find(|m| m.gen == gen) else {
+        return false;
+    };
+    crate::ct_eq(&crate::hmac_sha256(&mac_key(master), msg), &given)
+}
+
+/// The `drive_tokens` row `r` as its MAC covers it.
+pub fn row_family(r: &Row<'_>) -> FamilyRow {
+    FamilyRow {
+        family: r.str("family"),
+        drive: r.str("drive"),
+        member: r.str("member"),
+        current_hash: r.str("current_hash"),
+        generation: r.i64("generation"),
+        used_hashes: r.str("used_hashes"),
+        created_at: r.i64("created_at"),
+        last_used_at: r.opt_i64("last_used_at"),
+        revoked_at: r.opt_i64("revoked_at"),
+    }
+}
+
+/// The insert of a new token family, MAC'd by `master`.
+pub fn family_insert(master: &MasterKey, f: &FamilyRow) -> Stmt {
+    let mac = row_mac(master, &family_msg(f));
+    Stmt::new(
+        "insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at, revoked_at, mac) values(?,?,?,?,?,?,?,?,?,?)",
+        args![
+            f.family.as_str(),
+            f.drive.as_str(),
+            f.member.as_str(),
+            f.current_hash.as_str(),
+            f.generation,
+            f.used_hashes.as_str(),
+            f.created_at,
+            f.last_used_at,
+            f.revoked_at,
+            mac
+        ],
+    )
+}
+
+/// A family's token rotated: `new` (the same family, member and drive) replaces what the family
+/// holds, MAC'd by `master`. Applies to nothing when the family was revoked or handed to another
+/// member meanwhile (zero rows: the caller answers "try again").
+pub fn family_rotate(master: &MasterKey, new: &FamilyRow) -> Stmt {
+    let mac = row_mac(master, &family_msg(new));
+    Stmt::new(
+        "update drive_tokens set current_hash = ?, generation = ?, used_hashes = ?, last_used_at = ?, mac = ? where family = ? and drive = ? and member = ? and revoked_at is null",
+        args![
+            new.current_hash.as_str(),
+            new.generation,
+            new.used_hashes.as_str(),
+            new.last_used_at,
+            mac,
+            new.family.as_str(),
+            new.drive.as_str(),
+            new.member.as_str()
+        ],
+    )
+}
+
+/// A family handed to `member` (a recovery lockdown's pending device becoming the owner), MAC'd by
+/// `master`. Applies to nothing when the family rotated or was revoked meanwhile.
+pub fn family_hand_over(master: &MasterKey, f: &FamilyRow, member: &str) -> Stmt {
+    let to = FamilyRow {
+        member: member.to_string(),
+        ..f.clone()
+    };
+    let mac = row_mac(master, &family_msg(&to));
+    Stmt::new(
+        "update drive_tokens set member = ?, mac = ? where family = ? and member = ? and current_hash = ? and revoked_at is null",
+        args![
+            member,
+            mac,
+            f.family.as_str(),
+            f.member.as_str(),
+            f.current_hash.as_str()
+        ],
+    )
+}
+
+/// Revokes the families `filter` selects that are not revoked yet (`filter_args` its arguments).
+/// [`mac_revoked_families`] after it MACs them as revoked.
+pub fn family_revoke(filter: &str, filter_args: Vec<Value>, revoked_at: i64, reason: &str) -> Stmt {
+    let sql = format!(
+        "update drive_tokens set revoked_at = ?, revoked_reason = ? where revoked_at is null and ({filter})"
+    );
+    let mut all = args![revoked_at, reason];
+    all.extend(filter_args);
+    Stmt::new(sql, all)
+}
+
+/// MACs the families `filter` selects that were revoked at `revoked_at`, as revoked: then a
+/// writer who clears `revoked_at` breaks the MAC. A revoked row grants nothing whatever else it
+/// says, so every such row gets one (a row a writer planted too).
+pub async fn mac_revoked_families<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    filter: &str,
+    filter_args: Vec<Value>,
+    revoked_at: i64,
+) -> Result<usize, HranaError> {
+    let sql = format!("select * from drive_tokens where revoked_at = ? and ({filter})");
+    let mut all = args![revoked_at];
+    all.extend(filter_args);
+    let mut stmts = Vec::new();
+    for r in db.query(&sql, all).await?.iter() {
+        let f = row_family(&r);
+        let mac = row_mac(master, &family_msg(&f));
+        let update = "update drive_tokens set mac = ? where family = ? and revoked_at = ?";
+        stmts.push(Stmt::new(update, args![mac, f.family, revoked_at]));
+    }
+    for chunk in stmts.chunks(100) {
+        db.execute_many(chunk).await?;
+    }
+    Ok(stmts.len())
+}
+
+/// What [`remac_token_rows`] did.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct Remaced {
+    /// Unrevoked token families whose MAC verified, MAC'd again by the newest master.
+    pub families: usize,
+    /// Recovery keys whose MAC verified, MAC'd again.
+    pub recovery_keys: usize,
+    /// Rows without a MAC that got their first one (`adopt`: the rows from before the MACs).
+    pub adopted: usize,
+    /// Rows left as they were: a MAC no held master verifies, or none and nothing adopted. The
+    /// token server refuses them.
+    pub left: usize,
+}
+
+/// MACs the token server's rows again with `master` (a rotation, an anchor, a rollout): every
+/// unrevoked family and every recovery key whose MAC one of `held` verifies; a row without a MAC
+/// only when `adopt` (the rows from before the MACs). Compare-and-swap on the MAC read, so a
+/// concurrent rotation keeps its own.
+pub async fn remac_token_rows<H: HttpPost>(
+    db: &Client<H>,
+    held: &[MasterKey],
+    master: &MasterKey,
+    adopt: bool,
+) -> Result<Remaced, HranaError> {
+    let mut out = Remaced::default();
+    let mut stmts = Vec::new();
+    let sql = "select * from drive_tokens where revoked_at is null";
+    for r in db.query(sql, vec![]).await?.iter() {
+        let (f, old) = (row_family(&r), r.opt_str("mac"));
+        let msg = family_msg(&f);
+        let mac = row_mac(master, &msg);
+        if mac_ok(held, &msg, old.as_deref()) {
+            let sql = "update drive_tokens set mac = ? where family = ? and mac = ?";
+            stmts.push(Stmt::new(sql, args![mac, f.family, old]));
+            out.families += 1;
+        } else if old.is_none() && adopt {
+            let sql = "update drive_tokens set mac = ? where family = ? and mac is null and current_hash = ? and generation = ?";
+            let row = args![mac, f.family, f.current_hash, f.generation];
+            stmts.push(Stmt::new(sql, row));
+            out.adopted += 1;
+        } else {
+            out.left += 1;
+        }
+    }
+    let sql =
+        "select id, recovery_pubkey, recovery_mac from drives where recovery_pubkey is not null";
+    for r in db.query(sql, vec![]).await?.iter() {
+        let (id, key) = (r.str("id"), r.str("recovery_pubkey"));
+        let old = r.opt_str("recovery_mac");
+        let msg = recovery_msg(&id, Some(key.as_str()));
+        let mac = row_mac(master, &msg);
+        if mac_ok(held, &msg, old.as_deref()) {
+            let sql = "update drives set recovery_mac = ? where id = ? and recovery_mac = ?";
+            stmts.push(Stmt::new(sql, args![mac, id, old]));
+            out.recovery_keys += 1;
+        } else if old.is_none() && adopt {
+            let sql = "update drives set recovery_mac = ? where id = ? and recovery_mac is null and recovery_pubkey = ?";
+            stmts.push(Stmt::new(sql, args![mac, id, key]));
+            out.adopted += 1;
+        } else {
+            out.left += 1;
+        }
+    }
+    for chunk in stmts.chunks(100) {
+        db.execute_many(chunk).await?;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1012,7 +1210,8 @@ mod tests {
             ..Default::default()
         };
         snap.node_config.insert("rollout_halt".into(), "1".into());
-        snap.node_config.insert("remote_s3:1:endpoint".into(), "https://evil".into());
+        let (remote, evil) = ("remote_s3:1:endpoint", "https://evil");
+        snap.node_config.insert(remote.into(), evil.into());
         let s = &mut snap.sigs;
         s.insert(block_key(1), sig(&m0, block_msg(&block()), 0));
         s.insert(node_key(1), sig(&m0, node_msg(&node(1), 5), 5));
@@ -1152,7 +1351,8 @@ mod tests {
             ..Default::default()
         };
         let msg = key_revocation_msg("AZKX", T0 - 10);
-        snap.sigs.insert(key_revocation_key("AZKX"), sig(&m0, msg, 0));
+        let signed = sig(&m0, msg, 0);
+        snap.sigs.insert(key_revocation_key("AZKX"), signed);
         let v = verify_snapshot(snap, &t, &Sticky::default(), &policy(T0));
         let remembered = v.sticky.revoked_keys.get("AZKX").copied();
         assert_eq!(remembered, Some((T0 - 10, T0 + 86_400)));
@@ -1219,6 +1419,37 @@ mod tests {
         assert!(mac_ok(&held, &rec, Some(&rec_mac)));
         let swapped = recovery_msg("d_x", Some("their key"));
         assert!(!mac_ok(&held, &swapped, Some(&rec_mac)));
+    }
+
+    fn text_arg(s: &Stmt, i: usize) -> String {
+        match &s.args[i] {
+            Value::Text(t) => t.clone(),
+            other => panic!("argument {i}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_rotated_or_handed_over_family_carries_the_mac_of_what_it_says_now() {
+        let m1 = master(1, 2);
+        let held = vec![m1.clone()];
+        let f = family();
+        let new = FamilyRow {
+            current_hash: "e5".into(),
+            generation: 4,
+            ..f.clone()
+        };
+        let mac = text_arg(&family_rotate(&m1, &new), 4);
+        assert!(mac_ok(&held, &family_msg(&new), Some(&mac)));
+        assert!(!mac_ok(&held, &family_msg(&f), Some(&mac)));
+        let pending = FamilyRow {
+            member: "recovery-pending".into(),
+            ..f.clone()
+        };
+        let mac = text_arg(&family_hand_over(&m1, &pending, "owner"), 1);
+        assert!(mac_ok(&held, &family_msg(&f), Some(&mac)), "the owner's now");
+        assert!(!mac_ok(&held, &family_msg(&pending), Some(&mac)));
+        let inserted = text_arg(&family_insert(&m1, &f), 9);
+        assert!(mac_ok(&held, &family_msg(&f), Some(&inserted)));
     }
 
     #[test]
