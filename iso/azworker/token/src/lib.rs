@@ -62,12 +62,8 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
     let token_masters: Vec<String> = masters.iter().map(MasterKey::entry).collect();
     let issuer_keys: BTreeMap<String, String> = var(env, "ISSUER_KEYS").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
     let flag = |name: &str| var(env, name).map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
-    let year = var(env, "ISSUER_YEAR").and_then(|y| y.parse().ok()).unwrap_or(2026);
-    // an issuer generated here would live as long as this isolate, and every isolate would have its own:
-    // what one signs, another could not finalize
-    if let Some(t) = azlin_token::tiers::TIERS.iter().find(|t| !issuer_keys.contains_key(&format!("{}/{year}", t.id))) {
-        return Err(worker::Error::RustError(format!("ISSUER_KEYS has no key for {}/{year}: `azctl token keys --year {year}`", t.id)));
-    }
+    // 0 or unset: the clock's year (AZLINSEC17 F31); a number pins it
+    let year = var(env, "ISSUER_YEAR").and_then(|y| y.parse().ok()).unwrap_or(0);
     let cfg = Config {
         token_master,
         token_masters,
@@ -79,6 +75,17 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
         year,
         webhook_secret: var(env, "WEBHOOK_SECRET").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
     };
+    // an issuer generated here would live as long as this isolate, and every isolate would have its own:
+    // what one signs, another could not finalize. Without this year's keys the Worker keeps issuing with
+    // the newest earlier year's (Config::issuer_year) and says so.
+    let issuing = cfg.issuer_year(now());
+    if let Some(t) = azlin_token::tiers::TIERS.iter().find(|t| !cfg.issuer_keys.contains_key(&format!("{}/{issuing}", t.id))) {
+        return Err(worker::Error::RustError(format!("ISSUER_KEYS has no key for {}/{issuing}: `azctl token keys --year {issuing}`", t.id)));
+    }
+    let this_year = azlin_proto::time::parts(now()).0;
+    if issuing < this_year {
+        azlin_token::log_err(&format!("ISSUER_KEYS has no keys for {this_year}: issuing with {issuing}'s (`azctl token keys --year {this_year}`, then `azctl secrets push token-server`)"));
+    }
     let db = Client::new(WorkerHttp, &control_url, control_token);
     let svc = Rc::new(Service::new(db, cfg));
     SERVICE.with(|s| *s.borrow_mut() = Some(svc.clone()));

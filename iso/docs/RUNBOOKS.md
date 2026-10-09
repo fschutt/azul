@@ -61,6 +61,20 @@ print how many they left (`token_rows.left` in the JSON). Rows an older token se
 first signing (the order above not kept) are adopted by `AZLIN_ADOPT_TOKEN_ROWS=1 azctl secrets anchor
 --all`; do that only when the rows left are explained by the order, since it adopts a Turso writer's too.
 
+## The issuer keys of a new year (AZLINSEC17 F31)
+
+The token server signs period tokens with the blind-RSA keys of the clock's year. The Worker cannot
+make keys: before 1 January, add next year's and push them (the older years stay, for the tokens
+they signed):
+
+```sh
+azctl token keys --file <secrets>/issuer-keys.json --year 2027   # adds 2027's, keeps the rest
+azctl secrets push token-server --env live                       # ISSUER_KEYS
+```
+
+Without them the Worker keeps issuing with the newest earlier year's keys and logs "ISSUER_KEYS has
+no keys for <year>"; `azctl secrets status` shows whether the year is complete.
+
 ## Rotating keys (§4.9, §7.2, §18.9)
 
 ```sh

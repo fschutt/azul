@@ -45,10 +45,14 @@ impl Issuer {
     }
 }
 
-/// The issuer for a tier, created on first use and persisted in the config (native) / returned for the
-/// Worker secret.
-fn issuer_for<H: HttpPost>(svc: &Service<H>, tier: &str) -> Result<(String, String), Response> {
-    let key = format!("{tier}/{}", svc.config().year);
+/// The issuer for a tier and year, created on first use and persisted in the config (native) /
+/// returned for the Worker secret.
+fn issuer_for<H: HttpPost>(
+    svc: &Service<H>,
+    tier: &str,
+    year: i64,
+) -> Result<(String, String), Response> {
+    let key = format!("{tier}/{year}");
     {
         let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(i) = st.issuer_keys.get(&key) {
@@ -80,11 +84,12 @@ fn issuer_for<H: HttpPost>(svc: &Service<H>, tier: &str) -> Result<(String, Stri
 }
 
 /// `GET /v1/tokens/keys`: the public keys per tier and year (for AzDrive to verify what it finalizes).
-pub async fn keys<H: HttpPost>(svc: &Service<H>) -> ApiResult {
+pub async fn keys<H: HttpPost>(svc: &Service<H>, now: i64) -> ApiResult {
     let mut out = Vec::new();
+    // the clock's year (AZLINSEC17 F31)
+    let year = svc.config().issuer_year(now);
     for t in tiers::TIERS.iter() {
-        let (key, pem) = issuer_for(svc, t.id)?;
-        let year = svc.config().year;
+        let (key, pem) = issuer_for(svc, t.id, year)?;
         svc.db
             .execute(
                 "insert or replace into issuer_keys(tier, year, pubkey_pem) values(?,?,?)",
@@ -99,7 +104,7 @@ pub async fn keys<H: HttpPost>(svc: &Service<H>) -> ApiResult {
 
 /// `POST /v1/tokens/issue {"checkout_id", "blinded": ["<base64>", ...]}`: one blind signature per paid
 /// month, issued once (`tokens_issued`), without waiting for the debit to settle.
-pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, _now: i64) -> ApiResult {
+pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
     let body = req.json();
     let checkout = body
         .get("checkout_id")
@@ -167,7 +172,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, _now: i64) -> A
         ));
     }
     let tier = row.str("tier");
-    let (key_id, public) = issuer_for(svc, &tier)?;
+    let (key_id, public) = issuer_for(svc, &tier, svc.config().issuer_year(now))?;
     let sigs: Vec<String> = {
         let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
         let issuer = st
@@ -240,7 +245,11 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
             "the token is for another tier",
         ));
     }
-    let cfg_year = svc.config().year;
+    // the issuing year, or the clock's when a Worker still issues with last year's keys (F31)
+    let cfg_year = svc
+        .config()
+        .issuer_year(now)
+        .max(azlin_proto::time::parts(now).0);
     if year < cfg_year - TOKEN_VALID_YEARS || year > cfg_year {
         return Err(Response::error(
             400,

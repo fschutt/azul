@@ -118,7 +118,8 @@ pub struct Config {
     /// Where the fake provider writes its state when running natively (none in a Worker).
     #[serde(default)]
     pub state_dir: Option<String>,
-    /// The issuer year used for new keys.
+    /// The issuer year set by hand (`--issuer-year`, `ISSUER_YEAR`); 0: the clock's
+    /// ([`Config::issuer_year`], AZLINSEC17 F31).
     #[serde(default = "default_year")]
     pub year: i64,
     /// The payment provider's webhook secret (`token-webhook-secret`): `x-provider-signature` is the
@@ -128,8 +129,9 @@ pub struct Config {
     pub webhook_secret: Option<String>,
 }
 
+/// No issuer year set: the clock's ([`Config::issuer_year`]).
 fn default_year() -> i64 {
-    2026
+    0
 }
 
 /// The master to mint with (§4.9 "Generations"): the newest generation of `rows` (`(gen, public
@@ -186,10 +188,30 @@ impl Config {
         self
     }
 
-    /// The issuer year at `now` (AZLINSEC17 F31).
+    /// The issuer year at `now` (AZLINSEC17 F31): `year` when set (`--issuer-year`,
+    /// `ISSUER_YEAR`), else the clock's. A Worker cannot make keys (`state_dir` none): without
+    /// keys for the clock's year it keeps issuing with the newest earlier year it holds, until the
+    /// next year's keys are pushed (`azctl token keys --year <y>`, `secrets push token-server`).
     pub fn issuer_year(&self, now: i64) -> i64 {
-        let _ = now;
-        self.year
+        if self.year > 0 {
+            return self.year;
+        }
+        let current = azlin_proto::time::parts(now).0;
+        if self.state_dir.is_some() {
+            return current;
+        }
+        let held = self
+            .issuer_keys
+            .keys()
+            .filter_map(|k| k.rsplit_once('/')?.1.parse::<i64>().ok());
+        let mut newest = None;
+        for y in held.filter(|y| *y <= current) {
+            if y == current {
+                return current;
+            }
+            newest = newest.max(Some(y));
+        }
+        newest.unwrap_or(current)
     }
 
     /// Every master this server holds, newest first: [`Config::token_masters`], else (a `token.json`
@@ -233,6 +255,8 @@ impl Config {
         };
         cfg.token_master = newest.key;
         cfg.token_masters = masters.iter().map(MasterKey::entry).collect();
+        // the clock's year unless `--issuer-year` sets one again (a token.json from before kept 2026)
+        cfg.year = default_year();
         cfg.dev = dev;
         cfg.long_lived = long_lived;
         cfg.state_dir = Some(dir.to_string_lossy().to_string());
@@ -397,7 +421,7 @@ impl<H: HttpPost> Service<H> {
             ("GET", ["v1", "pay", id]) => Ok(payments::pay_page(id)),
             ("POST", ["v1", "webhook", "provider"]) => payments::webhook(self, &req, now).await,
             ("POST", ["v1", "tokens", "issue"]) => blind::issue(self, &req, now).await,
-            ("GET", ["v1", "tokens", "keys"]) => blind::keys(self).await,
+            ("GET", ["v1", "tokens", "keys"]) => blind::keys(self, now).await,
             ("POST", ["v1", "vouchers", "redeem"]) => {
                 payments::redeem_voucher(self, &req, now).await
             }
@@ -639,23 +663,24 @@ mod tests {
             year: 0,
             webhook_secret: None,
         };
-        assert_eq!(worker.issuer_year(jan_2027 - 1), 2026);
-        assert_eq!(worker.issuer_year(jan_2027 + 10), 2026, "no keys for 2027 pushed yet");
+        let (before, after) = (jan_2027 - 10, jan_2027 + 10);
+        assert_eq!(worker.issuer_year(before), 2026);
+        assert_eq!(worker.issuer_year(after), 2026, "no 2027 keys pushed yet");
         worker.issuer_keys.insert("100GB/2027".into(), "pem".into());
-        assert_eq!(worker.issuer_year(jan_2027 + 10), 2027, "2027's keys pushed");
-        assert_eq!(worker.issuer_year(jan_2027 - 10), 2026, "not before the year starts");
+        assert_eq!(worker.issuer_year(after), 2027, "2027's keys pushed");
+        assert_eq!(worker.issuer_year(before), 2026, "not before 2027 starts");
         // the native server makes the keys of the clock's year itself
         let native = Config {
             state_dir: Some("/tmp/token".into()),
             issuer_keys: BTreeMap::new(),
             ..worker.clone()
         };
-        assert_eq!(native.issuer_year(jan_2027 + 10), 2027);
+        assert_eq!(native.issuer_year(after), 2027);
         let pinned = Config {
             year: 2030,
             ..native
         };
-        assert_eq!(pinned.issuer_year(jan_2027), 2030, "--issuer-year / ISSUER_YEAR");
+        assert_eq!(pinned.issuer_year(after), 2030, "--issuer-year, ISSUER_YEAR");
     }
 
     #[test]
