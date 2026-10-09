@@ -469,21 +469,20 @@ pub fn kind_words(kind: &str) -> &'static str {
     }
 }
 
-/// An error document as a banner: what failed, azctl's message, AzCtl's hint.
+/// An error document as a banner: what failed, azctl's message, AzCtl's hint. A stopped local
+/// environment shows the hint alone (azctl's message names the command a person would type; the
+/// light's Start does it here).
 #[must_use]
 pub fn error_banner(what: &str, f: &Failure) -> Dom {
-    vcol(
-        &format!("{} {}", look::BANNER, look::BANNER_BAD),
-        vec![
-            para(
-                format!("{}: {what}", kind_words(&f.kind)),
-                look::BANNER_TITLE,
-            ),
-            para(f.message.clone(), "overflow-wrap: anywhere;"),
-            para(crate::model::hint(&f.kind).to_string(), look::QUIET),
-        ],
-    )
-    .with_id(ids::id(ids::ERROR))
+    let mut lines = vec![para(
+        format!("{}: {what}", kind_words(&f.kind)),
+        look::BANNER_TITLE,
+    )];
+    if f.kind != "no_environment" {
+        lines.push(para(f.message.clone(), "overflow-wrap: anywhere;"));
+    }
+    lines.push(para(crate::model::hint(&f.kind).to_string(), look::QUIET));
+    vcol(&format!("{} {}", look::BANNER, look::BANNER_BAD), lines).with_id(ids::id(ids::ERROR))
 }
 
 /// A findings banner: azctl ran and found problems.

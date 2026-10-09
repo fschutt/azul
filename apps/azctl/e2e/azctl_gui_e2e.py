@@ -19,17 +19,27 @@ in a log), and the script checks that
        `node provision` is planned and Escape declines it; n1's admin token rotation (Keys) and
        `payments accept 7` (Customers, Payments) run after Confirm; `authority respond 1` is
        planned and Cancel runs nothing; `authority add` (no confirm) runs at once;
-    6. a long command (`speed`) shows its progress and Cancel kills it; `logs --follow` streams
+    6. the local environment: the status light in the sidebar says running (3 of 3 nodes) and
+       opens the Local environment page; the access keys show with the test drive's secret
+       masked, "Reveal secrets" fetches `dev keys --show-secrets` and shows it, a copy button
+       copies it (the notice names it, never the value), "Hide secrets" masks it again; "Create
+       test drive" runs `dev drive create` and the new drive is listed; "Use this environment in
+       my apps" plans `dev use-local` and runs it after Confirm (AzCtl itself on dev); Teardown
+       with "Wipe data" plans `dev down --wipe` and runs it after Confirm, the light goes to
+       stopped; Create runs `dev up --processes --nodes 3 --layout 2+1` with its progress shown
+       and the light comes back to running; no shell command shows anywhere;
+    7. a long command (`speed`) shows its progress and Cancel kills it; `logs --follow` streams
        its lines (each new event in its place in the Logs table's order) and Stop ends it;
-    7. a screenshot after each step, the dark mode at the end.
+    8. a screenshot after each step, the dark mode at the end.
 
 --real: no fake. AzCtl drives the real azctl (--azctl, else AZCTL_BIN, else the repository's
 iso/target/{release,debug}/azctl) against the LOCAL dev environment - refused unless
 `azctl --json --env dev dev status` answers (start it with `azctl dev up --processes`); the read
 pages must load without an error document (but `secrets list`, which has no repo in dev) - the
-Customers page's Payments and Authority requests tabs included -, and the self-test, a small speed
-test and the network check run. It never confirms a plan (the token master's and n1's admin
-token's rotations are planned and declined).
+Customers page's Payments and Authority requests tabs included -, the Local environment page
+shows the light running and the access keys, and the self-test, a small speed test and the
+network check run. It never confirms a plan (the token master's and n1's admin token's rotations
+and "Use this environment in my apps" are planned and declined).
 
 AzCtl must be built in the azul-apps checkout (the workspace finds azul at ../azul):
 
@@ -283,6 +293,109 @@ def confirm_numbers_the_steps(app, window, steps):
                       "face: %s" % (steps, said))
 
 
+def fleet_status(log_path):
+    """The `status` calls the fake got (not the light's `dev status --quick`)."""
+    return [c for c in calls(log_path) if "status" in c and "dev" not in c]
+
+
+MASK = "********"
+# The test drive's secret in the fixtures (dev-keys-shown.json): it shows only once revealed.
+SECRET = "kD9vS3cr3t-7f3a-Wq2eRty"
+
+
+def light_says(app, word):
+    """Whether the status light's last marker is `word` (`running`, `stopped`, ...)."""
+    return (app.last("AZCTL_LOCAL") or "").startswith(word)
+
+
+def no_shell_command(app):
+    """No text of the window asks the operator to type a command."""
+    texts = " ".join(t for t in app.texts() if t)
+    for needle in ("azctl dev", "`azctl", "cargo build"):
+        if needle in texts:
+            raise Failure("the window shows a shell command (%r)" % needle)
+
+
+def local_environment(app, fake_log, out):
+    """The status light, the Local environment page, keys masked and revealed, a test drive,
+    use local everywhere, teardown with its data, create."""
+    app.until("the light running", lambda: light_says(app, "running"))
+    must_show(app, "Local environment: running (3 of 3 nodes)", "Use local everywhere")
+    shown = len(app.printed("AZCTL_PAGE", re_escape("local")))
+    app.click(selector=P + "local-light")
+    app.until("the light opens the Local environment page",
+              lambda: len(app.printed("AZCTL_PAGE", re_escape("local"))) > shown)
+    for m in ("LOADED dev-keys", "LOADED dev-logs"):
+        app.until("%s on local" % m, lambda m=m: count(app, m, "local") > 0)
+    app.frame(2)
+    must_show(app, "http://127.0.0.1:8081", "http://127.0.0.1:9000", "n1 directly",
+              "AZKQ4F2RZ7TQ", MASK, "leader for term 3", "the token server")
+    if app.shows(SECRET):
+        raise Failure("the test drive's secret shows before Reveal")
+    no_shell_command(app)
+    app.screenshot(os.path.join(out, "15b-local.png"))
+
+    revealed = len(called(fake_log, "dev", "keys", "--show-secrets"))
+    app.click(selector=P + "local-reveal")
+    app.until("dev keys --show-secrets",
+              lambda: len(called(fake_log, "dev", "keys", "--show-secrets")) > revealed)
+    app.until("the secret shown", lambda: app.shows(SECRET))
+    app.click(selector=P + "copy-d-7f3a-secret-key")
+    app.until("the copy", lambda: app.last("AZCTL_COPIED") == "d_7f3a Secret key")
+    if SECRET in " ".join(app.printed("AZCTL_NOTICE", r".*")):
+        raise Failure("the notice names the secret's value")
+    app.screenshot(os.path.join(out, "15c-local-revealed.png"))
+    app.click(selector=P + "local-reveal")
+    app.until("the secret masked again", lambda: not app.shows(SECRET))
+    app.log("local: keys masked, revealed, copied, masked again")
+
+    done_after(app, "dev drive create", lambda: app.click(selector=P + "drive-create"))
+    made = called(fake_log, "dev", "drive", "create")
+    if not made or "100GB" not in made[-1] or "Test drive" not in made[-1]:
+        raise Failure("Create test drive did not run `dev drive create --tier 100GB --name "
+                      "\"Test drive\"`: %s" % made)
+    app.until("the new test drive", lambda: app.shows("d_9c41"))
+    app.log("local: test drive d_9c41 created")
+
+    window = next_plan_window(app, "dev use-local",
+                              lambda: app.click(selector=P + "local-page-everywhere"))
+    app.screenshot(os.path.join(out, "15d-plan-use-local.png"))
+    if called(fake_log, "dev", "use-local", "--yes"):
+        raise Failure("`dev use-local --yes` ran before the Confirm")
+    done_after(app, "dev use-local", lambda: app.click_exact("Confirm", window=window))
+    if not called(fake_log, "dev", "use-local", "--yes"):
+        raise Failure("Confirm did not run `dev use-local --yes`")
+    app.until("AzCtl itself on dev", lambda: app.last("AZCTL_EVERYWHERE") == "on")
+    app.until("the light offers the way back", lambda: app.shows("Back to default"))
+    app.log("local: the apps use the local environment, AzCtl too")
+
+    app.click(selector=P + "local-wipe")
+    window = next_plan_window(app, "dev down", lambda: app.click(selector=P + "local-teardown"))
+    confirm_numbers_the_steps(app, window, plan_steps("dev-down-wipe"))
+    app.screenshot(os.path.join(out, "15e-plan-teardown.png"))
+    done_after(app, "dev down", lambda: app.click_exact("Confirm", window=window))
+    if not called(fake_log, "dev", "down", "--wipe", "--yes"):
+        raise Failure("Confirm did not run `dev down --wipe --yes`")
+    app.until("the light stopped", lambda: light_says(app, "stopped"))
+    must_show(app, "Local environment: stopped", "Start the local environment to see")
+    no_shell_command(app)
+    app.screenshot(os.path.join(out, "15f-local-stopped.png"))
+
+    app.click(selector=P + "local-create")
+    app.until("the start", lambda: run_id(app, " dev up ") is not None)
+    app.until("the light starting", lambda: light_says(app, "starting"))
+    app.until("its progress", lambda: app.has_id("__azctl_progress"))
+    app.frame(2)
+    app.screenshot(os.path.join(out, "15g-local-starting.png"))
+    app.until("started", lambda: app.last("AZCTL_ACTION") == "dev up done")
+    up = called(fake_log, "dev", "up", "--processes")
+    if not up or not all(x in up[-1] for x in ("--nodes", "3", "--layout", "2+1")):
+        raise Failure("Create did not run `dev up --processes --nodes 3 --layout 2+1`: %s" % up)
+    app.until("the light running again", lambda: light_says(app, "running"))
+    app.screenshot(os.path.join(out, "15h-local-running.png"))
+    app.log("local: torn down with its data, created again")
+
+
 def fake_body(args, logs, out):
     binary = find_app(args.bin)
     data_dir = os.path.join(logs, "data")
@@ -307,10 +420,10 @@ def fake_body(args, logs, out):
         app.until("the live figures", lambda: count(app, "LOADED live:b1", "overview") > 0)
         app.frame(2)
         must_show(app, "Live figures", "4211")
-        n = len(called(fake_log, "status"))
+        n = len(fleet_status(fake_log))
         app.click(selector=P + "refresh")
-        app.until("the refetch", lambda: len(called(fake_log, "status")) > n)
-        app.log("refresh fetched again (%d status calls)" % len(called(fake_log, "status")))
+        app.until("the refetch", lambda: len(fleet_status(fake_log)) > n)
+        app.log("refresh fetched again (%d status calls)" % len(fleet_status(fake_log)))
 
         # ---- 2. every page renders its documents ----
         page(app, "connections", "LOADED connections")
@@ -471,6 +584,9 @@ def fake_body(args, logs, out):
         must_show(app, "libsql://127.0.0.1:8080?tls=0", FAKE)
         app.screenshot(os.path.join(out, "15-settings.png"))
 
+        # ---- 5c. the local environment ----
+        local_environment(app, fake_log, out)
+
         # ---- 6. a long command's Cancel; follow and Stop ----
         page(app, "network")
         app.click(selector=P + "speed-run")
@@ -558,6 +674,18 @@ def real_body(args, logs, out):
         app.until("the authority requests",
                   lambda: count(app, "LOADED authority", "customers") > 0)
         app.screenshot(os.path.join(out, "r-customers-legal.png"))
+        # the Local environment page: the light, the keys; "use local" planned and declined
+        app.until("the light running", lambda: light_says(app, "running"))
+        app.click(selector=P + "local-light")
+        app.until("the local keys", lambda: count(app, "LOADED dev-keys", "local") > 0)
+        app.frame(2)
+        must_show(app, "Local environment: running", "S3 endpoint")
+        app.screenshot(os.path.join(out, "r-local.png"))
+        window = next_plan_window(app, "dev use-local",
+                                  lambda: app.click(selector=P + "local-page-everywhere"))
+        app.click_exact("Cancel", window=window)
+        app.until("the decline of use-local",
+                  lambda: app.last("AZCTL_DECLINED") == "dev use-local")
         errors = [e for e in app.printed("AZCTL_ERROR") if e != "keys not_configured"]
         if errors:
             raise Failure("error documents on the read pages: %s" % errors)
