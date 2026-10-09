@@ -741,6 +741,17 @@ pub async fn redeem_code<H: HttpPost>(
     )))
 }
 
+/// The days a voucher adds on a tier of `cents_month`: its months, and its value pro rata
+/// (AZLINSEC17 F29). 0: worth less than a day there - refused, and not consumed.
+pub fn voucher_days(months: i64, value_cents: i64, cents_month: i64) -> i64 {
+    let worth = if value_cents > 0 {
+        value_cents / cents_month
+    } else {
+        0
+    };
+    30 * (months + worth)
+}
+
 /// `POST /v1/vouchers/redeem {"code"}` (Bearer drive_token for an existing drive, or none for a new one).
 pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
     let body = req.json();
@@ -826,6 +837,29 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{post, ready, service};
+
+    #[test]
+    fn a_value_voucher_adds_its_worth_in_days_on_every_tier() {
+        for t in tiers::TIERS.iter() {
+            let days = voucher_days(0, 1000, t.cents_month);
+            assert!(days > 0, "{}: EUR 10 adds nothing", t.id);
+            assert!(days * t.cents_month <= 1000 * 30, "{}: more than it is worth", t.id);
+        }
+        assert_eq!(voucher_days(0, 1000, 1999), 15, "EUR 10 on 6 TB");
+        assert_eq!(voucher_days(0, 1000, 3499), 8, "EUR 10 on 12 TB");
+        assert_eq!(voucher_days(1, 0, 1999), 30, "a month voucher");
+        assert_eq!(voucher_days(0, 1, 3499), 0, "worth less than a day");
+    }
+
+    #[test]
+    fn a_voucher_for_a_drive_is_looked_at_only_with_that_drive_s_token() {
+        let svc = service(false);
+        let body = json!({"code": voucher::generate(), "drive_id": "d_x"}).to_string();
+        let r = ready(svc.handle(post("/v1/vouchers/redeem", &body), 1_791_255_600));
+        let why = String::from_utf8_lossy(&r.body);
+        assert_eq!(r.status, 401, "no drive token, so the voucher stays as it is: {why}");
+    }
 
     #[test]
     fn a_first_reversal_stays_open_and_a_repeat_on_the_mandate_stops_it() {
