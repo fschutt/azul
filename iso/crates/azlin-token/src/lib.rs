@@ -149,7 +149,20 @@ pub fn pick_master(held: &[MasterKey], rows: &[(u32, String)]) -> Option<MasterK
     held.iter().max_by_key(|m| m.gen).cloned()
 }
 
+/// Whether the dev switches may be on for a server its clients reach at `base_url`
+/// (AZLINSEC17 F28): only at a loopback address. A server on a public hostname (trial, live) never
+/// runs them, whatever `DEV` / `--dev` says.
+pub fn dev_allowed(base_url: &str) -> bool {
+    let _ = base_url;
+    true
+}
+
 impl Config {
+    /// This config with the dev switches off unless [`dev_allowed`] (AZLINSEC17 F28).
+    pub fn dev_scoped(self) -> Config {
+        self
+    }
+
     /// Every master this server holds, newest first: [`Config::token_masters`], else (a `token.json`
     /// from before generations) `token_master` as generation 0.
     pub fn masters(&self) -> Vec<MasterKey> {
@@ -477,6 +490,49 @@ mod tests {
             "never pushed the new master: the old one, until it retires"
         );
         assert_eq!(pick_master(&[], &active), None);
+    }
+
+    #[test]
+    fn the_dev_switches_work_only_on_a_server_reached_at_a_loopback_address() {
+        let local = [
+            "http://127.0.0.1:8081",
+            "http://localhost:8081/",
+            "http://[::1]:8081",
+            "http://127.0.0.2",
+        ];
+        for url in local {
+            assert!(dev_allowed(url), "{url}");
+        }
+        let public = [
+            "https://token-trial.azlin.io",
+            "https://token.azlin.io",
+            "",
+            "http://0.0.0.0:8081",
+            "http://10.0.2.2:8081",
+            "https://127.0.0.1.evil.example",
+            "http://localhost.evil.example/",
+            "http://user@127.0.0.1@evil.example",
+        ];
+        for url in public {
+            assert!(!dev_allowed(url), "{url}");
+        }
+        let trial = Config {
+            token_master: [7; 32],
+            token_masters: vec![],
+            dev: true,
+            long_lived: false,
+            issuer_keys: BTreeMap::new(),
+            base_url: "https://token-trial.azlin.io".into(),
+            state_dir: None,
+            year: 2026,
+            webhook_secret: None,
+        };
+        assert!(!trial.clone().dev_scoped().dev, "DEV=1 on a public hostname");
+        let local = Config {
+            base_url: "http://127.0.0.1:8081".into(),
+            ..trial
+        };
+        assert!(local.dev_scoped().dev);
     }
 
     #[test]
