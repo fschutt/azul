@@ -375,3 +375,20 @@ fn the_token_worker_gets_what_it_mints_node_tokens_with() {
         .collect();
     assert!(keys.contains(&"turso_api_token"));
 }
+
+#[test]
+fn a_local_jwt_seed_counts_only_for_a_local_sqld() {
+    assert!(fleet::local_sqld(Some("libsql://127.0.0.1:8080?tls=0")));
+    assert!(fleet::local_sqld(Some("http://localhost:8080")));
+    assert!(
+        fleet::local_sqld(Some("libsql://10.0.2.2:8080?tls=0")),
+        "the VMs' host"
+    );
+    assert!(!fleet::local_sqld(Some(
+        "libsql://azlin-trial-azlin.aws-eu-west-1.turso.io"
+    )));
+    assert!(!fleet::local_sqld(Some(
+        "https://azlin-trial-azlin.turso.io"
+    )));
+    assert!(!fleet::local_sqld(None));
+}

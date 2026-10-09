@@ -256,6 +256,12 @@ pub fn node_token_source(has_platform: bool, has_seed: bool) -> Result<TokenSour
     }
 }
 
+/// Whether `url` is a local sqld (the dev environment, the local stack): only there does the
+/// environment's JWT seed mint tokens anyone accepts. Turso Cloud accepts only its own.
+pub fn local_sqld(url: Option<&str>) -> bool {
+    todo!("local_sqld({url:?})")
+}
+
 /// A node token from Turso's Platform API, `days` long.
 pub async fn mint_node_token(p: &azlin_token::upkeep::TursoPlatform) -> anyhow::Result<String> {
     let http = azinit::util::http::Reqwest::new(std::time::Duration::from_secs(30));
