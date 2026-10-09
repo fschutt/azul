@@ -890,6 +890,31 @@ mod tests {
     use crate::tests::{post, ready, service};
 
     #[test]
+    fn a_checkout_under_a_stopped_mandate_is_declined_and_gets_no_drive() {
+        let (_, public) = claim::generate();
+        let checkout: crate::tests::Row = vec![
+            ("id", json!("ck_1")),
+            ("status", json!("pending")),
+            ("tier", json!("100GB")),
+            ("amount_cents", json!(99)),
+            ("mandate_ref", json!("MD1")),
+            ("claim_key", json!(azlin_proto::b64(&public))),
+        ];
+        let stopped: crate::tests::Row = vec![("stopped", json!(1))];
+        let (svc, seen) = crate::tests::scripted(vec![
+            ("from checkouts where id", vec![checkout]),
+            ("pe.action = ?", vec![stopped]),
+        ]);
+        let r = ready(approve(&svc, "ck_1", 1_791_255_600));
+        let seen = seen.lock().unwrap().clone();
+        assert!(r.is_err(), "{seen:#?}");
+        let sealed = seen.iter().any(|s| s.contains("signup_handoff"));
+        assert!(!sealed, "no drive is sealed for it: {seen:#?}");
+        let declined = seen.iter().any(|s| s.contains("status = 'declined'"));
+        assert!(declined, "{seen:#?}");
+    }
+
+    #[test]
     fn a_value_voucher_adds_its_worth_in_days_on_every_tier() {
         for t in tiers::TIERS.iter() {
             let days = voucher_days(0, 1000, t.cents_month);

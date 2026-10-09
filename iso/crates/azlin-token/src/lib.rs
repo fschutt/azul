@@ -255,7 +255,7 @@ impl Config {
         };
         cfg.token_master = newest.key;
         cfg.token_masters = masters.iter().map(MasterKey::entry).collect();
-        // the clock's year unless `--issuer-year` sets one again (a token.json from before kept 2026)
+        // the clock's year unless `--issuer-year` sets one again (an older token.json kept 2026)
         cfg.year = default_year();
         cfg.dev = dev;
         cfg.long_lived = long_lived;
@@ -536,6 +536,90 @@ mod tests {
             std::task::Poll::Ready(v) => v,
             std::task::Poll::Pending => panic!("the future waited"),
         }
+    }
+
+    /// One row of a [`Scripted`] answer: `(column, value)`.
+    pub(crate) type Row = Vec<(&'static str, Value)>;
+
+    /// A database that answers from a script: a statement whose SQL contains a needle gets that
+    /// needle's rows (the first that matches); every other statement succeeds, touching one row.
+    /// Every statement it was sent is noted in `seen`.
+    pub(crate) struct Scripted {
+        pub answers: Vec<(&'static str, Vec<Row>)>,
+        pub seen: std::sync::Arc<Mutex<Vec<String>>>,
+    }
+
+    fn typed(v: &Value) -> Value {
+        match v {
+            Value::Null => json!({"type": "null"}),
+            Value::Number(n) => json!({"type": "integer", "value": n.to_string()}),
+            Value::String(t) => json!({"type": "text", "value": t}),
+            other => json!({"type": "text", "value": other.to_string()}),
+        }
+    }
+
+    impl Scripted {
+        fn result(&self, sql: &str) -> Value {
+            self.seen.lock().unwrap().push(sql.to_string());
+            let found = self.answers.iter().find(|(needle, _)| sql.contains(needle));
+            let Some((_, rows)) = found else {
+                return json!({"cols": [], "rows": [], "affected_row_count": 1});
+            };
+            let cols: Vec<Value> = match rows.first() {
+                Some(r) => r.iter().map(|(c, _)| json!({ "name": c })).collect(),
+                None => vec![],
+            };
+            let rows: Vec<Value> = rows
+                .iter()
+                .map(|r| Value::Array(r.iter().map(|(_, v)| typed(v)).collect()))
+                .collect();
+            json!({"cols": cols, "rows": rows, "affected_row_count": 0})
+        }
+    }
+
+    impl HttpPost for Scripted {
+        fn post_json<'a>(&'a self, _: &'a str, _: Option<&'a str>, body: Vec<u8>) -> Reply<'a> {
+            let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let mut results = Vec::new();
+            for r in v["requests"].as_array().cloned().unwrap_or_default() {
+                let response = match r["type"].as_str() {
+                    Some("execute") => {
+                        let result = self.result(r["stmt"]["sql"].as_str().unwrap_or(""));
+                        json!({"type": "execute", "result": result})
+                    }
+                    Some("batch") => {
+                        let steps = r["batch"]["steps"].as_array().cloned().unwrap_or_default();
+                        let n = steps.len();
+                        let mut out: Vec<Value> = steps
+                            .iter()
+                            .map(|s| self.result(s["stmt"]["sql"].as_str().unwrap_or("")))
+                            .collect();
+                        out[n - 1] = Value::Null;
+                        let errors = vec![Value::Null; n];
+                        let result = json!({"step_results": out, "step_errors": errors});
+                        json!({"type": "batch", "result": result})
+                    }
+                    _ => json!({"type": "close"}),
+                };
+                results.push(json!({"type": "ok", "response": response}));
+            }
+            let body = serde_json::to_vec(&json!({ "results": results })).unwrap();
+            Box::pin(async move { Ok((200, body)) })
+        }
+    }
+
+    /// A server on a [`Scripted`] database, and what it was sent.
+    pub(crate) fn scripted(
+        answers: Vec<(&'static str, Vec<Row>)>,
+    ) -> (Service<Scripted>, std::sync::Arc<Mutex<Vec<String>>>) {
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let db = Scripted {
+            answers,
+            seen: seen.clone(),
+        };
+        let cfg = service(false).config();
+        let svc = Service::new(Client::new(db, "http://127.0.0.1:1", None), cfg);
+        (svc, seen)
     }
 
     /// A server without a database, its dev switches as `dev` says (at a loopback address).
