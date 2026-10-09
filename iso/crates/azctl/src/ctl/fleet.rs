@@ -800,6 +800,9 @@ pub async fn bucket_move(
     ctl.node_config_set(&knob, &format!("{}:{}", src.id, now()))
         .await?;
     ctl.bucket_change(bucket, |b| b.block_id = dst.id).await?;
+    // and the drive's own note of it (AZLINSEC17 F30; the token server reads the bucket row's)
+    let drive = "update drives set block_id = ? where bucket = ?";
+    ctl.client.execute(drive, args![dst.id, bucket]).await?;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let dc = S3Client::new(
         &dst.endpoint,

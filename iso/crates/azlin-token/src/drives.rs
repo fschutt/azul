@@ -38,7 +38,7 @@ pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive
     let r = svc
         .db
         .query(
-            "select * from drives where id = ? and deleted_at is null",
+            "select d.*, b.block_id as bucket_block_id from drives d left join buckets b on b.name = d.bucket where d.id = ? and d.deleted_at is null",
             args![id],
         )
         .await
@@ -49,7 +49,10 @@ pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive
     Ok(Drive {
         id: row.str("id"),
         bucket: row.str("bucket"),
-        block_id: row.i64("block_id"),
+        // the bucket row's block (AZLINSEC17 F30): `bucket move` switches that one
+        block_id: row
+            .opt_i64("bucket_block_id")
+            .unwrap_or_else(|| row.i64("block_id")),
         tier: row.str("tier"),
         quota_bytes: row.i64("quota_bytes"),
         status: row.str("status"),
