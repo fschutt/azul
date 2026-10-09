@@ -390,6 +390,24 @@ pub async fn resolve_server(
     }
 }
 
+/// The IPv4 gateway of a dedicated server's main IP from Robot's `GET /ip/{ip}` (`gateway`, else
+/// the first address of its `mask`'s network): the subnet is a /26, /27 or smaller, so the old
+/// guess (the /26's first address) could point at nobody.
+pub fn gateway_from(doc: &Value, ip: &str) -> String {
+    todo!("gateway_from({doc}, {ip})")
+}
+
+/// A provisioned node's network: a Robot server's static /32 (and /64) with Robot's gateway on-link;
+/// a Cloud server takes DHCP (its gateway is 172.31.1.1, given by DHCP).
+pub fn node_net(
+    server: &Server,
+    ip: &str,
+    ipv6: Option<&str>,
+    gateway: &str,
+) -> azlin_proto::node_toml::Net {
+    todo!("node_net({server}, {ip}, {ipv6:?}, {gateway})")
+}
+
 /// Hetzner's static /32 setup for the node's primary interface.
 pub fn hetzner_net(ip: &str, ipv6: Option<&str>) -> azlin_proto::node_toml::Net {
     azlin_proto::node_toml::Net {

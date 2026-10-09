@@ -392,3 +392,38 @@ fn a_local_jwt_seed_counts_only_for_a_local_sqld() {
     )));
     assert!(!fleet::local_sqld(None));
 }
+
+// ---- the node's network ------------------------------------------------------------------------------
+
+#[test]
+fn the_gateway_is_robots_for_the_main_ip_not_a_guess() {
+    let doc = serde_json::json!({"ip": {"ip": "123.123.123.123", "gateway": "123.123.123.97",
+        "mask": 27, "broadcast": "123.123.123.127", "server_number": 321}});
+    assert_eq!(
+        fleet::gateway_from(&doc, "123.123.123.123"),
+        "123.123.123.97"
+    );
+    let mask_only = serde_json::json!({"ip": {"mask": 27}});
+    assert_eq!(
+        fleet::gateway_from(&mask_only, "123.123.123.123"),
+        "123.123.123.97"
+    );
+    let mask_29 = serde_json::json!({"ip": {"mask": 29}});
+    assert_eq!(fleet::gateway_from(&mask_29, "10.0.0.13"), "10.0.0.9");
+    assert_eq!(
+        fleet::gateway_from(&serde_json::Value::Null, "123.123.123.123"),
+        "123.123.123.65",
+        "no answer: the /26 guess as before"
+    );
+}
+
+#[test]
+fn a_robot_node_gets_a_static_32_and_a_cloud_node_dhcp() {
+    let n = fleet::node_net(&robot(), "203.0.113.12", Some("2001:db8::2"), "203.0.113.1");
+    assert!(!n.dhcp);
+    assert_eq!(n.addr, vec!["203.0.113.12/32", "2001:db8::2/64"]);
+    assert_eq!(n.gateway4.as_deref(), Some("203.0.113.1"));
+    assert_eq!(n.gateway6.as_deref(), Some("fe80::1"));
+    let c = fleet::node_net(&cloud(), "203.0.113.50", None, "ignored");
+    assert!(c.dhcp && c.addr.is_empty() && c.gateway4.is_none());
+}
