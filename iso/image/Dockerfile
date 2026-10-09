@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential bc bison flex libelf-dev libssl-dev cpio zstd xz-utils \
     gcc-aarch64-linux-gnu xorriso mtools dosfstools xfsprogs gdisk \
     ca-certificates curl git python3 pkg-config \
-    nasm \
+    nasm clang lld llvm \
     && rm -rf /var/lib/apt/lists/*
 
 # The input cache is mounted at /root/.cache/azlin/build; the repo at /work/iso.
