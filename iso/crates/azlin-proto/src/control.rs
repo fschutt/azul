@@ -400,7 +400,16 @@ pub struct ControlSnapshot {
     pub sigs: std::collections::BTreeMap<String, crate::rowsig::RowSig>,
 }
 
+/// The bucket of a drive: the token server names a drive `d_<x>` and its bucket `d-<x>`.
+pub fn drive_bucket(drive: &str) -> Option<String> {
+    drive.strip_prefix("d_").map(|rest| format!("d-{rest}"))
+}
+
 impl ControlSnapshot {
+    /// Keeps the revocations of drives whose bucket this block holds (its own and the old copies of
+    /// moved ones): a node caches no other drive's (AZLINSEC17 F19).
+    pub fn scope_revocations(&mut self) {}
+
     pub fn bucket(&self, name: &str) -> Option<&Bucket> {
         self.buckets.iter().find(|b| b.name == name)
     }
@@ -481,6 +490,48 @@ mod tests {
             site: None,
             target: None,
         }
+    }
+
+    fn bucket(name: &str) -> Bucket {
+        Bucket {
+            name: name.into(),
+            block_id: 1,
+            quota_bytes: 1,
+            read_only: false,
+            canary: false,
+            created_at: 0,
+            deleted_at: None,
+            retention_days: 14,
+            lockdown_until: None,
+        }
+    }
+
+    fn revocation(drive: &str) -> Revocation {
+        Revocation {
+            drive: drive.into(),
+            member: None,
+            not_before: 5,
+            created_at: 5,
+        }
+    }
+
+    #[test]
+    fn a_node_keeps_only_the_revocations_of_drives_on_its_block() {
+        assert_eq!(drive_bucket("d_abc").as_deref(), Some("d-abc"));
+        assert_eq!(drive_bucket("ctl"), None);
+        let mut snap = ControlSnapshot {
+            buckets: vec![bucket("d-here"), bucket("d-moved")],
+            moved_away: vec!["d-moved".into()],
+            revocations: vec![
+                revocation("d_here"),
+                revocation("d_elsewhere"),
+                revocation("d_moved"),
+            ],
+            ..Default::default()
+        };
+        snap.scope_revocations();
+        let kept: Vec<&str> = snap.revocations.iter().map(|r| r.drive.as_str()).collect();
+        assert_eq!(kept, vec!["d_here", "d_moved"]);
     }
 
     #[test]
