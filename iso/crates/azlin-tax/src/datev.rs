@@ -97,21 +97,165 @@ pub fn batch(
     to: Day,
     created_unix: i64,
 ) -> Result<String, String> {
-    let _ = (entries, s, from, to, created_unix, Kind::Sale, Scheme::Oss);
-    let _ = (country::oss_code, money::euros_comma(0));
-    Ok(String::new())
+    if from > to {
+        return Err(format!("the batch runs backwards: {from} to {to}"));
+    }
+    let start = s.fiscal_year_start_month.clamp(1, 12);
+    let year = fiscal_year(from, start);
+    if fiscal_year(to, start) != year {
+        return Err(format!("{from} to {to} spans two fiscal years"));
+    }
+    let fiscal_start = Day::from_ymd(year, start, 1);
+    let mut lines = vec![header(s, fiscal_start, from, to, created_unix)];
+    lines.push(COLUMNS.join(";"));
+    for e in entries.iter().filter(|e| from <= e.day && e.day <= to) {
+        lines.push(row(e, s));
+    }
+    let mut text = lines.join("\r\n");
+    text.push_str("\r\n");
+    Ok(text)
+}
+
+/// The calendar year the fiscal year of `day` starts in.
+fn fiscal_year(day: Day, start_month: u32) -> i64 {
+    let (year, month, _) = day.ymd();
+    if month >= start_month {
+        year
+    } else {
+        year - 1
+    }
+}
+
+/// `YYYYMMDD`.
+fn ymd8(day: Day) -> String {
+    let (y, m, d) = day.ymd();
+    format!("{y:04}{m:02}{d:02}")
+}
+
+/// A text field: quoted, quotes doubled.
+fn quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+/// Line 1 (31 fields).
+fn header(s: &DatevSettings, fiscal_start: Day, from: Day, to: Day, created: i64) -> String {
+    let secs = created.rem_euclid(86_400);
+    let (h, m, sec) = (secs / 3600, secs / 60 % 60, secs % 60);
+    let stamp = format!("{}{h:02}{m:02}{sec:02}000", ymd8(Day::from_unix(created)));
+    let label: String = s.label.chars().take(30).collect();
+    let fields = [
+        quote("EXTF"),
+        "700".into(),
+        "21".into(),
+        quote("Buchungsstapel"),
+        "13".into(),
+        stamp,
+        String::new(),
+        quote("RE"),
+        quote(""),
+        quote(""),
+        s.berater.clone(),
+        s.mandant.clone(),
+        ymd8(fiscal_start),
+        s.account_length.to_string(),
+        ymd8(from),
+        ymd8(to),
+        quote(&label),
+        quote(""),
+        "1".into(),
+        "0".into(),
+        "0".into(),
+        quote("EUR"),
+        String::new(),
+        quote(""),
+        String::new(),
+        String::new(),
+        quote(&s.skr),
+        String::new(),
+        String::new(),
+        quote(""),
+        quote(""),
+    ];
+    fields.join(";")
+}
+
+/// One booking line (125 fields).
+fn row(e: &Entry, s: &DatevSettings) -> String {
+    let mut f = vec![String::new(); COLUMNS.len()];
+    f[0] = money::euros_comma(e.gross);
+    f[1] = quote(if e.gross < 0 { "H" } else { "S" });
+    f[2] = quote("EUR");
+    f[6] = clearing_account(e, s);
+    f[7] = match e.scheme {
+        Scheme::Domestic => s.revenue_domestic.clone(),
+        Scheme::Oss => s.revenue_oss.clone(),
+        Scheme::NonEu => s.revenue_non_eu.clone(),
+        Scheme::ReverseCharge => s.revenue_reverse_charge.clone(),
+    };
+    f[8] = quote(if e.scheme == Scheme::Oss { &s.bu_oss } else { "" });
+    let (_, month, day) = e.day.ymd();
+    f[9] = format!("{day:02}{month:02}");
+    f[10] = quote(&beleg1(&e.checkout_id));
+    f[13] = quote(&booking_text(e));
+    match e.scheme {
+        Scheme::Oss => {
+            f[39] = quote(&country::oss_code(e.country));
+            f[40] = money::rate_text_comma(e.rate_permille);
+        }
+        Scheme::ReverseCharge => f[39] = quote(e.vat_id.as_deref().unwrap_or_default()),
+        Scheme::Domestic | Scheme::NonEu => {}
+    }
+    f.join(";")
+}
+
+/// The provider's (or method's) clearing account, else the default.
+fn clearing_account(e: &Entry, s: &DatevSettings) -> String {
+    let names = [e.provider.as_deref(), e.method.as_deref()];
+    s.clearing_by_provider
+        .iter()
+        .find(|(name, _)| names.contains(&Some(name.as_str())))
+        .map(|(_, account)| account.clone())
+        .unwrap_or_else(|| s.clearing_account.clone())
+}
+
+/// `Azlin Storage 1TB, 12 months FR J42`, `Storno ...` for a reversal; at most 60 characters.
+fn booking_text(e: &Entry) -> String {
+    let storno = if e.kind == Kind::Reversal { "Storno " } else { "" };
+    let text = format!("{storno}{} {} J{}", e.service, e.country, e.seq);
+    text.replace(['\r', '\n', '\t'], " ")
+        .chars()
+        .take(60)
+        .collect()
 }
 
 /// `text` in Windows-1252 (DATEV's default character set); what it can't hold becomes `?`.
 #[must_use]
 pub fn cp1252(text: &str) -> Vec<u8> {
-    text.bytes().collect()
+    text.chars()
+        .map(|c| match u32::from(c) {
+            0..=0x7f | 0xa0..=0xff => u32::from(c) as u8,
+            _ => CP1252_80_9F
+                .iter()
+                .position(|h| *h == c)
+                .map_or(b'?', |i| 0x80 + i as u8),
+        })
+        .collect()
 }
+
+/// Windows-1252's 0x80 ..= 0x9F; U+FFFF marks the five unassigned bytes.
+const CP1252_80_9F: [char; 32] = [
+    '\u{20ac}', '\u{ffff}', '\u{201a}', '\u{0192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{02c6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{ffff}', '\u{017d}', '\u{ffff}',
+    '\u{ffff}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{02dc}', '\u{2122}', '\u{0161}', '\u{203a}', '\u{0153}', '\u{ffff}', '\u{017e}', '\u{0178}',
+];
 
 /// Belegfeld 1: only `A-Z a-z 0-9 $ & % * + - /`, at most 36 (the last 36).
 #[must_use]
 pub fn beleg1(id: &str) -> String {
-    id.to_string()
+    let allowed = |c: &char| c.is_ascii_alphanumeric() || "$&%*+-/".contains(*c);
+    let kept: Vec<char> = id.chars().filter(allowed).collect();
+    kept[kept.len().saturating_sub(36)..].iter().collect()
 }
 
 /// The 125 column headings of format version 13 (line 2), verbatim from DATEV's sample files.

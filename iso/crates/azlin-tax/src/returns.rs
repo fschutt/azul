@@ -5,6 +5,8 @@
 //! method, § 63 (3) Nr. 1 UStDV; TAX-PLAN.md §5), not from the sum of the single splits; each line
 //! also carries the booked VAT so the difference is visible.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use crate::booking;
@@ -48,20 +50,63 @@ pub fn ustva(
     input_vat: Cents,
     special_prepayment: Cents,
 ) -> Ustva {
-    let _ = (entries, money::whole_euros(0));
+    let (from, to) = (period.first_day(), period.last_day());
+    let mine: Vec<&Entry> = entries.iter().filter(|e| within(e, from, to)).collect();
+    // gross per German rate, and per member state / country and rate for Kz 45 (gross method)
+    let mut domestic: BTreeMap<u32, Cents> = BTreeMap::new();
+    let mut not_taxable: BTreeMap<(Country, u32), Cents> = BTreeMap::new();
+    let (mut kz21_net, mut booked) = (0, 0);
+    for e in &mine {
+        match e.scheme {
+            Scheme::Domestic => {
+                *domestic.entry(e.rate_permille).or_default() += e.gross;
+                booked += e.vat;
+            }
+            Scheme::Oss | Scheme::NonEu => {
+                let key = (e.country, e.rate_permille);
+                *not_taxable.entry(key).or_default() += e.gross;
+            }
+            Scheme::ReverseCharge => kz21_net += e.net,
+        }
+    }
+    let kz81_gross = domestic.get(&KZ81_RATE).copied().unwrap_or(0);
+    let kz81_net = money::split_gross(kz81_gross, KZ81_RATE).net;
+    let kz81_euros = money::whole_euros(kz81_net);
+    // the form computes 19 % of the whole euros, in cents
+    let kz81_tax = money::div_round(i128::from(kz81_euros) * 100 * 190, 1000) as Cents;
+    let other_rates: Vec<(u32, Cents, Cents)> = domestic
+        .iter()
+        .filter(|(rate, _)| **rate != KZ81_RATE)
+        .map(|(rate, gross)| {
+            let s = money::split_gross(*gross, *rate);
+            (*rate, s.net, s.vat)
+        })
+        .collect();
+    let other_tax: Cents = other_rates.iter().map(|o| o.2).sum();
+    let kz45_net: Cents = not_taxable
+        .iter()
+        .map(|((_, rate), gross)| money::split_gross(*gross, *rate).net)
+        .sum();
     Ustva {
         period,
-        kz81_euros: 0,
-        kz81_tax_cents: 0,
-        other_rates: Vec::new(),
-        kz45_euros: 0,
-        kz21_euros: 0,
+        kz81_euros,
+        kz81_tax_cents: kz81_tax,
+        other_rates,
+        kz45_euros: money::whole_euros(kz45_net),
+        kz21_euros: money::whole_euros(kz21_net),
         kz66_cents: input_vat,
         kz39_cents: special_prepayment,
-        kz83_cents: 0,
-        booked_vat_cents: 0,
-        entries: 0,
+        kz83_cents: kz81_tax + other_tax - input_vat - special_prepayment,
+        booked_vat_cents: booked,
+        entries: mine.len(),
     }
+}
+
+/// The rate of Kz 81 (19 %).
+const KZ81_RATE: u32 = 190;
+
+fn within(e: &Entry, from: Day, to: Day) -> bool {
+    from <= e.day && e.day <= to
 }
 
 /// One line of the OSS return's Part 2: a member state and a rate.
@@ -121,14 +166,88 @@ pub struct Declared {
 /// The OSS return of `quarter` from `entries` and what was declared before.
 #[must_use]
 pub fn oss(entries: &[Entry], quarter: Quarter, declared: &[Declared]) -> OssReturn {
-    let _ = (entries, declared);
+    // Part 2: (gross, booked VAT, entries) per member state and rate; Part 3: gross per member
+    // state, corrected quarter and rate
+    let mut part2: BTreeMap<(Country, u32), (Cents, Cents, usize)> = BTreeMap::new();
+    let mut part3: BTreeMap<(Country, Quarter, u32), Cents> = BTreeMap::new();
+    let ours = entries
+        .iter()
+        .filter(|e| e.scheme == Scheme::Oss && e.quarter == quarter);
+    for e in ours {
+        match e.corrects_period {
+            None => {
+                let x = part2.entry((e.country, e.rate_permille)).or_default();
+                x.0 += e.gross;
+                x.1 += e.vat;
+                x.2 += 1;
+            }
+            Some(p) => *part3.entry((e.country, p, e.rate_permille)).or_default() += e.gross,
+        }
+    }
+    let lines: Vec<OssLine> = part2
+        .into_iter()
+        .filter(|(_, (gross, _, _))| *gross != 0)
+        .map(|((country, rate), (gross, booked, n))| {
+            let s = money::split_gross(gross, rate);
+            OssLine {
+                country,
+                rate_permille: rate,
+                gross_cents: gross,
+                net_cents: s.net,
+                vat_cents: s.vat,
+                booked_vat_cents: booked,
+                entries: n,
+            }
+        })
+        .collect();
+    let mut deltas: BTreeMap<(Country, Quarter), Cents> = BTreeMap::new();
+    for ((country, period, rate), gross) in part3 {
+        *deltas.entry((country, period)).or_default() += money::vat_in_gross(gross, rate);
+    }
+    let corrections: Vec<OssCorrection> = deltas
+        .into_iter()
+        .filter(|(_, delta)| *delta != 0)
+        .map(|(key, delta)| correction(key, delta, declared))
+        .collect();
+    let mut balance: BTreeMap<Country, Cents> = BTreeMap::new();
+    for l in &lines {
+        *balance.entry(l.country).or_default() += l.vat_cents;
+    }
+    for c in &corrections {
+        *balance.entry(c.country).or_default() += c.delta_vat_cents;
+    }
+    let balances: Vec<OssBalance> = balance
+        .into_iter()
+        .map(|(country, vat_cents)| OssBalance { country, vat_cents })
+        .collect();
+    let total_vat_cents = balances.iter().map(|b| b.vat_cents.max(0)).sum();
     OssReturn {
         quarter,
-        lines: Vec::new(),
-        corrections: Vec::new(),
-        balances: Vec::new(),
-        total_vat_cents: 0,
-        nil: true,
+        nil: lines.is_empty() && corrections.is_empty(),
+        lines,
+        corrections,
+        balances,
+        total_vat_cents,
+    }
+}
+
+fn correction(
+    (country, period): (Country, Quarter),
+    delta: Cents,
+    declared: &[Declared],
+) -> OssCorrection {
+    let known: Vec<Cents> = declared
+        .iter()
+        .filter(|x| x.country == country && x.quarter == period)
+        .map(|x| x.vat_cents)
+        .collect();
+    let before = (!known.is_empty()).then(|| known.iter().sum::<Cents>());
+    OssCorrection {
+        country,
+        period,
+        delta_vat_cents: delta,
+        declared_before_cents: before,
+        corrected_cents: before.map(|b| b + delta),
     }
 }
 
@@ -136,8 +255,36 @@ pub fn oss(entries: &[Entry], quarter: Quarter, declared: &[Declared]) -> OssRet
 /// lines, then the `6,...` corrections. An error says why it can't be written (a correction
 /// without the figures filed before, a negative line).
 pub fn oss_csv(r: &OssReturn) -> Result<String, String> {
-    let _ = (r, country::oss_code(Country::DE));
-    Ok(String::new())
+    let mut out = String::from("#v2.0\n");
+    let mut last: Option<Country> = None;
+    for l in &r.lines {
+        let code = country::oss_code(l.country);
+        if l.net_cents < 0 || l.vat_cents < 0 {
+            let rate = money::rate_text(l.rate_permille);
+            return Err(format!("the line {code} {rate} is negative"));
+        }
+        if last != Some(l.country) {
+            out.push_str(&format!("1,{code}\n"));
+            last = Some(l.country);
+        }
+        let rate = money::rate_text(l.rate_permille);
+        let (net, vat) = (money::euros(l.net_cents), money::euros(l.vat_cents));
+        out.push_str(&format!("2,{code},STANDARD,{rate},{net},{vat}\n"));
+    }
+    for c in &r.corrections {
+        let (country, period) = (c.country, c.period);
+        let (Some(before), Some(after)) = (c.declared_before_cents, c.corrected_cents) else {
+            return Err(format!("no figures filed for {country} {period}"));
+        };
+        if after < 0 {
+            return Err(format!("correction of {country} {period} below zero"));
+        }
+        let code = country::oss_code(c.country);
+        let (year, q) = (c.period.year, c.period.q);
+        let (before, after) = (money::euros(before), money::euros(after));
+        out.push_str(&format!("6,{code},{year},{q},{before},{after}\n"));
+    }
+    Ok(out)
 }
 
 /// A ZM line: an EU business's VAT ID and our net services to it in the quarter.
@@ -151,31 +298,67 @@ pub struct ZmLine {
 /// The ZM lines of `quarter`: reverse-charge entries by VAT ID.
 #[must_use]
 pub fn zm(entries: &[Entry], quarter: Quarter) -> Vec<ZmLine> {
-    let _ = (entries, quarter);
-    Vec::new()
+    let mut by_id: BTreeMap<String, (Cents, usize)> = BTreeMap::new();
+    let rc = Scheme::ReverseCharge;
+    let ours = entries
+        .iter()
+        .filter(|e| e.scheme == rc && e.quarter == quarter);
+    for e in ours {
+        let id = e.vat_id.as_deref().unwrap_or_default();
+        let id: String = id.chars().filter(|c| !c.is_whitespace()).collect();
+        let x = by_id.entry(id.to_ascii_uppercase()).or_default();
+        x.0 += e.net;
+        x.1 += 1;
+    }
+    by_id
+        .into_iter()
+        .map(|(vat_id, (net_cents, entries))| ZmLine {
+            vat_id,
+            net_cents,
+            entries,
+        })
+        .collect()
 }
 
 /// The cross-border EU B2C totals of `year` and the year before (the thresholds' count,
 /// [`booking::cross_border_net`]).
 #[must_use]
 pub fn threshold_totals(entries: &[Entry], year: i64) -> YearTotals {
-    let _ = (entries, year, booking::cross_border_net);
-    YearTotals::default()
+    let sum = |y: i64| -> Cents {
+        entries
+            .iter()
+            .filter(|e| e.day.year() == y)
+            .map(booking::cross_border_net)
+            .sum()
+    };
+    YearTotals {
+        previous: sum(year - 1),
+        current: sum(year),
+    }
 }
 
 /// The net sales per country outside the EU VAT area between `from` and `to` (for the non-EU
 /// thresholds, [`crate::foreign`]), by country.
 #[must_use]
 pub fn non_eu_sales(entries: &[Entry], from: Day, to: Day) -> Vec<(Country, Cents)> {
-    let _ = (entries, from, to);
-    Vec::new()
+    let mut by: BTreeMap<Country, Cents> = BTreeMap::new();
+    let ours = entries
+        .iter()
+        .filter(|e| e.scheme == Scheme::NonEu && within(e, from, to));
+    for e in ours {
+        *by.entry(e.country).or_default() += e.net;
+    }
+    by.into_iter().collect()
 }
 
 /// Every booked net between `from` and `to` (Switzerland's worldwide turnover).
 #[must_use]
 pub fn turnover(entries: &[Entry], from: Day, to: Day) -> Cents {
-    let _ = (entries, from, to);
-    0
+    entries
+        .iter()
+        .filter(|e| within(e, from, to))
+        .map(|e| e.net)
+        .sum()
 }
 
 /// Sums by month.
@@ -222,19 +405,72 @@ pub struct Summary {
 /// The bookings between `from` and `to`, by month and by country (the entries' own amounts).
 #[must_use]
 pub fn summary(entries: &[Entry], from: Day, to: Day) -> Summary {
-    let _ = (entries, Kind::Sale);
+    let mine: Vec<&Entry> = entries.iter().filter(|e| within(e, from, to)).collect();
+    let mut months: BTreeMap<Month, Sums> = BTreeMap::new();
+    let mut countries: BTreeMap<(Country, Scheme), Sums> = BTreeMap::new();
+    let mut all = Sums::default();
+    for e in &mine {
+        months.entry(e.month).or_default().add(e);
+        countries.entry((e.country, e.scheme)).or_default().add(e);
+        all.add(e);
+    }
+    let sales_only = || mine.iter().filter(|e| e.kind != Kind::Reversal);
     Summary {
         from,
         to,
-        months: Vec::new(),
-        countries: Vec::new(),
-        gross_cents: 0,
-        net_cents: 0,
-        vat_cents: 0,
-        sales: 0,
-        reversals: 0,
-        review: 0,
-        conflicts: 0,
+        months: months
+            .into_iter()
+            .map(|(month, s)| MonthSum {
+                month,
+                gross_cents: s.gross,
+                net_cents: s.net,
+                vat_cents: s.vat,
+                sales: s.sales,
+                reversals: s.reversals,
+            })
+            .collect(),
+        countries: countries
+            .into_iter()
+            .map(|((country, scheme), s)| CountrySum {
+                country,
+                scheme,
+                gross_cents: s.gross,
+                net_cents: s.net,
+                vat_cents: s.vat,
+                sales: s.sales,
+                reversals: s.reversals,
+            })
+            .collect(),
+        gross_cents: all.gross,
+        net_cents: all.net,
+        vat_cents: all.vat,
+        sales: all.sales,
+        reversals: all.reversals,
+        review: sales_only().filter(|e| e.rule.needs_review()).count(),
+        conflicts: sales_only().filter(|e| e.conflict).count(),
+    }
+}
+
+/// Running sums of entries.
+#[derive(Default)]
+struct Sums {
+    gross: Cents,
+    net: Cents,
+    vat: Cents,
+    sales: usize,
+    reversals: usize,
+}
+
+impl Sums {
+    fn add(&mut self, e: &Entry) {
+        self.gross += e.gross;
+        self.net += e.net;
+        self.vat += e.vat;
+        if e.kind == Kind::Reversal {
+            self.reversals += 1;
+        } else {
+            self.sales += 1;
+        }
     }
 }
 
