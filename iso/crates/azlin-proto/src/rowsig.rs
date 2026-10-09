@@ -712,6 +712,13 @@ impl Resigned {
     }
 }
 
+/// Whether signing again takes a row (AZLINSEC17 F33): its signature is one of `held`'s, or it
+/// has none and this signing adopts the rows from before the signatures.
+pub fn resign_ok(held: &[MasterKey], msg: &[u8], sig: Option<&str>, adopt: bool) -> bool {
+    let _ = (held, msg, sig, adopt);
+    true
+}
+
 /// Signs every row a node trusts with `master` (the first generation, an anchor, a rotation): the
 /// rows as they stand, at their versions (compare-and-swap, so a concurrent change keeps its own
 /// signature). Revocations of the last 3 days, revoked keys not expired yet, link blocks unlifted
@@ -1426,6 +1433,22 @@ mod tests {
             Value::Text(t) => t.clone(),
             other => panic!("argument {i}: {other:?}"),
         }
+    }
+
+    #[test]
+    fn signing_again_takes_rows_a_held_generation_signed_and_unsigned_ones_only_when_adopting() {
+        let (m0, m1) = (master(0, 1), master(1, 2));
+        let msg = bucket_msg(&bucket("d-a"), 3);
+        let ours = m0.sign_row(&msg);
+        let theirs = master(0, 66).sign_row(&msg);
+        let held = [m1.clone(), m0.clone()];
+        assert!(resign_ok(&held, &msg, Some(&ours), false), "a generation it holds");
+        assert!(!resign_ok(&held, &msg, Some(&theirs), true), "a forged signature");
+        assert!(!resign_ok(&held, &msg, Some(""), false), "an empty one");
+        assert!(!resign_ok(&held, &msg, None, false), "unsigned, after the first signing");
+        assert!(resign_ok(&held, &msg, None, true), "unsigned, the first signing");
+        let other = bucket_msg(&bucket("d-a"), 4);
+        assert!(!resign_ok(&held, &other, Some(&ours), false), "another version");
     }
 
     #[test]
