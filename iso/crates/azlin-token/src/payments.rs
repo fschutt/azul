@@ -689,19 +689,22 @@ async fn record_event<H: HttpPost>(
     Ok(Response::json(200, json!({"ok": true})))
 }
 
-/// Redeems a voucher code: `Some((tier, months, value_cents))` and marks it redeemed, or `None`.
-pub async fn redeem_code<H: HttpPost>(
+/// A voucher not redeemed yet: its code hash (`None` for the dev test codes), tier, months and
+/// value.
+pub type Voucher = (Option<String>, Option<String>, i64, i64);
+
+/// Looks a voucher code up without redeeming it: `None` when it is unknown, redeemed or voided.
+pub async fn find_code<H: HttpPost>(
     svc: &Service<H>,
     code: &str,
-    _now: i64,
-) -> Result<Option<(Option<String>, i64, i64)>, Response> {
+) -> Result<Option<Voucher>, Response> {
     let normalized = code.trim().to_ascii_uppercase();
     if svc.config().dev {
         if normalized == voucher::TEST_ONE_MONTH {
-            return Ok(Some((None, 1, 0)));
+            return Ok(Some((None, None, 1, 0)));
         }
         if normalized == voucher::TEST_EUR10 {
-            return Ok(Some((None, 0, 1000)));
+            return Ok(Some((None, None, 0, 1000)));
         }
     }
     let Some(n) = voucher::normalize(code) else {
@@ -722,37 +725,78 @@ pub async fn redeem_code<H: HttpPost>(
     if row.bool("redeemed") || row.bool("voided") {
         return Ok(None);
     }
-    // No redemption time is recorded (D57).
-    let n_upd = svc
-        .db
-        .execute(
-            "update vouchers set redeemed = 1 where code_hash = ? and redeemed = 0",
-            args![h],
-        )
-        .await
-        .map_err(db_err)?;
-    if n_upd == 0 {
-        return Ok(None);
-    }
     Ok(Some((
+        Some(h),
         row.opt_str("tier"),
         row.opt_i64("months").unwrap_or(0),
         row.opt_i64("value_cents").unwrap_or(0),
     )))
 }
 
+/// Marks a voucher [`find_code`] found redeemed: `false` when another request was first. No
+/// redemption time is recorded (D57).
+pub async fn consume_code<H: HttpPost>(
+    svc: &Service<H>,
+    hash: Option<&str>,
+) -> Result<bool, Response> {
+    let Some(h) = hash else {
+        return Ok(true);
+    };
+    let sql =
+        "update vouchers set redeemed = 1 where code_hash = ? and redeemed = 0 and voided = 0";
+    let n = svc.db.execute(sql, args![h]).await.map_err(db_err)?;
+    Ok(n == 1)
+}
+
+/// Gives a consumed voucher back: what it paid for could not be applied.
+async fn give_back_code<H: HttpPost>(svc: &Service<H>, hash: Option<&str>) {
+    let Some(h) = hash else {
+        return;
+    };
+    let sql = "update vouchers set redeemed = 0 where code_hash = ?";
+    if let Err(e) = svc.db.execute(sql, args![h]).await {
+        log_err(&format!("voucher: not given back after a failed redemption: {e}"));
+    }
+}
+
+/// Redeems a voucher code: `Some((tier, months, value_cents))` and marks it redeemed, or `None`.
+pub async fn redeem_code<H: HttpPost>(
+    svc: &Service<H>,
+    code: &str,
+    _now: i64,
+) -> Result<Option<(Option<String>, i64, i64)>, Response> {
+    let Some((hash, tier, months, value_cents)) = find_code(svc, code).await? else {
+        return Ok(None);
+    };
+    if !consume_code(svc, hash.as_deref()).await? {
+        return Ok(None);
+    }
+    Ok(Some((tier, months, value_cents)))
+}
+
 /// The days a voucher adds on a tier of `cents_month`: its months, and its value pro rata
 /// (AZLINSEC17 F29). 0: worth less than a day there - refused, and not consumed.
 pub fn voucher_days(months: i64, value_cents: i64, cents_month: i64) -> i64 {
-    let worth = if value_cents > 0 {
-        value_cents / cents_month
+    let worth = if value_cents > 0 && cents_month > 0 {
+        value_cents * 30 / cents_month
     } else {
         0
     };
-    30 * (months + worth)
+    30 * months.max(0) + worth
+}
+
+fn voucher_invalid() -> Response {
+    Response::error(400, "voucher_invalid", "this voucher is not valid")
+}
+
+fn voucher_too_small() -> Response {
+    let why = "this voucher is worth less than a day of this tier; it was not redeemed";
+    Response::error(400, "voucher_too_small", why)
 }
 
 /// `POST /v1/vouchers/redeem {"code"}` (Bearer drive_token for an existing drive, or none for a new one).
+/// The voucher is redeemed only once what it pays for is known to apply (AZLINSEC17 F13, F29): the
+/// drive's token checked, its worth on the tier at least a day.
 pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
     let body = req.json();
     let code = body
@@ -763,69 +807,75 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
         .get("drive_id")
         .and_then(|c| c.as_str())
         .map(String::from);
-    let Some((tier, months, value_cents)) = redeem_code(svc, code, now).await? else {
-        return Err(Response::error(
-            400,
-            "voucher_invalid",
-            "this voucher is not valid",
-        ));
-    };
     match drive_id {
         Some(id) => {
             drives::authenticate(svc, &id, req, now).await?;
             let d = drives::load_drive(svc, &id).await?;
             let tier = tiers::find(&d.tier)
                 .ok_or_else(|| Response::error(500, "internal", "drive tier"))?;
-            let add_months = months
-                + if value_cents > 0 {
-                    value_cents / tier.cents_month
-                } else {
-                    0
-                };
+            let found = find_code(svc, code).await?;
+            let (hash, _, months, value_cents) = found.ok_or_else(voucher_invalid)?;
+            let days = voucher_days(months, value_cents, tier.cents_month);
+            if days == 0 {
+                return Err(voucher_too_small());
+            }
+            if !consume_code(svc, hash.as_deref()).await? {
+                return Err(voucher_invalid());
+            }
             // from a day's start (D37): a lapsed drive's new period says nothing finer than the day
             let tomorrow = azlin_proto::time::day_start(now) + 86_400;
             let base = d.period_until.unwrap_or(0).max(tomorrow);
-            let until = base + add_months * 30 * 86_400;
-            svc.db
+            let until = base + days * 86_400;
+            let set = svc
+                .db
                 .execute(
                     "update drives set period_until = ?, status = 'active' where id = ?",
                     args![until, id],
                 )
-                .await
-                .map_err(db_err)?;
+                .await;
+            if let Err(e) = set {
+                give_back_code(svc, hash.as_deref()).await;
+                return Err(db_err(e));
+            }
             drives::change_bucket(svc, &d.bucket, |b| b.read_only = false).await?;
             Ok(Response::json(
                 200,
-                json!({"months_added": add_months, "period_until": azlin_proto::time::rfc3339(until)}),
+                json!({"months_added": days / 30, "days_added": days, "period_until": azlin_proto::time::rfc3339(until)}),
             ))
         }
         None => {
+            let found = find_code(svc, code).await?;
+            let (hash, tier, months, value_cents) = found.ok_or_else(voucher_invalid)?;
             let tier_id = tier
                 .or_else(|| body.get("tier").and_then(|t| t.as_str()).map(String::from))
                 .unwrap_or_else(|| "100GB".into());
             let t = tiers::find(&tier_id)
                 .ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
-            let add_months = months
-                + if value_cents > 0 {
-                    value_cents / t.cents_month
-                } else {
-                    0
-                };
+            let days = voucher_days(months, value_cents, t.cents_month);
+            if days == 0 {
+                return Err(voucher_too_small());
+            }
+            if !consume_code(svc, hash.as_deref()).await? {
+                return Err(voucher_invalid());
+            }
             // a drive of the pool, as for a paid checkout (D37): the voucher is anonymous, its
             // redemption must not date the drive either
-            let (mut drive, token) = pool::take(svc, t.id, now).await?;
-            if add_months > 0 {
-                let base = drive.period_until.unwrap_or(0);
-                let until = base + add_months * 30 * 86_400;
-                svc.db
-                    .execute(
-                        "update drives set period_until = ? where id = ?",
-                        args![until, drive.id.clone()],
-                    )
-                    .await
-                    .map_err(db_err)?;
-                drive.period_until = Some(until);
-            }
+            let (mut drive, token) = match pool::take(svc, t.id, now).await {
+                Ok(taken) => taken,
+                Err(e) => {
+                    give_back_code(svc, hash.as_deref()).await;
+                    return Err(e);
+                }
+            };
+            let until = drive.period_until.unwrap_or(0) + days * 86_400;
+            svc.db
+                .execute(
+                    "update drives set period_until = ? where id = ?",
+                    args![until, drive.id.clone()],
+                )
+                .await
+                .map_err(db_err)?;
+            drive.period_until = Some(until);
             let first = pool::first_credentials_at(now);
             let signup =
                 drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, first);
