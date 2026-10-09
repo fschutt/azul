@@ -395,7 +395,7 @@ fn overview(s: &AzCtl, app: &RefAny) -> Dom {
         );
     }
     if st.blocks.is_empty() {
-        col.add_child(quiet("No blocks yet (`azctl block create`)."));
+        col.add_child(quiet("No blocks yet: order servers on Capacity & orders, or start the local environment."));
     }
     for b in &st.blocks {
         col.add_child(block_card(s, app, b));
@@ -1752,8 +1752,8 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
                         "An admin token rotates through its node, authorised by the current \
                          token in the keychain; Turso never carries one. A node that does not \
                          confirm keeps its old token, and so does the keychain. Without the \
-                         current token: the hard reset (`azctl node move <node> <its server> \
-                         --keep-data`).",
+                         current token: the node's hard reset (moving it onto its own server \
+                         and keeping its data).",
                     ),
                 ],
             ),
