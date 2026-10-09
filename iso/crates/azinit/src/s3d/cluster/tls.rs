@@ -86,6 +86,10 @@ impl Pins {
     pub fn set(&self, keys: Vec<[u8; 32]>) {
         *self.keys.write().expect("lock") = keys;
     }
+    /// Every node of the block: its `cluster_addr` and its key (AZLINSEC17 F16).
+    pub fn set_nodes(&self, nodes: Vec<(String, [u8; 32])>) {
+        self.set(nodes.into_iter().map(|(_, k)| k).collect());
+    }
     pub fn allows(&self, key: &[u8; 32]) -> bool {
         self.keys.read().expect("lock").iter().any(|k| k == key)
     }
@@ -115,6 +119,18 @@ impl PinnedVerifier {
                 "peer key is not a node of this block".into(),
             ))
         }
+    }
+}
+
+impl PinnedVerifier {
+    /// A peer this node dialed at `name` (AZLINSEC17 F16).
+    fn check_at(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        name: &ServerName<'_>,
+    ) -> Result<(), Error> {
+        let _ = name;
+        self.check(end_entity)
     }
 }
 
@@ -241,6 +257,7 @@ pub fn client_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use azlin_proto::keys::Seed;
 
     #[test]
     fn cert_carries_the_identity_key() {
@@ -256,5 +273,34 @@ mod tests {
         assert!(v.check(&cert).is_err());
         pins.set(vec![id.verifying_key().to_bytes()]);
         assert!(v.check(&cert).is_ok());
+    }
+
+    #[test]
+    fn a_peer_dialed_at_its_address_must_show_its_own_key_not_another_node_s() {
+        let (a, b) = (Seed::generate().identity(), Seed::generate().identity());
+        let (cert_a, _) = node_identity(&a, "n1").unwrap();
+        let (cert_b, _) = node_identity(&b, "n2").unwrap();
+        let (key_a, key_b) = (a.verifying_key().to_bytes(), b.verifying_key().to_bytes());
+        let pins = Arc::new(Pins::default());
+        let v = PinnedVerifier::new(pins.clone());
+        pins.set_nodes(vec![
+            ("10.0.0.1:7000".into(), key_a),
+            ("10.0.0.2:7000".into(), key_b),
+        ]);
+        let at = |ip: [u8; 4]| ServerName::from(std::net::IpAddr::from(ip));
+        assert!(v.check_at(&cert_a, &at([10, 0, 0, 1])).is_ok());
+        let swapped = v.check_at(&cert_b, &at([10, 0, 0, 1]));
+        assert!(swapped.is_err(), "n2's key at n1's address");
+        assert!(v.check(&cert_b).is_ok(), "inbound: any node of the block");
+        let elsewhere = ServerName::try_from("n1.example").unwrap();
+        assert!(v.check_at(&cert_a, &elsewhere).is_err(), "no node there");
+        pins.set_nodes(vec![("[fd00::1]:7000".into(), key_a)]);
+        let v6 = ServerName::from("fd00:0::1".parse::<std::net::IpAddr>().unwrap());
+        let same = v.check_at(&cert_a, &v6);
+        assert!(same.is_ok(), "the same IPv6 address, written otherwise");
+        let named = "N1.Internal:7000";
+        pins.set_nodes(vec![(named.into(), key_a)]);
+        let dns = ServerName::try_from("n1.internal").unwrap();
+        assert!(v.check_at(&cert_a, &dns).is_ok(), "a host name, any case");
     }
 }
