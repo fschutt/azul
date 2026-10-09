@@ -347,8 +347,15 @@ pub fn evaluate_with(
     anchors: &[Pin],
     pins: &[Pin],
     rows: &[GenerationRow],
-    _allow_tofu: bool,
+    allow_tofu: bool,
 ) -> Trust {
+    if !allow_tofu && anchors.is_empty() && pins.is_empty() {
+        return Trust {
+            mode: TrustMode::Unanchored,
+            trusted: Vec::new(),
+            refused: Vec::new(),
+        };
+    }
     evaluate(anchors, pins, rows)
 }
 

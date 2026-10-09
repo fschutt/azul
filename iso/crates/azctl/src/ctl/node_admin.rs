@@ -427,11 +427,47 @@ pub enum AnchorDecision {
 
 /// The decision from a node's `/admin/status` `master_trust` and the keychain's master.
 pub fn anchor_decision(
-    _master_trust: &Value,
-    _master: &azlin_proto::master::MasterKey,
-    _now: i64,
+    master_trust: &Value,
+    master: &azlin_proto::master::MasterKey,
+    now: i64,
 ) -> AnchorDecision {
-    AnchorDecision::Anchor
+    let ours = azlin_proto::master::key_id(&master.public_b64());
+    let keys = master_trust["keys"].as_array().cloned().unwrap_or_default();
+    let gen = u64::from(master.gen);
+    let is_ours = |k: &Value| k["gen"].as_u64() == Some(gen) && k["key_id"] == ours.as_str();
+    if !keys.iter().any(is_ours) {
+        return AnchorDecision::Anchor;
+    }
+    if master_trust["mode"] == "anchored" {
+        return AnchorDecision::Skip;
+    }
+    let older = |k: &&Value| k["gen"].as_u64().is_some_and(|g| g < gen);
+    let live = |k: &&Value| k["retires_at"].as_i64().is_some_and(|t| t > now);
+    match keys.iter().filter(older).find(live) {
+        Some(k) => AnchorDecision::Later(format!(
+            "generation {} is in its overlap until {}",
+            k["gen"], k["retires_at"]
+        )),
+        None => AnchorDecision::Anchor,
+    }
+}
+
+/// After an upgrade (the rollout, AZLINSEC17 fix 6): anchors `n` to the keychain's generation when
+/// [`anchor_decision`] says so; what happened, for the rollout's report.
+pub async fn anchor_after_upgrade(ops: &Ops, n: &Node) -> Result<String, String> {
+    let master = ops.ctl.token_master().map_err(|e| e.to_string())?;
+    let status = ops.admin_get(n, "/admin/status").await?;
+    let status: Value = serde_json::from_str(&status).unwrap_or(Value::Null);
+    match anchor_decision(&status["master_trust"], &master, azinit::util::now()) {
+        AnchorDecision::Skip => Ok(format!("anchored to generation {} already", master.gen)),
+        AnchorDecision::Later(why) => Ok(format!("not anchored now: {why} (secrets anchor later)")),
+        AnchorDecision::Anchor => {
+            let anchor = master.anchor();
+            let done = anchor_one(ops, &ops.env, n, &anchor).await;
+            done.map_err(|e| format!("{e:#}"))?;
+            Ok(format!("anchored to generation {}", master.gen))
+        }
+    }
 }
 
 async fn anchor_one(ops: &Ops, env: &str, n: &Node, anchor: &str) -> anyhow::Result<()> {

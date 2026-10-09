@@ -1818,6 +1818,8 @@ fn trust_badge(mode: &str) -> Dom {
     match mode {
         "anchored" | "pinned" => badge(mode.to_string(), Tone::Ok),
         "tofu" => badge("tofu", Tone::Warn),
+        // a release build without an anchor trusts nothing until anchored (AZLINSEC17 fix 6)
+        "unanchored" => badge("unanchored", Tone::Bad),
         "" => quiet("-"),
         other => badge(other.to_string(), Tone::Muted),
     }

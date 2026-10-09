@@ -462,7 +462,8 @@ The age and presence of everything azctl can rotate or must renew - never a valu
   in the keychain (the next `secrets rotate node-admin` finds out which one the node takes).
 - `node_trust`: each node's `/admin/status` `master_trust`: `mode` `legacy` (no generation known: a
   database from before) | `tofu` (trusts what it saw first) | `pinned` (its pinned file) |
-  `anchored` (node.toml `master_keys`); `trusted` the generations it accepts now; `refused`
+  `anchored` (node.toml `master_keys`) | `unanchored` (a release build with neither: it trusts
+  nothing until anchored, AZLINSEC17); `trusted` the generations it accepts now; `refused`
   `[{"gen","why"}]`; `error` when the node did not answer (then the rest is empty); `mode` null and
   no `error`: a release from before generations.
 - `block_secrets[].epochs`: epoch numbers (the generation stripped from the word);
@@ -658,7 +659,7 @@ Each answers with the action document; `details` and `result` per command:
 | `block order --type sx65-2 --count 3 [--locations fsn1] [--uplink-10g]` | `{"server_type","count","locations":[..],"uplink_10g","products":[{"id","name","price_monthly_net","price_setup_net","locations":[..]}],"chosen":{"id","name","location","price_monthly_net"} or null,"total_monthly_net":string or null}` | `{"transactions":[{"id","status"}]}` |
 | `node provision <server> --block b --slot s [--cloud cx32 --location fsn1] [--ip ..] [--site ..] [--target ..]` | `{"block","slot","name","hostname","server":{"provider":"hetzner-robot"/"hetzner-cloud","id"/"name","type","location","ip"},"site","target","image_url","data_disks":[..],"slot_taken_by":string or null}` | `{"node_id","node_toml":path,"healthy":bool}` |
 | `overflow up --endpoint .. --bucket .. [--access-key ..] [--name b-overflow] [--layout 2+1] [--server-type cx32] [--location fsn1]` | `{"name","layout","endpoint","bucket","access_key","secret_source","block_endpoint","servers":{"count","type","location","provider"}}` | `{"block_id","nodes":[name]}` |
-| `rollout start <version> [--block b] [--no-wait]` | `{"version","blocks":[..],"order":[{"block","node","from","to"}]}` | `{"set":[{"block","node"}],"complete":bool}` |
+| `rollout start <version> [--block b] [--no-wait]` | `{"version","blocks":[..],"order":[{"block","node","from","to"}]}` | `{"set":[{"block","node"}],"complete":bool}`; every row the nodes act on is signed first, and each upgraded node not anchored to the keychain's generation is anchored (a failure is a warning; AZLINSEC17) |
 | `rollout halt [--reason ..]` | `{"reason"}` | `{"halted":true}` |
 | `rollout resume` | `{}` | `{"halted":false}` |
 | `rollback <version> [--block b]` | `{"version","nodes":[{"block","node","from"}]}` | `{"set":[{"block","node"}]}` |

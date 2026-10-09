@@ -113,6 +113,10 @@ pub struct TrustConfig {
     pub pins_path: Option<PathBuf>,
     /// The overlap, seconds.
     pub overlap: i64,
+    /// Whether a node with neither anchors nor pins may trust the first generation it sees: dev
+    /// builds only ([`crate::s3d::dev_build`]); a release build trusts nothing until it is anchored
+    /// (AZLINSEC17 fix 6).
+    pub allow_tofu: bool,
 }
 
 impl Default for TrustConfig {
@@ -121,6 +125,7 @@ impl Default for TrustConfig {
             anchors: Vec::new(),
             pins_path: None,
             overlap: master::DEFAULT_OVERLAP_SECS,
+            allow_tofu: true,
         }
     }
 }
@@ -279,11 +284,19 @@ impl Control {
     /// The node's trust in the token-master generations: node.toml's anchors, the pinned file, the
     /// overlap (§4.9).
     pub fn with_trust(self, anchors: Vec<Pin>, pins_path: Option<PathBuf>, overlap: i64) -> Self {
+        let allow_tofu = self.trust_cfg.read().expect("lock").allow_tofu;
         *self.trust_cfg.write().expect("lock") = TrustConfig {
             anchors,
             pins_path,
             overlap,
+            allow_tofu,
         };
+        self
+    }
+
+    /// Whether this node may trust on first use (dev builds; AZLINSEC17 fix 6).
+    pub fn allow_tofu(self, allow: bool) -> Self {
+        self.trust_cfg.write().expect("lock").allow_tofu = allow;
         self
     }
 
@@ -439,7 +452,7 @@ impl Control {
             (Some(p), true) => load_pins(p),
             _ => Vec::new(),
         };
-        let trust = master::evaluate(&cfg.anchors, &pins, gens);
+        let trust = master::evaluate_with(&cfg.anchors, &pins, gens, cfg.allow_tofu);
         (trust, cfg, pins)
     }
 
@@ -456,6 +469,9 @@ impl Control {
         }
         for r in &trust.refused {
             self.log_once(format!("generation {} refused: {}", r.gen, r.why));
+        }
+        if trust.mode == master::TrustMode::Unanchored {
+            self.log_once("no token-master anchor: this release build trusts no generation until it is anchored (the rollout does it; azctl secrets anchor)".to_string());
         }
         let t = now();
         // AZLINSEC17 fix 5: only signed rows grant; take-aways count anyway, the signed ones are

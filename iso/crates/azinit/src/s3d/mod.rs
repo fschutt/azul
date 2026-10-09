@@ -47,6 +47,13 @@ use crate::util::now;
 /// The control URL compiled into the image (§4.6, D3). Dev builds may override it from `node.toml`.
 pub const CONTROL_URL: Option<&str> = option_env!("AZLIN_CONTROL_URL");
 
+/// A build for local work and tests: the `dev` feature, or an image built without a compiled-in
+/// control URL (X12: the VM suites' images). Only such a build trusts a token-master generation on
+/// first use (AZLINSEC17 fix 6); a release image (its control URL compiled in) never does.
+pub fn dev_build() -> bool {
+    cfg!(feature = "dev") || CONTROL_URL.is_none()
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
     #[error("unavailable: {0}")]
@@ -782,7 +789,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         poll,
         max_age,
     )
-    .with_trust(anchors, pins, overlap);
+    .with_trust(anchors, pins, overlap)
+    .allow_tofu(dev_build());
     let control = Arc::new(control);
     control.start().await;
     // the admin port answers 503 "waiting for the control plane" meanwhile, so a booted node is visible

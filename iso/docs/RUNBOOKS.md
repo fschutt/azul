@@ -60,7 +60,8 @@ azctl secrets rotate token-master --yes                # token server first, the
                                                        # within a node poll, the old generation works 13 h more
 azctl secrets rotate node-admin n2 --dry-run           # or --all
 azctl secrets rotate node-admin --all --yes            # through each node, authorised by its current token
-azctl secrets anchor --all --dry-run                   # pin the current generation on every node (node.toml)
+azctl secrets anchor --all --dry-run                   # pin the current generation on every node (node.toml);
+                                                       # the rollout does it for every upgraded node by itself
 azctl block secret-rotate --block b1                   # monthly: the next epoch, sealed and signed
 ```
 
