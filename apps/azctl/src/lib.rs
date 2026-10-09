@@ -917,7 +917,8 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 .finish(id, parsed, format::now());
             rows_changed(&mut s.tables, tables_of(&key));
             // the environment came up or went down: the Local page's keys and logs again
-            if key == QUICK_KEY && s.light().state.runs() != ran && s.page == Page::Local {
+            // (on any page: a keys slot holding only an error would not be fetched again)
+            if key == QUICK_KEY && s.light().state.runs() != ran {
                 let rest: Vec<Fetch> = Page::Local
                     .fetches(&s.filters)
                     .into_iter()

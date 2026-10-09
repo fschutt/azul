@@ -200,3 +200,5 @@ pub const DEV_STATUS: &str = "dev-status";
 pub const KIT_SETTINGS: &str = "kit-settings";
 pub const AZCTL_PATH_FIELD: &str = "azctl-path-field";
 pub const AZCTL_SET: &str = "azctl-set";
+/// The pages' button to the Settings page when there is no azctl.
+pub const AZCTL_MISSING: &str = "azctl-missing";

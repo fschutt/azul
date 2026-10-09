@@ -111,7 +111,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         );
         pane.add_child(form_row(vec![primary(
             "Set azctl's path (Settings)",
-            ids::LOCAL_FIND,
+            ids::AZCTL_MISSING,
             app,
             Act::Page(Page::Settings),
         )]));

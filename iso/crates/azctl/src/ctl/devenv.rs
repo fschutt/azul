@@ -1006,12 +1006,14 @@ fn shown_section(s: Option<&Value>) -> String {
     }
 }
 
-/// The plan of `dev use-local` for the file at `path` (`config`, `existed`) and the environment's
-/// `token`, `s3` and `relay`; the section it writes; whether anything changes.
+/// The plan of `dev use-local` for the file at `path` (`config`, `existed`; `saved`: a copy from
+/// before the local environment exists already, and stays) and the environment `d`; the section
+/// it writes; whether anything changes.
 pub fn use_local_plan(
     path: &Path,
     config: &Map<String, Value>,
     existed: bool,
+    saved: bool,
     d: &DevJson,
     dry_run: bool,
 ) -> (Action, Value, bool) {
@@ -1042,7 +1044,9 @@ pub fn use_local_plan(
         return (a, after, false);
     }
     let (p, b) = (path.display(), backup.display());
-    let keep = if existed {
+    let keep = if saved {
+        format!("keep the copy of the file from before the local environment ({b})")
+    } else if existed {
         format!("keep a copy of {p} as {b}")
     } else {
         format!("note in {b} that there was no config file")
@@ -1106,8 +1110,10 @@ pub fn use_local(dry_run: bool, yes: bool) -> anyhow::Result<Action> {
     let path = shared_config()?;
     let d = dev::load_dev()?;
     let (config, existed) = read_config(&path)?;
-    let (mut a, after, changed) = use_local_plan(&path, &config, existed, &d, dry_run);
     let backup = backup_path(&path);
+    // a copy from before the local environment stays: a second run must not save the local one
+    let saved = backup.exists();
+    let (mut a, after, changed) = use_local_plan(&path, &config, existed, saved, &d, dry_run);
     if dry_run {
         return Ok(a);
     }
@@ -1120,9 +1126,9 @@ pub fn use_local(dry_run: bool, yes: bool) -> anyhow::Result<Action> {
         path.display()
     );
     anyhow::ensure!(super::config::confirm(&question, yes)?, "cancelled");
-    if existed {
+    if !saved && existed {
         std::fs::copy(&path, &backup)?;
-    } else {
+    } else if !saved {
         if let Some(dir) = backup.parent() {
             std::fs::create_dir_all(dir)?;
         }

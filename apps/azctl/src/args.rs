@@ -6,7 +6,8 @@
 //! the rest (azul-maps' pattern).
 //!
 //! The azctl binary, first match wins ([`find_azctl`]): `--azctl`, else `AZCTL_BIN`, else the
-//! path set on the Settings page, else `azctl` next to the AzCtl executable, else `azctl` on
+//! path set on the Settings page, else `azctl` beside the AzCtl executable (its folder, or an app
+//! bundle's `Contents/Resources`; never AzCtl itself on a case-blind disk), else `azctl` on
 //! `PATH`, else the azul-apps repository's own build - `iso/target/release/azctl`, then
 //! `iso/target/debug/azctl` - where the repository is the folder holding `iso/PLAN.md` above the
 //! AzCtl executable or the current folder.
@@ -126,7 +127,7 @@ pub enum Rule {
     EnvVar,
     /// The path set on the Settings page.
     Setting,
-    /// `azctl` in the AzCtl executable's folder.
+    /// `azctl` beside the AzCtl executable ([`beside_candidates`]).
     Beside,
     /// `azctl` on `PATH`.
     Path,
@@ -193,6 +194,25 @@ pub fn repo_root(start: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf
     None
 }
 
+/// Where azctl may lie beside AzCtl (`exe`): AzCtl's own folder - unless AzCtl's name is azctl's
+/// but for case, which on macOS and Windows makes that file AzCtl itself - and an app bundle's
+/// `Contents/Resources`.
+#[must_use]
+pub fn beside_candidates(exe: &Path) -> Vec<PathBuf> {
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
+    };
+    let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase());
+    let mut out = Vec::new();
+    if stem(exe) != stem(Path::new(AZCTL_NAME)) {
+        out.push(dir.join(AZCTL_NAME));
+    }
+    if let Some(contents) = dir.parent() {
+        out.push(contents.join("Resources").join(AZCTL_NAME));
+    }
+    out
+}
+
 /// The azctl binary by the rules above; `is_file` says whether a path is a file.
 #[must_use]
 pub fn find_azctl(inputs: &LookupInputs<'_>, is_file: &dyn Fn(&Path) -> bool) -> Lookup {
@@ -223,8 +243,7 @@ pub fn find_azctl(inputs: &LookupInputs<'_>, is_file: &dyn Fn(&Path) -> bool) ->
             };
         }
     }
-    if let Some(dir) = inputs.exe.and_then(Path::parent) {
-        let beside = dir.join(AZCTL_NAME);
+    for beside in inputs.exe.map(beside_candidates).unwrap_or_default() {
         tried.push(beside.clone());
         if is_file(&beside) {
             return Lookup {

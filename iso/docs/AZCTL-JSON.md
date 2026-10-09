@@ -737,8 +737,9 @@ Each answers with the action document; `details` and `result` per command:
 `azlin_config.rs` reads it - `profile` `local`, `token` the environment's token server, `s3` its
 load balancer, `relay` its relay when it has one - and keeps every other key of the section and
 every other section of the file (the look). Before it writes it copies the file to
-`<config>.before-local` (`{}` when there was none); a plan's `steps` show the section before and
-after. `dev use-default` puts back the section that copy held and deletes the copy; without a copy
+`<config>.before-local` (`{}` when there was none) - unless that copy exists already: a second
+run keeps the copy from before the local environment; a plan's `steps` show the section before
+and after. `dev use-default` puts back the section that copy held and deletes the copy; without a copy
 it removes `profile`, `token`, `s3` and `relay` when the token is still this environment's. Both
 answer `changed` false (and `steps` empty, no confirmation) when there is nothing to change. A file
 that is no JSON object is refused (kind `refused`) and left alone; `AZLIN_CONFIG=off` is
