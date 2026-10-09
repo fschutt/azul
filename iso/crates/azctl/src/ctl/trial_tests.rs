@@ -7,7 +7,7 @@ use azlin_proto::node_toml::Tls;
 use azlin_proto::release::SumEntry;
 
 use super::fleet::{self, BootDisk, ImageSource, Server};
-use super::release;
+use super::{providers, release};
 
 fn robot() -> Server {
     Server::Robot("2345003".into())
@@ -259,5 +259,63 @@ fn an_image_on_r2_is_presigned_one_on_a_block_is_fetched_as_it_is() {
     assert_eq!(
         fleet::image_source(on_r2, &blocks, None),
         ImageSource::Other
+    );
+}
+
+// ---- the Cloudflare load balancer ---------------------------------------------------------------
+
+fn node(id: i64, block_id: i64, ipv4: Option<&str>) -> azlin_proto::control::Node {
+    azlin_proto::control::Node {
+        id,
+        block_id,
+        slot: id as u32,
+        name: format!("n{id}"),
+        sign_pubkey: String::new(),
+        box_pubkey: String::new(),
+        cluster_addr: String::new(),
+        public_url: format!("https://n{id}.s3-trial.azlin.io"),
+        desired_release: None,
+        created_at: 0,
+        ipv4: ipv4.map(String::from),
+        ipv6: None,
+        site: None,
+        target: None,
+    }
+}
+
+#[test]
+fn the_monitor_checks_health_over_https_and_validates_the_certificate() {
+    let m = providers::monitor_body();
+    assert_eq!(m["type"], "https");
+    assert_eq!(m["path"], "/health");
+    assert_eq!(m["expected_codes"], "200");
+    assert_eq!(m["allow_insecure"], false);
+    assert_eq!(
+        m["description"], "azlin /health",
+        "lb sync finds it again by this"
+    );
+}
+
+#[test]
+fn every_origin_sends_its_blocks_name_so_the_health_check_has_sni() {
+    let block = azlin_proto::control::Block {
+        id: 1,
+        name: "b1".into(),
+        endpoint: "https://b1.s3-trial.azlin.io".into(),
+        box_pubkey: String::new(),
+        k: 1,
+        m: 0,
+        created_at: 0,
+        backend: "local".into(),
+    };
+    let nodes = vec![node(1, 1, Some("203.0.113.10")), node(2, 1, None)];
+    let origins = providers::pool_origins(&block, &nodes, "s3-trial.azlin.io");
+    assert_eq!(origins.len(), 1, "a node without an IPv4 is no origin");
+    assert_eq!(origins[0]["name"], "n1");
+    assert_eq!(origins[0]["address"], "203.0.113.10");
+    assert_eq!(origins[0]["enabled"], true);
+    assert_eq!(
+        origins[0]["header"]["Host"],
+        serde_json::json!(["b1.s3-trial.azlin.io"])
     );
 }

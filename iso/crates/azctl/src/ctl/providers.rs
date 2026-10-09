@@ -743,6 +743,23 @@ pub struct LbPlan {
     pub deletes: Vec<String>,
 }
 
+/// The Cloudflare monitor every block's pool uses: `GET /health` over HTTPS on 443, the node's
+/// certificate validated (D13).
+pub fn monitor_body() -> Value {
+    todo!("monitor_body")
+}
+
+/// A block's pool origins: one per node with an IPv4, each sending the block's name as `Host` -
+/// Cloudflare takes it as the SNI of the health check, without it the check has no name to
+/// validate the certificate against.
+pub fn pool_origins(
+    block: &azlin_proto::control::Block,
+    nodes: &[azlin_proto::control::Node],
+    domain: &str,
+) -> Vec<Value> {
+    todo!("pool_origins({}, {}, {domain})", block.name, nodes.len())
+}
+
 /// `azctl lb sync`: Cloudflare matches Turso. One pool per block (origins = the block's nodes, health
 /// check `/health` every 60 s), one DNS-only load balancer `b<N>.s3.<zone>` per block (TTL 30), one A/AAAA
 /// record `n<ID>.s3.<zone>` per node (TTL 1 day), and the same node records on the failover domain at
