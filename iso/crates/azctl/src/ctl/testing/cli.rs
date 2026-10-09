@@ -808,6 +808,121 @@ async fn d37_timing(s: &mut Suite, dev: &DevView) {
     .await;
 }
 
+/// The S3 client of a signup or refresh answer.
+fn s3_of(v: &Value) -> azlin_proto::s3req::S3Client {
+    let c = &v["credentials"];
+    let creds = azlin_proto::creds::Credentials {
+        access_key_id: c["access_key_id"].as_str().unwrap_or("").into(),
+        secret_access_key: c["secret_access_key"].as_str().unwrap_or("").into(),
+        session_token: c["session_token"].as_str().unwrap_or("").into(),
+        expires_at: 0,
+    };
+    azlin_proto::s3req::S3Client::new(
+        v["drive"]["location"]["endpoint"].as_str().unwrap_or(""),
+        v["drive"]["location"]["bucket"].as_str().unwrap_or(""),
+        &creds,
+    )
+}
+
+/// One small PUT with the credentials of `v`: the status (0 when it did not get an answer).
+async fn put_status(http: &reqwest::Client, v: &Value, key: &str) -> u16 {
+    let put = s3_of(v).put_object(azinit::util::now(), key, b"x".to_vec(), "", vec![]);
+    super::send(http, put).await.map(|r| r.0).unwrap_or(0)
+}
+
+/// A Turso writer without a master (AZLINSEC17 F4, F25): a token family it plants gets no
+/// credentials, a bucket row it changes counts on no node, and a signed revocation it deletes stays
+/// in force on the nodes that saw it.
+async fn forged_rows(s: &mut Suite, dev: &DevView) {
+    let http = super::http_client();
+    let base = dev.dev.token_url.clone();
+    let ctl = dev::dev_ctl(&dev.dev);
+    let signup = token_post(&http, &base, "/v1/drives", json!({"tier": "100GB"})).await;
+    let signup = match signup {
+        Ok(v) if v["drive_token"].is_string() => v,
+        other => {
+            let why = format!("{other:?}");
+            s.run("a dev drive for the forged rows", || async { Err(why) }).await;
+            return;
+        }
+    };
+    let id = signup["drive"]["id"].as_str().unwrap_or("").to_string();
+    let bucket = signup["drive"]["location"]["bucket"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    // a token of the writer's own, planted as a token family of the drive
+    let theirs = format!("dt_f_forged.0.{}", azlin_proto::random_id(""));
+    let t = azinit::util::now();
+    let plant = "insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at) values('f_forged', ?, 'owner', ?, 0, '', ?, ?)";
+    let hash = azlin_token::token_hash(&theirs);
+    let planted = ctl
+        .client
+        .execute(plant, azlin_proto::args![id.clone(), hash, t, t])
+        .await;
+    let url = format!("{base}/v1/drives/{id}/credentials");
+    let refresh = http
+        .post(url)
+        .bearer_auth(&theirs)
+        .json(&json!({}))
+        .send()
+        .await;
+    let status = refresh.map(|r| r.status().as_u16()).unwrap_or(0);
+    s.run("a token family a Turso writer planted gets no credentials", || async {
+        planted.map_err(|e| e.to_string())?;
+        match status {
+            401 => Ok("401".into()),
+            other => Err(format!("a refresh with the planted token: {other}")),
+        }
+    })
+    .await;
+    // a bucket row changed without a signature: the nodes refuse the bucket
+    let before = put_status(&http, &signup, "forged/before").await;
+    let change = "update buckets set quota_bytes = quota_bytes + 1 where name = ?";
+    let changed = ctl
+        .client
+        .execute(change, azlin_proto::args![bucket.clone()])
+        .await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let after = put_status(&http, &signup, "forged/after").await;
+    s.run("a bucket row changed without a signature counts on no node", || async {
+        changed.map_err(|e| e.to_string())?;
+        match (before, after) {
+            (200, a) if a != 200 => Ok(format!("200, then {a}")),
+            (b, a) => Err(format!("before {b}, after {a}")),
+        }
+    })
+    .await;
+    // the operator signs the row again (azctl): it counts again
+    let resigned = ctl.bucket_change(&bucket, |_| {}).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let again = put_status(&http, &signup, "forged/again").await;
+    s.run("the same row signed by azctl counts again", || async {
+        resigned.map_err(|e| e.to_string())?;
+        match again {
+            200 => Ok("200".into()),
+            other => Err(format!("{other}")),
+        }
+    })
+    .await;
+    // a signed revocation, seen by the nodes, then deleted by the writer
+    let (code, out) = azctl(&["revoke", &id]);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let revoked = put_status(&http, &signup, "forged/revoked").await;
+    let delete = "delete from revocations where drive = ?";
+    let deleted = ctl.client.execute(delete, azlin_proto::args![id]).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let undone = put_status(&http, &signup, "forged/undone").await;
+    s.run("a signed revocation a Turso writer deleted stays in force", || async {
+        deleted.map_err(|e| e.to_string())?;
+        match (code, revoked, undone) {
+            (0, 403, 403) => Ok("403, and 403 after the delete".into()),
+            (c, r, u) => Err(format!("revoke exit {c} ({out}), then {r}, after the delete {u}")),
+        }
+    })
+    .await;
+}
+
 /// The provider webhook (AZLINSEC17 fix 2): only events signed with the webhook secret count,
 /// each event id once, and none from outside the replay window.
 async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
@@ -1713,6 +1828,7 @@ pub async fn run(dev: &DevView) -> Suite {
     payments_and_authority(&mut s, dev).await;
     webhook_signatures(&mut s, dev).await;
     d37_timing(&mut s, dev).await;
+    forged_rows(&mut s, dev).await;
     keys_and_tokens(&mut s, dev).await;
     check(&mut s, "--version", &["--version"], 0, "azctl").await;
     s

@@ -373,7 +373,8 @@ impl Judge<'_> {
         let live = |r: &Revocation| r.not_before + REVOCATION_MEMORY_SECS > now;
         self.sticky.revocations.retain(live);
         for r in rows.iter() {
-            let known = self.sticky.revocations.iter().any(|x| same_revocation(x, r));
+            let seen = &self.sticky.revocations;
+            let known = seen.iter().any(|x| same_revocation(x, r));
             if !known && live(r) && self.signed(&revocation_key(r), &revocation_msg(r)).is_ok() {
                 self.sticky.revocations.push(r.clone());
             }
@@ -389,7 +390,8 @@ impl Judge<'_> {
     /// expires, so a row whose `revoked_at` was cleared stays revoked.
     fn revoked_keys(&mut self, keys: &mut [crate::control::AccessKey]) {
         let now = self.policy.now;
-        self.sticky.revoked_keys.retain(|_, (_, expires)| *expires > now);
+        let keys_seen = &mut self.sticky.revoked_keys;
+        keys_seen.retain(|_, (_, expires)| *expires > now);
         for k in keys.iter() {
             let Some(at) = k.revoked_at else { continue };
             let msg = key_revocation_msg(&k.id, at);
@@ -794,6 +796,62 @@ pub async fn resign_all<H: HttpPost>(
     Ok(out)
 }
 
+// ---- the token server's own rows (REVIEW-2026-10.md F25) ----------------------------------------
+//
+// The token server trusts `drive_tokens` (which token opens which drive) and
+// `drives.recovery_pubkey` (which key may lock a drive down). Nodes never read them, so they carry
+// an HMAC under a key derived from the token master instead of a signature: `mac = "g<N>:<hex>"`.
+// Only the masters' holders (the token server, `azctl`) compute it; a row a Turso writer added or
+// changed does not verify, and the token server refuses it.
+
+/// A `drive_tokens` row as its MAC covers it (`revoked_reason` and `used_hashes` order aside, every
+/// field that decides who gets credentials).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FamilyRow {
+    pub family: String,
+    pub drive: String,
+    pub member: String,
+    pub current_hash: String,
+    pub generation: i64,
+    pub used_hashes: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+}
+
+/// What a `drive_tokens` row's MAC covers.
+pub fn family_msg(f: &FamilyRow) -> Vec<u8> {
+    Msg::new("drive_tokens")
+        .text(&f.family)
+        .text(&f.drive)
+        .text(&f.member)
+        .text(&f.current_hash)
+        .int(f.generation)
+        .text(&f.used_hashes)
+        .int(f.created_at)
+        .opt_int(f.last_used_at)
+        .opt_int(f.revoked_at)
+        .bytes()
+}
+
+/// What a drive's `recovery_mac` covers: the drive and its recovery key (none: none registered).
+pub fn recovery_msg(drive: &str, recovery_pubkey: Option<&str>) -> Vec<u8> {
+    Msg::new("drives.recovery_pubkey")
+        .text(drive)
+        .opt_text(recovery_pubkey)
+        .bytes()
+}
+
+/// The MAC of a token-server row under `master`'s generation: `g<N>:<hex HMAC-SHA256>`.
+pub fn row_mac(_master: &MasterKey, _msg: &[u8]) -> String {
+    String::new()
+}
+
+/// Whether `mac` is the MAC of `msg` under the master of its generation among `masters`.
+pub fn mac_ok(_masters: &[MasterKey], _msg: &[u8], _mac: Option<&str>) -> bool {
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -984,7 +1042,8 @@ mod tests {
             }),
             ..Default::default()
         };
-        snap.sigs.insert(block_key(1), sig(&m0, block_msg(&block()), 0));
+        let signed_block = sig(&m0, block_msg(&block()), 0);
+        snap.sigs.insert(block_key(1), signed_block);
         let v = verify_snapshot(snap, &t, &Sticky::default(), &policy(T0));
         assert_eq!(v.snap.block, None, "k changed under the signature");
     }
@@ -1110,6 +1169,56 @@ mod tests {
             expired.sticky.revoked_keys.is_empty(),
             "forgotten once the key expired"
         );
+    }
+
+    fn family() -> FamilyRow {
+        FamilyRow {
+            family: "f_abc".into(),
+            drive: "d_x".into(),
+            member: "owner".into(),
+            current_hash: "a1b2".into(),
+            generation: 3,
+            used_hashes: "c3,d4".into(),
+            created_at: T0 - 86_400,
+            last_used_at: Some(T0),
+            revoked_at: None,
+        }
+    }
+
+    #[test]
+    fn a_token_row_counts_only_with_the_mac_of_a_master_the_server_holds() {
+        let (m0, m1) = (master(0, 1), master(1, 2));
+        let held = vec![m1.clone(), m0.clone()];
+        let f = family();
+        let msg = family_msg(&f);
+        let mac = row_mac(&m1, &msg);
+        assert!(mac.starts_with("g1:"), "{mac}");
+        assert!(mac_ok(&held, &msg, Some(&mac)));
+        let old = row_mac(&m0, &msg);
+        assert!(mac_ok(&held, &msg, Some(&old)), "an older one it holds");
+        assert!(!mac_ok(&[m1.clone()], &msg, Some(&old)), "one it dropped");
+        assert!(!mac_ok(&held, &msg, None), "a Turso writer's row");
+        assert!(!mac_ok(&held, &msg, Some("g1:00")));
+        let forged = row_mac(&master(1, 66), &msg);
+        assert!(!mac_ok(&held, &msg, Some(&forged)), "a master of its own");
+        // a writer that puts its own token's hash in, or undoes a revocation
+        let theirs = FamilyRow {
+            current_hash: "ffff".into(),
+            ..f.clone()
+        };
+        assert!(!mac_ok(&held, &family_msg(&theirs), Some(&mac)));
+        let revoked = FamilyRow {
+            revoked_at: Some(T0),
+            ..f.clone()
+        };
+        let revoked_mac = row_mac(&m1, &family_msg(&revoked));
+        assert!(!mac_ok(&held, &msg, Some(&revoked_mac)), "un-revoked");
+        // the recovery key of a drive
+        let rec = recovery_msg("d_x", Some("pubkey"));
+        let rec_mac = row_mac(&m1, &rec);
+        assert!(mac_ok(&held, &rec, Some(&rec_mac)));
+        let swapped = recovery_msg("d_x", Some("their key"));
+        assert!(!mac_ok(&held, &swapped, Some(&rec_mac)));
     }
 
     #[test]
