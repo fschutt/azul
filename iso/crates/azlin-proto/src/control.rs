@@ -408,7 +408,12 @@ pub fn drive_bucket(drive: &str) -> Option<String> {
 impl ControlSnapshot {
     /// Keeps the revocations of drives whose bucket this block holds (its own and the old copies of
     /// moved ones): a node caches no other drive's (AZLINSEC17 F19).
-    pub fn scope_revocations(&mut self) {}
+    pub fn scope_revocations(&mut self) {
+        let buckets = &self.buckets;
+        let held = |b: String| buckets.iter().any(|x| x.name == b);
+        self.revocations
+            .retain(|r| drive_bucket(&r.drive).is_some_and(held));
+    }
 
     pub fn bucket(&self, name: &str) -> Option<&Bucket> {
         self.buckets.iter().find(|b| b.name == name)

@@ -629,7 +629,12 @@ impl Control {
                 azlin_proto::hrana::Stmt::new("select sealed_key from block_keys where block_id = ? and node_id = ?", args![block_id, self.node_id]),
                 azlin_proto::hrana::Stmt::new("select * from block_secrets where block_id = ? and not_after > ?", args![block_id, t - 86_400]),
                 azlin_proto::hrana::Stmt::new("select * from buckets where block_id = ?", args![block_id]),
-                azlin_proto::hrana::Stmt::new("select * from revocations where created_at > ?", args![t - 3 * 86_400]),
+                // the revocations of this block's drives only, its moved-away copies included
+                // (AZLINSEC17 F19; `scope_revocations` below keeps it so whatever this query says)
+                azlin_proto::hrana::Stmt::new(
+                    "select revocations.* from revocations join buckets on buckets.name = 'd-' || substr(revocations.drive, 3) where revocations.created_at > ? and (buckets.block_id = ? or exists (select 1 from node_config where node_config.key = 'bucket_move:' || buckets.name and node_config.value like ?))",
+                    args![t - 3 * 86_400, block_id, format!("{block_id}:%")],
+                ),
                 azlin_proto::hrana::Stmt::new(
                     "select access_keys.* from access_keys join buckets on buckets.name = access_keys.bucket where buckets.block_id = ? and access_keys.expires_at > ?",
                     args![block_id, t],
@@ -710,6 +715,7 @@ impl Control {
             }
         }
         snap.revocations = results[5].iter().map(rows::row_revocation).collect();
+        snap.scope_revocations();
         snap.access_keys = results[6]
             .iter()
             .map(|r| AccessKey {
