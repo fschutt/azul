@@ -29,11 +29,13 @@ renaming or removing one, or changing its type, bumps the contract.
   replaced by `--yes`; that run answers with the same action document, `dry_run` false and `done`
   true.
 - **Secrets never appear** in a document (no tokens, keys, passwords, PEMs) - except the one-time
-  outputs of `key create`, `creds` and `voucher issue`, which exist to show them once. Commands that
-  print a secret for a person (`secrets get`, `release keygen`, `jwt`) refuse `--json` (kind
-  `refused`). azctl reads secrets from the keychain and the secrets repo as it always does.
+  outputs of `key create`, `creds` and `voucher issue`, which exist to show them once, and the
+  local environment's test drives (`dev keys`, `dev drive create`), whose S3 secret and drive token
+  appear only with `--show-secrets` (otherwise they read `"********"`). Commands that print a secret
+  for a person (`secrets get`, `release keygen`, `jwt`) refuse `--json` (kind `refused`). azctl
+  reads secrets from the keychain and the secrets repo as it always does.
 - **Every command answers with a document under `--json`.** A command without a document of its
-  own prints `{"exit": <code>}` in the envelope (`test ...`, `build ...`, `dev up`, `node move`,
+  own prints `{"exit": <code>}` in the envelope (`test ...`, `build ...`, `node move`,
   `bucket move`, `site drain`, `release prepare | publish`, `secrets init | edit | push`); one whose
   text has no structure prints `{"text": "..."}` (`site status`); the small mutating commands
   (`config set`, `bucket create | set | delete`, `key revoke`, `node add`, `node-config`, ...) answer
@@ -60,7 +62,7 @@ The command's own fields follow at the same level.
 |---|---|---|
 | `usage` | the arguments did not parse (exit 2) | the message (clap's) |
 | `needs_confirmation` | the command would ask; run it with `--dry-run` first, then `--yes` | the question |
-| `no_environment` | the dev environment is not running | "start it with `azctl dev up --processes`" |
+| `no_environment` | the dev environment is not running | the local environment is stopped: its Start button (the sidebar's light, the Local environment page) |
 | `not_configured` | no Turso URL, no secrets repo, a secret missing | the message names what is missing |
 | `not_found` | no such block / node / bucket / drive / report / link / release | the message |
 | `refused` | a precondition holds the action back (rollouts halted, the gate closed, already there) | the message |
@@ -601,19 +603,75 @@ answered ones too (newest first after the open ones).
 `effective.turso_url` is what this run would connect to (`AZLIN_TURSO_URL` wins); for `--env dev` it
 is the dev environment's local sqld. `dev` is null when no dev environment is running.
 
-### `dev status`
+### `dev status [--quick]`
 
 ```json
 {"contract":1,"command":"dev status","env":"dev","at":1759900000,
+ "state":"running","quick":false,
  "mode":"processes","layout":"2+1","block":"b1","endpoint":"http://127.0.0.1:9000",
- "control_url":"libsql://127.0.0.1:8080?tls=0","token_url":"http://127.0.0.1:8081",
+ "control_url":"libsql://127.0.0.1:8080?tls=0","token_url":"http://127.0.0.1:8081","relay":null,
+ "state_dir":"/.../iso/dev/state","nodes_up":3,"nodes_total":3,"failure":null,"started_at":1759899000,
  "nodes":[{"name":"n1","pid":4242,"alive":true,
-   "admin":{"role":"leader","ready":true,"leader":1,"applied_index":120,"missing_pieces":0,"objects":7},"error":null}],
- "services":[{"name":"sqld","pid":4240,"alive":true},{"name":"lb","pid":4250,"alive":true},
-   {"name":"token","pid":4251,"alive":true},{"name":"proxy","pid":null,"alive":false}]}
+   "admin":{"role":"leader","ready":true,"leader":1,"applied_index":120,"missing_pieces":0,"objects":7},"error":null,
+   "url":"http://127.0.0.1:9001","admin_url":"http://127.0.0.1:9101","log":"/.../nodes/n1/s3d.log"}],
+ "services":[{"name":"sqld","pid":4240,"alive":true,"url":"libsql://127.0.0.1:8080?tls=0","log":"/.../sqld.log"},
+   {"name":"lb","pid":4250,"alive":true,"url":"http://127.0.0.1:9000","log":"/.../lb.log"},
+   {"name":"token","pid":4251,"alive":true,"url":"http://127.0.0.1:8081","log":"/.../token.log"},
+   {"name":"proxy","pid":null,"alive":false,"url":null,"log":"/.../proxy.log"}],
+ "apps_config":{"path":"/Users/me/.azlin/config.json","exists":true,"profile":"local",
+   "token":"http://127.0.0.1:8081","uses_local":true,"backup":"/Users/me/.azlin/config.json.before-local",
+   "problem":null}}
 ```
 
-Fails with `no_environment` when the dev environment is not running.
+- `state`: `running` (every node and every started service runs) | `degraded` (one of them is down)
+  | `starting` (a `dev up` runs: `up.json` in the state dir, its azctl alive) | `failed` (the last
+  `dev up` failed, or ended before it was done; `failure` says why) | `stopped`.
+- `--quick` (`quick` true) asks no node: every `admin` is null; it reads only files and pids, so the
+  AzCtl GUI polls it for its status light. A stopped, starting or failed environment is a document
+  too (`mode` "", empty lists); without `--quick` such an environment fails with `no_environment`.
+- A service with `pid` null was never started (`proxy` without `--fault-proxy`, `token` with
+  `--no-token`) and does not count against `running`.
+- `apps_config`: the shared Azlin config (`$AZLIN_CONFIG`, else `~/.azlin/config.json`; `path` null
+  when `AZLIN_CONFIG=off`): its `endpoints.profile`, the token server the apps use after it
+  (`token`: its `token`, else the profile's address, else the built-in `local` profile's),
+  `uses_local` (that is this environment's token server), `backup` (`dev use-local`'s copy of the
+  file before it), `problem` (the file is no JSON object).
+
+### `dev keys [--show-secrets]`
+
+What a person needs to point a client at the running environment.
+
+```json
+{"contract":1,"command":"dev keys","env":"dev","at":1759900000,
+ "state":"running","secrets_shown":false,
+ "token_url":"http://127.0.0.1:8081","s3_endpoint":"http://127.0.0.1:9000","region":"us-east-1",
+ "path_style":true,"control_url":"libsql://127.0.0.1:8080?tls=0",
+ "control_token_file":"/.../iso/dev/state/admin.jwt","relay":null,
+ "nodes":[{"name":"n1","s3_url":"http://127.0.0.1:9001","admin_url":"http://127.0.0.1:9101"}],
+ "drives":[{"id":"d_7f3a","name":"Test drive","tier":"100GB","bucket":"d-7f3a",
+   "endpoint":"http://127.0.0.1:9000","region":"us-east-1","path_style":true,
+   "access_key_id":"AZK4F2...","secret_access_key":"********","key_expires_at":1791436000,
+   "drive_token":"********","quota_bytes":100000000000,"created_at":1759900000}],
+ "variables":[{"name":"AZLIN_PROFILE","value":"local"},{"name":"AZLIN_TOKEN_URL","value":"http://127.0.0.1:8081"},
+   {"name":"AZLIN_S3_URL","value":"http://127.0.0.1:9000"}],
+ "apps_config":{"path":"/Users/me/.azlin/config.json","exists":true,"profile":null,
+   "token":"http://127.0.0.1:8081","uses_local":true,"backup":null,"problem":null}}
+```
+
+- `token_url` is null when the environment runs without a token server (`dev up --no-token`).
+- `drives`: the test drives `dev drive create` made (kept in the state dir's `drives.json`, gone
+  with the environment). `access_key_id` / `secret_access_key` are a long-lived S3 key for the
+  drive's bucket (S3 tools, AzDrive's "S3-compatible storage"); `drive_token` is the drive's refresh
+  token as the sign-up answered it (it rotates on every credentials refresh: whoever refreshes first
+  holds the drive). Both secrets read `"********"` unless `--show-secrets`.
+- `variables`: what points a shell, a test or an app at the environment (`AZMEET_RELAY` too when it
+  has a relay); `control_token_file` is a path, never the token.
+- Fails with `no_environment` when the environment is not running.
+
+### `dev logs [--node <n>] [--lines 40]`
+
+`{"files":[{"name":"n1","path":"/.../nodes/n1/s3d.log","lines":["..."]}]}`: the last lines of each
+node's log, then `sqld`, `lb`, `token` and `proxy` (with `--node` only that node's).
 
 ### `overflow drill [--block b] [--objects 20] [--size N]`
 
@@ -670,6 +728,42 @@ Each answers with the action document; `details` and `result` per command:
 | `reports decide <id> <decision> [--block]` | `{"id","url","link_id","decision","status":"actioned"/"rejected","block_link":bool,"link":{"bucket","object_key"} or null}` | `{"status"}` |
 | `lb sync` | `{}` | `{"creates":[..],"updates":[..],"deletes":[..]}` |
 | `dns rdns` | `{"records":[{"ip","ptr"}]}` | `{"set":n}` |
+| `dev down --wipe` | `{"wipe":true,"state_dir","processes":[{"name","pid"}]}` | `{"stopped":[names],"wiped":true,"state_dir"}` |
+| `dev drive delete <id>` | `{"id","name","bucket","access_key_id"}` | `{"deleted","bucket"}` |
+| `dev use-local` | `{"path","existed","backup","before":<endpoints or null>,"after":<endpoints>,"variables":[{"name","value"}]}` | `{"changed":bool,"path","backup"}` |
+| `dev use-default` | `{"path","backup":path or null,"before","after":<endpoints or null>}` | `{"changed":bool,"path"}` |
+
+`dev use-local` writes the shared Azlin config's `endpoints` section the way azul-appkit's
+`azlin_config.rs` reads it - `profile` `local`, `token` the environment's token server, `s3` its
+load balancer, `relay` its relay when it has one - and keeps every other key of the section and
+every other section of the file (the look). Before it writes it copies the file to
+`<config>.before-local` (`{}` when there was none); a plan's `steps` show the section before and
+after. `dev use-default` puts back the section that copy held and deletes the copy; without a copy
+it removes `profile`, `token`, `s3` and `relay` when the token is still this environment's. Both
+answer `changed` false (and `steps` empty, no confirmation) when there is nothing to change. A file
+that is no JSON object is refused (kind `refused`) and left alone; `AZLIN_CONFIG=off` is
+`not_configured`.
+
+Four `dev` commands change only the local, throwaway environment and need no confirmation; they
+answer with an action document with `done` true (`--dry-run` plans each):
+
+| command | details | result |
+|---|---|---|
+| `dev up [--processes \| --vms] [--nodes N] [--layout k+m] [--no-token] ...` | `{"mode","nodes","layout","token_server","state_dir"}` | `{"already_up":bool,"environment":<the dev status --quick document's body>}` |
+| `dev down` (without `--wipe`) | `{"wipe":false,"state_dir","processes":[{"name","pid"}]}` | `{"stopped":[names],"wiped":false,"state_dir"}` |
+| `dev drive create [--tier 100GB] [--name ..] [--show-secrets]` | `{"tier","name","token_url"}` | `{"drive":<a dev keys drive>,"secrets_shown":bool}` |
+| `dev open-azdrive [--azul <dir>]` | `{"binary","data_dir","variables":[{"name","value"}]}` | `{"pid","binary","log","data_dir"}` |
+
+While they run, `dev up` and `dev down` print their progress on stderr, one line per step
+(`sqld: starting on 127.0.0.1:8080`, `n1: starting`, `n1: healthy (s3 :9001, admin :9101)`,
+`load balancer: starting on 127.0.0.1:9000`, `n1: stopping`, ...): the AzCtl GUI shows them as they
+come. `dev drive create` is a development sign-up (`POST /v1/drives` at the local token server, no
+payment) plus a long-lived S3 key for the drive's bucket; it fails with `refused` when the
+environment runs without a token server. `dev open-azdrive` starts AzDrive from the azul checkout's
+`target/release` (the checkout as `azctl test gui` finds it: `--azul`, `$AZUL_DIR`, `../azul` next to
+this repository; `not_found` when there is no checkout or no build) with `variables` and
+`AZLIN_DATA=<state dir>/apps-data` (its own drives list), detached; its log is
+`<state dir>/azdrive.log`.
 
 Three commands change something small and need no confirmation; they answer with an action document
 with `done` true at once: `reports add --url .. --reason .. --category .. [--reporter-name ..]
