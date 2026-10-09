@@ -67,6 +67,10 @@ create table if not exists access_keys (     -- optional long-lived keys for thi
 create table if not exists tls_certs (
   block_id integer primary key, cert_pem text not null,
   key_sealed text not null, not_after integer not null);
+create table if not exists node_tokens (       -- §4.9: a node's next Turso token, sealed to its box key
+  node_id integer not null, not_after integer not null,   -- written by the token server's upkeep and
+  sealed text not null, created_at integer not null,      -- `azctl node token renew`; the node takes the
+  primary key (node_id, not_after));                      -- newest that lasts longer than its own
 create table if not exists releases (
   version text not null, target text not null, url text not null,
   sha256 text not null, sig text not null, created_at integer not null,

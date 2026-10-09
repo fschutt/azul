@@ -52,6 +52,9 @@ impl ConfigRequest {
             let values = keys.iter().map(|k| toml::Value::String(k.clone()));
             out = set_key(&out, "master_keys", toml::Value::Array(values.collect()))?;
         }
+        if let Some(t) = &self.control_token {
+            out = set_key(&out, "control_token", toml::Value::String(t.clone()))?;
+        }
         Ok(out)
     }
 }

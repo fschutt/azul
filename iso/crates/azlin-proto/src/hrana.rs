@@ -299,7 +299,8 @@ pub fn normalize_url(url: &str) -> String {
 pub struct Client<H> {
     http: H,
     base: String,
-    token: Option<String>,
+    /// Shared by clones: a renewed token reaches every holder (§4.9 "Node Turso tokens").
+    token: std::sync::Arc<std::sync::RwLock<Option<String>>>,
 }
 
 impl<H: HttpPost> Client<H> {
@@ -307,7 +308,7 @@ impl<H: HttpPost> Client<H> {
         Client {
             http,
             base: normalize_url(url),
-            token: token.filter(|t| !t.is_empty()),
+            token: std::sync::Arc::new(std::sync::RwLock::new(token.filter(|t| !t.is_empty()))),
         }
     }
 
@@ -317,18 +318,19 @@ impl<H: HttpPost> Client<H> {
 
     /// The transport (the token server asks Turso's Platform API through it, §4.9).
     pub fn http(&self) -> &H {
-        todo!("Client::http")
+        &self.http
     }
 
     /// The bearer token every request from now on carries: a node takes its renewed Turso token
     /// without a restart (§4.9 "Node Turso tokens").
     pub fn set_token(&self, token: Option<String>) {
-        todo!("Client::set_token({})", token.is_some())
+        let mut t = self.token.write().unwrap_or_else(|p| p.into_inner());
+        *t = token.filter(|t| !t.is_empty());
     }
 
     /// The bearer token requests carry now.
     pub fn token(&self) -> Option<String> {
-        todo!("Client::token")
+        self.token.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     async fn pipeline(
@@ -340,9 +342,10 @@ impl<H: HttpPost> Client<H> {
         requests.push(json!({"type": "close"}));
         let body = serde_json::to_vec(&json!({"baton": null, "requests": requests})).expect("json");
         let url = format!("{}/v2/pipeline", self.base);
+        let token = self.token();
         let (status, bytes) = self
             .http
-            .post_json(&url, self.token.as_deref(), body)
+            .post_json(&url, token.as_deref(), body)
             .await
             .map_err(HranaError::Transport)?;
         if !(200..300).contains(&status) {
@@ -547,7 +550,11 @@ pub struct JwtClaims {
 /// The `exp` claim of a JWT (a Turso or sqld token), unverified: when the token stops working.
 /// `None` for a token without one (Turso's `expiration=never`) or not a JWT.
 pub fn jwt_exp(token: &str) -> Option<i64> {
-    todo!("jwt_exp({})", token.len())
+    let mut parts = token.split('.');
+    let (_header, claims, _sig) = (parts.next()?, parts.next()?, parts.next()?);
+    let bytes = crate::b64url_decode(claims)?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    v.get("exp")?.as_i64()
 }
 
 /// One statement result of a Hrana pipeline response (`cols`, `rows`, `affected_row_count`,

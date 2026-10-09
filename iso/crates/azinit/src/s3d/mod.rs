@@ -924,6 +924,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(coldexport::export_loop(node.clone()));
     tokio::spawn(remote::reconcile_loop(node.clone()));
     tokio::spawn(upgrade::run(node.clone()));
+    if node.control.client().is_some() {
+        tokio::spawn(node_token::token_loop(node.clone()));
+    }
     Ok(node)
 }
 

@@ -39,32 +39,72 @@ pub struct TursoPlatform {
 
 /// `POST .../databases/{db}/auth/tokens?expiration=<days>d&authorization=full-access`.
 pub fn mint_url(p: &TursoPlatform, days: u32) -> String {
-    todo!("mint_url({}, {days})", p.database)
+    let base = p
+        .base
+        .as_deref()
+        .unwrap_or(PLATFORM_API)
+        .trim_end_matches('/');
+    format!(
+        "{base}/v1/organizations/{}/databases/{}/auth/tokens?expiration={days}d&authorization=full-access",
+        p.org, p.database
+    )
 }
 
 /// A fresh database token for the nodes, `days` long.
 pub async fn mint<P: HttpPost>(http: &P, p: &TursoPlatform, days: u32) -> Result<String, String> {
-    todo!(
-        "mint({}, {days}, {})",
-        p.database,
-        std::mem::size_of_val(http)
-    )
+    let url = mint_url(p, days);
+    let (status, body) = http
+        .post_json(&url, Some(&p.api_token), b"{}".to_vec())
+        .await
+        .map_err(|e| format!("Turso Platform API: {e}"))?;
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    if status != 200 {
+        let why = v["error"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| String::from_utf8_lossy(&body).chars().take(200).collect());
+        return Err(format!("Turso Platform API {status}: {why}"));
+    }
+    v["jwt"]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| "Turso Platform API: no jwt in the answer".to_string())
 }
+
+const INSERT_TOKEN: &str =
+    "insert or replace into node_tokens(node_id, not_after, sealed, created_at) values(?,?,?,?)";
 
 /// The `node_tokens` row of `jwt` for a node: sealed to its box key, ending when the token ends
 /// (its `exp`; without one `now` + [`NODE_TOKEN_DAYS`]).
 pub fn node_token_row(node_id: i64, box_pubkey: &str, jwt: &str, now: i64) -> Result<Stmt, String> {
-    todo!(
-        "node_token_row({node_id}, {box_pubkey}, {}, {now})",
-        jwt.len()
-    )
+    let not_after =
+        azlin_proto::hrana::jwt_exp(jwt).unwrap_or(now + NODE_TOKEN_DAYS as i64 * 86_400);
+    let sealed = azlin_proto::keys::seal_to_b64(box_pubkey, jwt.as_bytes())
+        .map_err(|e| format!("node {node_id}: {e}"))?;
+    Ok(Stmt::new(
+        INSERT_TOKEN,
+        azlin_proto::args![node_id, not_after, sealed, now],
+    ))
 }
 
 /// The nodes (`(id, box_pubkey)`) whose newest token (`newest`: node -> its `not_after`) ends
 /// within [`RENEW_BEFORE_SECS`] of `now`, or that have none on record.
 pub fn due_nodes(nodes: &[(i64, String)], newest: &[(i64, i64)], now: i64) -> Vec<i64> {
-    todo!("due_nodes({}, {}, {now})", nodes.len(), newest.len())
+    nodes
+        .iter()
+        .filter(|(id, _)| {
+            let ends = newest
+                .iter()
+                .filter(|(n, _)| n == id)
+                .map(|(_, t)| *t)
+                .max();
+            ends.is_none_or(|t| t - now < RENEW_BEFORE_SECS)
+        })
+        .map(|(id, _)| *id)
+        .collect()
 }
+
+const INSERT_SECRET: &str = "insert or ignore into block_secrets(block_id, epoch, sealed, not_before, not_after, sig) values(?,?,?,?,?,?)";
 
 /// The `block_secrets` rows missing at `now` for `blocks` (`(id, box_pubkey)`): the current and
 /// the next epoch of `master`, unless `existing` (`(block, epoch word)`) has them.
@@ -74,12 +114,27 @@ pub fn missing_epochs(
     master: &MasterKey,
     now: i64,
 ) -> Result<Vec<Stmt>, String> {
-    todo!(
-        "missing_epochs({}, {}, {}, {now})",
-        blocks.len(),
-        existing.len(),
-        master.gen
-    )
+    use azlin_proto::creds::{epoch_of, epoch_window, EPOCH_LEAD_SECS, EPOCH_SECS};
+    let current = epoch_of(now);
+    let mut out = Vec::new();
+    for (id, box_pubkey) in blocks {
+        for epoch in [current, current + 1] {
+            let word = master.word(epoch);
+            if existing.contains(&(*id, word as i64)) {
+                continue;
+            }
+            let block = *id as u32;
+            let (start, end) = epoch_window(epoch);
+            let (nb, na) = (start - EPOCH_LEAD_SECS, end + EPOCH_SECS);
+            let secret = master.block_secret(block, epoch);
+            let sealed = azlin_proto::keys::seal_to_b64(box_pubkey, &secret)
+                .map_err(|e| format!("block {id}: {e}"))?;
+            let sig = master.sign_block_secret(block, word, nb, na, &secret);
+            let args = azlin_proto::args![*id, word as i64, sealed, nb, na, sig];
+            out.push(Stmt::new(INSERT_SECRET, args));
+        }
+    }
+    Ok(out)
 }
 
 /// Seals what [`missing_epochs`] finds; how many rows it wrote.
@@ -88,7 +143,28 @@ pub async fn seal_epochs<H: HttpPost>(
     master: &MasterKey,
     now: i64,
 ) -> Result<usize, String> {
-    todo!("seal_epochs({}, {}, {now})", db.base_url(), master.gen)
+    let blocks: Vec<(i64, String)> = db
+        .query("select id, box_pubkey from blocks", vec![])
+        .await
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|r| (r.i64("id"), r.str("box_pubkey")))
+        .collect();
+    let existing: Vec<(i64, i64)> = db
+        .query(
+            "select block_id, epoch from block_secrets where not_after > ?",
+            azlin_proto::args![now],
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|r| (r.i64("block_id"), r.i64("epoch")))
+        .collect();
+    let stmts = missing_epochs(&blocks, &existing, master, now)?;
+    if !stmts.is_empty() {
+        db.execute_many(&stmts).await.map_err(|e| e.to_string())?;
+    }
+    Ok(stmts.len())
 }
 
 /// Mints and seals a token for every node [`due_nodes`] names; the nodes it renewed.
@@ -98,12 +174,38 @@ pub async fn renew_node_tokens<H: HttpPost, P: HttpPost>(
     p: &TursoPlatform,
     now: i64,
 ) -> Result<Vec<i64>, String> {
-    todo!(
-        "renew_node_tokens({}, {}, {}, {now})",
-        db.base_url(),
-        std::mem::size_of_val(http),
-        p.database
-    )
+    let nodes: Vec<(i64, String)> = db
+        .query("select id, box_pubkey from nodes", vec![])
+        .await
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|r| (r.i64("id"), r.str("box_pubkey")))
+        .collect();
+    let newest: Vec<(i64, i64)> = db
+        .query(
+            "select node_id, max(not_after) as not_after from node_tokens group by node_id",
+            vec![],
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|r| (r.i64("node_id"), r.i64("not_after")))
+        .collect();
+    let due = due_nodes(&nodes, &newest, now);
+    let mut renewed = Vec::new();
+    for id in due {
+        let Some((_, key)) = nodes.iter().find(|(n, _)| *n == id) else {
+            continue;
+        };
+        let jwt = mint(http, p, NODE_TOKEN_DAYS).await?;
+        let row = node_token_row(id, key, &jwt, now)?;
+        db.execute_many(&[row]).await.map_err(|e| e.to_string())?;
+        renewed.push(id);
+    }
+    // what ended a day ago is no use to anyone
+    let old = "delete from node_tokens where not_after < ?";
+    let _ = db.execute(old, azlin_proto::args![now - 86_400]).await;
+    Ok(renewed)
 }
 
 #[cfg(test)]

@@ -212,13 +212,20 @@ pub struct State {
     /// Checkouts approved after a delay (bank transfer 5 s, non-test IBAN 2 s): `checkout_id -> approve at`.
     pub pending_approvals: BTreeMap<String, i64>,
     pub rate: BTreeMap<String, (i64, u32)>,
+    /// When [`upkeep`] last ran (block secrets ahead, node tokens).
+    pub last_upkeep: i64,
 }
 
 pub struct Service<H: HttpPost> {
     pub db: Client<H>,
     pub cfg: Mutex<Config>,
     pub state: Mutex<State>,
+    /// Where node Turso tokens are minted ([`upkeep`]); none: they are not renewed here.
+    pub platform: Option<upkeep::TursoPlatform>,
 }
+
+/// How often [`Service::tick`] runs the [`upkeep`] (the Worker's cron fires every 5 minutes).
+pub const UPKEEP_EVERY_SECS: i64 = 3600;
 
 impl<H: HttpPost> Service<H> {
     pub fn new(db: Client<H>, cfg: Config) -> Service<H> {
@@ -232,6 +239,43 @@ impl<H: HttpPost> Service<H> {
             db,
             cfg: Mutex::new(cfg),
             state: Mutex::new(st),
+            platform: None,
+        }
+    }
+
+    /// Node tokens are renewed through Turso's Platform API ([`upkeep::renew_node_tokens`]).
+    pub fn with_turso_platform(mut self, platform: Option<upkeep::TursoPlatform>) -> Self {
+        self.platform = platform;
+        self
+    }
+
+    /// The [`upkeep`] at most once per [`UPKEEP_EVERY_SECS`]: the next block-secret epoch sealed
+    /// ahead with the minting generation, node tokens renewed before they end.
+    pub async fn upkeep(&self, now: i64) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if now - st.last_upkeep < UPKEEP_EVERY_SECS {
+                return;
+            }
+            st.last_upkeep = now;
+        }
+        match self.current_master().await {
+            Ok(master) => match upkeep::seal_epochs(&self.db, &master, now).await {
+                Ok(0) => {}
+                Ok(n) => log_err(&format!("upkeep: {n} block secret(s) sealed ahead")),
+                Err(e) => log_err(&format!("upkeep: block secrets: {e}")),
+            },
+            Err(e) => log_err(&format!(
+                "upkeep: no master: {}",
+                String::from_utf8_lossy(&e.body)
+            )),
+        }
+        if let Some(p) = &self.platform {
+            match upkeep::renew_node_tokens(&self.db, self.db.http(), p, now).await {
+                Ok(ids) if ids.is_empty() => {}
+                Ok(ids) => log_err(&format!("upkeep: node tokens renewed for {ids:?}")),
+                Err(e) => log_err(&format!("upkeep: node tokens: {e}")),
+            }
         }
     }
 
@@ -297,6 +341,7 @@ impl<H: HttpPost> Service<H> {
         if let Err(e) = drives::finish_pending_lockdowns(self, now).await {
             log_err(&format!("lockdowns: {}", String::from_utf8_lossy(&e.body)));
         }
+        self.upkeep(now).await;
     }
 
     /// Signup rate limit per client IP (S1): 20 per 10 minutes.
