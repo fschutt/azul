@@ -186,6 +186,12 @@ impl Config {
         self
     }
 
+    /// The issuer year at `now` (AZLINSEC17 F31).
+    pub fn issuer_year(&self, now: i64) -> i64 {
+        let _ = now;
+        self.year
+    }
+
     /// Every master this server holds, newest first: [`Config::token_masters`], else (a `token.json`
     /// from before generations) `token_master` as generation 0.
     pub fn masters(&self) -> Vec<MasterKey> {
@@ -617,6 +623,39 @@ mod tests {
             ..trial
         };
         assert!(local.dev_scoped().dev);
+    }
+
+    #[test]
+    fn the_issuer_year_follows_the_clock_and_a_worker_falls_back_to_the_newest_keys_it_holds() {
+        let jan_2027 = azlin_proto::time::days_from_civil(2027, 1, 1) * 86_400;
+        let mut worker = Config {
+            token_master: [7; 32],
+            token_masters: vec![],
+            dev: false,
+            long_lived: false,
+            issuer_keys: BTreeMap::from([("100GB/2026".to_string(), "pem".to_string())]),
+            base_url: "https://token.azlin.io".into(),
+            state_dir: None,
+            year: 0,
+            webhook_secret: None,
+        };
+        assert_eq!(worker.issuer_year(jan_2027 - 1), 2026);
+        assert_eq!(worker.issuer_year(jan_2027 + 10), 2026, "no keys for 2027 pushed yet");
+        worker.issuer_keys.insert("100GB/2027".into(), "pem".into());
+        assert_eq!(worker.issuer_year(jan_2027 + 10), 2027, "2027's keys pushed");
+        assert_eq!(worker.issuer_year(jan_2027 - 10), 2026, "not before the year starts");
+        // the native server makes the keys of the clock's year itself
+        let native = Config {
+            state_dir: Some("/tmp/token".into()),
+            issuer_keys: BTreeMap::new(),
+            ..worker.clone()
+        };
+        assert_eq!(native.issuer_year(jan_2027 + 10), 2027);
+        let pinned = Config {
+            year: 2030,
+            ..native
+        };
+        assert_eq!(pinned.issuer_year(jan_2027), 2030, "--issuer-year / ISSUER_YEAR");
     }
 
     #[test]
