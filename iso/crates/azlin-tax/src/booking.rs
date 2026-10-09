@@ -49,9 +49,45 @@ pub struct Context {
 /// by reverse charge, everyone else outside German VAT.
 #[must_use]
 pub fn book_sale(s: &SaleInput, ctx: &Context) -> Entry {
-    let _ = (ctx, evidence::resolve(&s.evidence, false), threshold::EU_THRESHOLD);
-    let _ = (rates::standard_rate(Country::DE, s.day), country::vat_area(Country::DE));
-    unsealed(s, Country::DE, Scheme::Domestic, 0)
+    let one_item = threshold::one_item_allowed(&ctx.totals);
+    let resolution = evidence::resolve(&s.evidence, one_item);
+    let de_rate = rates::standard_rate(Country::DE, s.day).unwrap_or(190);
+    let business = s
+        .business_vat_id
+        .as_deref()
+        .and_then(|id| Some((id, vat_id_country(id)?)));
+    let mut entry = match business {
+        Some((_, c)) if c == Country::DE => unsealed(s, c, Scheme::Domestic, de_rate),
+        Some((_, c)) => unsealed(s, c, Scheme::ReverseCharge, 0),
+        None => consumer(s, ctx, resolution.country, de_rate),
+    };
+    entry.vat_id = business.map(|(id, _)| id.trim().to_string());
+    entry.rule = resolution.rule;
+    entry.conflict = resolution.conflict;
+    entry
+}
+
+/// A consumer's sale in `country` (TAX-PLAN.md §2): Germany, another member state (under the
+/// threshold at German VAT, else through the OSS), or outside the EU VAT area. Without any
+/// evidence it is booked in Germany, for review.
+fn consumer(s: &SaleInput, ctx: &Context, country: Option<Country>, de_rate: u32) -> Entry {
+    let Some(country) = country else {
+        return unsealed(s, Country::DE, Scheme::Domestic, de_rate);
+    };
+    match country::vat_area(country) {
+        VatArea::Eu(ms) if ms == Country::DE => unsealed(s, ms, Scheme::Domestic, de_rate),
+        VatArea::Eu(ms) => {
+            let oss = ctx.oss_since.is_some_and(|since| since <= s.day);
+            let home_net = money::split_gross(s.gross, de_rate).net;
+            if threshold::home_taxed(&ctx.totals, home_net, oss) {
+                unsealed(s, ms, Scheme::Domestic, de_rate)
+            } else {
+                let rate = rates::standard_rate(ms, s.day).unwrap_or(de_rate);
+                unsealed(s, ms, Scheme::Oss, rate)
+            }
+        }
+        VatArea::Outside => unsealed(s, country, Scheme::NonEu, 0),
+    }
 }
 
 /// Books the reversal of (part of) `sale` on `day`: `amount` is the reversed gross, at most the
@@ -66,31 +102,65 @@ pub fn book_reversal(
     event_id: Option<i64>,
     provider_ref: Option<String>,
 ) -> Entry {
-    let _ = (day, amount, event_id, provider_ref);
-    sale.clone()
+    let reversed = amount.abs().min(sale.gross.abs());
+    let split = money::split_gross(-reversed, sale.rate_permille);
+    let earlier = sale.scheme == Scheme::Oss && sale.quarter != day.quarter();
+    Entry {
+        seq: 0,
+        day,
+        kind: Kind::Reversal,
+        checkout_id: sale.checkout_id.clone(),
+        event_id,
+        provider: sale.provider.clone(),
+        method: sale.method.clone(),
+        provider_ref: provider_ref.or_else(|| sale.provider_ref.clone()),
+        country: sale.country,
+        scheme: sale.scheme,
+        rate_permille: sale.rate_permille,
+        gross: split.gross,
+        net: split.net,
+        vat: split.vat,
+        month: day.month(),
+        quarter: day.quarter(),
+        corrects_period: earlier.then_some(sale.quarter),
+        evidence: sale.evidence,
+        rule: sale.rule,
+        conflict: sale.conflict,
+        service: sale.service.clone(),
+        vat_id: sale.vat_id.clone(),
+        prev_hash: String::new(),
+        hash: String::new(),
+    }
 }
 
 /// The receipt's line: `Azlin Storage 1TB, 12 months`.
 #[must_use]
 pub fn service_text(tier: &str, months: i64) -> String {
-    let _ = months;
-    tier.to_string()
+    match months {
+        n if n <= 0 => format!("Azlin Storage {tier}"),
+        1 => format!("Azlin Storage {tier}, 1 month"),
+        n => format!("Azlin Storage {tier}, {n} months"),
+    }
 }
 
 /// What an entry adds to the cross-border EU B2C totals of the thresholds: its net, for a consumer
 /// in another member state; nothing otherwise.
 #[must_use]
 pub fn cross_border_net(e: &Entry) -> Cents {
-    let _ = e;
-    0
+    let consumer = matches!(e.scheme, Scheme::Domestic | Scheme::Oss);
+    if consumer && e.country != Country::DE && country::is_member_state(e.country) {
+        e.net
+    } else {
+        0
+    }
 }
 
-/// The member state of an EU VAT ID other than... any: its two-letter prefix (`EL` is Greece);
-/// `None` when the prefix is no member state.
+/// The member state of an EU VAT ID: its two-letter prefix (`EL` is Greece); `None` when the
+/// prefix is no member state. (Whether the ID is valid is the VIES check's, not this.)
 #[must_use]
 pub fn vat_id_country(vat_id: &str) -> Option<Country> {
-    let _ = (vat_id, VatArea::Outside);
-    None
+    let c = Country::parse(vat_id.trim().get(0..2)?)?;
+    country::is_member_state(c).then_some(c)
 }
 
 fn unsealed(s: &SaleInput, country: Country, scheme: Scheme, rate: u32) -> Entry {

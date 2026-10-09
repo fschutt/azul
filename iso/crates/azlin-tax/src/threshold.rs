@@ -30,15 +30,13 @@ pub struct YearTotals {
 /// (TAX-PLAN.md §2, the cautious reading; §16 item 2).
 #[must_use]
 pub fn home_taxed(totals: &YearTotals, net: Cents, oss: bool) -> bool {
-    let _ = (totals, net, oss);
-    false
+    !oss && totals.previous <= EU_THRESHOLD && totals.current + net <= EU_THRESHOLD
 }
 
 /// One third-party item may decide the country while neither year exceeds EUR 100,000.
 #[must_use]
 pub fn one_item_allowed(totals: &YearTotals) -> bool {
-    let _ = totals;
-    false
+    totals.previous <= ONE_ITEM_THRESHOLD && totals.current <= ONE_ITEM_THRESHOLD
 }
 
 /// Where a year stands against a threshold (for `azctl finance summary`).
@@ -67,14 +65,13 @@ pub fn one_item_status(totals: &YearTotals) -> ThresholdStatus {
 }
 
 fn status(name: &'static str, limit: Cents, totals: &YearTotals) -> ThresholdStatus {
-    let _ = (limit, totals);
     ThresholdStatus {
         name,
-        limit_cents: 0,
-        previous_cents: 0,
-        current_cents: 0,
-        share: 0.0,
-        exceeded: false,
+        limit_cents: limit,
+        previous_cents: totals.previous,
+        current_cents: totals.current,
+        share: totals.current as f64 / limit as f64,
+        exceeded: totals.previous > limit || totals.current > limit,
     }
 }
 

@@ -7,6 +7,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::country::Country;
 use crate::day::{Day, Month, Quarter};
@@ -29,15 +30,20 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Sale, Kind::Reversal, Kind::VoucherSale];
+
     #[must_use]
     pub fn as_str(self) -> &'static str {
-        ""
+        match self {
+            Kind::Sale => "sale",
+            Kind::Reversal => "reversal",
+            Kind::VoucherSale => "voucher_sale",
+        }
     }
 
     #[must_use]
     pub fn parse(s: &str) -> Option<Kind> {
-        let _ = s;
-        None
+        Kind::ALL.into_iter().find(|k| k.as_str() == s.trim())
     }
 }
 
@@ -56,15 +62,26 @@ pub enum Scheme {
 }
 
 impl Scheme {
+    pub const ALL: [Scheme; 4] = [
+        Scheme::Domestic,
+        Scheme::Oss,
+        Scheme::NonEu,
+        Scheme::ReverseCharge,
+    ];
+
     #[must_use]
     pub fn as_str(self) -> &'static str {
-        ""
+        match self {
+            Scheme::Domestic => "domestic",
+            Scheme::Oss => "oss",
+            Scheme::NonEu => "non_eu",
+            Scheme::ReverseCharge => "reverse_charge",
+        }
     }
 
     #[must_use]
     pub fn parse(s: &str) -> Option<Scheme> {
-        let _ = s;
-        None
+        Scheme::ALL.into_iter().find(|k| k.as_str() == s.trim())
     }
 }
 
@@ -109,21 +126,70 @@ impl Entry {
     /// The bytes the hash covers: every field but the two hashes, in a fixed order, version-tagged.
     #[must_use]
     pub fn canonical(&self) -> String {
-        String::new()
+        let opt = |o: &Option<String>| o.clone().unwrap_or_default();
+        let opt_quarter = |q: Option<Quarter>| q.map(|q| q.to_string()).unwrap_or_default();
+        let fields = [
+            "azlin-tax-journal-v1".to_string(),
+            self.seq.to_string(),
+            self.day.to_string(),
+            self.kind.as_str().to_string(),
+            self.checkout_id.clone(),
+            self.event_id.map(|e| e.to_string()).unwrap_or_default(),
+            opt(&self.provider),
+            opt(&self.method),
+            opt(&self.provider_ref),
+            self.country.to_string(),
+            self.scheme.as_str().to_string(),
+            self.rate_permille.to_string(),
+            self.gross.to_string(),
+            self.net.to_string(),
+            self.vat.to_string(),
+            self.month.to_string(),
+            self.quarter.to_string(),
+            opt_quarter(self.corrects_period),
+            self.evidence.encode(),
+            self.rule.as_str().to_string(),
+            if self.conflict { "1" } else { "0" }.to_string(),
+            self.service.clone(),
+            opt(&self.vat_id),
+        ];
+        // the separators can't occur inside a field
+        let fields: Vec<String> = fields
+            .iter()
+            .map(|f| f.replace(['\u{1e}', '\u{1f}'], " "))
+            .collect();
+        fields.join("\u{1f}")
     }
 
     /// SHA-256 over `prev_hash`, a record separator and [`Entry::canonical`], lowercase hex.
     #[must_use]
     pub fn compute_hash(&self) -> String {
-        String::new()
+        let mut data = self.prev_hash.clone().into_bytes();
+        data.push(0x1e);
+        data.extend_from_slice(self.canonical().as_bytes());
+        let digest: [u8; 32] = Sha256::digest(&data).into();
+        hex(&digest)
     }
 }
 
 /// `entry` as the journal's entry `seq` after the entry whose hash is `prev_hash`.
 #[must_use]
-pub fn seal(entry: Entry, seq: i64, prev_hash: &str) -> Entry {
-    let _ = (seq, prev_hash);
+pub fn seal(mut entry: Entry, seq: i64, prev_hash: &str) -> Entry {
+    entry.seq = seq;
+    entry.prev_hash = prev_hash.to_string();
+    entry.hash = entry.compute_hash();
     entry
+}
+
+/// Lowercase hex.
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push(DIGITS[usize::from(b >> 4)] as char);
+        s.push(DIGITS[usize::from(b & 15)] as char);
+    }
+    s
 }
 
 /// Why a journal does not verify.
@@ -162,8 +228,25 @@ pub fn verify_from(
     first_seq: i64,
     prev_hash: &str,
 ) -> Result<usize, ChainError> {
-    let _ = (entries, first_seq, prev_hash);
-    Ok(0)
+    let mut expected = first_seq;
+    let mut prev = prev_hash.to_string();
+    for e in entries {
+        if e.seq != expected {
+            return Err(ChainError::Gap {
+                expected,
+                found: e.seq,
+            });
+        }
+        if e.prev_hash != prev {
+            return Err(ChainError::BadLink { seq: e.seq });
+        }
+        if e.compute_hash() != e.hash {
+            return Err(ChainError::BadHash { seq: e.seq });
+        }
+        prev.clone_from(&e.hash);
+        expected += 1;
+    }
+    Ok(entries.len())
 }
 
 #[cfg(test)]

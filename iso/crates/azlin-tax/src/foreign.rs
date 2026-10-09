@@ -8,7 +8,7 @@
 
 use serde::Serialize;
 
-use crate::country::{self, Country};
+use crate::country::{self, Country, VatArea};
 use crate::day::Day;
 use crate::money::Cents;
 
@@ -60,7 +60,7 @@ pub struct ForeignRule {
 
 /// TAX-PLAN.md §8's table: `(country, currency, amount, approx. EUR cents, window, scope, rate,
 /// source)`.
-const RULES: &[(&str, &str, i64, Cents, Window, Scope, u32, &str)] = &[
+const RULES: &[Row] = &[
     ("AU", "AUD", 75_000, 4_250_000, W12, SALES, 100, "ato"),
     ("CA", "CAD", 30_000, 1_890_000, W12, SALES, 50, "cra"),
     ("CH", "CHF", 100_000, 10_700_000, W12, WORLD, 81, "estv"),
@@ -78,6 +78,8 @@ const RULES: &[(&str, &str, i64, Cents, Window, Scope, u32, &str)] = &[
     ("UA", "UAH", 1_000_000, 2_050_000, PREV, SALES, 200, "ua"),
 ];
 
+type Row = (&'static str, &'static str, i64, Cents, Window, Scope, u32, &'static str);
+
 const W12: Window = Window::Rolling12Months;
 const YEAR: Window = Window::CalendarYear;
 const PREV: Window = Window::PreviousCalendarYear;
@@ -87,14 +89,27 @@ const WORLD: Scope = Scope::WorldwideTurnover;
 /// Every rule of the table.
 #[must_use]
 pub fn rules() -> Vec<ForeignRule> {
-    Vec::new()
+    RULES.iter().map(rule_of).collect()
+}
+
+fn rule_of(row: &Row) -> ForeignRule {
+    let &(country, currency, amount, approx_eur_cents, window, scope, rate_permille, source) = row;
+    ForeignRule {
+        country,
+        currency,
+        amount,
+        approx_eur_cents,
+        window,
+        scope,
+        rate_permille,
+        source,
+    }
 }
 
 /// The rule of `country`, if the table has one.
 #[must_use]
 pub fn rule(country: Country) -> Option<ForeignRule> {
-    let _ = country;
-    None
+    rules().into_iter().find(|r| r.country == country.as_str())
 }
 
 /// The launch default (TAX-PLAN.md §8): sell where a threshold protects us, block where
@@ -103,8 +118,13 @@ pub fn rule(country: Country) -> Option<ForeignRule> {
 /// allowed, Regulation 2018/302).
 #[must_use]
 pub fn default_policy(country: Country) -> Policy {
-    let _ = (country, country::is_member_state(country));
-    Policy::Block
+    if let VatArea::Eu(_) = country::vat_area(country) {
+        return Policy::Sell;
+    }
+    match rule(country) {
+        Some(r) if r.amount > 0 => Policy::Sell,
+        _ => Policy::Block,
+    }
 }
 
 /// How close a country is to its threshold.
@@ -137,22 +157,47 @@ pub struct ForeignStatus {
 /// turnover in the same window.
 #[must_use]
 pub fn status(country: Country, sales: Cents, worldwide: Cents, policy: Policy) -> ForeignStatus {
-    let _ = worldwide;
+    let r = rule(country);
+    let counted = match r {
+        Some(r) if r.scope == Scope::WorldwideTurnover => worldwide,
+        _ => sales,
+    };
+    let limit = r.filter(|r| r.amount > 0).map(|r| r.approx_eur_cents);
+    let share = match limit {
+        Some(l) if l > 0 => counted as f64 / l as f64,
+        _ => 0.0,
+    };
+    let level = match limit {
+        // registration from the first sale, or no rule known
+        None if sales > 0 => Level::Over,
+        None => Level::Ok,
+        Some(_) if share > 1.0 => Level::Over,
+        Some(_) if share >= 0.8 => Level::Act,
+        Some(_) if share >= 0.5 => Level::Watch,
+        Some(_) => Level::Ok,
+    };
     ForeignStatus {
         country,
         policy,
-        counted_cents: sales,
-        approx_limit_cents: None,
-        share: 0.0,
-        level: Level::Ok,
+        counted_cents: counted,
+        approx_limit_cents: limit,
+        share,
+        level,
     }
 }
 
 /// The first and last day `window` counts on `today`.
 #[must_use]
 pub fn window_days(window: Window, today: Day) -> (Day, Day) {
-    let _ = window;
-    (today, today)
+    let year = today.year();
+    match window {
+        Window::Rolling12Months => (today.plus(-364), today),
+        Window::CalendarYear => (Day::from_ymd(year, 1, 1), today),
+        Window::PreviousCalendarYear => {
+            let first = Day::from_ymd(year - 1, 1, 1);
+            (first, Day::from_ymd(year - 1, 12, 31))
+        }
+    }
 }
 
 #[cfg(test)]
