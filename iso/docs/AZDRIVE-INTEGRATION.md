@@ -173,5 +173,9 @@ What the app must know besides the format:
   token family is from before the token server MAC'd its rows (AZLINSEC17 F25) and the operator has
   not adopted it yet (minutes, during an upgrade); `try_again`: the family changed between the
   check and the rotation. Retry with the SAME token after a pause. Only a 401 says the token is gone.
+- **A recovery-key lockdown** (`POST /v1/drives/{id}/lockdown {"nonce", "signature"}`, the
+  signature over `lockdown:<drive>:<nonce>`): the nonce is 16 to 128 characters and new for every
+  request (random, e.g. 32 hex characters); the server keeps its hash and answers a second use with
+  409 `nonce_used` (AZLINSEC17 F14).
 - **Keep the claim secret until the drive is saved, then delete it.** Whoever holds it and the
   checkout id can open the signup within the 30 days; the server cannot.

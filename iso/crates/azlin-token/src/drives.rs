@@ -871,6 +871,7 @@ pub async fn lockdown<H: HttpPost>(
         let sig = body.get("signature").and_then(|n| n.as_str()).unwrap_or("");
         keys::ed::verify_b64(&pk, format!("lockdown:{id}:{nonce}").as_bytes(), sig)
             .map_err(|_| Response::error(401, "unauthorized", "bad recovery signature"))?;
+        recovery_nonce_once(svc, id, nonce).await?;
         "recovery".to_string()
     } else {
         authenticate(svc, id, req, now).await?.1
@@ -950,6 +951,38 @@ pub async fn lockdown<H: HttpPost>(
         200,
         signup_response(svc, &d, "Azlin Storage", &member, &token, now + 1).await?,
     ))
+}
+
+/// A recovery-key lockdown's nonce counts once per drive (AZLINSEC17 F14): a captured request,
+/// replayed, gets nothing. Only its hash is kept, without a time (D37). 16 to 128 characters.
+async fn recovery_nonce_once<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    nonce: &str,
+) -> Result<(), Response> {
+    if !(16..=128).contains(&nonce.len()) {
+        let why = "nonce: 16 to 128 characters, new for every request";
+        return Err(Response::error(400, "bad_request", why));
+    }
+    let replayed = || Response::error(409, "nonce_used", "this lockdown request was used before");
+    let hash = azlin_proto::hex(&azlin_proto::sha256(format!("{drive}:{nonce}").as_bytes()));
+    let sql = "select 1 as used from recovery_nonces where drive = ? and nonce_hash = ?";
+    let used = svc
+        .db
+        .query(sql, args![drive, hash.clone()])
+        .await
+        .map_err(db_err)?;
+    if !used.is_empty() {
+        return Err(replayed());
+    }
+    let note = "insert into recovery_nonces(drive, nonce_hash) values(?, ?)";
+    match svc.db.execute(note, args![drive, hash]).await {
+        Ok(_) => Ok(()),
+        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("UNIQUE") => {
+            Err(replayed())
+        }
+        Err(e) => Err(db_err(e)),
+    }
 }
 
 pub async fn lockdown_cancel<H: HttpPost>(
