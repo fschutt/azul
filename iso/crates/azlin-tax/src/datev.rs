@@ -192,7 +192,11 @@ fn row(e: &Entry, s: &DatevSettings) -> String {
         Scheme::NonEu => s.revenue_non_eu.clone(),
         Scheme::ReverseCharge => s.revenue_reverse_charge.clone(),
     };
-    f[8] = quote(if e.scheme == Scheme::Oss { s.bu_oss.as_str() } else { "" });
+    let key = match e.scheme {
+        Scheme::Oss => s.bu_oss.as_str(),
+        _ => "",
+    };
+    f[8] = quote(key);
     let (_, month, day) = e.day.ymd();
     f[9] = format!("{day:02}{month:02}");
     f[10] = quote(&beleg1(&e.checkout_id));
@@ -220,7 +224,10 @@ fn clearing_account(e: &Entry, s: &DatevSettings) -> String {
 
 /// `Azlin Storage 1TB, 12 months FR J42`, `Storno ...` for a reversal; at most 60 characters.
 fn booking_text(e: &Entry) -> String {
-    let storno = if e.kind == Kind::Reversal { "Storno " } else { "" };
+    let storno = match e.kind {
+        Kind::Reversal => "Storno ",
+        Kind::Sale | Kind::VoucherSale => "",
+    };
     let text = format!("{storno}{} {} J{}", e.service, e.country, e.seq);
     text.replace(['\r', '\n', '\t'], " ")
         .chars()
