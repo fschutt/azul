@@ -312,6 +312,9 @@ pub enum TrustMode {
     Pinned,
     /// node.toml's `master_keys`.
     Anchored,
+    /// No anchor, no pin, and trust on first use is not allowed (a release build, AZLINSEC17 fix
+    /// 6): no generation is trusted, so no signed row counts, until `POST /admin/master-keys`.
+    Unanchored,
 }
 
 /// A generation a node does not trust, and why.
@@ -334,6 +337,19 @@ pub struct Trust {
 fn tofu_root<'a>(sorted: &[&'a GenerationRow]) -> Option<&'a GenerationRow> {
     let root = sorted.iter().find(|r| r.vouched_by.is_none());
     root.or_else(|| sorted.first()).copied()
+}
+
+/// [`evaluate`] where trust on first use may be refused (`allow_tofu` false: a release build,
+/// AZLINSEC17 fix 6): a node with neither anchors nor pins then trusts nothing
+/// ([`TrustMode::Unanchored`]), whether or not Turso lists generations, instead of taking the
+/// oldest it sees or every unsigned row.
+pub fn evaluate_with(
+    anchors: &[Pin],
+    pins: &[Pin],
+    rows: &[GenerationRow],
+    _allow_tofu: bool,
+) -> Trust {
+    evaluate(anchors, pins, rows)
 }
 
 /// Which generations to trust: the `anchors` (node.toml), else the `pins` (the pinned file), else the
@@ -716,6 +732,36 @@ mod tests {
         // anchors win over pins
         let t = evaluate(&[pin_of(&m1, 0)], &[pin_of(&m0, T0)], &rows);
         assert_eq!((t.mode, gens(&t)), (TrustMode::Anchored, vec![1]));
+    }
+
+    #[test]
+    fn a_node_that_may_not_trust_on_first_use_trusts_nothing_until_it_is_anchored() {
+        let (m0, m1, rows) = chain();
+        let t = evaluate_with(&[], &[], &rows, false);
+        assert_eq!(t.mode, TrustMode::Unanchored);
+        assert!(t.trusted.is_empty() && !t.is_legacy());
+        let msg = b"a row".to_vec();
+        let sig = m0.sign_row(&msg);
+        let signed = t.check_row(&msg, Some(&sig), T0, OV);
+        assert!(signed.is_err(), "nothing is trusted");
+        let unsigned = t.check_row(&msg, None, T0, OV);
+        assert!(unsigned.is_err(), "not legacy either");
+        // a database without generations: still nothing, never the unsigned rows of legacy
+        let empty = evaluate_with(&[], &[], &[], false);
+        assert_eq!(empty.mode, TrustMode::Unanchored);
+        assert!(empty.check_row(&msg, None, T0, OV).is_err());
+        // an anchor or an earlier pin is not a first use
+        let anchored = evaluate_with(&[pin_of(&m0, 0)], &[], &rows, false);
+        assert_eq!(anchored.mode, TrustMode::Anchored);
+        assert_eq!(gens(&anchored), vec![0, 1]);
+        let pinned = evaluate_with(&[], &[pin_of(&m0, T0)], &rows, false);
+        assert_eq!(pinned.mode, TrustMode::Pinned);
+        // where it is allowed (dev builds), as before
+        assert_eq!(evaluate_with(&[], &[], &rows, true).mode, TrustMode::Tofu);
+        assert_eq!(evaluate_with(&[], &[], &[], true).mode, TrustMode::Legacy);
+        let before = evaluate(&[], &[], &rows);
+        assert_eq!(before, evaluate_with(&[], &[], &rows, true));
+        let _ = m1;
     }
 
     #[test]

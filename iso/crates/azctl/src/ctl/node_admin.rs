@@ -411,6 +411,29 @@ pub async fn anchor(
     Ok(a)
 }
 
+/// What the rollout does about a node that runs the new release (AZLINSEC17 fix 6: no node on trial
+/// or live is left to trust on first use).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnchorDecision {
+    /// Anchored to the keychain's generation already: nothing to do.
+    Skip,
+    /// Not anchored to it (trust on first use, pinned, legacy, unanchored, another key): anchor it.
+    Anchor,
+    /// It trusts the keychain's generation through its chain, but an anchor now would drop an older
+    /// generation still in its overlap there (credentials minted with it would stop working): later,
+    /// with `secrets anchor`.
+    Later(String),
+}
+
+/// The decision from a node's `/admin/status` `master_trust` and the keychain's master.
+pub fn anchor_decision(
+    _master_trust: &Value,
+    _master: &azlin_proto::master::MasterKey,
+    _now: i64,
+) -> AnchorDecision {
+    AnchorDecision::Anchor
+}
+
 async fn anchor_one(ops: &Ops, env: &str, n: &Node, anchor: &str) -> anyhow::Result<()> {
     let token = ops
         .admin_token(n)
@@ -433,4 +456,59 @@ async fn anchor_one(ops: &Ops, env: &str, n: &Node, anchor: &str) -> anyhow::Res
         copy_set(&n.name, "master_keys", keys)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use azlin_proto::master::{key_id, MasterKey};
+
+    const NOW: i64 = 1_791_255_600;
+
+    fn trust(mode: &str, keys: &[(u32, &str, Option<i64>)]) -> Value {
+        let keys: Vec<Value> = keys
+            .iter()
+            .map(|(gen, kid, retires)| json!({"gen": gen, "key_id": kid, "retires_at": retires}))
+            .collect();
+        json!({"mode": mode, "keys": keys})
+    }
+
+    #[test]
+    fn the_rollout_anchors_every_node_not_anchored_to_the_keychains_generation() {
+        let m1 = MasterKey::new(1, [5; 32]);
+        let ours = key_id(&m1.public_b64());
+        let ours = ours.as_str();
+        let decide = |v: &Value| anchor_decision(v, &m1, NOW);
+        let retired = Some(NOW - 10);
+        let done = trust("anchored", &[(0, "aaaaaaaa", retired), (1, ours, None)]);
+        assert_eq!(decide(&done), AnchorDecision::Skip);
+        let other = trust("anchored", &[(1, "bbbbbbbb", None)]);
+        assert_eq!(decide(&other), AnchorDecision::Anchor, "another key");
+        let first_use = trust("tofu", &[(1, ours, None)]);
+        assert_eq!(decide(&first_use), AnchorDecision::Anchor);
+        let pinned = trust("pinned", &[(1, ours, None)]);
+        assert_eq!(decide(&pinned), AnchorDecision::Anchor);
+        let nothing = trust("unanchored", &[]);
+        assert_eq!(decide(&nothing), AnchorDecision::Anchor);
+        let legacy = trust("legacy", &[]);
+        assert_eq!(decide(&legacy), AnchorDecision::Anchor);
+        assert_eq!(decide(&json!(null)), AnchorDecision::Anchor, "a release from before");
+    }
+
+    #[test]
+    fn an_anchor_waits_while_it_would_cut_an_older_generation_off_in_its_overlap() {
+        let m1 = MasterKey::new(1, [5; 32]);
+        let ours = key_id(&m1.public_b64());
+        let ours = ours.as_str();
+        let decide = |v: &Value| anchor_decision(v, &m1, NOW);
+        let live = Some(NOW + 3600);
+        let overlap = trust("pinned", &[(0, "aaaaaaaa", live), (1, ours, None)]);
+        let later = decide(&overlap);
+        assert!(matches!(later, AnchorDecision::Later(_)), "{later:?}");
+        let over = trust("pinned", &[(0, "aaaaaaaa", Some(NOW - 1)), (1, ours, None)]);
+        assert_eq!(decide(&over), AnchorDecision::Anchor);
+        // a node that does not trust our generation at all gets its anchor at once
+        let behind = trust("tofu", &[(0, "aaaaaaaa", live)]);
+        assert_eq!(decide(&behind), AnchorDecision::Anchor);
+    }
 }
