@@ -39,21 +39,38 @@ pub enum Rule {
 }
 
 impl Rule {
+    /// Every rule.
+    pub const ALL: [Rule; 5] = [
+        Rule::TwoItems,
+        Rule::OneItem,
+        Rule::DeclaredFallback,
+        Rule::SingleItem,
+        Rule::NoEvidence,
+    ];
+
     #[must_use]
     pub fn as_str(self) -> &'static str {
-        ""
+        match self {
+            Rule::TwoItems => "two_items",
+            Rule::OneItem => "one_item",
+            Rule::DeclaredFallback => "declared_fallback",
+            Rule::SingleItem => "single_item",
+            Rule::NoEvidence => "no_evidence",
+        }
     }
 
     #[must_use]
     pub fn parse(s: &str) -> Option<Rule> {
-        let _ = s;
-        None
+        Rule::ALL.into_iter().find(|r| r.as_str() == s.trim())
     }
 
     /// The resolution needs the periodic check with the advisor (TAX-PLAN.md §3, §16 item 4).
     #[must_use]
     pub fn needs_review(self) -> bool {
-        false
+        matches!(
+            self,
+            Rule::DeclaredFallback | Rule::SingleItem | Rule::NoEvidence
+        )
     }
 }
 
@@ -72,20 +89,39 @@ impl Evidence {
     /// `FR,FR,LT`: declared, ip, instrument; `-` for a missing item (`tax_journal.evidence`).
     #[must_use]
     pub fn encode(&self) -> String {
-        String::new()
+        let code = |c: Option<Country>| c.map_or_else(|| "-".to_string(), |c| c.to_string());
+        let (d, i, n) = (code(self.declared), code(self.ip), code(self.instrument));
+        format!("{d},{i},{n}")
     }
 
     /// The reverse of [`Evidence::encode`].
     #[must_use]
     pub fn decode(s: &str) -> Option<Evidence> {
-        let _ = s;
-        None
+        let parts: Vec<&str> = s.split(',').collect();
+        if parts.len() != 3 {
+            return None;
+        }
+        let item = |p: &str| -> Option<Option<Country>> {
+            if p.trim() == "-" {
+                Some(None)
+            } else {
+                Country::parse(p).map(Some)
+            }
+        };
+        Some(Evidence {
+            declared: item(parts[0])?,
+            ip: item(parts[1])?,
+            instrument: item(parts[2])?,
+        })
     }
 
     /// How many items there are.
     #[must_use]
     pub fn items(&self) -> usize {
-        0
+        [self.declared, self.ip, self.instrument]
+            .iter()
+            .flatten()
+            .count()
     }
 }
 
@@ -103,11 +139,36 @@ pub fn vat_key(c: Country) -> Country {
 /// under EUR 100,000 ([`crate::threshold::one_item_allowed`]).
 #[must_use]
 pub fn resolve(e: &Evidence, one_item_allowed: bool) -> Resolution {
-    let _ = (e, one_item_allowed);
+    let declared = e.declared.map(vat_key);
+    let ip = e.ip.map(vat_key);
+    let instrument = e.instrument.map(vat_key);
+    let present: Vec<Country> = [declared, ip, instrument].into_iter().flatten().collect();
+    let differs = |c: Country| present.iter().any(|p| *p != c);
+    // 1. two items agree (Art. 24b (d))
+    for (a, b) in [(declared, ip), (declared, instrument), (ip, instrument)] {
+        if let (Some(a), Some(b)) = (a, b) {
+            if a == b {
+                return resolution(Some(a), Rule::TwoItems, differs(a));
+            }
+        }
+    }
+    match (present.as_slice(), declared, instrument) {
+        ([], _, _) => resolution(None, Rule::NoEvidence, false),
+        // 2. the instrument's country alone, under EUR 100,000 (Art. 24b second paragraph)
+        ([only], _, Some(_)) if one_item_allowed => resolution(Some(*only), Rule::OneItem, false),
+        ([only], _, _) => resolution(Some(*only), Rule::SingleItem, false),
+        // 3. the items differ: the declared country (uniform prices, Explanatory Notes §9.5.6)
+        (_, Some(d), _) => resolution(Some(d), Rule::DeclaredFallback, true),
+        // the IP and the instrument differ and nothing was declared: the provider's item
+        (_, None, i) => resolution(i.or(ip), Rule::SingleItem, true),
+    }
+}
+
+fn resolution(country: Option<Country>, rule: Rule, conflict: bool) -> Resolution {
     Resolution {
-        country: None,
-        rule: Rule::NoEvidence,
-        conflict: false,
+        country,
+        rule,
+        conflict,
     }
 }
 

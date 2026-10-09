@@ -69,37 +69,78 @@ pub struct RateChange {
 /// Every row, parsed.
 #[must_use]
 pub fn rows() -> Vec<RateRow> {
-    Vec::new()
+    STANDARD
+        .iter()
+        .filter_map(|(code, from, permille, source)| {
+            Some(RateRow {
+                country: Country::parse(code)?,
+                from: Day::parse(from)?,
+                permille: *permille,
+                source,
+            })
+        })
+        .collect()
 }
 
 /// The standard rate in the member state whose VAT applies to `country` (Monaco: France's) on
 /// `day`; `None` outside the EU VAT area or before the table starts.
 #[must_use]
 pub fn standard_rate(country: Country, day: Day) -> Option<u32> {
-    let _ = (country, day, country::vat_area(country) == VatArea::Outside);
-    None
+    let VatArea::Eu(ms) = country::vat_area(country) else {
+        return None;
+    };
+    rows()
+        .into_iter()
+        .rev()
+        .find(|r| r.country == ms && r.from <= day)
+        .map(|r| r.permille)
+}
+
+/// Every change in the table: a row that follows another row of its country.
+fn changes() -> Vec<RateChange> {
+    let rows = rows();
+    rows.windows(2)
+        .filter(|w| w[0].country == w[1].country)
+        .map(|w| RateChange {
+            country: w[1].country,
+            day: w[1].from,
+            from_permille: w[0].permille,
+            to_permille: w[1].permille,
+        })
+        .collect()
 }
 
 /// The changes of `country`'s rate that take effect after `from` and on or before `to`: what a
 /// period paid on `from` and running until `to` straddles (TAX-PLAN.md §6).
 #[must_use]
 pub fn changes_within(country: Country, from: Day, to: Day) -> Vec<RateChange> {
-    let _ = (country, from, to);
-    Vec::new()
+    let VatArea::Eu(ms) = country::vat_area(country) else {
+        return Vec::new();
+    };
+    changes()
+        .into_iter()
+        .filter(|ch| ch.country == ms && from < ch.day && ch.day <= to)
+        .collect()
 }
 
 /// Every change taking effect after `day`, in date order.
 #[must_use]
 pub fn changes_after(day: Day) -> Vec<RateChange> {
-    let _ = day;
-    Vec::new()
+    let mut out: Vec<RateChange> = changes().into_iter().filter(|ch| ch.day > day).collect();
+    out.sort_by_key(|ch| (ch.day, ch.country));
+    out
 }
 
 /// The 27 standard rates on `day`, by country code.
 #[must_use]
 pub fn table_on(day: Day) -> Vec<(Country, u32)> {
-    let _ = day;
-    Vec::new()
+    country::EU
+        .iter()
+        .filter_map(|code| {
+            let c = Country::parse(code)?;
+            Some((c, standard_rate(c, day)?))
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -18,13 +18,21 @@ impl Country {
     /// `GB`.
     #[must_use]
     pub fn parse(s: &str) -> Option<Country> {
-        let _ = s;
-        None
+        let b = s.trim().as_bytes();
+        if b.len() != 2 || !b.iter().all(u8::is_ascii_alphabetic) {
+            return None;
+        }
+        let code = [b[0].to_ascii_uppercase(), b[1].to_ascii_uppercase()];
+        Some(Country(match &code {
+            b"EL" => *b"GR",
+            b"UK" => *b"GB",
+            _ => code,
+        }))
     }
 
     #[must_use]
     pub fn as_str(&self) -> &str {
-        ""
+        std::str::from_utf8(&self.0).unwrap_or("??")
     }
 }
 
@@ -72,22 +80,29 @@ pub enum VatArea {
 /// The VAT area of `c`.
 #[must_use]
 pub fn vat_area(c: Country) -> VatArea {
-    let _ = c;
-    VatArea::Outside
+    if is_member_state(c) {
+        VatArea::Eu(c)
+    } else if c.as_str() == "MC" {
+        VatArea::Eu(Country(*b"FR"))
+    } else {
+        VatArea::Outside
+    }
 }
 
 /// One of the 27.
 #[must_use]
 pub fn is_member_state(c: Country) -> bool {
-    let _ = c;
-    false
+    EU.contains(&c.as_str())
 }
 
 /// The code the OSS return and the EU's VAT systems use: Greece is `EL`, everyone else their ISO
 /// code.
 #[must_use]
 pub fn oss_code(c: Country) -> String {
-    c.to_string()
+    match c.as_str() {
+        "GR" => "EL".to_string(),
+        other => other.to_string(),
+    }
 }
 
 #[cfg(test)]
