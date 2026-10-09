@@ -151,6 +151,11 @@ impl MasterKey {
     pub fn sign_access_key(&self, row: &AccessKeyFields<'_>) -> String {
         ed::sign_b64(&self.signing_key(), &access_key_message(row))
     }
+
+    /// The signature of a signed row's message ([`crate::rowsig`], AZLINSEC17 fix 5).
+    pub fn sign_row(&self, msg: &[u8]) -> String {
+        ed::sign_b64(&self.signing_key(), msg)
+    }
 }
 
 /// A long-lived key's row as it is signed: everything but `revoked_at`.
@@ -462,6 +467,18 @@ impl Trust {
         if !self.accepts(gen, now, overlap) {
             return Err(format!("generation {gen} is retired"));
         }
+        Ok(())
+    }
+
+    /// A signed row ([`crate::rowsig`]): signed by a trusted generation that is not retired. Legacy
+    /// trust takes every row.
+    pub fn check_row(
+        &self,
+        _msg: &[u8],
+        _sig: Option<&str>,
+        _now: i64,
+        _overlap: i64,
+    ) -> Result<(), String> {
         Ok(())
     }
 

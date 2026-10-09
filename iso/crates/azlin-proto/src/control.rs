@@ -394,6 +394,10 @@ pub struct ControlSnapshot {
     /// `master_generations` (§4.9 "Generations"): the vouch chain of the token master.
     #[serde(default)]
     pub master_generations: Vec<crate::master::GenerationRow>,
+    /// The `sig` and `version` of every signed row above, by [`crate::rowsig`] key (AZLINSEC17
+    /// fix 5); none in a cache from before.
+    #[serde(default)]
+    pub sigs: std::collections::BTreeMap<String, crate::rowsig::RowSig>,
 }
 
 impl ControlSnapshot {
