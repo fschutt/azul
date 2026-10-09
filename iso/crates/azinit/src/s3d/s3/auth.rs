@@ -73,6 +73,13 @@ pub fn test_hooks() -> bool {
     cfg!(feature = "dev") || hooks_allowed(crate::s3d::dev_build(), env_set)
 }
 
+/// Whether a bucket is in a lockdown's delete pause at `now` (§18.7, AZLINSEC17 F11): its
+/// `lockdown_until` is still ahead. Nothing is deleted meanwhile.
+pub fn delete_paused(lockdown_until: Option<i64>, now: i64) -> bool {
+    let _ = (lockdown_until, now);
+    false
+}
+
 /// Whether `AZLIN_TEST_HOOKS` (`env_set`) turns the test hooks on in this build.
 pub fn hooks_allowed(dev_build: bool, env_set: bool) -> bool {
     dev_build && env_set

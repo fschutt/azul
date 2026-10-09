@@ -1196,6 +1196,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_bucket_in_a_lockdown_s_delete_pause_deletes_nothing_until_it_ends() {
+        let t = 1_791_255_600;
+        let paused = |until: Option<i64>| s3::auth::delete_paused(until, t);
+        assert!(paused(Some(t + 86_400)), "the 24 h after a lockdown");
+        assert!(!paused(Some(t)), "over");
+        assert!(!paused(None), "no lockdown");
+    }
+
+    #[test]
     fn a_release_build_takes_none_of_node_toml_dev_knobs_and_no_test_hooks() {
         let knobs = Dev {
             release_pubkeys: vec!["their release key".into()],
