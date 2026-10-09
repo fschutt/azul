@@ -1107,7 +1107,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run("blind period tokens: issue up to the paid months, redeem once each, no timestamps", || async {
+    s.run("blind period tokens: issue with the sealed issue key up to the paid months, redeem once each, no timestamps", || async {
         let (secret, claim_key) = claim_pair();
         let (_, ck) = post("/v1/checkout".into(), json!({"tier": "100GB", "method": "sepa", "months": 3, "claim_key": claim_key}), None).await?;
         let id = ck["checkout_id"].as_str().unwrap_or("").to_string();
@@ -1129,11 +1129,20 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             client_tokens.push(ct);
             blinded.push(b);
         }
-        let (st, issued) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "blinded": blinded}), None).await?;
+        // the issue key comes only inside the sealed signup (AZLINSEC17 F24): the checkout id alone,
+        // which the provider knows, issues nothing
+        let issue_key = signup["period_tokens"]["issue_key"].as_str().unwrap_or("").to_string();
+        expect(!issue_key.is_empty(), format!("no period_tokens.issue_key in the signup: {signup}"))?;
+        expect(signup["period_tokens"]["months"] == 3, format!("period_tokens {}", signup["period_tokens"]))?;
+        let (st, bare) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "blinded": blinded}), None).await?;
+        expect(st == 400 && bare["error"] == "issue_key_required", format!("no issue key: {st} {bare}"))?;
+        let (st, wrong) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": "AAAA", "blinded": blinded}), None).await?;
+        expect(st == 403 && wrong["error"] == "issue_key_wrong", format!("a wrong issue key: {st} {wrong}"))?;
+        let (st, issued) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "blinded": blinded}), None).await?;
         expect(st == 200, format!("issue {st} {issued}"))?;
         let sigs: Vec<String> = issued["blind_signatures"].as_array().unwrap_or(&vec![]).iter().filter_map(|s| s.as_str().map(String::from)).collect();
         expect(sigs.len() == 3, format!("{} signatures", sigs.len()))?;
-        let (st, again) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "blinded": [blinded[0]]}), None).await?;
+        let (st, again) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "blinded": [blinded[0]]}), None).await?;
         expect(st == 409, format!("a 4th token must be refused: {st} {again}"))?;
         let (sig, rnd) = azlin_token::blind::client_finalize(&pem, "100GB", year, &client_tokens[0], &sigs[0])?;
         let body = json!({"tier": "100GB", "year": year, "nonce": client_tokens[0].nonce_hex, "signature": sig, "randomizer": rnd});

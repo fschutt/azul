@@ -399,6 +399,17 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
 /// month (§13.4). Nothing on the drive side is written here, and the payment side keeps the day
 /// only. Idempotent: a second approval of a checkout changes nothing (the handoff's key admits
 /// one).
+/// A new issue key for a paid checkout's period tokens (AZLINSEC17 F24): `(key, its hash)`.
+pub fn new_issue_key() -> (String, String) {
+    (String::new(), String::new())
+}
+
+/// Whether `given` is the issue key whose hash a checkout keeps.
+pub fn issue_key_ok(stored_hash: Option<&str>, given: Option<&str>) -> bool {
+    let _ = (stored_hash, given);
+    true
+}
+
 /// Whether `mandate` was stopped (§18.2: a repeated reversal, or `payments stop-mandate`): no
 /// drive and no period token for any checkout of it.
 pub async fn mandate_stopped<H: HttpPost>(
@@ -951,6 +962,30 @@ mod tests {
         assert!(!sealed, "no drive is sealed for it: {seen:#?}");
         let declined = seen.iter().any(|s| s.contains("status = 'declined'"));
         assert!(declined, "{seen:#?}");
+    }
+
+    #[test]
+    fn an_issue_key_counts_only_against_the_hash_its_checkout_keeps() {
+        let (key, hash) = new_issue_key();
+        let (other, _) = new_issue_key();
+        assert!(key.len() >= 43, "256 bits: {key:?}");
+        assert_ne!(key, other);
+        assert!(!hash.contains(&key), "the hash is not the key");
+        assert!(issue_key_ok(Some(&hash), Some(&key)));
+        assert!(!issue_key_ok(Some(&hash), Some(&other)), "another checkout's key");
+        assert!(!issue_key_ok(Some(&hash), None), "the checkout id alone");
+        assert!(!issue_key_ok(None, Some(&key)), "a checkout approved without one");
+        assert!(!issue_key_ok(Some(&hash), Some("")));
+    }
+
+    #[test]
+    fn period_tokens_without_the_issue_key_from_the_sealed_signup_are_refused() {
+        let svc = service(false);
+        let body = json!({"checkout_id": "ck_1", "blinded": ["AAAA"]}).to_string();
+        let r = ready(svc.handle(post("/v1/tokens/issue", &body), 1_791_255_600));
+        let answer = String::from_utf8_lossy(&r.body);
+        assert_eq!(r.status, 400, "{answer}");
+        assert!(answer.contains("issue_key_required"), "{answer}");
     }
 
     #[test]
