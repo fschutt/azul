@@ -15,7 +15,12 @@
 
 use std::time::Duration;
 
-use serde_json::Value;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_FIXED_SIGNING};
+use azlin_proto::{b64url, sha256};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::CertificateDer;
+use serde_json::{json, Value};
 
 use super::providers::{Api, Provider};
 
@@ -23,6 +28,9 @@ use super::providers::{Api, Provider};
 pub const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
 /// Let's Encrypt's staging directory (its root is not public: nodes need `[tls] extra_roots`).
 pub const LETS_ENCRYPT_STAGING: &str = "https://acme-staging-v02.api.letsencrypt.org/directory";
+
+/// The problem type of a stale nonce (RFC 8555 §6.5): retried once with the answer's nonce.
+const BAD_NONCE: &str = "urn:ietf:params:acme:error:badNonce";
 
 /// One HTTP answer of the CA.
 #[derive(Debug, Clone)]
@@ -70,10 +78,27 @@ impl Http for LiveHttp {
         body: Option<Vec<u8>>,
         accept: Option<&str>,
     ) -> anyhow::Result<Reply> {
-        todo!(
-            "LiveHttp::send({method} {url}, {:?}, {accept:?})",
-            body.map(|b| b.len())
-        )
+        let m = reqwest::Method::from_bytes(method.as_bytes())?;
+        let mut req = self.0.request(m, url).header("user-agent", "azctl-acme");
+        if let Some(b) = body {
+            req = req.header("content-type", "application/jose+json").body(b);
+        }
+        if let Some(a) = accept {
+            req = req.header("accept", a);
+        }
+        let r = req.send().await?;
+        let status = r.status().as_u16();
+        let headers = r
+            .headers()
+            .iter()
+            .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_string())))
+            .collect();
+        let body = r.bytes().await?.to_vec();
+        Ok(Reply {
+            status,
+            headers,
+            body,
+        })
     }
 }
 
@@ -94,15 +119,31 @@ pub struct CloudflareDns<'a> {
 #[async_trait::async_trait]
 impl Dns for CloudflareDns<'_> {
     async fn add_txt(&self, name: &str, value: &str) -> anyhow::Result<String> {
-        todo!("add_txt({name}, {value}) in {}", self.zone)
+        // quoted: Cloudflare wants TXT content as RFC 1035 character strings
+        let body = json!({
+            "type": "TXT",
+            "name": name,
+            "content": format!("\"{value}\""),
+            "ttl": 60,
+            "comment": "azctl cert issue: ACME DNS-01, removed after the validation",
+        });
+        let path = format!("/zones/{}/dns_records", self.zone);
+        let r = self
+            .api
+            .call(Provider::Cloudflare, "POST", &path, Some(body))
+            .await?;
+        r["result"]["id"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| anyhow::anyhow!("Cloudflare: no record id in {r}"))
     }
 
     async fn remove_txt(&self, id: &str) -> anyhow::Result<()> {
-        todo!(
-            "remove_txt({id}) in {} via {:?}",
-            self.zone,
-            Provider::Cloudflare
-        )
+        let path = format!("/zones/{}/dns_records/{id}", self.zone);
+        self.api
+            .call(Provider::Cloudflare, "DELETE", &path, None)
+            .await?;
+        Ok(())
     }
 }
 
@@ -114,20 +155,34 @@ pub struct AccountKey {
 
 impl AccountKey {
     pub fn generate() -> anyhow::Result<AccountKey> {
-        todo!("AccountKey::generate")
+        let doc =
+            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
+                .map_err(|_| anyhow::anyhow!("ACME account key: generation failed"))?;
+        Ok(AccountKey {
+            pkcs8: doc.as_ref().to_vec(),
+        })
     }
 
     pub fn from_pkcs8(pkcs8: &[u8]) -> anyhow::Result<AccountKey> {
-        todo!("AccountKey::from_pkcs8({})", pkcs8.len())
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8)
+            .map_err(|e| anyhow::anyhow!("ACME account key: {e}"))?;
+        Ok(AccountKey {
+            pkcs8: pkcs8.to_vec(),
+        })
     }
 
     pub fn pkcs8(&self) -> &[u8] {
         &self.pkcs8
     }
 
+    fn pair(&self) -> EcdsaKeyPair {
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.pkcs8)
+            .expect("checked when the key was made or read")
+    }
+
     /// The public key as a JWK (`crv`, `kty`, `x`, `y`).
     pub fn jwk(&self) -> Value {
-        todo!("AccountKey::jwk")
+        jwk_of_point(self.pair().public_key().as_ref()).expect("a P-256 key")
     }
 
     /// The RFC 7638 thumbprint of [`AccountKey::jwk`].
@@ -138,39 +193,62 @@ impl AccountKey {
     /// A flattened JWS (RFC 8555 §6.2): `protected` (alg ES256, nonce, url, and `jwk` or `kid`) and
     /// `payload` (empty: POST-as-GET), signed with the account key.
     pub fn sign(&self, protected: &Value, payload: &[u8]) -> Value {
-        todo!("AccountKey::sign({protected}, {})", payload.len())
+        let header = b64url(&serde_json::to_vec(protected).expect("json"));
+        let body = b64url(payload);
+        let input = format!("{header}.{body}");
+        let sig = self
+            .pair()
+            .sign(&SystemRandom::new(), input.as_bytes())
+            .expect("ECDSA P-256 signing");
+        json!({ "protected": header, "payload": body, "signature": b64url(sig.as_ref()) })
     }
 }
 
 /// The JWK of an uncompressed P-256 point (`0x04 || x || y`).
 pub fn jwk_of_point(point: &[u8]) -> Option<Value> {
-    todo!("jwk_of_point({})", point.len())
+    if point.len() != 65 || point[0] != 4 {
+        return None;
+    }
+    Some(json!({
+        "crv": "P-256",
+        "kty": "EC",
+        "x": b64url(&point[1..33]),
+        "y": b64url(&point[33..65]),
+    }))
 }
 
 /// RFC 7638: base64url(SHA-256) of the JWK's required members in lexical order, no whitespace.
 pub fn thumbprint(jwk: &Value) -> String {
-    todo!("thumbprint({jwk})")
+    let member = |k: &str| jwk[k].as_str().unwrap_or("").to_string();
+    let canonical = format!(
+        r#"{{"crv":"{}","kty":"{}","x":"{}","y":"{}"}}"#,
+        member("crv"),
+        member("kty"),
+        member("x"),
+        member("y")
+    );
+    b64url(&sha256(canonical.as_bytes()))
 }
 
 /// `token "." thumbprint` (RFC 8555 §8.1).
 pub fn key_authorization(token: &str, thumbprint: &str) -> String {
-    todo!("key_authorization({token}, {thumbprint})")
+    format!("{token}.{thumbprint}")
 }
 
 /// The DNS-01 TXT value: base64url(SHA-256(key authorization)) (RFC 8555 §8.4).
 pub fn dns_txt_value(key_authorization: &str) -> String {
-    todo!("dns_txt_value({key_authorization})")
+    b64url(&sha256(key_authorization.as_bytes()))
 }
 
 /// The TXT record's name for an identifier: `_acme-challenge.<domain>`, the wildcard's without `*.`.
 pub fn challenge_name(identifier: &str) -> String {
-    todo!("challenge_name({identifier})")
+    format!("_acme-challenge.{}", identifier.trim_start_matches("*."))
 }
 
 /// Whether a certificate valid from `not_before` to `not_after` is due for renewal at `now`: after
 /// two thirds of its life (§4.9 "renewed centrally at 2/3 of its life").
 pub fn renewal_due(not_before: i64, not_after: i64, now: i64) -> bool {
-    todo!("renewal_due({not_before}, {not_after}, {now})")
+    now >= not_before + (not_after - not_before) * 2 / 3
 }
 
 /// How patient [`issue`] is.
@@ -204,6 +282,247 @@ pub struct Issued {
     pub not_after: i64,
 }
 
+/// A problem document (RFC 7807) as one line.
+fn problem_text(p: &Value) -> String {
+    let detail = p["detail"].as_str().unwrap_or("");
+    match p["type"].as_str() {
+        Some(t) => format!("{detail} ({t})"),
+        None if detail.is_empty() => p.to_string(),
+        None => detail.to_string(),
+    }
+}
+
+/// The account's session with the CA: the directory, the next nonce, the account URL (`kid`).
+struct Session<'a> {
+    http: &'a dyn Http,
+    key: &'a AccountKey,
+    dir: Value,
+    nonce: Option<String>,
+    kid: Option<String>,
+}
+
+/// An order: its URL and its last document.
+struct Order {
+    url: String,
+    doc: Value,
+}
+
+impl<'a> Session<'a> {
+    /// The directory, then the account (created, or found for this key).
+    async fn open(
+        http: &'a dyn Http,
+        key: &'a AccountKey,
+        directory: &str,
+    ) -> anyhow::Result<Session<'a>> {
+        let r = http.send("GET", directory, None, None).await?;
+        anyhow::ensure!(r.status == 200, "{directory}: {}", r.status);
+        let mut s = Session {
+            http,
+            key,
+            dir: r.json(),
+            nonce: None,
+            kid: None,
+        };
+        let url = s.url("newAccount")?;
+        let terms = json!({ "termsOfServiceAgreed": true });
+        let r = s.post(&url, Some(terms), true, None).await?;
+        let kid = r
+            .header("location")
+            .ok_or_else(|| anyhow::anyhow!("{url}: no account URL (Location)"))?;
+        s.kid = Some(kid.to_string());
+        Ok(s)
+    }
+
+    fn url(&self, name: &str) -> anyhow::Result<String> {
+        self.dir[name]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| anyhow::anyhow!("the ACME directory has no {name}"))
+    }
+
+    /// The nonce of the last answer, else a fresh one from `newNonce`.
+    async fn nonce(&mut self) -> anyhow::Result<String> {
+        if let Some(n) = self.nonce.take() {
+            return Ok(n);
+        }
+        let url = self.url("newNonce")?;
+        let r = self.http.send("HEAD", &url, None, None).await?;
+        r.header("replay-nonce")
+            .map(String::from)
+            .ok_or_else(|| anyhow::anyhow!("{url}: no Replay-Nonce"))
+    }
+
+    /// A signed POST (`payload` none: POST-as-GET), with `jwk` (the account request) or `kid`; a
+    /// stale nonce is retried once.
+    async fn post(
+        &mut self,
+        url: &str,
+        payload: Option<Value>,
+        with_jwk: bool,
+        accept: Option<&str>,
+    ) -> anyhow::Result<Reply> {
+        let body = match &payload {
+            Some(v) => serde_json::to_vec(v)?,
+            None => Vec::new(),
+        };
+        for attempt in 0..2 {
+            let nonce = self.nonce().await?;
+            let mut protected = json!({ "alg": "ES256", "nonce": nonce, "url": url });
+            if with_jwk {
+                protected["jwk"] = self.key.jwk();
+            } else {
+                let kid = self
+                    .kid
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!("no account"))?;
+                protected["kid"] = json!(kid);
+            }
+            let jws = serde_json::to_vec(&self.key.sign(&protected, &body))?;
+            let r = self.http.send("POST", url, Some(jws), accept).await?;
+            self.nonce = r.header("replay-nonce").map(String::from);
+            if r.status < 300 {
+                return Ok(r);
+            }
+            let problem = r.json();
+            if attempt == 0 && problem["type"] == BAD_NONCE {
+                continue;
+            }
+            anyhow::bail!("{url}: {} {}", r.status, problem_text(&problem));
+        }
+        anyhow::bail!("{url}: the CA refused two nonces in a row")
+    }
+
+    async fn new_order(&mut self, names: &[String]) -> anyhow::Result<Order> {
+        let ids: Vec<Value> = names
+            .iter()
+            .map(|n| json!({ "type": "dns", "value": n }))
+            .collect();
+        let url = self.url("newOrder")?;
+        let r = self
+            .post(&url, Some(json!({ "identifiers": ids })), false, None)
+            .await?;
+        let order = r
+            .header("location")
+            .ok_or_else(|| anyhow::anyhow!("{url}: no order URL (Location)"))?;
+        Ok(Order {
+            url: order.to_string(),
+            doc: r.json(),
+        })
+    }
+
+    /// Every pending authorization: its TXT record (ids into `records`), the challenge answered,
+    /// polled until valid.
+    async fn validate(
+        &mut self,
+        order: &Order,
+        dns: &dyn Dns,
+        opts: &IssueOpts,
+        records: &mut Vec<String>,
+    ) -> anyhow::Result<()> {
+        let thumb = self.key.thumbprint();
+        let authzs: Vec<String> = order.doc["authorizations"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|u| u.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        anyhow::ensure!(!authzs.is_empty(), "{}: no authorizations", order.url);
+        let mut pending: Vec<(String, String, String)> = Vec::new();
+        for url in authzs {
+            let authz = self.post(&url, None, false, None).await?.json();
+            let identifier = authz["identifier"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            if authz["status"] == "valid" {
+                continue;
+            }
+            let challenge = dns01(&authz).ok_or_else(|| {
+                anyhow::anyhow!("{identifier}: the CA offers no dns-01 challenge")
+            })?;
+            let token = challenge["token"].as_str().unwrap_or("");
+            let value = dns_txt_value(&key_authorization(token, &thumb));
+            records.push(dns.add_txt(&challenge_name(&identifier), &value).await?);
+            let answer = challenge["url"].as_str().unwrap_or("").to_string();
+            pending.push((url, answer, identifier));
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        tokio::time::sleep(opts.dns_wait).await;
+        for (_, answer, _) in &pending {
+            self.post(answer, Some(json!({})), false, None).await?;
+        }
+        for (url, _, identifier) in &pending {
+            let mut polls = 0;
+            loop {
+                let authz = self.post(url, None, false, None).await?.json();
+                match authz["status"].as_str() {
+                    Some("valid") => break,
+                    Some("pending") | Some("processing") if polls < opts.max_polls => {
+                        polls += 1;
+                        tokio::time::sleep(opts.poll).await;
+                    }
+                    status => {
+                        let why = dns01(&authz)
+                            .map(|c| problem_text(&c["error"]))
+                            .unwrap_or_default();
+                        anyhow::bail!("{identifier}: authorization {status:?}: {why}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The CSR, the order polled until valid, the chain.
+    async fn finalize(
+        &mut self,
+        order: &Order,
+        csr_der: &[u8],
+        opts: &IssueOpts,
+    ) -> anyhow::Result<String> {
+        let url = order.doc["finalize"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("{}: no finalize URL", order.url))?
+            .to_string();
+        let csr = json!({ "csr": b64url(csr_der) });
+        let mut doc = self.post(&url, Some(csr), false, None).await?.json();
+        let mut polls = 0;
+        while doc["status"] != "valid" {
+            match doc["status"].as_str() {
+                Some("processing") | Some("ready") | Some("pending") if polls < opts.max_polls => {
+                    polls += 1;
+                    tokio::time::sleep(opts.poll).await;
+                    doc = self.post(&order.url, None, false, None).await?.json();
+                }
+                status => anyhow::bail!(
+                    "{}: order {status:?}: {}",
+                    order.url,
+                    problem_text(&doc["error"])
+                ),
+            }
+        }
+        let cert = doc["certificate"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("{}: valid without a certificate URL", order.url))?
+            .to_string();
+        let pem = Some("application/pem-certificate-chain");
+        let r = self.post(&cert, None, false, pem).await?;
+        Ok(String::from_utf8(r.body)?)
+    }
+}
+
+/// The dns-01 challenge of an authorization.
+fn dns01(authz: &Value) -> Option<&Value> {
+    authz["challenges"]
+        .as_array()?
+        .iter()
+        .find(|c| c["type"] == "dns-01")
+}
+
 /// Orders a certificate for `names` from the CA at `directory` with DNS-01 (module docs).
 pub async fn issue(
     http: &dyn Http,
@@ -213,14 +532,34 @@ pub async fn issue(
     names: &[String],
     opts: &IssueOpts,
 ) -> anyhow::Result<Issued> {
-    todo!(
-        "issue({directory}, {names:?}, {opts:?}) as {}, {}",
-        account.thumbprint(),
-        std::ptr::eq(
-            http as *const dyn Http as *const u8,
-            dns as *const dyn Dns as *const u8
-        )
-    )
+    let mut ca = Session::open(http, account, directory).await?;
+    let order = ca.new_order(names).await?;
+    let mut records = Vec::new();
+    let validated = ca.validate(&order, dns, opts, &mut records).await;
+    for id in &records {
+        if let Err(e) = dns.remove_txt(id).await {
+            say!("TXT record {id} was not removed: {e:#}");
+        }
+    }
+    validated?;
+    // the certificate's own key, never the account's; no CN (Let's Encrypt wants only SANs)
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+    let mut params = rcgen::CertificateParams::new(names.to_vec())?;
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    let csr = params.serialize_request(&key)?;
+    let chain_pem = ca.finalize(&order, csr.der(), opts).await?;
+    let first = CertificateDer::pem_slice_iter(chain_pem.as_bytes())
+        .next()
+        .and_then(|c| c.ok())
+        .ok_or_else(|| anyhow::anyhow!("the CA's answer holds no certificate"))?;
+    let (not_before, not_after) = azinit::s3d::tls::validity(&first)
+        .ok_or_else(|| anyhow::anyhow!("the certificate has no validity"))?;
+    Ok(Issued {
+        chain_pem,
+        key_pem: key.serialize_pem(),
+        not_before,
+        not_after,
+    })
 }
 
 #[cfg(test)]

@@ -153,6 +153,11 @@ pub fn names_of(public_url: Option<&str>, endpoint: Option<&str>) -> Vec<String>
 
 /// `notAfter` of a DER certificate, unix seconds (UTCTime and GeneralizedTime).
 pub fn not_after(der: &[u8]) -> Option<i64> {
+    validity(der).map(|(_, after)| after)
+}
+
+/// `notBefore` and `notAfter` of a DER certificate, unix seconds.
+pub fn validity(der: &[u8]) -> Option<(i64, i64)> {
     use super::cluster::tls::tlv;
     if der.first() != Some(&0x30) {
         return None;
@@ -172,10 +177,15 @@ pub fn not_after(der: &[u8]) -> Option<i64> {
     }
     let (_, validity) = tlv(rest)?;
     let (before_len, _) = tlv(validity)?;
-    let time = &validity[before_len..];
-    let tag = *time.first()?;
-    let (_, value) = tlv(time)?;
-    parse_time(tag, std::str::from_utf8(value).ok()?)
+    let time = |b: &[u8]| -> Option<i64> {
+        let tag = *b.first()?;
+        let (_, value) = tlv(b)?;
+        parse_time(tag, std::str::from_utf8(value).ok()?)
+    };
+    Some((
+        time(&validity[..before_len])?,
+        time(&validity[before_len..])?,
+    ))
 }
 
 /// An X.509 `Time`: UTCTime (`YYMMDDHHMMSSZ`, years 1950-2049) or GeneralizedTime
@@ -618,6 +628,9 @@ mod tests {
         assert_eq!(not_after(&utc_time.der), Some(1_936_742_400));
         let generalized = leaf(&ca, &["a.s3.test"], rcgen::date_time_ymd(2050, 1, 2));
         assert_eq!(not_after(&generalized.der), Some(2_524_694_400));
+        let (before, after) = validity(&generalized.der).unwrap();
+        assert_eq!(after, 2_524_694_400);
+        assert!(before < after, "rcgen's default notBefore is in the past");
         assert_eq!(not_after(b"not a certificate"), None);
     }
 

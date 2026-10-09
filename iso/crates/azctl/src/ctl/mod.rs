@@ -287,6 +287,12 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: DnsCmd,
     },
+    /// The block certificate (D13): `cert issue` (Let's Encrypt, DNS-01 at Cloudflare), `renew`
+    /// (when two thirds of its life are over), `status`, `import` (certbot's or another's).
+    Cert {
+        #[command(subcommand)]
+        cmd: CertCmd,
+    },
     /// Releases (§16.2): prepare (commit the local build's sums), sign, publish, keygen.
     Release {
         #[command(subcommand)]
@@ -448,6 +454,44 @@ pub enum LbCmd {
 #[derive(Subcommand, Debug)]
 pub enum DnsCmd {
     Rdns {
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CertCmd {
+    /// Issue `*.<domain>` and `<domain>` and seal the certificate into tls_certs for every block.
+    Issue {
+        /// Let's Encrypt's staging CA (nodes need its root in node.toml `[tls] extra_roots`).
+        #[arg(long)]
+        staging: bool,
+        /// Another ACME directory URL.
+        #[arg(long)]
+        directory: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Issue again when a block's certificate is two thirds through its life or missing.
+    Renew {
+        #[arg(long)]
+        staging: bool,
+        #[arg(long)]
+        directory: Option<String>,
+        /// Issue even when nothing is due.
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Every block's certificate: valid until, days left, whether renewal is due.
+    Status,
+    /// A certificate from elsewhere: the chain and its key as PEM files.
+    Import {
+        #[arg(long)]
+        cert: std::path::PathBuf,
+        #[arg(long)]
+        key: std::path::PathBuf,
         #[arg(long)]
         dry_run: bool,
     },
@@ -2655,6 +2699,67 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     })?;
                 }
             }
+        }
+        Cmd::Cert { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = ctl_for(&cfg, &e)?;
+            let (opts, import) = match cmd {
+                CertCmd::Status => {
+                    let d = cert::status_doc(&cfg, &e, &ctl).await?;
+                    out::emit(&d, cert::status_text)?;
+                    return Ok(finding(d.blocks.iter().all(|b| !b.due)));
+                }
+                CertCmd::Issue {
+                    staging,
+                    directory,
+                    dry_run,
+                } => {
+                    let o = cert::IssueOpts {
+                        staging,
+                        directory,
+                        only_when_due: false,
+                        dry_run,
+                    };
+                    (Some(o), None)
+                }
+                CertCmd::Renew {
+                    staging,
+                    directory,
+                    force,
+                    dry_run,
+                } => {
+                    let o = cert::IssueOpts {
+                        staging,
+                        directory,
+                        only_when_due: !force,
+                        dry_run,
+                    };
+                    (Some(o), None)
+                }
+                CertCmd::Import { cert, key, dry_run } => (None, Some((cert, key, dry_run))),
+            };
+            let a = match (opts, import) {
+                (Some(o), _) => {
+                    live_guard_unless(o.dry_run, &e, yes)?;
+                    cert::issue(&cfg, &e, &ctl, o).await?
+                }
+                (None, Some((c, k, dry_run))) => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    cert::import(&cfg, &e, &ctl, &c, &k, dry_run).await?
+                }
+                (None, None) => unreachable!("every cert command is matched above"),
+            };
+            out::emit(&a, |a| {
+                action_text(a, |a| {
+                    if a.result["issued"] == false {
+                        format!("{}\n", a.summary)
+                    } else {
+                        let until = a.result["not_after"].as_i64().unwrap_or(0);
+                        let until = azlin_proto::time::rfc3339(until);
+                        format!("sealed into tls_certs; valid until {until}\n")
+                    }
+                })
+            })?;
         }
         Cmd::Release { cmd } => {
             let e = env_of(&cfg, &env);
