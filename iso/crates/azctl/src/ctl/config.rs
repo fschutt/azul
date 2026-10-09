@@ -64,6 +64,9 @@ pub struct EnvConfig {
     /// The nodes' admin port (9100 in production, §7.1).
     #[serde(default)]
     pub admin_port: Option<u16>,
+    /// Where the operator works from (CIDRs): `firewall sync` opens 9100 and 22 to these only.
+    #[serde(default)]
+    pub admin_from: Vec<String>,
     /// The resolvers `node provision` writes into node.toml ([`EnvConfig::node_dns`]).
     #[serde(default)]
     pub dns: Vec<String>,
@@ -179,6 +182,7 @@ impl CtlConfig {
                     "token_server" => e.token_server = some(value),
                     "healthchecks_ping" => e.healthchecks_ping = some(value),
                     "admin_port" => e.admin_port = value.parse().ok(),
+                    "admin_from" => e.admin_from = list(value),
                     "dns" => e.dns = list(value),
                     "ntp" => e.ntp = list(value),
                     other => anyhow::bail!("unknown field envs.{env}.{other}"),

@@ -290,6 +290,12 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: DnsCmd,
     },
+    /// Hetzner's firewall in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to
+    /// the operator (`firewall sync --admin-from <cidr>`).
+    Firewall {
+        #[command(subcommand)]
+        cmd: FirewallCmd,
+    },
     /// The block certificate (D13): `cert issue` (Let's Encrypt, DNS-01 at Cloudflare), `renew`
     /// (when two thirds of its life are over), `status`, `import` (certbot's or another's).
     Cert {
@@ -467,6 +473,21 @@ pub enum NodeTokenCmd {
     /// A fresh 30-day token, sealed into node_tokens, for every node whose newest one ends within
     /// 10 days or that has none on record; the nodes take it within 10 minutes.
     Renew {
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FirewallCmd {
+    /// Robot's firewall per dedicated node, one Cloud Firewall per block of Cloud servers.
+    Sync {
+        /// Only this block's nodes.
+        #[arg(long)]
+        block: Option<String>,
+        /// Where you work from (a CIDR, repeatable; default: envs.<env>.admin_from).
+        #[arg(long)]
+        admin_from: Vec<String>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -2771,6 +2792,27 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     })?;
                 }
             }
+        }
+        Cmd::Firewall {
+            cmd:
+                FirewallCmd::Sync {
+                    block,
+                    admin_from,
+                    dry_run,
+                },
+        } => {
+            let e = env_of(&cfg, &env);
+            let ctl = ctl_for(&cfg, &e)?;
+            live_guard_unless(dry_run, &e, yes)?;
+            let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
+            let a =
+                firewall::sync(&cfg, &e, &ctl, &api, block.as_deref(), admin_from, dry_run).await?;
+            out::emit(&a, |a| {
+                action_text(a, |a| {
+                    let n = a.result["applied"].as_u64().unwrap_or(0);
+                    format!("{n} firewall(s) set\n")
+                })
+            })?;
         }
         Cmd::Cert { cmd } => {
             let e = env_of(&cfg, &env);

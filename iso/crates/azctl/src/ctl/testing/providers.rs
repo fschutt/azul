@@ -189,6 +189,40 @@ pub async fn run(ctl: &Ctl) -> Suite {
         },
     )
     .await;
+    s.run(
+        "firewall sync: Robot's rules per dedicated node, a Cloud Firewall per block of Cloud servers",
+        || async {
+            let api = api();
+            let cfg = CtlConfig::load().unwrap_or_default();
+            let add = "insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, created_at) values(1, ?, ?, 'x', 'y', ?, ?, ?, 0)";
+            for (slot, name, ip) in [(7i64, "nfw1", "203.0.113.10"), (6, "nfw2", "203.0.113.50")] {
+                let args = azlin_proto::args![slot, name, format!("{ip}:7000"), format!("https://{name}"), ip];
+                ctl.client.execute(add, args).await.map_err(|e| e.to_string())?;
+            }
+            let admin = vec!["198.51.100.7/32".to_string()];
+            let r = super::super::firewall::sync(&cfg, dev::DEV_ENV, ctl, &api, Some("b1"), admin, false).await;
+            let _ = ctl.client.execute("delete from nodes where name in ('nfw1', 'nfw2')", vec![]).await;
+            let a = r.map_err(|e| e.to_string())?;
+            let calls = api.calls();
+            let robot = calls
+                .iter()
+                .find(|c| c.provider == Provider::Robot && c.path == "/firewall/2345001")
+                .ok_or_else(|| format!("no POST /firewall/2345001: {:?}", a.steps))?;
+            let body = robot.body.clone().unwrap_or_default();
+            expect(body["rules[input][0][dst_port]"] == "443" && body["whitelist_hos"] == "true", format!("{body}"))?;
+            let from = |port: &str| {
+                let fields = body.as_object().cloned().unwrap_or_default();
+                fields.iter().filter(|(k, v)| k.ends_with("[dst_port]") && *v == port).count()
+            };
+            expect(from("7000") >= 1 && from("9100") == 1 && from("22") == 1, format!("{body}"))?;
+            expect(
+                calls.iter().any(|c| c.provider == Provider::Cloud && c.method == "POST" && c.path == "/firewalls"),
+                "a Cloud Firewall for the Cloud server".into(),
+            )?;
+            Ok(format!("{} calls, {} warnings", calls.len(), a.warnings.len()))
+        },
+    )
+    .await;
     s.run("node reset/rescue by name through Robot", || async {
         let api = api();
         // a node whose IP the fixtures know

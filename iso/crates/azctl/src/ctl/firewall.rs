@@ -14,10 +14,18 @@
 //! rescue system: the firewall stays in force there) only from `--admin-from`.
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
+
+use super::config::CtlConfig;
+use super::control::Ctl;
+use super::out::{self, Action};
+use super::providers::{self, Api, Provider};
 
 /// Robot's limit of input rules per server.
 pub const ROBOT_MAX_INPUT_RULES: usize = 10;
+
+/// Linux's ephemeral ports (32768-60999) inside the range Hetzner's templates use.
+const EPHEMERAL: &str = "32768-65535";
 
 /// What a node's firewall is made of.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -41,25 +49,320 @@ pub struct Rule {
     pub tcp_flags: Option<String>,
 }
 
+fn rule(name: &str, protocol: &str) -> Rule {
+    Rule {
+        name: name.into(),
+        protocol: protocol.into(),
+        ..Default::default()
+    }
+}
+
+/// `a.b.c.d` as a /32; a CIDR as it is.
+fn cidr(ip: &str) -> String {
+    if ip.contains('/') {
+        ip.to_string()
+    } else {
+        format!("{ip}/32")
+    }
+}
+
 /// The input rules of a Robot server, in order (first match wins), or why they do not fit.
 pub fn robot_rules(i: &Inputs) -> Result<Vec<Rule>, String> {
-    todo!(
-        "robot_rules({}, {}, {:?})",
-        i.peers.len(),
-        i.admin_from.len(),
-        i.plain_port
-    )
+    if i.admin_from.is_empty() {
+        return Err(
+            "no --admin-from (or envs.<env>.admin_from): the admin port and the rescue system \
+             would be closed to the operator too"
+                .into(),
+        );
+    }
+    let mut rules = vec![Rule {
+        dst_port: Some("443".into()),
+        ..rule("s3 https", "tcp")
+    }];
+    if let Some(p) = i.plain_port {
+        rules.push(Rule {
+            dst_port: Some(p.to_string()),
+            ..rule("s3 plain, first boot", "tcp")
+        });
+    }
+    for peer in &i.peers {
+        rules.push(Rule {
+            src_ip: Some(cidr(peer)),
+            dst_port: Some("7000".into()),
+            ..rule("cluster from a peer", "tcp")
+        });
+    }
+    for from in &i.admin_from {
+        rules.push(Rule {
+            src_ip: Some(cidr(from)),
+            dst_port: Some("9100".into()),
+            ..rule("admin from the operator", "tcp")
+        });
+        rules.push(Rule {
+            src_ip: Some(cidr(from)),
+            dst_port: Some("22".into()),
+            ..rule("rescue ssh from the operator", "tcp")
+        });
+    }
+    rules.push(Rule {
+        dst_port: Some(EPHEMERAL.into()),
+        tcp_flags: Some("ack".into()),
+        ..rule("replies to own tcp", "tcp")
+    });
+    rules.push(Rule {
+        src_port: Some("53".into()),
+        dst_port: Some(EPHEMERAL.into()),
+        ..rule("dns replies", "udp")
+    });
+    rules.push(Rule {
+        src_port: Some("123".into()),
+        ..rule("ntp replies", "udp")
+    });
+    if rules.len() > ROBOT_MAX_INPUT_RULES {
+        return Err(format!(
+            "{} input rules, Robot takes {ROBOT_MAX_INPUT_RULES}: fewer --admin-from addresses \
+             (a /24 covers several), or Hetzner Cloud firewalls / a vSwitch for larger blocks",
+            rules.len()
+        ));
+    }
+    // path MTU discovery when there is room
+    if rules.len() < ROBOT_MAX_INPUT_RULES {
+        rules.push(rule("icmp", "icmp"));
+    }
+    Ok(rules)
 }
 
 /// The form `POST /firewall/{server}` takes: `status`, `filter_ipv6`, `whitelist_hos`, the input
 /// rules as `rules[input][N][field]`, one output rule that accepts everything.
 pub fn robot_form(rules: &[Rule]) -> Value {
-    todo!("robot_form({})", rules.len())
+    let mut form = serde_json::Map::new();
+    let mut put = |k: String, v: &str| {
+        form.insert(k, Value::String(v.to_string()));
+    };
+    put("status".into(), "active");
+    put("filter_ipv6".into(), "false");
+    put("whitelist_hos".into(), "true");
+    for (n, r) in rules.iter().enumerate() {
+        let key = |field: &str| format!("rules[input][{n}][{field}]");
+        put(key("name"), &r.name);
+        put(key("ip_version"), "ipv4");
+        put(key("protocol"), &r.protocol);
+        for (field, v) in [
+            ("src_ip", &r.src_ip),
+            ("src_port", &r.src_port),
+            ("dst_port", &r.dst_port),
+            ("tcp_flags", &r.tcp_flags),
+        ] {
+            if let Some(v) = v {
+                put(key(field), v);
+            }
+        }
+        put(key("action"), "accept");
+    }
+    put("rules[output][0][name]".into(), "everything out");
+    put("rules[output][0][action]".into(), "accept");
+    Value::Object(form)
 }
 
 /// The rules of a block's Cloud Firewall (stateful: no reply rules).
 pub fn cloud_rules(i: &Inputs) -> Vec<Value> {
-    todo!("cloud_rules({}, {})", i.peers.len(), i.admin_from.len())
+    let anyone = json!(["0.0.0.0/0", "::/0"]);
+    let peers: Vec<String> = i.peers.iter().map(|p| cidr(p)).collect();
+    let admin: Vec<String> = i.admin_from.iter().map(|p| cidr(p)).collect();
+    let tcp = |port: String, from: Value, what: &str| json!({"direction": "in", "protocol": "tcp", "port": port, "source_ips": from, "description": what});
+    let mut rules = vec![tcp("443".into(), anyone.clone(), "s3 https")];
+    if let Some(p) = i.plain_port {
+        rules.push(tcp(p.to_string(), anyone.clone(), "s3 plain, first boot"));
+    }
+    if !peers.is_empty() {
+        rules.push(tcp("7000".into(), json!(peers), "cluster from the block"));
+    }
+    if !admin.is_empty() {
+        rules.push(tcp(
+            "9100".into(),
+            json!(admin.clone()),
+            "admin from the operator",
+        ));
+        rules.push(tcp(
+            "22".into(),
+            json!(admin),
+            "rescue ssh from the operator",
+        ));
+    }
+    rules.push(
+        json!({"direction": "in", "protocol": "icmp", "source_ips": anyone, "description": "icmp"}),
+    );
+    rules
+}
+
+/// `firewall sync`: every node of the blocks (or of `--block`) behind Hetzner's firewall: Robot
+/// servers one by one, the Cloud servers of a block in one Cloud Firewall.
+pub async fn sync(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    api: &Api,
+    only_block: Option<&str>,
+    admin_from: Vec<String>,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let admin_from = if admin_from.is_empty() {
+        cfg.env_config(env).admin_from
+    } else {
+        admin_from
+    };
+    let blocks: Vec<_> = ctl
+        .blocks()
+        .await?
+        .into_iter()
+        .filter(|b| only_block.is_none_or(|n| n == b.name))
+        .collect();
+    let nodes = ctl.nodes(None).await?;
+    let robot = providers::robot_servers(api).await.unwrap_or_default();
+    let cloud = providers::cloud_servers(api).await.unwrap_or_default();
+    let mut a = Action::new(
+        "firewall sync",
+        dry_run,
+        format!(
+            "Hetzner's firewall for the nodes of {} block(s): 443 open, 7000 to the block, 9100 and 22 to {}",
+            blocks.len(),
+            if admin_from.is_empty() { "nobody".to_string() } else { admin_from.join(", ") }
+        ),
+    );
+    let mut calls: Vec<(Provider, String, String, Value)> = Vec::new();
+    for b in &blocks {
+        let block_nodes: Vec<_> = nodes.iter().filter(|n| n.block_id == b.id).collect();
+        let mut ips: Vec<String> = block_nodes.iter().filter_map(|n| n.ipv4.clone()).collect();
+        ips.sort();
+        ips.dedup();
+        let plain_port = if super::fleet::has_cert(ctl, b).await {
+            None
+        } else {
+            a.warnings.push(format!(
+                "{} has no certificate: 9000 stays open for the first-boot fallback (`azctl cert issue`, then sync again)",
+                b.name
+            ));
+            Some(super::fleet::PLAIN_PORT)
+        };
+        let mut cloud_ids = Vec::new();
+        for n in &block_nodes {
+            let Some(ip) = n.ipv4.clone() else {
+                a.warnings
+                    .push(format!("{} has no IPv4: no firewall", n.name));
+                continue;
+            };
+            let inputs = Inputs {
+                peers: ips.iter().filter(|p| **p != ip).cloned().collect(),
+                admin_from: admin_from.clone(),
+                plain_port,
+            };
+            let number = robot
+                .iter()
+                .find(|s| s["server_ip"].as_str() == Some(ip.as_str()))
+                .and_then(|s| s["server_number"].as_i64());
+            let cloud_id = cloud
+                .iter()
+                .find(|s| s["public_net"]["ipv4"]["ip"].as_str() == Some(ip.as_str()))
+                .and_then(|s| s["id"].as_i64());
+            match (number, cloud_id) {
+                (Some(number), _) => {
+                    let rules = robot_rules(&inputs)
+                        .map_err(|e| out::err(out::REFUSED, format!("{}: {e}", n.name)))?;
+                    a.steps.push(format!(
+                        "{} (Robot #{number}, {ip}): {} input rules",
+                        n.name,
+                        rules.len()
+                    ));
+                    let path = format!("/firewall/{number}");
+                    calls.push((Provider::Robot, "POST".into(), path, robot_form(&rules)));
+                }
+                (None, Some(id)) => cloud_ids.push(id),
+                (None, None) => a.warnings.push(format!(
+                    "{} ({ip}) is neither a Robot nor a Cloud server of this account: no firewall",
+                    n.name
+                )),
+            }
+        }
+        if !cloud_ids.is_empty() {
+            let inputs = Inputs {
+                peers: ips.clone(),
+                admin_from: admin_from.clone(),
+                plain_port,
+            };
+            let name = format!("azlin-{env}-{}", b.name);
+            a.steps
+                .push(format!("Cloud Firewall {name} on servers {cloud_ids:?}"));
+            let apply: Vec<Value> = cloud_ids
+                .iter()
+                .map(|id| json!({"type": "server", "server": {"id": id}}))
+                .collect();
+            let body = json!({"name": name, "rules": cloud_rules(&inputs), "apply_to": apply});
+            calls.push((Provider::Cloud, "PUT-FIREWALL".into(), name, body));
+        }
+    }
+    a.details = json!({
+        "admin_from": admin_from,
+        "calls": calls.iter().map(|(p, m, path, _)| json!({"provider": format!("{p:?}"), "method": m, "path": path})).collect::<Vec<_>>(),
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    if admin_from.is_empty() {
+        return Err(out::err(
+            out::REFUSED,
+            "no --admin-from (or envs.<env>.admin_from): the admin port would be closed to the operator too",
+        ));
+    }
+    let mut applied = 0;
+    for (p, method, path, body) in calls {
+        if method == "PUT-FIREWALL" {
+            cloud_firewall(api, &path, body).await?;
+        } else {
+            api.call(p, &method, &path, Some(body)).await?;
+        }
+        applied += 1;
+    }
+    ctl.rollout_log(
+        "ctl",
+        "firewall-sync",
+        Some(&format!("{applied} firewalls")),
+    )
+    .await?;
+    a.finish(json!({ "applied": applied }));
+    Ok(a)
+}
+
+/// The block's Cloud Firewall `name`: created with `body`, or its rules and servers replaced.
+async fn cloud_firewall(api: &Api, name: &str, body: Value) -> anyhow::Result<()> {
+    let found = api
+        .call(
+            Provider::Cloud,
+            "GET",
+            &format!("/firewalls?name={name}"),
+            None,
+        )
+        .await?;
+    let id = found["firewalls"]
+        .as_array()
+        .and_then(|f| f.first())
+        .and_then(|f| f["id"].as_i64());
+    match id {
+        None => {
+            api.call(Provider::Cloud, "POST", "/firewalls", Some(body))
+                .await?;
+        }
+        Some(id) => {
+            let rules = json!({ "rules": body["rules"] });
+            let path = format!("/firewalls/{id}/actions/set_rules");
+            api.call(Provider::Cloud, "POST", &path, Some(rules))
+                .await?;
+            let apply = json!({ "apply_to": body["apply_to"] });
+            let path = format!("/firewalls/{id}/actions/apply_to_resources");
+            api.call(Provider::Cloud, "POST", &path, Some(apply))
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
