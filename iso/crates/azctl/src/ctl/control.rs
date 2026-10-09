@@ -46,9 +46,9 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("drives", "recovery_mac", "text"),
 ];
 
-/// The keychain entry (`<env>/token-rows-adopted`) noting that the token rows from before the MACs
-/// were adopted (AZLINSEC17 F25, [`Ctl::remac_token_rows`]).
-const TOKEN_ROWS_ADOPTED: &str = "token-rows-adopted";
+/// The keychain entry (`<env>/rows-adopted`) noting that the rows from before the signatures and
+/// MACs were adopted (AZLINSEC17 F25, F33, [`Ctl::sign_rows`]).
+const ROWS_ADOPTED: &str = "rows-adopted";
 
 /// A `master_generations` row, written or replaced (§4.9).
 const INSERT_GENERATION: &str = "insert or replace into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values(?,?,?,?,?,?)";
@@ -379,9 +379,8 @@ impl Ctl {
             self.client.execute_many(&keys).await?;
             // every other row the nodes trust too (AZLINSEC17 fix 5), before the root makes them
             // look for signatures
-            let rows = rowsig::resign_all(&self.client, master, now()).await?;
-            self.remac_token_rows(std::slice::from_ref(master), master)
-                .await?;
+            let held = std::slice::from_ref(master);
+            let rows = self.sign_rows(held, master, true).await?;
             let root = GenerationRow::root(master, now());
             self.client
                 .execute(INSERT_GENERATION, generation_args(&root))
@@ -435,13 +434,12 @@ impl Ctl {
         // then every other row the nodes trust (AZLINSEC17 fix 5): the previous generation's
         // signatures count for the overlap, so this need not be in the transaction (nodes judge
         // rows by the generations they read after the rows)
-        let rows = rowsig::resign_all(&self.client, next, now()).await?;
-        say!("{} rows re-signed by generation {}", rows.total(), next.gen);
         // and the token server's rows MAC'd again (AZLINSEC17 F25): it holds both meanwhile
         let mut held = vec![next.clone(), prev.clone()];
         held.extend(self.token_masters().unwrap_or_default());
-        let macs = self.remac_token_rows(&held, next).await?;
-        let n = macs.families + macs.recovery_keys;
+        let rows = self.sign_rows(&held, next, false).await?;
+        say!("{} rows re-signed by generation {}", rows.total(), next.gen);
+        let n = rows.token_rows.families + rows.token_rows.recovery_keys;
         say!("{n} token rows MAC'd again by generation {}", next.gen);
         Ok(resigned)
     }
@@ -656,47 +654,48 @@ impl Ctl {
         Ok(())
     }
 
-    /// Signs every row the nodes trust with the keychain's generation (AZLINSEC17 fix 5): the
-    /// first run with signatures, an anchor, a rotation.
+    /// Signs every row the nodes trust with the keychain's generation (AZLINSEC17 fix 5): an
+    /// anchor, a rollout.
     pub async fn resign(&self) -> anyhow::Result<rowsig::Resigned> {
         let held = self.token_masters()?;
         let master = held[0].clone();
-        let mut out = rowsig::resign_all(&self.client, &master, now()).await?;
-        out.token_rows = self.remac_token_rows(&held, &master).await?;
-        Ok(out)
+        self.sign_rows(&held, &master, false).await
     }
 
-    /// MACs the token server's rows again with `master` (AZLINSEC17 F25): the token families and
-    /// recovery keys one of `held` MAC'd. A row without a MAC (the token server's from before the
-    /// MACs) is adopted by the first signing after the upgrade only - the rollout's, once the token
-    /// server that MACs its rows is deployed - and never again: one after that is a Turso
-    /// writer's. `AZLIN_ADOPT_TOKEN_ROWS=1` adopts again (an upgrade done out of order). Dev
-    /// adopts always.
-    pub async fn remac_token_rows(
+    /// Signs again, with `master`, the rows the nodes trust and MACs the token server's rows: those
+    /// one of `held` signed or MAC'd (AZLINSEC17 fix 5, F25, F33). A row without a signature or a
+    /// MAC (from before them) is adopted by the first signing after the upgrade only - the root's
+    /// (`first`), or the rollout's once the token server that signs and MACs its rows is deployed
+    /// - and never again: one after that is a Turso writer's, left as it is and refused.
+    /// `AZLIN_ADOPT_ROWS=1` adopts again (an upgrade done out of order); dev always adopts.
+    pub async fn sign_rows(
         &self,
         held: &[MasterKey],
         master: &MasterKey,
-    ) -> anyhow::Result<rowsig::Remaced> {
-        let marker = secret_name(&self.env, TOKEN_ROWS_ADOPTED);
+        first: bool,
+    ) -> anyhow::Result<rowsig::Resigned> {
+        let marker = secret_name(&self.env, ROWS_ADOPTED);
         let dev = super::dev::is_dev(&self.env);
-        let forced = std::env::var("AZLIN_ADOPT_TOKEN_ROWS").is_ok_and(|v| v == "1");
-        let adopt = dev || forced || keychain::get(&marker).is_none();
-        let done = rowsig::remac_token_rows(&self.client, held, master, adopt).await?;
+        let forced = std::env::var("AZLIN_ADOPT_ROWS").is_ok_and(|v| v == "1");
+        let adopt = first || dev || forced || keychain::get(&marker).is_none();
+        let mut out = rowsig::resign_all(&self.client, held, master, now(), adopt).await?;
+        out.token_rows = rowsig::remac_token_rows(&self.client, held, master, adopt).await?;
         if adopt && !dev {
             if let Err(e) = keychain::set(&marker, &now().to_string()) {
                 say!("the keychain did not take {marker} ({e}): the next signing adopts again");
             }
         }
-        if done.adopted > 0 {
-            say!("{} token rows from before the MACs adopted", done.adopted);
+        let adopted = out.token_rows.adopted;
+        if adopted > 0 {
+            say!("{adopted} token rows from before the MACs adopted");
         }
-        if done.left > 0 {
+        let left = out.left + out.token_rows.left;
+        if left > 0 {
             say!(
-                "{} token rows without a valid MAC left as they are: the token server refuses them (a Turso writer's, or an older token server's: AZLIN_ADOPT_TOKEN_ROWS=1 adopts them)",
-                done.left
+                "{left} rows without a valid signature or MAC left as they are: the nodes and the token server refuse them (a Turso writer's, or an older release's after the first signing: AZLIN_ADOPT_ROWS=1 adopts them)"
             );
         }
-        Ok(done)
+        Ok(out)
     }
 
     /// A long-lived key for third-party tools (§4.9): shown once, sealed to the block, max 1 year.

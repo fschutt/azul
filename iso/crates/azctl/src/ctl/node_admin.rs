@@ -411,7 +411,12 @@ pub async fn anchor(
         results.push(row);
     }
     let token_rows = &signed.token_rows;
-    a.finish(json!({ "nodes": results, "rows_signed": signed.total(), "token_rows": token_rows }));
+    a.finish(json!({
+        "nodes": results,
+        "rows_signed": signed.total(),
+        "rows_left": signed.left,
+        "token_rows": token_rows,
+    }));
     Ok(a)
 }
 

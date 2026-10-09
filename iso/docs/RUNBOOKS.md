@@ -55,11 +55,13 @@ a node refuses is in its events (`row refused: ...`, `azctl logs --node <n>`).
 The token server's own rows (`drive_tokens`, `drives.recovery_pubkey`) carry a token master's MAC
 (AZLINSEC17 F25). The token server refuses a row without one with a 503 ("not verified yet"; apps
 retry), so between the Worker deploy and the rollout a device from before the upgrade cannot refresh;
-keep the two close. The rollout's signing adopts the rows from before the MACs once and notes it in
-the keychain (`<env>/token-rows-adopted`); later signings MAC only rows a master already MAC'd, and
-print how many they left (`token_rows.left` in the JSON). Rows an older token server wrote after that
-first signing (the order above not kept) are adopted by `AZLIN_ADOPT_TOKEN_ROWS=1 azctl secrets anchor
---all`; do that only when the rows left are explained by the order, since it adopts a Turso writer's too.
+keep the two close. The rollout's signing adopts the rows from before the signatures and MACs once
+and notes it in the keychain (`<env>/rows-adopted`); later signings (rollout, anchor, rotation) sign
+and MAC again only rows a generation the keychain holds signed or MAC'd, and print how many they
+left (`left`, `token_rows.left` in the JSON; AZLINSEC17 F33). Rows an older release wrote after that
+first signing (the order above not kept) are adopted by `AZLIN_ADOPT_ROWS=1 azctl secrets anchor
+--all`; do that only when the rows left are explained by the order, since it adopts a Turso writer's
+too.
 
 ## The issuer keys of a new year (AZLINSEC17 F31)
 

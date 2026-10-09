@@ -695,6 +695,9 @@ pub struct Resigned {
     pub revoked_keys: usize,
     pub link_blocks: usize,
     pub restores: usize,
+    /// Rows neither signed by a held generation nor adopted: left as they are, refused by the
+    /// nodes (AZLINSEC17 F33; not in `total`).
+    pub left: usize,
     /// The token server's rows, MAC'd (AZLINSEC17 F25, [`remac_token_rows`]; not in `total`).
     pub token_rows: Remaced,
 }
@@ -715,63 +718,102 @@ impl Resigned {
 /// Whether signing again takes a row (AZLINSEC17 F33): its signature is one of `held`'s, or it
 /// has none and this signing adopts the rows from before the signatures.
 pub fn resign_ok(held: &[MasterKey], msg: &[u8], sig: Option<&str>, adopt: bool) -> bool {
-    let _ = (held, msg, sig, adopt);
-    true
+    match sig.filter(|s| !s.is_empty()) {
+        Some(s) => held
+            .iter()
+            .any(|m| crate::keys::ed::verify_b64(&m.public_b64(), msg, s).is_ok()),
+        None => adopt,
+    }
 }
 
-/// Signs every row a node trusts with `master` (the first generation, an anchor, a rotation): the
-/// rows as they stand, at their versions (compare-and-swap, so a concurrent change keeps its own
-/// signature). Revocations of the last 3 days, revoked keys not expired yet, link blocks unlifted
-/// or lifted within 30 days, queued restores.
+/// Signs again, with `master`, every row a node trusts that one of `held` signed (the first
+/// generation, an anchor, a rollout, a rotation), and an unsigned one only when `adopt` (the rows
+/// from before the signatures, once): a row a Turso writer forged or added unsigned stays as it
+/// is, refused by the nodes, and is counted in `left` (AZLINSEC17 F33). The rows as they stand, at
+/// their versions (compare-and-swap, so a concurrent change keeps its own signature). Revocations
+/// of the last 3 days, revoked keys not expired yet, link blocks unlifted or lifted within 30
+/// days, queued restores.
 pub async fn resign_all<H: HttpPost>(
     db: &Client<H>,
+    held: &[MasterKey],
     master: &MasterKey,
     now: i64,
+    adopt: bool,
 ) -> Result<Resigned, HranaError> {
     let mut out = Resigned::default();
     let mut stmts = Vec::new();
+    let take = |msg: &[u8], sig: Option<String>| resign_ok(held, msg, sig.as_deref(), adopt);
     for r in db.query("select * from blocks", vec![]).await?.iter() {
-        let b = row_block(r);
-        let sig = master.sign_row(&block_msg(&b));
+        let (b, old) = (row_block(r), r.opt_str("sig"));
+        let msg = block_msg(&b);
+        if !take(&msg, old) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
         stmts.push(Stmt::new("update blocks set sig = ? where id = ?", args![sig, b.id]));
         out.blocks += 1;
     }
     for r in db.query("select * from nodes", vec![]).await?.iter() {
-        let (n, v) = (row_node(r), r.i64("version"));
-        let sig = master.sign_row(&node_msg(&n, v));
+        let (n, v, old) = (row_node(r), r.i64("version"), r.opt_str("sig"));
+        let msg = node_msg(&n, v);
+        if !take(&msg, old) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
         let sql = "update nodes set sig = ? where id = ? and version = ?";
         stmts.push(Stmt::new(sql, args![sig, n.id, v]));
         out.nodes += 1;
     }
     for r in db.query("select * from buckets", vec![]).await?.iter() {
-        let (b, v) = (row_bucket(r), r.i64("version"));
-        let sig = master.sign_row(&bucket_msg(&b, v));
+        let (b, v, old) = (row_bucket(r), r.i64("version"), r.opt_str("sig"));
+        let msg = bucket_msg(&b, v);
+        if !take(&msg, old) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
         let sql = "update buckets set sig = ? where name = ? and version = ?";
         stmts.push(Stmt::new(sql, args![sig, b.name, v]));
         out.buckets += 1;
     }
     let config = db
-        .query("select key, value, version from node_config", vec![])
+        .query("select key, value, version, sig from node_config", vec![])
         .await?;
     for r in config.iter() {
         let (k, value, v) = (r.str("key"), r.str("value"), r.i64("version"));
-        let sig = master.sign_row(&config_msg(&k, &value, v));
+        let msg = config_msg(&k, &value, v);
+        if !take(&msg, r.opt_str("sig")) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
         let sql = "update node_config set sig = ? where key = ? and version = ?";
         stmts.push(Stmt::new(sql, args![sig, k, v]));
         out.node_config += 1;
     }
     let sql = "select * from revocations where created_at > ?";
     for r in db.query(sql, args![now - 3 * 86_400]).await?.iter() {
-        let sig = master.sign_row(&revocation_msg(&row_revocation(r)));
+        let msg = revocation_msg(&row_revocation(r));
+        if !take(&msg, r.opt_str("sig")) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
         let update = "update revocations set sig = ? where id = ?";
         stmts.push(Stmt::new(update, args![sig, r.i64("id")]));
         out.revocations += 1;
     }
-    let sql =
-        "select id, revoked_at from access_keys where revoked_at is not null and expires_at > ?";
+    let sql = "select id, revoked_at, revoked_sig from access_keys where revoked_at is not null and expires_at > ?";
     for r in db.query(sql, args![now]).await?.iter() {
         let id = r.str("id");
-        let sig = master.sign_row(&key_revocation_msg(&id, r.i64("revoked_at")));
+        let msg = key_revocation_msg(&id, r.i64("revoked_at"));
+        if !take(&msg, r.opt_str("revoked_sig")) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
         let update = "update access_keys set revoked_sig = ? where id = ?";
         stmts.push(Stmt::new(update, args![sig, id]));
         out.revoked_keys += 1;
@@ -779,7 +821,12 @@ pub async fn resign_all<H: HttpPost>(
     let sql = "select * from link_blocks where lifted_at is null or lifted_at > ?";
     for r in db.query(sql, args![now - 30 * 86_400]).await?.iter() {
         let l = row_link_block(r);
-        let sig = master.sign_row(&link_block_msg(&l));
+        let msg = link_block_msg(&l);
+        if !take(&msg, r.opt_str("sig")) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
         stmts.push(Stmt::new("update link_blocks set sig = ? where id = ?", args![sig, l.id]));
         out.link_blocks += 1;
     }
@@ -790,7 +837,12 @@ pub async fn resign_all<H: HttpPost>(
             for r in rows.iter() {
                 let (id, bucket, prefix) = (r.str("id"), r.str("bucket"), r.str("prefix"));
                 let (as_of, at) = (r.i64("as_of"), r.i64("requested_at"));
-                let sig = master.sign_row(&restore_msg(&id, &bucket, &prefix, as_of, at));
+                let msg = restore_msg(&id, &bucket, &prefix, as_of, at);
+                if !take(&msg, r.opt_str("sig")) {
+                    out.left += 1;
+                    continue;
+                }
+                let sig = master.sign_row(&msg);
                 let update = "update restore_requests set sig = ? where id = ?";
                 stmts.push(Stmt::new(update, args![sig, id]));
                 out.restores += 1;
@@ -1442,13 +1494,15 @@ mod tests {
         let ours = m0.sign_row(&msg);
         let theirs = master(0, 66).sign_row(&msg);
         let held = [m1.clone(), m0.clone()];
-        assert!(resign_ok(&held, &msg, Some(&ours), false), "a generation it holds");
-        assert!(!resign_ok(&held, &msg, Some(&theirs), true), "a forged signature");
-        assert!(!resign_ok(&held, &msg, Some(""), false), "an empty one");
-        assert!(!resign_ok(&held, &msg, None, false), "unsigned, after the first signing");
-        assert!(resign_ok(&held, &msg, None, true), "unsigned, the first signing");
+        let ok = |sig: Option<&str>, adopt: bool| resign_ok(&held, &msg, sig, adopt);
+        assert!(ok(Some(&ours), false), "a generation it holds");
+        assert!(!ok(Some(&theirs), true), "a forged signature");
+        assert!(!ok(Some(""), false), "an empty one");
+        assert!(!ok(None, false), "unsigned, after the first signing");
+        assert!(ok(None, true), "unsigned, the first signing");
         let other = bucket_msg(&bucket("d-a"), 4);
-        assert!(!resign_ok(&held, &other, Some(&ours), false), "another version");
+        let again = resign_ok(&held, &other, Some(&ours), false);
+        assert!(!again, "another version");
     }
 
     #[test]
