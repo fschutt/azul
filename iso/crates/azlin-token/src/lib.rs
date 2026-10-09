@@ -418,7 +418,7 @@ impl<H: HttpPost> Service<H> {
             ("POST", ["v1", "checkout"]) => payments::create_checkout(self, &req, now).await,
             ("GET", ["v1", "checkout", id]) => payments::get_checkout(self, id, now).await,
             ("POST", ["v1", "checkout", id, "pay"]) => payments::pay(self, id, &req, now).await,
-            ("GET", ["v1", "pay", id]) => Ok(payments::pay_page(id)),
+            ("GET", ["v1", "pay", id]) => Ok(payments::pay_page(self.config().dev, id)),
             ("POST", ["v1", "webhook", "provider"]) => payments::webhook(self, &req, now).await,
             ("POST", ["v1", "tokens", "issue"]) => blind::issue(self, &req, now).await,
             ("GET", ["v1", "tokens", "keys"]) => blind::keys(self, now).await,

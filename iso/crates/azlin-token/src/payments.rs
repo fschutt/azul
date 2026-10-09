@@ -256,8 +256,17 @@ fn vat_rate(country: Option<&str>) -> i64 {
     }
 }
 
-/// The hosted payment page of the fake provider (a form posting to `/pay`), dev only.
-pub fn pay_page(id: &str) -> Response {
+/// The hosted payment page of the fake provider (a form posting to `/pay`), dev only: a real
+/// server answers 404 (AZLINSEC17 F7). The checkout id is shown as text, never as markup.
+pub fn pay_page(dev: bool, id: &str) -> Response {
+    if !dev {
+        let why = "payments go through the provider's page";
+        return Response::error(404, "not_found", why);
+    }
+    let id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
     let html = format!(
         "<!doctype html><title>Azlin mock payment</title><h1>Mock payment for checkout {id}</h1>\
          <p>Phase 0: POST JSON to <code>/v1/checkout/{id}/pay</code> with one of: \
