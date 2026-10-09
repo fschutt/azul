@@ -90,7 +90,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         db.garbage_for_slot(node.my_slot()).unwrap_or(0) as u64 + node.store.garbage_bytes();
     let tombstones = db.tombstone_count().unwrap_or(0);
     drop(db);
-    json!({
+    let mut v = json!({
         "node_id": node.node_id,
         "name": node.name,
         "release": node.release,
@@ -128,7 +128,9 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "faults": node.store.faults.snapshot(),
         "clock_offset": node.cfg.dev.clock_offset_secs,
         "master_trust": node.control.trust_json(),
-    })
+    });
+    v["tls"] = node.tls_status();
+    v
 }
 
 fn role_of(m: &super::raft::Metrics) -> &'static str {

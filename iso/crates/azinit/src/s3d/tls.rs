@@ -13,14 +13,18 @@
 //! the first certificate is loaded ([`plain_allowed`]).
 
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use azlin_proto::control::TlsCert;
 use azlin_proto::keys::BoxKey;
 use azlin_proto::node_toml::Tls as TlsConfig;
-use rustls::pki_types::CertificateDer;
+use rustls::client::danger::ServerCertVerifier;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::RootCertStore;
+use serde_json::json;
 
 /// A certificate this close to its end is reported every day (§7.8: the daily report's backstop;
 /// renewal happens at two thirds of its life, `azctl cert renew`).
@@ -38,6 +42,10 @@ pub struct Loaded {
     pub names: Vec<String>,
 }
 
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
 /// Checks a certificate chain (PEM, end entity first) and its private key (PEM, PKCS#8) before a
 /// node serves them: the key belongs to the certificate, the chain leads to one of `roots`, every
 /// one of `names` is covered, and it is valid at `now`.
@@ -48,35 +56,165 @@ pub fn check(
     roots: &RootCertStore,
     now: i64,
 ) -> Result<Loaded, String> {
-    todo!(
-        "check({}, {}, {names:?}, {}, {now})",
-        chain_pem.len(),
-        key_pem.len(),
-        roots.len()
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(chain_pem.as_bytes())
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("certificate PEM: {e:?}"))?;
+    let end = chain
+        .first()
+        .cloned()
+        .ok_or_else(|| "no certificate in the PEM".to_string())?;
+    let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|e| format!("key PEM: {e:?}"))?;
+    let provider = provider();
+    let certified = CertifiedKey::from_der(chain.clone(), key, &provider)
+        .map_err(|e| format!("the key is not the certificate's: {e}"))?;
+    // `from_der` lets an undecidable comparison pass; a served key must be known to match
+    certified
+        .keys_match()
+        .map_err(|e| format!("the key is not the certificate's: {e}"))?;
+    if names.is_empty() {
+        return Err("no host name to check the certificate for".into());
+    }
+    let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(roots.clone()),
+        provider,
     )
+    .build()
+    .map_err(|e| format!("roots: {e}"))?;
+    let at = UnixTime::since_unix_epoch(Duration::from_secs(now.max(0) as u64));
+    for name in names {
+        let server_name = ServerName::try_from(name.clone()).map_err(|e| format!("{name}: {e}"))?;
+        verifier
+            .verify_server_cert(&end, &chain[1..], &server_name, &[], at)
+            .map_err(|e| format!("not valid for {name}: {e}"))?;
+    }
+    let not_after = not_after(&end).ok_or_else(|| "the certificate has no notAfter".to_string())?;
+    Ok(Loaded {
+        key: Arc::new(certified),
+        not_after,
+        fingerprint: fingerprint(&end),
+        names: names.to_vec(),
+    })
 }
 
 /// The roots a certificate from Turso may chain to: the public web PKI (webpki-roots) and
 /// node.toml's `extra_roots` (PEM; an entry that does not parse is skipped and logged).
 pub fn roots(extra_pem: &[String]) -> RootCertStore {
-    todo!("roots({})", extra_pem.len())
+    let mut roots = RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    for pem in extra_pem {
+        let mut added = 0;
+        for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+            match cert
+                .map_err(|e| format!("{e:?}"))
+                .and_then(|c| roots.add(c).map_err(|e| e.to_string()))
+            {
+                Ok(()) => added += 1,
+                Err(e) => log::warn!(target: "azlin::tls", "[tls] extra_roots: {e}"),
+            }
+        }
+        if added == 0 {
+            log::warn!(target: "azlin::tls", "[tls] extra_roots: an entry holds no certificate");
+        }
+    }
+    roots
+}
+
+/// The host of a URL (`https://n1.s3.example:443/x` -> `n1.s3.example`; IPv6 without brackets).
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
 /// The host names a node's certificate must cover: the host of its own public URL (clients that
 /// fail over to it, §7.11) and the host of its block's endpoint (the load balancer's name).
 pub fn names_of(public_url: Option<&str>, endpoint: Option<&str>) -> Vec<String> {
-    todo!("names_of({public_url:?}, {endpoint:?})")
+    let mut out: Vec<String> = Vec::new();
+    for host in [public_url, endpoint]
+        .into_iter()
+        .flatten()
+        .filter_map(host_of)
+    {
+        if !out.contains(&host) {
+            out.push(host);
+        }
+    }
+    out
 }
 
 /// `notAfter` of a DER certificate, unix seconds (UTCTime and GeneralizedTime).
 pub fn not_after(der: &[u8]) -> Option<i64> {
-    todo!("not_after({})", der.len())
+    use super::cluster::tls::tlv;
+    if der.first() != Some(&0x30) {
+        return None;
+    }
+    let (_, cert) = tlv(der)?; // Certificate SEQUENCE
+    let (_, tbs) = tlv(cert)?; // tbsCertificate SEQUENCE
+    let mut rest = tbs;
+    if rest.first() == Some(&0xa0) {
+        // [0] version
+        let (len, _) = tlv(rest)?;
+        rest = &rest[len..];
+    }
+    for _ in 0..3 {
+        // serial, signature, issuer
+        let (len, _) = tlv(rest)?;
+        rest = &rest[len..];
+    }
+    let (_, validity) = tlv(rest)?;
+    let (before_len, _) = tlv(validity)?;
+    let time = &validity[before_len..];
+    let tag = *time.first()?;
+    let (_, value) = tlv(time)?;
+    parse_time(tag, std::str::from_utf8(value).ok()?)
+}
+
+/// An X.509 `Time`: UTCTime (`YYMMDDHHMMSSZ`, years 1950-2049) or GeneralizedTime
+/// (`YYYYMMDDHHMMSSZ`).
+fn parse_time(tag: u8, s: &str) -> Option<i64> {
+    let s = s.strip_suffix('Z')?;
+    if !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (year, rest) = match (tag, s.len()) {
+        (0x17, 12) => {
+            let yy: i64 = s[..2].parse().ok()?;
+            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &s[2..])
+        }
+        (0x18, 14) => (s[..4].parse().ok()?, &s[4..]),
+        _ => return None,
+    };
+    let two = |i: usize| -> Option<i64> { rest.get(i..i + 2)?.parse().ok() };
+    let (month, day) = (two(0)?, two(2)?);
+    let (hour, minute, second) = (two(4)?, two(6)?, two(8)?);
+    let days = days_from_civil(year, month, day);
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's `days_from_civil`).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 /// Whether the plain-HTTP port (`[tls] plain_port`) serves a connection now: always without TLS;
 /// with TLS until the first certificate is loaded, and after it only with `plain_after_cert`.
 pub fn plain_allowed(cfg: &TlsConfig, cert_loaded: bool) -> bool {
-    todo!("plain_allowed({}, {cert_loaded})", cfg.enabled)
+    !cfg.enabled || !cert_loaded || cfg.plain_after_cert
 }
 
 /// The listener's certificate: replaced whole when a poll brings a new `tls_certs` row.
@@ -105,41 +243,92 @@ impl BlockCert {
         roots: &RootCertStore,
         now: i64,
     ) -> Result<bool, String> {
-        todo!(
-            "install({}, {}, {names:?}, {}, {now})",
-            row.block_id,
-            block_key.public_b64(),
-            roots.len()
-        )
+        let judged = format!(
+            "{}:{}:{}",
+            fingerprint(row.cert_pem.as_bytes()),
+            fingerprint(row.key_sealed.as_bytes()),
+            names.join(",")
+        );
+        {
+            let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+            if seen.as_deref() == Some(judged.as_str()) {
+                return Ok(false);
+            }
+            *seen = Some(judged);
+        }
+        let checked = block_key
+            .unseal_b64(&row.key_sealed)
+            .map_err(|e| format!("the key does not unseal with this block's key: {e}"))
+            .and_then(|key| check(&row.cert_pem, &key, names, roots, now));
+        let mut refused = self.refused.lock().unwrap_or_else(|p| p.into_inner());
+        match checked {
+            Ok(loaded) => {
+                *self.current.write().unwrap_or_else(|p| p.into_inner()) = Some(loaded);
+                *refused = None;
+                Ok(true)
+            }
+            Err(e) => {
+                *refused = Some(e.clone());
+                Err(e)
+            }
+        }
     }
 
     /// The certificate served now.
     pub fn loaded(&self) -> Option<Loaded> {
-        todo!("loaded")
+        self.current
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// `/admin/status` `tls`: whether a certificate is served, until when, its fingerprint, and why
     /// the last row was refused.
     pub fn status(&self, now: i64) -> serde_json::Value {
-        todo!("status({now})")
+        let refused = self
+            .refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        match self.loaded() {
+            Some(l) => json!({
+                "loaded": true,
+                "not_after": l.not_after,
+                "expires_in_days": (l.not_after - now).div_euclid(86_400),
+                "fingerprint": l.fingerprint,
+                "names": l.names,
+                "refused": refused,
+            }),
+            None => json!({ "loaded": false, "refused": refused }),
+        }
     }
 }
 
 impl ResolvesServerCert for BlockCert {
     fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        todo!("resolve")
+        self.current
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|l| l.key.clone())
     }
 }
 
-/// The S3 listener's TLS configuration: the certificate from `certs` at every handshake, HTTP/2 and
-/// HTTP/1.1.
+/// The S3 listener's TLS configuration: the certificate from `certs` at every handshake (none
+/// loaded: the handshake fails), HTTP/1.1 as on the plain port.
 pub fn server_config(certs: Arc<BlockCert>) -> Arc<rustls::ServerConfig> {
-    todo!("server_config({})", certs.loaded().is_some())
+    let mut cfg = rustls::ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default protocol versions")
+        .with_no_client_auth()
+        .with_cert_resolver(certs);
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Arc::new(cfg)
 }
 
-#[allow(dead_code)]
-fn fingerprint(der: &CertificateDer<'_>) -> String {
-    todo!("fingerprint({})", der.len())
+/// SHA-256 (hex).
+fn fingerprint(bytes: &[u8]) -> String {
+    azlin_proto::hex(&azlin_proto::sha256(bytes))
 }
 
 #[cfg(test)]

@@ -93,6 +93,8 @@ pub struct Node {
     pub s3_addr: SocketAddr,
     /// Outgoing HTTP (the ops-bucket archive through our own S3 port, webhooks).
     pub http: reqwest::Client,
+    /// The block's certificate the S3 port serves with node.toml `[tls] enabled` (D13).
+    pub tls: Arc<tls::BlockCert>,
 }
 
 impl Node {
@@ -122,6 +124,14 @@ impl Node {
 
     pub fn next_request_id(&self) -> String {
         azlin_proto::errors::request_id(&self.name, self.req_seq.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// `/admin/status` `tls`: node.toml's `[tls]` and the certificate served (D13).
+    pub fn tls_status(&self) -> serde_json::Value {
+        let mut v = self.tls.status(now());
+        v["enabled"] = serde_json::Value::Bool(self.cfg.tls.enabled);
+        v["plain_port"] = serde_json::json!(self.cfg.tls.plain_port);
+        v
     }
 
     pub fn public_url(&self) -> String {
@@ -828,6 +838,13 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         cluster::bind(format!("{bind_ip}:{}", cfg.ports.cluster).parse()?).await?;
     let s3_listener = tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.s3)).await?;
     let s3_addr = s3_listener.local_addr()?;
+    // the first boot's fallback (D13): plain HTTP next to TLS until the first certificate
+    let plain_listener = match (cfg.tls.enabled, cfg.tls.plain_port) {
+        (true, Some(port)) => {
+            Some(tokio::net::TcpListener::bind(format!("{bind_ip}:{port}")).await?)
+        }
+        _ => None,
+    };
 
     // raft
     let meta_dir = dirs[0].join("meta");
@@ -869,6 +886,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         delete_window: Mutex::new((0, Default::default())),
         s3_addr,
         http: crate::util::http::build_client(std::time::Duration::from_secs(60)),
+        tls: tls::BlockCert::new(),
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
@@ -876,7 +894,16 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // serve
     let handler: Arc<dyn RpcHandler> = node.clone();
     tokio::spawn(cluster::serve(cluster_listener, Some(server_tls), handler));
-    tokio::spawn(s3_serve(node.clone(), s3_listener));
+    if node.cfg.tls.enabled {
+        let acceptor = tokio_rustls::TlsAcceptor::from(tls::server_config(node.tls.clone()));
+        tokio::spawn(tls_loop(node.clone()));
+        tokio::spawn(s3_serve(node.clone(), s3_listener, S3Port::Tls(acceptor)));
+        if let Some(plain) = plain_listener {
+            tokio::spawn(s3_serve(node.clone(), plain, S3Port::Fallback));
+        }
+    } else {
+        tokio::spawn(s3_serve(node.clone(), s3_listener, S3Port::Plain));
+    }
     #[cfg(feature = "iroh")]
     tokio::spawn(s3_serve_iroh(node.clone()));
     tokio::spawn(status::serve(node.clone(), admin_listener));
@@ -1140,7 +1167,21 @@ impl Drop for OpenConnection {
     }
 }
 
-async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
+/// What an S3 listener speaks (D13).
+enum S3Port {
+    /// Plain HTTP: node.toml without `[tls] enabled` (process mode, local VMs).
+    Plain,
+    /// TLS with the block's certificate (`ports.s3` with `[tls] enabled`).
+    Tls(tokio_rustls::TlsAcceptor),
+    /// `[tls] plain_port`: plain HTTP while [`tls::plain_allowed`] says so, else every connection
+    /// is closed at once (clients fail over to HTTPS).
+    Fallback,
+}
+
+/// How long a TLS handshake may take before the connection is dropped.
+const TLS_HANDSHAKE_SECS: u64 = 10;
+
+async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Port) {
     let service = s3_service(&node);
     loop {
         let (stream, _peer) = match listener.accept().await {
@@ -1151,16 +1192,94 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
                 continue;
             }
         };
+        if matches!(port, S3Port::Fallback)
+            && !tls::plain_allowed(&node.cfg.tls, node.tls.loaded().is_some())
+        {
+            drop(stream);
+            continue;
+        }
+        let acceptor = match &port {
+            S3Port::Tls(a) => Some(a.clone()),
+            S3Port::Plain | S3Port::Fallback => None,
+        };
         let service = service.clone();
         let open = OpenConnection::new(&node);
         tokio::spawn(async move {
             let _open = open;
-            let io = hyper_util::rt::TokioIo::new(stream);
             let conn =
                 hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
-            if let Err(e) = conn.serve_connection_with_upgrades(io, service).await {
+            let served = match acceptor {
+                None => {
+                    let io = hyper_util::rt::TokioIo::new(stream);
+                    conn.serve_connection_with_upgrades(io, service).await
+                }
+                Some(acceptor) => {
+                    let limit = Duration::from_secs(TLS_HANDSHAKE_SECS);
+                    match tokio::time::timeout(limit, acceptor.accept(stream)).await {
+                        Ok(Ok(tls)) => {
+                            let io = hyper_util::rt::TokioIo::new(tls);
+                            conn.serve_connection_with_upgrades(io, service).await
+                        }
+                        Ok(Err(e)) => {
+                            log::debug!("s3 tls handshake: {e}");
+                            return;
+                        }
+                        Err(_) => {
+                            log::debug!("s3 tls handshake: timed out");
+                            return;
+                        }
+                    }
+                }
+            };
+            if let Err(e) = served {
                 log::debug!("s3 conn: {e}");
             }
         });
+    }
+}
+
+/// On every control poll: the block's `tls_certs` row into the listener's resolver (§4.7, D13),
+/// served from the next handshake on; a refused row stays an `azlin::tls` event, a certificate
+/// near its end one event a day (§7.8).
+async fn tls_loop(node: Arc<Node>) {
+    let roots = tls::roots(&node.cfg.tls.extra_roots);
+    let mut warned_day = -1;
+    let mut said_missing = false;
+    loop {
+        let st = node.control.get();
+        let t = now();
+        match (&st.snap.tls_cert, &st.block_key) {
+            (Some(row), Some(block_key)) => {
+                let public_url = st.my_node.as_ref().map(|n| n.public_url.as_str());
+                let endpoint = st.block().map(|b| b.endpoint.as_str());
+                let names = tls::names_of(public_url, endpoint);
+                match node.tls.install(row, block_key, &names, &roots, t) {
+                    Ok(true) => {
+                        let until = azlin_proto::time::rfc3339(
+                            node.tls.loaded().map_or(0, |l| l.not_after),
+                        );
+                        log::warn!(target: "azlin::tls", "serving the block certificate for {} until {until}", names.join(", "));
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        log::error!(target: "azlin::tls", "the certificate in tls_certs is refused, the served one stays: {e}")
+                    }
+                }
+            }
+            (None, _) if !said_missing && node.tls.loaded().is_none() => {
+                said_missing = true;
+                log::warn!(target: "azlin::tls", "no certificate for this block in tls_certs: `azctl cert issue`; TLS handshakes fail until then");
+            }
+            _ => {}
+        }
+        if let Some(l) = node.tls.loaded() {
+            let day = t.div_euclid(86_400);
+            if l.not_after - t < tls::EXPIRY_WARN_SECS && day != warned_day {
+                warned_day = day;
+                let days = (l.not_after - t).div_euclid(86_400);
+                log::warn!(target: "azlin::tls", "the block certificate expires in {days} days: `azctl cert renew`");
+            }
+        }
+        tokio::time::sleep(node.control.poll_interval).await;
     }
 }

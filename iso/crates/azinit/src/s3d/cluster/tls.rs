@@ -62,7 +62,7 @@ pub fn ed25519_pubkey_of(cert: &[u8]) -> Option<[u8; 32]> {
 }
 
 /// Parses one TLV: returns `(total length including header, contents)`.
-fn tlv(b: &[u8]) -> Option<(usize, &[u8])> {
+pub(crate) fn tlv(b: &[u8]) -> Option<(usize, &[u8])> {
     if b.len() < 2 {
         return None;
     }
