@@ -630,6 +630,12 @@ pub async fn robot_servers(api: &Api) -> anyhow::Result<Vec<Value>> {
         .collect())
 }
 
+/// Robot's view of an IP (`GET /ip/{ip}`): its gateway, mask and server.
+pub async fn robot_ip(api: &Api, ip: &str) -> anyhow::Result<Value> {
+    api.call(Provider::Robot, "GET", &format!("/ip/{ip}"), None)
+        .await
+}
+
 pub async fn rescue(
     api: &Api,
     server: &str,

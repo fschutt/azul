@@ -394,7 +394,15 @@ pub async fn resolve_server(
 /// the first address of its `mask`'s network): the subnet is a /26, /27 or smaller, so the old
 /// guess (the /26's first address) could point at nobody.
 pub fn gateway_from(doc: &Value, ip: &str) -> String {
-    todo!("gateway_from({doc}, {ip})")
+    if let Some(g) = doc["ip"]["gateway"].as_str().filter(|g| !g.is_empty()) {
+        return g.to_string();
+    }
+    let mask = doc["ip"]["mask"].as_u64().filter(|m| (1..=30).contains(m));
+    if let (Some(mask), Ok(addr)) = (mask, ip.parse::<std::net::Ipv4Addr>()) {
+        let network = u32::from(addr) & (u32::MAX << (32 - mask));
+        return std::net::Ipv4Addr::from(network + 1).to_string();
+    }
+    gateway_of(ip)
 }
 
 /// A provisioned node's network: a Robot server's static /32 (and /64) with Robot's gateway on-link;
@@ -405,21 +413,40 @@ pub fn node_net(
     ipv6: Option<&str>,
     gateway: &str,
 ) -> azlin_proto::node_toml::Net {
-    todo!("node_net({server}, {ip}, {ipv6:?}, {gateway})")
+    match server {
+        Server::Cloud(_) => azlin_proto::node_toml::Net {
+            iface: "eth0".into(),
+            dhcp: true,
+            ..Default::default()
+        },
+        Server::Robot(_) => azlin_proto::node_toml::Net {
+            iface: "eth0".into(),
+            dhcp: false,
+            addr: vec![format!("{ip}/32")]
+                .into_iter()
+                .chain(ipv6.iter().map(|v| format!("{v}/64")))
+                .collect(),
+            gateway4: Some(gateway.to_string()),
+            gateway6: ipv6.map(|_| "fe80::1".into()),
+        },
+    }
 }
 
-/// Hetzner's static /32 setup for the node's primary interface.
-pub fn hetzner_net(ip: &str, ipv6: Option<&str>) -> azlin_proto::node_toml::Net {
-    azlin_proto::node_toml::Net {
-        iface: "eth0".into(),
-        dhcp: false,
-        addr: vec![format!("{ip}/32")]
-            .into_iter()
-            .chain(ipv6.iter().map(|v| format!("{v}/64")))
-            .collect(),
-        gateway4: Some(gateway_of(ip)),
-        gateway6: ipv6.map(|_| "fe80::1".into()),
-    }
+/// The network of a node on `server`: Robot's gateway for its IP (`GET /ip/{ip}`), else DHCP.
+pub async fn server_net(
+    api: &Api,
+    server: &Server,
+    ip: &str,
+    ipv6: Option<&str>,
+) -> azlin_proto::node_toml::Net {
+    let gateway = match server {
+        Server::Robot(_) => {
+            let doc = providers::robot_ip(api, ip).await.unwrap_or(Value::Null);
+            gateway_from(&doc, ip)
+        }
+        Server::Cloud(_) => String::new(),
+    };
+    node_net(server, ip, ipv6, &gateway)
 }
 
 pub fn image_for(server: &Server) -> &'static str {
@@ -915,7 +942,7 @@ pub async fn provision(
     )
     .await?;
     let box_key = ctl.block_key(&block.name)?;
-    let net = hetzner_net(&ip, o.ipv6.as_deref());
+    let net = server_net(api, &server, &ip, o.ipv6.as_deref()).await;
     // Turso Cloud takes only tokens it minted (§4.9); a local sqld the environment's JWT seed
     let platform = super::secrets::turso_platform(cfg, env);
     let local = local_sqld(cfg.turso_url(env).as_deref()) || super::dev::is_dev(env);
@@ -1003,7 +1030,7 @@ pub async fn provision(
 }
 
 fn gateway_of(ip: &str) -> String {
-    // Hetzner's point-to-point setup: the gateway is the first address of the /26 the IP sits in
+    // the old guess, when Robot does not answer: the first address of the /26 the IP sits in
     let parts: Vec<u8> = ip.split('.').filter_map(|p| p.parse().ok()).collect();
     if parts.len() == 4 {
         return format!(

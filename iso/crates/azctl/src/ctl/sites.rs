@@ -924,7 +924,7 @@ pub async fn node_move(
             o.node
         )
     };
-    toml.net = vec![fleet::hetzner_net(&ip, o.ipv6.as_deref())];
+    toml.net = vec![fleet::server_net(api, &server, &ip, o.ipv6.as_deref()).await];
     // the hard reset (§18.9): a fresh admin token (kept beside the current one until /health
     // answers) and the keychain's token-master generation as the node's anchor
     let fresh = super::node_admin::new_token();
