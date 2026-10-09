@@ -390,6 +390,21 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
 /// month (§13.4). Nothing on the drive side is written here, and the payment side keeps the day
 /// only. Idempotent: a second approval of a checkout changes nothing (the handoff's key admits
 /// one).
+/// Whether `mandate` was stopped (§18.2: a repeated reversal, or `payments stop-mandate`): no
+/// drive and no period token for any checkout of it.
+pub async fn mandate_stopped<H: HttpPost>(
+    svc: &Service<H>,
+    mandate: &str,
+) -> Result<bool, Response> {
+    let sql = "select 1 as stopped from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and pe.action = ? limit 1";
+    let rows = svc
+        .db
+        .query(sql, args![mandate, STOP_MANDATE])
+        .await
+        .map_err(db_err)?;
+    Ok(!rows.is_empty())
+}
+
 pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Result<(), Response> {
     let r = svc
         .db
@@ -403,6 +418,21 @@ pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Resul
         return Ok(());
     }
     let day = azlin_proto::time::day_start(now);
+    // a checkout under a stopped mandate gets nothing (AZLINSEC17 F32, §18.2): declined
+    if let Some(mandate) = row.opt_str("mandate_ref") {
+        if mandate_stopped(svc, &mandate).await? {
+            let declined = [
+                Stmt::new("update checkouts set status = 'declined' where id = ? and status = 'pending'", args![id]),
+                Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?,?,'declined',0,?)", args![day, id, "mandate stopped"]),
+            ];
+            svc.db.transaction(&declined).await.map_err(db_err)?;
+            return Err(Response::error(
+                409,
+                "mandate_stopped",
+                "this payment mandate was stopped",
+            ));
+        }
+    }
     let paid = [
         Stmt::new("update checkouts set status = 'approved', approved_at = ? where id = ?", args![day, id]),
         Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![day, id, row.i64("amount_cents"), row.opt_str("vat_country")]),

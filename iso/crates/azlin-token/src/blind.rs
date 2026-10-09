@@ -146,15 +146,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
     }
     // §18.2: after a repeated reversal no more tokens go to that mandate (`payments stop-mandate`)
     if let Some(mandate) = row.opt_str("mandate_ref") {
-        let stopped = svc
-            .db
-            .query(
-                "select 1 as stopped from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and pe.action = ? limit 1",
-                args![mandate, crate::payments::STOP_MANDATE],
-            )
-            .await
-            .map_err(db_err)?;
-        if !stopped.is_empty() {
+        if crate::payments::mandate_stopped(svc, &mandate).await? {
             return Err(Response::error(
                 409,
                 "mandate_stopped",
