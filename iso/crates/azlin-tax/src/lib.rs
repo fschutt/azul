@@ -10,11 +10,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod booking;
 pub mod country;
 pub mod day;
 pub mod evidence;
+pub mod foreign;
+pub mod journal;
 pub mod money;
 pub mod rates;
+pub mod threshold;
 
 pub use country::Country;
 pub use day::{Day, Month, Period, Quarter};
