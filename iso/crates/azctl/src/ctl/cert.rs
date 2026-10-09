@@ -97,6 +97,31 @@ pub fn states(blocks: &[Block], rows: &[(i64, String)], now: i64) -> Vec<CertSta
         .collect()
 }
 
+/// `cert renew` for a block without a certificate while another block's is still fresh: the source
+/// (the fresh one ending last) and the blocks that get it, by index into `st` - no new order, so a
+/// new block costs none of Let's Encrypt's five certificates a week.
+pub fn spread_plan(st: &[CertState]) -> Option<(usize, Vec<usize>)> {
+    todo!("spread_plan({})", st.len())
+}
+
+/// The source block's row for `targets`: its key unsealed with the source block's box secret (the
+/// keychain's), sealed to each target.
+pub fn reseal_rows(
+    chain_pem: &str,
+    key_sealed: &str,
+    source_key: &azlin_proto::keys::BoxKey,
+    not_after: i64,
+    targets: &[Block],
+) -> anyhow::Result<Vec<Stmt>> {
+    todo!(
+        "reseal_rows({}, {}, {}, {not_after}, {})",
+        chain_pem.len(),
+        key_sealed.len(),
+        source_key.public_b64(),
+        targets.len()
+    )
+}
+
 /// Every block with its `tls_certs` chain (none: no row).
 async fn current(ctl: &Ctl) -> anyhow::Result<(Vec<Block>, Vec<(i64, String)>)> {
     let blocks = ctl.blocks().await?;
@@ -417,6 +442,48 @@ mod tests {
             k1.unseal_b64(&other).is_err(),
             "block 1 cannot open block 2's key"
         );
+    }
+
+    fn state(block: &str, not_after: Option<i64>, due: bool) -> CertState {
+        CertState {
+            block: block.into(),
+            not_before: not_after.map(|t| t - 90 * 86_400),
+            not_after,
+            days_left: not_after.map(|_| 50),
+            due,
+        }
+    }
+
+    #[test]
+    fn a_new_block_gets_the_certificate_the_others_have_without_a_new_order() {
+        let st = vec![
+            state("b1", Some(1_798_588_800), false),
+            state("b2", None, true),
+            state("b3", Some(1_799_000_000), false),
+            state("b4", None, true),
+        ];
+        assert_eq!(
+            spread_plan(&st),
+            Some((2, vec![1, 3])),
+            "the one ending last"
+        );
+        let all_have = vec![state("b1", Some(1), false), state("b2", Some(2), false)];
+        assert_eq!(spread_plan(&all_have), None);
+        let only_stale = vec![state("b1", Some(1), true), state("b2", None, true)];
+        assert_eq!(
+            spread_plan(&only_stale),
+            None,
+            "a due certificate is renewed, not copied"
+        );
+        let (k1, k2) = (BoxKey::generate(), BoxKey::generate());
+        let key_pem = "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n";
+        let sealed = azlin_proto::keys::seal_to_b64(&k1.public_b64(), key_pem.as_bytes()).unwrap();
+        let stmts = reseal_rows("CHAIN", &sealed, &k1, 7, &[block(2, &k2)]).unwrap();
+        assert_eq!(stmts.len(), 1);
+        let resealed = text(&stmts[0].args[2]);
+        assert_eq!(k2.unseal_b64(&resealed).unwrap(), key_pem.as_bytes());
+        let wrong = reseal_rows("CHAIN", &sealed, &k2, 7, &[block(2, &k2)]);
+        assert!(wrong.is_err(), "the source's key opens it, no other");
     }
 
     #[test]
