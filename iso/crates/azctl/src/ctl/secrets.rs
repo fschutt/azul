@@ -356,7 +356,17 @@ fn walk(repo: &Path) -> Vec<PathBuf> {
 /// Nothing talks to Cloudflare from here; wrangler does, with the operator's login (`--dry-run` prints).
 /// The Worker secrets `secrets push token-server` installs: `(key in <env>/token-server.yaml,
 /// Worker secret)`.
-pub const TOKEN_SERVER_SECRETS: &[(&str, &str)] = &[];
+pub const TOKEN_SERVER_SECRETS: &[(&str, &str)] = &[
+    ("token_master", "TOKEN_MASTER"),
+    ("control_token", "CONTROL_TOKEN"),
+    ("control_url", "CONTROL_URL"),
+    ("issuer_keys", "ISSUER_KEYS"),
+    // the upkeep's node tokens (azlin_token::upkeep): a Platform API token scoped to the
+    // environment's group and db:mint-token
+    ("turso_api_token", "TURSO_API_TOKEN"),
+    ("turso_org", "TURSO_ORG"),
+    ("turso_database", "TURSO_DATABASE"),
+];
 
 /// Turso's Platform API for node tokens (§4.9): `<env>/token-server.turso_api_token`,
 /// `turso_org` and `turso_database`, all three or none.
@@ -365,10 +375,13 @@ pub fn turso_platform_from(
     org: Option<String>,
     database: Option<String>,
 ) -> Option<azlin_token::upkeep::TursoPlatform> {
-    todo!(
-        "turso_platform_from({}, {org:?}, {database:?})",
-        api_token.is_some()
-    )
+    let given = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    Some(azlin_token::upkeep::TursoPlatform {
+        api_token: given(api_token)?,
+        org: given(org)?,
+        database: given(database)?,
+        base: None,
+    })
 }
 
 /// [`turso_platform_from`] of the environment's secrets.
@@ -389,12 +402,7 @@ pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::R
     ))?)?)
     .to_string();
     let workers = token_worker_dir(&super::build::iso_dir()?);
-    for (key, var) in [
-        ("token_master", "TOKEN_MASTER"),
-        ("control_token", "CONTROL_TOKEN"),
-        ("control_url", "CONTROL_URL"),
-        ("issuer_keys", "ISSUER_KEYS"),
-    ] {
+    for &(key, var) in TOKEN_SERVER_SECRETS {
         let Some(v) = yaml_get(&plain, key).filter(|v| !v.is_empty()) else {
             say!("{var}: not set in {env}/token-server.yaml (skipped)");
             continue;

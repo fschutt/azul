@@ -245,7 +245,97 @@ pub enum TokenSource {
 /// Turso Cloud accepts only tokens it minted itself; without a platform and a local seed there is
 /// no token at all (never an empty one in node.toml).
 pub fn node_token_source(has_platform: bool, has_seed: bool) -> Result<TokenSource, String> {
-    todo!("node_token_source({has_platform}, {has_seed})")
+    match (has_platform, has_seed) {
+        (true, _) => Ok(TokenSource::Platform),
+        (false, true) => Ok(TokenSource::LocalSeed),
+        (false, false) => Err(
+            "no way to mint the node's Turso token: `azctl secrets set <env>/token-server.turso_api_token`, \
+             turso_org and turso_database (Turso Cloud), or a local sqld's JWT seed (`azctl init`)"
+                .into(),
+        ),
+    }
+}
+
+/// A node token from Turso's Platform API, `days` long.
+pub async fn mint_node_token(p: &azlin_token::upkeep::TursoPlatform) -> anyhow::Result<String> {
+    let http = azinit::util::http::Reqwest::new(std::time::Duration::from_secs(30));
+    azlin_token::upkeep::mint(&http, p, azlin_token::upkeep::NODE_TOKEN_DAYS)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))
+}
+
+/// `node token renew`: every node whose newest Turso token ends within 10 days (or that has none
+/// on record) gets a fresh one, sealed to it in `node_tokens` - what the token server's upkeep does
+/// hourly; the nodes take it within 10 minutes.
+pub async fn token_renew(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    use azlin_token::upkeep;
+    let platform = super::secrets::turso_platform(cfg, env).ok_or_else(|| {
+        out::err(
+            out::NOT_CONFIGURED,
+            format!(
+                "no Turso platform: `azctl secrets set {env}/token-server.turso_api_token`, \
+                 turso_org and turso_database"
+            ),
+        )
+    })?;
+    let now = azinit::util::now();
+    let nodes: Vec<(i64, String)> = ctl
+        .nodes(None)
+        .await?
+        .into_iter()
+        .map(|n| (n.id, n.box_pubkey))
+        .collect();
+    let newest: Vec<(i64, i64)> = ctl
+        .rows(
+            "select node_id, max(not_after) as not_after from node_tokens group by node_id",
+            vec![],
+        )
+        .await?
+        .iter()
+        .filter_map(|r| {
+            Some((
+                r.get("node_id")?.parse().ok()?,
+                r.get("not_after")?.parse().ok()?,
+            ))
+        })
+        .collect();
+    let due = upkeep::due_nodes(&nodes, &newest, now);
+    let mut a = Action::new(
+        "node token renew",
+        dry_run,
+        format!("Renew the Turso token of {} node(s)", due.len()),
+    );
+    for id in &due {
+        a.steps.push(format!(
+            "node {id}: a {}-day token from {} for {}, sealed into node_tokens",
+            upkeep::NODE_TOKEN_DAYS,
+            upkeep::mint_url(&platform, upkeep::NODE_TOKEN_DAYS)
+                .split('?')
+                .next()
+                .unwrap_or(""),
+            platform.database
+        ));
+    }
+    a.details = json!({ "due": due, "nodes": nodes.len() });
+    if dry_run {
+        return Ok(a);
+    }
+    let http = azinit::util::http::Reqwest::new(std::time::Duration::from_secs(30));
+    let renewed = upkeep::renew_node_tokens(&ctl.client, &http, &platform, now)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+    if !renewed.is_empty() {
+        let detail = format!("nodes {renewed:?}");
+        ctl.rollout_log("ctl", "node-token-renew", Some(&detail))
+            .await?;
+    }
+    a.finish(json!({ "renewed": renewed }));
+    Ok(a)
 }
 
 /// The server behind `--cloud` (created) or a Robot number (looked up), with its IPv4.
@@ -796,6 +886,17 @@ pub async fn provision(
     .await?;
     let box_key = ctl.block_key(&block.name)?;
     let net = hetzner_net(&ip, o.ipv6.as_deref());
+    // Turso Cloud takes only tokens it minted (§4.9); a local sqld the environment's JWT seed
+    let platform = super::secrets::turso_platform(cfg, env);
+    let has_seed = super::control::jwt_seed(env).is_some();
+    let node_token = match node_token_source(platform.is_some(), has_seed) {
+        Ok(TokenSource::Platform) => match &platform {
+            Some(p) => Some(mint_node_token(p).await?),
+            None => None,
+        },
+        Ok(TokenSource::LocalSeed) => None,
+        Err(e) => return Err(out::err(out::NOT_CONFIGURED, e)),
+    };
     let (node, mut toml) = ctl
         .node_add(
             &block,
@@ -806,7 +907,7 @@ pub async fn provision(
             &hostname,
             Some(&ip),
             o.ipv6.as_deref(),
-            None,
+            node_token.clone(),
             ports,
             vec![],
             None,
@@ -815,6 +916,13 @@ pub async fn provision(
         .await?;
     toml.net = vec![net];
     toml.tls = tls.clone();
+    if let Some(jwt) = &node_token {
+        // its end on record, so the upkeep renews it in time
+        let now = azinit::util::now();
+        let row = azlin_token::upkeep::node_token_row(node.id, &node.box_pubkey, jwt, now)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        ctl.client.execute_many(&[row]).await?;
+    }
     let env_cfg = cfg.env_config(env);
     toml.dns = env_cfg.node_dns();
     toml.ntp = env_cfg.ntp;

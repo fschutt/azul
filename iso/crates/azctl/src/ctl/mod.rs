@@ -462,6 +462,16 @@ pub enum DnsCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum NodeTokenCmd {
+    /// A fresh 30-day token, sealed into node_tokens, for every node whose newest one ends within
+    /// 10 days or that has none on record; the nodes take it within 10 minutes.
+    Renew {
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum CertCmd {
     /// Issue `*.<domain>` and `<domain>` and seal the certificate into tls_certs for every block.
     Issue {
@@ -915,6 +925,12 @@ pub enum BlockCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum NodeCmd {
+    /// The nodes' Turso tokens (§4.9): `node token renew` mints the next one at Turso's Platform API
+    /// for every node within 10 days of its end (the token server's upkeep does it hourly).
+    Token {
+        #[command(subcommand)]
+        cmd: NodeTokenCmd,
+    },
     /// Provision a Hetzner server into a block slot: node add, rescue, reset, the script, /health.
     Provision {
         /// Robot server number; with --cloud, the name of the Cloud server to create.
@@ -1904,6 +1920,18 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         yes,
                     )
                     .await?;
+                }
+                NodeCmd::Token {
+                    cmd: NodeTokenCmd::Renew { dry_run },
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = fleet::token_renew(&cfg, &e, &ctl, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            let n = a.result["renewed"].as_array().map_or(0, |v| v.len());
+                            format!("{n} node token(s) renewed\n")
+                        })
+                    })?;
                 }
                 NodeCmd::List => {
                     let statuses = ctl.statuses().await?;
