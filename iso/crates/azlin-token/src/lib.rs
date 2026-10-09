@@ -680,7 +680,7 @@ mod tests {
             year: 2030,
             ..native
         };
-        assert_eq!(pinned.issuer_year(after), 2030, "--issuer-year, ISSUER_YEAR");
+        assert_eq!(pinned.issuer_year(after), 2030, "--issuer-year pins it");
     }
 
     #[test]
