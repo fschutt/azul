@@ -154,7 +154,9 @@ pub fn pick_master(held: &[MasterKey], rows: &[(u32, String)]) -> Option<MasterK
 /// runs them, whatever `DEV` / `--dev` says.
 pub fn dev_allowed(base_url: &str) -> bool {
     let url = base_url.trim();
-    let scheme = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"));
+    let scheme = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"));
     let Some(rest) = scheme else {
         return false;
     };
@@ -608,7 +610,8 @@ mod tests {
             year: 2026,
             webhook_secret: None,
         };
-        assert!(!trial.clone().dev_scoped().dev, "DEV=1 on a public hostname");
+        let scoped = trial.clone().dev_scoped();
+        assert!(!scoped.dev, "DEV=1 on a public hostname");
         let local = Config {
             base_url: "http://127.0.0.1:8081".into(),
             ..trial

@@ -1446,7 +1446,8 @@ mod tests {
             ..f.clone()
         };
         let mac = text_arg(&family_hand_over(&m1, &pending, "owner"), 1);
-        assert!(mac_ok(&held, &family_msg(&f), Some(&mac)), "the owner's now");
+        let owners = family_msg(&f);
+        assert!(mac_ok(&held, &owners, Some(&mac)), "the owner's now");
         assert!(!mac_ok(&held, &family_msg(&pending), Some(&mac)));
         let inserted = text_arg(&family_insert(&m1, &f), 9);
         assert!(mac_ok(&held, &family_msg(&f), Some(&inserted)));
