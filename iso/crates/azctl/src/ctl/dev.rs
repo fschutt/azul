@@ -345,7 +345,22 @@ fn dev_secret_env(dir: &Path) {
     }
 }
 
+/// Starts the environment; while it runs the state dir holds `up.json` (the status light's
+/// `starting`), and after a failure the reason (`failed`).
 pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
+    let fresh = !dev_json_path().exists();
+    if fresh {
+        let mode = if opts.processes { "processes" } else { "vms" };
+        super::devenv::mark_starting(mode, &opts.layout);
+    }
+    let r = up_inner(opts).await;
+    if fresh {
+        super::devenv::mark_done(&r);
+    }
+    r
+}
+
+async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     // the load balancer and the fault proxy are `azctl lb` / `azctl proxy` of the dev build: without
     // it the nodes came up and nothing listened on the endpoint
     anyhow::ensure!(
@@ -376,6 +391,8 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    // the test drives of a previous environment are gone with it
+    let _ = std::fs::remove_file(super::devenv::drives_path());
     // a previous environment's database and node directories (after `dev down` without --wipe)
     // would clash with the fresh block row; the dev state is throwaway, so start clean
     if dir.join("sqld").exists() || dir.join("nodes").exists() {
@@ -590,6 +607,7 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         say!("fault proxy: admin 127.0.0.1:{PROXY_ADMIN_PORT}");
     }
     for nd in &nodes {
+        say!("{}: starting", nd.name);
         spawn_node(&dev, nd)?;
     }
     say!("nodes: {} started", nodes.len());
@@ -605,10 +623,12 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
         cmd.arg("--backend").arg(format!("127.0.0.1:{}", nd.s3));
     }
     spawn(&dir, "lb", cmd)?;
+    say!("load balancer: starting on 127.0.0.1:{LB_PORT}");
 
     // 5. the token server
     if !opts.no_token {
         spawn_token(&dir, &dev)?;
+        say!("token server: starting on {token_url}");
     }
 
     // 6. wait for health
@@ -1000,6 +1020,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
     }
     if let Ok(dev) = load_dev() {
         for nd in &dev.nodes {
+            say!("{}: stopping", nd.name);
             stop(Path::new(&nd.dir), "s3d");
         }
     } else if let Ok(rd) = std::fs::read_dir(dir.join("nodes")) {
@@ -1007,11 +1028,14 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
             stop(&e.path(), "s3d");
         }
     }
-    stop(&dir, "lb");
-    stop(&dir, "token");
-    stop(&dir, "proxy");
-    stop(&dir, "sqld");
+    for what in ["lb", "token", "proxy", "sqld"] {
+        if read_pid(&dir, what).is_some() {
+            say!("{what}: stopping");
+        }
+        stop(&dir, what);
+    }
     let _ = std::fs::remove_file(dev_json_path());
+    super::devenv::clear_marker();
     if wipe {
         std::fs::remove_dir_all(&dir)?;
         say!("stopped and wiped {}", dir.display());
@@ -1024,16 +1048,104 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The services of an environment besides its nodes, in the order the documents list them.
+pub const SERVICES: [&str; 4] = ["sqld", "lb", "token", "proxy"];
+
+/// Where a service of `dev` answers (`proxy`: its admin address).
+fn service_url(dev: &DevJson, what: &str) -> Option<String> {
+    match what {
+        "sqld" => Some(dev.control_url.clone()),
+        "lb" => Some(dev.endpoint.clone()),
+        "token" => Some(dev.token_url.clone()),
+        "proxy" => dev.proxy_admin.as_ref().map(|a| format!("http://{a}")),
+        _ => None,
+    }
+}
+
+/// Every process of `dev`: its pid file, whether it runs, its address and its log (no node asked).
+pub fn processes(dev: &DevJson) -> (Vec<DevNodeStatus>, Vec<DevService>) {
+    let dir = state_dir();
+    let nodes = dev
+        .nodes
+        .iter()
+        .map(|nd| {
+            let pid = read_pid(Path::new(&nd.dir), "s3d");
+            DevNodeStatus {
+                name: nd.name.clone(),
+                pid,
+                alive: pid.map(pid_alive).unwrap_or(false),
+                admin: None,
+                error: None,
+                url: format!("http://127.0.0.1:{}", nd.s3),
+                admin_url: format!("http://127.0.0.1:{}", nd.admin),
+                log: Path::new(&nd.dir).join("s3d.log").display().to_string(),
+            }
+        })
+        .collect();
+    let services = SERVICES
+        .iter()
+        .map(|what| {
+            let pid = read_pid(&dir, what);
+            DevService {
+                name: what.to_string(),
+                pid,
+                alive: pid.map(pid_alive).unwrap_or(false),
+                url: service_url(dev, what),
+                log: dir.join(format!("{what}.log")).display().to_string(),
+            }
+        })
+        .collect();
+    (nodes, services)
+}
+
+/// `running` when every node runs and every service that was started (it has a pid file) runs,
+/// else `degraded`.
+pub fn state_of(nodes: &[DevNodeStatus], services: &[DevService]) -> &'static str {
+    let nodes_run = nodes.iter().all(|n| n.alive);
+    let services_run = services.iter().filter(|s| s.pid.is_some()).all(|s| s.alive);
+    if nodes_run && services_run {
+        "running"
+    } else {
+        "degraded"
+    }
+}
+
+/// The status document of the running environment `dev` with its processes.
+pub fn status_doc(
+    dev: &DevJson,
+    nodes: Vec<DevNodeStatus>,
+    services: Vec<DevService>,
+    quick: bool,
+) -> DevStatusDoc {
+    DevStatusDoc {
+        state: state_of(&nodes, &services).to_string(),
+        quick,
+        mode: dev.mode.clone(),
+        layout: dev.layout.clone(),
+        block: dev.block.clone(),
+        endpoint: dev.endpoint.clone(),
+        control_url: dev.control_url.clone(),
+        token_url: dev.token_url.clone(),
+        relay: dev.iroh_relay.clone(),
+        state_dir: state_dir().display().to_string(),
+        nodes_up: nodes.iter().filter(|n| n.alive).count(),
+        nodes_total: nodes.len(),
+        failure: None,
+        started_at: Some(dev.created_at),
+        nodes,
+        services,
+        apps_config: None,
+    }
+}
+
 /// `dev status`: the environment's processes and what each node's admin endpoint says.
 pub async fn status() -> anyhow::Result<DevStatusDoc> {
     let dev = load_dev()?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()?;
-    let mut nodes = Vec::new();
-    for nd in &dev.nodes {
-        let pid = read_pid(Path::new(&nd.dir), "s3d");
-        let alive = pid.map(pid_alive).unwrap_or(false);
+    let (mut nodes, services) = processes(&dev);
+    for (nd, n) in dev.nodes.iter().zip(nodes.iter_mut()) {
         let status = client
             .get(format!("http://127.0.0.1:{}/admin/status", nd.admin))
             .bearer_auth(&nd.admin_token)
@@ -1057,56 +1169,53 @@ pub async fn status() -> anyhow::Result<DevStatusDoc> {
             Ok(r) => (None, Some(format!("admin http {}", r.status()))),
             Err(e) => (None, Some(format!("unreachable ({e})"))),
         };
-        nodes.push(DevNodeStatus {
-            name: nd.name.clone(),
-            pid,
-            alive,
-            admin,
-            error,
-        });
+        n.admin = admin;
+        n.error = error;
     }
-    let services = ["sqld", "lb", "token", "proxy"]
-        .iter()
-        .map(|what| {
-            let pid = read_pid(&state_dir(), what);
-            DevService {
-                name: what.to_string(),
-                pid,
-                alive: pid.map(pid_alive).unwrap_or(false),
-            }
-        })
-        .collect();
-    Ok(DevStatusDoc {
-        mode: dev.mode.clone(),
-        layout: dev.layout.clone(),
-        block: dev.block.clone(),
-        endpoint: dev.endpoint.clone(),
-        control_url: dev.control_url.clone(),
-        token_url: dev.token_url.clone(),
-        nodes,
-        services,
-    })
+    let mut doc = status_doc(&dev, nodes, services, false);
+    doc.apps_config = Some(super::devenv::apps_config());
+    Ok(doc)
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// `dev status` (`--quick`: no node asked, and a stopped environment is a document too).
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct DevStatusDoc {
+    /// `running` | `degraded` (a process of it is down) | `starting` (a `dev up` runs) |
+    /// `failed` (the last `dev up` failed) | `stopped`.
+    pub state: String,
+    /// No node was asked: every `admin` is null.
+    pub quick: bool,
     pub mode: String,
     pub layout: String,
     pub block: String,
     pub endpoint: String,
     pub control_url: String,
     pub token_url: String,
+    pub relay: Option<String>,
+    pub state_dir: String,
+    pub nodes_up: usize,
+    pub nodes_total: usize,
+    /// Why the last `dev up` failed.
+    pub failure: Option<String>,
+    /// When the environment was made (or, `starting`, when its start began).
+    pub started_at: Option<i64>,
     pub nodes: Vec<DevNodeStatus>,
     pub services: Vec<DevService>,
+    /// What the Azlin apps on this computer use (the shared Azlin config).
+    pub apps_config: Option<super::devenv::AppsConfig>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct DevNodeStatus {
     pub name: String,
     pub pid: Option<u32>,
     pub alive: bool,
     pub admin: Option<DevAdmin>,
     pub error: Option<String>,
+    /// Its own S3 address (the endpoint is the load balancer in front of every node).
+    pub url: String,
+    pub admin_url: String,
+    pub log: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1119,11 +1228,13 @@ pub struct DevAdmin {
     pub objects: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct DevService {
     pub name: String,
     pub pid: Option<u32>,
     pub alive: bool,
+    pub url: Option<String>,
+    pub log: String,
 }
 
 fn or_null(v: Option<i64>) -> String {
@@ -1131,10 +1242,21 @@ fn or_null(v: Option<i64>) -> String {
 }
 
 pub fn status_text(d: &DevStatusDoc) -> String {
-    let mut out = format!(
+    let mut out = format!("local environment: {}", d.state);
+    if d.nodes_total > 0 {
+        out.push_str(&format!(" ({} of {} nodes up)", d.nodes_up, d.nodes_total));
+    }
+    out.push('\n');
+    if let Some(f) = &d.failure {
+        out.push_str(&format!("the last start failed: {f}\n"));
+    }
+    if d.endpoint.is_empty() {
+        return out;
+    }
+    out.push_str(&format!(
         "mode {} layout {} block {} endpoint {}\n",
         d.mode, d.layout, d.block, d.endpoint
-    );
+    ));
     for n in &d.nodes {
         let line = match (&n.admin, &n.error) {
             (Some(a), _) => format!(
@@ -1185,6 +1307,7 @@ pub fn logs(node: Option<&str>, lines: usize) -> anyhow::Result<DevLogsDoc> {
                 .iter()
                 .map(|nd| (nd.name.clone(), PathBuf::from(&nd.dir).join("s3d.log")))
                 .collect();
+            v.push(("sqld".into(), state_dir().join("sqld.log")));
             v.push(("lb".into(), state_dir().join("lb.log")));
             v.push(("token".into(), state_dir().join("token.log")));
             v.push(("proxy".into(), state_dir().join("proxy.log")));
