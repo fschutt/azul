@@ -101,7 +101,18 @@ pub fn states(blocks: &[Block], rows: &[(i64, String)], now: i64) -> Vec<CertSta
 /// (the fresh one ending last) and the blocks that get it, by index into `st` - no new order, so a
 /// new block costs none of Let's Encrypt's five certificates a week.
 pub fn spread_plan(st: &[CertState]) -> Option<(usize, Vec<usize>)> {
-    todo!("spread_plan({})", st.len())
+    let (source, _) = st
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.not_after.is_some() && !s.due)
+        .max_by_key(|(_, s)| s.not_after)?;
+    let targets: Vec<usize> = st
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.not_after.is_none())
+        .map(|(i, _)| i)
+        .collect();
+    (!targets.is_empty()).then_some((source, targets))
 }
 
 /// The source block's row for `targets`: its key unsealed with the source block's box secret (the
@@ -113,13 +124,11 @@ pub fn reseal_rows(
     not_after: i64,
     targets: &[Block],
 ) -> anyhow::Result<Vec<Stmt>> {
-    todo!(
-        "reseal_rows({}, {}, {}, {not_after}, {})",
-        chain_pem.len(),
-        key_sealed.len(),
-        source_key.public_b64(),
-        targets.len()
-    )
+    let key = source_key
+        .unseal_b64(key_sealed)
+        .map_err(|e| anyhow::anyhow!("the source block's key does not open its row: {e}"))?;
+    let key_pem = String::from_utf8(key)?;
+    seal_rows(targets, chain_pem, &key_pem, not_after)
 }
 
 /// Every block with its `tls_certs` chain (none: no row).
@@ -213,7 +222,7 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
     let names = cert_names(&domain);
     let (blocks, rows) = current(ctl).await?;
     let st = states(&blocks, &rows, now());
-    let due: Vec<String> = st
+    let mut due: Vec<String> = st
         .iter()
         .filter(|s| s.due)
         .map(|s| s.block.clone())
@@ -239,11 +248,58 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
             names.join(", ")
         ),
     );
+    // a new block gets the certificate the others have: no new order for it
+    let mut spread: Vec<String> = Vec::new();
+    if let (true, Some((source, targets))) = (o.only_when_due, spread_plan(&st)) {
+        let src = &blocks[source];
+        let to: Vec<Block> = targets.iter().map(|i| blocks[*i].clone()).collect();
+        spread = to.iter().map(|b| b.name.clone()).collect();
+        a.steps.push(format!(
+            "{}'s certificate to {} (its key resealed; no new order)",
+            src.name,
+            spread.join(", ")
+        ));
+        if !o.dry_run {
+            let rows = ctl
+                .rows(
+                    "select cert_pem, key_sealed, not_after from tls_certs where block_id = ?",
+                    args![src.id],
+                )
+                .await?;
+            let row = rows
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("{}: its tls_certs row is gone", src.name))?;
+            let field = |k: &str| row.get(k).cloned().unwrap_or_default();
+            let not_after: i64 = field("not_after").parse().unwrap_or(0);
+            let key = ctl.block_key(&src.name)?;
+            let stmts = reseal_rows(
+                &field("cert_pem"),
+                &field("key_sealed"),
+                &key,
+                not_after,
+                &to,
+            )?;
+            ctl.client.execute_many(&stmts).await?;
+            let detail = format!("{} -> {}", src.name, spread.join(", "));
+            ctl.rollout_log("ctl", "cert-spread", Some(&detail)).await?;
+        }
+        due.retain(|b| !spread.contains(b));
+    }
     if o.only_when_due && due.is_empty() {
         let next = st.iter().filter_map(|s| s.days_left).min();
-        a.summary = "Nothing to renew: every block's certificate is in its first two thirds".into();
-        a.details = json!({ "names": names, "blocks": st, "due": due });
-        a.finish(json!({ "issued": false, "days_left": next }));
+        a.summary = if spread.is_empty() {
+            "Nothing to renew: every block's certificate is in its first two thirds".into()
+        } else {
+            format!(
+                "Gave {} the certificate; nothing to renew",
+                spread.join(", ")
+            )
+        };
+        a.details = json!({ "names": names, "blocks": st, "due": due, "spread_to": spread });
+        if o.dry_run {
+            return Ok(a);
+        }
+        a.finish(json!({ "issued": false, "days_left": next, "spread_to": spread }));
         return Ok(a);
     }
     let zone = zone(cfg, env);
