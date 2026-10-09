@@ -170,6 +170,23 @@ pub struct PublishOpts {
     pub allow_unverified: bool,
 }
 
+/// The release rows of a publish (D27): `(target, url, sha256)` for every kernel (`<target>`, what a
+/// node upgrades to) and every disk image (`<target>.img`, what `node provision` writes), under
+/// `base` (where the bytes went).
+pub fn release_rows(entries: &[SumEntry], base: &str) -> Vec<(String, String, String)> {
+    todo!("release_rows({}, {base})", entries.len())
+}
+
+/// Where the rows of a publish point: the releases bucket of the first block when the upload there
+/// worked, else R2's when that worked, else nowhere (no rows: nothing could fetch them).
+pub fn publish_base(
+    tag: &str,
+    block: Option<(&str, bool)>,
+    r2: Option<(&str, bool)>,
+) -> Option<String> {
+    todo!("publish_base({tag}, {block:?}, {r2:?})")
+}
+
 /// `release publish v2`: the artifacts, `SHA256SUMS` and the signature to the `azlin-releases` bucket
 /// (our storage, through the release's block) and R2, then the Turso release record per target.
 pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> anyhow::Result<()> {

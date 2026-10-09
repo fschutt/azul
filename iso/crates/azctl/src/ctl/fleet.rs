@@ -35,6 +35,82 @@ pub struct ProvisionOpts {
     pub yes: bool,
 }
 
+/// The disk the image goes to (§7.5), and whether the rest of it becomes the data partition
+/// `azlin-data0`: an SX65-2 has four 16 TB HDDs and no NVMe, so its boot disk is one of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootDisk {
+    pub device: String,
+    /// The boot disk past its first GiB is a data partition (GPT partition 3, label azlin-data0).
+    pub data: bool,
+}
+
+/// `--boot-disk` / `--no-boot-disk-data`: a Robot server must name its boot disk (the rescue
+/// system's disk order is not stable; never a silent `/dev/sda`); a Cloud server has one disk,
+/// `/dev/sda`. The data partition is the default on Robot servers, never on Cloud ones.
+pub fn boot_disk(server: &Server, given: Option<&str>, no_data: bool) -> anyhow::Result<BootDisk> {
+    todo!("boot_disk({server}, {given:?}, {no_data})")
+}
+
+/// The data disks unless `--data-disk` names them: a Robot server's four SATA disks except the
+/// boot disk, a Cloud server's `/dev/sdb`.
+pub fn default_data_disks(server: &Server, boot: &BootDisk) -> Vec<String> {
+    todo!("default_data_disks({server}, {boot:?})")
+}
+
+/// The boot disk must not be a data disk too (the script would format what it just wrote).
+pub fn check_disks(boot: &BootDisk, data: &[String]) -> anyhow::Result<()> {
+    todo!("check_disks({boot:?}, {data:?})")
+}
+
+/// The provisioning script's environment: `BOOT_DISK`, `BOOT_DATA`, `KEEP_DATA`, `IMAGE_SHA256`,
+/// shell-quoted.
+pub fn script_env(boot: &BootDisk, keep_data: bool, image_sha256: Option<&str>) -> String {
+    todo!("script_env({boot:?}, {keep_data}, {image_sha256:?})")
+}
+
+/// A provisioned node's S3 ports and `[tls]` (D13): TLS on 443; with `--plain-http` also plain
+/// HTTP on 9000 until the block's certificate is loaded (the first-boot fallback).
+pub fn provisioned_tls(plain_http: bool) -> (Ports, azlin_proto::node_toml::Tls) {
+    todo!("provisioned_tls({plain_http})")
+}
+
+/// Before the block has a certificate: refused without `--plain-http`, a warning with it.
+pub fn tls_preflight(has_cert: bool, plain_http: bool) -> Result<Option<String>, String> {
+    todo!("tls_preflight({has_cert}, {plain_http})")
+}
+
+/// Where `/health` of a freshly provisioned node answers before DNS names it (`lb sync` comes
+/// after): the node's https URL resolved to its IP (TLS still checks the name), or the plain
+/// port on the IP while it has no certificate. `(url, Some((host, address)))` pins the name.
+pub fn health_probe(
+    public_url: &str,
+    ip: &str,
+    tls: &azlin_proto::node_toml::Tls,
+    has_cert: bool,
+) -> (String, Option<(String, std::net::SocketAddr)>) {
+    todo!(
+        "health_probe({public_url}, {ip}, {}, {has_cert})",
+        tls.enabled
+    )
+}
+
+/// Where a release row's image lives, so `node provision` can hand the rescue system a URL it can
+/// fetch: the releases bucket of a block (anonymous reads), R2 (presigned), or anywhere else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageSource {
+    Block,
+    R2,
+    Other,
+}
+
+pub fn image_source(
+    url: &str,
+    block_endpoints: &[String],
+    r2_endpoint: Option<&str>,
+) -> ImageSource {
+    todo!("image_source({url}, {block_endpoints:?}, {r2_endpoint:?})")
+}
+
 /// The server behind `--cloud` (created) or a Robot number (looked up), with its IPv4.
 pub async fn resolve_server(
     api: &Api,
@@ -89,19 +165,19 @@ pub fn hetzner_net(ip: &str, ipv6: Option<&str>) -> azlin_proto::node_toml::Net 
     }
 }
 
-pub fn image_for(server: &Server) -> &'static str {
-    match server {
-        Server::Robot(_) => "sx65",
-        Server::Cloud(_) => "cloud-x86",
-    }
-}
-
 pub fn default_disks(server: &Server) -> Vec<String> {
     let d: &[&str] = match server {
         Server::Robot(_) => &["/dev/sdb", "/dev/sdc", "/dev/sdd"],
         Server::Cloud(_) => &["/dev/sdb"],
     };
     d.iter().map(|x| x.to_string()).collect()
+}
+
+pub fn image_for(server: &Server) -> &'static str {
+    match server {
+        Server::Robot(_) => "sx65",
+        Server::Cloud(_) => "cloud-x86",
+    }
 }
 
 /// The newest published image of `target` (`release publish` records one URL per artifact); the first
