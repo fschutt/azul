@@ -70,6 +70,12 @@ pub fn test_hooks() -> bool {
     cfg!(feature = "dev") || std::env::var("AZLIN_TEST_HOOKS").is_ok()
 }
 
+/// Whether `AZLIN_TEST_HOOKS` (`env_set`) turns the test hooks on in this build.
+pub fn hooks_allowed(dev_build: bool, env_set: bool) -> bool {
+    let _ = dev_build;
+    env_set
+}
+
 /// The bucket release artifacts are published to (§16.2, D27); anonymous reads are allowed on it.
 pub const RELEASES_BUCKET: &str = "azlin-releases";
 

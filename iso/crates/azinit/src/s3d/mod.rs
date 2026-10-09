@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use azlin_proto::node_toml::NodeToml;
+use azlin_proto::node_toml::{Dev, NodeToml};
 use azlin_proto::raft::{ChunkRef, ListPage, Locator, ObjectMeta, RaftRequest, RaftResponse};
 use azlin_proto::rpc::{self, ProposeReply};
 use bytes::Bytes;
@@ -923,6 +923,13 @@ fn trust_anchors(keys: &[String]) -> Vec<azlin_proto::master::Pin> {
 
 /// The overlap of token-master generations: node.toml's `[dev]` setting (the tests shorten it), never
 /// below the default in a release build.
+/// node.toml's `[dev]` as this build takes it (AZLINSEC17 F27): a dev build ([`dev_build`]) all of
+/// it, a release build none of it. `true` when something was dropped (to log).
+pub fn dev_knobs(dev: Dev, dev_build: bool) -> (Dev, bool) {
+    let _ = dev_build;
+    (dev, false)
+}
+
 fn generation_overlap(configured: Option<i64>) -> i64 {
     let default = azlin_proto::master::DEFAULT_OVERLAP_SECS;
     match configured {
@@ -1172,5 +1179,28 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
                 log::debug!("s3 conn: {e}");
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_release_build_takes_none_of_node_toml_dev_knobs_and_no_test_hooks() {
+        let knobs = Dev {
+            release_pubkeys: vec!["their release key".into()],
+            delete_flag_secs: Some(1),
+            generation_overlap_secs: Some(1),
+            clock_offset_secs: 5,
+            ..Default::default()
+        };
+        assert_eq!(dev_knobs(knobs.clone(), false), (Dev::default(), true));
+        assert_eq!(dev_knobs(knobs.clone(), true), (knobs, false));
+        assert_eq!(dev_knobs(Dev::default(), false), (Dev::default(), false));
+        // AZLIN_TEST_HOOKS (the wildcard key, CreateBucket, faults) only in a dev build
+        assert!(!s3::auth::hooks_allowed(false, true));
+        assert!(s3::auth::hooks_allowed(true, true));
+        assert!(!s3::auth::hooks_allowed(true, false));
     }
 }

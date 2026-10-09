@@ -96,7 +96,7 @@ impl Default for Ports {
 }
 
 /// Knobs that exist only in `dev` builds and in tests (§16.4: clocks, faults).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct Dev {
     /// Report this release instead of the binary's version (canary routing tests, D53).
     #[serde(default)]
