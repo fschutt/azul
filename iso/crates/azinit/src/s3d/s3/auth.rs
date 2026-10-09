@@ -76,8 +76,7 @@ pub fn test_hooks() -> bool {
 /// Whether a bucket is in a lockdown's delete pause at `now` (§18.7, AZLINSEC17 F11): its
 /// `lockdown_until` is still ahead. Nothing is deleted meanwhile.
 pub fn delete_paused(lockdown_until: Option<i64>, now: i64) -> bool {
-    let _ = (lockdown_until, now);
-    false
+    lockdown_until.is_some_and(|until| until > now)
 }
 
 /// Whether `AZLIN_TEST_HOOKS` (`env_set`) turns the test hooks on in this build.
@@ -273,6 +272,15 @@ impl S3Access for Auth {
                         AzlinError::ReadOnlyUnpaid,
                         "drive is read-only",
                         &alt,
+                        &rid,
+                    ));
+                }
+                // a lockdown's delete pause (§18.7, AZLINSEC17 F11): a thief who locked the owner
+                // out deletes nothing for 24 h
+                if op.starts_with("Delete") && delete_paused(row.lockdown_until, now()) {
+                    return Err(errors::plain(
+                        S3ErrorCode::AccessDenied,
+                        "deletes are paused for 24 h after a lockdown",
                         &rid,
                     ));
                 }

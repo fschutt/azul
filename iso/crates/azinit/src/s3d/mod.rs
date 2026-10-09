@@ -200,8 +200,18 @@ impl Node {
 
     /// Stamps the time and the quota, then proposes locally (this node must be the leader).
     pub async fn propose_local(&self, mut req: RaftRequest) -> Result<RaftResponse, ProposeError> {
-        // the delete throttle counts at the leader, so the limit holds per bucket across the block
+        // the delete throttle counts at the leader, so the limit holds per bucket across the block;
+        // a lockdown's delete pause holds here too, whatever the forwarding node's snapshot said
         if let RaftRequest::Delete { bucket, .. } = &req {
+            let until = self
+                .control
+                .get()
+                .bucket(bucket)
+                .and_then(|b| b.lockdown_until);
+            if s3::auth::delete_paused(until, now()) {
+                let why = "deletes are paused after a lockdown".to_string();
+                return Err(ProposeError::Throttled(why));
+            }
             self.delete_throttle(bucket)
                 .await
                 .map_err(|e| ProposeError::Throttled(e.to_string()))?;
