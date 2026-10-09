@@ -476,10 +476,69 @@ pub fn token_hash(token: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::pin::Pin;
+
     use super::*;
 
     fn m(gen: u32, fill: u8) -> MasterKey {
         MasterKey::new(gen, [fill; 32])
+    }
+
+    type Reply<'a> = Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>>;
+
+    /// A database that answers nothing: a handler that reaches it answers 503.
+    pub(crate) struct NoDb;
+
+    impl HttpPost for NoDb {
+        fn post_json<'a>(&'a self, _: &'a str, _: Option<&'a str>, _: Vec<u8>) -> Reply<'a> {
+            Box::pin(async { Err("no database in this test".to_string()) })
+        }
+    }
+
+    /// Runs a future that never waits (every database answer is immediate here).
+    pub(crate) fn ready<F: Future>(f: F) -> F::Output {
+        let mut f = std::pin::pin!(f);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match f.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(v) => v,
+            std::task::Poll::Pending => panic!("the future waited"),
+        }
+    }
+
+    /// A server without a database, its dev switches as `dev` says (at a loopback address).
+    pub(crate) fn service(dev: bool) -> Service<NoDb> {
+        let cfg = Config {
+            token_master: [7; 32],
+            token_masters: vec![],
+            dev,
+            long_lived: false,
+            issuer_keys: BTreeMap::new(),
+            base_url: "http://127.0.0.1:8081".into(),
+            state_dir: None,
+            year: 2026,
+            webhook_secret: None,
+        };
+        Service::new(Client::new(NoDb, "http://127.0.0.1:1", None), cfg)
+    }
+
+    pub(crate) fn post(path: &str, body: &str) -> Request {
+        Request {
+            method: "POST".into(),
+            path: path.into(),
+            query: None,
+            headers: vec![],
+            body: body.as_bytes().to_vec(),
+            client_ip: None,
+        }
+    }
+
+    #[test]
+    fn the_read_only_switch_exists_only_on_a_dev_server() {
+        let svc = service(false);
+        let lift = post("/v1/drives/d_x/read_only", r#"{"on": false}"#);
+        let r = ready(svc.handle(lift, 1_791_255_600));
+        assert_eq!(r.status, 404, "{}", String::from_utf8_lossy(&r.body));
     }
 
     fn row(k: &MasterKey) -> (u32, String) {
