@@ -19,7 +19,9 @@ use azul::{
 };
 
 use crate::{
-    act_ref, format, ids, look,
+    act_ref, format, ids,
+    local::{self, LocalState},
+    look,
     model::{ActionDoc, Body, Failure},
     on_act, on_confirm_answer, on_confirm_closed, on_field, on_seg, on_table,
     pages::Page,
@@ -555,10 +557,13 @@ pub fn progress_panel(job: &Job, app: &RefAny) -> Dom {
 /// A row's count: the open pages on Overview, on Customers the overdue authority requests (an
 /// alert) or else the open reports; `true` = alert.
 fn nav_badge(s: &AzCtl, page: Page) -> Option<(String, bool)> {
-    let failed = page
-        .fetches(&s.filters)
-        .iter()
-        .any(|f| s.slots.get(&f.key).is_some_and(|slot| slot.error.is_some()));
+    // a stopped local environment is no error: the light says it
+    let failed = page.fetches(&s.filters).iter().any(|f| {
+        s.slots
+            .get(&f.key)
+            .and_then(|slot| slot.error.as_ref())
+            .is_some_and(|e| !(e.kind == "no_environment" && f.key.starts_with("dev")))
+    });
     if failed {
         return Some(("!".to_string(), true));
     }
@@ -590,7 +595,72 @@ fn nav_badge(s: &AzCtl, page: Page) -> Option<(String, bool)> {
     }
 }
 
-/// The sidebar: AzCtl, the environment (LIVE marked), the azctl it drives, the pages.
+/// The light's tone.
+fn light_tone(state: LocalState) -> Tone {
+    match state {
+        LocalState::Running => Tone::Ok,
+        LocalState::Degraded | LocalState::Starting | LocalState::Stopping => Tone::Warn,
+        LocalState::Failed | LocalState::NoAzctl => Tone::Bad,
+        LocalState::Stopped | LocalState::Unknown => Tone::Muted,
+    }
+}
+
+/// The local environment's status light, in the sidebar on every page: the light and its words
+/// (a click opens the Local environment page), Start or Stop right there, and "Use local
+/// everywhere" (or "Back to default") while it runs. No shell command to copy: the buttons do it.
+#[must_use]
+pub fn local_light(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
+    let dot = div(&format!("{} {}", look::LED, light_tone(light.state).css()));
+    let words = div(look::LIGHT_TEXT).with_child(text(light.text.clone()));
+    let name = match &light.detail {
+        Some(d) => format!("{}: {d}. Opens the Local environment page.", light.text),
+        None => format!("{}. Opens the Local environment page.", light.text),
+    };
+    let row = hrow(look::LIGHT_ROW, vec![dot, words])
+        .with_id(ids::id(ids::LOCAL_LIGHT))
+        .with_tab_index(TabIndex::Auto)
+        .with_accessibility_name(name)
+        .with_callback(
+            EventFilter::Hover(HoverEventFilter::Click),
+            act_ref(app, Act::Page(Page::Local)),
+            on_act,
+        );
+    let mut buttons = Vec::new();
+    match light.state {
+        LocalState::NoAzctl => buttons.push(button(
+            "Find azctl",
+            ids::LOCAL_FIND,
+            app,
+            Act::Page(Page::Settings),
+        )),
+        st if st.busy() => buttons.push(unable("Start", "a start or a stop runs", ids::LOCAL_START)),
+        st if st.startable() => buttons.push(button("Start", ids::LOCAL_START, app, Act::LocalUp)),
+        _ => buttons.push(button("Stop", ids::LOCAL_STOP, app, Act::LocalDown)),
+    }
+    if light.state.runs() {
+        buttons.push(if s.local_everywhere() {
+            button("Back to default", ids::LOCAL_DEFAULT, app, Act::PlanUseDefault)
+        } else {
+            button("Use local everywhere", ids::LOCAL_EVERYWHERE, app, Act::PlanUseLocal)
+        });
+    }
+    let mut col = vcol(look::LIGHT, vec![row]);
+    if let Some(d) = &light.detail {
+        col.add_child(para(d.clone(), look::LIGHT_DETAIL));
+    }
+    col.add_child(hrow("gap: 4px; flex-wrap: wrap; padding-top: 4px;", buttons));
+    col
+}
+
+/// Whether the sidebar lists the Local environment page: on dev, while the environment runs or
+/// starts, or while it is the page shown (the light opens it from anywhere).
+#[must_use]
+pub fn local_listed(s: &AzCtl, light: &local::Light) -> bool {
+    s.env_or_dev() == "dev" || s.page == Page::Local || light.state.runs() || light.state.busy()
+}
+
+/// The sidebar: AzCtl, the environment (LIVE marked), the azctl it drives, the local
+/// environment's light, the pages.
 #[must_use]
 pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
     let env = s.env_or_dev().to_string();
@@ -608,18 +678,23 @@ pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
         .as_ref()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
         .map_or_else(|| "no azctl".to_string(), |n| format!("drives {n}"));
+    let light = s.light();
     let head = vcol(
         look::SIDEBAR_HEAD,
         vec![
             para("AzCtl".to_string(), look::SIDEBAR_TITLE),
             env_line,
             quiet(azctl),
+            local_light(s, app, &light),
         ],
     );
     let mut list = div(look::SIDEBAR_LIST)
         .with_id(ids::id(ids::SIDEBAR))
         .with_accessibility_name("Pages");
     for page in Page::ALL {
+        if page == Page::Local && !local_listed(s, &light) {
+            continue;
+        }
         let current = page == s.page;
         let css = if current {
             format!("{} {}", look::NAV_ROW, look::NAV_ROW_CURRENT)
@@ -675,14 +750,23 @@ pub fn status_bar(s: &AzCtl) -> Dom {
         .path
         .as_ref()
         .map_or_else(|| "azctl: not found".to_string(), |p| format!("azctl: {}", p.display()));
-    let running = if s.jobs.is_empty() {
+    // the light's own poll is no news
+    let poll = crate::pages::QUICK.join(" ");
+    let names: Vec<String> = s
+        .jobs
+        .iter()
+        .filter(|j| j.label != poll)
+        .map(|j| j.label.clone())
+        .collect();
+    let running = if names.is_empty() {
         "Idle".to_string()
     } else {
-        let names: Vec<String> = s.jobs.iter().map(|j| j.label.clone()).collect();
         format!("Running: {}", names.join(", "))
     };
+    let light = s.light();
     let mut segments = vec![
         StatusBarSegment::create(env).with_icon(if s.is_live() { "warning" } else { "dns" }),
+        StatusBarSegment::create(light.text).with_icon("computer"),
         StatusBarSegment::create(azctl),
         StatusBarSegment::create(running),
     ];
