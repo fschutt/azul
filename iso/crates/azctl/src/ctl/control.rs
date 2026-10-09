@@ -44,6 +44,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     // AZLINSEC17 F25: the token server's own rows carry a token master's MAC (rowsig::row_mac)
     ("drive_tokens", "mac", "text"),
     ("drives", "recovery_mac", "text"),
+    // AZLINSEC17 F24: period tokens need the issue key of the sealed signup
+    ("checkouts", "issue_key_hash", "text"),
 ];
 
 /// The keychain entry (`<env>/rows-adopted`) noting that the rows from before the signatures and

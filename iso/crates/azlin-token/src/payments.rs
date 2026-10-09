@@ -399,15 +399,36 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
 /// month (§13.4). Nothing on the drive side is written here, and the payment side keeps the day
 /// only. Idempotent: a second approval of a checkout changes nothing (the handoff's key admits
 /// one).
-/// A new issue key for a paid checkout's period tokens (AZLINSEC17 F24): `(key, its hash)`.
+/// A new issue key for a paid checkout's period tokens (AZLINSEC17 F24): `(key, its hash)`. Made
+/// at approval, handed to the app only inside the sealed signup (`period_tokens.issue_key`), kept
+/// as its hash on the checkout: the checkout id alone (which the provider knows) issues nothing.
 pub fn new_issue_key() -> (String, String) {
-    (String::new(), String::new())
+    let key = azlin_proto::b64url(&azlin_proto::random_vec(32));
+    let hash = issue_key_hash(&key);
+    (key, hash)
 }
 
-/// Whether `given` is the issue key whose hash a checkout keeps.
+/// What a checkout keeps of its issue key.
+fn issue_key_hash(key: &str) -> String {
+    azlin_proto::hex(&azlin_proto::sha256(format!("azlin issue key v1:{key}").as_bytes()))
+}
+
+/// Whether `given` is the issue key whose hash a checkout keeps (constant time).
 pub fn issue_key_ok(stored_hash: Option<&str>, given: Option<&str>) -> bool {
-    let _ = (stored_hash, given);
-    true
+    let (Some(want), Some(key)) = (stored_hash, given) else {
+        return false;
+    };
+    !key.is_empty() && azlin_proto::ct_eq(issue_key_hash(key).as_bytes(), want.as_bytes())
+}
+
+/// Adds a `checkouts` column `schema apply` has not added yet (a Worker on an older database).
+async fn add_checkouts_column<H: HttpPost>(svc: &Service<H>, column: &str) -> Result<(), Response> {
+    let add = format!("alter table checkouts add column {column} text");
+    match svc.db.execute(&add, vec![]).await {
+        Ok(_) => Ok(()),
+        Err(e) if e.to_string().contains("duplicate column") => Ok(()),
+        Err(e) => Err(db_err(e)),
+    }
 }
 
 /// Whether `mandate` was stopped (§18.2: a repeated reversal, or `payments stop-mandate`): no
@@ -472,13 +493,17 @@ pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Resul
     let (drive, token) = pool::take(svc, &row.str("tier"), now).await?;
     let first = pool::first_credentials_at(now);
     let signup = drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, first);
-    let signup = match signup.await {
+    let mut signup = match signup.await {
         Ok(s) => s,
         Err(e) => {
             pool::give_back(svc, &drive, &token, now).await;
             return Err(e);
         }
     };
+    // the key the app's period tokens are issued against, sealed with the drive (AZLINSEC17 F24)
+    let (issue_key, issue_hash) = new_issue_key();
+    let months = row.i64("months");
+    signup["period_tokens"] = json!({"checkout_id": id, "months": months, "issue_key": issue_key});
     let plain = serde_json::to_vec(&signup).expect("json");
     let sealed = claim::seal(&claim_key, id, &plain)
         .map_err(|e| Response::error(500, "internal", e.to_string()))?;
@@ -489,12 +514,15 @@ pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Resul
     )];
     stmts.extend(paid);
     stmts.push(Stmt::new(
-        "update checkouts set claim_key = null where id = ?",
-        args![id],
+        "update checkouts set claim_key = null, issue_key_hash = ? where id = ?",
+        args![issue_hash, id],
     ));
     let mut done = svc.db.transaction(&stmts).await;
     if let Err(HranaError::Stmt(msg, _)) = &done {
-        if old_handoff(msg) && !msg.contains("UNIQUE") {
+        if msg.contains("issue_key_hash") {
+            add_checkouts_column(svc, "issue_key_hash").await?;
+            done = svc.db.transaction(&stmts).await;
+        } else if old_handoff(msg) && !msg.contains("UNIQUE") {
             migrate_handoff(&svc.db).await.map_err(db_err)?;
             done = svc.db.transaction(&stmts).await;
         }
@@ -972,9 +1000,11 @@ mod tests {
         assert_ne!(key, other);
         assert!(!hash.contains(&key), "the hash is not the key");
         assert!(issue_key_ok(Some(&hash), Some(&key)));
-        assert!(!issue_key_ok(Some(&hash), Some(&other)), "another checkout's key");
+        let theirs = issue_key_ok(Some(&hash), Some(&other));
+        assert!(!theirs, "another checkout's key");
         assert!(!issue_key_ok(Some(&hash), None), "the checkout id alone");
-        assert!(!issue_key_ok(None, Some(&key)), "a checkout approved without one");
+        let unkeyed = issue_key_ok(None, Some(&key));
+        assert!(!unkeyed, "a checkout approved without one");
         assert!(!issue_key_ok(Some(&hash), Some("")));
     }
 

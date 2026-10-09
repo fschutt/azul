@@ -158,6 +158,28 @@ the drive token in plaintext, and nothing it stores names the drive next to the 
    checkout_id, sealed)` opens it (Rust); any X25519 + HKDF-SHA256 + ChaCha20Poly1305 implementation
    does too (the crates are x25519-dalek 2.0.1, hkdf 0.12.4, sha2 0.10.9, chacha20poly1305 0.10.1).
 
+4. **The period tokens (AZLINSEC17 F24, 2026-10-10).** The sealed signup of a paid checkout also
+   carries
+   ```json
+   "period_tokens": {"checkout_id": "ck_...", "months": 3, "issue_key": "<base64url, 32 bytes>"}
+   ```
+   and `POST /v1/tokens/issue` requires the key:
+   ```json
+   {"checkout_id": "ck_...", "issue_key": "<period_tokens.issue_key>", "blinded": ["<base64>", ...]}
+   ```
+   Without `issue_key`: `400 {"error": "issue_key_required"}`; with another checkout's or a made-up
+   one: `403 {"error": "issue_key_wrong"}`; otherwise as before (up to `months` blind signatures in
+   total, `409 already_issued` past them, `409 mandate_stopped`, `409 not_paid`). The server keeps
+   only a hash of the key on the checkout. Why: the checkout id alone is not a secret from the
+   payment provider (it sees it), so before this anyone who learned it took the paid months' tokens
+   before the app did. A checkout approved before this change has no issue key and gets `403`
+   (support: a voucher). What changes in the azul kit, the mock token server and the conformance
+   suite: the mock seals `period_tokens` into the signup the same way and checks `issue_key` the
+   same way (400 / 403 as above); the kit keeps `issue_key` with the claim secret until the tokens
+   are issued and finalized, and sends it with every `/v1/tokens/issue`; the conformance suite opens
+   the signup, checks `period_tokens.months` equals the checkout's months, and checks the 400, the
+   403 and the issue with the key.
+
 What the app must know besides the format:
 
 - **Save before the first refresh.** The sealed signup holds the family's FIRST drive token. Once the
@@ -177,5 +199,6 @@ What the app must know besides the format:
   signature over `lockdown:<drive>:<nonce>`): the nonce is 16 to 128 characters and new for every
   request (random, e.g. 32 hex characters); the server keeps its hash and answers a second use with
   409 `nonce_used` (AZLINSEC17 F14).
-- **Keep the claim secret until the drive is saved, then delete it.** Whoever holds it and the
-  checkout id can open the signup within the 30 days; the server cannot.
+- **Keep the claim secret until the drive is saved and the period tokens are issued, then delete it
+  and the issue key.** Whoever holds the claim secret and the checkout id can open the signup (and
+  with it the issue key) within the 30 days; the server cannot.

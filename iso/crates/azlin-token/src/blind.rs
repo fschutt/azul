@@ -126,10 +126,19 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
             "1 to 24 blinded messages",
         ));
     }
+    // the issue key from the sealed signup (AZLINSEC17 F24): the checkout id alone, which the
+    // payment provider knows, issues nothing
+    let issue_key = body
+        .get("issue_key")
+        .and_then(|k| k.as_str())
+        .ok_or_else(|| {
+            let why = "issue_key required: period_tokens.issue_key of the sealed signup";
+            Response::error(400, "issue_key_required", why)
+        })?;
     let r = svc
         .db
         .query(
-            "select status, tier, months, tokens_issued, mandate_ref from checkouts where id = ?",
+            "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash from checkouts where id = ?",
             args![checkout],
         )
         .await
@@ -143,6 +152,11 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
             "not_paid",
             "the checkout is not approved",
         ));
+    }
+    let kept = row.opt_str("issue_key_hash");
+    if !crate::payments::issue_key_ok(kept.as_deref(), Some(issue_key)) {
+        let why = "not this checkout's issue key";
+        return Err(Response::error(403, "issue_key_wrong", why));
     }
     // §18.2: after a repeated reversal no more tokens go to that mandate (`payments stop-mandate`)
     if let Some(mandate) = row.opt_str("mandate_ref") {
