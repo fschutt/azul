@@ -12,6 +12,13 @@ npx wrangler secret put ISSUER_KEYS      # azctl token keys --file <keys.json> -
 npx wrangler deploy --env trial
 ```
 
+`azctl secrets push token-server --env trial` installs these from the secrets repo's
+`trial/token-server.yaml`, and with them, when set, the upkeep's three (`azlin_token::upkeep`, run by
+the cron at most hourly): `TURSO_API_TOKEN` (a Turso Platform API token scoped to the environment's
+group and `db:mint-token`), `TURSO_ORG` (the organization slug) and `TURSO_DATABASE` (`azlin-trial`).
+With them the Worker mints every node's next Turso token 10 days before the current one ends and seals
+it into `node_tokens`; without them it only seals the next block-secret epoch ahead.
+
 `iso-release.yml` deploys it with `CLOUDFLARE_API_TOKEN` from the `release` environment after the release
 is published; `azctl test e2e --processes` tests the identical code natively. The Worker build is checked on
 every push (`cargo check --target wasm32-unknown-unknown` in `iso.yml`).
