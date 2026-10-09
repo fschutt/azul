@@ -55,33 +55,58 @@ impl Route {
 
     #[must_use]
     pub fn as_str(self) -> &'static str {
-        ""
+        match self {
+            Route::GocardlessSepa => "gocardless_sepa",
+            Route::StripeCard => "stripe_card",
+            Route::StripeSepa => "stripe_sepa",
+            Route::PaypalStandard => "paypal_standard",
+            Route::PaypalMicro => "paypal_micro",
+            Route::StripeManagedPayments => "stripe_managed_payments",
+            Route::Paddle => "paddle",
+            Route::PolarStarter => "polar_starter",
+            Route::Creem => "creem",
+            Route::AppStore => "app_store",
+        }
     }
 
     #[must_use]
     pub fn parse(s: &str) -> Option<Route> {
-        let _ = s;
-        None
+        Route::ALL.into_iter().find(|r| r.as_str() == s.trim())
     }
 
     /// The seller of record is the provider (it files the VAT, not us).
     #[must_use]
     pub fn is_mor(self) -> bool {
-        false
+        Route::MOR.contains(&self)
     }
 
     /// `(basis points of the gross, fixed cents, cap in cents)`.
     #[must_use]
     pub fn formula(self) -> (i64, Cents, Option<Cents>) {
-        (0, 0, None)
+        match self {
+            Route::GocardlessSepa => (100, 20, Some(100)),
+            Route::StripeCard => (150, 25, None),
+            Route::StripeSepa => (0, 35, None),
+            Route::PaypalStandard => (299, 39, None),
+            Route::PaypalMicro => (499, 9, None),
+            // 3.5 % on top of the card's 1.5 % + 0.25
+            Route::StripeManagedPayments => (500, 25, None),
+            Route::Paddle => (500, 50, None),
+            // 5 % + 0.50, and 1.5 % more for every EU card
+            Route::PolarStarter => (650, 50, None),
+            Route::Creem => (390, 40, None),
+            Route::AppStore => (1500, 0, None),
+        }
     }
 }
 
 /// The fee of one payment of `gross` by `route`.
 #[must_use]
 pub fn fee(route: Route, gross: Cents) -> Cents {
-    let _ = (route, gross, money::div_round(0, 1));
-    0
+    let (bp, fixed, cap) = route.formula();
+    let raw = i128::from(gross) * i128::from(bp) + i128::from(fixed) * 10_000;
+    let fee = money::div_round(raw, 10_000) as Cents;
+    cap.map_or(fee, |cap| fee.min(cap))
 }
 
 /// The gross revenue a month above which doing the VAT ourselves by `ours` costs less than
@@ -95,8 +120,12 @@ pub fn break_even_monthly(
     mor: Route,
     yearly_cost: Cents,
 ) -> Option<Cents> {
-    let _ = (price, ours, mor, yearly_cost);
-    None
+    let saving = fee(mor, price) - fee(ours, price);
+    if saving <= 0 {
+        return None;
+    }
+    let num = i128::from(yearly_cost) * i128::from(price);
+    Some(money::div_round(num, 12 * i128::from(saving)) as Cents)
 }
 
 #[cfg(test)]
