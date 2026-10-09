@@ -853,6 +853,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     .map_err(|e| anyhow::anyhow!("raft: {e}"))?;
 
     let admin_hash = cfg.admin_token_sha256.clone();
+    if admin_hash.is_none() {
+        log::warn!("node.toml has no admin_token_sha256: the admin port refuses every request");
+    }
     let admin = admin::AdminToken::new(admin_hash, persist_target(&a.node_toml));
     let node = Arc::new(Node {
         admin,

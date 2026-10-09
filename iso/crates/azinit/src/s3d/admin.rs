@@ -1,11 +1,11 @@
 //! The admin token and the node.toml keys that change at runtime (§7.2, §4.8 "node.toml changes at
 //! runtime", X26).
 //!
-//! The admin token is checked against the SHA-256 in node.toml. It rotates only through
-//! `POST /admin/admin-token`, authorised by the current token: the node first persists the new hash
-//! where node.toml lives, then switches. Turso never carries a token or a hash, so a leaked Turso token
-//! cannot take node admin. `POST /admin/master-keys` (the token-master anchors, §4.9) persists the same
-//! way.
+//! The admin token is checked against the SHA-256 in node.toml; without one every admin request is
+//! refused (AZLINSEC17 F26). It rotates only through `POST /admin/admin-token`, authorised by the
+//! current token: the node first persists the new hash where node.toml lives, then switches. Turso
+//! never carries a token or a hash, so a leaked Turso token cannot take node admin.
+//! `POST /admin/master-keys` (the token-master anchors, §4.9) persists the same way.
 //!
 //! Where node.toml lives decides how a change is persisted ([`Persist`]):
 //! - process mode (`dev up`): `s3d` rewrites its `--node-toml` file itself;
@@ -206,7 +206,7 @@ impl AdminToken {
         }
     }
 
-    /// Whether a token is configured (none: every admin request passes, as before).
+    /// Whether a token is configured (none: the admin port refuses every request, AZLINSEC17 F26).
     pub fn configured(&self) -> bool {
         self.current().is_some()
     }
@@ -216,10 +216,12 @@ impl AdminToken {
         held.clone()
     }
 
-    /// Whether `bearer` is the admin token (constant time); every request when none is configured.
+    /// Whether `bearer` is the admin token (constant time). No request when none is configured
+    /// (AZLINSEC17 F26): a node.toml without `admin_token_sha256` leaves the admin port shut, not
+    /// open; the hard reset writes one.
     pub fn allows(&self, bearer: Option<&str>) -> bool {
         let Some(want) = self.current() else {
-            return true;
+            return false;
         };
         let Some(got) = bearer else {
             return false;
