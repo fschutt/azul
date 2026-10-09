@@ -1117,16 +1117,19 @@ pub async fn restore_status<H: HttpPost>(
     ))
 }
 
+/// `POST /v1/drives/{id}/read_only {"on"}` (dev only): simulates an unpaid period.
 pub async fn set_read_only<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
     req: &Request,
-    now: i64,
+    _now: i64,
 ) -> ApiResult {
-    let drive = load_drive(svc, id).await?;
+    // a dev hook only (AZLINSEC17 F20): on a real server a member would lift the read-only flag of
+    // an unpaid period with it (the refresh sets it again, but the bucket row is writable meanwhile)
     if !svc.config().dev {
-        authenticate(svc, id, req, now).await?;
+        return Err(Response::error(404, "not_found", "no such route"));
     }
+    let drive = load_drive(svc, id).await?;
     let on = req
         .json()
         .get("on")
