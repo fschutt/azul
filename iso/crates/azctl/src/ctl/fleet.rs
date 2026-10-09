@@ -259,7 +259,13 @@ pub fn node_token_source(has_platform: bool, has_seed: bool) -> Result<TokenSour
 /// Whether `url` is a local sqld (the dev environment, the local stack): only there does the
 /// environment's JWT seed mint tokens anyone accepts. Turso Cloud accepts only its own.
 pub fn local_sqld(url: Option<&str>) -> bool {
-    todo!("local_sqld({url:?})")
+    let Some(url) = url else { return false };
+    if url.contains("tls=0") {
+        return true;
+    }
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let host = rest.split(['/', ':', '?']).next().unwrap_or("");
+    matches!(host, "127.0.0.1" | "localhost" | "10.0.2.2" | "::1")
 }
 
 /// A node token from Turso's Platform API, `days` long.
@@ -894,7 +900,8 @@ pub async fn provision(
     let net = hetzner_net(&ip, o.ipv6.as_deref());
     // Turso Cloud takes only tokens it minted (§4.9); a local sqld the environment's JWT seed
     let platform = super::secrets::turso_platform(cfg, env);
-    let has_seed = super::control::jwt_seed(env).is_some();
+    let local = local_sqld(cfg.turso_url(env).as_deref()) || super::dev::is_dev(env);
+    let has_seed = local && super::control::jwt_seed(env).is_some();
     let node_token = match node_token_source(platform.is_some(), has_seed) {
         Ok(TokenSource::Platform) => match &platform {
             Some(p) => Some(mint_node_token(p).await?),

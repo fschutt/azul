@@ -303,8 +303,14 @@ pub async fn init_interactive(
                 secret_name(&env, "turso-token")
             );
         }
-        println!("\nThe JWT signing key for node tokens (Ed25519). sqld takes its public half with --auth-jwt-key-file;\nTurso Cloud mints node tokens itself, so this is only used for local sqld.");
-        if keychain::get(&secret_name(&env, "jwt-seed")).is_none() {
+        println!("\nNode tokens. Turso Cloud accepts only tokens it minted: `azctl node provision` mints each node's\nat Turso's Platform API and the token server renews them (§4.9). Put a Platform API token scoped to\nthis environment's group and db:mint-token into the secrets repo:\n  azctl secrets set {env}/token-server.turso_api_token <token>\n  azctl secrets set {env}/token-server.turso_org <org slug>\n  azctl secrets set {env}/token-server.turso_database azlin-{env}\nA local sqld (--auth-jwt-key-file) takes tokens from the JWT seed below instead.");
+        let local = super::fleet::local_sqld(e.turso_url.as_deref());
+        if !local {
+            println!(
+                "  {}: not a local sqld, no JWT seed needed",
+                e.turso_url.as_deref().unwrap_or("(no URL)")
+            );
+        } else if keychain::get(&secret_name(&env, "jwt-seed")).is_none() {
             let seed = azlin_proto::keys::Seed::generate();
             keychain::set(&secret_name(&env, "jwt-seed"), &seed.to_b64())
                 .map_err(|m| anyhow::anyhow!(m))?;
