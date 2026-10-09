@@ -326,6 +326,15 @@ mod tests {
         assert_eq!(read(&p).admin_token_sha256, Some(hash("new")));
     }
 
+    #[test]
+    fn a_node_without_an_admin_token_refuses_every_admin_request() {
+        let admin = AdminToken::new(None, Persist::Nowhere("fw_cfg".into()));
+        assert!(!admin.configured());
+        assert!(!admin.allows(None), "no bearer");
+        assert!(!admin.allows(Some("")), "an empty one");
+        assert!(!admin.allows(Some("anything")));
+    }
+
     #[tokio::test]
     async fn a_bad_hash_or_a_node_toml_that_cannot_be_written_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
