@@ -310,10 +310,10 @@ def light_says(app, word):
 
 def no_shell_command(app):
     """No text of the window asks the operator to type a command."""
-    texts = " ".join(t for t in app.texts() if t)
-    for needle in ("azctl dev", "`azctl", "cargo build"):
-        if needle in texts:
-            raise Failure("the window shows a shell command (%r)" % needle)
+    for text in app.texts():
+        for needle in ("azctl dev", "`azctl", "cargo build"):
+            if text and needle in text:
+                raise Failure("the window shows a shell command: %r" % text)
 
 
 def local_environment(app, fake_log, out):
