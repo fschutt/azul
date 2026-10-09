@@ -42,6 +42,32 @@ pub struct NodeToml {
     /// "S3 over iroh": which relays the node's endpoint uses and whether it publishes its addresses.
     #[serde(default)]
     pub iroh: Iroh,
+    /// S3 over TLS with the block's certificate (D13, §7.1); off: plain HTTP on `ports.s3`.
+    #[serde(default)]
+    pub tls: Tls,
+}
+
+/// S3 over TLS (D13, §7.1): the block's certificate comes from `tls_certs` (issued by `azctl cert
+/// issue`, its key sealed to the block key) and is swapped on every control poll, without a
+/// restart.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct Tls {
+    /// TLS on `ports.s3`. Off (the default): plain HTTP on `ports.s3`, as process mode and the
+    /// local VMs run.
+    #[serde(default)]
+    pub enabled: bool,
+    /// The plain-HTTP fallback: S3 over plain HTTP on this port as well (none: no plain port). For
+    /// the first boot before `azctl cert issue`, or a trial without a certificate.
+    #[serde(default)]
+    pub plain_port: Option<u16>,
+    /// Whether the plain port keeps serving once a certificate is loaded. No (the default): it
+    /// serves only until the first certificate, then closes every connection it accepts.
+    #[serde(default)]
+    pub plain_after_cert: bool,
+    /// Extra trusted roots (PEM) the certificate from Turso may chain to, besides the public ones
+    /// (Let's Encrypt's staging root; a test CA).
+    #[serde(default)]
+    pub extra_roots: Vec<String>,
 }
 
 /// The node's iroh endpoint. Nothing set: n0's defaults (their public relays, and the node's address
@@ -214,6 +240,7 @@ mod tests {
                 relays: vec!["http://10.0.2.2:3340".into()],
                 address_lookup: Some("none".into()),
             },
+            tls: Tls::default(),
         };
         let s = n.to_toml();
         let back = NodeToml::parse(&s).unwrap();
@@ -254,6 +281,12 @@ mod tests {
                 ..Default::default()
             },
             iroh: Iroh::default(),
+            tls: Tls {
+                enabled: true,
+                plain_port: Some(9000),
+                plain_after_cert: false,
+                extra_roots: vec![],
+            },
         };
         // a key from a newer release this one does not know
         let text = format!("future_knob = 3\n{}", n.to_toml());
@@ -269,6 +302,7 @@ mod tests {
         assert_eq!(back.control_token, "eyJ");
         assert_eq!(back.net[0].gateway4.as_deref(), Some("203.0.113.1"));
         assert_eq!(back.dev.generation_overlap_secs, Some(20));
+        assert_eq!(back.tls, n.tls, "the [tls] section stays");
         assert!(out.contains("future_knob"), "unknown keys stay: {out}");
         let anchors = toml::Value::Array(vec![toml::Value::String("g1:AAAA".into())]);
         let out = set_key(&out, "master_keys", anchors).unwrap();
@@ -279,6 +313,40 @@ mod tests {
         let word = toml::Value::String("one".into());
         let broken = set_key(&out, "node_id", word);
         assert!(broken.is_err(), "the result must still be a node.toml");
+    }
+
+    #[test]
+    fn a_node_toml_without_a_tls_section_serves_plain_http_as_before() {
+        let n = NodeToml {
+            node_id: 2,
+            seed: Seed::generate(),
+            control_token: "eyJ".into(),
+            control_url: None,
+            admin_token_sha256: None,
+            master_keys: vec![],
+            net: vec![],
+            dns: vec![],
+            ntp: vec![],
+            ports: Ports::default(),
+            data_dirs: vec![],
+            bind: None,
+            dev: Dev::default(),
+            iroh: Iroh::default(),
+            tls: Tls::default(),
+        };
+        let text = n.to_toml();
+        let old = text.split("[tls]").next().unwrap();
+        let back = NodeToml::parse(old).unwrap();
+        assert_eq!(back.tls, Tls::default());
+        assert!(!back.tls.enabled, "no section: plain HTTP on ports.s3");
+        let on = format!("{old}\n[tls]\nenabled = true\nplain_port = 9000\n");
+        let back = NodeToml::parse(&on).unwrap();
+        assert!(back.tls.enabled);
+        assert_eq!(back.tls.plain_port, Some(9000));
+        assert!(
+            !back.tls.plain_after_cert,
+            "the plain port serves until the first certificate"
+        );
     }
 
     #[test]

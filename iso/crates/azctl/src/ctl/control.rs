@@ -467,6 +467,7 @@ impl Ctl {
             bind: None,
             dev,
             iroh: Default::default(),
+            tls: Default::default(),
         };
         Ok((node, toml))
     }

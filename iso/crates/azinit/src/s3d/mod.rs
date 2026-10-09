@@ -19,6 +19,7 @@ pub mod s3;
 pub mod smart;
 pub mod status;
 pub mod store;
+pub mod tls;
 pub mod upgrade;
 
 use std::collections::{BTreeMap, HashSet};
