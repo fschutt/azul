@@ -174,7 +174,22 @@ pub struct PublishOpts {
 /// node upgrades to) and every disk image (`<target>.img`, what `node provision` writes), under
 /// `base` (where the bytes went).
 pub fn release_rows(entries: &[SumEntry], base: &str) -> Vec<(String, String, String)> {
-    todo!("release_rows({}, {base})", entries.len())
+    entries
+        .iter()
+        .filter_map(|e| {
+            let kernel = e
+                .file
+                .strip_suffix(".bzImage")
+                .or_else(|| e.file.strip_suffix(".Image"));
+            let target = match (e.file.strip_suffix(".img.zst"), kernel) {
+                (Some(t), _) if t.starts_with("data-blank") => return None,
+                (Some(t), _) => format!("{t}.img"),
+                (None, Some(t)) => t.to_string(),
+                (None, None) => return None,
+            };
+            Some((target, format!("{base}/{}", e.file), e.sha256.clone()))
+        })
+        .collect()
 }
 
 /// Where the rows of a publish point: the releases bucket of the first block when the upload there
@@ -184,7 +199,12 @@ pub fn publish_base(
     block: Option<(&str, bool)>,
     r2: Option<(&str, bool)>,
 ) -> Option<String> {
-    todo!("publish_base({tag}, {block:?}, {r2:?})")
+    let at = |endpoint: &str| format!("{}/azlin-releases/{tag}", endpoint.trim_end_matches('/'));
+    match (block, r2) {
+        (Some((b, true)), _) => Some(at(b)),
+        (_, Some((r, true))) => Some(at(r)),
+        _ => None,
+    }
 }
 
 /// `release publish v2`: the artifacts, `SHA256SUMS` and the signature to the `azlin-releases` bucket
@@ -235,6 +255,8 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
         .zip(secrets::provider(cfg, env, "release", "r2_secret_key"));
     let http = super::testing::http_client();
     let mut uploaded = 0;
+    // a target that refused a file gets no more of them (the first server: no block serves yet)
+    let mut failed: std::collections::BTreeMap<String, String> = Default::default();
     for e in entries.iter().chain(
         [
             SumEntry {
@@ -259,6 +281,9 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
         let key = format!("{}/{}", o.tag, e.file);
         let body = std::fs::read(&p)?;
         for (name, _) in &targets {
+            if failed.contains_key(name) {
+                continue;
+            }
             if o.dry_run {
                 say!("[dry-run] put {name}:{bucket}/{key} ({} bytes)", body.len());
                 continue;
@@ -287,41 +312,51 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
                 _ => None,
             };
             let Some(client) = client else { continue };
-            let (st, _, text) = super::testing::send(
-                &http,
-                client.put_object(
-                    azinit::util::now(),
-                    &key,
-                    body.clone(),
-                    "application/octet-stream",
-                    vec![],
-                ),
-            )
-            .await?;
-            anyhow::ensure!(
-                st == 200,
-                "{name}: put {key}: {st} {}",
-                String::from_utf8_lossy(&text)
+            let put = client.put_object(
+                azinit::util::now(),
+                &key,
+                body.clone(),
+                "application/octet-stream",
+                vec![],
             );
-            uploaded += 1;
+            match super::testing::send(&http, put).await {
+                Ok((200, _, _)) => uploaded += 1,
+                Ok((st, _, text)) => {
+                    let why = format!("put {key}: {st} {}", String::from_utf8_lossy(&text));
+                    say!("{name}: {why}; nothing more goes there");
+                    failed.insert(name.clone(), why);
+                }
+                Err(e) => {
+                    say!("{name}: put {key}: {e:#}; nothing more goes there");
+                    failed.insert(name.clone(), format!("{e:#}"));
+                }
+            }
         }
     }
-    // the release record: one row per target, pointing at the releases bucket
-    let base = block
-        .as_ref()
-        .map(|b| format!("{}/{bucket}/{}", b.endpoint, o.tag))
-        .unwrap_or_else(|| format!("s3://{bucket}/{}", o.tag));
+    // the release record: one row per kernel and per disk image, where the bytes went (D27)
+    let block_ok = block.is_some() && master.is_some() && !failed.contains_key("releases");
+    let r2_ok = r2.is_some() && !failed.contains_key("r2");
+    let base = publish_base(
+        &o.tag,
+        block.as_ref().map(|b| (b.endpoint.as_str(), block_ok)),
+        r2.as_ref()
+            .map(|((endpoint, _), _)| (endpoint.as_str(), r2_ok)),
+    );
+    let Some(base) = base else {
+        let why: Vec<String> = failed.iter().map(|(t, w)| format!("{t}: {w}")).collect();
+        if o.dry_run {
+            say!("[dry-run] no release rows: no serving block and no R2 to point them at");
+            return Ok(());
+        }
+        anyhow::bail!(
+            "{}: no copy anywhere a node or a rescue system can fetch it (no serving block, no R2){}",
+            o.tag,
+            if why.is_empty() { String::new() } else { format!(": {}", why.join("; ")) }
+        );
+    };
     let mut stmts = Vec::new();
-    for e in entries
-        .iter()
-        .filter(|e| e.file.ends_with(".bzImage") || e.file.ends_with(".Image"))
-    {
-        let target = e
-            .file
-            .rsplit_once('.')
-            .map(|(t, _)| t.to_string())
-            .unwrap_or_default();
-        stmts.push(azlin_proto::hrana::Stmt::new("insert or replace into releases(version, target, url, sha256, sig, created_at) values(?,?,?,?,?,?)", azlin_proto::args![o.tag.clone(), target, format!("{base}/{}", e.file), e.sha256.clone(), sig.trim().to_string(), azinit::util::now()]));
+    for (target, url, sha256) in release_rows(&entries, &base) {
+        stmts.push(azlin_proto::hrana::Stmt::new("insert or replace into releases(version, target, url, sha256, sig, created_at) values(?,?,?,?,?,?)", azlin_proto::args![o.tag.clone(), target, url, sha256, sig.trim().to_string(), azinit::util::now()]));
     }
     if o.dry_run {
         say!("[dry-run] {} release rows", stmts.len());
@@ -340,7 +375,7 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
         .await?;
     }
     say!(
-        "published {}: {uploaded} uploads, {} release rows",
+        "published {}: {uploaded} uploads, {} release rows under {base}",
         o.tag,
         stmts.len()
     );

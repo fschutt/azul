@@ -245,6 +245,11 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
                 ssh_key: None,
                 site: None,
                 target: None,
+                boot_disk: None,
+                no_boot_disk_data: false,
+                image_sha256: None,
+                // an overflow block has no certificate until `cert renew` gives it the others'
+                plain_http: true,
                 dry_run: false,
                 yes: true,
             },

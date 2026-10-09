@@ -947,6 +947,19 @@ pub enum NodeCmd {
         /// The image to write (default: the site's, else sx65 / cloud-x86).
         #[arg(long)]
         target: Option<String>,
+        /// The disk the image goes to (required for a Robot server: `lsblk` in the rescue system;
+        /// /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda.
+        #[arg(long)]
+        boot_disk: Option<String>,
+        /// The boot disk holds only the image (default on Robot: the rest of it is azlin-data0).
+        #[arg(long)]
+        no_boot_disk_data: bool,
+        /// The SHA-256 of --image-url's file (a published release brings its own).
+        #[arg(long)]
+        image_sha256: Option<String>,
+        /// Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`).
+        #[arg(long)]
+        plain_http: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -969,8 +982,17 @@ pub enum NodeCmd {
         ipv6: Option<String>,
         #[arg(long)]
         image_url: Option<String>,
+        /// The SHA-256 of --image-url's file.
+        #[arg(long)]
+        image_sha256: Option<String>,
         #[arg(long)]
         data_disk: Vec<String>,
+        /// The new server's boot disk (required for a Robot server, as for `node provision`).
+        #[arg(long)]
+        boot_disk: Option<String>,
+        /// The boot disk holds only the image (default on Robot: the rest of it is azlin-data0).
+        #[arg(long)]
+        no_boot_disk_data: bool,
         /// The data disks were moved or copied (labels azlin-data*): no mkfs, the node catches up from the log.
         #[arg(long)]
         keep_data: bool,
@@ -1009,6 +1031,9 @@ pub enum NodeCmd {
     Replace {
         old: String,
         new_server: String,
+        /// The new server's boot disk (`node provision --boot-disk`).
+        #[arg(long)]
+        boot_disk: Option<String>,
         #[arg(long)]
         cancel_old: bool,
         #[arg(long)]
@@ -1738,6 +1763,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     ssh_key,
                     site,
                     target,
+                    boot_disk,
+                    no_boot_disk_data,
+                    image_sha256,
+                    plain_http,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -1761,6 +1790,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             ssh_key,
                             site,
                             target,
+                            boot_disk,
+                            no_boot_disk_data,
+                            image_sha256,
+                            plain_http,
                             dry_run,
                             yes,
                         },
@@ -1778,7 +1811,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     ip,
                     ipv6,
                     image_url,
+                    image_sha256,
                     data_disk,
+                    boot_disk,
+                    no_boot_disk_data,
                     keep_data,
                     ssh_key,
                     cancel_old,
@@ -1802,7 +1838,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             ip,
                             ipv6,
                             image_url,
+                            image_sha256,
                             data_disks: data_disk,
+                            boot_disk,
+                            no_boot_disk_data,
                             keep_data,
                             ssh_key,
                             cancel_old,
@@ -1846,6 +1885,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 NodeCmd::Replace {
                     old,
                     new_server,
+                    boot_disk,
                     cancel_old,
                     dry_run,
                 } => {
@@ -1858,6 +1898,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         &api,
                         &old,
                         &new_server,
+                        boot_disk,
                         cancel_old,
                         dry_run,
                         yes,

@@ -1,11 +1,13 @@
 //! Fleet operations that combine Turso with the providers (§7.3, §7.4, §7.9, §7.10): `node provision`,
 //! `node reset`, `node rescue`, `node replace`, `bucket move`.
 
+use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::process::Command;
 
 use azlin_proto::args;
 use azlin_proto::control::Block;
-use azlin_proto::node_toml::{Dev, Ports};
+use azlin_proto::node_toml::{Dev, Ports, Tls};
 use azlin_proto::s3req::S3Client;
 use serde_json::{json, Value};
 
@@ -13,6 +15,7 @@ use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action};
 use super::providers::{self, Api};
+use super::secrets;
 
 pub struct ProvisionOpts {
     /// A Robot server number, or with `cloud` the name of the Cloud server to create.
@@ -31,6 +34,14 @@ pub struct ProvisionOpts {
     /// §7.14: the site the server stands at (its `target` is the default image) and an explicit image.
     pub site: Option<String>,
     pub target: Option<String>,
+    /// `--boot-disk`: required for a Robot server (§7.5; never a silent `/dev/sda`).
+    pub boot_disk: Option<String>,
+    /// `--no-boot-disk-data`: the boot disk holds only the image.
+    pub no_boot_disk_data: bool,
+    /// `--image-sha256`: the hash of an `--image-url` (a release row brings its own).
+    pub image_sha256: Option<String>,
+    /// `--plain-http`: plain HTTP on 9000 until the block's certificate is loaded (D13 fallback).
+    pub plain_http: bool,
     pub dry_run: bool,
     pub yes: bool,
 }
@@ -48,35 +59,106 @@ pub struct BootDisk {
 /// system's disk order is not stable; never a silent `/dev/sda`); a Cloud server has one disk,
 /// `/dev/sda`. The data partition is the default on Robot servers, never on Cloud ones.
 pub fn boot_disk(server: &Server, given: Option<&str>, no_data: bool) -> anyhow::Result<BootDisk> {
-    todo!("boot_disk({server}, {given:?}, {no_data})")
+    let device = match (server, given) {
+        (_, Some(d)) => d.to_string(),
+        (Server::Cloud(_), None) => "/dev/sda".to_string(),
+        (Server::Robot(n), None) => {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "server #{n}: name the disk the image goes to with --boot-disk (`azctl node \
+                     rescue`, then `lsblk` there: an SX65-2's disks are /dev/sda..sdd, all HDDs; \
+                     /dev/disk/by-id/... names stay the same across boots)"
+                ),
+            ))
+        }
+    };
+    anyhow::ensure!(
+        device.starts_with("/dev/"),
+        "--boot-disk {device}: a device path under /dev"
+    );
+    Ok(BootDisk {
+        device,
+        data: matches!(server, Server::Robot(_)) && !no_data,
+    })
 }
 
 /// The data disks unless `--data-disk` names them: a Robot server's four SATA disks except the
 /// boot disk, a Cloud server's `/dev/sdb`.
 pub fn default_data_disks(server: &Server, boot: &BootDisk) -> Vec<String> {
-    todo!("default_data_disks({server}, {boot:?})")
+    let all: &[&str] = match server {
+        Server::Robot(_) => &["/dev/sda", "/dev/sdb", "/dev/sdc", "/dev/sdd"],
+        Server::Cloud(_) => &["/dev/sdb"],
+    };
+    all.iter()
+        .filter(|d| **d != boot.device)
+        .map(|d| d.to_string())
+        .collect()
 }
 
 /// The boot disk must not be a data disk too (the script would format what it just wrote).
 pub fn check_disks(boot: &BootDisk, data: &[String]) -> anyhow::Result<()> {
-    todo!("check_disks({boot:?}, {data:?})")
+    if data.iter().any(|d| *d == boot.device) {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "{} is the boot disk and a data disk: name the data disks with --data-disk",
+                boot.device
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// `s` in single quotes for a POSIX shell.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// The provisioning script's environment: `BOOT_DISK`, `BOOT_DATA`, `KEEP_DATA`, `IMAGE_SHA256`,
 /// shell-quoted.
 pub fn script_env(boot: &BootDisk, keep_data: bool, image_sha256: Option<&str>) -> String {
-    todo!("script_env({boot:?}, {keep_data}, {image_sha256:?})")
+    format!(
+        "BOOT_DISK={} BOOT_DATA={} KEEP_DATA={} IMAGE_SHA256={}",
+        sh_quote(&boot.device),
+        u8::from(boot.data),
+        u8::from(keep_data),
+        sh_quote(image_sha256.unwrap_or(""))
+    )
 }
 
 /// A provisioned node's S3 ports and `[tls]` (D13): TLS on 443; with `--plain-http` also plain
 /// HTTP on 9000 until the block's certificate is loaded (the first-boot fallback).
-pub fn provisioned_tls(plain_http: bool) -> (Ports, azlin_proto::node_toml::Tls) {
-    todo!("provisioned_tls({plain_http})")
+pub fn provisioned_tls(plain_http: bool) -> (Ports, Tls) {
+    let ports = Ports {
+        s3: 443,
+        ..Ports::default()
+    };
+    let tls = Tls {
+        enabled: true,
+        plain_port: plain_http.then_some(PLAIN_PORT),
+        plain_after_cert: false,
+        extra_roots: Vec::new(),
+    };
+    (ports, tls)
 }
+
+/// The first boot's plain-HTTP port (`--plain-http`, D13).
+pub const PLAIN_PORT: u16 = 9000;
 
 /// Before the block has a certificate: refused without `--plain-http`, a warning with it.
 pub fn tls_preflight(has_cert: bool, plain_http: bool) -> Result<Option<String>, String> {
-    todo!("tls_preflight({has_cert}, {plain_http})")
+    match (has_cert, plain_http) {
+        (true, _) => Ok(None),
+        (false, true) => Ok(Some(format!(
+            "the block has no certificate yet: the node serves plain HTTP on :{PLAIN_PORT} until \
+             `azctl cert issue` has run; TLS handshakes on 443 fail until then"
+        ))),
+        (false, false) => Err(format!(
+            "the block has no certificate in tls_certs: run `azctl cert issue` first, or pass \
+             --plain-http for a node that serves plain HTTP on :{PLAIN_PORT} until then"
+        )),
+    }
 }
 
 /// Where `/health` of a freshly provisioned node answers before DNS names it (`lb sync` comes
@@ -85,13 +167,34 @@ pub fn tls_preflight(has_cert: bool, plain_http: bool) -> Result<Option<String>,
 pub fn health_probe(
     public_url: &str,
     ip: &str,
-    tls: &azlin_proto::node_toml::Tls,
+    tls: &Tls,
     has_cert: bool,
-) -> (String, Option<(String, std::net::SocketAddr)>) {
-    todo!(
-        "health_probe({public_url}, {ip}, {}, {has_cert})",
-        tls.enabled
-    )
+) -> (String, Option<(String, SocketAddr)>) {
+    let base = public_url.trim_end_matches('/');
+    let url = format!("{base}/health");
+    if !tls.enabled {
+        return (url, None);
+    }
+    let addr = |port: u16| match ip.parse::<IpAddr>() {
+        Ok(a) => SocketAddr::new(a, port).to_string(),
+        Err(_) => format!("{ip}:{port}"),
+    };
+    if let (false, Some(port)) = (has_cert, tls.plain_port) {
+        return (format!("http://{}/health", addr(port)), None);
+    }
+    let host = base
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(base)
+        .split(['/', ':'])
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let pin = ip
+        .parse::<IpAddr>()
+        .ok()
+        .map(|a| (host, SocketAddr::new(a, 443)));
+    (url, pin)
 }
 
 /// Where a release row's image lives, so `node provision` can hand the rescue system a URL it can
@@ -108,7 +211,26 @@ pub fn image_source(
     block_endpoints: &[String],
     r2_endpoint: Option<&str>,
 ) -> ImageSource {
-    todo!("image_source({url}, {block_endpoints:?}, {r2_endpoint:?})")
+    let under = |base: &str| {
+        let base = base.trim_end_matches('/');
+        !base.is_empty() && url.starts_with(&format!("{base}/"))
+    };
+    if block_endpoints.iter().any(|b| under(b)) {
+        ImageSource::Block
+    } else if r2_endpoint.is_some_and(under) {
+        ImageSource::R2
+    } else {
+        ImageSource::Other
+    }
+}
+
+/// The image a server gets: its URL and the SHA-256 the script checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageRef {
+    pub url: String,
+    pub sha256: Option<String>,
+    /// Whether a release row named it (else `--image-url`, or a guess the plan warns about).
+    pub published: bool,
 }
 
 /// The server behind `--cloud` (created) or a Robot number (looked up), with its IPv4.
@@ -165,14 +287,6 @@ pub fn hetzner_net(ip: &str, ipv6: Option<&str>) -> azlin_proto::node_toml::Net 
     }
 }
 
-pub fn default_disks(server: &Server) -> Vec<String> {
-    let d: &[&str] = match server {
-        Server::Robot(_) => &["/dev/sdb", "/dev/sdc", "/dev/sdd"],
-        Server::Cloud(_) => &["/dev/sdb"],
-    };
-    d.iter().map(|x| x.to_string()).collect()
-}
-
 pub fn image_for(server: &Server) -> &'static str {
     match server {
         Server::Robot(_) => "sx65",
@@ -180,94 +294,182 @@ pub fn image_for(server: &Server) -> &'static str {
     }
 }
 
-/// The newest published image of `target` (`release publish` records one URL per artifact); the first
-/// server of a fleet has no block serving releases yet, so `--image-url` can point anywhere.
-pub async fn image_url_for(
+/// The newest published image of `target`: the release row `<target>.img` that `release publish`
+/// writes (its URL and SHA-256), else `--image-url` (with `--image-sha256` when known). Without
+/// either, a guess at the first block's releases bucket that the plan warns about.
+pub async fn image_ref(
     ctl: &Ctl,
     block: &Block,
     target: &str,
     explicit: Option<String>,
-) -> String {
-    if let Some(u) = explicit {
-        return u;
+    explicit_sha256: Option<String>,
+) -> ImageRef {
+    if let Some(url) = explicit {
+        return ImageRef {
+            url,
+            sha256: explicit_sha256,
+            published: false,
+        };
     }
-    ctl.rows(
-        "select url from releases where target = ? order by created_at desc limit 1",
-        args![format!("{target}.img")],
-    )
-    .await
-    .ok()
-    .and_then(|r| r.first().and_then(|x| x.get("url").cloned()))
-    .unwrap_or_else(|| format!("{}/azlin-releases/current/{target}.img.zst", block.endpoint))
+    let row = ctl
+        .rows(
+            "select url, sha256 from releases where target = ? order by created_at desc limit 1",
+            args![format!("{target}.img")],
+        )
+        .await
+        .ok()
+        .and_then(|r| r.into_iter().next());
+    match row.and_then(|r| Some((r.get("url")?.clone(), r.get("sha256").cloned()))) {
+        Some((url, sha256)) => ImageRef {
+            url,
+            sha256,
+            published: true,
+        },
+        None => ImageRef {
+            url: format!("{}/azlin-releases/current/{target}.img.zst", block.endpoint),
+            sha256: explicit_sha256,
+            published: false,
+        },
+    }
 }
 
-/// Runs `image/provision-rescue.sh` on the rescue system: the image onto the boot disk, node.toml into
-/// the ESP, XFS on the data disks (kept when `keep_data` and they already carry `azlin-data*` labels).
+/// A URL the rescue system can fetch for `image`: a block's releases bucket and other URLs as they
+/// are, an R2 URL presigned for an hour with the secrets repo's R2 keys.
+pub async fn fetchable(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    image: &ImageRef,
+) -> anyhow::Result<String> {
+    let blocks: Vec<String> = ctl
+        .blocks()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|b| b.endpoint)
+        .collect();
+    let r2 = secrets::provider(cfg, env, "release", "r2_endpoint");
+    match image_source(&image.url, &blocks, r2.as_deref()) {
+        ImageSource::Block | ImageSource::Other => Ok(image.url.clone()),
+        ImageSource::R2 => {
+            let endpoint = r2.unwrap_or_default();
+            let ak = secrets::provider(cfg, env, "release", "r2_access_key");
+            let sk = secrets::provider(cfg, env, "release", "r2_secret_key");
+            let (Some(ak), Some(sk)) = (ak, sk) else {
+                anyhow::bail!("{} is on R2: {env}/release.r2_access_key and r2_secret_key are needed to presign it", image.url)
+            };
+            let rest = image.url[endpoint.trim_end_matches('/').len()..].trim_start_matches('/');
+            let (bucket, key) = rest
+                .split_once('/')
+                .ok_or_else(|| anyhow::anyhow!("{}: no bucket/key", image.url))?;
+            let client = S3Client::with_static_keys(&endpoint, bucket, &ak, &sk);
+            Ok(client.presign_get(azinit::util::now(), key, 3600))
+        }
+    }
+}
+
+/// Runs `image/provision-rescue.sh` on the rescue system: the image onto `boot` (checked against
+/// its SHA-256), node.toml into the ESP, XFS on the boot disk's data partition and the data disks
+/// (kept when `keep_data` and they already carry `azlin-data*` labels). SSH trusts the rescue
+/// system's host key on first sight and holds the run to it (a known_hosts file per run).
 pub fn flash(
     ip: &str,
     image_url: &str,
-    toml_path: &std::path::Path,
+    image_sha256: Option<&str>,
+    toml_path: &Path,
+    boot: &BootDisk,
     disks: &[String],
     keep_data: bool,
     password: &str,
     dry_run: bool,
 ) -> anyhow::Result<()> {
+    check_disks(boot, disks)?;
     let script = super::build::iso_dir()?
         .join("image")
         .join("provision-rescue.sh");
-    let keep = if keep_data { "KEEP_DATA=1 " } else { "" };
-    let cmd = format!(
-        "ssh -o StrictHostKeyChecking=no root@{ip} '{keep}bash -s' < {} -- {image_url} /dev/stdin {}",
-        script.display(),
-        disks.join(" ")
+    let quoted: Vec<String> = disks.iter().map(|d| sh_quote(d)).collect();
+    let remote = format!(
+        "{} bash -s -- {} /tmp/node.toml {}",
+        script_env(boot, keep_data, image_sha256),
+        sh_quote(image_url),
+        quoted.join(" ")
     );
     if dry_run {
         say!(
-            "[dry-run] wait for the rescue system (password {}), then:\n  scp {} root@{ip}:/tmp/node.toml\n  {cmd}",
+            "[dry-run] wait for the rescue system (password {}), then:\n  scp {} root@{ip}:/tmp/node.toml\n  ssh root@{ip} \"{remote}\" < {}",
             if password.is_empty() { "<one-time>" } else { "<set>" },
-            toml_path.display()
+            toml_path.display(),
+            script.display()
         );
         return Ok(());
     }
+    let known = std::env::temp_dir().join(format!(
+        "azlin-rescue-{ip}-{}.known_hosts",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&known);
+    let opts = [
+        "-o".to_string(),
+        "StrictHostKeyChecking=accept-new".to_string(),
+        "-o".to_string(),
+        format!("UserKnownHostsFile={}", known.display()),
+    ];
     say!("waiting for the rescue system on {ip} ...");
     wait_ssh(ip, 600)?;
     let st = Command::new("scp")
-        .args(["-o", "StrictHostKeyChecking=no"])
+        .args(&opts)
         .arg(toml_path)
         .arg(format!("root@{ip}:/tmp/node.toml"))
         .status()?;
     anyhow::ensure!(st.success(), "scp node.toml failed");
     let st = Command::new("ssh")
-        .args([
-            "-o",
-            "StrictHostKeyChecking=no",
-            &format!("root@{ip}"),
-            &format!("{keep}bash"),
-            "-s",
-            "--",
-            image_url,
-            "/tmp/node.toml",
-        ])
-        .args(disks)
+        .args(&opts)
+        .arg(format!("root@{ip}"))
+        .arg(&remote)
         .stdin(std::fs::File::open(&script)?)
         .status()?;
+    let _ = std::fs::remove_file(&known);
     anyhow::ensure!(st.success(), "provisioning script failed");
     Ok(())
 }
 
-pub async fn wait_health(http: &reqwest::Client, base: &str, secs: u64) -> anyhow::Result<()> {
+/// Waits until `url` answers 200, with `pin` resolving the node's name to its IP before DNS has it
+/// ([`health_probe`]).
+pub async fn wait_health_at(
+    url: &str,
+    pin: Option<(String, SocketAddr)>,
+    secs: u64,
+) -> anyhow::Result<()> {
+    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10));
+    if let Some((host, addr)) = &pin {
+        builder = builder.resolve(host, *addr);
+    }
+    let http = builder.build()?;
     for _ in 0..secs / 5 {
-        if let Ok(r) = http.get(format!("{base}/health")).send().await {
+        if let Ok(r) = http.get(url).send().await {
             if r.status().is_success() {
                 return Ok(());
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
+    let at = pin.map(|(_, a)| format!(" at {a}")).unwrap_or_default();
     anyhow::bail!(
-        "{base} did not become healthy within {} minutes; `azctl node rescue` for a look",
+        "{url}{at} did not answer within {} minutes; `azctl node rescue` for a look (Robot's KVM \
+         shows the console)",
         secs / 60
     )
+}
+
+/// Whether `block` has a certificate in `tls_certs` (D13).
+pub async fn has_cert(ctl: &Ctl, block: &Block) -> bool {
+    ctl.rows(
+        "select block_id from tls_certs where block_id = ?",
+        args![block.id],
+    )
+    .await
+    .map(|r| !r.is_empty())
+    .unwrap_or(false)
 }
 
 /// Cancels the Robot server with this IP at the next possible date (after a confirmation).
@@ -379,12 +581,23 @@ pub async fn provision(
         .clone()
         .or_else(|| site.as_ref().map(|s| s.target.clone()))
         .unwrap_or_else(|| image_for(&planned).to_string());
-    let image_url = image_url_for(ctl, &block, &target, o.image_url.clone()).await;
-    let disks = if o.data_disks.is_empty() {
-        default_disks(&planned)
-    } else {
-        o.data_disks.clone()
+    let image = image_ref(
+        ctl,
+        &block,
+        &target,
+        o.image_url.clone(),
+        o.image_sha256.clone(),
+    )
+    .await;
+    let boot = boot_disk(&planned, o.boot_disk.as_deref(), o.no_boot_disk_data);
+    let disks = match (&boot, o.data_disks.is_empty()) {
+        (_, false) => o.data_disks.clone(),
+        (Ok(b), true) => default_data_disks(&planned, b),
+        (Err(_), true) => Vec::new(),
     };
+    let cert = has_cert(ctl, &block).await;
+    let tls_check = tls_preflight(cert, o.plain_http);
+    let (ports, tls) = provisioned_tls(o.plain_http);
     let slot_taken_by = ctl
         .nodes(Some(block.id))
         .await?
@@ -452,13 +665,48 @@ pub async fn provision(
             ));
         }
     }
+    let boot_text = match &boot {
+        Ok(b) if b.data => format!("{} (its rest: the data partition azlin-data0)", b.device),
+        Ok(b) => b.device.clone(),
+        Err(_) => "(no --boot-disk)".into(),
+    };
     a.steps.push(format!(
-        "over SSH into the rescue system: write the {target} image ({image_url}) to the boot disk, node.toml to the ESP, XFS on {}",
-        disks.join(", ")
+        "over SSH into the rescue system: write the {target} image ({}) to {boot_text}, node.toml to the ESP, XFS on {}",
+        image.url,
+        if disks.is_empty() { "nothing else".to_string() } else { disks.join(", ") }
     ));
     a.steps.push(format!(
-        "reboot and wait up to 10 minutes for {hostname}/health"
+        "node.toml: S3 over TLS on 443 with the block's certificate{}",
+        if o.plain_http {
+            format!(", plain HTTP on :{PLAIN_PORT} until it is loaded")
+        } else {
+            String::new()
+        }
     ));
+    a.steps.push(format!(
+        "reboot and wait up to 10 minutes for {hostname}/health (at the server's IP: DNS comes with `azctl lb sync`)"
+    ));
+    if let Err(e) = &boot {
+        a.warnings.push(format!("{e}: the run refuses"));
+    }
+    if let (Ok(b), false) = (&boot, disks.is_empty()) {
+        if let Err(e) = check_disks(b, &disks) {
+            a.warnings.push(format!("{e}: the run refuses"));
+        }
+    }
+    match &tls_check {
+        Ok(Some(w)) => a.warnings.push(w.clone()),
+        Ok(None) => {}
+        Err(e) => a.warnings.push(format!("{e}: the run refuses")),
+    }
+    if !image.published {
+        a.warnings.push(format!(
+            "no published {target}.img release row: `azctl release publish <tag>` first, or --image-url (with --image-sha256)"
+        ));
+    } else if image.sha256.is_none() {
+        a.warnings
+            .push("the image is not checked: no SHA-256 (--image-sha256)".into());
+    }
     if let Some(n) = &slot_taken_by {
         a.warnings.push(format!(
             "slot {} of {} is taken by {n}: the run refuses (`azctl node replace {n} <server>` swaps a node)",
@@ -491,8 +739,11 @@ pub async fn provision(
         },
         "site": o.site,
         "target": target,
-        "image_url": image_url,
+        "image_url": image.url,
+        "image_sha256": image.sha256,
+        "boot_disk": boot.as_ref().ok().map(|b| json!({"device": b.device, "data_partition": b.data})),
         "data_disks": disks,
+        "tls": {"port": ports.s3, "plain_port": tls.plain_port, "certificate": cert},
         "slot_taken_by": slot_taken_by,
     });
     if o.dry_run {
@@ -508,6 +759,15 @@ pub async fn provision(
         return Err(out::err(
             out::REFUSED,
             format!("a node named {name} exists already"),
+        ));
+    }
+    let boot = boot?;
+    check_disks(&boot, &disks)?;
+    tls_check.map_err(|e| out::err(out::REFUSED, e))?;
+    if !image.published && o.image_url.is_none() {
+        return Err(out::err(
+            out::REFUSED,
+            format!("no published {target}.img: `azctl release publish <tag>`, or --image-url"),
         ));
     }
     anyhow::ensure!(confirm(&what, o.yes)?, "cancelled");
@@ -532,13 +792,14 @@ pub async fn provision(
             Some(&ip),
             o.ipv6.as_deref(),
             None,
-            Ports::default(),
+            ports,
             vec![],
             None,
             Dev::default(),
         )
         .await?;
     toml.net = vec![net];
+    toml.tls = tls.clone();
     let env_cfg = cfg.env_config(env);
     toml.dns = env_cfg.node_dns();
     toml.ntp = env_cfg.ntp;
@@ -570,15 +831,14 @@ pub async fn provision(
         Some(&format!("{name}: {server} rescue + reset")),
     )
     .await?;
-    let image_url = image_url_for(ctl, &block, &target, o.image_url.clone()).await;
-    let disks = if o.data_disks.is_empty() {
-        default_disks(&server)
-    } else {
-        o.data_disks.clone()
-    };
-    flash(&ip, &image_url, &toml_path, &disks, false, &password, false)?;
-    say!("provisioned; waiting for {hostname}/health ...");
-    wait_health(&super::testing::http_client(), &hostname, 600).await?;
+    let url = fetchable(cfg, env, ctl, &image).await?;
+    let sha = image.sha256.as_deref();
+    flash(
+        &ip, &url, sha, &toml_path, &boot, &disks, false, &password, false,
+    )?;
+    let (probe, pin) = health_probe(&hostname, &ip, &tls, has_cert(ctl, &block).await);
+    say!("provisioned; waiting for {probe} ...");
+    wait_health_at(&probe, pin, 600).await?;
     say!("{name} is healthy");
     a.finish(json!({
         "node_id": node.id,
@@ -686,6 +946,7 @@ pub async fn replace(
     api: &Api,
     old: &str,
     new_server: &str,
+    boot: Option<String>,
     cancel_old: bool,
     dry_run: bool,
     yes: bool,
@@ -697,6 +958,15 @@ pub async fn replace(
         .into_iter()
         .find(|b| b.id == o.block_id)
         .ok_or_else(|| anyhow::anyhow!("block of {old}"))?;
+    // what would make `provision` refuse is checked before the old row goes
+    let boot = boot_disk(&Server::Robot(new_server.into()), boot.as_deref(), false)?;
+    let target = o.target.clone().unwrap_or_else(|| "sx65".into());
+    let image = image_ref(ctl, &block, &target, None, None).await;
+    anyhow::ensure!(
+        dry_run || image.published,
+        "no published {target}.img: `azctl release publish <tag>` first"
+    );
+    let cert = has_cert(ctl, &block).await;
     anyhow::ensure!(dry_run || confirm(&format!("replace {old} (block {}, slot {}) with server #{new_server}? The new node rebuilds every piece of the slot from its peers", block.name, o.slot), yes)?, "cancelled");
     let new_name = format!("{old}r");
     // the old row leaves the block first so the slot is free; the nodes' poll turns this into a Raft
@@ -728,6 +998,11 @@ pub async fn replace(
             ssh_key: None,
             site: o.site.clone(),
             target: o.target.clone(),
+            boot_disk: Some(boot.device.clone()),
+            no_boot_disk_data: !boot.data,
+            image_sha256: None,
+            // a block without a certificate runs on the plain port: so does the newcomer
+            plain_http: !cert,
             dry_run,
             yes: true,
         },
