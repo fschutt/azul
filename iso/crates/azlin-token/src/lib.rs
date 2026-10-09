@@ -667,6 +667,17 @@ mod tests {
     }
 
     #[test]
+    fn the_token_server_s_own_events_go_after_30_days() {
+        let (svc, seen) = scripted(vec![]);
+        ready(svc.tick(1_791_255_600));
+        let seen = seen.lock().unwrap().clone();
+        let purged = seen
+            .iter()
+            .any(|s| s.contains("delete from node_events where node_id = 0"));
+        assert!(purged, "{seen:#?}");
+    }
+
+    #[test]
     fn the_read_only_switch_exists_only_on_a_dev_server() {
         let svc = service(false);
         let lift = post("/v1/drives/d_x/read_only", r#"{"on": false}"#);
