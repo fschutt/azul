@@ -1015,7 +1015,7 @@ async fn membership_loop(node: Arc<Node>) {
 }
 
 fn refresh_pins(control: &Control, pins: &Pins) {
-    let keys: Vec<[u8; 32]> = control
+    let nodes: Vec<(String, [u8; 32])> = control
         .get()
         .snap
         .nodes
@@ -1023,10 +1023,10 @@ fn refresh_pins(control: &Control, pins: &Pins) {
         .filter_map(|n| {
             azlin_proto::keys::ed::verifying_key_from_b64(&n.sign_pubkey)
                 .ok()
-                .map(|k| k.to_bytes())
+                .map(|k| (n.cluster_addr.clone(), k.to_bytes()))
         })
         .collect();
-    pins.set(keys);
+    pins.set_nodes(nodes);
 }
 
 async fn pins_loop(node: Arc<Node>) {

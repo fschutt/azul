@@ -1,5 +1,7 @@
 //! Internal mTLS (§4.7): self-signed certificates made from each node's Ed25519 key with `rcgen`; both
 //! sides pin the peer's public key against the block's `nodes` rows with a custom verifier. No CA.
+//! A node that dials a peer takes only the key of the node at the address it dialed (AZLINSEC17
+//! F16).
 
 use std::sync::{Arc, RwLock};
 
@@ -76,22 +78,63 @@ fn tlv(b: &[u8]) -> Option<(usize, &[u8])> {
     (end <= b.len()).then(|| (end, &b[hdr..end]))
 }
 
-/// The set of peer public keys allowed right now (updated on every control poll).
+/// The peers allowed right now (updated on every control poll): every node of the block, the host
+/// of its `cluster_addr` and its key.
 #[derive(Debug, Default)]
 pub struct Pins {
-    keys: RwLock<Vec<[u8; 32]>>,
+    nodes: RwLock<Vec<(String, [u8; 32])>>,
 }
 
 impl Pins {
+    /// Keys without addresses (tests): they pass inbound only.
     pub fn set(&self, keys: Vec<[u8; 32]>) {
-        *self.keys.write().expect("lock") = keys;
+        let nodes = keys.into_iter().map(|k| (String::new(), k)).collect();
+        *self.nodes.write().expect("lock") = nodes;
     }
     /// Every node of the block: its `cluster_addr` and its key (AZLINSEC17 F16).
     pub fn set_nodes(&self, nodes: Vec<(String, [u8; 32])>) {
-        self.set(nodes.into_iter().map(|(_, k)| k).collect());
+        let nodes = nodes
+            .into_iter()
+            .map(|(addr, k)| (addr_host(&addr), k))
+            .collect();
+        *self.nodes.write().expect("lock") = nodes;
     }
+    /// An inbound peer: any node of the block.
     pub fn allows(&self, key: &[u8; 32]) -> bool {
-        self.keys.read().expect("lock").iter().any(|k| k == key)
+        let nodes = self.nodes.read().expect("lock");
+        nodes.iter().any(|(_, k)| k == key)
+    }
+    /// A peer this node dialed at `host`: the node of the block at that host, with its own key -
+    /// not another node's, which a compromised node holds and could answer with from a stolen
+    /// address (AZLINSEC17 F16).
+    pub fn allows_at(&self, host: &str, key: &[u8; 32]) -> bool {
+        let nodes = self.nodes.read().expect("lock");
+        nodes
+            .iter()
+            .any(|(h, k)| k == key && !h.is_empty() && h == host)
+    }
+}
+
+/// The host of a `cluster_addr` (`host:port`, `[v6]:port`): an IP as `IpAddr` prints it, a name in
+/// lower case, so the address a client dials and the one a `nodes` row names compare.
+pub fn addr_host(addr: &str) -> String {
+    let addr = addr.trim();
+    let host = match addr.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr),
+    };
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.to_string(),
+        Err(_) => host.to_ascii_lowercase(),
+    }
+}
+
+/// The host a client dialed, as [`addr_host`] prints it.
+fn dialed_host(name: &ServerName<'_>) -> Option<String> {
+    match name {
+        ServerName::DnsName(d) => Some(d.as_ref().to_ascii_lowercase()),
+        ServerName::IpAddress(ip) => Some(std::net::IpAddr::from(*ip).to_string()),
+        _ => None,
     }
 }
 
@@ -123,14 +166,22 @@ impl PinnedVerifier {
 }
 
 impl PinnedVerifier {
-    /// A peer this node dialed at `name` (AZLINSEC17 F16).
+    /// A peer this node dialed at `name` (AZLINSEC17 F16): the key of the node at that address.
     fn check_at(
         &self,
         end_entity: &CertificateDer<'_>,
         name: &ServerName<'_>,
     ) -> Result<(), Error> {
-        let _ = name;
-        self.check(end_entity)
+        let key = ed25519_pubkey_of(end_entity)
+            .ok_or(Error::General("peer certificate has no Ed25519 key".into()))?;
+        let host = dialed_host(name).ok_or(Error::General("no peer address".into()))?;
+        if self.pins.allows_at(&host, &key) {
+            Ok(())
+        } else {
+            Err(Error::General(
+                "peer key is not the node at this address".into(),
+            ))
+        }
     }
 }
 
@@ -139,11 +190,11 @@ impl ServerCertVerifier for PinnedVerifier {
         &self,
         end_entity: &CertificateDer<'_>,
         _: &[CertificateDer<'_>],
-        _: &ServerName<'_>,
+        server_name: &ServerName<'_>,
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        self.check(end_entity)
+        self.check_at(end_entity, server_name)
             .map(|_| ServerCertVerified::assertion())
     }
     fn verify_tls12_signature(
