@@ -1,0 +1,104 @@
+//! What a payment costs at each provider, ours and the merchants of record (CHECKOUT-PLAN.md §1.2,
+//! TAX-PLAN.md §14): list prices for a German merchant, rounded half up to the cent once.
+
+use serde::{Deserialize, Serialize};
+
+use crate::money::{self, Cents};
+
+/// A way to take a payment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Route {
+    /// SEPA Direct Debit at GoCardless: 1 % + EUR 0.20, at most EUR 1.00.
+    GocardlessSepa,
+    /// An EEA card at Stripe: 1.5 % + EUR 0.25.
+    StripeCard,
+    /// SEPA Direct Debit at Stripe: EUR 0.35.
+    StripeSepa,
+    /// PayPal, the standard rate: 2.99 % + EUR 0.39.
+    PaypalStandard,
+    /// PayPal, the micropayment rate: 4.99 % + EUR 0.09.
+    PaypalMicro,
+    /// Stripe Managed Payments (a merchant of record): 3.5 % on top of the card's 1.5 % + 0.25.
+    StripeManagedPayments,
+    /// Paddle (a merchant of record): 5 % + 0.50.
+    Paddle,
+    /// Polar's Starter plan (a merchant of record): 5 % + 0.50, and 1.5 % for a non-US card.
+    PolarStarter,
+    /// Creem (a merchant of record): 3.9 % + 0.40.
+    Creem,
+    /// The app stores' small-business rate: 15 %.
+    AppStore,
+}
+
+impl Route {
+    pub const ALL: [Route; 10] = [
+        Route::GocardlessSepa,
+        Route::StripeCard,
+        Route::StripeSepa,
+        Route::PaypalStandard,
+        Route::PaypalMicro,
+        Route::StripeManagedPayments,
+        Route::Paddle,
+        Route::PolarStarter,
+        Route::Creem,
+        Route::AppStore,
+    ];
+
+    /// The merchants of record of TAX-PLAN.md §14.
+    pub const MOR: [Route; 4] = [
+        Route::StripeManagedPayments,
+        Route::Paddle,
+        Route::PolarStarter,
+        Route::Creem,
+    ];
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        ""
+    }
+
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Route> {
+        let _ = s;
+        None
+    }
+
+    /// The seller of record is the provider (it files the VAT, not us).
+    #[must_use]
+    pub fn is_mor(self) -> bool {
+        false
+    }
+
+    /// `(basis points of the gross, fixed cents, cap in cents)`.
+    #[must_use]
+    pub fn formula(self) -> (i64, Cents, Option<Cents>) {
+        (0, 0, None)
+    }
+}
+
+/// The fee of one payment of `gross` by `route`.
+#[must_use]
+pub fn fee(route: Route, gross: Cents) -> Cents {
+    let _ = (route, gross, money::div_round(0, 1));
+    0
+}
+
+/// The gross revenue a month above which doing the VAT ourselves by `ours` costs less than
+/// selling through `mor`, when doing it ourselves costs `yearly_cost` more a year (TAX-PLAN.md
+/// §14): `yearly_cost x price / (12 x (fee(mor) - fee(ours)))`. `None` when the merchant of record
+/// is not dearer per payment.
+#[must_use]
+pub fn break_even_monthly(
+    price: Cents,
+    ours: Route,
+    mor: Route,
+    yearly_cost: Cents,
+) -> Option<Cents> {
+    let _ = (price, ours, mor, yearly_cost);
+    None
+}
+
+#[cfg(test)]
+#[path = "tests/fees_tests.rs"]
+mod tests;
