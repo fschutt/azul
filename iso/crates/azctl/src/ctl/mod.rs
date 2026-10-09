@@ -13,8 +13,10 @@ macro_rules! say {
     };
 }
 
+pub mod acme;
 pub mod authority;
 pub mod build;
+pub mod cert;
 pub mod config;
 pub mod connections;
 pub mod control;
