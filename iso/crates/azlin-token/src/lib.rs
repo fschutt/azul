@@ -20,6 +20,7 @@ pub mod tiers;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use azlin_proto::args;
 use azlin_proto::hrana::{Client, HranaError, HttpPost};
 use azlin_proto::master::MasterKey;
 use serde::{Deserialize, Serialize};
@@ -95,6 +96,9 @@ impl Response {
 }
 
 pub type ApiResult = Result<Response, Response>;
+
+/// How long the token server's own `node_events` (node id 0) are kept (AZLINSEC17 F18).
+pub const EVENTS_KEPT_SECS: i64 = 30 * 86_400;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -354,7 +358,7 @@ impl<H: HttpPost> Service<H> {
     }
 
     /// Periodic work: delayed checkout approvals, recovery-key lockdowns past 48 h, sealed signups
-    /// past their 30 days, the drive pool (D37).
+    /// past their 30 days, the drive pool (D37), its own events past theirs.
     pub async fn tick(&self, now: i64) {
         let due: Vec<String> = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -382,6 +386,12 @@ impl<H: HttpPost> Service<H> {
         }
         payments::purge_handoffs(self, now).await;
         pool::ensure_pools(self, now).await;
+        // its own events (node id 0, e.g. a pending recovery lockdown) after 30 days: no node's
+        // compaction takes them (AZLINSEC17 F18)
+        let sql = "delete from node_events where node_id = 0 and at < ?";
+        if let Err(e) = self.db.execute(sql, args![now - EVENTS_KEPT_SECS]).await {
+            log_err(&format!("events: {e}"));
+        }
     }
 
     /// Signup rate limit per client IP (S1): 20 per 10 minutes.
