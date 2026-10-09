@@ -306,13 +306,7 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         )
         .await
         .map_err(db_err)?;
-    svc.db
-        .execute(
-            "update buckets set read_only = 0 where name = ?",
-            args![drive.bucket],
-        )
-        .await
-        .map_err(db_err)?;
+    drives::change_bucket(svc, &drive.bucket, |b| b.read_only = false).await?;
     Ok(Response::json(
         200,
         json!({"period_until": azlin_proto::time::rfc3339(until)}),

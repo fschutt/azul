@@ -139,16 +139,17 @@ pub async fn node_set_site(
     let n = ctl.node_by_name(node).await?;
     if let Some(s) = site {
         site_by_name(ctl, s).await?;
-        ctl.client
-            .execute("update nodes set site = ? where id = ?", args![s, n.id])
-            .await?;
     }
-    if let Some(t) = target {
-        ctl.client
-            .execute("update nodes set target = ? where id = ?", args![t, n.id])
-            .await?;
-    }
-    Ok(())
+    // signed (AZLINSEC17 fix 5)
+    ctl.node_change(n.id, |row| {
+        if let Some(s) = site {
+            row.site = Some(s.to_string());
+        }
+        if let Some(t) = target {
+            row.target = Some(t.to_string());
+        }
+    })
+    .await
 }
 
 /// One block's placement view: its sites, the lowest weight among them, whether any site drains, and
@@ -498,9 +499,10 @@ impl SitesOverlap for Block {
 // ---- disks (§7.14): the node's runtime disk operations through its admin endpoint
 
 pub async fn admin_post(ops: &Ops, n: &Node, path: &str, body: Value) -> anyhow::Result<String> {
+    let base = ops.checked_admin_url(n).await.map_err(|e| anyhow::anyhow!(e))?;
     let mut r = ops
         .http
-        .post(format!("{}{path}", ops.admin_url(n)))
+        .post(format!("{base}{path}"))
         .timeout(std::time::Duration::from_secs(30))
         .json(&body);
     if let Some(t) = ops.admin_token(n) {
@@ -951,13 +953,20 @@ pub async fn node_move(
         say!("[dry-run] then: update nodes row (cluster_addr {ip}:7000, ipv4 {ip}, site {:?}, target {target}), wait for /health", o.site);
         return Ok(());
     }
-    // 4. the fleet learns the new addresses; the peers re-read `nodes` on their next poll
-    ctl.client
-        .execute(
-            "update nodes set cluster_addr = ?, ipv4 = ?, ipv6 = coalesce(?, ipv6), site = coalesce(?, site), target = ? where id = ?",
-            args![format!("{ip}:7000"), ip.clone(), o.ipv6.clone(), o.site.clone(), target.clone(), n.id],
-        )
-        .await?;
+    // 4. the fleet learns the new addresses; the peers re-read `nodes` on their next poll (signed,
+    // AZLINSEC17 fix 5: a node row no generation signed is refused)
+    ctl.node_change(n.id, |row| {
+        row.cluster_addr = format!("{ip}:7000");
+        row.ipv4 = Some(ip.clone());
+        if let Some(v6) = &o.ipv6 {
+            row.ipv6 = Some(v6.clone());
+        }
+        if let Some(site) = &o.site {
+            row.site = Some(site.clone());
+        }
+        row.target = Some(target.clone());
+    })
+    .await?;
     std::fs::rename(&moved_path, &toml_path)?;
     ctl.rollout_log(
         "ctl",

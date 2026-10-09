@@ -819,11 +819,9 @@ pub async fn rollback(
     );
     let mut set = Vec::new();
     for n in &targets {
-        ctl.client
-            .execute(
-                "update nodes set desired_release = ? where id = ?",
-                azlin_proto::args![version, n.id],
-            )
+        // signed (AZLINSEC17 fix 5): a node takes no desired release no generation signed
+        let wanted = Some(version.to_string());
+        ctl.node_change(n.id, |row| row.desired_release = wanted.clone())
             .await?;
         say!("{}: desired_release -> {version}", n.name);
         set.push(json!({"block": block_of(n), "node": n.name}));
@@ -1029,11 +1027,9 @@ pub async fn rollout(
             return Ok(a);
         }
         let running = step.from.clone().unwrap_or_default();
-        ctl.client
-            .execute(
-                "update nodes set desired_release = ? where id = ?",
-                azlin_proto::args![version, step.node_id],
-            )
+        // signed (AZLINSEC17 fix 5): a node takes no desired release no generation signed
+        let wanted = Some(version.to_string());
+        ctl.node_change(step.node_id, |row| row.desired_release = wanted.clone())
             .await?;
         ctl.rollout_log(
             "ctl",

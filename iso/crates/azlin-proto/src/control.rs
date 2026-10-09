@@ -582,6 +582,36 @@ pub mod rows {
         }
     }
 
+    pub fn row_revocation(r: Row<'_>) -> Revocation {
+        Revocation {
+            drive: r.str("drive"),
+            member: r.opt_str("member"),
+            not_before: r.i64("not_before"),
+            created_at: r.i64("created_at"),
+        }
+    }
+
+    pub fn row_link_block(r: Row<'_>) -> LinkBlock {
+        LinkBlock {
+            id: r.i64("id"),
+            bucket: r.str("bucket"),
+            link_id: r.opt_str("link_id"),
+            object_key: r.opt_str("object_key"),
+            reason: r.str("reason"),
+            report_id: r.opt_i64("report_id"),
+            created_at: r.i64("created_at"),
+            lifted_at: r.opt_i64("lifted_at"),
+        }
+    }
+
+    /// A row's `sig` and `version` (AZLINSEC17 fix 5; `version` 0 where the table has none).
+    pub fn row_sig(r: Row<'_>) -> crate::rowsig::RowSig {
+        crate::rowsig::RowSig {
+            sig: r.opt_str("sig"),
+            version: r.opt_i64("version").unwrap_or(0),
+        }
+    }
+
     /// A `master_generations` row (§4.9 "Generations").
     pub fn row_generation(r: Row<'_>) -> crate::master::GenerationRow {
         crate::master::GenerationRow {

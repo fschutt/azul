@@ -474,12 +474,29 @@ impl Trust {
     /// trust takes every row.
     pub fn check_row(
         &self,
-        _msg: &[u8],
-        _sig: Option<&str>,
-        _now: i64,
-        _overlap: i64,
+        msg: &[u8],
+        sig: Option<&str>,
+        now: i64,
+        overlap: i64,
     ) -> Result<(), String> {
-        Ok(())
+        if self.is_legacy() {
+            return Ok(());
+        }
+        let sig = sig.ok_or("the row is not signed")?;
+        let mut retired = false;
+        for p in &self.trusted {
+            if ed::verify_b64(&p.pubkey, msg, sig).is_ok() {
+                if self.accepts(p.gen, now, overlap) {
+                    return Ok(());
+                }
+                retired = true;
+            }
+        }
+        Err(if retired {
+            "signed by a retired generation".to_string()
+        } else {
+            "no trusted generation signed it".to_string()
+        })
     }
 
     /// An `access_keys` row: signed by a trusted generation that is not retired. Legacy trust takes

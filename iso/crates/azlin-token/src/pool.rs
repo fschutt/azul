@@ -20,9 +20,10 @@
 //! - **An empty pool** at approval provisions on the spot (logged: the pool should be refilled more
 //!   often); that drive is new on that day, which is what the pool exists to avoid.
 
+use azlin_proto::control::Bucket;
 use azlin_proto::hrana::{HttpPost, Stmt};
 use azlin_proto::master::MasterKey;
-use azlin_proto::{args, claim};
+use azlin_proto::{args, claim, rowsig};
 use serde_json::json;
 
 use crate::drives::{self, Drive};
@@ -198,7 +199,18 @@ pub async fn provision<H: HttpPost>(
         let token = drives::new_token(&family, 0);
         let slot = azlin_proto::random_id("p_");
         let sealed = seal_slot(&key, &slot, &id, &token);
-        stmts.push(Stmt::new("insert into buckets(name, block_id, quota_bytes, read_only, canary, retention_days, created_at) values(?,?,?,0,0,14,?)", args![bucket.clone(), block_id, tier.quota_bytes, at]));
+        let row = Bucket {
+            name: bucket.clone(),
+            block_id,
+            quota_bytes: tier.quota_bytes,
+            read_only: false,
+            canary: false,
+            created_at: at,
+            deleted_at: None,
+            retention_days: 14,
+            lockdown_until: None,
+        };
+        stmts.push(rowsig::bucket_insert(&master, &row));
         stmts.push(Stmt::new("insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values(?,?,?,?,?,'pool',?,?)", args![id.clone(), bucket, block_id, tier.id, tier.quota_bytes, until, at]));
         stmts.push(Stmt::new("insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at) values(?,?,'owner',?,0,'',?,?)", args![family, id.clone(), token_hash(&token), at, at]));
         stmts.push(Stmt::new("insert or ignore into drive_members(drive, member, role, added_at) values(?,'owner','member',?)", args![id, at]));
@@ -298,13 +310,23 @@ async fn retire<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response>
         let (1, Some((id, _))) = (gone, opened) else {
             continue; // taken meanwhile, or its master is gone: the drive stays unused
         };
-        svc.db
-            .execute_many(&[
-                Stmt::new("update buckets set deleted_at = ? where name = (select bucket from drives where id = ? and status = 'pool')", args![at, id.clone()]),
-                Stmt::new("update drives set status = 'retired', deleted_at = ? where id = ? and status = 'pool'", args![at, id]),
-            ])
+        let sql =
+            "update drives set status = 'retired', deleted_at = ? where id = ? and status = 'pool'";
+        let retired = svc
+            .db
+            .execute(sql, args![at, id.clone()])
             .await
             .map_err(db_err)?;
+        if retired == 1 {
+            let rows = svc
+                .db
+                .query("select bucket from drives where id = ?", args![id])
+                .await
+                .map_err(db_err)?;
+            if let Some(bucket) = rows.first().map(|r| r.str("bucket")) {
+                drives::change_bucket(svc, &bucket, |b| b.deleted_at = Some(at)).await?;
+            }
+        }
     }
     Ok(())
 }

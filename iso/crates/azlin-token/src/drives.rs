@@ -2,11 +2,13 @@
 //! the credential refresh with the endpoint and node list (§7.11, canary order D53), members, long-lived
 //! keys, lockdown and restore. Nothing here knows who paid.
 
-use azlin_proto::control::{semver_key, ControlSnapshot, Node, NodeStatus};
+use azlin_proto::control::{
+    rows, semver_key, Bucket, ControlSnapshot, Node, NodeStatus, Revocation,
+};
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{HttpPost, Stmt, Value};
 use azlin_proto::master::{AccessKeyFields, MasterKey};
-use azlin_proto::{args, keys};
+use azlin_proto::{args, keys, rowsig};
 use serde_json::{json, Value as J};
 
 use crate::{db_err, tiers, token_hash, ApiResult, Request, Response, Service};
@@ -52,6 +54,36 @@ pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive
         period_until: row.opt_i64("period_until"),
         lockdown_pending_until: row.opt_i64("lockdown_pending_until"),
     })
+}
+
+/// Changes a bucket row, signed by the current generation (AZLINSEC17 fix 5): nodes refuse a
+/// bucket row no generation signed.
+pub(crate) async fn change_bucket<H: HttpPost>(
+    svc: &Service<H>,
+    name: &str,
+    change: impl Fn(&mut Bucket),
+) -> Result<(), Response> {
+    let master = svc.current_master().await?;
+    rowsig::update_bucket(&svc.db, &master, name, change)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// A `revocations` row for `drive` (and `member`), signed (AZLINSEC17 fix 5).
+pub(crate) fn revocation(
+    master: &MasterKey,
+    drive: &str,
+    member: Option<String>,
+    now: i64,
+) -> Stmt {
+    let r = Revocation {
+        drive: drive.to_string(),
+        member,
+        not_before: now,
+        created_at: now,
+    };
+    rowsig::revocation_insert(master, &r)
 }
 
 /// Picks the block for a new bucket: the emptiest block below 85 % of its fill target (§7.3), local first.
@@ -187,10 +219,11 @@ pub async fn authenticate<H: HttpPost>(
     }
     if row.str("used_hashes").split(',').any(|u| u == h) {
         // Reuse of a rotated token: it leaked. Revoke the whole family and cut the nodes off.
+        let master = svc.current_master().await?;
         svc.db
             .execute_many(&[
                 Stmt::new("update drive_tokens set revoked_at = ?, revoked_reason = 'reuse' where family = ?", args![now, family]),
-                Stmt::new("insert into revocations(drive, member, not_before, created_at) values(?,?,?,?)", args![drive, row.str("member"), now, now]),
+                revocation(&master, drive, Some(row.str("member")), now),
                 Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'token_reuse',?,?)", args![drive, now, row.str("member"), family]),
             ])
             .await
@@ -242,38 +275,54 @@ pub async fn rotate<H: HttpPost>(
     Ok(token)
 }
 
+/// Whether `master_generations` has a row: before it (a database from before generations) no row
+/// is signed yet.
+async fn generations_exist<H: HttpPost>(svc: &Service<H>) -> Result<bool, Response> {
+    let sql = "select gen from master_generations limit 1";
+    match svc.db.query(sql, vec![]).await {
+        Ok(rows) => Ok(!rows.is_empty()),
+        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
+            Ok(false)
+        }
+        Err(e) => Err(db_err(e)),
+    }
+}
+
+/// A `nodes` row signed by one of `held` (AZLINSEC17 fix 5).
+fn node_row_signed(held: &[MasterKey], n: &Node, sig: &rowsig::RowSig) -> bool {
+    let Some(s) = sig.sig.as_deref() else {
+        return false;
+    };
+    let msg = rowsig::node_msg(n, sig.version);
+    let signed_by = |m: &MasterKey| keys::ed::verify_b64(&m.public_b64(), &msg, s).is_ok();
+    held.iter().any(signed_by)
+}
+
 /// The node list for a drive, ordered by release (D53).
 pub async fn node_list<H: HttpPost>(
     svc: &Service<H>,
     block_id: i64,
     canary: bool,
 ) -> Result<(Vec<J>, Vec<String>), Response> {
-    let nodes: Vec<Node> = svc
+    let found = svc
         .db
         .query(
             "select * from nodes where block_id = ? order by slot",
             args![block_id],
         )
         .await
-        .map_err(db_err)?
-        .iter()
-        .map(|r| Node {
-            id: r.i64("id"),
-            block_id: r.i64("block_id"),
-            slot: r.i64("slot") as u32,
-            name: r.str("name"),
-            sign_pubkey: r.str("sign_pubkey"),
-            box_pubkey: String::new(),
-            cluster_addr: String::new(),
-            public_url: r.str("public_url"),
-            desired_release: None,
-            created_at: 0,
-            ipv4: r.opt_str("ipv4"),
-            ipv6: r.opt_str("ipv6"),
-            site: None,
-            target: None,
-        })
-        .collect();
+        .map_err(db_err)?;
+    // clients go to these addresses: once generations exist, only rows a master this server holds
+    // signed (AZLINSEC17 fix 5; a Turso writer cannot send clients elsewhere)
+    let held = svc.config().masters();
+    let enforcing = generations_exist(svc).await?;
+    let mut nodes: Vec<Node> = Vec::new();
+    for r in found.iter() {
+        let n = rows::row_node(r);
+        if !enforcing || node_row_signed(&held, &n, &rows::row_sig(r)) {
+            nodes.push(n);
+        }
+    }
     let statuses: Vec<NodeStatus> = svc
         .db
         .query(
@@ -455,9 +504,21 @@ pub async fn create_drive<H: HttpPost>(
     // a day's start only (D37); first month free from tomorrow, then whatever was prepaid (§13.4)
     let day = azlin_proto::time::day_start(now);
     let period_until = day + 86_400 + (1 + months_paid) * 30 * 86_400;
+    let master = svc.current_master().await?;
+    let row = Bucket {
+        name: bucket.clone(),
+        block_id,
+        quota_bytes: tier.quota_bytes,
+        read_only: false,
+        canary,
+        created_at: day,
+        deleted_at: None,
+        retention_days: 14,
+        lockdown_until: None,
+    };
     svc.db
         .execute_many(&[
-            Stmt::new("insert into buckets(name, block_id, quota_bytes, read_only, canary, retention_days, created_at) values(?,?,?,0,?,14,?)", args![bucket.clone(), block_id, tier.quota_bytes, canary, day]),
+            rowsig::bucket_insert(&master, &row),
             Stmt::new(
                 "insert into drives(id, bucket, block_id, tier, quota_bytes, status, recovery_pubkey, period_until, created_at) values(?,?,?,?,?,'active',?,?,?)",
                 args![id.clone(), bucket.clone(), block_id, tier.id, tier.quota_bytes, recovery_pubkey.clone(), period_until, day],
@@ -545,13 +606,7 @@ pub async fn refresh<H: HttpPost>(
             )
             .await
             .map_err(db_err)?;
-        svc.db
-            .execute(
-                "update buckets set read_only = 1 where name = ?",
-                args![d.bucket.clone()],
-            )
-            .await
-            .map_err(db_err)?;
+        change_bucket(svc, &d.bucket, |b| b.read_only = true).await?;
         d.status = "read_only".into();
     }
     let body = req.json();
@@ -677,15 +732,16 @@ pub async fn revoke_key<H: HttpPost>(
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
     authenticate(svc, id, req, now).await?;
-    let n = svc
-        .db
-        .execute(
-            "update access_keys set revoked_at = ? where id = ? and bucket = ?",
-            args![now, key, drive.bucket],
-        )
+    // a signed revocation (AZLINSEC17 fix 5): nodes keep it even if the row is undone
+    let master = svc.current_master().await?;
+    let filter = "id = ? and bucket = ?";
+    let which = args![key, drive.bucket.clone()];
+    rowsig::revoke_keys(&svc.db, &master, filter, which.clone(), now)
         .await
         .map_err(db_err)?;
-    if n == 0 {
+    let sql = format!("select id from access_keys where {filter}");
+    let known = svc.db.query(&sql, which).await.map_err(db_err)?;
+    if known.is_empty() {
         return Err(Response::error(404, "no_such_key", "unknown key"));
     }
     Ok(Response::json(200, json!({"revoked": key})))
@@ -773,36 +829,38 @@ pub async fn lockdown<H: HttpPost>(
             new_family_id.clone()
         ],
     )];
+    let master = svc.current_master().await?;
     if by_recovery {
         // Frozen for writes, not handed over: existing devices keep their tokens for 48 h and can cancel.
         stmts.push(Stmt::new("update drives set lockdown_at = ?, lockdown_by = 'recovery', lockdown_pending_until = ? where id = ?", args![now, now + LOCKDOWN_PENDING_SECS, id]));
-        stmts.push(Stmt::new(
-            "update buckets set read_only = 1, lockdown_until = ? where name = ?",
-            args![now + LOCKDOWN_PENDING_SECS, drive.bucket.clone()],
-        ));
         stmts.push(Stmt::new("insert into node_events(node_id, at, level, kind, message, count) values(0, ?, 'warn', 'lockdown_pending', ?, 1)", args![now, format!("drive {id}: recovery-key lockdown pending 48 h")]));
     } else {
         stmts.push(Stmt::new("update drive_tokens set revoked_at = ?, revoked_reason = 'lockdown' where drive = ? and family != ? and revoked_at is null", args![now, id, new_family_id.clone()]));
         stmts.push(Stmt::new("update drive_tokens set revoked_at = ?, revoked_reason = 'lockdown' where drive = ? and family = ? ", args![now, id, keep_family.unwrap_or_default()]));
         stmts.push(Stmt::new(
-            "update access_keys set revoked_at = ? where bucket = ? and revoked_at is null",
-            args![now, drive.bucket.clone()],
-        ));
-        stmts.push(Stmt::new(
             "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
             args![now, drive.bucket.clone()],
         ));
-        stmts.push(Stmt::new(
-            "insert into revocations(drive, member, not_before, created_at) values(?, null, ?, ?)",
-            args![id, now, now],
-        ));
+        stmts.push(revocation(&master, id, None, now));
         stmts.push(Stmt::new("update drives set lockdown_at = ?, lockdown_by = ?, lockdown_pending_until = null where id = ?", args![now, member.clone(), id]));
-        stmts.push(Stmt::new(
-            "update buckets set lockdown_until = ? where name = ?",
-            args![now + LOCKDOWN_DELETE_PAUSE_SECS, drive.bucket.clone()],
-        ));
     }
     svc.db.execute_many(&stmts).await.map_err(db_err)?;
+    // the rows nodes act on, signed (AZLINSEC17 fix 5): the keys' revocations and the bucket
+    if by_recovery {
+        let until = now + LOCKDOWN_PENDING_SECS;
+        change_bucket(svc, &drive.bucket, |b| {
+            b.read_only = true;
+            b.lockdown_until = Some(until);
+        })
+        .await?;
+    } else {
+        let bucket = args![drive.bucket.clone()];
+        rowsig::revoke_keys(&svc.db, &master, "bucket = ?", bucket, now)
+            .await
+            .map_err(db_err)?;
+        let until = now + LOCKDOWN_DELETE_PAUSE_SECS;
+        change_bucket(svc, &drive.bucket, |b| b.lockdown_until = Some(until)).await?;
+    }
     if by_recovery {
         return Ok(Response::json(
             202,
@@ -843,11 +901,15 @@ pub async fn lockdown_cancel<H: HttpPost>(
         .execute_many(&[
             Stmt::new("update drive_tokens set revoked_at = ?, revoked_reason = 'lockdown_cancelled' where drive = ? and member = 'recovery-pending' and revoked_at is null", args![now, id]),
             Stmt::new("update drives set lockdown_pending_until = null, lockdown_at = null, lockdown_by = null where id = ?", args![id]),
-            Stmt::new("update buckets set read_only = 0, lockdown_until = null where name = ?", args![drive.bucket.clone()]),
             Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'lockdown_cancelled',?,null)", args![id, now, member]),
         ])
         .await
         .map_err(db_err)?;
+    change_bucket(svc, &drive.bucket, |b| {
+        b.read_only = false;
+        b.lockdown_until = None;
+    })
+    .await?;
     Ok(Response::json(200, json!({"cancelled": true})))
 }
 
@@ -857,6 +919,10 @@ pub async fn finish_pending_lockdowns<H: HttpPost>(
     now: i64,
 ) -> Result<(), Response> {
     let due = svc.db.query("select id, bucket from drives where lockdown_pending_until is not null and lockdown_pending_until <= ?", args![now]).await.map_err(db_err)?;
+    if due.is_empty() {
+        return Ok(());
+    }
+    let master = svc.current_master().await?;
     for r in due.iter() {
         let id = r.str("id");
         let bucket = r.str("bucket");
@@ -864,15 +930,23 @@ pub async fn finish_pending_lockdowns<H: HttpPost>(
             .execute_many(&[
                 Stmt::new("update drive_tokens set revoked_at = ?, revoked_reason = 'lockdown' where drive = ? and member != 'recovery-pending' and revoked_at is null", args![now, id.clone()]),
                 Stmt::new("update drive_tokens set member = 'owner' where drive = ? and member = 'recovery-pending'", args![id.clone()]),
-                Stmt::new("update access_keys set revoked_at = ? where bucket = ? and revoked_at is null", args![now, bucket.clone()]),
                 Stmt::new("update public_links set revoked_at = ? where bucket = ? and revoked_at is null", args![now, bucket.clone()]),
-                Stmt::new("insert into revocations(drive, member, not_before, created_at) values(?, null, ?, ?)", args![id.clone(), now, now]),
+                revocation(&master, &id, None, now),
                 Stmt::new("update drives set lockdown_pending_until = null where id = ?", args![id.clone()]),
-                Stmt::new("update buckets set read_only = 0, lockdown_until = ? where name = ?", args![now + LOCKDOWN_DELETE_PAUSE_SECS, bucket]),
                 Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'lockdown_completed','recovery',null)", args![id, now]),
             ])
             .await
             .map_err(db_err)?;
+        // signed (AZLINSEC17 fix 5): the keys' revocations and the bucket nodes act on
+        rowsig::revoke_keys(&svc.db, &master, "bucket = ?", args![bucket.clone()], now)
+            .await
+            .map_err(db_err)?;
+        let until = now + LOCKDOWN_DELETE_PAUSE_SECS;
+        change_bucket(svc, &bucket, |b| {
+            b.read_only = false;
+            b.lockdown_until = Some(until);
+        })
+        .await?;
     }
     Ok(())
 }
@@ -901,12 +975,15 @@ pub async fn restore<H: HttpPost>(
         _ => return Err(Response::error(400, "bad_request", "as_of required")),
     };
     svc.db
-        .execute("create table if not exists restore_requests(id text primary key, bucket text not null, prefix text not null, as_of integer not null, requested_at integer not null, status text not null default 'queued', done_at integer, objects integer, error text)", vec![])
+        .execute("create table if not exists restore_requests(id text primary key, bucket text not null, prefix text not null, as_of integer not null, requested_at integer not null, status text not null default 'queued', done_at integer, objects integer, error text, sig text)", vec![])
         .await
         .map_err(db_err)?;
     let rid = azlin_proto::random_id("r_");
+    // signed (AZLINSEC17 fix 5): the leader applies no request a generation did not sign
+    let master = svc.current_master().await?;
+    let insert = rowsig::restore_insert(&master, &rid, &drive.bucket, &prefix, as_of, now);
     svc.db
-        .execute("insert into restore_requests(id, bucket, prefix, as_of, requested_at) values(?,?,?,?,?)", args![rid.clone(), drive.bucket, prefix, as_of, now])
+        .execute(&insert.sql, insert.args)
         .await
         .map_err(db_err)?;
     svc.db.execute("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'restore_requested','device',?)", args![id, now, rid.clone()]).await.map_err(db_err)?;
@@ -958,18 +1035,13 @@ pub async fn set_read_only<H: HttpPost>(
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     svc.db
-        .execute_many(&[
-            Stmt::new(
-                "update buckets set read_only = ? where name = ?",
-                args![on, drive.bucket],
-            ),
-            Stmt::new(
-                "update drives set status = ? where id = ?",
-                args![if on { "read_only" } else { "active" }, id],
-            ),
-        ])
+        .execute(
+            "update drives set status = ? where id = ?",
+            args![if on { "read_only" } else { "active" }, id],
+        )
         .await
         .map_err(db_err)?;
+    change_bucket(svc, &drive.bucket, |b| b.read_only = on).await?;
     Ok(Response::json(200, json!({"read_only": on})))
 }
 

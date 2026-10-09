@@ -2,20 +2,21 @@
 //! authorization or routing decision carries the signature of a token-master generation, as
 //! `block_secrets` and `access_keys` do since KEYROT16 (§4.9 "Generations").
 //!
-//! - **What is signed:** `blocks`, `nodes`, `buckets`, `node_config`, `revocations`, `link_blocks`,
-//!   the revocation of an `access_keys` row (`revoked_sig`) and `restore_requests`. The message of a
-//!   row is its table and every field a node uses, typed and length-prefixed ([`Msg`]).
+//! - **What is signed:** `blocks`, `nodes`, `buckets`, `node_config`, `revocations`,
+//!   `link_blocks`, the revocation of an `access_keys` row (`revoked_sig`) and
+//!   `restore_requests`. The message of a row is its table and every field a node uses, typed and
+//!   length-prefixed ([`Msg`]).
 //! - **Who signs:** whoever holds a master: `azctl` and the token server, with the newest active
 //!   generation. Nodes only verify ([`Trust::check_row`]).
-//! - **What a node does with a row that does not verify** (once it trusts a generation): a row that
-//!   would GRANT something (a block, a node, a bucket, a config value, a restore) is refused, as if it
-//!   were not there. A row that only takes access away (a revocation, a revoked key, a link block) is
-//!   honoured signed or not, since a Turso writer can take access away anyway by deleting rows; what it
-//!   must not do is undo one, so a node remembers every signed one ([`Sticky`]) until it is moot,
-//!   whatever Turso says later.
-//! - **Replays:** `nodes`, `buckets` and `node_config` rows carry a `version` inside the signature; a
-//!   node remembers the highest version of each row it has accepted and refuses an older one (a signed
-//!   row from before, put back).
+//! - **What a node does with a row that does not verify** (once it trusts a generation): a row
+//!   that would GRANT something (a block, a node, a bucket, a config value, a restore) is refused,
+//!   as if it were not there. A row that only takes access away (a revocation, a revoked key, a
+//!   link block) is honoured signed or not, since a Turso writer can take access away anyway by
+//!   deleting rows; what it must not do is undo one, so a node remembers every signed one
+//!   ([`Sticky`]) until it is moot, whatever Turso says later.
+//! - **Replays:** `nodes`, `buckets` and `node_config` rows carry a `version` inside the
+//!   signature; a node remembers the highest version of each row it has accepted and refuses an
+//!   older one (a signed row from before, put back).
 //!
 //! Everything here is pure except the write helpers at the end, which go through the Hrana client.
 
@@ -23,8 +24,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::args;
+use crate::control::rows::{row_block, row_bucket, row_link_block, row_node, row_revocation};
 use crate::control::{Block, Bucket, ControlSnapshot, LinkBlock, Node, Revocation};
-use crate::master::Trust;
+use crate::hrana::{Client, HranaError, HttpPost, Stmt, Value};
+use crate::master::{MasterKey, Trust};
 
 /// How long a node remembers a signed revocation after its `not_before`: the longest credential
 /// (12 h) and an hour for clocks; then every credential it cut off has expired anyway.
@@ -246,19 +250,548 @@ pub struct Verified {
 }
 
 /// Judges a polled snapshot: keeps the signed rows that grant, every row that takes away, the
-/// remembered signed take-aways that are gone from Turso, and refuses replays. With legacy trust (no
-/// generation known: a database from before) everything is taken as it is.
+/// remembered signed take-aways that are gone from Turso, and refuses replays. With legacy trust
+/// (no generation known: a database from before) everything is taken as it is.
 pub fn verify_snapshot(
-    snap: ControlSnapshot,
-    _trust: &Trust,
+    mut snap: ControlSnapshot,
+    trust: &Trust,
     before: &Sticky,
-    _policy: &Policy<'_>,
+    policy: &Policy<'_>,
 ) -> Verified {
+    let mut sticky = before.clone();
+    let mut refused = Vec::new();
+    if trust.is_legacy() {
+        return Verified {
+            snap,
+            sticky,
+            refused,
+        };
+    }
+    let sigs = std::mem::take(&mut snap.sigs);
+    let mut j = Judge {
+        trust,
+        sigs: &sigs,
+        policy,
+        sticky: &mut sticky,
+        refused: &mut refused,
+    };
+    // rows that grant: signed, by a live trusted generation, and no replay
+    if let Some(b) = snap.block.take() {
+        let what = format!("block {}", b.id);
+        if j.grant(&block_key(b.id), &block_msg(&b), false, &what) {
+            snap.block = Some(b);
+        }
+    }
+    for n in std::mem::take(&mut snap.nodes) {
+        let key = node_key(n.id);
+        let msg = node_msg(&n, j.version(&key));
+        if j.grant(&key, &msg, true, &format!("node {}", n.id)) {
+            snap.nodes.push(n);
+        }
+    }
+    for b in std::mem::take(&mut snap.buckets) {
+        let key = bucket_key(&b.name);
+        let unsigned_ok = j.sig(&key).is_none() && (policy.unsigned_bucket)(&b.name);
+        let msg = bucket_msg(&b, j.version(&key));
+        if unsigned_ok || j.grant(&key, &msg, true, &format!("bucket {}", b.name)) {
+            snap.buckets.push(b);
+        }
+    }
+    for (k, v) in std::mem::take(&mut snap.node_config) {
+        let key = config_key(&k);
+        let msg = config_msg(&k, &v, j.version(&key));
+        if j.grant(&key, &msg, true, &format!("node_config {k}")) {
+            snap.node_config.insert(k, v);
+        }
+    }
+    // a bucket that moved away needs its own row and its signed `bucket_move` entry; without them
+    // it is no bucket of this block at all
+    let moved = std::mem::take(&mut snap.moved_away);
+    for name in moved {
+        let row = snap.buckets.iter().any(|b| b.name == name);
+        if row && snap.node_config.contains_key(&format!("bucket_move:{name}")) {
+            snap.moved_away.push(name);
+        } else {
+            snap.buckets.retain(|b| b.name != name);
+        }
+    }
+    j.revocations(&mut snap.revocations);
+    j.revoked_keys(&mut snap.access_keys);
+    j.link_blocks(&mut snap.link_blocks);
     Verified {
         snap,
-        sticky: before.clone(),
-        refused: Vec::new(),
+        sticky,
+        refused,
     }
+}
+
+/// One snapshot's judgement (see [`verify_snapshot`]).
+struct Judge<'a> {
+    trust: &'a Trust,
+    sigs: &'a BTreeMap<String, RowSig>,
+    policy: &'a Policy<'a>,
+    sticky: &'a mut Sticky,
+    refused: &'a mut Vec<String>,
+}
+
+impl Judge<'_> {
+    fn sig(&self, key: &str) -> Option<&str> {
+        self.sigs.get(key).and_then(|r| r.sig.as_deref())
+    }
+
+    fn version(&self, key: &str) -> i64 {
+        self.sigs.get(key).map(|r| r.version).unwrap_or(0)
+    }
+
+    fn signed(&self, key: &str, msg: &[u8]) -> Result<(), String> {
+        let (now, overlap) = (self.policy.now, self.policy.overlap);
+        self.trust.check_row(msg, self.sig(key), now, overlap)
+    }
+
+    /// A row that grants: signed, and (`versioned`) not older than the newest accepted before.
+    fn grant(&mut self, key: &str, msg: &[u8], versioned: bool, what: &str) -> bool {
+        if let Err(why) = self.signed(key, msg) {
+            self.refused.push(format!("{what}: {why}"));
+            return false;
+        }
+        if versioned {
+            let version = self.version(key);
+            let seen = self.sticky.versions.get(key).copied().unwrap_or(i64::MIN);
+            if version < seen {
+                let why = format!("version {version} after {seen} (a signed row put back)");
+                self.refused.push(format!("{what}: {why}"));
+                return false;
+            }
+            self.sticky.versions.insert(key.to_string(), version);
+        }
+        true
+    }
+
+    /// Every revocation counts; the signed ones are remembered until moot.
+    fn revocations(&mut self, rows: &mut Vec<Revocation>) {
+        let now = self.policy.now;
+        let live = |r: &Revocation| r.not_before + REVOCATION_MEMORY_SECS > now;
+        self.sticky.revocations.retain(live);
+        for r in rows.iter() {
+            let known = self.sticky.revocations.iter().any(|x| same_revocation(x, r));
+            if !known && live(r) && self.signed(&revocation_key(r), &revocation_msg(r)).is_ok() {
+                self.sticky.revocations.push(r.clone());
+            }
+        }
+        for r in &self.sticky.revocations {
+            if !rows.iter().any(|x| same_revocation(x, r)) {
+                rows.push(r.clone());
+            }
+        }
+    }
+
+    /// A key's `revoked_at` counts signed or not; a signed revocation is remembered until the key
+    /// expires, so a row whose `revoked_at` was cleared stays revoked.
+    fn revoked_keys(&mut self, keys: &mut [crate::control::AccessKey]) {
+        let now = self.policy.now;
+        self.sticky.revoked_keys.retain(|_, (_, expires)| *expires > now);
+        for k in keys.iter() {
+            let Some(at) = k.revoked_at else { continue };
+            let msg = key_revocation_msg(&k.id, at);
+            if k.expires_at > now && self.signed(&key_revocation_key(&k.id), &msg).is_ok() {
+                let entry = (at, k.expires_at);
+                self.sticky.revoked_keys.insert(k.id.clone(), entry);
+            }
+        }
+        for k in keys.iter_mut() {
+            if let (None, Some((at, _))) = (k.revoked_at, self.sticky.revoked_keys.get(&k.id)) {
+                k.revoked_at = Some(*at);
+            }
+        }
+    }
+
+    /// Every unlifted block counts; a signed block is remembered until a signed lift.
+    fn link_blocks(&mut self, rows: &mut Vec<LinkBlock>) {
+        for l in rows.iter() {
+            if self.signed(&link_block_key(l.id), &link_block_msg(l)).is_err() {
+                continue;
+            }
+            match l.lifted_at {
+                None => {
+                    self.sticky.link_blocks.insert(l.id, l.clone());
+                }
+                Some(_) => {
+                    self.sticky.link_blocks.remove(&l.id);
+                }
+            }
+        }
+        rows.retain(|l| l.lifted_at.is_none());
+        for (id, l) in &self.sticky.link_blocks {
+            if !rows.iter().any(|x| x.id == *id) {
+                rows.push(l.clone());
+            }
+        }
+        rows.sort_by_key(|l| l.id);
+    }
+}
+
+fn same_revocation(a: &Revocation, b: &Revocation) -> bool {
+    a.drive == b.drive && a.member == b.member && a.not_before == b.not_before
+}
+
+// ---- writing signed rows (`azctl`, the token server) -------------------------------------------
+
+/// How often a compare-and-swap write re-reads a row a concurrent writer changed.
+const CAS_TRIES: usize = 5;
+
+fn conflict(what: &str) -> HranaError {
+    HranaError::Protocol(format!("{what}: changed by others {CAS_TRIES} times in a row"))
+}
+
+/// A new bucket row, signed at version 1.
+pub fn bucket_insert(master: &MasterKey, b: &Bucket) -> Stmt {
+    let sig = master.sign_row(&bucket_msg(b, 1));
+    Stmt::new(
+        "insert into buckets(name, block_id, quota_bytes, read_only, canary, retention_days, lockdown_until, created_at, deleted_at, version, sig) values(?,?,?,?,?,?,?,?,?,1,?)",
+        args![
+            b.name.clone(),
+            b.block_id,
+            b.quota_bytes,
+            b.read_only,
+            b.canary,
+            b.retention_days,
+            b.lockdown_until,
+            b.created_at,
+            b.deleted_at,
+            sig
+        ],
+    )
+}
+
+/// Changes a bucket row and signs it at the next version: compare-and-swap on the version, so a
+/// concurrent writer's change is neither lost nor left with a signature over other values. `false`
+/// when there is no such bucket.
+pub async fn update_bucket<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    name: &str,
+    change: impl Fn(&mut Bucket),
+) -> Result<bool, HranaError> {
+    let sql = "update buckets set block_id = ?, quota_bytes = ?, read_only = ?, canary = ?, retention_days = ?, lockdown_until = ?, deleted_at = ?, version = ?, sig = ? where name = ? and version = ?";
+    for _ in 0..CAS_TRIES {
+        let rows = db
+            .query("select * from buckets where name = ?", args![name])
+            .await?;
+        let Some(r) = rows.first() else {
+            return Ok(false);
+        };
+        let (mut b, version) = (row_bucket(r), r.i64("version"));
+        change(&mut b);
+        let next = version + 1;
+        let sig = master.sign_row(&bucket_msg(&b, next));
+        let values = args![
+            b.block_id,
+            b.quota_bytes,
+            b.read_only,
+            b.canary,
+            b.retention_days,
+            b.lockdown_until,
+            b.deleted_at,
+            next,
+            sig,
+            name,
+            version
+        ];
+        if db.execute(sql, values).await? == 1 {
+            return Ok(true);
+        }
+    }
+    Err(conflict(&format!("bucket {name}")))
+}
+
+/// Changes a `nodes` row and signs it at the next version (`max(now, version + 1)`: a row that
+/// replaces a deleted one with the same id is still newer), compare-and-swap. `false` when there
+/// is no such node.
+pub async fn update_node<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    id: i64,
+    now: i64,
+    change: impl Fn(&mut Node),
+) -> Result<bool, HranaError> {
+    let sql = "update nodes set block_id = ?, slot = ?, name = ?, sign_pubkey = ?, box_pubkey = ?, cluster_addr = ?, public_url = ?, ipv4 = ?, ipv6 = ?, desired_release = ?, site = ?, target = ?, version = ?, sig = ? where id = ? and version = ?";
+    for _ in 0..CAS_TRIES {
+        let rows = db
+            .query("select * from nodes where id = ?", args![id])
+            .await?;
+        let Some(r) = rows.first() else {
+            return Ok(false);
+        };
+        let (mut n, version) = (row_node(r), r.i64("version"));
+        change(&mut n);
+        let next = now.max(version + 1);
+        let sig = master.sign_row(&node_msg(&n, next));
+        let values = args![
+            n.block_id,
+            n.slot,
+            n.name.clone(),
+            n.sign_pubkey.clone(),
+            n.box_pubkey.clone(),
+            n.cluster_addr.clone(),
+            n.public_url.clone(),
+            n.ipv4.clone(),
+            n.ipv6.clone(),
+            n.desired_release.clone(),
+            n.site.clone(),
+            n.target.clone(),
+            next,
+            sig,
+            id,
+            version
+        ];
+        if db.execute(sql, values).await? == 1 {
+            return Ok(true);
+        }
+    }
+    Err(conflict(&format!("node {id}")))
+}
+
+/// Signs a `blocks` row as it stands (blocks never change after `block create`).
+pub async fn sign_block<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    id: i64,
+) -> Result<(), HranaError> {
+    let rows = db
+        .query("select * from blocks where id = ?", args![id])
+        .await?;
+    if let Some(r) = rows.first() {
+        let sig = master.sign_row(&block_msg(&row_block(r)));
+        let sql = "update blocks set sig = ? where id = ?";
+        db.execute(sql, args![sig, id]).await?;
+    }
+    Ok(())
+}
+
+/// Sets a `node_config` key, signed at the next version (`max(now, version + 1)`).
+pub async fn set_config<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    key: &str,
+    value: &str,
+    now: i64,
+) -> Result<(), HranaError> {
+    let rows = db
+        .query("select version from node_config where key = ?", args![key])
+        .await?;
+    let version = rows.first().map(|r| r.i64("version")).unwrap_or(0);
+    let next = now.max(version + 1);
+    let sig = master.sign_row(&config_msg(key, value, next));
+    let sql = "insert or replace into node_config(key, value, version, sig) values(?,?,?,?)";
+    db.execute(sql, args![key, value, next, sig]).await?;
+    Ok(())
+}
+
+/// A new `revocations` row, signed.
+pub fn revocation_insert(master: &MasterKey, r: &Revocation) -> Stmt {
+    let sig = master.sign_row(&revocation_msg(r));
+    Stmt::new(
+        "insert into revocations(drive, member, not_before, created_at, sig) values(?,?,?,?,?)",
+        args![
+            r.drive.clone(),
+            r.member.clone(),
+            r.not_before,
+            r.created_at,
+            sig
+        ],
+    )
+}
+
+/// Revokes every unrevoked long-lived key `filter` selects (`where revoked_at is null and
+/// (filter)`), each with its signed revocation; how many.
+pub async fn revoke_keys<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    filter: &str,
+    filter_args: Vec<Value>,
+    revoked_at: i64,
+) -> Result<usize, HranaError> {
+    let select = format!("select id from access_keys where revoked_at is null and ({filter})");
+    let rows = db.query(&select, filter_args).await?;
+    let sql = "update access_keys set revoked_at = ?, revoked_sig = ? where id = ? and revoked_at is null";
+    let mut stmts = Vec::new();
+    for r in rows.iter() {
+        let id = r.str("id");
+        let sig = master.sign_row(&key_revocation_msg(&id, revoked_at));
+        stmts.push(Stmt::new(sql, args![revoked_at, sig, id]));
+    }
+    let n = stmts.len();
+    for chunk in stmts.chunks(100) {
+        db.execute_many(chunk).await?;
+    }
+    Ok(n)
+}
+
+/// A new `link_blocks` row, signed (its id is the database's).
+pub fn link_block_insert(master: &MasterKey, l: &LinkBlock) -> Stmt {
+    let sig = master.sign_row(&link_block_msg(l));
+    Stmt::new(
+        "insert into link_blocks(bucket, link_id, object_key, reason, report_id, created_at, lifted_at, sig) values(?,?,?,?,?,?,?,?)",
+        args![
+            l.bucket.clone(),
+            l.link_id.clone(),
+            l.object_key.clone(),
+            l.reason.clone(),
+            l.report_id,
+            l.created_at,
+            l.lifted_at,
+            sig
+        ],
+    )
+}
+
+/// Lifts every unlifted link block `filter` selects, each re-signed with its `lifted_at`; how many.
+pub async fn lift_link_blocks<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    filter: &str,
+    filter_args: Vec<Value>,
+    lifted_at: i64,
+) -> Result<usize, HranaError> {
+    let select = format!("select * from link_blocks where lifted_at is null and ({filter})");
+    let rows = db.query(&select, filter_args).await?;
+    let sql = "update link_blocks set lifted_at = ?, sig = ? where id = ? and lifted_at is null";
+    let mut n = 0;
+    for r in rows.iter() {
+        let mut l = row_link_block(r);
+        l.lifted_at = Some(lifted_at);
+        let sig = master.sign_row(&link_block_msg(&l));
+        n += db.execute(sql, args![lifted_at, sig, l.id]).await? as usize;
+    }
+    Ok(n)
+}
+
+/// A new `restore_requests` row, signed.
+pub fn restore_insert(
+    master: &MasterKey,
+    id: &str,
+    bucket: &str,
+    prefix: &str,
+    as_of: i64,
+    requested_at: i64,
+) -> Stmt {
+    let sig = master.sign_row(&restore_msg(id, bucket, prefix, as_of, requested_at));
+    Stmt::new(
+        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, sig) values(?,?,?,?,?,?)",
+        args![id, bucket, prefix, as_of, requested_at, sig],
+    )
+}
+
+/// What [`resign_all`] signed.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct Resigned {
+    pub blocks: usize,
+    pub nodes: usize,
+    pub buckets: usize,
+    pub node_config: usize,
+    pub revocations: usize,
+    pub revoked_keys: usize,
+    pub link_blocks: usize,
+    pub restores: usize,
+}
+
+impl Resigned {
+    pub fn total(&self) -> usize {
+        self.blocks
+            + self.nodes
+            + self.buckets
+            + self.node_config
+            + self.revocations
+            + self.revoked_keys
+            + self.link_blocks
+            + self.restores
+    }
+}
+
+/// Signs every row a node trusts with `master` (the first generation, an anchor, a rotation): the
+/// rows as they stand, at their versions (compare-and-swap, so a concurrent change keeps its own
+/// signature). Revocations of the last 3 days, revoked keys not expired yet, link blocks unlifted
+/// or lifted within 30 days, queued restores.
+pub async fn resign_all<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    now: i64,
+) -> Result<Resigned, HranaError> {
+    let mut out = Resigned::default();
+    let mut stmts = Vec::new();
+    for r in db.query("select * from blocks", vec![]).await?.iter() {
+        let b = row_block(r);
+        let sig = master.sign_row(&block_msg(&b));
+        stmts.push(Stmt::new("update blocks set sig = ? where id = ?", args![sig, b.id]));
+        out.blocks += 1;
+    }
+    for r in db.query("select * from nodes", vec![]).await?.iter() {
+        let (n, v) = (row_node(r), r.i64("version"));
+        let sig = master.sign_row(&node_msg(&n, v));
+        let sql = "update nodes set sig = ? where id = ? and version = ?";
+        stmts.push(Stmt::new(sql, args![sig, n.id, v]));
+        out.nodes += 1;
+    }
+    for r in db.query("select * from buckets", vec![]).await?.iter() {
+        let (b, v) = (row_bucket(r), r.i64("version"));
+        let sig = master.sign_row(&bucket_msg(&b, v));
+        let sql = "update buckets set sig = ? where name = ? and version = ?";
+        stmts.push(Stmt::new(sql, args![sig, b.name, v]));
+        out.buckets += 1;
+    }
+    let config = db
+        .query("select key, value, version from node_config", vec![])
+        .await?;
+    for r in config.iter() {
+        let (k, value, v) = (r.str("key"), r.str("value"), r.i64("version"));
+        let sig = master.sign_row(&config_msg(&k, &value, v));
+        let sql = "update node_config set sig = ? where key = ? and version = ?";
+        stmts.push(Stmt::new(sql, args![sig, k, v]));
+        out.node_config += 1;
+    }
+    let sql = "select * from revocations where created_at > ?";
+    for r in db.query(sql, args![now - 3 * 86_400]).await?.iter() {
+        let sig = master.sign_row(&revocation_msg(&row_revocation(r)));
+        let update = "update revocations set sig = ? where id = ?";
+        stmts.push(Stmt::new(update, args![sig, r.i64("id")]));
+        out.revocations += 1;
+    }
+    let sql =
+        "select id, revoked_at from access_keys where revoked_at is not null and expires_at > ?";
+    for r in db.query(sql, args![now]).await?.iter() {
+        let id = r.str("id");
+        let sig = master.sign_row(&key_revocation_msg(&id, r.i64("revoked_at")));
+        let update = "update access_keys set revoked_sig = ? where id = ?";
+        stmts.push(Stmt::new(update, args![sig, id]));
+        out.revoked_keys += 1;
+    }
+    let sql = "select * from link_blocks where lifted_at is null or lifted_at > ?";
+    for r in db.query(sql, args![now - 30 * 86_400]).await?.iter() {
+        let l = row_link_block(r);
+        let sig = master.sign_row(&link_block_msg(&l));
+        stmts.push(Stmt::new("update link_blocks set sig = ? where id = ?", args![sig, l.id]));
+        out.link_blocks += 1;
+    }
+    // created by the token server on its first restore; a database without one has none to sign
+    let sql = "select * from restore_requests where status = 'queued'";
+    match db.query(sql, vec![]).await {
+        Ok(rows) => {
+            for r in rows.iter() {
+                let (id, bucket, prefix) = (r.str("id"), r.str("bucket"), r.str("prefix"));
+                let (as_of, at) = (r.i64("as_of"), r.i64("requested_at"));
+                let sig = master.sign_row(&restore_msg(&id, &bucket, &prefix, as_of, at));
+                let update = "update restore_requests set sig = ? where id = ?";
+                stmts.push(Stmt::new(update, args![sig, id]));
+                out.restores += 1;
+            }
+        }
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
+        Err(e) => return Err(e),
+    }
+    for chunk in stmts.chunks(100) {
+        db.execute_many(chunk).await?;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

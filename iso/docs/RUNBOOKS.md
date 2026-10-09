@@ -35,6 +35,22 @@ azctl secrets list | get <name> | edit <file> | rotate <name> | add-recipient <a
 azctl secrets push token-server --env trial    # installs the Worker's secrets with wrangler
 ```
 
+## Signed rows (AZLINSEC17): the order of an upgrade
+
+Every row a node acts on carries a token-master generation's signature, and a node refuses a row
+that grants and is not signed. The order on trial and live:
+
+```sh
+azctl schema apply --env trial                 # sig / version / revoked_sig columns, claim_key, drive_pool
+azctl secrets push token-server --env trial    # WEBHOOK_SECRET among them
+(cd iso/azworker/token && npx wrangler deploy --env trial)   # the token server signs what it writes
+azctl rollout start <release> --env trial      # signs every existing row first, then the nodes, each
+                                               # anchored once it runs the release
+```
+
+`azctl secrets anchor --all` and `azctl secrets rotate token-master` sign every row again too. A row
+a node refuses is in its events (`row refused: ...`, `azctl logs --node <n>`).
+
 ## Rotating keys (§4.9, §7.2, §18.9)
 
 ```sh

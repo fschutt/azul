@@ -1347,8 +1347,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             .and_then(|v| v.parse().ok())
                             .unwrap_or(0);
                         expect(n >= 1, format!("{n} upgrade error events"))?;
-                        ctl.client
-                            .execute("update nodes set desired_release = null", vec![])
+                        ctl.clear_desired_releases()
                             .await
                             .map_err(|e| e.to_string())?;
                         Ok(format!("refused on every node, {n} error event(s)"))
@@ -1694,10 +1693,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 })
                 .await;
             // undo: no desired release, the canary back on the running release
-            let _ = ctl
-                .client
-                .execute("update nodes set desired_release = null", vec![])
-                .await;
+            let _ = ctl.clear_desired_releases().await;
             let _ = ctl
                 .node_config_set(&format!("dev_release_behaviour:{version}"), "")
                 .await;

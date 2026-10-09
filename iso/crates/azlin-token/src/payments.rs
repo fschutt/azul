@@ -782,13 +782,7 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 )
                 .await
                 .map_err(db_err)?;
-            svc.db
-                .execute(
-                    "update buckets set read_only = 0 where name = ?",
-                    args![d.bucket],
-                )
-                .await
-                .map_err(db_err)?;
+            drives::change_bucket(svc, &d.bucket, |b| b.read_only = false).await?;
             Ok(Response::json(
                 200,
                 json!({"months_added": add_months, "period_until": azlin_proto::time::rfc3339(until)}),

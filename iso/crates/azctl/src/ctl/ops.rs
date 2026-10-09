@@ -9,9 +9,12 @@ use std::time::Duration;
 
 use azlin_proto::args;
 use azlin_proto::control::{
-    Block, Node, NodeStatus, CAPACITY_ORDER, CAPACITY_STOP_PLACING, CAPACITY_WARN, FILL_TARGET,
+    rows, Block, Node, NodeStatus, CAPACITY_ORDER, CAPACITY_STOP_PLACING, CAPACITY_WARN,
+    FILL_TARGET,
 };
+use azlin_proto::keys::ed;
 use azlin_proto::paging::{self, BlockVerdict, HEARTBEAT_DOWN_SECS};
+use azlin_proto::rowsig;
 use azlin_proto::time::{parse_duration_secs, rfc3339, ymd};
 use azlin_proto::watcher;
 use serde::Serialize;
@@ -100,6 +103,42 @@ impl Ops {
         format!("http://{host}:{port}")
     }
 
+    /// [`Ops::admin_url`] for a request that carries the admin token (AZLINSEC17 F10): outside
+    /// dev the node's `nodes` row must carry the signature of the keychain's generation (or of the
+    /// one an unfinished rotation keeps in `-next`), so a Turso writer who changed its address does
+    /// not collect the token. The address is the row's as read and checked here. Any row while
+    /// Turso has no generation yet.
+    pub async fn checked_admin_url(&self, n: &Node) -> Result<String, String> {
+        if dev::is_dev(&self.env) {
+            return Ok(self.admin_url(n));
+        }
+        let sql = "select * from nodes where id = ?";
+        let found = self.ctl.client.query(sql, args![n.id]).await;
+        let found = found.map_err(|e| e.to_string())?;
+        let r = found
+            .first()
+            .ok_or_else(|| format!("{}: no nodes row", n.name))?;
+        let (row, sig) = (rows::row_node(r), rows::row_sig(r));
+        let gens = self.ctl.generations().await.map_err(|e| e.to_string())?;
+        if gens.is_empty() {
+            return Ok(self.admin_url(&row));
+        }
+        let msg = rowsig::node_msg(&row, sig.version);
+        let mut masters: Vec<_> = self.ctl.token_master().ok().into_iter().collect();
+        masters.extend(self.ctl.token_master_next());
+        let signed_by = |m: &azlin_proto::master::MasterKey| {
+            let s = sig.sig.as_deref().unwrap_or("");
+            ed::verify_b64(&m.public_b64(), &msg, s).is_ok()
+        };
+        if !masters.iter().any(signed_by) {
+            return Err(format!(
+                "{}: its nodes row carries no signature of this keychain's token master (it may have been changed in Turso); the admin token is not sent there (`azctl secrets status`; RUNBOOKS.md \"Hard reset of a node\")",
+                n.name
+            ));
+        }
+        Ok(self.admin_url(&row))
+    }
+
     pub fn admin_token(&self, n: &Node) -> Option<String> {
         if dev::is_dev(&self.env) {
             if let Ok(d) = dev::load_dev() {
@@ -135,9 +174,10 @@ impl Ops {
         path: &str,
         token: Option<&str>,
     ) -> Result<(u16, String), String> {
+        let base = self.checked_admin_url(n).await?;
         let mut r = self
             .http
-            .get(format!("{}{path}", self.admin_url(n)))
+            .get(format!("{base}{path}"))
             .timeout(Duration::from_secs(5));
         if let Some(t) = token {
             r = r.bearer_auth(t);
@@ -1043,7 +1083,10 @@ impl Ops {
             )
             .await?;
         if block_link {
-            self.ctl.client.execute("insert into link_blocks(bucket, link_id, object_key, reason, report_id, created_at) values(?,?,?,?,?,?)", args![bucket, link_id, key, decision, id, t]).await?;
+            // signed (AZLINSEC17 fix 5)
+            let ctl = &self.ctl;
+            ctl.link_block_add(&bucket, Some(link_id.as_str()), key, decision, Some(id))
+                .await?;
         }
         self.ctl
             .rollout_log(

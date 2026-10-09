@@ -466,12 +466,12 @@ pub async fn provision(
     let env_cfg = cfg.env_config(env);
     toml.dns = env_cfg.node_dns();
     toml.ntp = env_cfg.ntp;
-    ctl.client
-        .execute(
-            "update nodes set site = ?, target = ? where id = ?",
-            args![o.site.clone(), target.clone(), node.id],
-        )
-        .await?;
+    // signed (AZLINSEC17 fix 5)
+    ctl.node_change(node.id, |row| {
+        row.site = o.site.clone();
+        row.target = Some(target.clone());
+    })
+    .await?;
     let toml_path = super::config::config_dir()
         .join("nodes")
         .join(format!("{name}.toml"));
@@ -795,21 +795,11 @@ pub async fn bucket_move(
     // the knob first (the old block keeps serving reads of a moved bucket while it names it, §7.10),
     // then the switch (the destination block must own the bucket row to accept writes), then the copy:
     // writes made meanwhile on the old block go through the redirect to the new one, so nothing is lost
-    ctl.client
-        .execute(
-            "insert or replace into node_config(key, value) values(?, ?)",
-            args![
-                format!("bucket_move:{bucket}"),
-                format!("{}:{}", src.id, now())
-            ],
-        )
+    // both signed (AZLINSEC17 fix 5): nodes refuse the knob and the row otherwise
+    let knob = format!("bucket_move:{bucket}");
+    ctl.node_config_set(&knob, &format!("{}:{}", src.id, now()))
         .await?;
-    ctl.client
-        .execute(
-            "update buckets set block_id = ? where name = ?",
-            args![dst.id, bucket],
-        )
-        .await?;
+    ctl.bucket_change(bucket, |b| b.block_id = dst.id).await?;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let dc = S3Client::new(
         &dst.endpoint,

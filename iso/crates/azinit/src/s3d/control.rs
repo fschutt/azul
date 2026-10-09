@@ -12,7 +12,8 @@ use azlin_proto::control::*;
 use azlin_proto::creds::{self, EpochSecret};
 use azlin_proto::hrana::HranaError;
 use azlin_proto::keys::{ed, BoxKey};
-use azlin_proto::master::{self, AccessKeyFields, Pin, Trust};
+use azlin_proto::master::{self, AccessKeyFields, GenerationRow, Pin, Trust};
+use azlin_proto::rowsig::{self, Sticky};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -127,6 +128,33 @@ impl Default for TrustConfig {
 /// The pinned file's name, next to `control-cache.json` on the first data disk.
 pub const PINS_FILE: &str = "master-trust.json";
 
+/// What the node remembers of the signed rows between polls (AZLINSEC17 fix 5: revocations, revoked
+/// keys and link blocks a Turso writer deleted later, the newest version of each row), next to
+/// `control-cache.json`.
+pub const STICKY_FILE: &str = "control-sticky.json";
+
+/// The bucket prefix of the test hooks' own CreateBucket rows (s3-tests): no generation signs
+/// them.
+pub const TEST_BUCKET_PREFIX: &str = "s3t-";
+
+fn load_sticky(p: &Path) -> Sticky {
+    let Ok(bytes) = std::fs::read(p) else {
+        return Sticky::default();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        log::warn!(target: "azlin::control_cache", "{}: unreadable ({e})", p.display());
+        Sticky::default()
+    })
+}
+
+fn save_sticky(p: &Path, sticky: &Sticky) {
+    let tmp = p.with_extension("json.tmp");
+    let bytes = serde_json::to_vec(sticky).expect("sticky serializes");
+    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, p)) {
+        log::warn!(target: "azlin::control_cache", "{}: {e}", p.display());
+    }
+}
+
 /// The pinned file: the generations trusted on first use and after (only without anchors).
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PinsFile {
@@ -191,6 +219,9 @@ pub struct Control {
     trust_cfg: RwLock<TrustConfig>,
     /// Refusals logged already (each once, not on every poll).
     logged: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// What the node remembers of signed rows between polls ([`STICKY_FILE`]).
+    sticky: RwLock<Sticky>,
+    sticky_path: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -201,6 +232,9 @@ pub enum ControlError {
     NotRegistered(i64),
     #[error("cache: {0}")]
     Cache(String),
+    /// A row the node will not act on (AZLINSEC17 fix 5), e.g. its own `nodes` row unsigned.
+    #[error("refused: {0}")]
+    Refused(String),
 }
 
 impl Control {
@@ -222,6 +256,8 @@ impl Control {
             trust: master::evaluate(&[], &[], &[]),
             overlap: master::DEFAULT_OVERLAP_SECS,
         };
+        let sticky_path = cache_path.as_ref().map(|p| p.with_file_name(STICKY_FILE));
+        let sticky = sticky_path.as_deref().map(load_sticky).unwrap_or_default();
         Control {
             node_id,
             client,
@@ -235,6 +271,8 @@ impl Control {
             last_forced: tokio::sync::Mutex::new(None),
             trust_cfg: RwLock::new(TrustConfig::default()),
             logged: std::sync::Mutex::new(Default::default()),
+            sticky: RwLock::new(sticky),
+            sticky_path,
         }
     }
 
@@ -393,8 +431,54 @@ impl Control {
         }
     }
 
+    /// The trust a snapshot's `master_generations` gives (§4.9): the anchors, else the pinned
+    /// file, else trust on first use; with the configuration and the pins it started from.
+    fn trust_of(&self, gens: &[GenerationRow]) -> (Trust, TrustConfig, Vec<Pin>) {
+        let cfg = self.trust_cfg.read().expect("lock").clone();
+        let pins = match (&cfg.pins_path, cfg.anchors.is_empty()) {
+            (Some(p), true) => load_pins(p),
+            _ => Vec::new(),
+        };
+        let trust = master::evaluate(&cfg.anchors, &pins, gens);
+        (trust, cfg, pins)
+    }
+
     /// Unseals what this node can and swaps the state in.
     fn install(&self, snap: ControlSnapshot) {
+        // the token-master generations (§4.9): anchors, else the pinned file, then the vouch chain
+        let (trust, cfg, pins) = self.trust_of(&snap.master_generations);
+        if let (Some(p), true) = (&cfg.pins_path, cfg.anchors.is_empty()) {
+            if !trust.is_legacy() && trust.trusted != pins {
+                save_pins(p, &trust.trusted);
+                let gens: Vec<u32> = trust.trusted.iter().map(|p| p.gen).collect();
+                log::warn!(target: "azlin::master_trust", "token-master generations {gens:?} pinned ({:?})", trust.mode);
+            }
+        }
+        for r in &trust.refused {
+            self.log_once(format!("generation {} refused: {}", r.gen, r.why));
+        }
+        let t = now();
+        // AZLINSEC17 fix 5: only signed rows grant; take-aways count anyway, the signed ones are
+        // remembered; an older signed version is a replay
+        let before = self.sticky.read().expect("lock").clone();
+        let hooks = super::s3::auth::test_hooks();
+        let unsigned_bucket = |name: &str| hooks && name.starts_with(TEST_BUCKET_PREFIX);
+        let policy = rowsig::Policy {
+            now: t,
+            overlap: cfg.overlap,
+            unsigned_bucket: &unsigned_bucket,
+        };
+        let verified = rowsig::verify_snapshot(snap, &trust, &before, &policy);
+        for why in &verified.refused {
+            self.log_once(format!("row refused: {why}"));
+        }
+        if verified.sticky != before {
+            if let Some(p) = &self.sticky_path {
+                save_sticky(p, &verified.sticky);
+            }
+            *self.sticky.write().expect("lock") = verified.sticky;
+        }
+        let snap = verified.snap;
         let my_node = snap.node(self.node_id).cloned();
         let block_key = snap.block_key_sealed.as_deref().and_then(|s| {
             match self.box_secret.unseal_b64(s) {
@@ -409,24 +493,6 @@ impl Control {
                 }
             }
         });
-        // the token-master generations (§4.9): anchors, else the pinned file, then the vouch chain
-        let cfg = self.trust_cfg.read().expect("lock").clone();
-        let pins = match (&cfg.pins_path, cfg.anchors.is_empty()) {
-            (Some(p), true) => load_pins(p),
-            _ => Vec::new(),
-        };
-        let trust = master::evaluate(&cfg.anchors, &pins, &snap.master_generations);
-        if let (Some(p), true) = (&cfg.pins_path, cfg.anchors.is_empty()) {
-            if !trust.is_legacy() && trust.trusted != pins {
-                save_pins(p, &trust.trusted);
-                let gens: Vec<u32> = trust.trusted.iter().map(|p| p.gen).collect();
-                log::warn!(target: "azlin::master_trust", "token-master generations {gens:?} pinned ({:?})", trust.mode);
-            }
-        }
-        for r in &trust.refused {
-            self.log_once(format!("generation {} refused: {}", r.gen, r.why));
-        }
-        let t = now();
         let mut epoch_secrets = Vec::new();
         let mut access_keys = HashMap::new();
         if let Some(bk) = &block_key {
@@ -517,13 +583,28 @@ impl Control {
 
     pub async fn poll_once(&self) -> Result<(), ControlError> {
         let Some(c) = &self.client else { return Ok(()) };
+        // the token-master generations first: they decide whether this node's own row counts. A
+        // database without the table (before `schema apply`) or a failed read keeps what the last
+        // poll saw instead of failing the whole poll
+        let gens = c
+            .query("select * from master_generations order by gen", vec![])
+            .await;
+        let mut gens: Vec<GenerationRow> = match gens {
+            Ok(rows) => rows.iter().map(rows::row_generation).collect(),
+            Err(e) => {
+                log::debug!("control: master_generations: {e}");
+                self.get().snap.master_generations.clone()
+            }
+        };
         let me = c
             .query("select * from nodes where id = ?", args![self.node_id])
             .await?;
         let me = me
             .first()
             .ok_or(ControlError::NotRegistered(self.node_id))?;
-        let block_id = me.i64("block_id");
+        // AZLINSEC17 fix 5: a row no trusted generation signed never moves this node to another
+        // block (it would load that block's rows and hand its own Raft group their membership)
+        let block_id = self.own_block(&gens, row_node(me), rows::row_sig(me))?;
         let t = now();
         let results = c
             .execute_many(&[
@@ -537,12 +618,13 @@ impl Control {
                     "select access_keys.* from access_keys join buckets on buckets.name = access_keys.bucket where buckets.block_id = ? and access_keys.expires_at > ?",
                     args![block_id, t],
                 ),
+                // the lifted ones of the last 30 days too: a signed lift ends a remembered block
                 azlin_proto::hrana::Stmt::new(
-                    "select link_blocks.* from link_blocks join buckets on buckets.name = link_blocks.bucket where buckets.block_id = ? and link_blocks.lifted_at is null",
-                    args![block_id],
+                    "select link_blocks.* from link_blocks join buckets on buckets.name = link_blocks.bucket where buckets.block_id = ? and (link_blocks.lifted_at is null or link_blocks.lifted_at > ?)",
+                    args![block_id, t - 30 * 86_400],
                 ),
                 azlin_proto::hrana::Stmt::new("select * from tls_certs where block_id = ?", args![block_id]),
-                azlin_proto::hrana::Stmt::new("select key, value from node_config", args![]),
+                azlin_proto::hrana::Stmt::new("select * from node_config", args![]),
                 // buckets that moved away but whose old copy is still here (bucket move, §7.10)
                 azlin_proto::hrana::Stmt::new(
                     "select buckets.* from buckets join node_config on node_config.key = 'bucket_move:' || buckets.name where node_config.value like ? and buckets.block_id != ?",
@@ -550,10 +632,46 @@ impl Control {
                 ),
             ])
             .await?;
+        // the generations once more, read after the rows: a row re-signed by a new generation right
+        // after its activation is never judged by a list from before that activation
+        let again = c
+            .query("select * from master_generations order by gen", vec![])
+            .await;
+        if let Ok(rows) = again {
+            gens = rows.iter().map(rows::row_generation).collect();
+        }
         let mut snap = ControlSnapshot {
             fetched_at: t,
             ..Default::default()
         };
+        let sigs = &mut snap.sigs;
+        if let Some(r) = results[0].first() {
+            sigs.insert(rowsig::block_key(r.i64("id")), rows::row_sig(r));
+        }
+        for r in results[1].iter() {
+            sigs.insert(rowsig::node_key(r.i64("id")), rows::row_sig(r));
+        }
+        let moved = results.get(10).into_iter().flat_map(|x| x.iter());
+        for r in results[4].iter().chain(moved) {
+            sigs.insert(rowsig::bucket_key(&r.str("name")), rows::row_sig(r));
+        }
+        for r in results[5].iter() {
+            let key = rowsig::revocation_key(&rows::row_revocation(r));
+            sigs.insert(key, rows::row_sig(r));
+        }
+        for r in results[6].iter() {
+            let row_sig = rowsig::RowSig {
+                sig: r.opt_str("revoked_sig"),
+                version: 0,
+            };
+            sigs.insert(rowsig::key_revocation_key(&r.str("id")), row_sig);
+        }
+        for r in results[7].iter() {
+            sigs.insert(rowsig::link_block_key(r.i64("id")), rows::row_sig(r));
+        }
+        for r in results[9].iter() {
+            sigs.insert(rowsig::config_key(&r.str("key")), rows::row_sig(r));
+        }
         snap.block = results[0].first().map(row_block);
         snap.nodes = results[1].iter().map(row_node).collect();
         snap.block_key_sealed = results[2].first().map(|r| r.str("sealed_key"));
@@ -575,15 +693,7 @@ impl Control {
                 snap.buckets.push(b);
             }
         }
-        snap.revocations = results[5]
-            .iter()
-            .map(|r| Revocation {
-                drive: r.str("drive"),
-                member: r.opt_str("member"),
-                not_before: r.i64("not_before"),
-                created_at: r.i64("created_at"),
-            })
-            .collect();
+        snap.revocations = results[5].iter().map(rows::row_revocation).collect();
         snap.access_keys = results[6]
             .iter()
             .map(|r| AccessKey {
@@ -597,19 +707,7 @@ impl Control {
                 sig: r.opt_str("sig"),
             })
             .collect();
-        snap.link_blocks = results[7]
-            .iter()
-            .map(|r| LinkBlock {
-                id: r.i64("id"),
-                bucket: r.str("bucket"),
-                link_id: r.opt_str("link_id"),
-                object_key: r.opt_str("object_key"),
-                reason: r.str("reason"),
-                report_id: r.opt_i64("report_id"),
-                created_at: r.i64("created_at"),
-                lifted_at: r.opt_i64("lifted_at"),
-            })
-            .collect();
+        snap.link_blocks = results[7].iter().map(rows::row_link_block).collect();
         snap.tls_cert = results[8].first().map(|r| TlsCert {
             block_id: r.i64("block_id"),
             cert_pem: r.str("cert_pem"),
@@ -620,21 +718,35 @@ impl Control {
             .iter()
             .map(|r| (r.str("key"), r.str("value")))
             .collect();
-        // the token-master generations on their own: a database without the table (before `schema
-        // apply`) or a failed read keeps what the last poll saw instead of failing the whole poll
-        let gens = c
-            .query("select * from master_generations order by gen", vec![])
-            .await;
-        snap.master_generations = match gens {
-            Ok(rows) => rows.iter().map(rows::row_generation).collect(),
-            Err(e) => {
-                log::debug!("control: master_generations: {e}");
-                self.get().snap.master_generations.clone()
-            }
-        };
+        snap.master_generations = gens;
         self.save_cache(&snap);
         self.install(snap);
         Ok(())
+    }
+
+    /// The block this node's own `nodes` row names, if a trusted generation signed it (any row
+    /// while no generation is known); else the block it was in, or a refusal before it ever was in
+    /// one.
+    fn own_block(
+        &self,
+        gens: &[GenerationRow],
+        mine: Node,
+        sig: rowsig::RowSig,
+    ) -> Result<i64, ControlError> {
+        let (trust, cfg, _) = self.trust_of(gens);
+        let msg = rowsig::node_msg(&mine, sig.version);
+        let checked = trust.check_row(&msg, sig.sig.as_deref(), now(), cfg.overlap);
+        let Err(why) = checked else {
+            return Ok(mine.block_id);
+        };
+        match self.get().my_node.as_ref() {
+            Some(n) => {
+                let block = n.block_id;
+                self.log_once(format!("own nodes row refused ({why}): staying in block {block}"));
+                Ok(block)
+            }
+            None => Err(ControlError::Refused(format!("own nodes row: {why}"))),
+        }
     }
 }
 

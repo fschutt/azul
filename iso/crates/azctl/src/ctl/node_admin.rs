@@ -149,7 +149,7 @@ pub fn copy_set(node: &str, key: &str, value: toml::Value) -> anyhow::Result<()>
 /// Whether the node takes `token` (`/admin/status` answers 200 with it); none when it does not
 /// answer either way.
 async fn takes(ops: &Ops, n: &Node, token: &str) -> Option<bool> {
-    let url = format!("{}/admin/status", ops.admin_url(n));
+    let url = format!("{}/admin/status", ops.checked_admin_url(n).await.ok()?);
     let r = ops
         .http
         .get(url)
@@ -300,7 +300,8 @@ async fn rotate_one(ops: &Ops, env: &str, n: &Node) -> anyhow::Result<bool> {
     let new = new_token();
     set_pending(env, name, Some(&new))?;
     let hash = azinit::util::sha256_hex(new.as_bytes());
-    let url = format!("{}/admin/admin-token", ops.admin_url(n));
+    let base = ops.checked_admin_url(n).await.map_err(|e| anyhow::anyhow!(e))?;
+    let url = format!("{base}/admin/admin-token");
     let answer = ops
         .http
         .post(url)
@@ -378,6 +379,10 @@ pub async fn anchor(
         let copies = "update the copies in ~/.config/azlin/nodes/ (node move writes them back)";
         a.steps.push(copies.into());
     }
+    let first = format!(
+        "every row the nodes act on (blocks, nodes, buckets, node_config, revocations, revoked keys, link blocks, queued restores) signed by generation {gen}"
+    );
+    a.steps.insert(0, first);
     a.warnings.push(format!(
         "an anchored node drops every generation older than {gen} at once: credentials still minted with one stop working there"
     ));
@@ -387,6 +392,13 @@ pub async fn anchor(
     }
     let question = format!("anchor {names} to generation {gen}?");
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    // the rows the nodes act on, signed by this generation first (AZLINSEC17 fix 5): an anchored
+    // node refuses a row that grants and is not signed; Turso's newest generation must be this one
+    if let Some(note) = ops.ctl.ensure_generations(&master).await? {
+        say!("{note}");
+    }
+    let signed = ops.ctl.resign().await?;
+    say!("{} rows signed by generation {gen}", signed.total());
     let anchor = master.anchor();
     let mut results = Vec::new();
     for n in &nodes {
@@ -395,7 +407,7 @@ pub async fn anchor(
         let row = json!({"node": n.name, "anchored": error.is_none(), "error": error});
         results.push(row);
     }
-    a.finish(json!({ "nodes": results }));
+    a.finish(json!({ "nodes": results, "rows_signed": signed.total() }));
     Ok(a)
 }
 
@@ -403,7 +415,8 @@ async fn anchor_one(ops: &Ops, env: &str, n: &Node, anchor: &str) -> anyhow::Res
     let token = ops
         .admin_token(n)
         .ok_or_else(|| anyhow::anyhow!("no admin token for {} on this machine", n.name))?;
-    let url = format!("{}/admin/master-keys", ops.admin_url(n));
+    let base = ops.checked_admin_url(n).await.map_err(|e| anyhow::anyhow!(e))?;
+    let url = format!("{base}/admin/master-keys");
     let r = ops
         .http
         .post(url)
