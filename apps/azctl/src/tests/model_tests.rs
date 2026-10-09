@@ -589,7 +589,7 @@ fn every_error_kind_has_a_hint() {
     ] {
         assert!(!hint(kind).is_empty(), "{kind}");
     }
-    assert!(hint("no_environment").contains("dev up --processes"));
+    assert!(hint("no_environment").contains("Start"), "the light's button, not a command");
     assert_eq!(hint("a kind from a newer azctl"), hint("failed"));
 }
 

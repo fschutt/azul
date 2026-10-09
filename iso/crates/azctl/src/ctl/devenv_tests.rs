@@ -446,7 +446,7 @@ fn use_local_plans_the_before_and_after_and_keeps_a_copy_of_the_file() {
     let path = Path::new("/Users/ann/.azlin/config.json");
     let config = object(json!({"mode": "dark", "endpoints": {"profile": "production"}}));
     let d = env();
-    let (a, after, changed) = use_local_plan(path, &config, true, &d, true);
+    let (a, after, changed) = use_local_plan(path, &config, true, false, &d, true);
     assert!(changed);
     assert_eq!(a.action, "dev use-local");
     assert!(a.dry_run && !a.destructive);
@@ -465,10 +465,10 @@ fn use_local_plans_the_before_and_after_and_keeps_a_copy_of_the_file() {
         a.warnings
     );
     let fresh = object(json!({}));
-    let (b, _, _) = use_local_plan(path, &fresh, false, &d, true);
+    let (b, _, _) = use_local_plan(path, &fresh, false, false, &d, true);
     assert!(b.steps[0].contains("no config file"), "{:?}", b.steps);
     let done = with_section(&config, Some(after));
-    let (c, _, again) = use_local_plan(path, &done, true, &d, true);
+    let (c, _, again) = use_local_plan(path, &done, true, false, &d, true);
     assert!(!again, "already local: nothing to change");
     assert!(c.steps.is_empty());
 }
@@ -529,4 +529,22 @@ fn azdrive_comes_from_the_azul_checkouts_release_build_with_its_own_data_folder(
     );
     assert!(steps.contains("/tmp/dev/apps-data"), "{steps}");
     assert_eq!(a.details["variables"][0]["name"], "AZLIN_PROFILE");
+}
+
+#[test]
+fn a_second_use_local_keeps_the_copy_from_before_the_first() {
+    let path = Path::new("/Users/ann/.azlin/config.json");
+    let mut d = env();
+    let config = object(json!({"endpoints": {"profile": "local", "token": d.token_url}}));
+    // the environment came back with a relay: the section changes, the copy must not
+    d.iroh_relay = Some("http://127.0.0.1:3340".into());
+    let (a, after, changed) = use_local_plan(path, &config, true, true, &d, true);
+    assert!(changed);
+    assert_eq!(after["relay"], "http://127.0.0.1:3340");
+    assert!(
+        a.steps[0].starts_with("keep the copy"),
+        "the copy from before the local environment stays: {:?}",
+        a.steps
+    );
+    assert!(!a.steps[0].contains("keep a copy of"), "{:?}", a.steps);
 }
