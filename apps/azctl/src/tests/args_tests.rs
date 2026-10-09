@@ -51,6 +51,7 @@ fn the_flag_wins_then_azctl_bin_then_path_then_the_repository_build() {
     let all = LookupInputs {
         flag: Some(Path::new("/opt/azctl")),
         env_var: Some("/env/azctl"),
+        setting: None,
         path_var: Some(path_var.as_os_str()),
         exe: Some(exe),
         cwd: Some(Path::new("/home/me")),
@@ -87,6 +88,7 @@ fn the_flag_wins_then_azctl_bin_then_path_then_the_repository_build() {
         &LookupInputs {
             flag: None,
             env_var: None,
+            setting: None,
             path_var: None,
             exe: Some(Path::new("/elsewhere/AzCtl")),
             cwd: Some(Path::new("/tmp")),
@@ -138,4 +140,38 @@ fn a_run_that_names_no_environment_starts_on_dev() {
         initial_env(Some(String::from("live")), Some(String::from("trial"))),
         (Some(String::from("live")), EnvSource::Flag)
     );
+}
+
+#[test]
+fn a_path_set_on_the_settings_page_then_one_next_to_azctl_come_before_path() {
+    let beside = Path::new("/Applications/AzCtl.app/Contents/MacOS").join(AZCTL_NAME);
+    let set = p("/opt/tools/azctl");
+    let on_path = Path::new("/usr/local/bin").join(AZCTL_NAME);
+    let disk = files(vec![beside.clone(), set.clone(), on_path.clone()]);
+    let path_var = OsString::from("/usr/local/bin");
+    let inputs = LookupInputs {
+        setting: Some(set.as_path()),
+        path_var: Some(path_var.as_os_str()),
+        exe: Some(Path::new("/Applications/AzCtl.app/Contents/MacOS/AzCtl")),
+        ..LookupInputs::default()
+    };
+    let l = find_azctl(&inputs, &disk);
+    assert_eq!((l.path, l.rule), (Some(set.clone()), Rule::Setting));
+    let l = find_azctl(&LookupInputs { setting: None, ..inputs }, &disk);
+    assert_eq!((l.path, l.rule), (Some(beside.clone()), Rule::Beside));
+    let gone = p("/opt/old/azctl");
+    let l = find_azctl(&LookupInputs { setting: Some(gone.as_path()), ..inputs }, &disk);
+    assert_eq!(l.rule, Rule::Beside, "a setting whose file is gone is skipped");
+    assert!(l.tried.contains(&gone), "and said where it looked: {:?}", l.tried);
+    let only_path = files(vec![on_path.clone()]);
+    let l = find_azctl(&LookupInputs { setting: None, ..inputs }, &only_path);
+    assert_eq!((l.path, l.rule), (Some(on_path), Rule::Path));
+    assert!(l.tried.contains(&beside), "beside AzCtl was tried first");
+}
+
+#[test]
+fn the_words_for_a_missing_azctl_name_no_shell_command() {
+    let words = Rule::None.describe();
+    assert!(words.contains("Settings page"), "{words}");
+    assert!(!words.contains('`') && !words.contains("cargo") && !words.contains("AZCTL_BIN="));
 }
