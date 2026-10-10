@@ -45,10 +45,14 @@ impl Issuer {
     }
 }
 
-/// The issuer for a tier, created on first use and persisted in the config (native) / returned for the
-/// Worker secret.
-fn issuer_for<H: HttpPost>(svc: &Service<H>, tier: &str) -> Result<(String, String), Response> {
-    let key = format!("{tier}/{}", svc.config().year);
+/// The issuer for a tier and year, created on first use and persisted in the config (native) /
+/// returned for the Worker secret.
+fn issuer_for<H: HttpPost>(
+    svc: &Service<H>,
+    tier: &str,
+    year: i64,
+) -> Result<(String, String), Response> {
+    let key = format!("{tier}/{year}");
     {
         let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(i) = st.issuer_keys.get(&key) {
@@ -80,11 +84,12 @@ fn issuer_for<H: HttpPost>(svc: &Service<H>, tier: &str) -> Result<(String, Stri
 }
 
 /// `GET /v1/tokens/keys`: the public keys per tier and year (for AzDrive to verify what it finalizes).
-pub async fn keys<H: HttpPost>(svc: &Service<H>) -> ApiResult {
+pub async fn keys<H: HttpPost>(svc: &Service<H>, now: i64) -> ApiResult {
     let mut out = Vec::new();
+    // the clock's year (AZLINSEC17 F31)
+    let year = svc.config().issuer_year(now);
     for t in tiers::TIERS.iter() {
-        let (key, pem) = issuer_for(svc, t.id)?;
-        let year = svc.config().year;
+        let (key, pem) = issuer_for(svc, t.id, year)?;
         svc.db
             .execute(
                 "insert or replace into issuer_keys(tier, year, pubkey_pem) values(?,?,?)",
@@ -99,7 +104,7 @@ pub async fn keys<H: HttpPost>(svc: &Service<H>) -> ApiResult {
 
 /// `POST /v1/tokens/issue {"checkout_id", "blinded": ["<base64>", ...]}`: one blind signature per paid
 /// month, issued once (`tokens_issued`), without waiting for the debit to settle.
-pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, _now: i64) -> ApiResult {
+pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
     let body = req.json();
     let checkout = body
         .get("checkout_id")
@@ -121,10 +126,19 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, _now: i64) -> A
             "1 to 24 blinded messages",
         ));
     }
+    // the issue key from the sealed signup (AZLINSEC17 F24): the checkout id alone, which the
+    // payment provider knows, issues nothing
+    let issue_key = body
+        .get("issue_key")
+        .and_then(|k| k.as_str())
+        .ok_or_else(|| {
+            let why = "issue_key required: period_tokens.issue_key of the sealed signup";
+            Response::error(400, "issue_key_required", why)
+        })?;
     let r = svc
         .db
         .query(
-            "select status, tier, months, tokens_issued, mandate_ref from checkouts where id = ?",
+            "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash from checkouts where id = ?",
             args![checkout],
         )
         .await
@@ -139,17 +153,14 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, _now: i64) -> A
             "the checkout is not approved",
         ));
     }
+    let kept = row.opt_str("issue_key_hash");
+    if !crate::payments::issue_key_ok(kept.as_deref(), Some(issue_key)) {
+        let why = "not this checkout's issue key";
+        return Err(Response::error(403, "issue_key_wrong", why));
+    }
     // §18.2: after a repeated reversal no more tokens go to that mandate (`payments stop-mandate`)
     if let Some(mandate) = row.opt_str("mandate_ref") {
-        let stopped = svc
-            .db
-            .query(
-                "select 1 as stopped from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and pe.action = ? limit 1",
-                args![mandate, crate::payments::STOP_MANDATE],
-            )
-            .await
-            .map_err(db_err)?;
-        if !stopped.is_empty() {
+        if crate::payments::mandate_stopped(svc, &mandate).await? {
             return Err(Response::error(
                 409,
                 "mandate_stopped",
@@ -167,7 +178,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, _now: i64) -> A
         ));
     }
     let tier = row.str("tier");
-    let (key_id, public) = issuer_for(svc, &tier)?;
+    let (key_id, public) = issuer_for(svc, &tier, svc.config().issuer_year(now))?;
     let sigs: Vec<String> = {
         let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
         let issuer = st
@@ -240,7 +251,11 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
             "the token is for another tier",
         ));
     }
-    let cfg_year = svc.config().year;
+    // the issuing year, or the clock's when a Worker still issues with last year's keys (F31)
+    let cfg_year = svc
+        .config()
+        .issuer_year(now)
+        .max(azlin_proto::time::parts(now).0);
     if year < cfg_year - TOKEN_VALID_YEARS || year > cfg_year {
         return Err(Response::error(
             400,
@@ -295,7 +310,9 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
             "this token was already redeemed",
         ));
     }
-    let base = drive.period_until.unwrap_or(now).max(now);
+    // from a day's start (D37): a lapsed drive's new period says nothing finer than the day
+    let tomorrow = azlin_proto::time::day_start(now) + 86_400;
+    let base = drive.period_until.unwrap_or(0).max(tomorrow);
     let until = base + 30 * 86_400;
     svc.db
         .execute(
@@ -304,13 +321,7 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         )
         .await
         .map_err(db_err)?;
-    svc.db
-        .execute(
-            "update buckets set read_only = 0 where name = ?",
-            args![drive.bucket],
-        )
-        .await
-        .map_err(db_err)?;
+    drives::change_bucket(svc, &drive.bucket, |b| b.read_only = false).await?;
     Ok(Response::json(
         200,
         json!({"period_until": azlin_proto::time::rfc3339(until)}),
@@ -356,4 +367,77 @@ pub fn client_finalize(
         azlin_proto::b64(&sig.0),
         tok.blinding.msg_randomizer.map(|r| azlin_proto::b64(&r.0)),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{post, ready, scripted, Row};
+
+    const T: i64 = 1_791_255_600; // 2026-10-06
+
+    /// An approved 3-month checkout `ck_1` with its issue key, and what the database answers.
+    fn checkout(key_hash: &str) -> (&'static str, Vec<Row>) {
+        let row: Row = vec![
+            ("status", json!("approved")),
+            ("tier", json!("100GB")),
+            ("months", json!(3)),
+            ("tokens_issued", json!(0)),
+            ("mandate_ref", json!(null)),
+            ("issue_key_hash", json!(key_hash)),
+        ];
+        ("from checkouts where id", vec![row])
+    }
+
+    fn issue(key: &str, key_id: Option<&str>) -> Request {
+        let mut body = json!({"checkout_id": "ck_1", "issue_key": key, "blinded": ["AAAA"]});
+        if let Some(k) = key_id {
+            body["key_id"] = json!(k);
+        }
+        post("/v1/tokens/issue", &body.to_string())
+    }
+
+    fn counted(seen: &std::sync::Mutex<Vec<String>>) -> bool {
+        let seen = seen.lock().unwrap();
+        seen.iter().any(|s| s.contains("tokens_issued +"))
+    }
+
+    fn error_of(r: &Response) -> String {
+        let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
+        v["error"].as_str().unwrap_or("").to_string()
+    }
+
+    #[test]
+    fn a_token_issue_names_the_key_it_blinded_for_and_a_changed_key_signs_nothing() {
+        let (key, hash) = crate::payments::new_issue_key();
+        let (svc, seen) = scripted(vec![checkout(&hash)]);
+        let r = ready(svc.handle(issue(&key, None), T));
+        assert_eq!((r.status, error_of(&r).as_str()), (400, "key_id_required"));
+        // the client fetched 2025's key, the year turned, the server holds only 2026's
+        let r = ready(svc.handle(issue(&key, Some("100GB/2025")), T));
+        let answer = String::from_utf8_lossy(&r.body).to_string();
+        let got = (r.status, error_of(&r));
+        assert_eq!(got, (409, "key_changed".to_string()), "{answer}");
+        assert!(answer.contains("100GB/2026"), "names the key now: {answer}");
+        assert!(!counted(&seen), "nothing is counted as issued");
+    }
+
+    #[test]
+    fn a_token_issue_asked_again_gets_the_same_answer() {
+        let (key, hash) = crate::payments::new_issue_key();
+        let earlier: Row = vec![
+            ("key_id", json!("100GB/2026")),
+            ("signatures", json!("[\"c2ln\"]")),
+        ];
+        let (svc, seen) = scripted(vec![
+            checkout(&hash),
+            ("from token_issues where", vec![earlier]),
+        ]);
+        let r = ready(svc.handle(issue(&key, Some("100GB/2026")), T));
+        let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
+        assert_eq!(r.status, 200, "{v}");
+        assert_eq!(v["blind_signatures"], json!(["c2ln"]), "{v}");
+        assert_eq!(v["key_id"], "100GB/2026");
+        assert!(!counted(&seen), "a repeated request counts nothing again");
+    }
 }

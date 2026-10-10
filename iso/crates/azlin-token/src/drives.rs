@@ -1217,6 +1217,83 @@ mod tests {
     use super::*;
     use crate::tests::{post, ready, scripted, Row};
 
+    /// Drive `d_x` with token family `f_x` at its third token: `current` its token now, `previous`
+    /// the one it rotated from, `older` the one before; MAC'd as the server does.
+    fn family_rows(current: &str, previous: &str, older: &str) -> Vec<(&'static str, Vec<Row>)> {
+        let master = MasterKey::new(0, [7; 32]);
+        let f = FamilyRow {
+            family: "f_x".into(),
+            drive: "d_x".into(),
+            member: "owner".into(),
+            current_hash: token_hash(current),
+            generation: 2,
+            used_hashes: format!("{},{}", token_hash(older), token_hash(previous)),
+            created_at: 1_791_000_000,
+            last_used_at: Some(1_791_200_000),
+            revoked_at: None,
+        };
+        let mac = rowsig::row_mac(&master, &rowsig::family_msg(&f));
+        let family: Row = vec![
+            ("family", json!(f.family)),
+            ("drive", json!(f.drive)),
+            ("member", json!(f.member)),
+            ("current_hash", json!(f.current_hash)),
+            ("generation", json!(f.generation)),
+            ("used_hashes", json!(f.used_hashes)),
+            ("created_at", json!(f.created_at)),
+            ("last_used_at", json!(f.last_used_at)),
+            ("revoked_at", json!(null)),
+            ("mac", json!(mac)),
+        ];
+        let drive: Row = vec![
+            ("id", json!("d_x")),
+            ("bucket", json!("d-x")),
+            ("block_id", json!(1)),
+            ("tier", json!("100GB")),
+            ("quota_bytes", json!(1)),
+            ("status", json!("active")),
+        ];
+        vec![
+            ("from drives d", vec![drive]),
+            ("from drive_tokens where family", vec![family]),
+        ]
+    }
+
+    fn with_token(method: &str, path: &str, token: &str) -> Request {
+        Request {
+            method: method.into(),
+            headers: vec![("authorization".into(), format!("Bearer {token}"))],
+            ..post(path, "")
+        }
+    }
+
+    fn revoked(seen: &std::sync::Mutex<Vec<String>>) -> bool {
+        let seen = seen.lock().unwrap();
+        seen.iter().any(|s| s.contains("revoked_reason"))
+    }
+
+    #[test]
+    fn the_token_a_family_just_rotated_from_still_reads_the_drive_but_never_refreshes_it() {
+        let (current, previous, older) = ("dt_f_x.2.c", "dt_f_x.1.b", "dt_f_x.0.a");
+        let t = 1_791_255_600;
+        // a read (the drive's info) with the token a concurrent refresh just replaced
+        let (svc, seen) = scripted(family_rows(current, previous, older));
+        let r = ready(svc.handle(with_token("GET", "/v1/drives/d_x", previous), t));
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        assert!(!revoked(&seen), "the previous token on a read");
+        // the refresh keeps its reuse detection: the previous token there is a leak
+        let (svc, seen) = scripted(family_rows(current, previous, older));
+        let refresh = with_token("POST", "/v1/drives/d_x/credentials", previous);
+        let r = ready(svc.handle(refresh, t));
+        assert_eq!(r.status, 401, "{}", String::from_utf8_lossy(&r.body));
+        assert!(revoked(&seen), "the refresh still revokes the family");
+        // and a token older than the previous one is a reuse on a read too
+        let (svc, seen) = scripted(family_rows(current, previous, older));
+        let r = ready(svc.handle(with_token("GET", "/v1/drives/d_x", older), t));
+        assert_eq!(r.status, 401, "{}", String::from_utf8_lossy(&r.body));
+        assert!(revoked(&seen), "an older token revokes the family");
+    }
+
     #[test]
     fn a_recovery_lockdown_request_counts_once() {
         let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
