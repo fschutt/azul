@@ -9,3 +9,13 @@ cargo +nightly fuzz run needle -- -max_total_time=1800
 
 The nightly workflow (`iso-nightly.yml`) runs every target for 30 minutes and uploads any crash as an
 artifact; a crash input becomes a unit test in the crate that owns the parser.
+
+The S3 front's targets link `azinit` with its `fuzzing` feature (`s3d::s3::stub`: the real s3s front with
+`s3_config()` before a stub store and AWS's example key, no node):
+
+| target | what |
+|---|---|
+| `s3_front` | any request (half of them signed with the stub key) through the router, path and key validation, SigV4 / presign checks, the POST form parser and the XML bodies |
+| `s3_dto_xml` | s3s's `Delete` and `CompletedMultipartUpload` deserializers, and the handlers' batch caps |
+| `s3_range` | `Range` parse / check, `read_range`, `content_range`, `datapath::chunks_for_range` |
+| `s3_rules` | the prefix scope, the presigned-link test of the ban, the digest check, the quota sum, the per-client connection key |

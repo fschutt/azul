@@ -47,8 +47,8 @@ impl DiskWriter {
                     Err(_) => return,
                 };
                 let started = Instant::now();
+                let mut bytes = first.data.len();
                 let mut batch = vec![first];
-                let mut bytes = batch[0].data.len();
                 while bytes < COMMIT_BYTES {
                     let left = COMMIT_WINDOW.saturating_sub(started.elapsed());
                     match rx.recv_timeout(left) {

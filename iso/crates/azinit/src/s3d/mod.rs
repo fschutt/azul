@@ -75,6 +75,9 @@ pub enum NodeError {
     PieceMissing,
     #[error("piece corrupt")]
     PieceCorrupt,
+    /// A request body sent nothing for [`s3::BODY_IDLE_SECS`].
+    #[error("the request body stopped")]
+    BodyTimeout,
 }
 
 pub struct Node {
@@ -1120,6 +1123,8 @@ impl s3s::route::S3Route for HealthRoute {
 
 fn s3_service(node: &Arc<Node>) -> s3s::service::S3Service {
     let mut b = s3s::service::S3ServiceBuilder::new(s3::AzlinS3 { node: node.clone() });
+    let config = s3s::config::StaticConfigProvider::new(Arc::new(s3::s3_config()));
+    b.set_config(Arc::new(config));
     b.set_auth(s3::auth::Auth { node: node.clone() });
     b.set_access(s3::auth::Auth { node: node.clone() });
     b.set_route(HealthRoute { node: node.clone() });
@@ -1196,6 +1201,8 @@ async fn s3_serve_iroh(node: Arc<Node>) {
                 tokio::spawn(async move {
                     let io = hyper_util::rt::TokioIo::new(tokio::io::join(recv, send));
                     if let Err(e) = hyper::server::conn::http1::Builder::new()
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(Duration::from_secs(HEADER_READ_SECS))
                         .serve_connection(io, service)
                         .await
                     {
@@ -1238,16 +1245,48 @@ enum S3Port {
 /// How long a TLS handshake may take before the connection is dropped.
 const TLS_HANDSHAKE_SECS: u64 = 10;
 
+/// How long a client may take to send a request's head (slowloris).
+pub(crate) const HEADER_READ_SECS: u64 = 30;
+
+/// HTTP/2 pings an idle connection this often and drops it when a ping goes unanswered this long.
+const H2_PING_SECS: u64 = 30;
+const H2_PING_TIMEOUT_SECS: u64 = 20;
+/// Concurrent requests on one HTTP/2 connection (hyper's default is 200).
+const H2_MAX_STREAMS: u32 = 64;
+
+/// The HTTP server of every S3 connection; `head` is how long a request's head may take. hyper
+/// applies its timeouts only with a timer: without one the head could take forever.
+pub(crate) fn serve_builder(
+    head: Duration,
+) -> hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor> {
+    let mut b =
+        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    b.http1()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(head);
+    b.http2()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .keep_alive_interval(Duration::from_secs(H2_PING_SECS))
+        .keep_alive_timeout(Duration::from_secs(H2_PING_TIMEOUT_SECS))
+        .max_concurrent_streams(H2_MAX_STREAMS);
+    b
+}
+
 async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Port) {
     let service = s3_service(&node);
     loop {
-        let (stream, _peer) = match listener.accept().await {
+        let (stream, peer) = match listener.accept().await {
             Ok(x) => x,
             Err(e) => {
                 log::warn!("s3 accept: {e}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             }
+        };
+        let Some(slot) = s3::limits::CONNECTIONS.try_open(peer.ip()) else {
+            s3::limits::refused_connection(peer.ip());
+            drop(stream);
+            continue;
         };
         if matches!(port, S3Port::Fallback)
             && !tls::plain_allowed(&node.cfg.tls, node.tls.loaded().is_some())
@@ -1263,8 +1302,8 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Po
         let open = OpenConnection::new(&node);
         tokio::spawn(async move {
             let _open = open;
-            let conn =
-                hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+            let _slot = slot;
+            let conn = serve_builder(Duration::from_secs(HEADER_READ_SECS));
             let served = match acceptor {
                 None => {
                     let io = hyper_util::rt::TokioIo::new(stream);
