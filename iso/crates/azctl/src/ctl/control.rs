@@ -581,6 +581,8 @@ impl Ctl {
             dev,
             iroh: Default::default(),
             tls: Default::default(),
+            firewall: Default::default(),
+            vswitch: None,
         };
         Ok((node, toml))
     }

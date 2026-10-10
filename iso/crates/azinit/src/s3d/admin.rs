@@ -286,6 +286,8 @@ mod tests {
             dev: Default::default(),
             iroh: Default::default(),
             tls: Default::default(),
+            firewall: Default::default(),
+            vswitch: None,
         };
         let p = dir.join("node.toml");
         std::fs::write(&p, n.to_toml()).unwrap();
