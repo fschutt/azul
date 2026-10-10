@@ -18,7 +18,7 @@ use super::acme;
 use super::config::{secret_name, CtlConfig};
 use super::control::Ctl;
 use super::keychain;
-use super::out::{self, Action};
+use super::out::{self, Action, Progress};
 use super::providers::Api;
 use super::secrets;
 use azinit::util::now;
@@ -47,6 +47,51 @@ pub fn seal_rows(
             Ok(Stmt::new(INSERT, args![b.id, chain_pem, sealed, not_after]))
         })
         .collect()
+}
+
+/// One certificate's rows in one transaction (no block keeps the old one while another has the new
+/// one), tried three times.
+async fn store_rows(ctl: &Ctl, stmts: &[Stmt]) -> anyhow::Result<()> {
+    let mut last = None;
+    for attempt in 0..3u64 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(attempt)).await;
+        }
+        match ctl.client.transaction(stmts).await {
+            Ok(_) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(match last {
+        Some(e) => anyhow::Error::from(e),
+        None => anyhow::anyhow!("tls_certs: not written"),
+    })
+}
+
+/// An issued certificate Turso did not take, kept under `dir` (`<config>/certs`) for `cert
+/// import`: the chain and its key, both 0600; the paths.
+pub fn keep_issued(
+    dir: &Path,
+    domain: &str,
+    not_after: i64,
+    chain_pem: &str,
+    key_pem: &str,
+) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
+    let stem = format!("{domain}-{}", azlin_proto::time::ymd(not_after));
+    let cert = dir.join(format!("{stem}.pem"));
+    let key = dir.join(format!("{stem}.key.pem"));
+    super::config::write_private(&cert, chain_pem.as_bytes())?;
+    super::config::write_private(&key, key_pem.as_bytes())?;
+    Ok((cert, key))
+}
+
+/// The command that puts a kept certificate where an issued one goes.
+pub fn import_command(cert: &Path, key: &Path) -> String {
+    format!(
+        "azctl cert import --cert {} --key {} --yes",
+        cert.display(),
+        key.display()
+    )
 }
 
 /// What `cert status` shows for one block.
@@ -279,7 +324,7 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
                 not_after,
                 &to,
             )?;
-            ctl.client.execute_many(&stmts).await?;
+            store_rows(ctl, &stmts).await?;
             let detail = format!("{} -> {}", src.name, spread.join(", "));
             if let Some(w) = ctl.log_done("ctl", "cert-spread", Some(&detail)).await {
                 a.warnings.push(w);
@@ -365,8 +410,35 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
         &issued.key_pem,
         issued.not_after,
     )?;
-    ctl.client.execute_many(&stmts).await?;
     let until = azlin_proto::time::rfc3339(issued.not_after);
+    // the certificate exists now (at most 5 a week for the same names): it reaches Turso whole,
+    // or it is kept for `cert import`
+    if let Err(e) = store_rows(ctl, &stmts).await {
+        let mut p = Progress::new();
+        p.did(format!(
+            "Let's Encrypt issued the certificate for {} (valid until {until})",
+            names.join(", ")
+        ));
+        let dir = super::config::config_dir().join("certs");
+        match keep_issued(
+            &dir,
+            &domain,
+            issued.not_after,
+            &issued.chain_pem,
+            &issued.key_pem,
+        ) {
+            Ok((cert, key)) => {
+                p.did(format!(
+                    "kept it in {} and {} (0600): Turso did not take it; delete both once imported",
+                    cert.display(),
+                    key.display()
+                ));
+                p.next(import_command(&cert, &key));
+            }
+            Err(k) => p.did(format!("could not keep it either ({k:#}): it is lost")),
+        }
+        return Err(p.fail(e));
+    }
     let detail = format!("{}: until {until}", names.join(", "));
     if let Some(w) = ctl.log_done("ctl", "cert-issue", Some(&detail)).await {
         a.warnings.push(w);
@@ -435,7 +507,7 @@ pub async fn import(
         return Ok(a);
     }
     let stmts = seal_rows(&blocks, &chain_pem, &key_pem, not_after)?;
-    ctl.client.execute_many(&stmts).await?;
+    store_rows(ctl, &stmts).await?;
     let detail = cert.display().to_string();
     if let Some(w) = ctl.log_done("ctl", "cert-import", Some(&detail)).await {
         a.warnings.push(w);
