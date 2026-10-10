@@ -54,7 +54,7 @@ pub fn mint_url(p: &TursoPlatform, days: u32) -> String {
 pub async fn mint<P: HttpPost>(http: &P, p: &TursoPlatform, days: u32) -> Result<String, String> {
     let url = mint_url(p, days);
     let (status, body) = http
-        .post_json(&url, Some(&p.api_token), b"{}".to_vec())
+        .post_json(&url, Some(p.api_token.as_str()), b"{}".to_vec())
         .await
         .map_err(|e| format!("Turso Platform API: {e}"))?;
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
