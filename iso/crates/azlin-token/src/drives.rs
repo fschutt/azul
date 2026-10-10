@@ -443,7 +443,7 @@ pub(crate) async fn verified_block<H: HttpPost>(
 /// of its own); empty, missing or not a domain: off.
 pub async fn failover_domain<H: HttpPost>(
     svc: &Service<H>,
-    enforcing: bool,
+    signers: Option<&[MasterKey]>,
 ) -> Result<Option<String>, Response> {
     let key = azlin_proto::control::FAILOVER_DOMAIN_KEY;
     let rows = match svc
@@ -472,15 +472,11 @@ pub async fn failover_domain<H: HttpPost>(
     if value.is_empty() || !azlin_proto::control::valid_domain(&value) {
         return Ok(None);
     }
-    if enforcing {
+    // once generations exist, only a row a generation that counts signed (RCONTROL17 RC3, RC22)
+    if let Some(masters) = signers {
         let sig = rows::row_sig(r);
         let msg = rowsig::config_msg(key, &r.str("value"), sig.version);
-        let held = svc.config().masters();
-        let signed = sig.sig.as_deref().is_some_and(|s| {
-            held.iter()
-                .any(|m| keys::ed::verify_b64(&m.public_b64(), &msg, s).is_ok())
-        });
-        if !signed {
+        if !rowsig::signed_by_any(masters, &msg, sig.sig.as_deref()) {
             crate::log_err(&format!(
                 "node_config {key} is not signed by a master this server holds: ignored"
             ));
@@ -537,7 +533,7 @@ pub async fn node_list<H: HttpPost>(
         })
         .collect();
     let ordered = ControlSnapshot::ordered_nodes(&nodes, &statuses, canary);
-    let fdomain = failover_domain(svc, enforcing).await?;
+    let fdomain = failover_domain(svc, signers.as_deref()).await?;
     let failover_of = |n: &Node| {
         fdomain
             .as_deref()
@@ -1702,7 +1698,7 @@ mod tests {
 
     fn list(answers: Vec<(&'static str, Vec<Row>)>) -> (Vec<J>, Vec<String>) {
         let (svc, _) = scripted(answers);
-        match ready(node_list(&svc, 1, false)) {
+        match ready(node_list(&svc, 1, false, 1_791_255_600)) {
             Ok(l) => l,
             Err(e) => panic!("node list: {}", e.status),
         }
