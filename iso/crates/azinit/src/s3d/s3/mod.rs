@@ -323,6 +323,19 @@ fn check_read_conditions(
     Ok(())
 }
 
+/// At most this many keys in one DeleteObjects (AWS's limit).
+pub const MAX_DELETE_KEYS: usize = 1000;
+
+/// Whether a DeleteObjects of `n` keys is taken. Today: any number.
+pub(crate) fn delete_batch_ok(_n: usize) -> bool {
+    true
+}
+
+/// Whether a CompleteMultipartUpload naming `n` parts is taken. Today: any number but none.
+pub(crate) fn complete_list_ok(n: usize) -> bool {
+    n > 0
+}
+
 /// The bytes a GET answers for `range` of an object of `size`: `(start, end exclusive, partial)`, or
 /// `None` when the range cannot be satisfied (416).
 pub(crate) fn read_range(range: Option<&Range>, size: u64) -> Option<(u64, u64, bool)> {
@@ -698,6 +711,13 @@ impl S3 for AzlinS3 {
         let cx = self.ctx(&req, "DeleteObjects")?;
         let r = async {
             let input = req.input;
+            if !delete_batch_ok(input.delete.objects.len()) {
+                return Err(errors::plain(
+                    S3ErrorCode::MalformedXML,
+                    "at most 1000 keys per DeleteObjects",
+                    &cx.rid,
+                ));
+            }
             let quiet = input.delete.quiet.unwrap_or(false);
             let mut deleted = Vec::new();
             let mut errs = Vec::new();
@@ -1233,6 +1253,13 @@ impl S3 for AzlinS3 {
                 return Err(errors::plain(
                     S3ErrorCode::InvalidRequest,
                     "no parts given",
+                    &cx.rid,
+                ));
+            }
+            if !complete_list_ok(parts.len()) {
+                return Err(errors::plain(
+                    S3ErrorCode::MalformedXML,
+                    "at most 10000 parts per upload",
                     &cx.rid,
                 ));
             }

@@ -84,3 +84,28 @@ fn a_range_of_an_empty_object_is_not_satisfiable_and_no_range_arithmetic_wraps()
     // never called for an empty range, and still no `0 - 1`
     assert_eq!(content_range(0, 0, 0), "bytes */0");
 }
+
+#[test]
+fn the_front_holds_request_bodies_to_what_one_node_can_afford() {
+    let c = s3_config();
+    assert!(c.xml_max_body_size <= 4 << 20, "{}", c.xml_max_body_size);
+    assert!(
+        c.aws_chunked_stream_max_chunk_size <= 16 << 20,
+        "a signed aws-chunked chunk is buffered whole: {}",
+        c.aws_chunked_stream_max_chunk_size
+    );
+    assert_eq!(c.put_object_max_size, Some(5 << 30), "a PUT or a part: 5 GiB");
+    assert!(!c.enable_sig_v2);
+    assert_eq!(c.presigned_url_max_skew_time_secs, 900);
+    assert_eq!(c.presigned_url_max_expires_secs, 7 * 86_400);
+    assert!(c.unsigned_amz_header_allowlist.is_empty(), "every x-amz-* header is signed");
+}
+
+#[test]
+fn a_delete_of_more_than_1000_keys_or_a_completion_of_more_than_10000_parts_is_malformed() {
+    assert!(delete_batch_ok(1000));
+    assert!(!delete_batch_ok(1001));
+    assert!(complete_list_ok(MAX_PARTS as usize));
+    assert!(!complete_list_ok(MAX_PARTS as usize + 1));
+    assert!(!complete_list_ok(0));
+}
