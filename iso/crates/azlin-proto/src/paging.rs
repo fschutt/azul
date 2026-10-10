@@ -1,4 +1,4 @@
-//! The paging rules of §7.8 (D29, D55), shared by the watcher Worker and `ctl`.
+//! The block paging rules, shared by the watcher Worker and `ctl`.
 //!
 //! The system tolerates one failure per block on its own; only a *second* risk pages anyone:
 //! - a block with one failure: no page (it heals itself or waits for the daily report);
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::alerts::Severity;
 use crate::alerts::{Alert, Class};
 
-/// A heartbeat older than this means the node is down (§7.9: the watcher may reset after 15 min).
+/// A heartbeat older than this means the node is down (an opt-in reset waits 15 min, not this).
 pub const HEARTBEAT_DOWN_SECS: i64 = 120;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -128,7 +128,7 @@ pub fn assess_with(block: &BlockHealth, down_secs: i64) -> BlockVerdict {
     }
 }
 
-/// The block class `failures` and `secondary_problems` call for in a block of parity `m` (D29):
+/// The block class `failures` and `secondary_problems` call for in a block of parity `m`:
 /// none for a single failure, [`Class::BlockDown`] once more nodes failed than the parity covers,
 /// [`Class::BlockSecondFault`] once the margin is lost and a second problem appeared.
 pub fn block_class(failures: u32, secondary_problems: u32, m: u32) -> Option<Class> {

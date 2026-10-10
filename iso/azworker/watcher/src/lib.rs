@@ -1,4 +1,4 @@
-//! The watcher as a Cloudflare Worker (§7.8, D55): `azlin_proto::watcher` on a cron trigger. Each
+//! The watcher as a Cloudflare Worker: `azlin_proto::watcher` on a cron trigger. Each
 //! run sends the due notices to Discord and to the second channels (a plain webhook, e-mail
 //! through Cloudflare's `send_email` binding `ALERT_MAIL`), pings healthchecks.io (the dead-man
 //! switch) and logs what went wrong. `GET /status.json` serves the status page's data.

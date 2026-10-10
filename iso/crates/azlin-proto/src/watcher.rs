@@ -1,7 +1,7 @@
-//! The watcher (§7.8 "who watches the watchers"): reads the control database (Turso), runs the
+//! The watcher: reads the control database (Turso), runs the
 //! alert rules of [`crate::alerts`], keeps one open page per alert in the `pages` table, and builds
 //! `status.json`. The Cloudflare Worker runs it every 5 minutes; `azctl watch` runs the same code
-//! natively (once, or in a loop) and the chaos suite checks it (I8).
+//! natively (once, or in a loop) and the chaos suite checks it.
 //!
 //! Delivery (Discord, the second channel, the healthchecks.io ping) is the host's job: [`run_once`]
 //! returns the notices to send, the host sends them and calls [`mark_sent`] with the ones a channel
