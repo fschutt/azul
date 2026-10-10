@@ -296,3 +296,40 @@ fn short(req: &RaftRequest) -> String {
         other => format!("{:?}", std::mem::discriminant(other)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_id_from_the_leader_never_names_a_path() {
+        // the ids this code makes (openraft's leader id, then the index) and the empty one
+        assert!(valid_snapshot_id("T5-N1-1234"));
+        assert!(valid_snapshot_id("5-1234"));
+        assert!(valid_snapshot_id("empty"));
+        for bad in [
+            "",
+            "../../meta",
+            "a/b",
+            "..",
+            "x\0y",
+            "C:\\x",
+            "snap.db",
+            "-1",
+            &"9".repeat(65),
+        ] {
+            assert!(!valid_snapshot_id(bad), "{bad:?}");
+        }
+        // the file is named from the log index alone, whatever the id says
+        let meta = |index: Option<u64>, id: &str| SnapshotMeta {
+            last_log_id: index.map(|i| LogId::new(openraft::CommittedLeaderId::new(5, 1), i)),
+            last_membership: Default::default(),
+            snapshot_id: id.into(),
+        };
+        assert_eq!(
+            snapshot_file(&meta(Some(1234), "T5-N1-1234")),
+            "snap-1234.db"
+        );
+        assert_eq!(snapshot_file(&meta(None, "empty")), "snap-empty.db");
+    }
+}

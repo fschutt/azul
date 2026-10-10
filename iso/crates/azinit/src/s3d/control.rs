@@ -945,6 +945,21 @@ mod tests {
         assert!(st.epoch_secret(m1.word(f.epoch), f.now + 15).is_some());
     }
 
+    #[tokio::test]
+    async fn forced_polls_are_one_at_a_time_and_never_a_queue_of_callers() {
+        // O2: every caller waited for the lock, then 2 s, then its own poll: 50 requests for an
+        // unknown bucket waited 100 s in line
+        let f = fx();
+        let c = std::sync::Arc::new(control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS));
+        let calls = (0..50).map(|_| {
+            let c = c.clone();
+            async move { c.refresh_now().await }
+        });
+        let all = futures::future::join_all(calls);
+        let done = tokio::time::timeout(Duration::from_secs(5), all).await;
+        assert!(done.is_ok(), "50 forced polls took more than 5 s");
+    }
+
     #[test]
     fn a_node_whose_row_is_gone_says_it_left_the_block_and_serves_nothing() {
         let f = fx();
