@@ -42,6 +42,8 @@ pub mod release;
 pub mod secrets;
 pub mod sites;
 pub mod speed;
+// the test suites `azctl test ...` runs: a panic there is a failed check of the dev harness
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub mod testing;
 pub mod trial;
 pub mod verify;
