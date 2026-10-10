@@ -1,4 +1,5 @@
-//! `RaftNetwork` over the internal RPC (`/raft/append`, `/raft/vote`, `/raft/snapshot`), postcard bodies.
+//! How openraft talks to the other nodes: its three RPCs go over the cluster's internal RPC client
+//! (`/raft/append`, `/raft/vote`, `/raft/snapshot`) with postcard bodies.
 
 use std::sync::Arc;
 
@@ -13,13 +14,18 @@ use openraft::BasicNode;
 use super::TypeConfig;
 use crate::s3d::cluster::{Client, ClusterError};
 
+/// Makes one [`Network`] per peer for openraft.
 #[derive(Clone)]
 pub struct Factory {
+    /// The cluster RPC client, shared by the [`Network`] of every peer.
     pub client: Arc<Client>,
 }
 
+/// openraft's connection to one peer.
 pub struct Network {
+    /// The peer's node id.
     target: u64,
+    /// The shared cluster RPC client.
     client: Arc<Client>,
 }
 
@@ -34,6 +40,8 @@ impl RaftNetworkFactory<TypeConfig> for Factory {
     }
 }
 
+/// An unreachable peer or a timeout becomes `Unreachable`, which makes openraft back off before it
+/// tries that peer again. Anything else is a network error.
 fn map_err<E: std::error::Error>(e: ClusterError) -> RPCError<u64, BasicNode, E> {
     match e {
         ClusterError::Unreachable(m) | ClusterError::Timeout(m) => {

@@ -1,5 +1,6 @@
-//! Errors as S3 clients and AzDrive see them (§6, §13.9): S3 code + `x-azlin-error`, `Retry-After`,
-//! `x-azlin-alt-endpoints` and the request ID.
+//! Errors as S3 clients and AzDrive see them: the S3 error code, plus `x-azlin-error`,
+//! `Retry-After`, `x-azlin-alt-endpoints` and the request ID, so a client knows whether, when and
+//! where to retry.
 
 use azlin_proto::errors::AzlinError;
 use http::HeaderMap;
@@ -7,6 +8,8 @@ use s3s::{S3Error, S3ErrorCode};
 
 use crate::s3d::NodeError;
 
+/// Adds the azlin headers to `e`. Other endpoints are offered only for a transient error, where
+/// another node may succeed.
 pub fn with_azlin(mut e: S3Error, code: AzlinError, alt: &[String], request_id: &str) -> S3Error {
     let mut h = e.headers().cloned().unwrap_or_default();
     insert(&mut h, "x-azlin-error", code.as_str());
@@ -28,6 +31,7 @@ fn insert(h: &mut HeaderMap, name: &'static str, value: &str) {
     }
 }
 
+/// An S3 error for `code`, with its HTTP status, S3 code and azlin headers.
 pub fn azlin(
     code: AzlinError,
     msg: impl Into<String>,
@@ -77,6 +81,7 @@ pub fn from_node(e: NodeError, alt: &[String], request_id: &str) -> S3Error {
     }
 }
 
+/// A plain S3 error with only the request ID header.
 pub fn plain(code: S3ErrorCode, msg: impl Into<String>, request_id: &str) -> S3Error {
     let mut e = S3Error::with_message(code, msg.into());
     e.set_request_id(request_id);
