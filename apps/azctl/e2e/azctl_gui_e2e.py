@@ -821,14 +821,15 @@ def real_body(args, logs, out):
         app.screenshot(os.path.join(out, "r01-overview.png"))
         for name, markers in [
             ("connections", ["LOADED connections"]),
-            ("capacity", ["LOADED capacity", "LOADED hetzner"]),
-            ("logs", ["LOADED logs"]),
+            # the coverage views read from the real control database too (REVIEW-AZCTL Coverage)
+            ("capacity", ["LOADED capacity", "LOADED hetzner", "LOADED buckets"]),
+            ("logs", ["LOADED logs", "LOADED audit"]),
             ("disks", ["LOADED disks"]),
-            ("keys", ["LOADED secrets-status"]),
+            ("keys", ["LOADED secrets-status", "LOADED cert-status"]),
             ("customers", ["LOADED reports"]),
             ("releases", ["LOADED rollout"]),
             ("finance", ["LOADED finance-summary"]),
-            ("settings", ["LOADED dev-status"]),
+            ("settings", ["LOADED dev-status", "LOADED node-config"]),
         ]:
             page(app, name, *markers)
             app.screenshot(os.path.join(out, "r-%s.png" % name))
@@ -856,7 +857,10 @@ def real_body(args, logs, out):
         window = next_plan_window(app, action, lambda: app.click(selector=P + button))
         app.click_exact("Cancel", window=window)
         app.until("the decline of %s" % action, lambda: app.last("AZCTL_DECLINED") == action)
-        errors = [e for e in app.printed("AZCTL_ERROR") if e != "keys not_configured"]
+        # `secrets list` has no repo in dev; `block placement` is RCLUSTER17's and answers usage
+        # until it is merged (the Placement card says so instead of a warning)
+        allowed = ("keys not_configured", "overview usage")
+        errors = [e for e in app.printed("AZCTL_ERROR") if e not in allowed]
         if errors:
             raise Failure("error documents on the read pages: %s" % errors)
         page(app, "selftest")
