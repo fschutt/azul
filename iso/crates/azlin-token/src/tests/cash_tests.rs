@@ -300,3 +300,19 @@ fn the_activation_code_matches_the_contract_s_test_vector() {
     assert_eq!((a.checkout_id.as_str(), a.amount_cents), (id, 1188));
     assert!(a.mac_ok(KEY));
 }
+
+#[test]
+fn the_tiers_name_cash_as_a_method_only_where_the_server_takes_it() {
+    let methods = |svc: &crate::Service<crate::tests::Scripted>| {
+        let req = Request {
+            method: "GET".into(),
+            ..post("/v1/tiers", "")
+        };
+        let body = body_of(&ready(svc.handle(req, T)));
+        body["methods"].as_array().cloned().unwrap_or_default()
+    };
+    let (svc, _) = scripted(vec![]);
+    assert!(!methods(&svc).contains(&json!(METHOD)), "no cash settings");
+    svc.cfg.lock().unwrap().cash = Some(config());
+    assert!(methods(&svc).contains(&json!(METHOD)));
+}
