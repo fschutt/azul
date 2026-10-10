@@ -154,7 +154,11 @@ impl Page {
                 v
             }
             Page::Disks => vec![Fetch::new("disks", &["disks"])],
-            Page::Network => vec![Fetch::new("failover", &["dns", "failover", "status"])],
+            Page::Network => vec![
+                Fetch::new("failover", &["dns", "failover", "status"]),
+                Fetch::new("vswitch", &["vswitch", "status"]),
+                Fetch::new("dns-stale", &["dns", "stale"]),
+            ],
             Page::SelfTest => Vec::new(),
             Page::Keys => vec![
                 Fetch::new("secrets-status", &["secrets", "status"]),

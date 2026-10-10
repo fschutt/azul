@@ -1905,6 +1905,10 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "bucket list" => Body::Buckets(read(v)?),
         "node logs" => Body::NodeLogs(read(v)?),
         "block placement" => Body::Placement(read(v)?),
+        "dns check" => Body::DnsCheck(read(v)?),
+        "firewall status" => Body::Firewall(read(v)?),
+        "vswitch status" => Body::Vswitch(read(v)?),
+        "dns stale" => Body::DnsStale(read(v)?),
         c if crate::finance::handles(c) => {
             Body::Finance(Box::new(crate::finance::read_body(c, v)?))
         }

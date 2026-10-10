@@ -570,6 +570,16 @@ pub enum Act {
     PlanFailover(bool),
     /// `cert schedule`, planned.
     PlanCertSchedule,
+    /// `dns check`: which Hetzner DNS API answers the configured token (Settings).
+    DnsCheck,
+    /// `config set hetzner.dns_api <api>` (Settings).
+    SetDnsApi(&'static str),
+    /// `firewall status` (Network): it asks Robot per server, so on a button.
+    FirewallCheck,
+    /// `vswitch set` with the Network page's fields, planned; `true`: off the vSwitch.
+    PlanVswitch(bool),
+    /// `dns forget <name> --node <node>`, planned: the confirm asks in the operator's words.
+    PlanForget { name: String, node: String },
 }
 
 /// The app and an act (a button's or a row's data).
@@ -1684,6 +1694,29 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanResume => plan(app, s, info, Ok(actions::rollout_resume())),
         Act::PlanFailover(on) => plan(app, s, info, Ok(actions::failover(on))),
         Act::PlanCertSchedule => plan(app, s, info, Ok(actions::cert_schedule())),
+        Act::DnsCheck => {
+            let args = vec!["dns".to_string(), "check".to_string()];
+            run_check(app, s, info, "dns-check", Ok(args), Page::Settings);
+        }
+        Act::SetDnsApi(api) => {
+            let args = netops::dns_api_args(api);
+            run_check(app, s, info, "dns-api-set", Ok(args), Page::Settings);
+            // the configuration is read again at the next poll, with the API just set
+            if let Some(sl) = s.slots.get_mut("config") {
+                sl.fetched_at = None;
+            }
+        }
+        Act::FirewallCheck => {
+            let args = vec!["firewall".to_string(), "status".to_string()];
+            run_check(app, s, info, "firewall", Ok(args), Page::Network);
+        }
+        Act::PlanVswitch(off) => {
+            let request = netops::vswitch_request(&s.forms, off);
+            plan(app, s, info, request);
+        }
+        Act::PlanForget { name, node } => {
+            plan(app, s, info, netops::forget_request(&name, &node));
+        }
         Act::PlanRollback => {
             let request = actions::rollback(
                 s.forms.get(Field::RollbackVersion),

@@ -74,6 +74,8 @@ ACTIONS = [
     (("dns", "failover", "enable"), "dns-failover-enable"),
     (("dns", "failover", "disable"), "dns-failover-disable"),
     (("cert", "schedule"), "cert-schedule"),
+    (("dns", "forget"), "dns-forget"),
+    (("vswitch", "set"), "vswitch-set"),
 ]
 
 # A read command's words (as many as given) and its fixture.
@@ -116,6 +118,12 @@ READS = [
     (("node-config",), "node-config.json"),
     (("bucket", "list"), "bucket-list.json"),
     (("block", "placement"), "block-placement.json"),
+    # the network operations: the DNS API check, the firewalls, the vSwitch, the stale names
+    (("dns", "check"), "dns-check.json"),
+    (("firewall", "status"), "firewall-status.json"),
+    (("vswitch", "status"), "vswitch-status.json"),
+    (("dns", "stale"), "dns-stale.json"),
+    (("config", "set"), "config-set-done.json"),
 ]
 
 

@@ -64,11 +64,16 @@ pub async fn forget(
             .collect::<Vec<_>>()
             .join(", "),
     };
+    // the operator's own words: the plan's summary is the GUI confirm's title
     let mut a = Action::new(
         "dns forget",
         dry_run,
-        format!("{} forgets its last good answer for {}", on, f.name),
+        format!(
+            "{}: this name really doesn't exist any more - forget it (on {on})",
+            f.name
+        ),
     );
+    a.destructive = true;
     a.steps.push(format!(
         "node_config {} = {:?}, signed: at the next poll (30 s) {on} drops {} from its resolver's \
          cache and dns-cache.json and logs a dns_forget event; the next lookup asks the resolvers",
@@ -90,10 +95,7 @@ pub async fn forget(
     if dry_run {
         return Ok(a);
     }
-    let question = format!(
-        "{} really does not exist any more - forget it on {on}?",
-        f.name
-    );
+    let question = format!("{}?", a.summary);
     if !super::config::confirm(&question, yes)? {
         anyhow::bail!("not forgotten");
     }
