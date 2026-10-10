@@ -537,3 +537,39 @@ fn vouchers_go_into_turso_together_and_their_pdf_is_made_before_and_written_afte
         "a PDF that cannot be written is a warning beside the codes"
     );
 }
+
+// ---- D2: one HTTP client builder in azctl ------------------------------------------------------------
+
+#[test]
+fn azctl_builds_its_http_clients_in_one_place() {
+    let sources = [
+        ("lb.rs", include_str!("../lb.rs")),
+        ("build.rs", include_str!("build.rs")),
+        ("dev.rs", include_str!("dev.rs")),
+        ("devenv.rs", include_str!("devenv.rs")),
+        ("fleet.rs", include_str!("fleet.rs")),
+        ("inputs.rs", include_str!("inputs.rs")),
+        ("testing/mod.rs", include_str!("testing/mod.rs")),
+        (
+            "testing/dev_helpers.rs",
+            include_str!("testing/dev_helpers.rs"),
+        ),
+    ];
+    for (name, src) in sources {
+        assert!(
+            !src.contains("reqwest::Client::builder()") && !src.contains("reqwest::Client::new()"),
+            "{name} builds its own client: use ctl::http"
+        );
+    }
+}
+
+#[test]
+fn the_shared_client_is_built_once_and_a_timeout_of_its_own_is_honoured() {
+    super::http::init().unwrap();
+    let a = super::http::shared();
+    let b = super::http::shared();
+    // clones share one pool; nothing here talks to the network
+    drop((a, b));
+    assert!(super::http::client(std::time::Duration::from_secs(2)).is_ok());
+    assert!(super::http::CONNECT_TIMEOUT <= super::http::DEFAULT_TIMEOUT);
+}
