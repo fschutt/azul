@@ -20,15 +20,54 @@ pub const SOAP_ACTION: &str =
 /// The request for every member state's rates on `day` (Greece as `EL`).
 #[must_use]
 pub fn request(day: Day) -> String {
-    let _ = (day, country::EU);
-    String::new()
+    let codes: String = country::EU
+        .iter()
+        .filter_map(|code| Country::parse(code))
+        .map(|c| format!("<urn1:isoCode>{}</urn1:isoCode>", country::oss_code(c)))
+        .collect();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <soapenv:Envelope xmlns:soapenv=\"http://schemas.xmlsoap.org/soap/envelope/\" \
+         xmlns:urn=\"urn:ec.europa.eu:taxud:tedb:services:v1:IVatRetrievalService\" \
+         xmlns:urn1=\"urn:ec.europa.eu:taxud:tedb:services:v1:IVatRetrievalService:types\">\
+         <soapenv:Header/><soapenv:Body><urn:retrieveVatRatesReqMsg>\
+         <urn1:memberStates>{codes}</urn1:memberStates>\
+         <urn1:situationOn>{day}</urn1:situationOn>\
+         </urn:retrieveVatRatesReqMsg></soapenv:Body></soapenv:Envelope>"
+    )
 }
 
 /// The standard rates (per mille) in a TEDB answer, by country; the first of a country counts.
 #[must_use]
 pub fn standard_rates(xml: &str) -> Vec<(Country, u32)> {
-    let _ = xml;
-    Vec::new()
+    let mut out: Vec<(Country, u32)> = Vec::new();
+    for result in xml.split("<vatRateResults>").skip(1) {
+        let result = result.split("</vatRateResults>").next().unwrap_or_default();
+        // the result's own type comes first, the rate's inside <rate>
+        let Some(rate) = result.split("<rate>").nth(1) else {
+            continue;
+        };
+        if tag(result, "type") != Some("STANDARD") || tag(rate, "type") != Some("DEFAULT") {
+            continue;
+        }
+        let code = tag(result, "memberState").and_then(Country::parse);
+        let value = tag(rate, "value").and_then(|v| v.parse::<f64>().ok());
+        let (Some(c), Some(value)) = (code, value) else {
+            continue;
+        };
+        if !out.iter().any(|(known, _)| *known == c) {
+            out.push((c, (value * 10.0).round() as u32));
+        }
+    }
+    out
+}
+
+/// The text of the first `<name>...</name>` in `s`.
+fn tag<'a>(s: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<{name}>");
+    let start = s.find(&open)? + open.len();
+    let end = start + s[start..].find(&format!("</{name}>"))?;
+    Some(s[start..end].trim())
 }
 
 /// A country where the table and TEDB disagree.
@@ -43,8 +82,18 @@ pub struct Difference {
 /// not answer for).
 #[must_use]
 pub fn compare(day: Day, tedb: &[(Country, u32)]) -> Vec<Difference> {
-    let _ = (day, tedb, rates::table_on(day));
-    Vec::new()
+    rates::table_on(day)
+        .into_iter()
+        .filter_map(|(country, ours)| {
+            let theirs = tedb.iter().find(|(c, _)| *c == country).map(|(_, r)| *r);
+            let differs = theirs != Some(ours);
+            differs.then_some(Difference {
+                country,
+                ours: Some(ours),
+                tedb: theirs,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
