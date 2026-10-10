@@ -23,7 +23,8 @@ pub fn request(day: Day) -> String {
     let codes: String = country::EU
         .iter()
         .filter_map(|code| Country::parse(code))
-        .map(|c| format!("<urn1:isoCode>{}</urn1:isoCode>", country::oss_code(c)))
+        .map(|c| country::oss_code(c))
+        .map(|code| format!("<urn1:isoCode>{code}</urn1:isoCode>"))
         .collect();
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
