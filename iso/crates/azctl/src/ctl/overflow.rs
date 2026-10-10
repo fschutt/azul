@@ -66,7 +66,12 @@ fn remote(cfg: &CtlConfig, env: &str, o: &UpOpts) -> anyhow::Result<Remote> {
     let (endpoint, _) = pick(&o.endpoint, "endpoint")?;
     let (bucket, _) = pick(&o.bucket, "bucket")?;
     let (access_key, _) = pick(&o.access_key, "key_id")?;
-    let (secret_key, secret_source) = pick(&o.secret_key, "application_key")?;
+    let given = o
+        .secret_key
+        .as_deref()
+        .map(|v| super::config::secret_arg(v, "--secret-key"))
+        .transpose()?;
+    let (secret_key, secret_source) = pick(&given, "application_key")?;
     Ok(Remote {
         endpoint,
         bucket,

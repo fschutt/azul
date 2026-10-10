@@ -415,6 +415,7 @@ pub enum SecretsCmd {
     },
     Set {
         path: String,
+        /// The value, or `-` to read it from stdin (keeps it off the command line).
         value: String,
     },
     List,
@@ -691,7 +692,8 @@ pub enum OverflowCmd {
         /// Default: <env>/backblaze.key_id.
         #[arg(long)]
         access_key: Option<String>,
-        /// Default: <env>/backblaze.application_key (keeps the secret off the command line).
+        /// Default: <env>/backblaze.application_key (keeps the secret off the command line); `-`
+        /// reads it from stdin.
         #[arg(long)]
         secret_key: Option<String>,
         #[arg(long, default_value = "cx32")]
@@ -1146,6 +1148,7 @@ pub enum BlockCmd {
         bucket: String,
         #[arg(long)]
         access_key: String,
+        /// The secret key, or `-` to read it from stdin (keeps it off the command line).
         #[arg(long)]
         secret_key: String,
     },
@@ -1321,7 +1324,8 @@ pub enum NodeCmd {
         control_url: Option<String>,
         #[arg(long)]
         data_dir: Vec<String>,
-        /// A Turso token for the node (Turso Cloud); local sqld tokens are minted by ctl.
+        /// A Turso token for the node (Turso Cloud), or `-` to read it from stdin; local sqld
+        /// tokens are minted by ctl.
         #[arg(long)]
         token: Option<String>,
         #[arg(long)]
@@ -1925,6 +1929,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     secret_key,
                 } => {
                     live_guard(&e, yes)?;
+                    let secret_key = config::secret_arg(&secret_key, "--secret-key")?;
                     let b = ctl.block_by_name(&block).await?;
                     anyhow::ensure!(b.backend == "remote-s3", "{block} is not a remote-s3 block");
                     let sealed =
@@ -2024,6 +2029,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     site,
                     target,
                 } => {
+                    let token = token
+                        .map(|t| config::secret_arg(&t, "--token"))
+                        .transpose()?;
                     let b = ctl.block_by_name(&block).await?;
                     let key = ctl.block_key(&block)?;
                     let (node, toml) = ctl
@@ -2940,6 +2948,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     println!("{}", secrets::get(&cfg, &path)?)
                 }
                 SecretsCmd::Set { path, value } => {
+                    let value = config::secret_arg(&value, &format!("the value of {path}"))?;
                     secrets::set(&cfg, &path, &value)?;
                     let a = done(
                         "secrets set",

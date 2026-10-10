@@ -54,6 +54,40 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()>
     Ok(())
 }
 
+/// A secret argument: `-` reads it from stdin (one line, seen by nothing else), anything else is
+/// the secret itself, flagged `true`: it came on the command line, which the shell keeps in its
+/// history and `ps` shows while azctl runs.
+pub fn secret_value(
+    value: &str,
+    stdin: &mut dyn std::io::BufRead,
+) -> anyhow::Result<(String, bool)> {
+    if value != "-" {
+        return Ok((value.to_string(), true));
+    }
+    let mut line = String::new();
+    stdin.read_line(&mut line)?;
+    let v = line.trim_end_matches(['\r', '\n']).to_string();
+    anyhow::ensure!(!v.is_empty(), "no secret on stdin");
+    Ok((v, false))
+}
+
+/// [`secret_value`] from this process's stdin; a secret on the command line is said once.
+/// Under `--json` nothing is read from stdin (the contract), so `-` is a usage error there.
+pub fn secret_arg(value: &str, what: &str) -> anyhow::Result<String> {
+    if value == "-" && super::out::json() {
+        return Err(super::out::err(
+            super::out::USAGE,
+            format!("{what}: --json reads nothing from stdin"),
+        ));
+    }
+    let stdin = std::io::stdin();
+    let (v, on_argv) = secret_value(value, &mut stdin.lock())?;
+    if on_argv {
+        say!("warning: {what} came on the command line (the shell history keeps it, `ps` shows it): pass `-` and type or pipe it instead");
+    }
+    Ok(v)
+}
+
 pub fn config_dir() -> PathBuf {
     if let Ok(d) = std::env::var("AZLIN_CONFIG_DIR") {
         return PathBuf::from(d);
