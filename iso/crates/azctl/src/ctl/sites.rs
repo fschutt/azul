@@ -152,6 +152,16 @@ pub async fn node_set_site(
     .await
 }
 
+/// Records the datacenter (building) a node stands in (`node set-site --datacenter`; providers'
+/// servers are synced by `node sync-datacenters`); an empty name clears it.
+pub async fn node_set_datacenter(ctl: &Ctl, node: &str, datacenter: &str) -> anyhow::Result<()> {
+    let n = ctl.node_by_name(node).await?;
+    let dc = Some(datacenter.trim().to_string()).filter(|d| !d.is_empty());
+    // signed (AZLINSEC17 fix 5)
+    ctl.node_change(n.id, |row| row.datacenter = dc.clone())
+        .await
+}
+
 /// One block's placement view: its sites, the lowest weight among them, whether any site drains, and
 /// the free bytes from the latest heartbeats.
 #[derive(Debug, Clone)]

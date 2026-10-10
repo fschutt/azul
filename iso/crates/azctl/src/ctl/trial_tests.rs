@@ -280,6 +280,7 @@ fn node(id: i64, block_id: i64, ipv4: Option<&str>) -> azlin_proto::control::Nod
         ipv6: None,
         site: None,
         target: None,
+        datacenter: None,
     }
 }
 

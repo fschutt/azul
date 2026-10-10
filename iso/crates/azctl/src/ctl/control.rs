@@ -54,6 +54,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("drives", "ban_until", "integer"),
     ("drives", "ban_mac", "text"),
     ("buckets", "ban_until", "integer"),
+    // the building a node stands in (Hetzner's `dc`): the failure domain of `block placement`
+    ("nodes", "datacenter", "text"),
 ];
 
 /// How long a rotation waits after the activation before it signs every row once more (AZLINSEC17

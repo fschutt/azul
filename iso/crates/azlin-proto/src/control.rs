@@ -71,6 +71,10 @@ pub struct Node {
     pub site: Option<String>,
     #[serde(default)]
     pub target: Option<String>,
+    /// The building the server stands in (Hetzner's `dc`, e.g. `FSN1-DC14`; a Cloud server's
+    /// datacenter): with the site, the failure domain of [`placement`].
+    #[serde(default)]
+    pub datacenter: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -420,6 +424,117 @@ pub struct ControlSnapshot {
     pub sigs: std::collections::BTreeMap<String, crate::rowsig::RowSig>,
 }
 
+/// A node's failure domain: its site and its datacenter (`fsn1/FSN1-DC14`); `None` when no
+/// datacenter is recorded.
+pub fn failure_domain(n: &Node) -> Option<String> {
+    let dc = n.datacenter.as_deref().filter(|d| !d.is_empty())?;
+    Some(match n.site.as_deref() {
+        Some(site) if !site.is_empty() => format!("{site}/{dc}"),
+        _ => dc.to_string(),
+    })
+}
+
+/// One piece position of a block and where its node stands.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SlotPlace {
+    pub slot: u32,
+    pub node: Option<String>,
+    pub site: Option<String>,
+    pub datacenter: Option<String>,
+}
+
+/// Where a block's pieces live (`azctl block placement`): one piece of every chunk per slot, so the
+/// slots' datacenters decide whether a chunk survives the loss of one building.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Placement {
+    pub block: String,
+    pub k: u32,
+    pub m: u32,
+    pub slots: Vec<SlotPlace>,
+    /// Pieces of every chunk per failure domain (`unknown` for slots without a datacenter or a node).
+    pub per_datacenter: std::collections::BTreeMap<String, u32>,
+    pub max_per_datacenter: u32,
+    /// Losing any one datacenter leaves every complete chunk readable (k pieces outside it) and a
+    /// Raft majority of the block's voters.
+    pub survives_datacenter_loss: bool,
+    pub verdict: String,
+}
+
+/// The placement of `block` from its node rows (any order; rows of other blocks are ignored).
+pub fn placement(block: &Block, nodes: &[Node]) -> Placement {
+    let n = block.slots();
+    let mut slots = Vec::new();
+    let mut per: std::collections::BTreeMap<String, u32> = Default::default();
+    let mut unknown: Vec<String> = Vec::new();
+    for slot in 0..n {
+        let row = nodes
+            .iter()
+            .find(|r| r.block_id == block.id && r.slot == slot);
+        let domain = row.and_then(failure_domain);
+        match (&domain, row) {
+            (Some(d), _) => *per.entry(d.clone()).or_insert(0) += 1,
+            (None, Some(r)) => {
+                unknown.push(format!("slot {slot} ({})", r.name));
+                *per.entry("unknown".into()).or_insert(0) += 1;
+            }
+            (None, None) => {
+                unknown.push(format!("slot {slot} (no node)"));
+                *per.entry("unknown".into()).or_insert(0) += 1;
+            }
+        }
+        slots.push(SlotPlace {
+            slot,
+            node: row.map(|r| r.name.clone()),
+            site: row.and_then(|r| r.site.clone()),
+            datacenter: row.and_then(|r| r.datacenter.clone()),
+        });
+    }
+    let (worst, max) = per
+        .iter()
+        .filter(|(d, _)| d.as_str() != "unknown")
+        .max_by_key(|(_, c)| **c)
+        .map(|(d, c)| (d.clone(), *c))
+        .unwrap_or_default();
+    let left = n.saturating_sub(max);
+    let verdict = if block.m == 0 {
+        format!(
+            "a {}+0 block has no parity: losing any piece loses data",
+            block.k
+        )
+    } else if !unknown.is_empty() {
+        format!(
+            "datacenter unknown for {}: no claim of datacenter redundancy (`azctl node sync-datacenters`)",
+            unknown.join(", ")
+        )
+    } else if max > block.m {
+        format!(
+            "{worst} holds {max} of the {n} pieces of every chunk; losing it leaves {left}, fewer than the {} a chunk needs: unreadable until it is back, gone if the building is lost",
+            block.k
+        )
+    } else if left.saturating_mul(2) <= n {
+        format!(
+            "losing {worst} leaves {left} of {n} Raft voters, no majority: the pieces would do, the metadata would stop"
+        )
+    } else {
+        format!(
+            "every datacenter holds at most {max} of {n} pieces (m = {}): losing any one leaves {left}, at least the {} a chunk needs, and a Raft majority",
+            block.m, block.k
+        )
+    };
+    let survives =
+        block.m > 0 && unknown.is_empty() && max <= block.m && left.saturating_mul(2) > n;
+    Placement {
+        block: block.name.clone(),
+        k: block.k,
+        m: block.m,
+        slots,
+        per_datacenter: per,
+        max_per_datacenter: max,
+        survives_datacenter_loss: survives,
+        verdict,
+    }
+}
+
 /// The value of a bucket move's `node_config` knob `bucket_move:<bucket>` (§7.14, RC4): the source
 /// block, the time (the switch, once done), the destination block.
 pub fn bucket_move_value(src: i64, at: i64, dst: i64) -> String {
@@ -539,6 +654,7 @@ mod tests {
             ipv6: None,
             site: None,
             target: None,
+            datacenter: None,
         }
     }
 
@@ -775,6 +891,7 @@ pub mod rows {
             ipv6: r.opt_str("ipv6"),
             site: r.opt_str("site"),
             target: r.opt_str("target"),
+            datacenter: r.opt_str("datacenter").filter(|d| !d.is_empty()),
         }
     }
 

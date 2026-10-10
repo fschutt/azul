@@ -1128,6 +1128,11 @@ pub enum BlockCmd {
         backend: String,
     },
     List,
+    /// Where a block's pieces live: the datacenter of each slot, the pieces per datacenter, and
+    /// whether the block survives the loss of one datacenter (production: 4+2 over 3, 2 each).
+    Placement {
+        block: String,
+    },
     /// Seal the block secrets for the current and the next epoch (run monthly, or by cron).
     SecretRotate {
         #[arg(long)]
@@ -1259,13 +1264,21 @@ pub enum NodeCmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Record which site a node stands at and which image it boots.
+    /// Record which site a node stands at, which image it boots and which datacenter (building) it
+    /// stands in (Hetzner's `dc`, e.g. FSN1-DC14; the failure domain of `block placement`).
     SetSite {
         node: String,
         #[arg(long)]
         site: Option<String>,
         #[arg(long)]
         target: Option<String>,
+        #[arg(long)]
+        datacenter: Option<String>,
+    },
+    /// Every node's datacenter from Hetzner's server lists (Robot `dc`, Cloud datacenter), by IPv4.
+    SyncDatacenters {
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Robot reset by node name (software, `--hard` for hardware).
     Reset {
@@ -1894,6 +1907,18 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         t
                     })?;
                 }
+                BlockCmd::Placement { block } => {
+                    let b = ctl.block_by_name(&block).await?;
+                    let nodes = ctl.nodes(Some(b.id)).await?;
+                    let p = azlin_proto::control::placement(&b, &nodes);
+                    // the trial and dev environments run 2+1 on purpose; live must follow the rule
+                    let trial = e != "live";
+                    let (doc, warnings) = fleet::placement_doc(&p, trial);
+                    out::emit(&doc, |_| fleet::placement_text(&p, &warnings))?;
+                    if !warnings.is_empty() {
+                        return Ok(1);
+                    }
+                }
                 BlockCmd::SecretRotate { block } => {
                     let b = ctl.block_by_name(&block).await?;
                     let master = ctl.token_master()?;
@@ -2144,18 +2169,50 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     )
                     .await?;
                 }
-                NodeCmd::SetSite { node, site, target } => {
+                NodeCmd::SetSite {
+                    node,
+                    site,
+                    target,
+                    datacenter,
+                } => {
                     sites::node_set_site(&ctl, &node, site.as_deref(), target.as_deref()).await?;
+                    if let Some(dc) = &datacenter {
+                        sites::node_set_datacenter(&ctl, &node, dc).await?;
+                    }
                     let a = done(
                         "node set-site",
                         format!(
-                            "{node}: site {} target {}",
+                            "{node}: site {} target {} datacenter {}",
                             site.clone().unwrap_or_else(|| "(unchanged)".into()),
-                            target.clone().unwrap_or_else(|| "(unchanged)".into())
+                            target.clone().unwrap_or_else(|| "(unchanged)".into()),
+                            datacenter.clone().unwrap_or_else(|| "(unchanged)".into())
                         ),
-                        json!({"node": node, "site": site, "target": target}),
+                        json!({"node": node, "site": site, "target": target, "datacenter": datacenter}),
                     );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
+                NodeCmd::SyncDatacenters { dry_run } => {
+                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
+                    let changed = fleet::sync_datacenters(&ctl, &api, dry_run).await?;
+                    let doc = json!({
+                        "dry_run": dry_run,
+                        "changed": changed.iter().map(|(n, old, new)| json!({"node": n, "from": old, "to": new})).collect::<Vec<_>>(),
+                    });
+                    out::emit(&doc, |_| {
+                        let mut t = String::new();
+                        for (n, old, new) in &changed {
+                            t.push_str(&format!(
+                                "{}{n}: datacenter {} -> {}\n",
+                                if dry_run { "[dry-run] " } else { "" },
+                                old.as_deref().unwrap_or("(none)"),
+                                new.as_deref().unwrap_or("(none)")
+                            ));
+                        }
+                        if changed.is_empty() {
+                            t.push_str("every node's datacenter is as the providers say\n");
+                        }
+                        t
+                    })?;
                 }
                 NodeCmd::Reset {
                     node,
@@ -3929,7 +3986,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     // a CSV asked for and not written is a finding
                     return Ok(finding(csv.is_none() || d.csv_path.is_some()));
                 }
-                FinanceCmd::Datev { from, to, out: file } => {
+                FinanceCmd::Datev {
+                    from,
+                    to,
+                    out: file,
+                } => {
                     let d = finance::datev(&ctl, &from, &to, &file).await?;
                     out::emit(&d, finance::datev_text)?;
                 }

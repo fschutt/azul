@@ -994,10 +994,19 @@ pub async fn provision(
     let env_cfg = cfg.env_config(env);
     toml.dns = env_cfg.node_dns();
     toml.ntp = env_cfg.ntp;
+    // the building the server stands in, from the provider (the failure domain of `block
+    // placement`); a provider that does not answer leaves it for `node sync-datacenters`
+    let robot = providers::robot_servers(api).await.unwrap_or_default();
+    let cloud = providers::cloud_servers(api).await.unwrap_or_default();
+    let datacenter = datacenter_of(&robot, &cloud, &ip);
+    if datacenter.is_none() {
+        say!("  {name}: no datacenter known for {ip} yet: `azctl node sync-datacenters` later");
+    }
     // signed (AZLINSEC17 fix 5)
     ctl.node_change(node.id, |row| {
         row.site = o.site.clone();
         row.target = Some(target.clone());
+        row.datacenter = datacenter.clone();
     })
     .await?;
     let toml_path = super::config::config_dir()
@@ -1214,6 +1223,130 @@ pub async fn replace(
     )
     .await?;
     Ok(())
+}
+
+/// The datacenter of the server at `ip`: Robot's `dc` (`FSN1-DC14`), a Cloud server's datacenter
+/// name (`hel1-dc2`); `None` for an address that is no server of ours.
+pub fn datacenter_of(robot: &[Value], cloud: &[Value], ip: &str) -> Option<String> {
+    let robot_dc = robot
+        .iter()
+        .find(|s| s["server_ip"].as_str() == Some(ip))
+        .and_then(|s| s["dc"].as_str());
+    let cloud_dc = || {
+        cloud
+            .iter()
+            .find(|s| s["public_net"]["ipv4"]["ip"].as_str() == Some(ip))
+            .and_then(|s| s["datacenter"]["name"].as_str())
+    };
+    robot_dc
+        .or_else(cloud_dc)
+        .filter(|d| !d.is_empty())
+        .map(String::from)
+}
+
+/// `node sync-datacenters`: every node's datacenter from the providers' server lists, by its IPv4.
+/// Returns `(node, old, new)` for every node whose datacenter changes.
+pub async fn sync_datacenters(
+    ctl: &Ctl,
+    api: &Api,
+    dry_run: bool,
+) -> anyhow::Result<Vec<(String, Option<String>, Option<String>)>> {
+    let robot = providers::robot_servers(api).await?;
+    let cloud = providers::cloud_servers(api).await.unwrap_or_default();
+    let mut changed = Vec::new();
+    for n in ctl.nodes(None).await? {
+        let Some(ip) = n.ipv4.as_deref() else {
+            continue;
+        };
+        let Some(dc) = datacenter_of(&robot, &cloud, ip) else {
+            continue;
+        };
+        if n.datacenter.as_deref() == Some(dc.as_str()) {
+            continue;
+        }
+        if !dry_run {
+            let set = Some(dc.clone());
+            ctl.node_change(n.id, |row| row.datacenter = set.clone())
+                .await?;
+        }
+        changed.push((n.name.clone(), n.datacenter.clone(), Some(dc)));
+    }
+    Ok(changed)
+}
+
+/// The production placement (DECISIONS-2026-10-10): 4+2 over 3 datacenters, 2 pieces each.
+pub const PRODUCTION_LAYOUT: &str = "4+2 over 3 datacenters, 2 pieces each (FSN / NBG / HEL)";
+
+/// `block placement <block>`: the placement and the loud warnings (wrong layout, unknown
+/// datacenters, too many pieces in one).
+pub fn placement_doc(p: &azlin_proto::control::Placement, trial: bool) -> (Value, Vec<String>) {
+    let mut warnings = Vec::new();
+    if !p.survives_datacenter_loss {
+        warnings.push(format!(
+            "block {} does NOT survive the loss of one datacenter: {}",
+            p.block, p.verdict
+        ));
+    }
+    let domains = p
+        .per_datacenter
+        .keys()
+        .filter(|d| d.as_str() != "unknown")
+        .count();
+    let production = p.k == 4 && p.m == 2 && domains == 3 && p.max_per_datacenter == 2;
+    if !production && !trial {
+        warnings.push(format!(
+            "block {} is {}+{} over {domains} datacenter(s): the production rule is {PRODUCTION_LAYOUT}",
+            p.block, p.k, p.m
+        ));
+    }
+    let doc = json!({
+        "block": p.block,
+        "k": p.k,
+        "m": p.m,
+        "slots": p.slots,
+        "per_datacenter": p.per_datacenter,
+        "max_per_datacenter": p.max_per_datacenter,
+        "survives_datacenter_loss": p.survives_datacenter_loss,
+        "verdict": p.verdict,
+        "production_rule": PRODUCTION_LAYOUT,
+        "follows_production_rule": production,
+        "warnings": warnings,
+    });
+    (doc, warnings)
+}
+
+/// The text of `block placement`.
+pub fn placement_text(p: &azlin_proto::control::Placement, warnings: &[String]) -> String {
+    let mut t = format!(
+        "block {} ({}+{}): one piece of every chunk per slot\n",
+        p.block, p.k, p.m
+    );
+    for s in &p.slots {
+        t.push_str(&format!(
+            "  slot {:<2} {:<10} site {:<10} datacenter {}\n",
+            s.slot,
+            s.node.as_deref().unwrap_or("(no node)"),
+            s.site.as_deref().unwrap_or("?"),
+            s.datacenter.as_deref().unwrap_or("UNKNOWN")
+        ));
+    }
+    t.push_str("pieces per datacenter:\n");
+    for (d, c) in &p.per_datacenter {
+        t.push_str(&format!("  {d:<24} {c}\n"));
+    }
+    t.push_str(&format!(
+        "survives the loss of one datacenter: {}\n  {}\n",
+        if p.survives_datacenter_loss {
+            "yes"
+        } else {
+            "NO"
+        },
+        p.verdict
+    ));
+    for w in warnings {
+        t.push_str(&format!("WARNING: {w}\n"));
+    }
+    t
 }
 
 /// One object as a listing names it (the move's copy passes, RC4).

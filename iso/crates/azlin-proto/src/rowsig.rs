@@ -96,7 +96,7 @@ pub fn block_msg(b: &Block) -> Vec<u8> {
 
 /// A `nodes` row at `version`.
 pub fn node_msg(n: &Node, version: i64) -> Vec<u8> {
-    Msg::new("nodes")
+    let m = Msg::new("nodes")
         .int(n.id)
         .int(n.block_id)
         .int(n.slot as i64)
@@ -111,8 +111,13 @@ pub fn node_msg(n: &Node, version: i64) -> Vec<u8> {
         .opt_text(n.site.as_deref())
         .opt_text(n.target.as_deref())
         .int(n.created_at)
-        .int(version)
-        .bytes()
+        .int(version);
+    // the datacenter only when set: a row without one signs as before the field, so nodes from
+    // before verify it as ever (and refuse a row with one they cannot verify)
+    match n.datacenter.as_deref() {
+        Some(dc) => m.text("datacenter").text(dc).bytes(),
+        None => m.bytes(),
+    }
 }
 
 /// A `buckets` row at `version`.
@@ -591,7 +596,7 @@ pub async fn update_node<H: HttpPost>(
     now: i64,
     change: impl Fn(&mut Node),
 ) -> Result<bool, HranaError> {
-    let sql = "update nodes set block_id = ?, slot = ?, name = ?, sign_pubkey = ?, box_pubkey = ?, cluster_addr = ?, public_url = ?, ipv4 = ?, ipv6 = ?, desired_release = ?, site = ?, target = ?, version = ?, sig = ? where id = ? and version = ?";
+    let sql = "update nodes set block_id = ?, slot = ?, name = ?, sign_pubkey = ?, box_pubkey = ?, cluster_addr = ?, public_url = ?, ipv4 = ?, ipv6 = ?, desired_release = ?, site = ?, target = ?, datacenter = ?, version = ?, sig = ? where id = ? and version = ?";
     for _ in 0..CAS_TRIES {
         let rows = db
             .query("select * from nodes where id = ?", args![id])
@@ -616,6 +621,7 @@ pub async fn update_node<H: HttpPost>(
             n.desired_release.clone(),
             n.site.clone(),
             n.target.clone(),
+            n.datacenter.clone(),
             next,
             sig,
             id,
@@ -1323,6 +1329,7 @@ mod tests {
             ipv6: None,
             site: None,
             target: None,
+            datacenter: None,
         }
     }
 

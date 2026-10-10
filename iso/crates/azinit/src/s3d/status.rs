@@ -177,6 +177,10 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "master_trust": node.control.trust_json(),
     });
     v["tls"] = node.tls_status();
+    // where this block's pieces live and whether it survives the loss of one datacenter
+    if let Some(b) = st.block() {
+        v["placement"] = json!(azlin_proto::control::placement(b, &st.snap.nodes));
+    }
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
     v["release_floor"] = json!({ "highest": floor.highest, "allow": floor.allow });
     v
