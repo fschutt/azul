@@ -30,6 +30,8 @@ use futures::StreamExt;
 use super::{datapath, Node, NodeError};
 use crate::util::now;
 
+/// What the repair and the slot audit are doing, for `/admin/status`, the heartbeat and the
+/// upgrade gate.
 #[derive(Default)]
 pub struct RepairState {
     /// Bytes still to rebuild in this node's slot, lost chunks not counted. The upgrade gate waits
