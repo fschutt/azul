@@ -868,3 +868,18 @@ fn the_follow_the_watcher_and_the_verify_loop_keep_going_through_a_turso_blip() 
     let verify = &m[m.find("Cmd::Verify {").unwrap()..];
     assert!(verify[..1500].contains("loop_wait("), "verify --loop");
 }
+
+// ---- L4: a new recipient changes the secrets repo only when every file opens -----------------------------
+
+#[test]
+fn adding_a_recipient_opens_every_file_before_it_writes_anything() {
+    let src: String = include_str!("secrets.rs")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let f = &src[src.find("pub fn add_recipient(").unwrap()..];
+    let f = &f[..f.find("fn walk(").unwrap()];
+    let first_open = f.find("decrypt(").expect("opens the files");
+    let first_write = f.find("std::fs::write(").expect("writes");
+    assert!(first_open < first_write, "{f}");
+}
