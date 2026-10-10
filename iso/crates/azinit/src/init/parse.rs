@@ -307,6 +307,13 @@ pub fn data_mounts(mounts: &str) -> Vec<String> {
     out
 }
 
+/// Whether `ev` (a `struct input_event`: a 16-byte timeval on 64-bit, type, code, value) is a press
+/// of the power key (EV_KEY, KEY_POWER, value 1).
+pub fn power_key_pressed(ev: &[u8]) -> bool {
+    let _ = ev;
+    false
+}
+
 /// The body of an HTTP/1.x answer whose status is 200.
 pub fn http_ok_body(resp: &[u8]) -> Option<&[u8]> {
     let end = resp.windows(4).position(|w| w == b"\r\n\r\n")?;

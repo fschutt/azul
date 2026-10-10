@@ -17,6 +17,16 @@ pub enum Request {
     Child,
 }
 
+/// What signal `sig` asks of init.
+pub fn request_of(sig: libc::c_int) -> Option<Request> {
+    Some(match sig {
+        libc::SIGCHLD => Request::Child,
+        libc::SIGINT | libc::SIGUSR1 => Request::Power(Power::Reboot),
+        libc::SIGUSR2 => Request::Power(Power::Kexec),
+        _ => Request::Power(Power::Off),
+    })
+}
+
 static LAST_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static mut PIPE_W: libc::c_int = -1;
 
@@ -148,4 +158,59 @@ fn watch_device(name: String, mut f: std::fs::File, tx: Sender<Request>) {
             }
         })
         .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sigpwr_and_sigterm_power_off_and_an_unknown_signal_asks_for_nothing() {
+        assert_eq!(request_of(libc::SIGPWR), Some(Request::Power(Power::Off)));
+        assert_eq!(request_of(libc::SIGTERM), Some(Request::Power(Power::Off)));
+        assert_eq!(
+            request_of(libc::SIGINT),
+            Some(Request::Power(Power::Reboot))
+        );
+        assert_eq!(
+            request_of(libc::SIGUSR1),
+            Some(Request::Power(Power::Reboot))
+        );
+        assert_eq!(
+            request_of(libc::SIGUSR2),
+            Some(Request::Power(Power::Kexec))
+        );
+        assert_eq!(request_of(libc::SIGCHLD), Some(Request::Child));
+        assert_eq!(request_of(0), None);
+        assert_eq!(request_of(99), None);
+        assert_eq!(request_of(libc::SIGWINCH), None);
+    }
+
+    #[test]
+    fn a_power_key_press_is_read_from_an_input_event_and_nothing_else_is() {
+        let ev = |typ: u16, code: u16, value: i32| {
+            let mut b = vec![0u8; 16];
+            b.extend_from_slice(&typ.to_ne_bytes());
+            b.extend_from_slice(&code.to_ne_bytes());
+            b.extend_from_slice(&value.to_ne_bytes());
+            b
+        };
+        assert!(super::super::parse::power_key_pressed(&ev(1, 116, 1)));
+        assert!(
+            !super::super::parse::power_key_pressed(&ev(1, 116, 0)),
+            "the release"
+        );
+        assert!(
+            !super::super::parse::power_key_pressed(&ev(1, 30, 1)),
+            "another key"
+        );
+        assert!(
+            !super::super::parse::power_key_pressed(&ev(4, 116, 1)),
+            "not EV_KEY"
+        );
+        assert!(
+            !super::super::parse::power_key_pressed(&ev(1, 116, 1)[..20]),
+            "short"
+        );
+    }
 }
