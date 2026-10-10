@@ -341,9 +341,22 @@ pub async fn token_renew(
         return Ok(a);
     }
     let http = azinit::util::http::Reqwest::new(std::time::Duration::from_secs(30));
-    let renewed = upkeep::renew_node_tokens(&ctl.client, &http, &platform, now)
+    // only nodes (and blocks) a master signed get a token (RCONTROL17 RC2); before generations
+    // every row counts, as on the nodes
+    let mut held = ctl.token_masters().unwrap_or_default();
+    held.extend(ctl.token_master_next());
+    let generations = !ctl.generations().await?.is_empty();
+    let signers = generations.then_some(held.as_slice());
+    let done = upkeep::renew_node_tokens(&ctl.client, &http, &platform, signers, now)
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
+    for id in &done.refused {
+        say!("node {id}: no token: its row (or its block's) carries no signature of this keychain's master");
+    }
+    for (id, e) in &done.failed {
+        say!("node {id}: {e}");
+    }
+    let renewed = done.renewed;
     if !renewed.is_empty() {
         let detail = format!("nodes {renewed:?}");
         ctl.log_done("ctl", "node-token-renew", Some(&detail)).await;

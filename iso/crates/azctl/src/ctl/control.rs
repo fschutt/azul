@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use azlin_proto::args;
 use azlin_proto::control::rows::row_generation;
 use azlin_proto::control::*;
-use azlin_proto::creds::{self, Perms, EPOCH_LEAD_SECS, EPOCH_SECS};
+use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{HranaError, JwtClaims, Row, Stmt, Value};
 use azlin_proto::keys::{self, BoxKey, Seed};
 use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey};
@@ -54,6 +54,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("drives", "ban_until", "integer"),
     ("drives", "ban_mac", "text"),
     ("buckets", "ban_until", "integer"),
+    // RCONTROL17 RC7: the node reports when its Turso token ends; the watcher pages before
+    ("node_status", "token_until", "integer"),
 ];
 
 /// How long a rotation waits after the activation before it signs every row once more (AZLINSEC17
@@ -263,6 +265,43 @@ impl Ctl {
         BoxKey::from_b64(&s).map_err(|e| anyhow::anyhow!("{e}"))
     }
 
+    /// Whether `block`'s box key is one `azctl` may seal a secret to (RCONTROL17 RC1): the public
+    /// half of the keychain's `block/<name>/box-secret` when it holds one, else a `blocks` row
+    /// one of the keychain's masters signed (a database before generations: any). A Turso writer
+    /// who swapped `blocks.box_pubkey` gets an error that names the block, never a secret.
+    pub async fn check_sealing_key(&self, block: &Block) -> anyhow::Result<()> {
+        let refused = |why: String| super::out::err(super::out::REFUSED, why);
+        if let Ok(key) = self.block_key(&block.name) {
+            if key.public_b64() != block.box_pubkey.trim() {
+                return Err(refused(format!(
+                    "block {}: its box key in Turso is not the keychain's (a Turso writer changed blocks.box_pubkey?); nothing sealed (`azctl secrets status`)",
+                    block.name
+                )));
+            }
+            return Ok(());
+        }
+        if self.generations().await?.is_empty() {
+            return Ok(());
+        }
+        let found = self
+            .client
+            .query("select * from blocks where id = ?", args![block.id])
+            .await?;
+        let r = found
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("block {}: no blocks row", block.name))?;
+        let (row, sig) = (row_block(r), azlin_proto::control::rows::row_sig(r));
+        let mut held = self.token_masters()?;
+        held.extend(self.token_master_next());
+        if row != *block || !rowsig::block_signed(&held, &row, &sig) {
+            return Err(refused(format!(
+                "block {}: its row carries no signature of this keychain's token master (it may have been changed in Turso); nothing sealed",
+                block.name
+            )));
+        }
+        Ok(())
+    }
+
     /// The keychain's token master (`<env>/token-master`: `g<N>:<base64>`, a bare base64 key being
     /// generation 0; in dev the state file's list, newest first).
     pub fn token_master(&self) -> anyhow::Result<MasterKey> {
@@ -323,14 +362,10 @@ impl Ctl {
         let id = block.id as u32;
         let mut out = Vec::new();
         for &epoch in epochs {
-            let (start, end) = creds::epoch_window(epoch);
-            let (nb, na) = (start - EPOCH_LEAD_SECS, end + EPOCH_SECS);
-            let word = master.word(epoch);
-            let secret = master.block_secret(id, epoch);
-            let sealed = keys::seal_to_b64(&block.box_pubkey, &secret)?;
-            let sig = master.sign_block_secret(id, word, nb, na, &secret);
-            let row = args![block.id, word as i64, sealed, nb, na, sig];
-            out.push(Stmt::new(sql.clone(), row));
+            // the row as the token server's upkeep builds it too (RCONTROL17 RC22)
+            let row =
+                azlin_proto::master::BlockSecretRow::new(master, id, &block.box_pubkey, epoch)?;
+            out.push(Stmt::new(sql.clone(), row.args()));
         }
         Ok(out)
     }
@@ -356,6 +391,7 @@ impl Ctl {
         replace: bool,
     ) -> anyhow::Result<Vec<i64>> {
         let epochs = Self::sealed_epochs();
+        self.check_sealing_key(block).await?;
         let stmts = self.seal_statements(block, master, &epochs, replace)?;
         self.client.execute_many(&stmts).await?;
         Ok(epochs.iter().map(|e| *e as i64).collect())
@@ -474,6 +510,8 @@ impl Ctl {
     ) -> anyhow::Result<usize> {
         let mut stmts = Vec::new();
         for b in blocks {
+            // a block whose box key a Turso writer swapped stops the rotation (RCONTROL17 RC1)
+            self.check_sealing_key(b).await?;
             stmts.extend(self.seal_statements(b, next, epochs, true)?);
         }
         let mut held = vec![next.clone(), prev.clone()];
@@ -785,6 +823,7 @@ impl Ctl {
             azlin_proto::b32(&azlin_proto::random_vec(10)).to_ascii_uppercase()
         );
         let secret = azlin_proto::b64url(&azlin_proto::random_vec(30));
+        self.check_sealing_key(block).await?;
         let sealed = keys::seal_to_b64(&block.box_pubkey, secret.as_bytes())?;
         let t = now();
         let expires_at = t + expires_secs.min(366 * 86_400);
@@ -984,4 +1023,28 @@ pub fn parse_size(s: &str) -> anyhow::Result<i64> {
         other => anyhow::bail!("unknown size unit {other}"),
     };
     Ok((n * mult) as i64)
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    /// RCONTROL17 RC13: `schema apply` adds what control.sql names; the hand list is only a check.
+    #[test]
+    fn the_schema_names_every_column_a_migration_adds() {
+        let cols = azlin_proto::hrana::schema_columns(&format!("{SCHEMA_SQL}\n{TAX_SQL}"));
+        for (table, col, _) in MIGRATIONS {
+            let found = cols
+                .iter()
+                .any(|(t, c, _)| t.as_str() == *table && c.as_str() == *col);
+            assert!(
+                found,
+                "{table}.{col} is in MIGRATIONS but not in control.sql"
+            );
+        }
+        let has = |t: &str, c: &str| cols.iter().any(|(a, b, _)| a == t && b == c);
+        assert!(has("buckets", "retention_days") && has("public_links", "revoked_at"));
+        assert!(has("node_status", "failed_disks") && has("vouchers", "voided"));
+        assert!(has("tax_journal", "prev_hash"), "tax.sql too");
+    }
 }

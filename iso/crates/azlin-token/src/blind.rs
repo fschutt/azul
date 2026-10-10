@@ -232,10 +232,11 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
     // counted and kept in one transaction: the count only while the months allow it, the answer
     // only when the count happened; an identical request that won a race left its answer
     let n = sigs.len() as i64;
-    let kept = serde_json::to_string(&sigs).expect("json");
+    let kept = serde_json::to_string(&sigs)
+        .map_err(|e| Response::error(500, "internal", e.to_string()))?;
     let day = now.div_euclid(86_400);
     let stmts = [
-        Stmt::new(TOKEN_ISSUES_TABLE, vec![]),
+        Stmt::new(crate::schema_table("token_issues"), vec![]),
         Stmt::new(
             "update checkouts set tokens_issued = tokens_issued + ? where id = ? and tokens_issued + ? <= months",
             args![n, checkout, n],
@@ -259,10 +260,6 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
     }
     Ok(issue_answer(&tier, &key_id, Some(public), &sigs))
 }
-
-/// Where the answers of `/v1/tokens/issue` are kept, so that a request asked again gets its answer
-/// again (blind signatures say nothing about the tokens they become; 30 days, by the day).
-pub const TOKEN_ISSUES_TABLE: &str = "create table if not exists token_issues (checkout_id text not null, request_hash text not null, key_id text not null, signatures text not null, day integer not null, primary key (checkout_id, request_hash))";
 
 /// What identifies an issue request: its checkout, its key and its blinded messages in order.
 fn issue_request_hash(checkout: &str, key_id: &str, blinded: &[String]) -> String {

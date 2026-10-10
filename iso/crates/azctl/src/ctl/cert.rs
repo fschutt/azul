@@ -467,6 +467,9 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
             let field = |k: &str| row.get(k).cloned().unwrap_or_default();
             let not_after: i64 = field("not_after").parse().unwrap_or(0);
             let key = ctl.block_key(&src.name)?;
+            for b in &to {
+                ctl.check_sealing_key(b).await?;
+            }
             let stmts = reseal_rows(
                 &field("cert_pem"),
                 &field("key_sealed"),
@@ -541,6 +544,11 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
             format!("no Cloudflare zone: `azctl secrets set {env}/cloudflare.zone_id <id>`"),
         )
     })?;
+    // the key goes only to box keys the keychain knows or a master signed, checked before an
+    // order is spent (RCONTROL17 RC1)
+    for b in &blocks {
+        ctl.check_sealing_key(b).await?;
+    }
     let account = account(env)?;
     let api = Api::new(cfg.clone(), env.to_string(), false);
     let dns = acme::CloudflareDns { api: &api, zone };
@@ -672,6 +680,9 @@ async fn issue_failover(
         zone_id,
         zone_name: fdomain.clone(),
     };
+    for b in &blocks {
+        ctl.check_sealing_key(b).await?;
+    }
     let http = acme::LiveHttp(super::testing::http_client());
     let issued = acme::issue(
         &http,
@@ -891,6 +902,9 @@ pub async fn import(
     a.details = json!({ "not_before": not_before, "not_after": not_after, "domain": domain });
     if dry_run {
         return Ok(a);
+    }
+    for b in &blocks {
+        ctl.check_sealing_key(b).await?;
     }
     let stmts = seal_rows(&blocks, &chain_pem, &key_pem, not_after)?;
     store_rows(ctl, &stmts).await?;

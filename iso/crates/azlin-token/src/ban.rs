@@ -210,7 +210,9 @@ pub async fn lock_bans<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Re
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => return Ok(()),
         Err(e) => return Err(db_err(e)),
     };
-    let held = svc.config().masters();
+    // only a ban a generation that is not retired MAC'd marks a bucket deleted (RCONTROL17 RC3);
+    // the answers' refusals (`load_drive`) take any held one: they only take access away
+    let held = svc.verifying_masters(now).await?;
     for r in due.iter() {
         let id = r.str("id");
         let Some(ban) = ban_of(&r, &id, &held) else {

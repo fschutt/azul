@@ -186,6 +186,46 @@ pub fn restore_msg(id: &str, bucket: &str, prefix: &str, as_of: i64, requested_a
         .bytes()
 }
 
+/// A `tls_certs` row at `version` (RCONTROL17 RC25): the block, the SHA-256 of the chain and of
+/// the sealed key as stored, the certificate's end. A writer who puts back an older certificate
+/// (one whose key a replaced node held) brings an older version, which a node refuses.
+pub fn tls_cert_msg(
+    block_id: i64,
+    cert_pem: &str,
+    key_sealed: &str,
+    not_after: i64,
+    version: i64,
+) -> Vec<u8> {
+    let chain = crate::hex(&crate::sha256(cert_pem.as_bytes()));
+    let key = crate::hex(&crate::sha256(key_sealed.as_bytes()));
+    Msg::new("tls_certs")
+        .int(block_id)
+        .int(version)
+        .text(&chain)
+        .text(&key)
+        .int(not_after)
+        .bytes()
+}
+
+/// A block's certificate row signed at `version` (`max(now, the stored version + 1)`, as for
+/// nodes): what `azctl cert issue | renew | import` writes (RC25).
+pub fn tls_cert_upsert(
+    master: &MasterKey,
+    block_id: i64,
+    cert_pem: &str,
+    key_sealed: &str,
+    not_after: i64,
+    version: i64,
+) -> Stmt {
+    let sig = master.sign_row(&tls_cert_msg(
+        block_id, cert_pem, key_sealed, not_after, version,
+    ));
+    Stmt::new(
+        "insert or replace into tls_certs(block_id, cert_pem, key_sealed, not_after, version, sig) values(?,?,?,?,?,?)",
+        args![block_id, cert_pem, key_sealed, not_after, version, sig],
+    )
+}
+
 /// The key of a row in [`ControlSnapshot::sigs`].
 pub fn block_key(id: i64) -> String {
     format!("blocks:{id}")
@@ -208,6 +248,9 @@ pub fn key_revocation_key(id: &str) -> String {
 }
 pub fn link_block_key(id: i64) -> String {
     format!("link_blocks:{id}")
+}
+pub fn tls_cert_key(block_id: i64) -> String {
+    format!("tls_certs:{block_id}")
 }
 
 /// A row's signature and version as stored (`sig`, `version`; `version` is 0 where the table has
@@ -791,11 +834,34 @@ impl Resigned {
 /// has none and this signing adopts the rows from before the signatures.
 pub fn resign_ok(held: &[MasterKey], msg: &[u8], sig: Option<&str>, adopt: bool) -> bool {
     match sig.filter(|s| !s.is_empty()) {
-        Some(s) => held
-            .iter()
-            .any(|m| crate::keys::ed::verify_b64(&m.public_b64(), msg, s).is_ok()),
+        Some(_) => signed_by_any(held, msg, sig),
         None => adopt,
     }
+}
+
+/// Whether `sig` is the signature of `msg` by one of `masters` (the generations that count for
+/// the caller: the token server's and `azctl`'s own check of a row, where a node uses
+/// [`Trust::check_row`]). No signature never is.
+pub fn signed_by_any(masters: &[MasterKey], msg: &[u8], sig: Option<&str>) -> bool {
+    let Some(s) = sig.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    masters
+        .iter()
+        .any(|m| crate::keys::ed::verify_b64(&m.public_b64(), msg, s).is_ok())
+}
+
+/// A `blocks` row signed by one of `masters`: its `box_pubkey` and `endpoint` are the ones a
+/// master's holder wrote (RCONTROL17 RC1: nothing is sealed to, nor any client sent to, a block
+/// row a Turso writer changed).
+pub fn block_signed(masters: &[MasterKey], b: &Block, sig: &RowSig) -> bool {
+    signed_by_any(masters, &block_msg(b), sig.sig.as_deref())
+}
+
+/// A `nodes` row signed by one of `masters` at its version (RCONTROL17 RC2: no Turso token is
+/// sealed to, nor any client sent to, a node row a Turso writer added or changed).
+pub fn node_signed(masters: &[MasterKey], n: &Node, sig: &RowSig) -> bool {
+    signed_by_any(masters, &node_msg(n, sig.version), sig.sig.as_deref())
 }
 
 /// Signs again, with `master`, every row a node trusts that one of `held` signed (the first
@@ -1758,5 +1824,74 @@ mod tests {
             "a database from before generations"
         );
         assert!(v.refused.is_empty());
+    }
+
+    #[test]
+    fn a_block_or_node_row_counts_only_with_a_signature_of_a_given_master_over_what_it_says_now() {
+        let (m0, other) = (master(0, 1), master(0, 9));
+        let held = vec![m0.clone()];
+        let b = block();
+        let signed = RowSig {
+            sig: Some(m0.sign_row(&block_msg(&b))),
+            version: 0,
+        };
+        assert!(block_signed(&held, &b, &signed));
+        assert!(!block_signed(&held, &b, &RowSig::default()), "unsigned");
+        let theirs = RowSig {
+            sig: Some(other.sign_row(&block_msg(&b))),
+            version: 0,
+        };
+        assert!(!block_signed(&held, &b, &theirs), "another master");
+        let swapped = Block {
+            box_pubkey: "a writer's key".into(),
+            ..b.clone()
+        };
+        assert!(!block_signed(&held, &swapped, &signed), "its key changed");
+        assert!(!block_signed(&[], &b, &signed), "no master counts");
+        let n = node(2);
+        let at3 = RowSig {
+            sig: Some(m0.sign_row(&node_msg(&n, 3))),
+            version: 3,
+        };
+        assert!(node_signed(&held, &n, &at3));
+        let replayed = RowSig {
+            version: 4,
+            ..at3.clone()
+        };
+        assert!(!node_signed(&held, &n, &replayed), "another version");
+        let moved = Node {
+            box_pubkey: "a writer's key".into(),
+            ..n.clone()
+        };
+        assert!(!node_signed(&held, &moved, &at3), "its box key changed");
+        assert!(!signed_by_any(&held, b"x", Some("")), "an empty signature");
+    }
+
+    #[test]
+    fn a_certificate_row_is_signed_over_its_chain_its_sealed_key_its_end_and_its_version() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let msg = |pem: &str, key: &str, end: i64, v: i64| tls_cert_msg(1, pem, key, end, v);
+        let ours = msg("chain", "sealed", T0 + 86_400, 5);
+        assert!(
+            ours.starts_with(b"azlin-row-v1"),
+            "a row message like the others"
+        );
+        let stmt = tls_cert_upsert(&m0, 1, "chain", "sealed", T0 + 86_400, 5);
+        let sig = match stmt.args.last() {
+            Some(crate::hrana::Value::Text(s)) => s.clone(),
+            other => panic!("no signature: {other:?}"),
+        };
+        assert!(t.check_row(&ours, Some(&sig), T0, OV).is_ok());
+        for other in [
+            msg("another chain", "sealed", T0 + 86_400, 5),
+            msg("chain", "another key", T0 + 86_400, 5),
+            msg("chain", "sealed", T0 + 2 * 86_400, 5),
+            msg("chain", "sealed", T0 + 86_400, 4),
+            tls_cert_msg(2, "chain", "sealed", T0 + 86_400, 5),
+        ] {
+            assert!(t.check_row(&other, Some(&sig), T0, OV).is_err());
+        }
+        assert_eq!(tls_cert_key(3), "tls_certs:3");
     }
 }

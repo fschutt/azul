@@ -195,13 +195,11 @@ pub fn parse_access_key_id(akid: &str) -> Result<(u32, u32, [u8; 8]), CredError>
     let raw = data_encoding::BASE32_NOPAD
         .decode(rest.as_bytes())
         .map_err(|_| CredError::Malformed)?;
-    if raw.len() != 16 {
-        return Err(CredError::Malformed);
-    }
-    let block_id = u32::from_be_bytes(raw[0..4].try_into().expect("4"));
-    let epoch = u32::from_be_bytes(raw[4..8].try_into().expect("4"));
-    let nonce: [u8; 8] = raw[8..16].try_into().expect("8");
-    Ok((block_id, epoch, nonce))
+    let raw: [u8; 16] = raw.try_into().map_err(|_| CredError::Malformed)?;
+    let [b0, b1, b2, b3, e0, e1, e2, e3, n0, n1, n2, n3, n4, n5, n6, n7] = raw;
+    let block_id = u32::from_be_bytes([b0, b1, b2, b3]);
+    let epoch = u32::from_be_bytes([e0, e1, e2, e3]);
+    Ok((block_id, epoch, [n0, n1, n2, n3, n4, n5, n6, n7]))
 }
 
 pub fn secret_for(epoch_secret: &[u8; 32], akid: &str) -> String {
@@ -221,7 +219,9 @@ fn token_mac(epoch_secret: &[u8; 32], akid: &str, payload: &[u8]) -> [u8; 32] {
 /// Issues credentials for `principal` (whose `nonce`, `epoch` and `block_id` must match the key).
 pub fn issue(epoch_secret: &[u8; 32], principal: &Principal) -> Credentials {
     let akid = access_key_id(principal.block_id, principal.epoch, &principal.nonce);
-    let payload = postcard::to_allocvec(principal).expect("postcard");
+    // a derived Serialize into a Vec fails only without memory; an empty payload then makes a
+    // token no node verifies (Malformed), never a panic
+    let payload = postcard::to_allocvec(principal).unwrap_or_default();
     let mac = token_mac(epoch_secret, &akid, &payload);
     Credentials {
         access_key_id: akid.clone(),

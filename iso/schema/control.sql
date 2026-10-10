@@ -75,7 +75,9 @@ create table if not exists access_keys (     -- optional long-lived keys for thi
   revoked_sig text);                    -- AZLINSEC17: the signed revocation (id, revoked_at)
 create table if not exists tls_certs (
   block_id integer primary key, cert_pem text not null,
-  key_sealed text not null, not_after integer not null);
+  key_sealed text not null, not_after integer not null,
+  version integer not null default 0,   -- RCONTROL17 RC25: signed; a node refuses an older one (a replay)
+  sig text);                            -- a token-master generation's signature (rowsig::tls_cert_msg)
 create table if not exists tls_domain_certs (  -- D36: a block's certificate per extra domain (the
   block_id integer not null, domain text not null,      -- failover domain's), picked by SNI on the
   cert_pem text not null, key_sealed text not null,     -- nodes; `azctl cert issue --failover`
@@ -164,7 +166,8 @@ create table if not exists node_status (       -- the heartbeat, every 30 s
   node_id integer primary key, release text, role text, term integer,
   applied_index integer, missing_pieces integer, repair_bytes_left integer, repair_rate integer,
   repair_eta integer, last_scrub_at integer, disk_used integer, disk_total integer,
-  started_at integer, ready integer, reported_at integer, failed_disks text);
+  started_at integer, ready integer, reported_at integer, failed_disks text,
+  token_until integer);                 -- RCONTROL17 RC7: when the node's Turso token in use ends
 create table if not exists node_config (       -- changes that need no reboot (§7.7 rule 8), read on each poll
   key text primary key, value text not null,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
@@ -247,3 +250,18 @@ create table if not exists token_rate_limits ( -- per-IP windows for signups (S1
   bucket text primary key, window_start integer not null, count integer not null);
 create table if not exists webhook_events (    -- the provider's webhook event ids of the last 8 days: each counts once
   event_id text primary key, day integer not null);   -- day = unix seconds / 86400 (retention only)
+
+-- RCONTROL17 RC11: an index for every query that runs often (Turso bills the rows a query reads).
+-- `schema apply` creates them after the tables and their newer columns (hrana::apply_schema).
+create index if not exists buckets_block on buckets(block_id);                 -- every node's poll
+create index if not exists revocations_created on revocations(created_at);     -- every node's poll
+create index if not exists access_keys_bucket on access_keys(bucket);          -- every node's poll
+create index if not exists link_blocks_bucket on link_blocks(bucket);          -- every node's poll
+create index if not exists restore_requests_queue on restore_requests(status, requested_at);  -- leaders, every 3 s
+create index if not exists disk_health_at on disk_health(at);                  -- the watcher
+create index if not exists drives_lockdown_due on drives(lockdown_pending_until) where lockdown_pending_until is not null;  -- the tick
+create index if not exists drives_ban_due on drives(ban_until) where ban_until is not null;  -- the tick
+create index if not exists drive_tokens_drive on drive_tokens(drive);          -- lockdowns, reuse, MACs
+create index if not exists public_links_bucket on public_links(bucket);        -- lockdowns
+create index if not exists payment_events_checkout on payment_events(checkout_id);  -- reversals
+create index if not exists checkouts_mandate on checkouts(mandate_ref);        -- reversals, stopped mandates

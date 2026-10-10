@@ -1988,6 +1988,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let secret_key = config::secret_arg(&secret_key, "--secret-key")?;
                     let b = ctl.block_by_name(&block).await?;
                     anyhow::ensure!(b.backend == "remote-s3", "{block} is not a remote-s3 block");
+                    // only to a box key the keychain knows or a master signed (RCONTROL17 RC1)
+                    ctl.check_sealing_key(&b).await?;
                     let sealed =
                         azlin_proto::keys::seal_to_b64(&b.box_pubkey, secret_key.as_bytes())
                             .map_err(|e| anyhow::anyhow!("seal: {e}"))?;
