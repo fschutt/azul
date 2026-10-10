@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use azlin_proto::control::ControlSnapshot;
 
-use super::admin::{self, AdminError, ConfigRequest, VswitchChange};
+use super::admin::{self, AdminError, ConfigRequest, FirewallChange, VswitchChange};
 use super::Node;
 
 /// Where s3d leaves the block's peers for init's node firewall (`{"peers": [...]}`): a directory
@@ -173,6 +173,17 @@ pub async fn set_vswitch(node: &Node, body: &[u8]) -> Result<serde_json::Value, 
     Ok(serde_json::json!({ "vswitch": section, "persisted": true }))
 }
 
+/// The change `POST /admin/firewall` asks for: `{"enabled": true, "admin_from": ["198.51.100.7/32"]}`.
+/// `enabled` is needed; without `admin_from` the node keeps its own, and an empty list opens the
+/// admin port to anyone (the token still guards it).
+pub fn firewall_change(v: &serde_json::Value) -> Result<FirewallChange, String> {
+    let _ = v;
+    Ok(FirewallChange {
+        enabled: false,
+        admin_from: None,
+    })
+}
+
 /// `/admin/status` `net`: init's status of the firewall and the vSwitch (`null` in process mode
 /// or before init wrote one).
 pub fn status_json() -> serde_json::Value {
@@ -263,6 +274,30 @@ pub async fn netops_loop(node: Arc<Node>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_firewall_request_names_enabled_and_may_name_admin_from_as_ipv4_ranges() {
+        let c = firewall_change(&json!({"enabled": true})).unwrap();
+        let kept = FirewallChange {
+            enabled: true,
+            admin_from: None,
+        };
+        assert_eq!(c, kept, "no admin_from: the node keeps its own");
+        let two = json!({"enabled": false, "admin_from": ["198.51.100.7", "192.0.2.0/24"]});
+        let c = firewall_change(&two).unwrap();
+        assert!(!c.enabled);
+        let ranges = vec!["198.51.100.7/32".to_string(), "192.0.2.0/24".to_string()];
+        assert_eq!(c.admin_from, Some(ranges));
+        let anyone = firewall_change(&json!({"enabled": true, "admin_from": []})).unwrap();
+        assert_eq!(anyone.admin_from, Some(vec![]));
+        assert!(firewall_change(&json!({})).unwrap_err().contains("enabled"));
+        assert!(firewall_change(&json!({"enabled": "yes"})).is_err());
+        let one = json!({"enabled": true, "admin_from": "198.51.100.7"});
+        assert!(firewall_change(&one).is_err(), "a list");
+        let name = json!({"enabled": true, "admin_from": ["office"]});
+        assert!(firewall_change(&name).unwrap_err().contains("office"));
+        assert!(firewall_change(&json!({"enabled": true, "admin_from": [7]})).is_err());
+    }
 
     #[test]
     fn a_firewall_that_fails_is_an_error_event_and_one_that_recovers_a_warning() {

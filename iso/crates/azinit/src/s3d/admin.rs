@@ -41,6 +41,21 @@ pub struct ConfigRequest {
     /// The `[vswitch]` section set or removed (`POST /admin/vswitch`).
     #[serde(default)]
     pub vswitch: Option<VswitchChange>,
+    /// The `[firewall]` section changed (`POST /admin/firewall`).
+    #[serde(default)]
+    pub firewall: Option<FirewallChange>,
+}
+
+/// A change of node.toml's `[firewall]`: `enabled` set, `admin_from` replaced when given. The boot
+/// `peers` stay; s3d keeps the live set current from Turso anyway.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FirewallChange {
+    /// `[firewall] enabled` after the change: init applies the ruleset, or removes it.
+    pub enabled: bool,
+    /// The new `admin_from` (IPv4 ranges as `network/len`; empty: anyone, the token guards the
+    /// port). None keeps the node's own.
+    #[serde(default)]
+    pub admin_from: Option<Vec<String>>,
 }
 
 /// A change of node.toml's `[vswitch]`.
@@ -288,6 +303,7 @@ impl AdminToken {
             master_keys: None,
             control_token: None,
             vswitch: None,
+            firewall: None,
         };
         persist(&self.persist, &req).await?;
         *self.sha256.write().unwrap_or_else(|p| p.into_inner()) = Some(new);
@@ -396,6 +412,44 @@ mod tests {
     }
 
     #[test]
+    fn a_firewall_request_sets_enabled_replaces_admin_from_when_given_and_keeps_the_boot_peers() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = node_toml(dir.path(), "old");
+        let provisioned = azlin_proto::node_toml::Firewall {
+            enabled: false,
+            admin_from: vec!["198.51.100.7/32".into()],
+            peers: vec!["203.0.113.11".into()],
+        };
+        let value = toml::Value::try_from(&provisioned).unwrap();
+        let text = set_key(&std::fs::read_to_string(&p).unwrap(), "firewall", value).unwrap();
+        let change = |enabled, admin_from| ConfigRequest {
+            id: "r4".into(),
+            firewall: Some(FirewallChange {
+                enabled,
+                admin_from,
+            }),
+            ..Default::default()
+        };
+        let on = NodeToml::parse(&change(true, None).apply(&text).unwrap()).unwrap();
+        assert!(on.firewall.enabled);
+        let (fw, was) = (&on.firewall, &provisioned);
+        assert_eq!(fw.admin_from, was.admin_from, "none given: kept");
+        assert_eq!(fw.peers, was.peers, "the boot peers stay");
+        let token = read(&p).admin_token_sha256;
+        assert_eq!(on.admin_token_sha256, token, "the rest stays");
+        let moved = change(true, Some(vec!["192.0.2.0/24".into()]));
+        let after = NodeToml::parse(&moved.apply(&text).unwrap()).unwrap();
+        assert_eq!(after.firewall.admin_from, vec!["192.0.2.0/24".to_string()]);
+        let off = NodeToml::parse(&change(false, None).apply(&text).unwrap()).unwrap();
+        assert!(!off.firewall.enabled);
+        // the request as s3d leaves it for init; one without the field changes no [firewall]
+        let json = serde_json::to_string(&moved).unwrap();
+        assert_eq!(serde_json::from_str::<ConfigRequest>(&json).unwrap(), moved);
+        let plain: ConfigRequest = serde_json::from_str(r#"{"id": "r6"}"#).unwrap();
+        assert_eq!(plain.firewall, None);
+    }
+
+    #[test]
     fn a_hash_is_64_hex_characters() {
         assert!(valid_sha256_hex(&hash("x")));
         assert!(valid_sha256_hex(&hash("x").to_ascii_uppercase()));
@@ -414,6 +468,7 @@ mod tests {
             master_keys: Some(vec!["g1:AAAA".into()]),
             control_token: None,
             vswitch: None,
+            firewall: None,
         };
         let text = req.apply(&std::fs::read_to_string(&p).unwrap()).unwrap();
         let after = NodeToml::parse(&text).unwrap();

@@ -60,6 +60,8 @@ pub enum ActionKind {
     VswitchSet,
     /// `dns forget <name> --node <n>`: a stale name forgotten.
     DnsForget,
+    /// `firewall set --node <n> --enabled true|false`: the node firewall on or off.
+    FirewallSet,
 }
 
 impl ActionKind {
@@ -102,6 +104,7 @@ impl ActionKind {
             ActionKind::CertSchedule => "cert schedule",
             ActionKind::VswitchSet => "vswitch set",
             ActionKind::DnsForget => "dns forget",
+            ActionKind::FirewallSet => "firewall set",
         }
     }
 

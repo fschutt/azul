@@ -709,6 +709,53 @@ pub async fn status_doc(
     })
 }
 
+// ---- `azctl firewall set`: the node firewall on a running node ----------------------------
+
+/// What `firewall set` is asked.
+#[derive(Debug, Clone, Default)]
+pub struct SetOpts {
+    /// One node (`n3` or `3`); `block` names a block instead, one of them is needed.
+    pub node: Option<String>,
+    /// Every node of this block.
+    pub block: Option<String>,
+    /// node.toml `[firewall] enabled` after the change (needed).
+    pub enabled: Option<bool>,
+    /// The new `admin_from`; none: each node keeps its own.
+    pub admin_from: Option<Vec<String>>,
+    /// Only the plan.
+    pub dry_run: bool,
+    /// The answer to the question before the run (`--yes`).
+    pub yes: bool,
+}
+
+/// `o` checked: on or off, and the `admin_from` ranges as the nodes write them (none: each node
+/// keeps its own). A usage error names what is missing or wrong.
+pub fn set_usage(o: &SetOpts) -> anyhow::Result<(bool, Option<Vec<String>>)> {
+    Ok((o.enabled.unwrap_or(false), o.admin_from.clone()))
+}
+
+/// The plan of `firewall set`: per node (with azctl's copy of its `[firewall]`, none without a
+/// copy) the change through its admin port, then the wait for the node's own word, one node
+/// after the other; the warnings say what the change opens or takes away.
+pub fn set_plan(
+    nodes: &[(String, Option<azlin_proto::node_toml::Firewall>)],
+    enabled: bool,
+    admin_from: Option<&[String]>,
+) -> anyhow::Result<Action> {
+    let _ = (nodes, enabled, admin_from);
+    Ok(Action::new("firewall set", true, String::new()))
+}
+
+/// `azctl firewall set`: the plan (`--dry-run`), else node by node the change and the wait,
+/// stopping at the first node whose firewall does not say it is on (or off).
+pub async fn set(ops: &super::ops::Ops, o: &SetOpts) -> anyhow::Result<Action> {
+    let (enabled, admin_from) = set_usage(o)?;
+    let nodes = ops.ctl.nodes(None).await?;
+    let copies: Vec<(String, Option<azlin_proto::node_toml::Firewall>)> =
+        nodes.iter().map(|n| (n.name.clone(), None)).collect();
+    set_plan(&copies, enabled, admin_from.as_deref())
+}
+
 /// `firewall status` as text.
 pub fn status_text(d: &StatusDoc) -> String {
     let mut out = String::new();
@@ -749,6 +796,117 @@ pub fn status_text(d: &StatusDoc) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn set_opts(
+        node: Option<&str>,
+        block: Option<&str>,
+        enabled: Option<bool>,
+        from: Option<&[&str]>,
+    ) -> SetOpts {
+        SetOpts {
+            node: node.map(String::from),
+            block: block.map(String::from),
+            enabled,
+            admin_from: from.map(|f| f.iter().map(|s| s.to_string()).collect()),
+            dry_run: true,
+            yes: false,
+        }
+    }
+
+    #[test]
+    fn firewall_set_names_one_node_or_one_block_on_or_off_and_takes_only_ipv4_ranges() {
+        let one = set_opts(Some("n3"), None, Some(true), Some(&["198.51.100.7"]));
+        let (on, from) = set_usage(&one).unwrap();
+        assert!(on);
+        assert_eq!(from, Some(vec!["198.51.100.7/32".to_string()]));
+        let block = set_opts(None, Some("b1"), Some(false), None);
+        assert_eq!(set_usage(&block).unwrap(), (false, None));
+        let both = set_usage(&set_opts(Some("n3"), Some("b1"), Some(true), None)).unwrap_err();
+        assert!(both.to_string().contains("--node"), "{both}");
+        assert_eq!(out::kind_of(&both), out::USAGE);
+        let neither = set_usage(&set_opts(None, None, Some(true), None));
+        assert!(neither.is_err(), "which nodes?");
+        let unsaid = set_usage(&set_opts(Some("n3"), None, None, None)).unwrap_err();
+        assert!(unsaid.to_string().contains("--enabled"), "{unsaid}");
+        let named = set_opts(Some("n3"), None, Some(true), Some(&["office"]));
+        let bad = set_usage(&named).unwrap_err().to_string();
+        assert!(bad.contains("office"), "{bad}");
+    }
+
+    #[test]
+    fn the_firewall_set_plan_goes_node_by_node_and_warns_what_it_opens_or_takes_away() {
+        let fw = |enabled: bool, from: &[&str]| azlin_proto::node_toml::Firewall {
+            enabled,
+            admin_from: from.iter().map(|s| s.to_string()).collect(),
+            peers: vec![],
+        };
+        let nodes = vec![
+            ("n1".to_string(), Some(fw(false, &["198.51.100.7/32"]))),
+            ("n2".to_string(), None),
+        ];
+        let on = set_plan(&nodes, true, None).unwrap();
+        assert_eq!(on.action, "firewall set");
+        assert!(on.dry_run && !on.done);
+        let said = &on.summary;
+        assert!(said.contains(" on") && said.contains("n1, n2"), "{said}");
+        let steps = &on.steps;
+        assert_eq!(steps.len(), 4, "{steps:?}");
+        let post = "POST /admin/firewall";
+        assert!(steps[0].starts_with(&format!("n1: {post}")), "{steps:?}");
+        assert!(steps[1].starts_with("n1: wait"), "{steps:?}");
+        assert!(steps[2].starts_with(&format!("n2: {post}")), "{steps:?}");
+        let range = "198.51.100.7/32";
+        assert!(steps[0].contains(range), "n1 keeps its own: {steps:?}");
+        let w = on.warnings.join("\n");
+        assert!(w.contains("n1") && w.contains(range), "only there: {w}");
+        assert!(w.contains("n2") && w.contains("no copy"), "unknown: {w}");
+        assert!(!on.destructive);
+        let anyone = set_plan(&nodes, true, Some(&[])).unwrap();
+        let w = anyone.warnings.join("\n");
+        assert!(w.contains("anyone"), "{w}");
+        let off = set_plan(&nodes, false, None).unwrap();
+        assert!(off.summary.contains(" off"), "{}", off.summary);
+        assert!(off.destructive, "it takes a protection away");
+        let w = off.warnings.join("\n");
+        assert!(w.contains("mutual TLS"), "{w}");
+        assert_eq!(off.details["enabled"], false);
+        assert!(set_plan(&[], true, None).is_err(), "no node");
+    }
+
+    #[test]
+    fn firewall_set_reads_its_switches_from_the_command_line() {
+        use clap::Parser;
+        let argv = [
+            "azctl",
+            "firewall",
+            "set",
+            "--node",
+            "n3",
+            "--enabled",
+            "false",
+            "--admin-from",
+            "198.51.100.7/32,192.0.2.0/24",
+            "--dry-run",
+        ];
+        let cli = super::super::Cli::try_parse_from(argv).unwrap();
+        let super::super::Cmd::Firewall {
+            cmd:
+                super::super::FirewallCmd::Set {
+                    node,
+                    block,
+                    enabled,
+                    admin_from,
+                    dry_run,
+                },
+        } = cli.cmd
+        else {
+            panic!("firewall set");
+        };
+        assert_eq!(node.as_deref(), Some("n3"));
+        assert_eq!((block, enabled, dry_run), (None, Some(false), true));
+        let ranges = vec!["198.51.100.7/32".to_string(), "192.0.2.0/24".to_string()];
+        assert_eq!(admin_from, Some(ranges));
+    }
 
     fn inputs() -> Inputs {
         Inputs {

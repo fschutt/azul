@@ -291,6 +291,7 @@ async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
         master_keys: Some(pins.iter().map(Pin::anchor).collect()),
         control_token: None,
         vswitch: None,
+        firewall: None,
     };
     admin::persist(&node.admin.persist, &req).await?;
     let gens: Vec<u32> = pins.iter().map(|p| p.gen).collect();

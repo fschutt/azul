@@ -261,6 +261,34 @@ pub fn vswitch_request(forms: &Forms, off: bool) -> Result<ActionRequest, String
     })
 }
 
+/// The slot that keeps the last `firewall set` run's document: the Firewalls card shows its
+/// result until the next one.
+pub const FIREWALL_SET_KEY: &str = "firewall-set";
+
+/// What the row's button sets: `false` (Disable) for a node whose firewall is on or failed to
+/// apply, `true` (Enable) for one whose firewall is off; without the node's answer, the opposite
+/// of azctl's copy of its node.toml.
+#[must_use]
+pub fn firewall_toggle(n: &NodeFirewall) -> bool {
+    let _ = n;
+    true
+}
+
+/// Enable or Disable on a node's row: `firewall set --node <node> --enabled <true|false>`,
+/// planned (the confirm shows the plan: what opens, to whom, and what goes away).
+pub fn firewall_set_request(node: &str, enabled: bool) -> Result<ActionRequest, String> {
+    let _ = (node, enabled);
+    Err("not yet".into())
+}
+
+/// The last `firewall set` run in lines, one per node it reached: its state, where the admin
+/// port answers from, or why the firewall is not on.
+#[must_use]
+pub fn change_lines(a: &crate::model::ActionDoc) -> Vec<String> {
+    let _ = a;
+    Vec::new()
+}
+
 /// "Forget" on a stale name: `dns forget <name> --node <node>`, planned (the plan's question is
 /// the operator's: this name really does not exist any more - forget it).
 pub fn forget_request(name: &str, node: &str) -> Result<ActionRequest, String> {

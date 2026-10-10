@@ -591,6 +591,27 @@ pub enum FirewallCmd {
         #[arg(long)]
         block: Option<String>,
     },
+    /// The node firewall (node.toml `[firewall]`) on or off on running nodes, one after the
+    /// other: each node's admin port takes the change, init applies it within seconds, and the
+    /// next node waits until the node says it is on (or off).
+    Set {
+        /// This node (`n3` or `3`).
+        #[arg(long)]
+        node: Option<String>,
+        /// Every node of this block.
+        #[arg(long)]
+        block: Option<String>,
+        /// `true` or `false`.
+        #[arg(long)]
+        enabled: Option<bool>,
+        /// Where the admin port answers from while the firewall is on (IPv4 ranges, comma
+        /// separated; "" opens it to anyone, the token still guards it). Without it each node
+        /// keeps its own.
+        #[arg(long, value_delimiter = ',')]
+        admin_from: Option<Vec<String>>,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -3524,6 +3545,34 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     })?;
                 }
             }
+        }
+        Cmd::Firewall {
+            cmd:
+                FirewallCmd::Set {
+                    node,
+                    block,
+                    enabled,
+                    admin_from,
+                    dry_run,
+                },
+        } => {
+            let e = env_of(&cfg, &env);
+            live_guard_unless(dry_run, &e, yes)?;
+            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            let o = firewall::SetOpts {
+                node,
+                block,
+                enabled,
+                admin_from,
+                dry_run,
+                yes,
+            };
+            let a = firewall::set(&ops, &o).await?;
+            out::emit(&a, |a| {
+                action_text(a, |_| {
+                    "set; `azctl firewall status` shows every node's firewall\n".to_string()
+                })
+            })?;
         }
         Cmd::Firewall {
             cmd: FirewallCmd::Status { block },

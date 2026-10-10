@@ -18,6 +18,7 @@
 
 use std::net::Ipv4Addr;
 
+use azlin_proto::netops::parse_cidr4;
 use azlin_proto::node_toml::NodeToml;
 use serde_json::{json, Value};
 
@@ -35,7 +36,7 @@ pub const MAX_PEERS_BYTES: u64 = 64 * 1024;
 /// The most peers the set holds (a block has 3 to 6 nodes; private and public addresses both).
 pub const MAX_PEERS: usize = azlin_proto::netops::MAX_PEERS;
 /// The most `admin_from` ranges.
-pub const MAX_ADMIN_FROM: usize = 16;
+pub const MAX_ADMIN_FROM: usize = azlin_proto::netops::MAX_ADMIN_FROM;
 /// How often a failed apply is tried again.
 pub const RETRY_SECS: u64 = 60;
 
@@ -112,18 +113,6 @@ pub fn plan(node: &NodeToml) -> Plan {
         peers,
         warnings,
     }
-}
-
-/// `a.b.c.d` or `a.b.c.d/len` as (network, len), the host bits cleared.
-fn parse_cidr4(s: &str) -> Option<(Ipv4Addr, u8)> {
-    let s = s.trim();
-    let (ip, len) = match s.split_once('/') {
-        Some((ip, len)) => (ip, len.parse::<u8>().ok().filter(|l| *l <= 32)?),
-        None => (s, 32),
-    };
-    let ip: Ipv4Addr = ip.parse().ok()?;
-    let mask = mask4(len);
-    Some((Ipv4Addr::from(u32::from(ip) & mask), len))
 }
 
 /// The netmask of a prefix length.
