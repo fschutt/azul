@@ -115,3 +115,22 @@ fn the_tick_forgets_checkouts_never_paid_and_their_evidence_first() {
     use azlin_proto::hrana::Value;
     assert_eq!(c.args[0], Value::Integer(now - kept::UNPAID_CHECKOUTS_SECS));
 }
+
+#[test]
+fn every_table_the_server_makes_on_the_fly_is_control_sqls_own() {
+    for table in [
+        "signup_handoff",
+        "webhook_events",
+        "recovery_keys",
+        "token_issues",
+        "drive_pool",
+        "drive_claims",
+        "restore_requests",
+    ] {
+        let sql = crate::schema_table(table);
+        let named = azlin_proto::hrana::table_of(&sql);
+        assert_eq!(named.as_deref(), Some(table), "{sql}");
+        assert!(sql.starts_with("create table if not exists"), "{sql}");
+    }
+    assert_eq!(crate::schema_table("no_such_table"), "select 1");
+}
