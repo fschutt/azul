@@ -783,3 +783,53 @@ fn the_remote_backends_rows_are_written_in_one_transaction() {
         );
     }
 }
+
+// ---- M6 / M8 / M10 / L2: the dispatcher -----------------------------------------------------------------
+
+/// The text of the dispatcher arm that starts at `start` in ctl/mod.rs, up to `len` bytes.
+fn arm(start: &str, len: usize) -> String {
+    let src: String = include_str!("mod.rs")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let i = src.find(start).unwrap_or_else(|| panic!("no arm {start}"));
+    src[i..].chars().take(len).collect()
+}
+
+#[test]
+fn a_block_whose_secrets_were_not_sealed_says_so_and_how_to_seal_them() {
+    let a = arm("BlockCmd::Create {", 900);
+    assert!(a.contains("Progress::new()"), "{a}");
+    assert!(a.contains("block secret-rotate"), "{a}");
+}
+
+#[test]
+fn every_mutating_command_asks_once_more_in_live() {
+    for (start, len) in [
+        ("Cmd::NodeConfig { key, value } =>", 300),
+        ("DiskCmd::Rebalance { node, dry_run } =>", 200),
+        ("KeyCmd::Revoke { id } =>", 200),
+        ("BucketCmd::Set {", 400),
+        ("SiteCmd::Set {", 400),
+        ("SiteCmd::Undrain { name } =>", 200),
+        ("NodeCmd::SetSite { node, site, target } =>", 200),
+    ] {
+        assert!(arm(start, len).contains("live_guard"), "{start}");
+    }
+}
+
+#[test]
+fn creds_mint_from_the_environment_the_document_names() {
+    let a = arm("Cmd::Creds {", 500);
+    assert!(
+        !a.contains("dev::dev_json_path().exists() && env.is_none()"),
+        "a running dev stack must not stand in for trial or live: {a}"
+    );
+    assert!(a.contains("dev::is_dev(&e)"), "{a}");
+}
+
+#[test]
+fn the_cert_dispatch_has_no_unreachable_arm() {
+    let a = arm("Cmd::Cert { cmd } =>", 2500);
+    assert!(!a.contains("unreachable!"), "{a}");
+}
