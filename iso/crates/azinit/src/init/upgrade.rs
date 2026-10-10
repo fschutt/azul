@@ -39,6 +39,46 @@ fn esp() -> Option<PathBuf> {
     p.is_dir().then_some(p)
 }
 
+/// Who has the ESP read-write: the promotion thread, the main loop's staging and node.toml changes
+/// (REVIEW-INIT I12). The ESP is read-write while any holder has it and goes back read-only (synced)
+/// when the last one leaves; a read-only remount that fails is logged and tried again at the next
+/// release.
+pub struct EspRw {
+    state: std::sync::Mutex<(u32, bool)>,
+    remount: fn(bool) -> std::io::Result<()>,
+}
+
+/// A hold of the ESP read-write; dropping it lets go.
+pub struct EspHold<'a> {
+    owner: &'a EspRw,
+}
+
+impl EspRw {
+    pub const fn new(remount: fn(bool) -> std::io::Result<()>) -> EspRw {
+        EspRw {
+            state: std::sync::Mutex::new((0, false)),
+            remount,
+        }
+    }
+
+    pub fn hold(&self) -> std::io::Result<EspHold<'_>> {
+        (self.remount)(true)?;
+        Ok(EspHold { owner: self })
+    }
+
+    fn release(&self) {
+        if let Err(e) = (self.remount)(false) {
+            initwarn!("the ESP stays read-write: {e}");
+        }
+    }
+}
+
+impl Drop for EspHold<'_> {
+    fn drop(&mut self) {
+        self.owner.release();
+    }
+}
+
 /// The mounted ESP read-write (`true`) or read-only again (`false`).
 pub(crate) fn remount(rw: bool) -> std::io::Result<()> {
     let flags = libc::MS_REMOUNT | libc::MS_NOATIME | if rw { 0 } else { libc::MS_RDONLY };
@@ -279,6 +319,43 @@ fn promote(esp: &Path, slot: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static CALLS: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+    static FAIL_RO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    fn fake_remount(rw: bool) -> std::io::Result<()> {
+        CALLS.lock().unwrap().push(rw);
+        if !rw && FAIL_RO.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            FAIL_RO.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return Err(std::io::Error::from_raw_os_error(libc::EBUSY));
+        }
+        Ok(())
+    }
+
+    static ESP_TEST: EspRw = EspRw::new(fake_remount);
+
+    #[test]
+    fn the_esp_stays_read_write_while_anyone_writes_and_goes_read_only_after_the_last() {
+        CALLS.lock().unwrap().clear();
+        {
+            let a = ESP_TEST.hold().unwrap();
+            let b = ESP_TEST.hold().unwrap(); // the promotion while a node.toml change writes
+            drop(a);
+            assert_eq!(
+                *CALLS.lock().unwrap(),
+                vec![true],
+                "read-only under a writer"
+            );
+            drop(b);
+        }
+        assert_eq!(*CALLS.lock().unwrap(), vec![true, false]);
+        // a read-only remount that fails is tried again when the next holder leaves
+        CALLS.lock().unwrap().clear();
+        FAIL_RO.store(1, std::sync::atomic::Ordering::SeqCst);
+        drop(ESP_TEST.hold().unwrap());
+        drop(ESP_TEST.hold().unwrap());
+        assert_eq!(*CALLS.lock().unwrap(), vec![true, false, false]);
+    }
 
     fn key() -> (ed25519_dalek::SigningKey, String) {
         let k = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
