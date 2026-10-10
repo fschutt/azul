@@ -109,3 +109,22 @@ fn a_delete_of_more_than_1000_keys_or_a_completion_of_more_than_10000_parts_is_m
     assert!(!complete_list_ok(MAX_PARTS as usize + 1));
     assert!(!complete_list_ok(0));
 }
+
+#[tokio::test]
+async fn a_body_that_sends_nothing_for_the_idle_time_ends_with_a_timeout() {
+    use std::time::Duration;
+    let silent = futures::stream::pending::<Result<Bytes, NodeError>>();
+    let mut s = idle_limited(silent, Duration::from_millis(50));
+    let first = tokio::time::timeout(Duration::from_secs(5), s.next()).await;
+    assert!(
+        matches!(first, Ok(Some(Err(NodeError::BodyTimeout)))),
+        "{first:?}"
+    );
+    // a body that keeps sending is never cut
+    let steady =
+        futures::stream::iter((0..3).map(|_| Ok::<Bytes, NodeError>(Bytes::from_static(b"a"))));
+    let got: Vec<_> = idle_limited(steady, Duration::from_millis(50))
+        .collect()
+        .await;
+    assert_eq!(got.len(), 3);
+}

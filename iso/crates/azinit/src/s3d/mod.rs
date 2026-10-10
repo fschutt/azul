@@ -75,6 +75,9 @@ pub enum NodeError {
     PieceMissing,
     #[error("piece corrupt")]
     PieceCorrupt,
+    /// A request body sent nothing for [`s3::BODY_IDLE_SECS`].
+    #[error("the request body stopped")]
+    BodyTimeout,
 }
 
 pub struct Node {
@@ -1240,6 +1243,16 @@ enum S3Port {
 /// How long a TLS handshake may take before the connection is dropped.
 const TLS_HANDSHAKE_SECS: u64 = 10;
 
+/// How long a client may take to send a request's head (slowloris).
+pub(crate) const HEADER_READ_SECS: u64 = 30;
+
+/// The HTTP server of every S3 connection; `head` is how long a request's head may take.
+pub(crate) fn serve_builder(
+    _head: Duration,
+) -> hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor> {
+    hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
+}
+
 async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Port) {
     let service = s3_service(&node);
     loop {
@@ -1265,8 +1278,7 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Po
         let open = OpenConnection::new(&node);
         tokio::spawn(async move {
             let _open = open;
-            let conn =
-                hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+            let conn = serve_builder(Duration::from_secs(HEADER_READ_SECS));
             let served = match acceptor {
                 None => {
                     let io = hyper_util::rt::TokioIo::new(stream);

@@ -345,3 +345,37 @@ async fn a_presigned_link_with_an_encoded_signature_name_is_still_a_presigned_li
         "the ban's link rule sees both: {seen:?}"
     );
 }
+
+#[tokio::test]
+async fn a_client_that_never_finishes_its_request_head_is_cut_off() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (svc, _) = front(super::s3_config());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let io = hyper_util::rt::TokioIo::new(stream);
+            let conn = crate::s3d::serve_builder(Duration::from_millis(200));
+            let _ = conn.serve_connection_with_upgrades(io, svc).await;
+        }
+    });
+    let mut c = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    c.write_all(b"GET /drive-a HTTP/1.1\r\nHost: node.test\r\n")
+        .await
+        .expect("write");
+    // the server closes the half-sent request (or answers it with an error) well before 5 s
+    let mut buf = [0u8; 512];
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match c.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => continue,
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the half-sent head is still open after 5 s");
+}

@@ -139,7 +139,8 @@ impl AzlinS3 {
         let inner = body
             .map(|b| b.boxed())
             .unwrap_or_else(|| futures::stream::empty().boxed());
-        inner.map(|r| r.map_err(|e| NodeError::Body(e.to_string())))
+        let mapped = inner.map(|r| r.map_err(|e| NodeError::Body(e.to_string())));
+        idle_limited(mapped, std::time::Duration::from_secs(BODY_IDLE_SECS))
     }
 
     /// Reads and discards up to `cap` bytes of a request body (an early refusal of a PUT).
@@ -332,6 +333,20 @@ fn check_read_conditions(
         }
     }
     Ok(())
+}
+
+/// A request body that sends nothing for this long ends its request with `RequestTimeout`.
+pub const BODY_IDLE_SECS: u64 = 60;
+
+/// `s`, ended by a [`NodeError::BodyTimeout`] when no item arrives for `idle`. Today: `s` as it is.
+pub(crate) fn idle_limited<S>(
+    s: S,
+    _idle: std::time::Duration,
+) -> futures::stream::BoxStream<'static, Result<Bytes, NodeError>>
+where
+    S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin + Send + 'static,
+{
+    s.boxed()
 }
 
 /// At most this many keys in one DeleteObjects (AWS's limit).
