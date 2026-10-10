@@ -1,6 +1,6 @@
-//! Network setup without a userspace stack beyond libc: interfaces up, DHCP (a small client over a UDP
-//! socket), static addresses with on-link gateways (Hetzner's point-to-point /32 setup), IPv6, routes
-//! through `ioctl`, and `/etc/resolv.conf`.
+//! Brings up the network with nothing but libc: interfaces up, DHCP (a small client over a UDP
+//! socket), static addresses with on-link gateways (Hetzner's point-to-point /32 setup), IPv6,
+//! routes through `ioctl`, and `/etc/resolv.conf`. The image has no `ip` tool and no DHCP daemon.
 
 #![allow(unsafe_code, clippy::unnecessary_cast)]
 
@@ -31,12 +31,14 @@ pub fn link_up(iface: &str) -> io::Result<()> {
     let s = IoctlSock::new(libc::AF_INET)?;
     let mut req = sys::ifreq(iface);
     s.call(libc::SIOCGIFFLAGS as _, &mut req)?;
+    // ifr_ifru is a C union; SIOCGIFFLAGS just filled its flags member.
     unsafe {
         req.ifr_ifru.ifru_flags |= (libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short;
     }
     s.call(libc::SIOCSIFFLAGS as _, &mut req)
 }
 
+/// The interface's MAC address, for DHCP. When it cannot be read, QEMU's default MAC stands in.
 pub fn mac(iface: &str) -> [u8; 6] {
     std::fs::read_to_string(format!("/sys/class/net/{iface}/address"))
         .ok()
@@ -66,6 +68,7 @@ pub fn set_addr4(iface: &str, addr: Ipv4Addr, prefix: u8) -> io::Result<()> {
     s.call(libc::SIOCSIFNETMASK as _, &mut req)
 }
 
+/// A `struct rtentry` for SIOCADDRT. `rt_dev` points into `iface`, which must outlive the ioctl.
 fn rtentry(
     dst: Ipv4Addr,
     mask: Ipv4Addr,
@@ -84,8 +87,8 @@ fn rtentry(
     rt
 }
 
-/// The default route; with `onlink`, a host route to the gateway through the interface first (the
-/// gateway is outside the /32).
+/// Adds the default route via `gw`. With `onlink` it first adds a host route to the gateway through
+/// the interface, because the gateway lies outside the node's /32. A route that exists is fine.
 pub fn default_route4(iface: &str, gw: Ipv4Addr, onlink: bool) -> io::Result<()> {
     let s = IoctlSock::new(libc::AF_INET)?;
     let dev = std::ffi::CString::new(iface)
@@ -117,10 +120,15 @@ pub fn default_route4(iface: &str, gw: Ipv4Addr, onlink: bool) -> io::Result<()>
     }
 }
 
+/// The kernel's `struct in6_ifreq` (include/uapi/linux/ipv6.h), for SIOCSIFADDR on an AF_INET6
+/// socket.
 #[repr(C)]
 struct In6Ifreq {
+    /// The address to add.
     addr: libc::in6_addr,
+    /// Its prefix length.
     prefixlen: u32,
+    /// The interface's index ([`ifindex`]).
     ifindex: libc::c_int,
 }
 
@@ -147,19 +155,29 @@ pub fn set_addr6(iface: &str, addr: Ipv6Addr, prefix: u8) -> io::Result<()> {
 /// type but its fields are private, so it cannot be built; the test below holds the two together.
 #[repr(C)]
 struct In6Rtmsg {
+    /// The destination prefix; all zero for the default route.
     dst: libc::in6_addr,
+    /// The source prefix; all zero.
     src: libc::in6_addr,
+    /// The next hop.
     gateway: libc::in6_addr,
     /// `rtmsg_type`: unused by the ioctl path (0).
     kind: u32,
+    /// The destination prefix length; 0 for the default route.
     dst_len: u16,
+    /// The source prefix length; 0.
     src_len: u16,
+    /// The route's metric; 1024 is the kernel's default for IPv6.
     metric: u32,
+    /// Unused here (0).
     info: libc::c_ulong,
+    /// The `RTF_*` flags.
     flags: u32,
+    /// The interface's index ([`ifindex`]).
     ifindex: libc::c_int,
 }
 
+/// Adds the IPv6 default route via `gw` (on Hetzner usually the link-local `fe80::1`).
 pub fn default_route6(iface: &str, gw: Ipv6Addr) -> io::Result<()> {
     let s = IoctlSock::new(libc::AF_INET6)?;
     let zero = libc::in6_addr { s6_addr: [0; 16] };
@@ -210,9 +228,11 @@ mod route6_tests {
     }
 }
 
-// ---- DHCP (RFC 2131), the minimum a server needs: DISCOVER / REQUEST, options 1, 3, 6, 51, 54 --------
+// ---- DHCP (RFC 2131), the minimum a node needs: DISCOVER / REQUEST, options 1, 3, 6, 51, 54 ----------
 // The packets are built and parsed in init/parse.rs (pure, property-tested, fuzzed).
 
+/// Binds `sock` to `iface` (SO_BINDTODEVICE), so the broadcast goes out on that interface and only
+/// its replies come back, even before it has an address.
 fn bind_to_device(sock: &UdpSocket, iface: &str) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
     let name = std::ffi::CString::new(iface)
@@ -234,6 +254,7 @@ fn bind_to_device(sock: &UdpSocket, iface: &str) -> io::Result<()> {
 
 /// Where a DHCP exchange sends and receives (a UDP socket on port 68; a fake in the tests).
 pub trait DhcpLink {
+    /// Broadcast to port 67.
     fn send(&mut self, pkt: &[u8]) -> io::Result<()>;
     /// To one server (`to`:67), not broadcast: a renewal (RFC 2131 §4.4.5 RENEWING).
     fn send_to(&mut self, pkt: &[u8], to: Ipv4Addr) -> io::Result<()>;
@@ -241,6 +262,7 @@ pub trait DhcpLink {
     fn recv(&mut self, buf: &mut [u8], wait: Duration) -> io::Result<usize>;
 }
 
+/// The real link: a UDP socket on port 68, bound to the interface.
 struct Udp(UdpSocket);
 
 impl DhcpLink for Udp {
@@ -295,15 +317,16 @@ fn pause(attempt: u32, deadline: Instant) {
     std::thread::sleep(wait);
 }
 
-/// DISCOVER, OFFER, REQUEST, ACK over `link` until `deadline` (REVIEW-INIT I8): each wait for an
-/// answer ends after 3 s or at the deadline, whatever arrives meanwhile, and a failed send is
-/// tried again after a pause instead of ending the exchange.
+/// DISCOVER, OFFER, REQUEST, ACK over `link` until `deadline`. Each wait for an answer ends after
+/// 3 s or at the deadline, whatever else arrives meanwhile, and a failed send is tried again after
+/// a pause instead of ending the exchange.
 pub fn exchange(
     link: &mut dyn DhcpLink,
     mac: [u8; 6],
     xid_base: u32,
     deadline: Instant,
 ) -> io::Result<Lease> {
+    // DHCP message types: 1 DISCOVER, 2 OFFER, 3 REQUEST, 5 ACK, 6 NAK.
     let mut attempt = 0u32;
     let mut last_error: Option<io::Error> = None;
     while Instant::now() < deadline {
@@ -345,8 +368,11 @@ pub fn exchange(
 pub enum RenewStep {
     /// Nothing to do for this many seconds.
     Wait(u64),
+    /// Send a REQUEST to the lease's server (RENEWING).
     Renew,
+    /// Broadcast the REQUEST (REBINDING).
     Rebind,
+    /// The lease ran out: start over with DISCOVER.
     Discover,
 }
 
@@ -480,10 +506,13 @@ const DHCP_TRIES: usize = 4;
 mod dhcp_tests {
     use super::*;
 
-    /// A link that answers through `reply` (given the request) and fails its first `fail_sends`.
+    /// A fake link. It answers every packet it is sent, and fails its first `fail_sends` sends.
     struct Fake {
+        /// Sends that still fail before one works.
         fail_sends: u32,
+        /// Only other DHCP traffic arrives, all the time.
         noise: bool,
+        /// Answers waiting to be received.
         pending: Vec<Vec<u8>>,
         /// Where unicast requests went.
         unicast: Vec<Ipv4Addr>,
@@ -525,7 +554,7 @@ mod dhcp_tests {
         }
         fn recv(&mut self, buf: &mut [u8], wait: Duration) -> io::Result<usize> {
             if self.noise {
-                // somebody else's DHCP traffic, all the time
+                // Somebody else's DHCP traffic, all the time.
                 std::thread::sleep(Duration::from_millis(5).min(wait));
                 let other = vec![2u8; 300];
                 buf[..300].copy_from_slice(&other);
@@ -786,9 +815,7 @@ pub fn write_resolv_conf(dns: &[String]) -> Vec<String> {
     servers
 }
 
-/// Configures every `[[net]]` of node.toml; with none, DHCP on the first interface (Hetzner Cloud, QEMU).
-/// Returns the DNS servers in use and the leases (for renewal).
-/// A lease taken on `iface`: logged, applied, its resolvers used when none are named.
+/// A lease taken on `iface`: logged and applied, and its resolvers used when none are named.
 fn take_lease(
     iface: &str,
     lease: Lease,
@@ -810,6 +837,9 @@ fn take_lease(
     leases.push((iface.to_string(), lease));
 }
 
+/// Configures every `[[net]]` of node.toml. With none (Hetzner Cloud, QEMU), it tries DHCP on up to
+/// [`DHCP_TRIES`] interfaces in [`dhcp_order`] until one answers. Returns the DNS servers in use and
+/// the leases, for renewal.
 pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lease)>) {
     let mut resolvers: Vec<String> = dns.to_vec();
     let mut leases = Vec::new();
@@ -817,7 +847,7 @@ pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lea
         initwarn!("lo: up: {e}");
     }
     if nets.is_empty() {
-        // no [[net]] (Hetzner Cloud, QEMU): DHCP on the interfaces in order until one answers (I8)
+        // No [[net]] (Hetzner Cloud, QEMU): DHCP on the interfaces in order until one answers.
         let candidates = interfaces();
         for c in &candidates {
             if let Err(e) = link_up(c) {
@@ -910,8 +940,8 @@ pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lea
     (resolvers, leases)
 }
 
-/// A renewed lease taken: the address applied when it changed (an error logged), resolv.conf
-/// rewritten when node.toml names no resolvers and the lease's changed.
+/// Takes a renewed lease. The address is applied when it changed (an error is logged), and
+/// resolv.conf is rewritten when node.toml names no resolvers and the lease's changed.
 fn take_renewal(iface: &str, held: &mut Lease, new: Lease, node_dns: &[String]) {
     if new.addr != held.addr || new.mask != held.mask {
         initlog!("{iface}: new address {} (was {})", new.addr, held.addr);
@@ -927,11 +957,11 @@ fn take_renewal(iface: &str, held: &mut Lease, new: Lease, node_dns: &[String]) 
     *held = new;
 }
 
-/// Renews the leases as RFC 2131 §4.4.5 says: at T1 a REQUEST to the lease's
-/// server, from T2 the REQUEST broadcast, after the lease ran out (or a NAK) a new DISCOVER;
-/// a failed try is repeated after half the time left (60 s at least). The current address stays
-/// while a renewal fails. `node_dns`: node.toml's resolvers (none: a new lease's are written to
-/// resolv.conf).
+/// Renews the leases as RFC 2131 §4.4.5 says: at T1 a REQUEST to the lease's server, from T2 the
+/// REQUEST broadcast, and after the lease ran out (or a NAK) a new DISCOVER. A failed try is
+/// repeated after half the time left (60 s at least). The current address stays while a renewal
+/// fails. `node_dns` are node.toml's resolvers; when there are none, a new lease's resolvers are
+/// written to resolv.conf.
 pub fn renewal_thread(leases: Vec<(String, Lease)>, node_dns: Vec<String>) {
     if leases.is_empty() {
         return;
@@ -939,7 +969,7 @@ pub fn renewal_thread(leases: Vec<(String, Lease)>, node_dns: Vec<String>) {
     let spawned = std::thread::Builder::new()
         .name("dhcp-renew".into())
         .spawn(move || {
-            // (interface, lease, held since, no try before)
+            // (interface, lease, held since, no try before this)
             let mut held: Vec<(String, Lease, Instant, Option<Instant>)> = leases
                 .into_iter()
                 .map(|(i, l)| (i, l, Instant::now(), None))
