@@ -246,3 +246,96 @@ fn a_log_row_that_cannot_be_written_after_a_done_change_is_a_warning_naming_the_
     assert!(w.contains("block-order"), "{w}");
     assert!(w.contains("http 503: overloaded"), "{w}");
 }
+
+// ---- H2: node move plans first and says what it did when it stops -----------------------------------
+
+fn move_opts(dry_run: bool) -> super::sites::MoveOpts {
+    super::sites::MoveOpts {
+        node: "n3".into(),
+        new_server: "2345".into(),
+        cloud: None,
+        location: "fsn1".into(),
+        site: None,
+        target: None,
+        ip: None,
+        ipv6: None,
+        image_url: None,
+        image_sha256: None,
+        data_disks: vec![],
+        boot_disk: Some("/dev/sda".into()),
+        no_boot_disk_data: false,
+        keep_data: true,
+        ssh_key: None,
+        cancel_old: true,
+        dry_run,
+        yes: false,
+    }
+}
+
+#[test]
+fn a_node_move_plan_is_a_document_with_every_step_in_order() {
+    let boot = super::fleet::BootDisk {
+        device: "/dev/sda".into(),
+        data: true,
+    };
+    let a = super::sites::move_plan(
+        &move_opts(true),
+        "b1",
+        2,
+        "sx65",
+        &boot,
+        Some("/c/nodes/n3.toml"),
+    );
+    assert_eq!(a.action, "node move");
+    assert!(a.dry_run && a.destructive);
+    assert!(!a.costs_money, "a Robot server is paid already");
+    assert!(a.steps[0].starts_with("drain n3"), "{:?}", a.steps);
+    let flash = a.steps.iter().position(|s| s.contains("image")).unwrap();
+    let row = a
+        .steps
+        .iter()
+        .position(|s| s.contains("nodes row"))
+        .unwrap();
+    assert!(
+        flash < row,
+        "the row changes after the image is written: {:?}",
+        a.steps
+    );
+    assert!(a.steps.last().unwrap().contains("cancel"), "{:?}", a.steps);
+    assert!(a.warnings.is_empty(), "{:?}", a.warnings);
+    assert_eq!(a.details["keep_data"], true);
+    assert_eq!(a.details["node_toml"], "/c/nodes/n3.toml");
+}
+
+#[test]
+fn a_node_move_plan_without_the_nodes_toml_says_the_run_refuses() {
+    let boot = super::fleet::BootDisk {
+        device: "/dev/sda".into(),
+        data: true,
+    };
+    let a = super::sites::move_plan(&move_opts(true), "b1", 2, "sx65", &boot, None);
+    assert!(
+        a.warnings
+            .iter()
+            .any(|w| w.contains("node.toml") && w.contains("the run refuses")),
+        "{:?}",
+        a.warnings
+    );
+}
+
+#[test]
+fn a_cloud_move_costs_money() {
+    let boot = super::fleet::BootDisk {
+        device: "/dev/sda".into(),
+        data: false,
+    };
+    let mut o = move_opts(true);
+    o.cloud = Some("cx32".into());
+    let a = super::sites::move_plan(&o, "b1", 2, "cloud-x86", &boot, Some("/c/nodes/n3.toml"));
+    assert!(a.costs_money);
+    assert!(
+        a.steps.iter().any(|s| s.contains("POST /servers")),
+        "{:?}",
+        a.steps
+    );
+}
