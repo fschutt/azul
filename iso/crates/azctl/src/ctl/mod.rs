@@ -2091,6 +2091,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             plain_http,
                             dry_run,
                             yes,
+                            replacing: None,
                         },
                     )
                     .await?;
@@ -2186,7 +2187,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    fleet::replace(
+                    let a = fleet::replace(
                         &cfg,
                         &e,
                         &ctl,
@@ -2199,6 +2200,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         yes,
                     )
                     .await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 NodeCmd::Token {
                     cmd: NodeTokenCmd::Renew { dry_run },
