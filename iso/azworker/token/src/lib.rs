@@ -111,9 +111,16 @@ fn now() -> i64 {
     (js_sys::Date::now() / 1000.0) as i64
 }
 
+/// Where `azlin_token::log_err` writes here (RCONTROL17 RC6): `console.error`, which Workers Logs
+/// and `wrangler tail` show. The messages name no drive and no checkout (D37).
+fn console_sink(msg: &str) {
+    worker::console_error!("token: {msg}");
+}
+
 #[event(fetch)]
 async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     console_error_panic_hook::set_once();
+    azlin_token::set_log_sink(console_sink);
     let svc = service(&env)?;
     let url = req.url()?;
     let mut headers = Vec::new();
@@ -140,7 +147,11 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
 
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
-    if let Ok(svc) = service(&env) {
-        svc.tick(now()).await;
+    console_error_panic_hook::set_once();
+    azlin_token::set_log_sink(console_sink);
+    match service(&env) {
+        Ok(svc) => svc.tick(now()).await,
+        // a configuration the server cannot start with: every tick says so (RCONTROL17 RC6)
+        Err(e) => console_sink(&format!("the periodic work did not run: {e}")),
     }
 }

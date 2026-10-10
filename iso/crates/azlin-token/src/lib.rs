@@ -105,6 +105,43 @@ pub type ApiResult = Result<Response, Response>;
 /// How long the token server's own `node_events` (node id 0) are kept (AZLINSEC17 F18).
 pub const EVENTS_KEPT_SECS: i64 = 30 * 86_400;
 
+/// The `node_events` kind of a failure of the [`Service::upkeep`] (node tokens, block secrets).
+pub const EVENT_UPKEEP: &str = "token_upkeep";
+/// The `node_events` kind of a failure of the rest of the [`Service::tick`].
+pub const EVENT_TICK: &str = "token_tick";
+
+/// Something the periodic work could not do (RCONTROL17 RC6), recorded by [`Service::record`].
+/// Its message names no drive and no checkout (D37).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub kind: &'static str,
+    pub message: String,
+}
+
+impl Problem {
+    pub fn new(kind: &'static str, message: String) -> Problem {
+        Problem { kind, message }
+    }
+}
+
+/// The `error` code of an error answer (`unavailable`, `no_such_checkout`, ...), for a message
+/// that must not carry what the answer's text may name.
+pub fn error_code(r: &Response) -> String {
+    let v: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+    let code = v.get("error").and_then(|c| c.as_str()).unwrap_or("error");
+    format!("{code} (HTTP {})", r.status)
+}
+
+/// Where [`log_err`] writes in a Worker (RCONTROL17 RC6): the host installs `console.error`
+/// with [`set_log_sink`]. Natively it writes to stderr.
+static LOG_SINK: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Installs the log sink; the first one stays (every event of an isolate calls this).
+pub fn set_log_sink(sink: fn(&str)) {
+    // already installed by an earlier event of this isolate: that one is the same function
+    let _ = LOG_SINK.set(sink);
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     /// Derives the block secrets (§4.9); from the secrets repo via `ctl secrets push`, or the dev state.
@@ -384,21 +421,22 @@ impl<H: HttpPost> Service<H> {
 
     /// The [`upkeep`] at most once per [`UPKEEP_EVERY_SECS`]: the next block-secret epoch sealed
     /// ahead with the minting generation, node tokens renewed before they end.
-    pub async fn upkeep(&self, now: i64) {
+    pub async fn upkeep(&self, now: i64) -> Vec<Problem> {
+        let mut problems = Vec::new();
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if now - st.last_upkeep < UPKEEP_EVERY_SECS {
-                return;
+                return problems;
             }
             st.last_upkeep = now;
         }
+        let mut fail = |what: String| problems.push(Problem::new(EVENT_UPKEEP, what));
         // only to rows a master signed (RCONTROL17 RC1, RC2): never to a key a Turso writer chose
         let signers = match self.signers(now).await {
             Ok(s) => s,
             Err(e) => {
-                let why = String::from_utf8_lossy(&e.body).to_string();
-                log_err(&format!("upkeep: no generations: {why}"));
-                return;
+                fail(format!("upkeep: no generations: {}", error_code(&e)));
+                return problems;
             }
         };
         match self.current_master().await {
@@ -409,18 +447,15 @@ impl<H: HttpPost> Service<H> {
                             log_err(&format!("upkeep: {n} block secret(s) sealed ahead"));
                         }
                         if !refused.is_empty() {
-                            log_err(&format!(
+                            fail(format!(
                                 "upkeep: no block secret sealed for block(s) {refused:?}: no master signed their rows"
                             ));
                         }
                     }
-                    Err(e) => log_err(&format!("upkeep: block secrets: {e}")),
+                    Err(e) => fail(format!("upkeep: block secrets: {e}")),
                 }
             }
-            Err(e) => log_err(&format!(
-                "upkeep: no master: {}",
-                String::from_utf8_lossy(&e.body)
-            )),
+            Err(e) => fail(format!("upkeep: no master: {}", error_code(&e))),
         }
         if let Some(p) = &self.platform {
             let renewed =
@@ -434,17 +469,42 @@ impl<H: HttpPost> Service<H> {
                         ));
                     }
                     if !done.refused.is_empty() {
-                        log_err(&format!(
+                        fail(format!(
                             "upkeep: no node token for node(s) {:?}: no master signed their rows",
                             done.refused
                         ));
                     }
                     for (id, e) in &done.failed {
-                        log_err(&format!("upkeep: node token of node {id}: {e}"));
+                        fail(format!("upkeep: node token of node {id}: {e}"));
                     }
                 }
-                Err(e) => log_err(&format!("upkeep: node tokens: {e}")),
+                Err(e) => fail(format!("upkeep: node tokens: {e}")),
             }
+        }
+        problems
+    }
+
+    /// Writes `problems` as error events of node 0 (RCONTROL17 RC6): the watcher pages on them
+    /// (`token-server:errors`), the tick deletes them after [`EVENTS_KEPT_SECS`]. Each is logged
+    /// too; when the database is what failed, the log is all there is.
+    pub async fn record(&self, problems: &[Problem], now: i64) {
+        if problems.is_empty() {
+            return;
+        }
+        let sql = "insert into node_events(node_id, at, level, kind, message, count) values(0, ?, 'error', ?, ?, 1)";
+        let stmts: Vec<azlin_proto::hrana::Stmt> = problems
+            .iter()
+            .map(|p| {
+                log_err(&p.message);
+                let message: String = p.message.chars().take(500).collect();
+                azlin_proto::hrana::Stmt::new(sql, args![now, p.kind, message])
+            })
+            .collect();
+        if let Err(e) = self.db.execute_many(&stmts).await {
+            log_err(&format!(
+                "events: {} problem(s) not recorded: {e}",
+                problems.len()
+            ));
         }
     }
 
@@ -534,6 +594,8 @@ impl<H: HttpPost> Service<H> {
     /// journal (TAX-PLAN §11), sealed signups past their 30 days, the drive pool (D37), its own
     /// events past theirs.
     pub async fn tick(&self, now: i64) {
+        let mut problems: Vec<Problem> = Vec::new();
+        let mut fail = |what: String| problems.push(Problem::new(EVENT_TICK, what));
         let due: Vec<String> = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let due: Vec<String> = st
@@ -549,18 +611,16 @@ impl<H: HttpPost> Service<H> {
         };
         for id in due {
             if let Err(e) = payments::approve(self, &id, now).await {
-                log_err(&format!(
-                    "approve {id}: {}",
-                    String::from_utf8_lossy(&e.body)
-                ));
+                // the code only: a checkout id next to an exact time is a payment's second (D37)
+                fail(format!("a delayed approval failed: {}", error_code(&e)));
             }
         }
         if let Err(e) = drives::finish_pending_lockdowns(self, now).await {
-            log_err(&format!("lockdowns: {}", String::from_utf8_lossy(&e.body)));
+            fail(format!("lockdowns: {}", error_code(&e)));
         }
         // banned drives whose grace is over (CONTRACT ban v1)
         if let Err(e) = ban::lock_bans(self, now).await {
-            log_err(&format!("bans: {}", String::from_utf8_lossy(&e.body)));
+            fail(format!("bans: {}", error_code(&e)));
         }
         // TAX-PLAN §11: the payment events into the journal, at most a tick behind
         tax::post_logged(&self.db, now).await;
@@ -571,9 +631,10 @@ impl<H: HttpPost> Service<H> {
         // compaction takes them (AZLINSEC17 F18)
         let sql = "delete from node_events where node_id = 0 and at < ?";
         if let Err(e) = self.db.execute(sql, args![now - EVENTS_KEPT_SECS]).await {
-            log_err(&format!("events: {e}"));
+            fail(format!("events: {e}"));
         }
-        self.upkeep(now).await;
+        problems.extend(self.upkeep(now).await);
+        self.record(&problems, now).await;
     }
 
     /// The rate limit per client IP (S1) and `scope`, each its own window: 20 per 10 minutes. The
@@ -720,6 +781,10 @@ fn recovery_limited() -> Response {
 }
 
 pub fn log_err(msg: &str) {
+    if let Some(sink) = LOG_SINK.get() {
+        sink(msg);
+        return;
+    }
     #[cfg(not(target_family = "wasm"))]
     eprintln!("token: {msg}");
     #[cfg(target_family = "wasm")]
