@@ -977,3 +977,24 @@ pub fn parse_size(s: &str) -> anyhow::Result<i64> {
     };
     Ok((n * mult) as i64)
 }
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    /// RCONTROL17 RC13: `schema apply` adds what control.sql names; the hand list is only a check.
+    #[test]
+    fn the_schema_names_every_column_a_migration_adds() {
+        let cols = azlin_proto::hrana::schema_columns(&format!("{SCHEMA_SQL}\n{TAX_SQL}"));
+        for (table, col, _) in MIGRATIONS {
+            let found = cols
+                .iter()
+                .any(|(t, c, _)| t.as_str() == *table && c.as_str() == *col);
+            assert!(found, "{table}.{col} is in MIGRATIONS but not in control.sql");
+        }
+        let has = |t: &str, c: &str| cols.iter().any(|(a, b, _)| a == t && b == c);
+        assert!(has("buckets", "retention_days") && has("public_links", "revoked_at"));
+        assert!(has("node_status", "failed_disks") && has("vouchers", "voided"));
+        assert!(has("tax_journal", "prev_hash"), "tax.sql too");
+    }
+}

@@ -491,18 +491,49 @@ impl<H: HttpPost> Client<H> {
         &self,
         sql: &str,
     ) -> Result<Vec<(String, String)>, HranaError> {
-        let _ = sql;
-        Ok(Vec::new())
+        let columns = schema_columns(sql);
+        let mut tables: Vec<&str> = columns.iter().map(|(t, _, _)| t.as_str()).collect();
+        tables.dedup();
+        let mut added = Vec::new();
+        for table in tables {
+            let info = self
+                .query(&format!("pragma table_info({table})"), vec![])
+                .await?;
+            let have: Vec<String> = info.iter().map(|r| r.str("name")).collect();
+            if have.is_empty() {
+                continue; // no such table (yet): its create statement makes it whole
+            }
+            for (t, col, decl) in columns.iter().filter(|(t, _, _)| t == table) {
+                if have.iter().any(|h| h.eq_ignore_ascii_case(col)) || !addable(decl) {
+                    continue;
+                }
+                let alter = format!("alter table {t} add column {col} {decl}");
+                match self.execute(alter.trim(), vec![]).await {
+                    Ok(_) => added.push((t.clone(), col.clone())),
+                    // another writer added it meanwhile
+                    Err(HranaError::Stmt(msg, _)) if msg.contains("duplicate column") => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(added)
     }
 
-    /// Applies a schema file: one statement per `;`-terminated chunk, each run on its own.
+    /// Applies a schema file: one statement per `;`-terminated chunk, each run on its own; the
+    /// tables first, then the columns they lack ([`Client::add_missing_columns`]), then the rest
+    /// (indexes, triggers), so an index on a newer column finds it (RCONTROL17 RC13).
     pub async fn apply_schema(&self, sql: &str) -> Result<usize, HranaError> {
-        let stmts: Vec<Stmt> = split_sql(sql)
+        let (tables, rest): (Vec<String>, Vec<String>) = split_sql(sql)
             .into_iter()
-            .map(|s| Stmt::new(s, vec![]))
-            .collect();
-        let n = stmts.len();
-        for chunk in stmts.chunks(40) {
+            .partition(|s| create_table_parts(s).is_some());
+        let n = tables.len() + rest.len();
+        let tables: Vec<Stmt> = tables.into_iter().map(|s| Stmt::new(s, vec![])).collect();
+        for chunk in tables.chunks(40) {
+            self.execute_many(chunk).await?;
+        }
+        self.add_missing_columns(sql).await?;
+        let rest: Vec<Stmt> = rest.into_iter().map(|s| Stmt::new(s, vec![])).collect();
+        for chunk in rest.chunks(40) {
             self.execute_many(chunk).await?;
         }
         Ok(n)
@@ -513,8 +544,84 @@ impl<H: HttpPost> Client<H> {
 /// (RCONTROL17 RC13). Table constraints (`primary key (...)`, `unique(...)`, ...) are not
 /// columns.
 pub fn schema_columns(sql: &str) -> Vec<(String, String, String)> {
-    let _ = sql;
-    Vec::new()
+    let mut out = Vec::new();
+    for stmt in split_sql(sql) {
+        let Some((table, body)) = create_table_parts(&stmt) else {
+            continue;
+        };
+        for part in top_level_commas(body) {
+            let part = part.trim();
+            let lower = part.to_ascii_lowercase();
+            let constraint = [
+                "primary key",
+                "unique",
+                "foreign key",
+                "check",
+                "constraint",
+            ]
+            .iter()
+            .any(|c| lower.starts_with(c));
+            if part.is_empty() || constraint {
+                continue;
+            }
+            let (name, decl) = match part.split_once(char::is_whitespace) {
+                Some((n, d)) => (n, d.split_whitespace().collect::<Vec<_>>().join(" ")),
+                None => (part, String::new()),
+            };
+            let name = name.trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']');
+            out.push((table.clone(), name.to_string(), decl));
+        }
+    }
+    out
+}
+
+/// `(table, the text between its parentheses)` of a `create table` statement.
+fn create_table_parts(stmt: &str) -> Option<(String, &str)> {
+    let words: Vec<&str> = stmt.split_whitespace().take(6).collect();
+    let lower: Vec<String> = words.iter().map(|w| w.to_ascii_lowercase()).collect();
+    if lower.first().map(String::as_str) != Some("create")
+        || lower.get(1).map(String::as_str) != Some("table")
+    {
+        return None;
+    }
+    let open = stmt.find('(')?;
+    let close = stmt.rfind(')')?;
+    let head = stmt.get(..open)?;
+    let table = head
+        .split_whitespace()
+        .last()?
+        .trim_matches(|c| c == '"' || c == '`')
+        .to_string();
+    let body = stmt.get(open + 1..close)?;
+    Some((table, body))
+}
+
+/// `s` split at the commas outside parentheses and quotes.
+fn top_level_commas(s: &str) -> Vec<&str> {
+    let (mut out, mut depth, mut quoted, mut start) = (Vec::new(), 0i32, false, 0usize);
+    for (i, c) in s.char_indices() {
+        match c {
+            '\'' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth -= 1,
+            ',' if !quoted && depth == 0 => {
+                out.extend(s.get(start..i));
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.extend(s.get(start..));
+    out
+}
+
+/// Whether `decl` can be added to an existing table with `alter table ... add column` (SQLite:
+/// no primary key, no unique, and not null only with a default).
+fn addable(decl: &str) -> bool {
+    let d = decl.to_ascii_lowercase();
+    !d.contains("primary key")
+        && !d.contains("unique")
+        && (!d.contains("not null") || d.contains("default"))
 }
 
 /// Splits SQL into statements at `;` outside quotes, dropping `--` comments.
