@@ -29,6 +29,7 @@ impl RepairState {
     pub fn idle(&self) {
         self.running.store(false, Ordering::Relaxed);
         self.rate.store(0, Ordering::Relaxed);
+        self.bytes_left.store(0, Ordering::Relaxed);
     }
 
     /// A pass starts with `left` bytes missing in this node's slot. Whether the repair just started.
@@ -40,6 +41,7 @@ impl RepairState {
     /// The pass rebuilt everything this node's slot missed.
     pub fn finished(&self) {
         self.running.store(false, Ordering::Relaxed);
+        self.bytes_left.store(0, Ordering::Relaxed);
     }
 }
 
