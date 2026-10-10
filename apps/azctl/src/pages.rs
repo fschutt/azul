@@ -134,18 +134,32 @@ impl Page {
     #[must_use]
     pub fn fetches(self, f: &Filters) -> Vec<Fetch> {
         match self {
-            Page::Overview => vec![Fetch::new("status", &["status"])],
+            Page::Overview => vec![
+                Fetch::new("status", &["status"]),
+                Fetch::new("placement", &["block", "placement"]),
+            ],
             Page::Connections => vec![Fetch::new("connections", &["connections"])],
             Page::Capacity => vec![
                 Fetch::new("capacity", &["capacity"]),
                 Fetch::new("hetzner", &["hetzner", "status"]),
+                Fetch::new("buckets", &["bucket", "list"]),
             ],
-            Page::Logs => vec![logs_fetch(f)],
+            Page::Logs => {
+                let mut v = vec![logs_fetch(f), Fetch::new("audit", &["audit", "--days", "30"])];
+                let node = f.logs_node.trim();
+                if !node.is_empty() {
+                    v.push(Fetch::new("node-logs", &["node", "logs", node]));
+                    v.push(Fetch::new("node-boots", &["node", "logs", node, "--boot"]));
+                }
+                v
+            }
             Page::Disks => vec![Fetch::new("disks", &["disks"])],
-            Page::Network | Page::SelfTest => Vec::new(),
+            Page::Network => vec![Fetch::new("failover", &["dns", "failover", "status"])],
+            Page::SelfTest => Vec::new(),
             Page::Keys => vec![
                 Fetch::new("secrets-status", &["secrets", "status"]),
                 Fetch::new("secrets-list", &["secrets", "list"]),
+                Fetch::new("cert-status", &["cert", "status"]),
             ],
             Page::Customers => match f.customers_tab {
                 1 => {
@@ -164,8 +178,10 @@ impl Page {
                     vec![Fetch::new("authority", &["authority", "list", "--all"])]
                 }
                 4 => vec![Fetch::new("authority", &["authority", "list"])],
-                // cash by post: nothing until a code is checked (`payments cash show`)
-                5 => Vec::new(),
+                // cash by post: the checkouts waiting; a code is checked on demand
+                5 => vec![Fetch::new("cash-list", &["payments", "cash", "list"])],
+                6 => vec![Fetch::new("vouchers", &["voucher", "list"])],
+                7 => vec![Fetch::new("bans", &["drives", "bans"])],
                 _ if f.reports_all => vec![Fetch::new("reports", &["reports", "all"])],
                 _ => vec![Fetch::new("reports", &["reports"])],
             },
@@ -179,6 +195,7 @@ impl Page {
             Page::Settings => vec![
                 Fetch::new("config", &["config", "show"]),
                 Fetch::new("dev-status", &["dev", "status"]),
+                Fetch::new("node-config", &["node-config"]),
             ],
         }
     }
@@ -227,13 +244,15 @@ pub const LOG_SINCE: [&str; 4] = ["1h", "24h", "3d", "30d"];
 pub const LOG_LEVELS: [&str; 3] = ["all", "warn", "error"];
 
 /// The tabs of the Customers page.
-pub const CUSTOMER_TABS: [&str; 6] = [
+pub const CUSTOMER_TABS: [&str; 8] = [
     "Content reports",
     "Incidents",
     "Link blocks",
     "Payments",
     "Authority requests",
     "Cash by post",
+    "Vouchers",
+    "Bans",
 ];
 
 /// What the pages' own controls choose (the arguments of their fetches).

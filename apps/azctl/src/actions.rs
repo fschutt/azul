@@ -50,6 +50,12 @@ pub enum ActionKind {
     DrivesUnban,
     /// `drives delete-objects <drive> (--share <link> | --key <k> ...) --reason ..`.
     DrivesDeleteObjects,
+    /// `dns failover enable` (D36): the records, the certificate, the signed switch.
+    FailoverEnable,
+    /// `dns failover disable`: the signed switch off; records and certificates stay.
+    FailoverDisable,
+    /// `cert schedule`: the daily renewal job of this computer.
+    CertSchedule,
 }
 
 impl ActionKind {
@@ -87,6 +93,9 @@ impl ActionKind {
             ActionKind::DrivesBan => "drives ban",
             ActionKind::DrivesUnban => "drives unban",
             ActionKind::DrivesDeleteObjects => "drives delete-objects",
+            ActionKind::FailoverEnable => "dns failover enable",
+            ActionKind::FailoverDisable => "dns failover disable",
+            ActionKind::CertSchedule => "cert schedule",
         }
     }
 
@@ -314,6 +323,28 @@ pub fn overflow_up(form: &OverflowForm<'_>) -> Result<ActionRequest, String> {
     optional(&mut args, "--server-type", form.server_type);
     optional(&mut args, "--location", form.location);
     Ok(ActionRequest::new(ActionKind::OverflowUp, args))
+}
+
+/// `dns failover enable` (`on`) or `dns failover disable` (D36).
+#[must_use]
+pub fn failover(on: bool) -> ActionRequest {
+    if on {
+        ActionRequest::new(
+            ActionKind::FailoverEnable,
+            words(&["dns", "failover", "enable"]),
+        )
+    } else {
+        ActionRequest::new(
+            ActionKind::FailoverDisable,
+            words(&["dns", "failover", "disable"]),
+        )
+    }
+}
+
+/// `cert schedule`: the daily renewal job (`cert renew`, `cert renew --failover`).
+#[must_use]
+pub fn cert_schedule() -> ActionRequest {
+    ActionRequest::new(ActionKind::CertSchedule, words(&["cert", "schedule"]))
 }
 
 /// `rollout start <version> [--block B]`.

@@ -29,6 +29,10 @@ pub struct Failure {
     pub head: Head,
     pub kind: String,
     pub message: String,
+    /// What a run that stopped halfway had changed (AZCTL-JSON.md: `completed`).
+    pub completed: Vec<String>,
+    /// The command that finishes it (`next`).
+    pub next: Option<String>,
 }
 
 /// A result or action document.
@@ -84,6 +88,26 @@ pub enum Body {
     /// `finance ...` (crate::finance).
     Finance(Box<crate::finance::FinanceBody>),
     Action(ActionDoc),
+    /// `audit`: the operator's actions (`rollout_log`).
+    Audit(AuditDoc),
+    /// `drives bans`.
+    Bans(BansDoc),
+    /// `payments cash list`: cash checkouts waiting for their money.
+    CashList(CashListDoc),
+    /// `voucher list`.
+    Vouchers(VouchersDoc),
+    /// `cert status`: the certificates, the failover domain's, the renewal job.
+    CertStatus(CertStatusDoc),
+    /// `dns failover status` (D36).
+    Failover(FailoverDoc),
+    /// `node-config` (no arguments): the runtime knobs.
+    NodeConfig(KnobsDoc),
+    /// `bucket list`.
+    Buckets(BucketsDoc),
+    /// `node logs <node> [--boot]` (RINIT17): a node's log lines, or its boots.
+    NodeLogs(NodeLogsDoc),
+    /// `block placement` (RCLUSTER17): where each block's nodes stand.
+    Placement(PlacementDoc),
     /// A command AzCtl shows as it came (a document of a command it has no page for).
     Other(Value),
 }
@@ -174,6 +198,16 @@ pub struct ConnectionsDoc {
     pub nodes: Vec<NodeConnections>,
     pub lb: LbConnections,
     pub s3_connections: Option<i64>,
+    /// The drive pool per tier (D37).
+    pub pool: Vec<PoolTier>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PoolTier {
+    pub tier: String,
+    pub slots: i64,
+    pub oldest_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -237,6 +271,18 @@ pub struct CapacityDoc {
     pub thresholds: Thresholds,
     pub blocks: Vec<BlockCapacity>,
     pub suggestions: Vec<Suggestion>,
+    /// The cold archive per block (D58).
+    pub cold: Vec<ColdBlock>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ColdBlock {
+    pub block: String,
+    pub bundles: i64,
+    pub bytes: i64,
+    pub pending: i64,
+    pub last_upload_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -703,12 +749,32 @@ pub struct ClientError {
 #[serde(default)]
 pub struct IncidentDriveDoc {
     pub drive: DriveRow,
+    /// A paid drive's pick-ups (CASHBAN17).
+    pub claims: Option<ClaimState>,
+    /// How many recovery keys can lock it down (never a key).
+    pub recovery_keys: RecoveryKeys,
     pub lockdown_log: Vec<Lockdown>,
     pub members: Vec<MemberRow>,
     pub revocations: Vec<RevocationRow>,
     pub revoked_token_families: Vec<TokenReuse>,
     pub restores: Vec<RestoreRow>,
     pub events: Vec<DriveEvent>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ClaimState {
+    pub used: i64,
+    pub max: i64,
+    pub until: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RecoveryKeys {
+    pub count: i64,
+    pub legacy: bool,
+    pub newest_created_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -1028,6 +1094,17 @@ pub struct SecretsStatusDoc {
     pub issuer_year_complete: bool,
     pub access_keys: AccessKeys,
     pub repo_files: Vec<RepoFile>,
+    /// Every node's Turso token: when it ends, and the renewal sealed for it.
+    pub node_tokens: Vec<NodeTokenEnd>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NodeTokenEnd {
+    pub node: String,
+    pub in_use_until: Option<i64>,
+    pub next_until: Option<i64>,
+    pub days_left: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -1417,6 +1494,281 @@ pub struct ActionDoc {
     pub result: Value,
 }
 
+// ==== the coverage views (REVIEW-AZCTL-2026-10 "Coverage") ====
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AuditDoc {
+    pub days: i64,
+    pub action: Option<String>,
+    pub entries: Vec<AuditEntry>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AuditEntry {
+    pub at: i64,
+    pub actor: String,
+    pub action: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct BansDoc {
+    pub bans: Vec<BanRow>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct BanRow {
+    pub drive: String,
+    pub bucket: String,
+    pub reason: Option<String>,
+    pub ban_until: i64,
+    pub locked: bool,
+    pub hours_left: Option<i64>,
+    pub bucket_ban_until: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CashListDoc {
+    pub waiting: Vec<CashWaiting>,
+    pub expired: Vec<CashWaiting>,
+    pub waiting_cents: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CashWaiting {
+    pub checkout_id: String,
+    pub tier: String,
+    pub months: i64,
+    pub amount_cents: i64,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct VouchersDoc {
+    pub vouchers: Vec<VoucherRow>,
+    pub summary: VoucherSummary,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct VoucherRow {
+    /// The code's hash (never the code).
+    pub code_hash: String,
+    pub tier: Option<String>,
+    pub months: Option<i64>,
+    pub value_cents: Option<i64>,
+    pub channel: String,
+    pub redeemed: bool,
+    pub voided: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct VoucherSummary {
+    pub issued: i64,
+    pub redeemed: i64,
+    pub voided: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CertStatusDoc {
+    pub domain: String,
+    pub names: Vec<String>,
+    pub blocks: Vec<CertState>,
+    pub failover: Option<DomainCerts>,
+    pub schedule: Option<ScheduleState>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CertState {
+    pub block: String,
+    pub not_before: Option<i64>,
+    pub not_after: Option<i64>,
+    pub days_left: Option<i64>,
+    pub due: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DomainCerts {
+    pub domain: String,
+    pub names: Vec<String>,
+    pub blocks: Vec<CertState>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ScheduleState {
+    pub installed: bool,
+    pub file: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FailoverDoc {
+    pub domain: String,
+    pub zone_id: Option<String>,
+    pub dns_token: bool,
+    /// The signed node_config row's value ("" = off).
+    pub node_config: Option<String>,
+    pub on: bool,
+    pub records_wanted: i64,
+    pub records_present: Option<i64>,
+    pub certs: Vec<CertState>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct KnobsDoc {
+    pub knobs: Vec<Knob>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Knob {
+    pub key: String,
+    pub value: Option<String>,
+    pub sealed_bytes: Option<i64>,
+    pub version: i64,
+    pub signed: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct BucketsDoc {
+    pub buckets: Vec<BucketRow>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct BucketRow {
+    pub name: String,
+    pub block_id: i64,
+    pub quota_bytes: i64,
+    pub read_only: bool,
+    pub canary: bool,
+    pub retention_days: i64,
+    pub created_at: i64,
+    pub deleted_at: Option<i64>,
+    pub lockdown_until: Option<i64>,
+    pub ban_until: Option<i64>,
+}
+
+/// `node logs <node>` (its lines) or `node logs <node> --boot` (its boots), RINIT17's shapes.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NodeLogsDoc {
+    pub node: String,
+    pub node_id: i64,
+    pub boot_id: Option<String>,
+    pub lines: Vec<NodeLogLine>,
+    pub boots: Vec<NodeBoot>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NodeLogLine {
+    pub seq: i64,
+    pub at_ms: i64,
+    /// `kernel` | `init` | `s3d` | `logship`.
+    pub src: String,
+    pub level: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NodeBoot {
+    pub boot_id: String,
+    pub started_at: i64,
+    pub updated_at: i64,
+    pub phase: String,
+    pub release: String,
+    pub slot: Option<String>,
+    pub upgrade: Option<String>,
+    pub last_error: Option<String>,
+    pub clock_ok: bool,
+    pub lines: i64,
+    pub dropped: i64,
+}
+
+/// `block placement` (RCLUSTER17; its shape as AzCtl reads it until the real one lands).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PlacementDoc {
+    pub blocks: Vec<BlockPlacement>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct BlockPlacement {
+    pub name: String,
+    pub nodes: Vec<PlacedNode>,
+    pub datacenters: i64,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PlacedNode {
+    pub name: String,
+    pub site: Option<String>,
+    pub location: Option<String>,
+    pub datacenter: String,
+}
+
+/// Every block of `status` that would not survive the loss of one datacenter: one holding more
+/// than `m` of its `k + m` pieces (a node per slot), or one whose nodes' datacenters are not all
+/// known. The user's production layout (4+2 over three datacenters, two pieces each) has none.
+/// `block placement`'s own warnings are added as they came.
+#[must_use]
+pub fn placement_warnings(status: &StatusDoc, placement: &PlacementDoc) -> Vec<String> {
+    let mut out = Vec::new();
+    for b in &status.blocks {
+        let pieces = b.nodes.len();
+        let Some(p) = placement.blocks.iter().find(|p| p.name == b.name) else {
+            out.push(format!(
+                "{}: its placement is not known: whether it survives the loss of a datacenter is not known",
+                b.name
+            ));
+            continue;
+        };
+        let mut per_dc: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for n in &b.nodes {
+            match p.nodes.iter().find(|x| x.name == n.name).map(|x| x.datacenter.trim()) {
+                Some(dc) if !dc.is_empty() => *per_dc.entry(dc).or_insert(0) += 1,
+                _ => out.push(format!(
+                    "{}: the datacenter of {} is not known: whether it survives the loss of a datacenter is not known",
+                    b.name, n.name
+                )),
+            }
+        }
+        let m = usize::try_from(b.m).unwrap_or(usize::MAX);
+        for (dc, held) in per_dc {
+            if held > m {
+                out.push(format!(
+                    "{} cannot survive the loss of {dc}: {held} of its {pieces} pieces are there, it can lose {m}",
+                    b.name
+                ));
+            }
+        }
+        out.extend(p.warnings.iter().map(|w| format!("{}: {w}", b.name)));
+    }
+    out
+}
+
 // ==== parsing ====
 
 /// The JSON object a command printed: the whole output, else its last line that is one (a
@@ -1452,6 +1804,16 @@ fn failure_of(head: &Head, v: &Value) -> Option<Failure> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+        completed: e
+            .get("completed")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        next: e.get("next").and_then(Value::as_str).map(String::from),
     })
 }
 
@@ -1515,6 +1877,16 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "dev status" => Body::DevStatus(read(v)?),
         "dev keys" => Body::DevKeys(read(v)?),
         "dev logs" => Body::DevLogs(read(v)?),
+        "audit" => Body::Audit(read(v)?),
+        "drives bans" => Body::Bans(read(v)?),
+        "payments cash list" => Body::CashList(read(v)?),
+        "voucher list" => Body::Vouchers(read(v)?),
+        "cert status" => Body::CertStatus(read(v)?),
+        "dns failover status" => Body::Failover(read(v)?),
+        "node-config" => Body::NodeConfig(read(v)?),
+        "bucket list" => Body::Buckets(read(v)?),
+        "node logs" => Body::NodeLogs(read(v)?),
+        "block placement" => Body::Placement(read(v)?),
         c if crate::finance::handles(c) => {
             Body::Finance(Box::new(crate::finance::read_body(c, v)?))
         }
