@@ -158,6 +158,17 @@ mod tests {
     }
 
     #[test]
+    fn a_token_near_its_end_is_a_warning_and_on_its_last_day_an_error() {
+        // RC35: an expired token cannot read node_tokens any more, so the node can never take a
+        // renewal by itself: the last day must page, not just warn
+        let day = 86_400;
+        assert_eq!(expiry_level(100 * day, 0), None);
+        assert_eq!(expiry_level(6 * day, 0), Some(log::Level::Warn));
+        assert_eq!(expiry_level(day - 1, 0), Some(log::Level::Error));
+        assert_eq!(expiry_level(-5, 0), Some(log::Level::Error), "ended");
+    }
+
+    #[test]
     fn a_token_is_taken_only_when_it_lasts_longer() {
         let current = jwt(Some(1_000));
         assert!(takes(&current, Some(2_000)));
