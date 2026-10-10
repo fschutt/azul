@@ -24,6 +24,7 @@ pub mod control;
 pub mod dev;
 pub mod devenv;
 pub mod drives;
+pub mod failover;
 pub mod finance;
 pub mod firewall;
 pub mod fleet;
