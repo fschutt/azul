@@ -29,8 +29,17 @@ pub fn normalize_name(s: &str) -> String {
 /// Whether `name` (normalized) can be a host name a node resolves: 1-253 bytes of labels of 1-63
 /// letters, digits, hyphens and underscores, not starting or ending with a hyphen.
 pub fn valid_dns_name(name: &str) -> bool {
-    let _ = name;
-    true
+    !name.is_empty()
+        && name.len() <= 253
+        && name.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
 }
 
 /// A forget request (`azctl dns forget <name> [--node <id>|--all]`).
@@ -52,34 +61,79 @@ impl DnsForget {
 
     /// The `node_config` value: `<at> all` or `<at> <id>,<id>`.
     pub fn value(&self) -> String {
-        String::new()
+        match &self.nodes {
+            None => format!("{} all", self.at),
+            Some(ids) => {
+                let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+                format!("{} {}", self.at, ids.join(","))
+            }
+        }
     }
 
-    /// A request from its row; none when the key or the value is not one.
+    /// A request from its row; none when the key or the value is not one (an emptied row is a
+    /// withdrawn request).
     pub fn parse(key: &str, value: &str) -> Option<DnsForget> {
-        let _ = (key, value);
-        None
+        let name = normalize_name(key.strip_prefix(DNS_FORGET_PREFIX)?);
+        if !valid_dns_name(&name) {
+            return None;
+        }
+        let (at, scope) = value.trim().split_once(' ')?;
+        let at: i64 = at.parse().ok()?;
+        let nodes = match scope.trim() {
+            "all" => None,
+            list => {
+                let mut ids = Vec::new();
+                for id in list.split(',') {
+                    ids.push(id.trim().parse::<i64>().ok()?);
+                }
+                if ids.is_empty() {
+                    return None;
+                }
+                Some(ids)
+            }
+        };
+        Some(DnsForget { name, at, nodes })
     }
 
     /// Whether node `node_id` is to forget the name.
     pub fn applies_to(&self, node_id: i64) -> bool {
-        let _ = node_id;
-        false
+        self.nodes.as_ref().is_none_or(|ids| ids.contains(&node_id))
     }
 }
 
 /// The forget requests in `config` (the `node_config` rows) for node `node_id`, at most
 /// [`FORGET_MAX_AGE_SECS`] old at `now`: the newest [`MAX_FORGETS`], oldest first.
 pub fn forgets_for(config: &BTreeMap<String, String>, node_id: i64, now: i64) -> Vec<DnsForget> {
-    let _ = (config, node_id, now);
-    Vec::new()
+    let mut out: Vec<DnsForget> = config
+        .range(DNS_FORGET_PREFIX.to_string()..)
+        .take_while(|(k, _)| k.starts_with(DNS_FORGET_PREFIX))
+        .filter_map(|(k, v)| DnsForget::parse(k, v))
+        .filter(|f| f.applies_to(node_id) && now.saturating_sub(f.at) <= FORGET_MAX_AGE_SECS)
+        .collect();
+    out.sort_by_key(|f| f.at);
+    let extra = out.len().saturating_sub(MAX_FORGETS);
+    out.drain(..extra);
+    out
 }
 
 /// The host of a URL (`https://b1.s3.azlin.io:8443/x` -> `b1.s3.azlin.io`), lower case; none
 /// without `://` or for an empty host.
 pub fn url_host(url: &str) -> Option<String> {
-    let _ = url;
-    None
+    let (_, rest) = url.trim().split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => match authority.rsplit_once(':') {
+            Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) => h,
+            _ => authority,
+        },
+    };
+    let host = normalize_name(host);
+    (!host.is_empty()).then_some(host)
 }
 
 /// The most zones [`own_zones`] names.
@@ -91,8 +145,33 @@ pub const MAX_OWN_ZONES: usize = 16;
 /// failover domain (`node_config` `failover_domain`, D36). No IP address, no single label, no
 /// top-level domain alone; at most [`MAX_OWN_ZONES`].
 pub fn own_zones(snap: &ControlSnapshot) -> Vec<String> {
-    let _ = snap;
-    Vec::new()
+    let parent = |host: String| -> Option<String> {
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            return None;
+        }
+        let (_, zone) = host.split_once('.')?;
+        // a zone of two labels at least: never a top-level domain alone
+        (zone.contains('.') && valid_dns_name(zone)).then(|| zone.to_string())
+    };
+    let hosts = snap
+        .block
+        .iter()
+        .map(|b| b.endpoint.as_str())
+        .chain(snap.nodes.iter().map(|n| n.public_url.as_str()))
+        .filter_map(url_host);
+    let mut out: Vec<String> = Vec::new();
+    for zone in hosts.filter_map(parent) {
+        if !out.contains(&zone) && out.len() < MAX_OWN_ZONES {
+            out.push(zone);
+        }
+    }
+    if let Some(d) = snap.node_config.get(crate::control::FAILOVER_DOMAIN_KEY) {
+        let d = normalize_name(d);
+        if crate::control::valid_domain(&d) && !out.contains(&d) && out.len() < MAX_OWN_ZONES {
+            out.push(d);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

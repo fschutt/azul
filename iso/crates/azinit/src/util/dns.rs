@@ -108,6 +108,17 @@ pub struct Entry {
 struct CacheFile {
     #[serde(default)]
     names: BTreeMap<String, Entry>,
+    /// The forget requests applied (`dns_forget:<name>` -> the request's time), so a restart
+    /// does not apply one again ([`NodeResolver::forget_request`]).
+    #[serde(default)]
+    forgotten: BTreeMap<String, i64>,
+}
+
+/// What [`CACHE_FILE`] holds once read.
+#[derive(Default)]
+struct Loaded {
+    names: BTreeMap<String, Entry>,
+    forgotten: BTreeMap<String, i64>,
 }
 
 /// [`NodeResolver::with_options`]'s knobs; the defaults are the production values.
@@ -440,6 +451,8 @@ struct State {
     stale: BTreeMap<String, StaleMark>,
     /// The operator's own zones: an NXDOMAIN under them keeps the stale answer.
     own_zones: Vec<String>,
+    /// The forget requests applied: name -> the request's time (kept in [`CACHE_FILE`]).
+    forgotten: BTreeMap<String, i64>,
 }
 
 struct Inner {
@@ -486,45 +499,61 @@ fn normalize(host: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// The last good answers in `path` younger than `stale_for`, each marked as seeded.
-fn load(path: &Path, now: i64, stale_for: i64) -> BTreeMap<String, Entry> {
+/// The last good answers in `path` younger than `stale_for`, each marked as seeded, and the forget
+/// requests applied within the same window.
+fn load(path: &Path, now: i64, stale_for: i64) -> Loaded {
     let too_big = std::fs::metadata(path)
         .map(|m| m.len() > MAX_CACHE_FILE_BYTES)
         .unwrap_or(false);
     if too_big {
         log::warn!(target: "azlin::dns", "{}: larger than {MAX_CACHE_FILE_BYTES} bytes; starting with an empty cache", path.display());
-        return BTreeMap::new();
+        return Loaded::default();
     }
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return BTreeMap::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
         Err(e) => {
             log::warn!(target: "azlin::dns", "{}: {e}; starting with an empty cache", path.display());
-            return BTreeMap::new();
+            return Loaded::default();
         }
     };
     match serde_json::from_slice::<CacheFile>(&bytes) {
-        Ok(f) => f
-            .names
-            .into_iter()
-            .filter(|(_, e)| !e.addrs.is_empty() && now.saturating_sub(e.at) <= stale_for)
-            .take(MAX_NAMES)
-            .map(|(name, mut e)| {
-                e.seeded = true;
-                (normalize(&name), e)
-            })
-            .collect(),
+        Ok(f) => Loaded {
+            names: f
+                .names
+                .into_iter()
+                .filter(|(_, e)| !e.addrs.is_empty() && now.saturating_sub(e.at) <= stale_for)
+                .take(MAX_NAMES)
+                .map(|(name, mut e)| {
+                    e.seeded = true;
+                    (normalize(&name), e)
+                })
+                .collect(),
+            forgotten: f
+                .forgotten
+                .into_iter()
+                .filter(|(_, at)| now.saturating_sub(*at) <= stale_for)
+                .take(MAX_NAMES)
+                .map(|(name, at)| (normalize(&name), at))
+                .collect(),
+        },
         Err(e) => {
             log::warn!(target: "azlin::dns", "{}: {e}; starting with an empty cache", path.display());
-            BTreeMap::new()
+            Loaded::default()
         }
     }
 }
 
-/// Writes `names` to `path` through a temporary file, so a crash leaves the old file or the new one.
-fn save(path: &Path, names: &BTreeMap<String, Entry>) -> Result<(), String> {
+/// Writes `names` and `forgotten` to `path` through a temporary file, so a crash leaves the old
+/// file or the new one.
+fn save(
+    path: &Path,
+    names: &BTreeMap<String, Entry>,
+    forgotten: &BTreeMap<String, i64>,
+) -> Result<(), String> {
     let file = CacheFile {
         names: names.clone(),
+        forgotten: forgotten.clone(),
     };
     let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
@@ -594,7 +623,7 @@ impl NodeResolver {
     ) -> NodeResolver {
         let answered_by = tiers.iter().map(|_| AtomicU64::new(0)).collect();
         let now = (opts.clock)();
-        let names = path
+        let Loaded { names, forgotten } = path
             .as_deref()
             .map(|p| load(p, now, opts.serve_stale_secs))
             .unwrap_or_default();
@@ -607,8 +636,9 @@ impl NodeResolver {
                 answered_by,
                 state: Mutex::new(State {
                     names,
-                    failed_at: BTreeMap::new(),
+                    forgotten,
                     persisted_at: now,
+                    ..State::default()
                 }),
                 path,
                 opts,
@@ -754,17 +784,37 @@ impl NodeResolver {
     /// Drops `host` (normalized) from the cache and writes [`CACHE_FILE`] without it; whether it
     /// was cached.
     fn drop_name(&self, host: &str) -> bool {
+        self.drop_name_for(host, None)
+    }
+
+    /// [`NodeResolver::drop_name`], noting the forget request of `at` when given (bounded: the
+    /// oldest goes first past [`MAX_NAMES`]).
+    fn drop_name_for(&self, host: &str, at: Option<i64>) -> bool {
         let i = &self.inner;
-        let (had, names) = {
+        let (had, names, forgotten) = {
             let mut st = i.state();
             st.failed_at.remove(host);
             st.stale.remove(host);
             let had = st.names.remove(host).is_some();
+            if let Some(at) = at {
+                st.forgotten.insert(host.to_string(), at);
+                while st.forgotten.len() > MAX_NAMES {
+                    let oldest = st
+                        .forgotten
+                        .iter()
+                        .min_by_key(|(_, at)| **at)
+                        .map(|(n, _)| n.clone());
+                    match oldest {
+                        Some(n) => st.forgotten.remove(&n),
+                        None => break,
+                    };
+                }
+            }
             st.persisted_at = (i.opts.clock)();
-            (had, st.names.clone())
+            (had, st.names.clone(), st.forgotten.clone())
         };
         if let Some(p) = &i.path {
-            if let Err(e) = save(p, &names) {
+            if let Err(e) = save(p, &names, &forgotten) {
                 log::warn!(target: "azlin::dns", "{CACHE_FILE}: {e}");
             }
         }
@@ -807,10 +857,10 @@ impl NodeResolver {
                 return;
             }
             st.persisted_at = now;
-            st.names.clone()
+            (st.names.clone(), st.forgotten.clone())
         };
         if let Some(p) = &i.path {
-            if let Err(e) = save(p, &snapshot) {
+            if let Err(e) = save(p, &snapshot.0, &snapshot.1) {
                 log::warn!(target: "azlin::dns", "{CACHE_FILE}: {e}");
             }
         }
@@ -871,8 +921,14 @@ impl NodeResolver {
     /// that sees it again does nothing. `Some(was cached)` when applied now, none when it was
     /// applied before.
     pub fn forget_request(&self, host: &str, at: i64) -> Option<bool> {
-        let _ = (host, at);
-        None
+        let host = normalize(host);
+        let applied = self.inner.state().forgotten.get(&host).copied();
+        if applied.is_some_and(|done| done >= at) {
+            return None;
+        }
+        let had = self.drop_name_for(&host, Some(at));
+        log::warn!(target: "azlin::dns_forget", "{host}: forgotten on the operator's word (azctl dns forget, asked at {at}){}", if had { "" } else { "; it was not cached" });
+        Some(had)
     }
 
     /// The names served stale now, oldest first.

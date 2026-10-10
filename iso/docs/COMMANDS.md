@@ -2433,6 +2433,8 @@ Commands:
   rdns      
   failover  The failover domain (D36, §7.12): `enable`, `disable`, `status`
   check     Which Hetzner DNS API answers the configured token (read-only) and whether `hetzner.dns_api` should change
+  stale     The names each node serves from a stale answer (its resolver's `dns.stale_names`)
+  forget    "This name really does not exist any more - forget it": the nodes drop its stale answer
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -2519,6 +2521,31 @@ API is not the one that holds the zone. Run it on day one of a semi-live server.
 for `lb sync`'s failover records and `cert issue|renew --failover`'s DNS-01 TXT records
 (`azctl/src/ctl/hetzner_dns.rs`; the Cloud API's shapes are UNVERIFIED, see
 `iso/fixtures/hetzner-cloud-dns/README.md`).
+
+#### `azctl dns stale`
+
+```
+azctl dns stale [--node <n3|3>] [OPTIONS]
+```
+
+The names each node serves from a stale answer (its `/admin/status` `dns.stale_names`, through the
+admin port and token): the name, the addresses, when a resolver last answered, since when it is
+stale, whether a resolver said NXDOMAIN and whether the name is in the operator's own zones (those
+keep their stale answer over an NXDOMAIN; every other name loses it, RFC 8767). Each line names its
+`azctl dns forget` command.
+
+#### `azctl dns forget`
+
+```
+azctl dns forget <NAME> [--node <n3|3> | --all] [--dry-run] [OPTIONS]
+```
+
+"This name really does not exist any more - forget it": the signed `node_config` row
+`dns_forget:<name>` = `<unix seconds> all` (or `<ids>` with `--node`; neither: every node). Each
+node applies it once at its next poll (30 s): the name leaves its resolver's cache and
+`dns-cache.json`, a `dns_forget` event goes to Turso, the next lookup asks the resolvers. Asks the
+question in those words (`--yes` answers it; the AzCtl GUI asks it in a dialog first). Forgetting a
+name again later writes a newer time, which the nodes apply again.
 
 ### `azctl release`
 

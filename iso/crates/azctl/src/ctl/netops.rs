@@ -21,11 +21,28 @@ pub fn forget_request(
     nodes: &[Node],
     at: i64,
 ) -> Result<DnsForget, String> {
-    let _ = (name, node, all, nodes, at);
-    Err("not built".into())
+    let normalized = normalize_name(name);
+    if !valid_dns_name(&normalized) {
+        return Err(format!("{name:?} is not a DNS name"));
+    }
+    let nodes = match (node, all) {
+        (Some(_), true) => return Err("give --node <id> or --all, not both".into()),
+        (Some(which), false) => {
+            let n = find_node(nodes, which)
+                .ok_or_else(|| format!("no node {which} in Turso (`azctl node list`)"))?;
+            Some(vec![n.id])
+        }
+        (None, _) => None,
+    };
+    Ok(DnsForget {
+        name: normalized,
+        at,
+        nodes,
+    })
 }
 
-/// `azctl dns forget`: the plan (`--dry-run`), else the signed row.
+/// `azctl dns forget`: the plan (`--dry-run`), else - after the question in the operator's words
+/// ("this name really does not exist any more - forget it?") - the signed row.
 pub async fn forget(
     ctl: &Ctl,
     name: &str,
@@ -34,8 +51,55 @@ pub async fn forget(
     dry_run: bool,
     yes: bool,
 ) -> anyhow::Result<Action> {
-    let _ = (ctl, name, node, all, yes);
-    Ok(Action::new("dns forget", dry_run, "not built"))
+    let nodes = ctl.nodes(None).await?;
+    let f = forget_request(name, node, all, &nodes, azinit::util::now())
+        .map_err(|e| out::err(out::USAGE, e))?;
+    let on = match &f.nodes {
+        None => "every node".to_string(),
+        Some(ids) => ids
+            .iter()
+            .map(|id| format!("n{id}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let mut a = Action::new(
+        "dns forget",
+        dry_run,
+        format!("{} forgets its last good answer for {}", on, f.name),
+    );
+    a.steps.push(format!(
+        "node_config {} = {:?}, signed: at the next poll (30 s) {on} drops {} from its resolver's \
+         cache and dns-cache.json and logs a dns_forget event; the next lookup asks the resolvers",
+        f.key(),
+        f.value(),
+        f.name
+    ));
+    a.warnings.push(format!(
+        "while the resolvers answer NXDOMAIN for {}, nothing reaches it any more: only for a name \
+         that really does not exist any more",
+        f.name
+    ));
+    a.details = json!({
+        "name": f.name,
+        "key": f.key(),
+        "value": f.value(),
+        "nodes": f.nodes,
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    let question = format!(
+        "{} really does not exist any more - forget it on {on}?",
+        f.name
+    );
+    if !super::config::confirm(&question, yes)? {
+        anyhow::bail!("not forgotten");
+    }
+    ctl.node_config_set(&f.key(), &f.value()).await?;
+    ctl.rollout_log("ctl", "dns-forget", Some(&format!("{} {}", f.key(), f.value())))
+        .await?;
+    a.finish(json!({ "name": f.name, "nodes": f.nodes, "at": f.at }));
+    Ok(a)
 }
 
 /// One name a node serves stale.
@@ -70,31 +134,124 @@ pub struct StaleDoc {
     pub total: usize,
 }
 
+/// The most stale names read per node (the node keeps at most 256 names).
+const MAX_ROWS: usize = 256;
+
 /// The stale names in a node's `/admin/status` (`dns.stale_names`).
 pub fn stale_rows(status: &Value) -> Vec<StaleRow> {
-    let _ = status;
-    Vec::new()
+    status["dns"]["stale_names"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .take(MAX_ROWS)
+        .filter_map(|r| {
+            Some(StaleRow {
+                name: r["name"].as_str()?.to_string(),
+                addrs: r["addrs"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|a| a.as_str().map(String::from))
+                    .collect(),
+                answered_at: r["answered_at"].as_i64()?,
+                stale_since: r["stale_since"].as_i64()?,
+                nxdomain: r["nxdomain"].as_bool().unwrap_or(false),
+                own: r["own"].as_bool().unwrap_or(false),
+                error: r["error"].as_str().unwrap_or("").to_string(),
+            })
+        })
+        .collect()
 }
 
 /// `azctl dns stale [--node <id>]`: every node's `/admin/status` (the admin port and token).
 pub async fn stale(ops: &Ops, only: Option<&str>) -> anyhow::Result<StaleDoc> {
-    let _ = (ops, only);
+    let all = ops.ctl.nodes(None).await?;
+    let nodes: Vec<&Node> = match only {
+        Some(which) => vec![find_node(&all, which).ok_or_else(|| {
+            out::err(out::NOT_FOUND, format!("no node {which} in Turso"))
+        })?],
+        None => all.iter().collect(),
+    };
+    let mut out_nodes = Vec::new();
+    for n in nodes {
+        out_nodes.push(match ops.admin_get(n, "/admin/status").await {
+            Ok(text) => {
+                let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                NodeStale {
+                    node: n.name.clone(),
+                    node_id: n.id,
+                    reachable: true,
+                    error: None,
+                    own_zones: v["dns"]["own_zones"]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[])
+                        .iter()
+                        .filter_map(|z| z.as_str().map(String::from))
+                        .collect(),
+                    names: stale_rows(&v),
+                }
+            }
+            Err(e) => NodeStale {
+                node: n.name.clone(),
+                node_id: n.id,
+                reachable: false,
+                error: Some(e),
+                own_zones: Vec::new(),
+                names: Vec::new(),
+            },
+        });
+    }
+    let total = out_nodes.iter().map(|n| n.names.len()).sum();
     Ok(StaleDoc {
-        nodes: Vec::new(),
-        total: 0,
+        nodes: out_nodes,
+        total,
     })
 }
 
 /// `dns stale` as text.
 pub fn stale_text(d: &StaleDoc) -> String {
-    let _ = d;
-    String::new()
+    let mut out = String::new();
+    for n in &d.nodes {
+        if !n.reachable {
+            out.push_str(&format!(
+                "{}: not reachable ({})\n",
+                n.node,
+                n.error.as_deref().unwrap_or("?")
+            ));
+            continue;
+        }
+        if n.names.is_empty() {
+            out.push_str(&format!("{}: no name served stale\n", n.node));
+            continue;
+        }
+        for r in &n.names {
+            out.push_str(&format!(
+                "{}: {} -> {} (answered {}, stale since {}{}{}): {}\n  forget it: azctl dns forget {} --node {}\n",
+                n.node,
+                r.name,
+                r.addrs.join(", "),
+                azlin_proto::time::rfc3339(r.answered_at),
+                azlin_proto::time::rfc3339(r.stale_since),
+                if r.nxdomain { ", NXDOMAIN" } else { "" },
+                if r.own { ", the operator's zone" } else { "" },
+                r.error,
+                r.name,
+                n.node
+            ));
+        }
+    }
+    out.push_str(&format!("{} name(s) served stale\n", d.total));
+    out
 }
 
 /// The node `which` names (`n3` or `3`).
 pub fn find_node<'a>(nodes: &'a [Node], which: &str) -> Option<&'a Node> {
-    let _ = (nodes, which);
-    None
+    let which = which.trim();
+    nodes.iter().find(|n| {
+        n.name.eq_ignore_ascii_case(which)
+            || which.parse::<i64>().is_ok_and(|id| id == n.id)
+    })
 }
 
 #[cfg(test)]
