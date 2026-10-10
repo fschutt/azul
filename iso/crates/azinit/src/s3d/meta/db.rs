@@ -17,6 +17,16 @@ pub struct MetaDb {
     pub conn: Connection,
 }
 
+/// One cold tombstone for the exporter (D58).
+#[derive(Debug, Clone)]
+pub struct ColdTombstone {
+    pub bucket: String,
+    pub key: String,
+    pub version: u64,
+    pub deleted_at: i64,
+    pub chunks: Vec<ChunkRef>,
+}
+
 const SCHEMA: &str = r#"
 pragma journal_mode = wal;
 pragma synchronous = normal;
@@ -805,30 +815,70 @@ impl MetaDb {
         Ok(out)
     }
 
-    /// Cold tombstones of a bucket deleted after `since`, with their chunks (the cold exporter, D58).
+    /// Cold tombstones of the given buckets deleted after `since`, in one delete-time order over all
+    /// of them, with their chunks (the cold exporter, D58, RC5).
     pub fn cold_tombstones(
         &self,
-        bucket: &str,
+        buckets: &[String],
         since: i64,
         limit: usize,
-    ) -> Result<Vec<(String, String, u64, Vec<ChunkRef>)>> {
-        let mut st = self.conn.prepare(
-            "select key, version, chunks from objects where bucket=?1 and cold=1 and deleted_at is not null and deleted_at > ?2 order by deleted_at limit ?3",
-        )?;
-        let rows: Vec<(String, i64, Vec<u8>)> = st
-            .query_map(params![bucket, since, limit as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+    ) -> Result<Vec<ColdTombstone>> {
+        self.cold_tombstones_after(buckets, since, None, limit)
+    }
+
+    /// As [`MetaDb::cold_tombstones`], continuing after one tombstone (`(deleted_at, bucket, key,
+    /// version)` order): `tie` names the last one read when it was deleted at `since`.
+    pub fn cold_tombstones_after(
+        &self,
+        buckets: &[String],
+        since: i64,
+        tie: Option<(&str, &str, u64)>,
+        limit: usize,
+    ) -> Result<Vec<ColdTombstone>> {
+        if buckets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let names =
+            serde_json::to_string(buckets).map_err(|e| MetaError::Encoding(e.to_string()))?;
+        const COLS: &str = "select bucket, key, version, chunks, deleted_at from objects where bucket in (select value from json_each(?1)) and cold=1 and deleted_at is not null";
+        let read =
+            |r: &rusqlite::Row<'_>| -> rusqlite::Result<(String, String, i64, Vec<u8>, i64)> {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            };
+        let rows: Vec<(String, String, i64, Vec<u8>, i64)> = match tie {
+            None => {
+                let sql = format!(
+                    "{COLS} and deleted_at > ?2 order by deleted_at, bucket, key, version limit ?3"
+                );
+                let mut st = self.conn.prepare(&sql)?;
+                let it = st.query_map(params![names, since, limit as i64], read)?;
+                it.collect::<std::result::Result<Vec<_>, _>>()?
+            }
+            Some((bucket, key, version)) => {
+                let sql = format!("{COLS} and (deleted_at, bucket, key, version) > (?2, ?3, ?4, ?5) order by deleted_at, bucket, key, version limit ?6");
+                let mut st = self.conn.prepare(&sql)?;
+                let it = st.query_map(
+                    params![names, since, bucket, key, version as i64, limit as i64],
+                    read,
+                )?;
+                it.collect::<std::result::Result<Vec<_>, _>>()?
+            }
+        };
         let mut out = Vec::new();
-        for (key, version, blob) in rows {
+        for (bucket, key, version, blob, deleted_at) in rows {
             let mut chunks = Vec::new();
             for id in dec::<Vec<[u8; 16]>>(&blob)? {
                 if let Some(c) = self.chunk(&id)? {
                     chunks.push(c);
                 }
             }
-            out.push((bucket.to_string(), key, version as u64, chunks));
+            out.push(ColdTombstone {
+                bucket,
+                key,
+                version: version as u64,
+                deleted_at,
+                chunks,
+            });
         }
         Ok(out)
     }
