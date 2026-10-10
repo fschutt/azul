@@ -194,8 +194,26 @@ pub struct EntryRow {
 
 /// `e` as a row.
 pub fn entry_row(e: &Entry) -> EntryRow {
-    let _ = e;
-    EntryRow::default()
+    EntryRow {
+        seq: e.seq,
+        day: e.day.to_string(),
+        kind: e.kind.as_str().to_string(),
+        checkout_id: e.checkout_id.clone(),
+        country: e.country.to_string(),
+        scheme: e.scheme.as_str().to_string(),
+        rate_permille: e.rate_permille,
+        gross_cents: e.gross,
+        net_cents: e.net,
+        vat_cents: e.vat,
+        month: e.month.to_string(),
+        quarter: e.quarter.to_string(),
+        corrects_period: e.corrects_period.map(|q| q.to_string()),
+        evidence: e.evidence.encode(),
+        rule: e.rule.as_str().to_string(),
+        conflict: e.conflict,
+        service: e.service.clone(),
+        provider_ref: e.provider_ref.clone(),
+    }
 }
 
 /// A `tax_filings` row.
@@ -216,8 +234,35 @@ pub struct FiledRow {
 /// What was declared for each member state and quarter: every filed OSS return's lines and the
 /// corrections it filed (what a later correction's CSV row needs, TAX-PLAN.md §9).
 pub fn declared_from(filings: &[FiledRow]) -> Vec<Declared> {
-    let _ = filings;
-    Vec::new()
+    let mut out = Vec::new();
+    for f in filings.iter().filter(|f| f.return_kind == "oss") {
+        let Some(quarter) = Quarter::parse(&f.period) else {
+            continue;
+        };
+        for line in f.figures["lines"].as_array().into_iter().flatten() {
+            if let Some(country) = line["country"].as_str().and_then(Country::parse) {
+                let vat_cents = line["vat_cents"].as_i64().unwrap_or(0);
+                out.push(Declared {
+                    country,
+                    quarter,
+                    vat_cents,
+                });
+            }
+        }
+        for c in f.figures["corrections"].as_array().into_iter().flatten() {
+            let country = c["country"].as_str().and_then(Country::parse);
+            let period = c["period"].as_str().and_then(Quarter::parse);
+            if let (Some(country), Some(quarter)) = (country, period) {
+                let vat_cents = c["delta_vat_cents"].as_i64().unwrap_or(0);
+                out.push(Declared {
+                    country,
+                    quarter,
+                    vat_cents,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// A deadline with the amount it asks for.
@@ -238,9 +283,58 @@ pub struct DeadlineRow {
 }
 
 /// The filing settings of `cfg` and the OSS registration.
-pub fn filing_settings(cfg: &FinanceConfig, settings: &BTreeMap<String, String>) -> FilingSettings {
-    let _ = (cfg, settings);
-    FilingSettings::default()
+pub fn filing_settings(
+    cfg: &FinanceConfig,
+    settings: &BTreeMap<String, String>,
+) -> FilingSettings {
+    FilingSettings {
+        ustva_monthly: cfg.filing.ustva_monthly,
+        extension: cfg.filing.extension,
+        oss: oss_since(settings).is_some(),
+        zm: cfg.filing.zm,
+    }
+}
+
+/// A deadline's filing as the documents and `tax_filings` name it.
+fn filing_name(f: Filing) -> (&'static str, &'static str) {
+    match f {
+        Filing::Ustva => ("ustva", "ustva"),
+        Filing::Oss => ("oss", "oss"),
+        Filing::Zm => ("zm", "zm"),
+        Filing::AnnualVat => ("annual_vat", "ust_annual"),
+    }
+}
+
+fn deadline_row(
+    d: &Deadline,
+    today: Day,
+    entries: &[Entry],
+    declared: &[Declared],
+    filings: &[FiledRow],
+) -> DeadlineRow {
+    let (filing, kind) = filing_name(d.filing);
+    let amount = match (d.filing, d.period) {
+        (Filing::Ustva, p) => Some(returns::ustva(entries, p, 0, 0).kz83_cents),
+        (Filing::Oss, Period::Quarter(q)) => {
+            Some(returns::oss(entries, q, declared).total_vat_cents)
+        }
+        _ => None,
+    };
+    let period = d.period.to_string();
+    let filed = filings
+        .iter()
+        .any(|f| f.return_kind == kind && f.period == period);
+    DeadlineRow {
+        filing: filing.to_string(),
+        period,
+        due: d.due.to_string(),
+        due_at: d.due.unix(),
+        days_left: d.due.0 - today.0,
+        moved: d.moved,
+        note: d.note.to_string(),
+        amount_cents: amount,
+        filed,
+    }
 }
 
 /// The upcoming deadlines (TAX-PLAN.md §9) with their amounts and whether they were filed.
@@ -251,14 +345,23 @@ pub fn deadline_rows(
     entries: &[Entry],
     filings: &[FiledRow],
 ) -> Vec<DeadlineRow> {
-    let _ = (today, cfg, settings, entries, filings);
-    Vec::new()
+    let declared = declared_from(filings);
+    deadlines::upcoming(today, &filing_settings(cfg, settings))
+        .iter()
+        .map(|d| deadline_row(d, today, entries, &declared, filings))
+        .collect()
 }
 
 /// The day the OSS registration took effect, from the settings.
 pub fn oss_since(settings: &BTreeMap<String, String>) -> Option<Day> {
-    let _ = settings;
-    None
+    settings.get("oss_since").and_then(|v| Day::parse(v))
+}
+
+/// A country's checkout policy: its `policy:<CC>` setting, else the launch default (TAX-PLAN.md
+/// §8).
+pub fn policy_of(settings: &BTreeMap<String, String>, country: Country) -> foreign::Policy {
+    let key = format!("{}{country}", azlin_token::tax::POLICY_PREFIX);
+    azlin_token::tax::policy_from(settings.get(&key).map(String::as_str), country)
 }
 
 // ---- finance summary -------------------------------------------------------------------------
@@ -299,11 +402,76 @@ pub fn summary_doc(
     settings: &BTreeMap<String, String>,
     filings: &[FiledRow],
 ) -> SummaryDoc {
-    let _ = (entries, today, cfg, settings, filings);
+    let (from, to) = (Day::from_ymd(year, 1, 1), Day::from_ymd(year, 12, 31));
+    let s = returns::summary(entries, from, to);
+    let totals = returns::threshold_totals(entries, year);
+    let since = oss_since(settings);
+    let mut notes = vec![
+        "Payer and drive are unlinkable (D37): the journal holds country codes, amounts, rates, \
+         days and provider references, never a name, an email, an address or a drive."
+            .to_string(),
+        "azctl prepares the returns; you file them in Mein ELSTER and the BZSt portal and pay \
+         (TAX-PLAN.md §10). Not legal or tax advice: TAX-PLAN.md §16 lists what the tax advisor \
+         must confirm."
+            .to_string(),
+    ];
+    if since.is_none() {
+        notes.push(
+            "No OSS registration recorded: EU consumers are taxed in Germany while the EUR \
+             10,000 threshold holds (`finance settings --oss-since YYYY-MM-DD`, TAX-PLAN.md §2)."
+                .to_string(),
+        );
+    }
+    let deadlines: Vec<DeadlineRow> = deadline_rows(today, cfg, settings, entries, filings)
+        .into_iter()
+        .take(6)
+        .collect();
     SummaryDoc {
         year,
-        ..SummaryDoc::default()
+        from: from.to_string(),
+        to: to.to_string(),
+        oss_since: since.map(|d| d.to_string()),
+        months: s.months,
+        countries: s.countries,
+        gross_cents: s.gross_cents,
+        net_cents: s.net_cents,
+        vat_cents: s.vat_cents,
+        sales: s.sales,
+        reversals: s.reversals,
+        review: s.review,
+        conflicts: s.conflicts,
+        thresholds: vec![
+            threshold::eu_status(&totals),
+            threshold::one_item_status(&totals),
+        ],
+        foreign: foreign_statuses(entries, today, settings),
+        deadlines,
+        journal_entries: entries.len(),
+        notes,
     }
+}
+
+/// Every country outside the EU we sold to in the last 12 months, against its threshold and its
+/// window (TAX-PLAN.md §8).
+fn foreign_statuses(
+    entries: &[Entry],
+    today: Day,
+    settings: &BTreeMap<String, String>,
+) -> Vec<ForeignStatus> {
+    let sold = returns::non_eu_sales(entries, today.plus(-364), today);
+    sold.into_iter()
+        .map(|(country, _)| {
+            let rule = foreign::rule(country);
+            let window = rule.map_or(foreign::Window::Rolling12Months, |r| r.window);
+            let (from, to) = foreign::window_days(window, today);
+            let sales = returns::non_eu_sales(entries, from, to)
+                .into_iter()
+                .find(|(c, _)| *c == country)
+                .map_or(0, |(_, cents)| cents);
+            let worldwide = returns::turnover(entries, from, to);
+            foreign::status(country, sales, worldwide, policy_of(settings, country))
+        })
+        .collect()
 }
 
 // ---- finance ustva ---------------------------------------------------------------------------
@@ -339,17 +507,62 @@ pub fn ustva_doc(
     cfg: &FinanceConfig,
     filed: Option<FiledRow>,
 ) -> UstvaDoc {
-    let _ = (cfg, special_prepayment);
+    let figures = returns::ustva(entries, period, input_vat, special_prepayment);
+    let (due, moved) = deadlines::ustva_due(period, cfg.filing.extension);
+    let year = period.first_day().year();
+    let mut notes = vec![
+        format!(
+            "Mein ELSTER, Formulare: Umsatzsteuer-Voranmeldung {year}, period {period}: type the \
+             values below and submit; azctl never submits (TAX-PLAN.md §10)."
+        ),
+        "Kz 66 (input VAT) comes from the cost invoices: give it with --input-vat, or the \
+         advisor enters it. Kz 39 only in the year's last return with the extension."
+            .to_string(),
+        format!("Pay Kz 83 to the Finanzamt by {due}."),
+    ];
+    if !figures.other_rates.is_empty() {
+        let other = "German sales at another rate than 19 %: enter them with the advisor.";
+        notes.push(other.to_string());
+    }
     UstvaDoc {
         period: period.to_string(),
-        figures: returns::ustva(entries, period, input_vat, 0),
-        lines: Vec::new(),
-        due: String::new(),
-        moved: false,
+        lines: ustva_lines(&figures),
+        figures,
+        due: due.to_string(),
+        moved,
         filed,
-        notes: Vec::new(),
+        notes,
     }
 }
+
+/// The form's lines.
+fn ustva_lines(u: &Ustva) -> Vec<KzLine> {
+    let line = |kz: &str, label: &str, value: String, cents: Cents| KzLine {
+        kz: kz.to_string(),
+        label: label.to_string(),
+        value,
+        cents,
+    };
+    let whole = |kz: &str, label: &str, e: i64| line(kz, label, e.to_string(), e * 100);
+    let cents = |kz: &str, label: &str, c: Cents| line(kz, label, money::euros(c), c);
+    vec![
+        whole("81", KZ81, u.kz81_euros),
+        cents("81 tax", KZ81_TAX, u.kz81_tax_cents),
+        whole("45", KZ45, u.kz45_euros),
+        whole("21", KZ21, u.kz21_euros),
+        cents("66", KZ66, u.kz66_cents),
+        cents("39", KZ39, u.kz39_cents),
+        cents("83", KZ83, u.kz83_cents),
+    ]
+}
+
+const KZ81: &str = "Steuerpflichtige Umsätze zu 19 % (Bemessungsgrundlage, volle EUR)";
+const KZ81_TAX: &str = "Steuer darauf";
+const KZ45: &str = "Übrige nicht steuerbare Umsätze (Leistungsort nicht im Inland)";
+const KZ21: &str = "Nicht steuerbare sonstige Leistungen (§ 18b Satz 1 Nr. 2 UStG)";
+const KZ66: &str = "Vorsteuerbeträge";
+const KZ39: &str = "Anrechnung der Sondervorauszahlung";
+const KZ83: &str = "Verbleibende Umsatzsteuer-Vorauszahlung (negativ: Erstattung)";
 
 // ---- finance oss -----------------------------------------------------------------------------
 
@@ -377,15 +590,37 @@ pub fn oss_doc(
     declared: &[Declared],
     filed: Option<FiledRow>,
 ) -> OssDoc {
+    let ret = returns::oss(entries, quarter, declared);
+    let (csv, csv_error) = match returns::oss_csv(&ret) {
+        Ok(csv) => (Some(csv), None),
+        Err(why) => (None, Some(why)),
+    };
+    let due = deadlines::oss_due(quarter);
+    let total = money::euros(ret.total_vat_cents);
+    let mut notes = vec![
+        format!(
+            "BZSt online portal (BOP), One-Stop-Shop EU, Steuererklärung {quarter}: import the CSV \
+             (--csv FILE), check it against the lines here, submit."
+        ),
+        format!(
+            "Transfer EUR {total} to the Bundeskasse with the return's reference number and the \
+             period so that it arrives by {due}: this deadline does not move off weekends \
+             (TAX-PLAN.md §9). Then record it: finance filed oss {quarter} --reference ..."
+        ),
+    ];
+    if ret.nil {
+        let nil = "Nothing sold and nothing corrected: the nil return is still due.";
+        notes.push(nil.to_string());
+    }
     OssDoc {
         quarter: quarter.to_string(),
-        ret: returns::oss(entries, quarter, declared),
-        csv: None,
-        csv_error: None,
+        ret,
+        csv,
+        csv_error,
         csv_path: None,
-        due: String::new(),
+        due: due.to_string(),
         filed,
-        notes: Vec::new(),
+        notes,
     }
 }
 
