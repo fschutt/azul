@@ -77,6 +77,8 @@ pub enum Body {
     Hetzner(HetznerDoc),
     Config(ConfigDoc),
     DevStatus(DevStatusDoc),
+    DevKeys(DevKeysDoc),
+    DevLogs(DevLogsDoc),
     /// `finance ...` (crate::finance).
     Finance(Box<crate::finance::FinanceBody>),
     Action(ActionDoc),
@@ -1188,17 +1190,31 @@ pub struct DevSummary {
     pub state_dir: String,
 }
 
+/// `dev status [--quick]`: the local environment, its processes, what the apps on this computer
+/// use.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DevStatusDoc {
+    /// `running` | `degraded` | `starting` | `failed` | `stopped` ("" from an older azctl).
+    pub state: String,
+    /// No node was asked (`--quick`).
+    pub quick: bool,
     pub mode: String,
     pub layout: String,
     pub block: String,
     pub endpoint: String,
     pub control_url: String,
     pub token_url: String,
+    pub relay: Option<String>,
+    pub state_dir: String,
+    pub nodes_up: i64,
+    pub nodes_total: i64,
+    /// Why the last start failed.
+    pub failure: Option<String>,
+    pub started_at: Option<i64>,
     pub nodes: Vec<DevNodeStatus>,
     pub services: Vec<DevService>,
+    pub apps_config: Option<AppsConfig>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -1209,6 +1225,10 @@ pub struct DevNodeStatus {
     pub alive: bool,
     pub admin: Option<DevNodeAdmin>,
     pub error: Option<String>,
+    /// Its own S3 address.
+    pub url: String,
+    pub admin_url: String,
+    pub log: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -1227,8 +1247,115 @@ pub struct DevNodeAdmin {
 #[serde(default)]
 pub struct DevService {
     pub name: String,
+    /// None: never started (the proxy without the fault proxy, the token server without one).
     pub pid: Option<i64>,
     pub alive: bool,
+    pub url: Option<String>,
+    pub log: String,
+}
+
+/// What the Azlin apps on this computer use: the shared Azlin config.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AppsConfig {
+    /// None: `AZLIN_CONFIG=off`.
+    pub path: Option<String>,
+    pub exists: bool,
+    pub profile: Option<String>,
+    /// The token server the apps use after the file.
+    pub token: String,
+    /// They use the local environment (with no endpoints in the file too: their built-in profile
+    /// is local).
+    pub uses_local: bool,
+    /// The file itself names the local environment's token server: "use local everywhere" ran.
+    pub names_local: bool,
+    /// The copy of the file before "use local" (what "back to default" puts back).
+    pub backup: Option<String>,
+    pub problem: Option<String>,
+}
+
+// ==== the local environment: dev keys, dev logs ====
+
+/// What a hidden secret reads in `dev keys` (without `--show-secrets`).
+pub const MASK: &str = "********";
+
+/// `dev keys [--show-secrets]`: everything a client needs.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DevKeysDoc {
+    pub state: String,
+    pub secrets_shown: bool,
+    /// None: the environment runs without a token server.
+    pub token_url: Option<String>,
+    pub s3_endpoint: String,
+    pub region: String,
+    pub path_style: bool,
+    pub control_url: String,
+    pub control_token_file: String,
+    pub relay: Option<String>,
+    pub nodes: Vec<KeyNode>,
+    pub drives: Vec<TestDrive>,
+    pub variables: Vec<Variable>,
+    pub apps_config: AppsConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct KeyNode {
+    pub name: String,
+    pub s3_url: String,
+    pub admin_url: String,
+}
+
+/// A test drive: a development sign-up and its long-lived S3 key.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TestDrive {
+    pub id: String,
+    pub name: String,
+    pub tier: String,
+    pub bucket: String,
+    pub endpoint: String,
+    pub region: String,
+    pub path_style: bool,
+    pub access_key_id: String,
+    /// [`MASK`] unless the secrets were asked for.
+    pub secret_access_key: String,
+    pub key_expires_at: i64,
+    /// [`MASK`] unless the secrets were asked for.
+    pub drive_token: String,
+    pub quota_bytes: i64,
+    pub created_at: i64,
+}
+
+impl TestDrive {
+    /// Whether its secrets came masked.
+    #[must_use]
+    pub fn masked(&self) -> bool {
+        self.secret_access_key == MASK || self.drive_token == MASK
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Variable {
+    pub name: String,
+    pub value: String,
+}
+
+/// `dev logs`: the last lines of each process's log.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DevLogsDoc {
+    pub files: Vec<DevLogFile>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DevLogFile {
+    pub name: String,
+    pub path: String,
+    pub lines: Vec<String>,
 }
 
 // ==== the action document ====
@@ -1343,6 +1470,8 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "hetzner status" => Body::Hetzner(read(v)?),
         "config show" => Body::Config(read(v)?),
         "dev status" => Body::DevStatus(read(v)?),
+        "dev keys" => Body::DevKeys(read(v)?),
+        "dev logs" => Body::DevLogs(read(v)?),
         c if crate::finance::handles(c) => {
             Body::Finance(Box::new(crate::finance::read_body(c, v)?))
         }
@@ -1440,14 +1569,14 @@ pub fn hint(kind: &str) -> &'static str {
         "usage" => "azctl did not take the arguments: is it older than AzCtl? (Settings)",
         "needs_confirmation" => "azctl wants a confirmation: plan it first, then confirm.",
         "no_environment" => {
-            "No dev environment runs: start it with `azctl dev up --processes`, or pick \
-             another environment (Settings)."
+            "The local environment is stopped: Start in the sidebar (or on the Local environment \
+             page) brings it up, or pick another environment (Settings)."
         }
         "not_configured" => "Something azctl needs is not set up yet; the message says what.",
         "not_found" => "azctl found no such thing; check the name.",
         "refused" => "azctl held the action back; the message says why.",
         "unreachable" => "Turso, a node or a provider did not answer: check the network page.",
-        "denied" => "Turso or a provider refused the credentials: check `azctl init` / secrets.",
+        "denied" => "Turso or a provider refused the credentials: check Keys & secrets.",
         _ => "azctl failed; the message says why.",
     }
 }

@@ -139,16 +139,17 @@ pub async fn node_set_site(
     let n = ctl.node_by_name(node).await?;
     if let Some(s) = site {
         site_by_name(ctl, s).await?;
-        ctl.client
-            .execute("update nodes set site = ? where id = ?", args![s, n.id])
-            .await?;
     }
-    if let Some(t) = target {
-        ctl.client
-            .execute("update nodes set target = ? where id = ?", args![t, n.id])
-            .await?;
-    }
-    Ok(())
+    // signed (AZLINSEC17 fix 5)
+    ctl.node_change(n.id, |row| {
+        if let Some(s) = site {
+            row.site = Some(s.to_string());
+        }
+        if let Some(t) = target {
+            row.target = Some(t.to_string());
+        }
+    })
+    .await
 }
 
 /// One block's placement view: its sites, the lowest weight among them, whether any site drains, and
@@ -498,9 +499,13 @@ impl SitesOverlap for Block {
 // ---- disks (§7.14): the node's runtime disk operations through its admin endpoint
 
 pub async fn admin_post(ops: &Ops, n: &Node, path: &str, body: Value) -> anyhow::Result<String> {
+    let base = ops
+        .checked_admin_url(n)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
     let mut r = ops
         .http
-        .post(format!("{}{path}", ops.admin_url(n)))
+        .post(format!("{base}{path}"))
         .timeout(std::time::Duration::from_secs(30))
         .json(&body);
     if let Some(t) = ops.admin_token(n) {
@@ -815,7 +820,12 @@ pub struct MoveOpts {
     pub ip: Option<String>,
     pub ipv6: Option<String>,
     pub image_url: Option<String>,
+    /// The SHA-256 of `image_url`'s file.
+    pub image_sha256: Option<String>,
     pub data_disks: Vec<String>,
+    /// The new server's boot disk (`node provision --boot-disk`; required for a Robot server).
+    pub boot_disk: Option<String>,
+    pub no_boot_disk_data: bool,
     pub keep_data: bool,
     pub ssh_key: Option<String>,
     pub cancel_old: bool,
@@ -830,7 +840,7 @@ pub struct MoveOpts {
 /// fetches only what was written while it was away. Without `--keep-data` the slot refills from the
 /// peers like `node replace`.
 pub async fn node_move(
-    _cfg: &CtlConfig,
+    cfg: &CtlConfig,
     env: &str,
     ops: &Ops,
     api: &providers::Api,
@@ -860,6 +870,11 @@ pub async fn node_move(
                 "sx65".into()
             }
         });
+    let planned = match &o.cloud {
+        Some(_) => fleet::Server::Cloud(0),
+        None => fleet::Server::Robot(o.new_server.clone()),
+    };
+    let boot = fleet::boot_disk(&planned, o.boot_disk.as_deref(), o.no_boot_disk_data)?;
     let toml_path = super::config::config_dir()
         .join("nodes")
         .join(format!("{}.toml", o.node));
@@ -914,7 +929,7 @@ pub async fn node_move(
             o.node
         )
     };
-    toml.net = vec![fleet::hetzner_net(&ip, o.ipv6.as_deref())];
+    toml.net = vec![fleet::server_net(api, &server, &ip, o.ipv6.as_deref()).await];
     // the hard reset (§18.9): a fresh admin token (kept beside the current one until /health
     // answers) and the keychain's token-master generation as the node's anchor
     let fresh = super::node_admin::new_token();
@@ -932,16 +947,26 @@ pub async fn node_move(
         &moved_path,
         std::os::unix::fs::PermissionsExt::from_mode(0o600),
     )?;
-    let image_url = fleet::image_url_for(ctl, &block, &target, o.image_url.clone()).await;
+    let image = fleet::image_ref(
+        ctl,
+        &block,
+        &target,
+        o.image_url.clone(),
+        o.image_sha256.clone(),
+    )
+    .await;
     let disks = if o.data_disks.is_empty() {
-        fleet::default_disks(&server)
+        fleet::default_data_disks(&server, &boot)
     } else {
         o.data_disks.clone()
     };
+    let url = fleet::fetchable(cfg, env, ctl, &image).await?;
     fleet::flash(
         &ip,
-        &image_url,
+        &url,
+        image.sha256.as_deref(),
         &moved_path,
+        &boot,
         &disks,
         o.keep_data,
         &password,
@@ -951,13 +976,20 @@ pub async fn node_move(
         say!("[dry-run] then: update nodes row (cluster_addr {ip}:7000, ipv4 {ip}, site {:?}, target {target}), wait for /health", o.site);
         return Ok(());
     }
-    // 4. the fleet learns the new addresses; the peers re-read `nodes` on their next poll
-    ctl.client
-        .execute(
-            "update nodes set cluster_addr = ?, ipv4 = ?, ipv6 = coalesce(?, ipv6), site = coalesce(?, site), target = ? where id = ?",
-            args![format!("{ip}:7000"), ip.clone(), o.ipv6.clone(), o.site.clone(), target.clone(), n.id],
-        )
-        .await?;
+    // 4. the fleet learns the new addresses; the peers re-read `nodes` on their next poll (signed,
+    // AZLINSEC17 fix 5: a node row no generation signed is refused)
+    ctl.node_change(n.id, |row| {
+        row.cluster_addr = format!("{ip}:7000");
+        row.ipv4 = Some(ip.clone());
+        if let Some(v6) = &o.ipv6 {
+            row.ipv6 = Some(v6.clone());
+        }
+        if let Some(site) = &o.site {
+            row.site = Some(site.clone());
+        }
+        row.target = Some(target.clone());
+    })
+    .await?;
     std::fs::rename(&moved_path, &toml_path)?;
     ctl.rollout_log(
         "ctl",
@@ -974,9 +1006,11 @@ pub async fn node_move(
         )),
     )
     .await?;
-    let url = n.public_url.clone();
-    say!("waiting for {url}/health ...");
-    fleet::wait_health(&ops.http, &url, 600).await?;
+    // at the new IP: DNS still names the old one until `azctl lb sync`
+    let has_cert = fleet::has_cert(ctl, &block).await;
+    let (probe, pin) = fleet::health_probe(&n.public_url, &ip, &toml.tls, has_cert);
+    say!("waiting for {probe} ...");
+    fleet::wait_health_at(&probe, pin, 600).await?;
     super::node_admin::promote(env, &o.node, &fresh)?;
     say!("{}: the new admin token is the keychain's now", o.node);
     say!(

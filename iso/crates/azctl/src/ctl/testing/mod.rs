@@ -3,6 +3,7 @@
 
 pub mod chaos;
 pub mod cli;
+pub mod cli_dev;
 pub mod dev_helpers;
 pub mod differential;
 pub mod e2e;

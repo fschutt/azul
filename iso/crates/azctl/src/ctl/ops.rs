@@ -9,9 +9,12 @@ use std::time::Duration;
 
 use azlin_proto::args;
 use azlin_proto::control::{
-    Block, Node, NodeStatus, CAPACITY_ORDER, CAPACITY_STOP_PLACING, CAPACITY_WARN, FILL_TARGET,
+    rows, Block, Node, NodeStatus, CAPACITY_ORDER, CAPACITY_STOP_PLACING, CAPACITY_WARN,
+    FILL_TARGET,
 };
+use azlin_proto::keys::ed;
 use azlin_proto::paging::{self, BlockVerdict, HEARTBEAT_DOWN_SECS};
+use azlin_proto::rowsig;
 use azlin_proto::time::{parse_duration_secs, rfc3339, ymd};
 use azlin_proto::watcher;
 use serde::Serialize;
@@ -100,6 +103,42 @@ impl Ops {
         format!("http://{host}:{port}")
     }
 
+    /// [`Ops::admin_url`] for a request that carries the admin token (AZLINSEC17 F10): outside
+    /// dev the node's `nodes` row must carry the signature of the keychain's generation (or of the
+    /// one an unfinished rotation keeps in `-next`), so a Turso writer who changed its address does
+    /// not collect the token. The address is the row's as read and checked here. Any row while
+    /// Turso has no generation yet.
+    pub async fn checked_admin_url(&self, n: &Node) -> Result<String, String> {
+        if dev::is_dev(&self.env) {
+            return Ok(self.admin_url(n));
+        }
+        let sql = "select * from nodes where id = ?";
+        let found = self.ctl.client.query(sql, args![n.id]).await;
+        let found = found.map_err(|e| e.to_string())?;
+        let r = found
+            .first()
+            .ok_or_else(|| format!("{}: no nodes row", n.name))?;
+        let (row, sig) = (rows::row_node(r), rows::row_sig(r));
+        let gens = self.ctl.generations().await.map_err(|e| e.to_string())?;
+        if gens.is_empty() {
+            return Ok(self.admin_url(&row));
+        }
+        let msg = rowsig::node_msg(&row, sig.version);
+        let mut masters: Vec<_> = self.ctl.token_master().ok().into_iter().collect();
+        masters.extend(self.ctl.token_master_next());
+        let signed_by = |m: &azlin_proto::master::MasterKey| {
+            let s = sig.sig.as_deref().unwrap_or("");
+            ed::verify_b64(&m.public_b64(), &msg, s).is_ok()
+        };
+        if !masters.iter().any(signed_by) {
+            return Err(format!(
+                "{}: its nodes row carries no signature of this keychain's token master (it may have been changed in Turso); the admin token is not sent there (`azctl secrets status`; RUNBOOKS.md \"Hard reset of a node\")",
+                n.name
+            ));
+        }
+        Ok(self.admin_url(&row))
+    }
+
     pub fn admin_token(&self, n: &Node) -> Option<String> {
         if dev::is_dev(&self.env) {
             if let Ok(d) = dev::load_dev() {
@@ -135,9 +174,10 @@ impl Ops {
         path: &str,
         token: Option<&str>,
     ) -> Result<(u16, String), String> {
+        let base = self.checked_admin_url(n).await?;
         let mut r = self
             .http
-            .get(format!("{}{path}", self.admin_url(n)))
+            .get(format!("{base}{path}"))
             .timeout(Duration::from_secs(5));
         if let Some(t) = token {
             r = r.bearer_auth(t);
@@ -539,8 +579,11 @@ impl Ops {
             })
             .collect();
         let capacity = self.capacity_doc().await?;
-        // signups and cancellations
-        let s = self.ctl.rows("select sum(case when created_at >= ? then 1 else 0 end) as signups, sum(case when deleted_at >= ? then 1 else 0 end) as cancellations, count(*) as total from drives", args![t - DAY, t - DAY]).await?;
+        // signups (paid checkouts approved since yesterday 00:00 UTC: the payment side keeps the
+        // day only, D37) and cancellations; drives of the pool (not handed out) and the ones it
+        // retired are no customers
+        let since = azlin_proto::time::day_start(t) - DAY;
+        let s = self.ctl.rows("select (select count(*) from checkouts where status in ('approved', 'reversed') and approved_at >= ?) as signups, sum(case when deleted_at >= ? and status != 'retired' then 1 else 0 end) as cancellations, sum(case when status not in ('pool', 'retired') then 1 else 0 end) as total from drives", args![since, since]).await?;
         let drives = s
             .first()
             .map(|r| DriveCounts {
@@ -792,10 +835,19 @@ impl Ops {
         })
     }
 
+    /// The buckets of the drive pool's drives (made ahead of any purchase, not sold yet); none
+    /// where the database has no `drives` table.
+    async fn pooled_buckets(&self) -> std::collections::HashSet<String> {
+        let sql = "select bucket from drives where status = 'pool'";
+        let rows = self.ctl.rows(sql, vec![]).await.unwrap_or_default();
+        rows.iter().map(|r| col(r, "bucket")).collect()
+    }
+
     /// `capacity`: fill per block against the thresholds, the order date, what to do.
     pub async fn capacity_doc(&self) -> anyhow::Result<CapacityDoc> {
         let (blocks, nodes, statuses) = self.fleet().await?;
         let t = now();
+        let pooled = self.pooled_buckets().await;
         let mut out = Vec::new();
         for b in &blocks {
             let bnodes: Vec<&Node> = nodes.iter().filter(|n| n.block_id == b.id).collect();
@@ -804,12 +856,13 @@ impl Ops {
                 .filter_map(|n| statuses.iter().find(|s| s.node_id == n.id))
                 .map(|s| (s.disk_used.unwrap_or(0), s.disk_total.unwrap_or(0)))
                 .fold((0, 0), |a, x| (a.0 + x.0, a.1 + x.1));
+            // quota sold: the drives of the pool are not sold yet (D37, azlin-token pool.rs)
             let quota: i64 = self
                 .ctl
                 .buckets(Some(b.id))
                 .await?
                 .iter()
-                .filter(|x| x.deleted_at.is_none())
+                .filter(|x| x.deleted_at.is_none() && !pooled.contains(&x.name))
                 .map(|x| x.quota_bytes)
                 .sum();
             // growth from the daily rollups of the last 14 days
@@ -1030,7 +1083,10 @@ impl Ops {
             )
             .await?;
         if block_link {
-            self.ctl.client.execute("insert into link_blocks(bucket, link_id, object_key, reason, report_id, created_at) values(?,?,?,?,?,?)", args![bucket, link_id, key, decision, id, t]).await?;
+            // signed (AZLINSEC17 fix 5)
+            let ctl = &self.ctl;
+            ctl.link_block_add(&bucket, Some(link_id.as_str()), key, decision, Some(id))
+                .await?;
         }
         self.ctl
             .rollout_log(
@@ -1776,7 +1832,7 @@ pub fn report_text(d: &ReportDoc) -> String {
     out.push_str("\nCapacity\n");
     out.push_str(&capacity_text(&d.capacity));
     out.push_str(&format!(
-        "\nDrives: {} signups, {} cancellations in 24 h; {} total\n",
+        "\nDrives: {} signups, {} cancellations since yesterday 00:00 UTC; {} total\n",
         d.drives.signups_24h, d.drives.cancellations_24h, d.drives.total
     ));
     out.push_str(&format!(

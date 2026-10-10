@@ -630,6 +630,12 @@ pub async fn robot_servers(api: &Api) -> anyhow::Result<Vec<Value>> {
         .collect())
 }
 
+/// Robot's view of an IP (`GET /ip/{ip}`): its gateway, mask and server.
+pub async fn robot_ip(api: &Api, ip: &str) -> anyhow::Result<Value> {
+    api.call(Provider::Robot, "GET", &format!("/ip/{ip}"), None)
+        .await
+}
+
 pub async fn rescue(
     api: &Api,
     server: &str,
@@ -743,6 +749,48 @@ pub struct LbPlan {
     pub deletes: Vec<String>,
 }
 
+/// The Cloudflare monitor every block's pool uses: `GET /health` over HTTPS on 443, the node's
+/// certificate validated (D13).
+pub fn monitor_body() -> Value {
+    json!({
+        "type": "https",
+        "description": "azlin /health",
+        "method": "GET",
+        "path": "/health",
+        "port": 443,
+        "interval": 60,
+        "retries": 2,
+        "timeout": 5,
+        "expected_codes": "200",
+        "allow_insecure": false,
+        "follow_redirects": false,
+    })
+}
+
+/// A block's pool origins: one per node with an IPv4, each sending the block's name as `Host` -
+/// Cloudflare takes it as the SNI of the health check, without it the check has no name to
+/// validate the certificate against.
+pub fn pool_origins(
+    block: &azlin_proto::control::Block,
+    nodes: &[azlin_proto::control::Node],
+    domain: &str,
+) -> Vec<Value> {
+    let host = format!("{}.{domain}", block.name);
+    nodes
+        .iter()
+        .filter(|n| n.block_id == block.id)
+        .filter_map(|n| {
+            let ip = n.ipv4.clone()?;
+            Some(json!({
+                "name": n.name,
+                "address": ip,
+                "enabled": true,
+                "header": { "Host": [host] },
+            }))
+        })
+        .collect()
+}
+
 /// `azctl lb sync`: Cloudflare matches Turso. One pool per block (origins = the block's nodes, health
 /// check `/health` every 60 s), one DNS-only load balancer `b<N>.s3.<zone>` per block (TTL 30), one A/AAAA
 /// record `n<ID>.s3.<zone>` per node (TTL 1 day), and the same node records on the failover domain at
@@ -781,7 +829,10 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         Some(m) => m["id"].as_str().unwrap_or("").to_string(),
         None => {
             plan.creates.push("monitor azlin /health".into());
-            let r = api.call(Provider::Cloudflare, "POST", &format!("/accounts/{account}/load_balancers/monitors"), Some(json!({"type": "https", "description": "azlin /health", "method": "GET", "path": "/health", "interval": 60, "retries": 2, "timeout": 5, "expected_codes": "200"}))).await?;
+            let path = format!("/accounts/{account}/load_balancers/monitors");
+            let r = api
+                .call(Provider::Cloudflare, "POST", &path, Some(monitor_body()))
+                .await?;
             r["result"]["id"].as_str().unwrap_or("new").to_string()
         }
     };
@@ -816,14 +867,7 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
     let mut wanted_records: BTreeMap<String, (String, String)> = BTreeMap::new(); // name -> (type, content)
     for b in &blocks {
         let bnodes: Vec<_> = nodes.iter().filter(|n| n.block_id == b.id).collect();
-        let origins: Vec<Value> = bnodes
-            .iter()
-            .filter_map(|n| {
-                n.ipv4
-                    .clone()
-                    .map(|ip| json!({"name": n.name, "address": ip, "enabled": true}))
-            })
-            .collect();
+        let origins = pool_origins(b, &nodes, &domain);
         let pool_name = format!("azlin-{}-{}", api.env, b.name);
         wanted_pools.push(pool_name.clone());
         let body = json!({"name": pool_name, "origins": origins, "monitor": monitor_id, "enabled": true, "minimum_origins": 1, "description": format!("block {}", b.name)});

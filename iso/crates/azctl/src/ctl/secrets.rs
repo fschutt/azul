@@ -196,7 +196,7 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
     for (sub, name, template) in [
         ("trial", "hetzner.yaml", "robot_user: \"\"\nrobot_password: \"\"\ncloud_token: \"\"\ndns_token: \"\"\n"),
         ("trial", "cloudflare.yaml", "token: \"\"\naccount_id: \"\"\nzone_id: \"\"\nfailover_zone_id: \"\"\n"),
-        ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\n"),
+        ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\nwebhook_secret: \"\"   # the payment provider's endpoint secret (x-provider-signature)\nturso_api_token: \"\"   # node tokens: a Turso Platform API token (the group, db:mint-token)\nturso_org: \"\"\nturso_database: \"\"\n"),
         ("trial", "discord.yaml", "webhook: \"\"\n"),
         ("trial", "release.yaml", "r2_access_key: \"\"\nr2_secret_key: \"\"\nr2_endpoint: \"\"\nsigning_key: \"\"   # the CI key's copy for `release sign --offline` (D60)\n"),
     ] {
@@ -354,6 +354,49 @@ fn walk(repo: &Path) -> Vec<PathBuf> {
 
 /// `azctl secrets push token-server --env live`: the Worker's secrets through `wrangler secret put`.
 /// Nothing talks to Cloudflare from here; wrangler does, with the operator's login (`--dry-run` prints).
+/// The Worker secrets `secrets push token-server` installs: `(key in <env>/token-server.yaml,
+/// Worker secret)`.
+pub const TOKEN_SERVER_SECRETS: &[(&str, &str)] = &[
+    ("token_master", "TOKEN_MASTER"),
+    ("control_token", "CONTROL_TOKEN"),
+    ("control_url", "CONTROL_URL"),
+    ("issuer_keys", "ISSUER_KEYS"),
+    // the payment provider's webhook secret (`token-webhook-secret`): without it the Worker
+    // refuses every webhook (x-provider-signature, AZLINSEC17)
+    ("webhook_secret", "WEBHOOK_SECRET"),
+    // the upkeep's node tokens (azlin_token::upkeep): a Platform API token scoped to the
+    // environment's group and db:mint-token
+    ("turso_api_token", "TURSO_API_TOKEN"),
+    ("turso_org", "TURSO_ORG"),
+    ("turso_database", "TURSO_DATABASE"),
+];
+
+/// Turso's Platform API for node tokens (§4.9): `<env>/token-server.turso_api_token`,
+/// `turso_org` and `turso_database`, all three or none.
+pub fn turso_platform_from(
+    api_token: Option<String>,
+    org: Option<String>,
+    database: Option<String>,
+) -> Option<azlin_token::upkeep::TursoPlatform> {
+    let given = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    Some(azlin_token::upkeep::TursoPlatform {
+        api_token: given(api_token)?,
+        org: given(org)?,
+        database: given(database)?,
+        base: None,
+    })
+}
+
+/// [`turso_platform_from`] of the environment's secrets.
+pub fn turso_platform(cfg: &CtlConfig, env: &str) -> Option<azlin_token::upkeep::TursoPlatform> {
+    let get = |k: &str| provider(cfg, env, "token-server", k);
+    turso_platform_from(
+        get("turso_api_token"),
+        get("turso_org"),
+        get("turso_database"),
+    )
+}
+
 pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::Result<()> {
     let repo = repo(cfg, true)?;
     let plain = String::from_utf8_lossy(&decrypt(&std::fs::read(file_path(
@@ -362,12 +405,7 @@ pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::R
     ))?)?)
     .to_string();
     let workers = token_worker_dir(&super::build::iso_dir()?);
-    for (key, var) in [
-        ("token_master", "TOKEN_MASTER"),
-        ("control_token", "CONTROL_TOKEN"),
-        ("control_url", "CONTROL_URL"),
-        ("issuer_keys", "ISSUER_KEYS"),
-    ] {
+    for &(key, var) in TOKEN_SERVER_SECRETS {
         let Some(v) = yaml_get(&plain, key).filter(|v| !v.is_empty()) else {
             say!("{var}: not set in {env}/token-server.yaml (skipped)");
             continue;
@@ -959,6 +997,10 @@ pub fn rotation_plan(f: &RotationFacts<'_>) -> Action {
     ));
     a.steps.push(format!(
         "the nodes accept generation {to} at their next poll (a node that meets one of its keys first polls at once); the token server mints with it from then on"
+    ));
+    let again = super::control::sign_again_secs(f.dev);
+    a.steps.push(format!(
+        "sign every row again {again} s after the activation, and MAC the token server's: a token-server write that began before it carries generation {from}, which still works then"
     ));
     a.steps.push(format!(
         "generation {from} keeps working for the overlap ({overlap} unless a node's [dev] setting is shorter), then the nodes drop it"

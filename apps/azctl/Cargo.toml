@@ -7,8 +7,10 @@ publish.workspace = true
 description = """
     AzCtl - the Azlin operator console: every azctl workflow in a window, a
     sidebar of pages (Overview, Connections, Capacity & orders, Logs, Disks,
-    Network, Self-test, Keys & secrets, Customers, Releases, Finance, Settings) beside
-    the page. azctl stays the one implementation: AzCtl runs `azctl --json`
+    Network, Self-test, Keys & secrets, Customers, Releases, Local
+    environment, Finance, Settings) beside the page, and the local test
+    environment's status light with Start / Stop on every page. azctl stays
+    the one implementation: AzCtl runs `azctl --json`
     as a subprocess on an azul Thread (iso/docs/AZCTL-JSON.md is the
     contract), renders the documents, and asks before every paid or
     destructive action (the plan with --dry-run, then --yes after the

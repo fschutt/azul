@@ -302,6 +302,22 @@ fn admin_tokens_rotate_and_nodes_anchor_one_by_one_or_all_at_once() {
 }
 
 #[test]
+fn the_local_environments_changes_are_plans_with_their_own_labels() {
+    let wipe = dev_down_wipe();
+    assert_eq!(wipe.label(), "dev down");
+    assert_eq!(wipe.plan_args(), v(&["dev", "down", "--wipe", "--dry-run"]));
+    assert_eq!(wipe.run_args(), v(&["dev", "down", "--wipe", "--yes"]));
+    assert!(wipe.long_running(), "stopping every process takes a while");
+    let delete = dev_drive_delete(" d_7f3a ").expect("valid");
+    assert_eq!(delete.args, v(&["dev", "drive", "delete", "d_7f3a"]));
+    assert_eq!(delete.label(), "dev drive delete");
+    assert!(dev_drive_delete("  ").is_err());
+    assert_eq!(dev_use_local().run_args(), v(&["dev", "use-local", "--yes"]));
+    assert_eq!(dev_use_local().kind, ActionKind::DevUseLocal);
+    assert_eq!(dev_use_default().plan_args(), v(&["dev", "use-default", "--dry-run"]));
+}
+
+#[test]
 fn a_return_is_recorded_as_filed_with_its_period_and_reference() {
     let oss = finance_filed("oss", "2026-Q4", " BZSt-0001 ").expect("valid");
     assert_eq!(oss.kind, ActionKind::FinanceFiled);

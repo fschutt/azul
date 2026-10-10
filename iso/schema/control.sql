@@ -9,7 +9,8 @@ create table if not exists blocks (
   box_pubkey text not null,             -- X25519, base64; secrets are sealed to this
   k integer not null default 2, m integer not null default 1,
   backend text not null default 'local',  -- 'local' (volumes + EC) | 'remote-s3' (B2 overflow, §7.10)
-  created_at integer not null);
+  created_at integer not null,
+  sig text);                            -- AZLINSEC17: a token-master generation's signature (rowsig.rs)
 create table if not exists nodes (
   id integer primary key, block_id integer not null references blocks(id),
   slot integer not null,                -- 0..k+m-1
@@ -22,7 +23,10 @@ create table if not exists nodes (
   desired_release text,                 -- M7
   site text,                            -- §7.14: where the server is (a sites row); null = unknown
   target text,                          -- the image this hardware boots (sx65, cloud-x86, generic-x86, ...)
-  created_at integer not null, unique(block_id, slot));
+  created_at integer not null,
+  version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
+  sig text,                             -- a token-master generation's signature (rowsig.rs)
+  unique(block_id, slot));
 create table if not exists sites (      -- §7.14: a Hetzner location or our own rack; placement and migration
   name text primary key,
   provider text not null default 'hetzner-robot',  -- hetzner-robot | hetzner-cloud | own
@@ -41,7 +45,9 @@ create table if not exists buckets (
   canary integer not null default 0,    -- test drives prefer the newest release (D53)
   retention_days integer not null default 14,   -- D48 / D58: 14 included, 60 / 90, 365+ cold
   lockdown_until integer,               -- §18.7: deletes and overwrites refused for everyone else
-  created_at integer not null, deleted_at integer);
+  created_at integer not null, deleted_at integer,
+  version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
+  sig text);                            -- a token-master generation's signature (rowsig.rs)
 create table if not exists block_secrets (   -- verify 12 h temporary credentials (§4.9)
   block_id integer not null,
   epoch integer not null,               -- the epoch word: epoch | token-master generation << 20
@@ -56,17 +62,23 @@ create table if not exists master_generations (  -- token-master generations (§
   activated_at integer not null, created_at integer not null);
 create table if not exists revocations (     -- immediate cut-off of a drive or member, polled by nodes
   id integer primary key,
-  drive text not null, member text, not_before integer not null, created_at integer not null);
+  drive text not null, member text, not_before integer not null, created_at integer not null,
+  sig text);                            -- AZLINSEC17: honoured signed or not; signed ones outlive the row
 create table if not exists access_keys (     -- optional long-lived keys for third-party tools only
   id text primary key,                  -- the S3 access key ID
   bucket text not null references buckets(name),
   secret_sealed text not null,          -- S3 secret, sealed to the block's box_pubkey
   perms text not null default 'rw',     -- 'rw' | 'ro'
   created_at integer not null, expires_at integer not null, revoked_at integer,
-  sig text);                            -- Ed25519 of the row by a token-master generation (§4.9)
+  sig text,                             -- Ed25519 of the row by a token-master generation (§4.9)
+  revoked_sig text);                    -- AZLINSEC17: the signed revocation (id, revoked_at)
 create table if not exists tls_certs (
   block_id integer primary key, cert_pem text not null,
   key_sealed text not null, not_after integer not null);
+create table if not exists node_tokens (       -- §4.9: a node's next Turso token, sealed to its box key
+  node_id integer not null, not_after integer not null,   -- written by the token server's upkeep and
+  sealed text not null, created_at integer not null,      -- `azctl node token renew`; the node takes the
+  primary key (node_id, not_after));                      -- newest that lasts longer than its own
 create table if not exists releases (
   version text not null, target text not null, url text not null,
   sha256 text not null, sig text not null, created_at integer not null,
@@ -79,7 +91,8 @@ create table if not exists public_links (
 create table if not exists link_blocks (
   id integer primary key, bucket text not null, link_id text,   -- a public link, or
   object_key text,                                             -- one object (when the link maps to it)
-  reason text not null, report_id integer, created_at integer not null, lifted_at integer);
+  reason text not null, report_id integer, created_at integer not null, lifted_at integer,
+  sig text);                            -- AZLINSEC17: a block counts signed or not; only a signed lift lifts
 create table if not exists reports (
   id integer primary key, received_at integer not null,
   url text not null, reason text not null, category text not null,   -- e.g. 'csam', 'copyright', 'other'
@@ -148,13 +161,16 @@ create table if not exists node_status (       -- the heartbeat, every 30 s
   repair_eta integer, last_scrub_at integer, disk_used integer, disk_total integer,
   started_at integer, ready integer, reported_at integer, failed_disks text);
 create table if not exists node_config (       -- changes that need no reboot (§7.7 rule 8), read on each poll
-  key text primary key, value text not null);
+  key text primary key, value text not null,
+  version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
+  sig text);                            -- a token-master generation's signature (rowsig.rs)
 
 -- The token server's tables (§10.1, §18.2). Drive side and payment side are never joined (D37).
-create table if not exists drives (            -- drive side: no payer information, ever
+create table if not exists drives (            -- drive side: no payer information, ever; times are day starts (D37)
   id text primary key, bucket text not null, block_id integer not null, tier text not null,
-  quota_bytes integer not null, status text not null default 'active',   -- active | read_only | cancelled
+  quota_bytes integer not null, status text not null default 'active',   -- pool | active | read_only | cancelled | retired
   recovery_pubkey text,                                    -- Ed25519 derived from the recovery code (§18.7)
+  recovery_mac text,                                       -- AZLINSEC17 F25: a token master's MAC of the key
   period_until integer,                                    -- paid until (extended by redeemed period tokens)
   lockdown_at integer, lockdown_by text, lockdown_pending_until integer,   -- §18.7
   created_at integer not null, deleted_at integer);
@@ -162,7 +178,10 @@ create table if not exists drive_tokens (      -- refresh-token families (§4.9)
   family text primary key, drive text not null references drives(id), member text not null,
   current_hash text not null, generation integer not null default 0,
   used_hashes text not null default '',                    -- recent previous hashes, reuse means a leak
-  created_at integer not null, last_used_at integer, revoked_at integer, revoked_reason text);
+  created_at integer not null, last_used_at integer, revoked_at integer, revoked_reason text,
+  mac text);                                               -- AZLINSEC17 F25: a token master's MAC of the row
+create table if not exists recovery_nonces (   -- AZLINSEC17 F14: a recovery lockdown's nonce counts once; no time (D37)
+  drive text not null, nonce_hash text not null, primary key (drive, nonce_hash));
 create table if not exists drive_members (
   drive text not null references drives(id), member text not null, role text not null default 'member',
   added_at integer not null, removed_at integer, primary key (drive, member));
@@ -171,7 +190,21 @@ create table if not exists checkouts (         -- payment side: §18.2 fields on
   amount_cents integer not null, vat_country text, vat_rate_permille integer,
   status text not null default 'pending',                  -- pending | approved | declined | reversed
   created_at integer not null, approved_at integer, tokens_issued integer not null default 0,
-  provider_ref text, mandate_ref text, business_vat_id text);
+  provider_ref text, mandate_ref text, business_vat_id text,
+  claim_key text,                                          -- CLAIM CONTRACT v1: the app's X25519 key, until approval
+  issue_key_hash text);                                    -- AZLINSEC17 F24: the period tokens' key (sealed to the app), hashed
+create table if not exists token_issues (      -- AZLINSEC17: a period-token issue asked again gets its answer again; 30 days
+  checkout_id text not null, request_hash text not null, key_id text not null,
+  signatures text not null,                                -- the blind signatures (they name no token)
+  day integer not null, primary key (checkout_id, request_hash));
+create table if not exists drive_pool (        -- D37: drives made ahead of any purchase; a slot names its drive only sealed
+  slot text primary key, tier text not null,
+  gen integer not null,                                    -- the token-master generation whose pool key sealed it
+  sealed text not null,                                    -- the drive id and its first token (azlin-token pool.rs)
+  day integer not null);                                   -- the day it was made (unix seconds / 86400): retired after 7
+create table if not exists signup_handoff (    -- CLAIM CONTRACT v1: the signup sealed to the claim key, nothing else
+  checkout_id text primary key, sealed text not null,
+  day integer not null);                                   -- unix seconds / 86400 (retention only: 30 days)
 create table if not exists period_tokens (     -- redeemed blind tokens (D37): the nonce hash and the tier, nothing else
   nonce_hash text primary key, tier text not null);
 create table if not exists issuer_keys (       -- one blind-RSA issuer key per tier and year (public half here)
@@ -185,6 +218,9 @@ create table if not exists lockdown_log (      -- `ctl incident drive <id>` read
 create table if not exists restore_requests (  -- "restore the drive as of ..." (D38); the nodes work the queue
   id text primary key, bucket text not null, prefix text not null, as_of integer not null,
   requested_at integer not null, status text not null default 'queued',   -- queued | running | done | failed
-  done_at integer, objects integer, error text);
+  done_at integer, objects integer, error text,
+  sig text);                            -- AZLINSEC17: the leader applies only signed requests
 create table if not exists token_rate_limits ( -- per-IP windows for signups (S1), never kept past the window
   bucket text primary key, window_start integer not null, count integer not null);
+create table if not exists webhook_events (    -- the provider's webhook event ids of the last 8 days: each counts once
+  event_id text primary key, day integer not null);   -- day = unix seconds / 86400 (retention only)

@@ -20,7 +20,7 @@ Commands:
   bucket       Buckets: create, list, set flags, delete
   key          Long-lived S3 keys for third-party tools
   creds        Temporary credentials for a bucket, minted by ctl (tests and curl)
-  dev          The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`
+  dev          The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`, `dev keys`, test drives, `dev use-local` for the apps on this computer
   test         The test suites: e2e, chaos, sim, kernel, gui, release, differential
   build        Build artifacts (binaries, kernels, images) locally; `build fetch` fills the input cache
   revoke       Revoke a drive or a member at once (nodes poll revocations)
@@ -46,6 +46,8 @@ Commands:
   hetzner      Hetzner's view next to ours
   lb           The Cloudflare load balancer and DNS (`lb sync` makes Cloudflare match Turso)
   dns          DNS helpers (`dns rdns` sets reverse DNS for every node IP)
+  firewall     Hetzner's firewall in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to the operator (`firewall sync --admin-from <cidr>`)
+  cert         The block certificate (D13): `cert issue` (Let's Encrypt, DNS-01 at Cloudflare), `renew` (when two thirds of its life are over), `status`, `import` (certbot's or another's)
   release      Releases (§16.2): prepare (commit the local build's sums), sign, publish, keygen
   rollout      Releases to nodes: `rollout start <version>` (canary first, one node per block), halt, resume, status
   rollback     Every node (of one block) back to a published release at once (§7.7 rule 2)
@@ -266,6 +268,7 @@ Nodes: add (seed + node.toml), list
 azctl node [OPTIONS] <COMMAND>
 
 Commands:
+  token      The nodes' Turso tokens (§4.9): `node token renew` mints the next one at Turso's Platform API for every node within 10 days of its end (the token server's upkeep does it hourly)
   provision  Provision a Hetzner server into a block slot: node add, rescue, reset, the script, /health
   move       Move a node to another server keeping its identity (§7.14); --keep-data keeps the moved disks' contents
   set-site   Record which site a node stands at and which image it boots
@@ -308,8 +311,47 @@ Options:
       --ssh-key <SSH_KEY>      
       --site <SITE>            The site the server stands at (its target is the default image)
       --target <TARGET>        The image to write (default: the site's, else sx65 / cloud-x86)
+      --boot-disk <BOOT_DISK>  The disk the image goes to (required for a Robot server: `lsblk` in the rescue system; /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda
+      --no-boot-disk-data      The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
+      --image-sha256 <IMAGE_SHA256>  The SHA-256 of --image-url's file (a published release brings its own)
+      --plain-http             Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`)
       --dry-run                
   -h, --help                   Print help
+```
+
+The node's Turso token is minted at Turso's Platform API (`<env>/token-server.turso_*`; a local
+sqld: the JWT seed) and its end recorded in `node_tokens`. node.toml serves S3 over TLS on 443
+(`[tls]`). `/health` is awaited at the server's IP with the node's name pinned (DNS comes with `lb
+sync`).
+
+#### `azctl node token`
+
+The nodes' Turso tokens (§4.9)
+
+```
+azctl node token [OPTIONS] <COMMAND>
+
+Commands:
+  renew  A fresh 30-day token, sealed into node_tokens, for every node whose newest one ends within 10 days or that has none on record; the nodes take it within 10 minutes
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl node token renew`
+
+```
+azctl node token renew [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    
+  -h, --help       Print help
 ```
 
 #### `azctl node move`
@@ -334,7 +376,10 @@ Options:
       --ip <IP>                
       --ipv6 <IPV6>            
       --image-url <IMAGE_URL>  
+      --image-sha256 <IMAGE_SHA256>  The SHA-256 of --image-url's file
       --data-disk <DATA_DISK>  
+      --boot-disk <BOOT_DISK>  The new server's boot disk (required for a Robot server, as for `node provision`)
+      --no-boot-disk-data      The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
       --keep-data              The data disks were moved or copied (labels azlin-data*): no mkfs, the node catches up from the log
       --ssh-key <SSH_KEY>      
       --cancel-old             
@@ -411,6 +456,7 @@ Arguments:
   <NEW_SERVER>  
 
 Options:
+      --boot-disk <BOOT_DISK>  The new server's boot disk (`node provision --boot-disk`)
       --cancel-old  
       --env <ENV>   Environment: trial | live (dev commands use their own `dev` environment)
       --dry-run     
@@ -640,16 +686,22 @@ Options:
 
 ### `azctl dev`
 
-The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`
+The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`, `dev keys`, test drives, `dev use-local` for the apps on this computer
 
 ```
 azctl dev [OPTIONS] <COMMAND>
 
 Commands:
-  up      
-  down    
-  status  
-  logs    
+  up            
+  down          
+  status        
+  logs          
+  node          One node of the running environment: `stop` (SIGTERM; a VM loses power), `kill` (SIGKILL), `start` (with the arguments `up` gave it), `restart`
+  keys          What a client needs: the token server, the S3 endpoint and each node, the relay, the control URL, the test drives (their secrets with --show-secrets)
+  drive         Test drives at the local token server: `drive create`, `drive delete <id>`
+  use-local     Points every Azlin app on this computer at the local environment (the shared Azlin config's endpoints; a copy of the file first)
+  use-default   Points the Azlin apps on this computer back where they were before `dev use-local`
+  open-azdrive  Starts AzDrive of the azul checkout on the local environment (with its own data folder)
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -657,6 +709,14 @@ Options:
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
+
+Testing an app against the local environment (the AzCtl GUI's Local environment page does the same
+with buttons): `azctl dev up --processes`, then `azctl dev keys` (endpoints and test drives),
+`azctl dev drive create` (a test drive and its S3 key), `azctl dev use-local` (every Azlin app on
+this computer uses the local environment from its next start; `azctl dev use-default` goes back),
+`azctl dev open-azdrive` (AzDrive of the azul checkout, on its own data folder). `dev up` and
+`dev down` print their progress line by line and, under `--json`, answer with an action document
+whose result names the endpoints, processes, pids and log files (iso/docs/AZCTL-JSON.md).
 
 #### `azctl dev up`
 
@@ -688,6 +748,8 @@ Options:
           The last node reports this release (canary routing, D53)
       --target <TARGET>
           VM mode: the kernel target (cloud-x86, sx65, qemu-arm64)
+      --dry-run
+          The plan: what starts on which ports (nothing starts)
   -h, --help
           Print help
 ```
@@ -700,8 +762,9 @@ azctl dev down [OPTIONS]
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --wipe       
+      --wipe       Delete the state dir too: the database, the nodes' data, the test drives (asks first)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    
   -h, --help       Print help
 ```
 
@@ -713,6 +776,7 @@ azctl dev status [OPTIONS]
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --quick      Files and pids only, no node asked; a stopped environment answers too
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -729,6 +793,123 @@ Options:
       --lines <LINES>  [default: 40]
       --yes            Answer yes to confirmations (scripted tests against a test account only)
   -h, --help           Print help
+```
+
+#### `azctl dev keys`
+
+What a client needs: the token server, the S3 endpoint and each node, the relay, the control URL, the test drives (their secrets with --show-secrets)
+
+```
+azctl dev keys [OPTIONS]
+
+Options:
+      --env <ENV>     Environment: trial | live (dev commands use their own `dev` environment)
+      --json          One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --show-secrets  
+      --yes           Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help          Print help
+```
+
+#### `azctl dev drive`
+
+Test drives at the local token server: `drive create`, `drive delete <id>`
+
+```
+azctl dev drive [OPTIONS] <COMMAND>
+
+Commands:
+  create  A development sign-up at the local token server (no payment) and a long-lived S3 key for its bucket; `dev keys` lists the drive
+  delete  Revokes a test drive and its S3 key, deletes its bucket and forgets it
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl dev drive create`
+
+```
+azctl dev drive create [OPTIONS]
+
+Options:
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --tier <TIER>  [default: 100GB]
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --name <NAME>  [default: "Test drive"]
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+      --show-secrets The S3 secret and the drive token in the answer (else masked)
+      --dry-run      
+  -h, --help         Print help
+```
+
+#### `azctl dev drive delete`
+
+```
+azctl dev drive delete [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    
+  -h, --help       Print help
+```
+
+#### `azctl dev use-local`
+
+Points every Azlin app on this computer at the local environment (the shared Azlin config's endpoints; a copy of the file first)
+
+```
+azctl dev use-local [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    
+  -h, --help       Print help
+```
+
+The shared Azlin config is `$AZLIN_CONFIG`, else `~/.azlin/config.json`. The run sets its
+`endpoints` section's `profile` (`local`), `token`, `s3` and (when the environment has one)
+`relay`, keeps every other key and section, and copies the file first to
+`~/.azlin/config.json.before-local`. It asks before it writes (the plan shows the section before and
+after).
+
+#### `azctl dev use-default`
+
+Points the Azlin apps on this computer back where they were before `dev use-local`
+
+```
+azctl dev use-default [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    
+  -h, --help       Print help
+```
+
+#### `azctl dev open-azdrive`
+
+Starts AzDrive of the azul checkout on the local environment (with its own data folder)
+
+```
+azctl dev open-azdrive [OPTIONS]
+
+Options:
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --azul <AZUL>  The azul checkout (else $AZUL_DIR, else ../azul next to this repository)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run      
+  -h, --help         Print help
 ```
 
 ### `azctl test`
@@ -2097,6 +2278,126 @@ Options:
 
 ```
 
+### `azctl firewall`
+
+Hetzner's firewall in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to the operator (`firewall sync --admin-from <cidr>`)
+
+```
+azctl firewall [OPTIONS] <COMMAND>
+
+Commands:
+  sync  Robot's firewall per dedicated node, one Cloud Firewall per block of Cloud servers
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl firewall sync`
+
+Robot's firewall per dedicated node, one Cloud Firewall per block of Cloud servers
+
+```
+azctl firewall sync [OPTIONS]
+
+Options:
+      --block <BLOCK>            Only this block's nodes
+      --admin-from <ADMIN_FROM>  Where you work from (a CIDR, repeatable; default: envs.<env>.admin_from)
+      --dry-run                  
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+Robot's firewall is stateless with at most 10 input rules and is not available with the 10G uplink:
+443, 9000 while the block has no certificate, 7000 from each peer, 9100 and 22 from each admin
+address, replies to the node's TCP, DNS and NTP, ICMP when a rule is left. IPv6 is not filtered (the
+nodes listen on IPv4 only).
+
+### `azctl cert`
+
+The block certificate (D13): `cert issue` (Let's Encrypt, DNS-01 at Cloudflare), `renew` (when two thirds of its life are over), `status`, `import` (certbot's or another's)
+
+```
+azctl cert [OPTIONS] <COMMAND>
+
+Commands:
+  issue   Issue `*.<domain>` and `<domain>` and seal the certificate into tls_certs for every block
+  renew   Issue again when a block's certificate is two thirds through its life or missing
+  status  Every block's certificate: valid until, days left, whether renewal is due
+  import  A certificate from elsewhere: the chain and its key as PEM files
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl cert issue`
+
+```
+azctl cert issue [OPTIONS]
+
+Options:
+      --staging                Let's Encrypt's staging CA (nodes need its root in node.toml `[tls] extra_roots`)
+      --directory <DIRECTORY>  Another ACME directory URL
+      --dry-run                
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+Needs `<env>/cloudflare.token` (DNS edit) and `cloudflare.zone_id`; the ACME account key is made on
+the first run and kept in the keychain as `<env>/acme-account`. Let's Encrypt issues at most five
+certificates for the same names per week.
+
+#### `azctl cert renew`
+
+```
+azctl cert renew [OPTIONS]
+
+Options:
+      --staging                
+      --directory <DIRECTORY>  
+      --force                  Issue even when nothing is due
+      --dry-run                
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+A block without a certificate gets the freshest one of another block (its key resealed; no new
+order).
+
+#### `azctl cert status`
+
+```
+azctl cert status [OPTIONS]
+```
+
+Exits 1 when a block's certificate is due (or missing).
+
+#### `azctl cert import`
+
+```
+azctl cert import [OPTIONS] --cert <CERT> --key <KEY>
+
+Options:
+      --cert <CERT>  
+      --key <KEY>    
+      --dry-run      
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
 ### `azctl dns`
 
 DNS helpers (`dns rdns` sets reverse DNS for every node IP)
@@ -2169,7 +2470,10 @@ Options:
 Sign the local build (`AZLIN_RELEASE_KEY` in CI; `--offline` from the secrets repo; `--dev`)
 
 ```
-azctl release sign [OPTIONS]
+azctl release sign [OPTIONS] <TAG>
+
+Arguments:
+  <TAG>  The release the signature is for (F17: nodes take it for this version only)
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)

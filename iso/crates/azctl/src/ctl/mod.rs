@@ -13,13 +13,17 @@ macro_rules! say {
     };
 }
 
+pub mod acme;
 pub mod authority;
 pub mod build;
+pub mod cert;
 pub mod config;
 pub mod connections;
 pub mod control;
 pub mod dev;
+pub mod devenv;
 pub mod finance;
+pub mod firewall;
 pub mod fleet;
 pub mod incident;
 pub mod inputs;
@@ -45,6 +49,8 @@ pub mod voucher;
 mod json_tests;
 #[cfg(test)]
 mod keyrot_tests;
+#[cfg(test)]
+mod trial_tests;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::json;
@@ -122,7 +128,8 @@ pub enum Cmd {
         #[arg(long, default_value = "rw")]
         perms: String,
     },
-    /// The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`.
+    /// The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`, `dev keys`,
+    /// test drives, `dev use-local` for the apps on this computer.
     Dev {
         #[command(subcommand)]
         cmd: DevCmd,
@@ -292,6 +299,18 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: DnsCmd,
     },
+    /// Hetzner's firewall in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to
+    /// the operator (`firewall sync --admin-from <cidr>`).
+    Firewall {
+        #[command(subcommand)]
+        cmd: FirewallCmd,
+    },
+    /// The block certificate (D13): `cert issue` (Let's Encrypt, DNS-01 at Cloudflare), `renew`
+    /// (when two thirds of its life are over), `status`, `import` (certbot's or another's).
+    Cert {
+        #[command(subcommand)]
+        cmd: CertCmd,
+    },
     /// Releases (§16.2): prepare (commit the local build's sums), sign, publish, keygen.
     Release {
         #[command(subcommand)]
@@ -459,11 +478,76 @@ pub enum DnsCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum NodeTokenCmd {
+    /// A fresh 30-day token, sealed into node_tokens, for every node whose newest one ends within
+    /// 10 days or that has none on record; the nodes take it within 10 minutes.
+    Renew {
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FirewallCmd {
+    /// Robot's firewall per dedicated node, one Cloud Firewall per block of Cloud servers.
+    Sync {
+        /// Only this block's nodes.
+        #[arg(long)]
+        block: Option<String>,
+        /// Where you work from (a CIDR, repeatable; default: envs.<env>.admin_from).
+        #[arg(long)]
+        admin_from: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CertCmd {
+    /// Issue `*.<domain>` and `<domain>` and seal the certificate into tls_certs for every block.
+    Issue {
+        /// Let's Encrypt's staging CA (nodes need its root in node.toml `[tls] extra_roots`).
+        #[arg(long)]
+        staging: bool,
+        /// Another ACME directory URL.
+        #[arg(long)]
+        directory: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Issue again when a block's certificate is two thirds through its life or missing.
+    Renew {
+        #[arg(long)]
+        staging: bool,
+        #[arg(long)]
+        directory: Option<String>,
+        /// Issue even when nothing is due.
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Every block's certificate: valid until, days left, whether renewal is due.
+    Status,
+    /// A certificate from elsewhere: the chain and its key as PEM files.
+    Import {
+        #[arg(long)]
+        cert: std::path::PathBuf,
+        #[arg(long)]
+        key: std::path::PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum ReleaseCmd {
     /// Commit `releases/<tag>/SHA256SUMS` of the local build and tag it.
     Prepare { tag: String },
     /// Sign the local build (`AZLIN_RELEASE_KEY` in CI; `--offline` from the secrets repo; `--dev`).
     Sign {
+        /// The release the signature is for (F17: nodes take it for this version only).
+        tag: String,
         #[arg(long)]
         offline: bool,
         #[arg(long)]
@@ -997,6 +1081,12 @@ pub enum BlockCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum NodeCmd {
+    /// The nodes' Turso tokens (§4.9): `node token renew` mints the next one at Turso's Platform API
+    /// for every node within 10 days of its end (the token server's upkeep does it hourly).
+    Token {
+        #[command(subcommand)]
+        cmd: NodeTokenCmd,
+    },
     /// Provision a Hetzner server into a block slot: node add, rescue, reset, the script, /health.
     Provision {
         /// Robot server number; with --cloud, the name of the Cloud server to create.
@@ -1029,6 +1119,19 @@ pub enum NodeCmd {
         /// The image to write (default: the site's, else sx65 / cloud-x86).
         #[arg(long)]
         target: Option<String>,
+        /// The disk the image goes to (required for a Robot server: `lsblk` in the rescue system;
+        /// /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda.
+        #[arg(long)]
+        boot_disk: Option<String>,
+        /// The boot disk holds only the image (default on Robot: the rest of it is azlin-data0).
+        #[arg(long)]
+        no_boot_disk_data: bool,
+        /// The SHA-256 of --image-url's file (a published release brings its own).
+        #[arg(long)]
+        image_sha256: Option<String>,
+        /// Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`).
+        #[arg(long)]
+        plain_http: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -1051,8 +1154,17 @@ pub enum NodeCmd {
         ipv6: Option<String>,
         #[arg(long)]
         image_url: Option<String>,
+        /// The SHA-256 of --image-url's file.
+        #[arg(long)]
+        image_sha256: Option<String>,
         #[arg(long)]
         data_disk: Vec<String>,
+        /// The new server's boot disk (required for a Robot server, as for `node provision`).
+        #[arg(long)]
+        boot_disk: Option<String>,
+        /// The boot disk holds only the image (default on Robot: the rest of it is azlin-data0).
+        #[arg(long)]
+        no_boot_disk_data: bool,
         /// The data disks were moved or copied (labels azlin-data*): no mkfs, the node catches up from the log.
         #[arg(long)]
         keep_data: bool,
@@ -1091,6 +1203,9 @@ pub enum NodeCmd {
     Replace {
         old: String,
         new_server: String,
+        /// The new server's boot disk (`node provision --boot-disk`).
+        #[arg(long)]
+        boot_disk: Option<String>,
         #[arg(long)]
         cancel_old: bool,
         #[arg(long)]
@@ -1214,12 +1329,22 @@ pub enum DevCmd {
         /// VM mode: the kernel target (cloud-x86, sx65, qemu-arm64).
         #[arg(long)]
         target: Option<String>,
+        /// The plan: what starts on which ports (nothing starts).
+        #[arg(long)]
+        dry_run: bool,
     },
     Down {
+        /// Delete the state dir too: the database, the nodes' data, the test drives (asks first).
         #[arg(long)]
         wipe: bool,
+        #[arg(long)]
+        dry_run: bool,
     },
-    Status,
+    Status {
+        /// Files and pids only, no node asked; a stopped environment answers too.
+        #[arg(long)]
+        quick: bool,
+    },
     Logs {
         #[arg(long)]
         node: Option<String>,
@@ -1228,9 +1353,36 @@ pub enum DevCmd {
     },
     /// One node of the running environment: `stop` (SIGTERM; a VM loses power), `kill` (SIGKILL),
     /// `start` (with the arguments `up` gave it), `restart`.
-    Node {
-        action: String,
-        name: String,
+    Node { action: String, name: String },
+    /// What a client needs: the token server, the S3 endpoint and each node, the relay, the
+    /// control URL, the test drives (their secrets with --show-secrets).
+    Keys {
+        #[arg(long)]
+        show_secrets: bool,
+    },
+    /// Test drives at the local token server: `drive create`, `drive delete <id>`.
+    Drive {
+        #[command(subcommand)]
+        cmd: devenv::DriveCmd,
+    },
+    /// Points every Azlin app on this computer at the local environment (the shared Azlin
+    /// config's endpoints; a copy of the file first).
+    UseLocal {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Points the Azlin apps on this computer back where they were before `dev use-local`.
+    UseDefault {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Starts AzDrive of the azul checkout on the local environment (with its own data folder).
+    OpenAzdrive {
+        /// The azul checkout (else $AZUL_DIR, else ../azul next to this repository).
+        #[arg(long)]
+        azul: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -1820,6 +1972,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     ssh_key,
                     site,
                     target,
+                    boot_disk,
+                    no_boot_disk_data,
+                    image_sha256,
+                    plain_http,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -1843,6 +1999,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             ssh_key,
                             site,
                             target,
+                            boot_disk,
+                            no_boot_disk_data,
+                            image_sha256,
+                            plain_http,
                             dry_run,
                             yes,
                         },
@@ -1860,7 +2020,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     ip,
                     ipv6,
                     image_url,
+                    image_sha256,
                     data_disk,
+                    boot_disk,
+                    no_boot_disk_data,
                     keep_data,
                     ssh_key,
                     cancel_old,
@@ -1884,7 +2047,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             ip,
                             ipv6,
                             image_url,
+                            image_sha256,
                             data_disks: data_disk,
+                            boot_disk,
+                            no_boot_disk_data,
                             keep_data,
                             ssh_key,
                             cancel_old,
@@ -1928,6 +2094,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 NodeCmd::Replace {
                     old,
                     new_server,
+                    boot_disk,
                     cancel_old,
                     dry_run,
                 } => {
@@ -1940,11 +2107,24 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         &api,
                         &old,
                         &new_server,
+                        boot_disk,
                         cancel_old,
                         dry_run,
                         yes,
                     )
                     .await?;
+                }
+                NodeCmd::Token {
+                    cmd: NodeTokenCmd::Renew { dry_run },
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = fleet::token_renew(&cfg, &e, &ctl, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            let n = a.result["renewed"].as_array().map_or(0, |v| v.len());
+                            format!("{n} node token(s) renewed\n")
+                        })
+                    })?;
                 }
                 NodeCmd::List => {
                     let statuses = ctl.statuses().await?;
@@ -2175,8 +2355,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 fault_proxy,
                 canary_release,
                 target,
+                dry_run,
             } => {
-                dev::up(dev::UpOpts {
+                let opts = dev::UpOpts {
                     processes: processes || !vms,
                     nodes,
                     layout,
@@ -2187,12 +2368,20 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     fault_proxy,
                     canary_release,
                     target,
-                })
-                .await?;
+                };
+                let a = devenv::up(opts, dry_run).await?;
+                out::emit(&a, |a| devenv::action_text(a, |_| String::new()))?;
             }
-            DevCmd::Down { wipe } => dev::down(wipe).await?,
-            DevCmd::Status => {
-                let d = dev::status().await?;
+            DevCmd::Down { wipe, dry_run } => {
+                let a = devenv::down(wipe, dry_run, yes).await?;
+                out::emit(&a, |a| devenv::action_text(a, |_| String::new()))?;
+            }
+            DevCmd::Status { quick } => {
+                let d = if quick {
+                    devenv::quick_status()
+                } else {
+                    dev::status().await?
+                };
                 out::emit(&d, dev::status_text)?;
             }
             DevCmd::Logs { node, lines } => {
@@ -2207,6 +2396,36 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     json!({"node": name, "action": action}),
                 );
                 out::emit(&a, |a| format!("{}\n", a.summary))?;
+            }
+            DevCmd::Keys { show_secrets } => {
+                let k = devenv::keys(show_secrets)?;
+                out::emit(&k, devenv::keys_text)?;
+            }
+            DevCmd::Drive { cmd } => {
+                let a = match cmd {
+                    devenv::DriveCmd::Create {
+                        tier,
+                        name,
+                        show_secrets,
+                        dry_run,
+                    } => devenv::drive_create(&tier, &name, show_secrets, dry_run).await?,
+                    devenv::DriveCmd::Delete { id, dry_run } => {
+                        devenv::drive_delete(&id, dry_run, yes).await?
+                    }
+                };
+                out::emit(&a, |a| devenv::action_text(a, devenv::result_text))?;
+            }
+            DevCmd::UseLocal { dry_run } => {
+                let a = devenv::use_local(dry_run, yes)?;
+                out::emit(&a, |a| devenv::action_text(a, devenv::result_text))?;
+            }
+            DevCmd::UseDefault { dry_run } => {
+                let a = devenv::use_default(dry_run, yes)?;
+                out::emit(&a, |a| devenv::action_text(a, devenv::result_text))?;
+            }
+            DevCmd::OpenAzdrive { azul, dry_run } => {
+                let a = devenv::open_azdrive(azul.as_deref(), dry_run)?;
+                out::emit(&a, |a| devenv::action_text(a, devenv::result_text))?;
             }
         },
         Cmd::Test { cmd } => match cmd {
@@ -2784,12 +3003,94 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
             }
         }
+        Cmd::Firewall {
+            cmd:
+                FirewallCmd::Sync {
+                    block,
+                    admin_from,
+                    dry_run,
+                },
+        } => {
+            let e = env_of(&cfg, &env);
+            let ctl = ctl_for(&cfg, &e)?;
+            live_guard_unless(dry_run, &e, yes)?;
+            let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
+            let a =
+                firewall::sync(&cfg, &e, &ctl, &api, block.as_deref(), admin_from, dry_run).await?;
+            out::emit(&a, |a| {
+                action_text(a, |a| {
+                    let n = a.result["applied"].as_u64().unwrap_or(0);
+                    format!("{n} firewall(s) set\n")
+                })
+            })?;
+        }
+        Cmd::Cert { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = ctl_for(&cfg, &e)?;
+            let (opts, import) = match cmd {
+                CertCmd::Status => {
+                    let d = cert::status_doc(&cfg, &e, &ctl).await?;
+                    out::emit(&d, cert::status_text)?;
+                    return Ok(finding(d.blocks.iter().all(|b| !b.due)));
+                }
+                CertCmd::Issue {
+                    staging,
+                    directory,
+                    dry_run,
+                } => {
+                    let o = cert::IssueOpts {
+                        staging,
+                        directory,
+                        only_when_due: false,
+                        dry_run,
+                    };
+                    (Some(o), None)
+                }
+                CertCmd::Renew {
+                    staging,
+                    directory,
+                    force,
+                    dry_run,
+                } => {
+                    let o = cert::IssueOpts {
+                        staging,
+                        directory,
+                        only_when_due: !force,
+                        dry_run,
+                    };
+                    (Some(o), None)
+                }
+                CertCmd::Import { cert, key, dry_run } => (None, Some((cert, key, dry_run))),
+            };
+            let a = match (opts, import) {
+                (Some(o), _) => {
+                    live_guard_unless(o.dry_run, &e, yes)?;
+                    cert::issue(&cfg, &e, &ctl, o).await?
+                }
+                (None, Some((c, k, dry_run))) => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    cert::import(&cfg, &e, &ctl, &c, &k, dry_run).await?
+                }
+                (None, None) => unreachable!("every cert command is matched above"),
+            };
+            out::emit(&a, |a| {
+                action_text(a, |a| {
+                    if a.result["issued"] == false {
+                        format!("{}\n", a.summary)
+                    } else {
+                        let until = a.result["not_after"].as_i64().unwrap_or(0);
+                        let until = azlin_proto::time::rfc3339(until);
+                        format!("sealed into tls_certs; valid until {until}\n")
+                    }
+                })
+            })?;
+        }
         Cmd::Release { cmd } => {
             let e = env_of(&cfg, &env);
             match cmd {
                 ReleaseCmd::Prepare { tag } => release::prepare(&tag, yes)?,
-                ReleaseCmd::Sign { offline, dev } => {
-                    let kid = release::sign(&cfg, &e, offline, dev)?;
+                ReleaseCmd::Sign { tag, offline, dev } => {
+                    let kid = release::sign(&cfg, &e, &tag, offline, dev)?;
                     let a = done(
                         "release sign",
                         format!("signed with key {kid}"),
@@ -2888,8 +3189,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         } => {
             let e = env_of(&cfg, &env);
             live_guard_unless(dry_run, &e, yes)?;
-            let ctl = ctl_for(&cfg, &e)?;
-            let a = release::rollback(&ctl, &version, block.as_deref(), dry_run, yes).await?;
+            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            let a = release::rollback(&ops, &version, block.as_deref(), dry_run, yes).await?;
             out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
         }
         Cmd::Incident { cmd } => {

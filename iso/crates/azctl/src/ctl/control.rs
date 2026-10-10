@@ -11,6 +11,7 @@ use azlin_proto::hrana::{HranaError, JwtClaims, Row, Stmt, Value};
 use azlin_proto::keys::{self, BoxKey, Seed};
 use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey};
 use azlin_proto::node_toml::{Dev, NodeToml, Ports};
+use azlin_proto::rowsig;
 
 use super::config::{secret_name, CtlConfig};
 use super::keychain;
@@ -30,7 +31,39 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("nodes", "target", "text"),
     ("block_secrets", "sig", "text"),
     ("access_keys", "sig", "text"),
+    ("checkouts", "claim_key", "text"),
+    // AZLINSEC17 fix 5: every row a node trusts is signed (azlin_proto::rowsig)
+    ("blocks", "sig", "text"),
+    ("nodes", "version", "integer not null default 0"),
+    ("nodes", "sig", "text"),
+    ("buckets", "version", "integer not null default 0"),
+    ("buckets", "sig", "text"),
+    ("revocations", "sig", "text"),
+    ("access_keys", "revoked_sig", "text"),
+    ("link_blocks", "sig", "text"),
+    ("node_config", "version", "integer not null default 0"),
+    ("node_config", "sig", "text"),
+    ("restore_requests", "sig", "text"),
+    // AZLINSEC17 F25: the token server's own rows carry a token master's MAC (rowsig::row_mac)
+    ("drive_tokens", "mac", "text"),
+    ("drives", "recovery_mac", "text"),
+    // AZLINSEC17 F24: period tokens need the issue key of the sealed signup
+    ("checkouts", "issue_key_hash", "text"),
 ];
+
+/// How long a rotation waits after the activation before it signs every row once more (AZLINSEC17
+/// F34): longer than any token-server request, far shorter than the overlap (13 h; dev nodes 30 s).
+pub fn sign_again_secs(dev: bool) -> u64 {
+    if dev {
+        5
+    } else {
+        60
+    }
+}
+
+/// The keychain entry (`<env>/rows-adopted`) noting that the rows from before the signatures and
+/// MACs were adopted (AZLINSEC17 F25, F33, [`Ctl::sign_rows`]).
+const ROWS_ADOPTED: &str = "rows-adopted";
 
 /// A `master_generations` row, written or replaced (§4.9).
 const INSERT_GENERATION: &str = "insert or replace into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values(?,?,?,?,?,?)";
@@ -105,6 +138,10 @@ impl Ctl {
                 )
                 .await?;
             added += 1;
+        }
+        // CLAIM CONTRACT v1: the handoff from before held plaintext drive tokens; it is dropped
+        if azlin_token::payments::migrate_handoff(&self.client).await? {
+            say!("signup_handoff: dropped its plaintext table from before CLAIM CONTRACT v1");
         }
         Ok(added)
     }
@@ -197,6 +234,7 @@ impl Ctl {
         backend: &str,
     ) -> anyhow::Result<(Block, BoxKey)> {
         let key = BoxKey::generate();
+        let master = self.token_master()?;
         self.client
             .execute("insert into blocks(name, endpoint, box_pubkey, k, m, backend, created_at) values(?,?,?,?,?,?,?)", args![name, endpoint, key.public_b64(), k, m, backend, now()])
             .await?;
@@ -205,7 +243,10 @@ impl Ctl {
             &key.to_b64(),
         )
         .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
-        Ok((self.block_by_name(name).await?, key))
+        let block = self.block_by_name(name).await?;
+        // signed (AZLINSEC17 fix 5): nodes refuse a block row no generation signed
+        rowsig::sign_block(&self.client, &master, block.id).await?;
+        Ok((block, key))
     }
 
     pub fn block_key(&self, name: &str) -> anyhow::Result<BoxKey> {
@@ -217,14 +258,18 @@ impl Ctl {
     /// The keychain's token master (`<env>/token-master`: `g<N>:<base64>`, a bare base64 key being
     /// generation 0; in dev the state file's list, newest first).
     pub fn token_master(&self) -> anyhow::Result<MasterKey> {
+        Ok(self.token_masters()?[0].clone())
+    }
+
+    /// Every token-master generation the keychain holds, newest first.
+    pub fn token_masters(&self) -> anyhow::Result<Vec<MasterKey>> {
         let s = keychain::get(&secret_name(&self.env, "token-master")).ok_or_else(|| {
             super::out::err(
                 super::out::NOT_CONFIGURED,
                 "no token-master secret: run `azctl init`",
             )
         })?;
-        let keys = MasterKey::parse_list(&s).map_err(|e| anyhow::anyhow!("token-master: {e}"))?;
-        Ok(keys[0].clone())
+        MasterKey::parse_list(&s).map_err(|e| anyhow::anyhow!("token-master: {e}"))
     }
 
     /// The new master an interrupted `secrets rotate token-master` left (`<env>/token-master-next`).
@@ -308,31 +353,58 @@ impl Ctl {
         Ok(epochs.iter().map(|e| *e as i64).collect())
     }
 
-    /// `update access_keys set sig = ?` for every active long-lived key, signed by `master`.
-    pub async fn access_key_signatures(&self, master: &MasterKey) -> anyhow::Result<Vec<Stmt>> {
+    /// `update access_keys set sig = ?` by `master` for every active long-lived key one of `held`
+    /// signed, and an unsigned one only when `adopt` (AZLINSEC17 F35: a key a Turso writer planted
+    /// with a made-up signature stays refused). Also how many it left.
+    pub async fn access_key_signatures(
+        &self,
+        held: &[MasterKey],
+        master: &MasterKey,
+        adopt: bool,
+    ) -> anyhow::Result<(Vec<Stmt>, usize)> {
         let rows = self
             .client
             .query(
-                "select id, bucket, secret_sealed, perms, created_at, expires_at from access_keys where revoked_at is null and expires_at > ?",
+                "select id, bucket, secret_sealed, perms, created_at, expires_at, sig from access_keys where revoked_at is null and expires_at > ?",
                 args![now()],
             )
             .await?;
-        let mut out = Vec::new();
+        let (mut out, mut left) = (Vec::new(), 0);
         for r in rows.iter() {
             let (id, bucket) = (r.str("id"), r.str("bucket"));
             let (sealed, perms) = (r.str("secret_sealed"), r.str("perms"));
-            let sig = master.sign_access_key(&AccessKeyFields {
+            let fields = AccessKeyFields {
                 id: &id,
                 bucket: &bucket,
                 perms: &perms,
                 created_at: r.i64("created_at"),
                 expires_at: r.i64("expires_at"),
                 secret_sealed: &sealed,
-            });
+            };
+            let msg = azlin_proto::master::access_key_message(&fields);
+            let old = r.opt_str("sig");
+            if !rowsig::resign_ok(held, &msg, old.as_deref(), adopt) {
+                left += 1;
+                continue;
+            }
+            let sig = master.sign_access_key(&fields);
             let sql = "update access_keys set sig = ? where id = ?";
             out.push(Stmt::new(sql, args![sig, id]));
         }
-        Ok(out)
+        Ok((out, left))
+    }
+
+    /// Whether this signing adopts the rows from before the signatures and MACs (AZLINSEC17 F25,
+    /// F33): the root (`first`), dev, `AZLIN_ADOPT_ROWS=1`, or no keychain note of an earlier
+    /// adoption. Also whether this is dev.
+    fn adoption(&self, first: bool) -> (bool, bool) {
+        let marker = secret_name(&self.env, ROWS_ADOPTED);
+        let dev = super::dev::is_dev(&self.env);
+        let forced = std::env::var("AZLIN_ADOPT_ROWS").is_ok_and(|v| v == "1");
+        (
+            first || dev || forced || keychain::get(&marker).is_none(),
+            dev,
+        )
     }
 
     /// Generations (§4.9): the first `ctl` with them publishes `master` as the root - the current
@@ -345,16 +417,21 @@ impl Ctl {
             for b in self.blocks().await? {
                 self.seal_block_secrets(&b, master, true).await?;
             }
-            let keys = self.access_key_signatures(master).await?;
+            let held = std::slice::from_ref(master);
+            let (keys, _) = self.access_key_signatures(held, master, true).await?;
             let signed = keys.len();
             self.client.execute_many(&keys).await?;
+            // every other row the nodes trust too (AZLINSEC17 fix 5), before the root makes them
+            // look for signatures
+            let rows = self.sign_rows(held, master, true).await?;
             let root = GenerationRow::root(master, now());
             self.client
                 .execute(INSERT_GENERATION, generation_args(&root))
                 .await?;
             return Ok(Some(format!(
-                "token-master generation {} published as the root ({signed} long-lived keys signed)",
-                master.gen
+                "token-master generation {} published as the root ({signed} long-lived keys and {} rows signed)",
+                master.gen,
+                rows.total()
             )));
         }
         let ours = gens
@@ -391,12 +468,34 @@ impl Ctl {
         for b in blocks {
             stmts.extend(self.seal_statements(b, next, epochs, true)?);
         }
-        let keys = self.access_key_signatures(next).await?;
+        let mut held = vec![next.clone(), prev.clone()];
+        held.extend(self.token_masters().unwrap_or_default());
+        let (adopt, _) = self.adoption(false);
+        let (keys, _) = self.access_key_signatures(&held, next, adopt).await?;
         let resigned = keys.len();
         stmts.extend(keys);
         let row = GenerationRow::vouched(prev, next, activated_at);
         stmts.push(Stmt::new(INSERT_GENERATION, generation_args(&row)));
         self.client.transaction(&stmts).await?;
+        // then every other row the nodes trust (AZLINSEC17 fix 5): the previous generation's
+        // signatures count for the overlap, so this need not be in the transaction (nodes judge
+        // rows by the generations they read after the rows)
+        // and the token server's rows MAC'd again (AZLINSEC17 F25): it holds both meanwhile
+        let rows = self.sign_rows(&held, next, false).await?;
+        say!("{} rows re-signed by generation {}", rows.total(), next.gen);
+        let n = rows.token_rows.families + rows.token_rows.recovery_keys;
+        say!("{n} token rows MAC'd again by generation {}", next.gen);
+        // once more a little later (AZLINSEC17 F34): a token-server write that began before the
+        // activation (a pool refill, an approval) lands with the previous generation's signature
+        // after the pass above; the keychain keeps only the new master, so no later signing could
+        // take it, and the nodes would refuse it once the previous generation retires
+        let wait = sign_again_secs(super::dev::is_dev(&self.env));
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        let late = self.sign_rows(&held, next, false).await?;
+        let macs = &late.token_rows;
+        let n = late.total() + macs.families + macs.recovery_keys;
+        let gen = next.gen;
+        say!("{n} rows signed again by generation {gen} after {wait} s");
         Ok(resigned)
     }
 
@@ -426,7 +525,11 @@ impl Ctl {
                 args![block.id, slot, name, sign_pub, box_pub.clone(), cluster_addr, public_url, ipv4, ipv6, now()],
             )
             .await?;
-        let node = self.node_by_name(name).await?;
+        let mut node = self.node_by_name(name).await?;
+        // signed (AZLINSEC17 fix 5): peers and the node itself refuse an unsigned row
+        let master = self.token_master()?;
+        rowsig::update_node(&self.client, &master, node.id, now(), |_| {}).await?;
+        node = self.node_by_name(name).await?;
         let sealed = keys::seal_to_b64(&box_pub, &box_secret.0.to_bytes())?;
         self.client
             .execute(
@@ -471,6 +574,7 @@ impl Ctl {
             bind: None,
             dev,
             iroh: Default::default(),
+            tls: Default::default(),
         };
         Ok((node, toml))
     }
@@ -487,12 +591,21 @@ impl Ctl {
         canary: bool,
         retention_days: i64,
     ) -> anyhow::Result<Bucket> {
-        self.client
-            .execute(
-                "insert into buckets(name, block_id, quota_bytes, read_only, canary, retention_days, created_at) values(?,?,?,0,?,?,?)",
-                args![name, block.id, quota_bytes, canary, retention_days, now()],
-            )
-            .await?;
+        // signed (AZLINSEC17 fix 5): nodes refuse a bucket row no generation signed
+        let master = self.token_master()?;
+        let row = Bucket {
+            name: name.to_string(),
+            block_id: block.id,
+            quota_bytes,
+            read_only: false,
+            canary,
+            created_at: now(),
+            deleted_at: None,
+            retention_days,
+            lockdown_until: None,
+        };
+        let insert = rowsig::bucket_insert(&master, &row);
+        self.client.execute(&insert.sql, insert.args).await?;
         let r = self
             .client
             .query("select * from buckets where name = ?", args![name])
@@ -510,43 +623,141 @@ impl Ctl {
         quota_bytes: Option<i64>,
         retention_days: Option<i64>,
     ) -> anyhow::Result<()> {
-        let mut stmts = Vec::new();
-        if let Some(v) = read_only {
-            stmts.push(Stmt::new(
-                "update buckets set read_only = ? where name = ?",
-                args![v, name],
-            ));
-        }
-        if let Some(v) = canary {
-            stmts.push(Stmt::new(
-                "update buckets set canary = ? where name = ?",
-                args![v, name],
-            ));
-        }
-        if let Some(v) = quota_bytes {
-            stmts.push(Stmt::new(
-                "update buckets set quota_bytes = ? where name = ?",
-                args![v, name],
-            ));
-        }
-        if let Some(v) = retention_days {
-            stmts.push(Stmt::new(
-                "update buckets set retention_days = ? where name = ?",
-                args![v, name],
-            ));
-        }
-        self.client.execute_many(&stmts).await?;
-        Ok(())
+        self.bucket_change(name, |b| {
+            if let Some(v) = read_only {
+                b.read_only = v;
+            }
+            if let Some(v) = canary {
+                b.canary = v;
+            }
+            if let Some(v) = quota_bytes {
+                b.quota_bytes = v;
+            }
+            if let Some(v) = retention_days {
+                b.retention_days = v;
+            }
+        })
+        .await
     }
 
     pub async fn bucket_delete(&self, name: &str) -> anyhow::Result<()> {
-        self.client
-            .execute(
-                "update buckets set deleted_at = ? where name = ?",
-                args![now(), name],
-            )
-            .await?;
+        let t = now();
+        self.bucket_change(name, |b| b.deleted_at = Some(t)).await
+    }
+
+    /// Changes a bucket row, signed by the keychain's generation (AZLINSEC17 fix 5): nodes refuse a
+    /// bucket row no generation signed, and an older signed version of it.
+    pub async fn bucket_change(
+        &self,
+        name: &str,
+        change: impl Fn(&mut Bucket),
+    ) -> anyhow::Result<()> {
+        let master = self.token_master()?;
+        let found = rowsig::update_bucket(&self.client, &master, name, change).await?;
+        anyhow::ensure!(found, "no bucket named {name}");
         Ok(())
+    }
+
+    /// Changes a `nodes` row, signed by the keychain's generation (AZLINSEC17 fix 5).
+    pub async fn node_change(&self, id: i64, change: impl Fn(&mut Node)) -> anyhow::Result<()> {
+        let master = self.token_master()?;
+        let found = rowsig::update_node(&self.client, &master, id, now(), change).await?;
+        anyhow::ensure!(found, "no node with id {id}");
+        Ok(())
+    }
+
+    /// A link block, signed (AZLINSEC17 fix 5: a lift needs a signature too).
+    pub async fn link_block_add(
+        &self,
+        bucket: &str,
+        link_id: Option<&str>,
+        object_key: Option<String>,
+        reason: &str,
+        report_id: Option<i64>,
+    ) -> anyhow::Result<()> {
+        let master = self.token_master()?;
+        let l = LinkBlock {
+            id: 0,
+            bucket: bucket.to_string(),
+            link_id: link_id.map(String::from),
+            object_key,
+            reason: reason.to_string(),
+            report_id,
+            created_at: now(),
+            lifted_at: None,
+        };
+        let insert = rowsig::link_block_insert(&master, &l);
+        self.client.execute(&insert.sql, insert.args).await?;
+        Ok(())
+    }
+
+    /// Lifts every active block on `link_id`, each lift signed (AZLINSEC17 fix 5); how many.
+    pub async fn link_blocks_lift(&self, link_id: &str) -> anyhow::Result<usize> {
+        let master = self.token_master()?;
+        let which = args![link_id];
+        let n = rowsig::lift_link_blocks(&self.client, &master, "link_id = ?", which, now());
+        Ok(n.await?)
+    }
+
+    /// Clears every node's desired release, each row signed (the chaos scenarios' undo).
+    pub async fn clear_desired_releases(&self) -> anyhow::Result<()> {
+        for n in self.nodes(None).await? {
+            if n.desired_release.is_some() {
+                self.node_change(n.id, |row| row.desired_release = None)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Signs every row the nodes trust with the keychain's generation (AZLINSEC17 fix 5): an
+    /// anchor, a rollout.
+    pub async fn resign(&self) -> anyhow::Result<rowsig::Resigned> {
+        let held = self.token_masters()?;
+        let master = held[0].clone();
+        self.sign_rows(&held, &master, false).await
+    }
+
+    /// Signs again, with `master`, the rows the nodes trust and MACs the token server's rows: those
+    /// one of `held` signed or MAC'd (AZLINSEC17 fix 5, F25, F33). A row without a signature or a
+    /// MAC (from before them) is adopted by the first signing after the upgrade only - the root's
+    /// (`first`), or the rollout's once the token server that signs and MACs its rows is deployed
+    /// - and never again: one after that is a Turso writer's, left as it is and refused.
+    /// `AZLIN_ADOPT_ROWS=1` adopts again (an upgrade done out of order); dev always adopts.
+    pub async fn sign_rows(
+        &self,
+        held: &[MasterKey],
+        master: &MasterKey,
+        first: bool,
+    ) -> anyhow::Result<rowsig::Resigned> {
+        let marker = secret_name(&self.env, ROWS_ADOPTED);
+        let (adopt, dev) = self.adoption(first);
+        let mut out = rowsig::resign_all(&self.client, held, master, now(), adopt).await?;
+        out.token_rows = rowsig::remac_token_rows(&self.client, held, master, adopt).await?;
+        // the long-lived keys too (AZLINSEC17 F35): an anchor, a rollout or a rotation's second
+        // pass takes a key the token server made with the previous generation
+        let (keys, keys_left) = self.access_key_signatures(held, master, adopt).await?;
+        for chunk in keys.chunks(100) {
+            self.client.execute_many(chunk).await?;
+        }
+        out.access_keys = keys.len();
+        out.left += keys_left;
+        if adopt && !dev {
+            if let Err(e) = keychain::set(&marker, &now().to_string()) {
+                say!("the keychain did not take {marker} ({e}): the next signing adopts again");
+            }
+        }
+        let adopted = out.token_rows.adopted;
+        if adopted > 0 {
+            say!("{adopted} token rows from before the MACs adopted");
+        }
+        let left = out.left + out.token_rows.left;
+        if left > 0 {
+            say!(
+                "{left} rows without a valid signature or MAC left as they are: the nodes and the token server refuse them (a Turso writer's, or an older release's after the first signing: AZLIN_ADOPT_ROWS=1 adopts them)"
+            );
+        }
+        Ok(out)
     }
 
     /// A long-lived key for third-party tools (§4.9): shown once, sealed to the block, max 1 year.
@@ -586,23 +797,23 @@ impl Ctl {
     }
 
     pub async fn key_revoke(&self, id: &str) -> anyhow::Result<()> {
-        self.client
-            .execute(
-                "update access_keys set revoked_at = ? where id = ?",
-                args![now(), id],
-            )
-            .await?;
+        // a signed revocation (AZLINSEC17 fix 5): nodes keep it even if the row is undone
+        let master = self.token_master()?;
+        rowsig::revoke_keys(&self.client, &master, "id = ?", args![id], now()).await?;
         Ok(())
     }
 
     pub async fn revoke(&self, drive: &str, member: Option<&str>) -> anyhow::Result<()> {
         let t = now();
-        self.client
-            .execute(
-                "insert into revocations(drive, member, not_before, created_at) values(?,?,?,?)",
-                args![drive, member, t, t],
-            )
-            .await?;
+        let master = self.token_master()?;
+        let r = Revocation {
+            drive: drive.to_string(),
+            member: member.map(String::from),
+            not_before: t,
+            created_at: t,
+        };
+        let insert = rowsig::revocation_insert(&master, &r);
+        self.client.execute(&insert.sql, insert.args).await?;
         Ok(())
     }
 
@@ -636,13 +847,10 @@ impl Ctl {
         Ok(())
     }
 
+    /// Sets a `node_config` key, signed by the keychain's generation (AZLINSEC17 fix 5).
     pub async fn node_config_set(&self, key: &str, value: &str) -> anyhow::Result<()> {
-        self.client
-            .execute(
-                "insert or replace into node_config(key, value) values(?,?)",
-                args![key, value],
-            )
-            .await?;
+        let master = self.token_master()?;
+        rowsig::set_config(&self.client, &master, key, value, now()).await?;
         Ok(())
     }
 

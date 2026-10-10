@@ -101,8 +101,14 @@ azctl init                       # asks for the Turso URL and token, creates the
 azctl config set secrets.repo git@github.com:you/azlin-secrets.git   # or a local path / USB stick
 azctl secrets init               # your age identity (keychain + printed backup), the repo layout trial/ live/
 azctl secrets set trial/hetzner.robot_user ...   # see RUNBOOKS.md "Secrets" for the full list
+azctl secrets set trial/token-server.turso_api_token ...   # node tokens: Turso Cloud takes only its own
 azctl --env trial schema apply   # schema/control.sql
+azctl --env trial cert issue     # the block certificate, once a block exists (RUNBOOKS "The first SX65")
 ```
+
+Node tokens for Turso Cloud are minted at Turso's Platform API (`<env>/token-server.turso_api_token`,
+`turso_org`, `turso_database`; a token scoped to the environment's group and `db:mint-token`), never
+from the JWT seed, which serves a local sqld only.
 
 Secrets `azctl` keeps in the OS keychain: `<env>/turso-token`, `<env>/jwt-seed`, `<env>/token-master`
 (`g<N>:<key>`: its generation, PLAN.md §4.9), `<env>/block/<name>/box-secret`,

@@ -2,7 +2,8 @@
 //! it (`azctl --env dev <command>`), checking the exit code and a line of the output. It is the smoke
 //! test of the control plane: a command that panics, hangs, or prints nothing useful fails here before
 //! anyone runs it against Turso. Then the machine mode the AzCtl GUI drives (`--json`,
-//! iso/docs/AZCTL-JSON.md): every read document, the plans, the error kinds.
+//! iso/docs/AZCTL-JSON.md): every read document, the plans, the error kinds; and the local
+//! environment for testing apps (`cli_dev.rs`).
 
 use std::process::Command;
 use std::time::Duration;
@@ -65,6 +66,16 @@ async fn token_post(
     let r = http
         .post(format!("{base}{path}"))
         .json(&body)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    r.json().await.map_err(|e| e.to_string())
+}
+
+async fn token_get(http: &reqwest::Client, base: &str, path: &str) -> Result<Value, String> {
+    let r = http
+        .get(format!("{base}{path}"))
         .timeout(Duration::from_secs(20))
         .send()
         .await
@@ -600,15 +611,11 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
     .await;
 }
 
-/// A paid checkout of the dev token server's fake provider (IBAN approved at once), then a reversal
-/// of it through the provider's webhook; the checkout id.
-async fn reversed_checkout(
-    http: &reqwest::Client,
-    base: &str,
-    event: &str,
-    mandate: Option<&str>,
-) -> Result<String, String> {
-    let checkout = json!({"tier": "1TB", "method": "sepa", "months": 1});
+/// A paid checkout of the dev token server's fake provider (IBAN approved at once); its id.
+async fn paid_checkout(http: &reqwest::Client, base: &str) -> Result<String, String> {
+    // a claim key for the sealed signup (CLAIM CONTRACT v1); these checks never open it
+    let claim_key = azlin_proto::b64(&azlin_proto::claim::generate().1);
+    let checkout = json!({"tier": "1TB", "method": "sepa", "months": 1, "claim_key": claim_key});
     let c = token_post(http, base, "/v1/checkout", checkout).await?;
     let id = c["checkout_id"]
         .as_str()
@@ -619,15 +626,417 @@ async fn reversed_checkout(
     if paid["status"] != "approved" {
         return Err(format!("not approved: {paid}"));
     }
-    let hook = json!({
-        "event": event,
-        "checkout_id": id,
-        "amount_cents": 499,
-        "provider_ref": format!("PM-{id}"),
-        "mandate_ref": mandate,
-    });
-    token_post(http, base, "/v1/webhook/provider", hook).await?;
     Ok(id)
+}
+
+/// One provider event about `checkout`: a fresh event id and the time now, both signed with it.
+fn provider_event(event: &str, checkout: &str, mandate: Option<&str>) -> Value {
+    json!({
+        "event": event,
+        "event_id": azlin_proto::random_id("EV-"),
+        "created_at": azinit::util::now(),
+        "checkout_id": checkout,
+        "amount_cents": 499,
+        "provider_ref": format!("PM-{checkout}"),
+        "mandate_ref": mandate,
+    })
+}
+
+/// Posts `event` to the provider webhook as the provider does: the raw bytes, their HMAC under
+/// `secret` in `x-provider-signature` (`None`: unsigned); the status and the answer.
+async fn webhook_post(
+    http: &reqwest::Client,
+    base: &str,
+    event: &Value,
+    secret: Option<&str>,
+) -> Result<(u16, Value), String> {
+    let raw = serde_json::to_vec(event).map_err(|e| e.to_string())?;
+    let mut req = http
+        .post(format!("{base}/v1/webhook/provider"))
+        .header("content-type", "application/json")
+        .timeout(Duration::from_secs(20));
+    if let Some(secret) = secret {
+        let sig = azlin_token::payments::webhook_signature(secret, &raw);
+        req = req.header(azlin_token::payments::SIGNATURE_HEADER, sig);
+    }
+    let r = req.body(raw).send().await.map_err(|e| e.to_string())?;
+    let status = r.status().as_u16();
+    let v: Value = r.json().await.unwrap_or(Value::Null);
+    Ok((status, v))
+}
+
+/// A paid checkout, then a reversal of it through the provider's webhook, signed with the dev
+/// webhook secret; the checkout id.
+async fn reversed_checkout(
+    http: &reqwest::Client,
+    base: &str,
+    event: &str,
+    mandate: Option<&str>,
+) -> Result<String, String> {
+    let id = paid_checkout(http, base).await?;
+    let hook = provider_event(event, &id, mandate);
+    let secret = dev::webhook_secret();
+    let (status, answer) = webhook_post(http, base, &hook, secret.as_deref()).await?;
+    if status != 200 {
+        return Err(format!("webhook {status}: {answer}"));
+    }
+    Ok(id)
+}
+
+/// The events `payments list --all` shows for `checkout` of `kind`.
+fn events_of(list: &Value, checkout: &str, kind: &str) -> usize {
+    let events = list["events"].as_array().cloned().unwrap_or_default();
+    let ours = events
+        .iter()
+        .filter(|e| e["checkout_id"] == checkout && e["kind"] == kind);
+    ours.count()
+}
+
+/// The `name` of every bucket in a `bucket list` document.
+fn bucket_names(doc: &Value) -> Vec<String> {
+    let buckets = doc["buckets"].as_array().cloned().unwrap_or_default();
+    buckets
+        .iter()
+        .filter_map(|b| b["name"].as_str().map(String::from))
+        .collect()
+}
+
+/// A paid checkout with a claim key, polled until approved and opened: `(checkout id, signup)`.
+async fn claimed_checkout(http: &reqwest::Client, base: &str) -> Result<(String, Value), String> {
+    let (secret, public) = azlin_proto::claim::generate();
+    let claim_key = azlin_proto::b64(&public);
+    let checkout = json!({"tier": "100GB", "method": "sepa", "months": 1, "claim_key": claim_key});
+    let c = token_post(http, base, "/v1/checkout", checkout).await?;
+    let id = c["checkout_id"]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| format!("no checkout: {c}"))?;
+    let iban = json!({"iban": "DE89 3704 0044 0532 0130 00"});
+    let paid = token_post(http, base, &format!("/v1/checkout/{id}/pay"), iban).await?;
+    if paid["status"] != "approved" {
+        return Err(format!("not approved: {paid}"));
+    }
+    let poll = token_get(http, base, &format!("/v1/checkout/{id}")).await?;
+    let sealed = poll["sealed_signup"]
+        .as_str()
+        .ok_or_else(|| format!("no sealed_signup: {poll}"))?;
+    let plain = azlin_proto::claim::open(&secret, &id, sealed).map_err(|e| e.to_string())?;
+    let signup = serde_json::from_slice(&plain).map_err(|e| e.to_string())?;
+    Ok((id, signup))
+}
+
+/// D37 (AZLINSEC17 fix 3): nothing on the drive side lines up with a payment. The paid drive was
+/// provisioned before its checkout existed (its bucket was listed already), its rows carry a day's
+/// start and no finer time, the payment side keeps the day only, and its first credentials start
+/// at a 6-hour slot.
+async fn d37_timing(s: &mut Suite, dev: &DevView) {
+    let http = super::http_client();
+    let base = dev.dev.token_url.clone();
+    // the token server's tick refills the drive pool (every 5 s natively, every 5 min as a Worker)
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let (_, before, _) = azctl_json(&["bucket", "list"]);
+    let listed = bucket_names(&before);
+    let (id, signup) = match claimed_checkout(&http, &base).await {
+        Ok(x) => x,
+        Err(why) => {
+            s.run("a paid and claimed checkout", || async { Err(why) })
+                .await;
+            return;
+        }
+    };
+    let drive = signup["drive"]["id"].as_str().unwrap_or("").to_string();
+    let bucket = signup["drive"]["location"]["bucket"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let ahead = listed.contains(&bucket);
+    s.run(
+        "the paid drive was provisioned before its checkout existed",
+        || async {
+            if ahead {
+                Ok(format!("{bucket} was in the pool"))
+            } else {
+                Err(format!("{bucket} is new ({} buckets before)", listed.len()))
+            }
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json incident drive: the paid drive's rows carry a day's start only",
+        &["incident", "drive", &drive],
+        0,
+        |v| {
+            no_error(v)?;
+            let created = v["drive"]["created_at"].as_i64().unwrap_or(1);
+            let added: Vec<i64> = v["members"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|m| m["added_at"].as_i64()).collect())
+                .unwrap_or_default();
+            if created % 86_400 != 0 || added.iter().any(|t| t % 86_400 != 0) {
+                return Err(format!("created_at {created}, added_at {added:?}"));
+            }
+            Ok(format!("created_at {created}"))
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json payments list --all: the payment side keeps the day only",
+        &["payments", "list", "--all"],
+        0,
+        |v| {
+            no_error(v)?;
+            let events = v["events"].as_array().cloned().unwrap_or_default();
+            let ours: Vec<i64> = events
+                .iter()
+                .filter(|e| e["checkout_id"] == id.as_str())
+                .filter_map(|e| e["at"].as_i64())
+                .collect();
+            if ours.is_empty() || ours.iter().any(|t| t % 86_400 != 0) {
+                return Err(format!("{id}: at {ours:?}"));
+            }
+            Ok(format!("{} events at a day's start", ours.len()))
+        },
+    )
+    .await;
+    let expires = signup["credentials"]["expires_at"]
+        .as_str()
+        .and_then(azlin_proto::time::parse_iso);
+    s.run(
+        "the paid drive's first credentials start at a 6-hour slot",
+        || async {
+            let lifetime = azlin_proto::creds::TEMP_LIFETIME_SECS;
+            match expires {
+                Some(e) if (e - lifetime) % (6 * 3600) == 0 => Ok(format!("expires {e}")),
+                other => Err(format!("expires_at {other:?}")),
+            }
+        },
+    )
+    .await;
+}
+
+/// The S3 client of a signup or refresh answer.
+fn s3_of(v: &Value) -> azlin_proto::s3req::S3Client {
+    let c = &v["credentials"];
+    let creds = azlin_proto::creds::Credentials {
+        access_key_id: c["access_key_id"].as_str().unwrap_or("").into(),
+        secret_access_key: c["secret_access_key"].as_str().unwrap_or("").into(),
+        session_token: c["session_token"].as_str().unwrap_or("").into(),
+        expires_at: 0,
+    };
+    azlin_proto::s3req::S3Client::new(
+        v["drive"]["location"]["endpoint"].as_str().unwrap_or(""),
+        v["drive"]["location"]["bucket"].as_str().unwrap_or(""),
+        &creds,
+    )
+}
+
+/// One small PUT with the credentials of `v`: the status (0 when it did not get an answer).
+async fn put_status(http: &reqwest::Client, v: &Value, key: &str) -> u16 {
+    let put = s3_of(v).put_object(azinit::util::now(), key, b"x".to_vec(), "", vec![]);
+    super::send(http, put).await.map(|r| r.0).unwrap_or(0)
+}
+
+/// A Turso writer without a master (AZLINSEC17 F4, F25): a token family it plants gets no
+/// credentials, a bucket row it changes counts on no node, and a signed revocation it deletes stays
+/// in force on the nodes that saw it.
+async fn forged_rows(s: &mut Suite, dev: &DevView) {
+    let http = super::http_client();
+    let base = dev.dev.token_url.clone();
+    let ctl = dev::dev_ctl(&dev.dev);
+    let signup = token_post(&http, &base, "/v1/drives", json!({"tier": "100GB"})).await;
+    let signup = match signup {
+        Ok(v) if v["drive_token"].is_string() => v,
+        other => {
+            let why = format!("{other:?}");
+            s.run("a dev drive for the forged rows", || async { Err(why) })
+                .await;
+            return;
+        }
+    };
+    let id = signup["drive"]["id"].as_str().unwrap_or("").to_string();
+    let bucket = signup["drive"]["location"]["bucket"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    // a token of the writer's own, planted as a token family of the drive: without a MAC (503,
+    // "not verified yet") and with one it made up (401)
+    let t = azinit::util::now();
+    let plant = "insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at, mac) values(?, ?, 'owner', ?, 0, '', ?, ?, ?)";
+    let url = format!("{base}/v1/drives/{id}/credentials");
+    let mut got = Vec::new();
+    for (family, mac) in [("f_forged", None), ("f_forged_mac", Some("g0:00"))] {
+        let theirs = format!("dt_{family}.0.{}", azlin_proto::random_id(""));
+        let hash = azlin_token::token_hash(&theirs);
+        let row = azlin_proto::args![family, id.clone(), hash, t, t, mac];
+        let planted = ctl.client.execute(plant, row).await;
+        let refresh = http
+            .post(&url)
+            .bearer_auth(&theirs)
+            .json(&json!({}))
+            .send()
+            .await;
+        let status = refresh.map(|r| r.status().as_u16()).unwrap_or(0);
+        got.push((planted.map_err(|e| e.to_string()), status));
+    }
+    s.run(
+        "a token family a Turso writer planted gets no credentials",
+        || async {
+            match got.as_slice() {
+                [(Ok(_), 503), (Ok(_), 401)] => {
+                    Ok("503 without a MAC, 401 with a made-up one".into())
+                }
+                other => Err(format!("plant and refresh: {other:?}")),
+            }
+        },
+    )
+    .await;
+    // a bucket row changed without a signature: the nodes refuse the bucket
+    let before = put_status(&http, &signup, "forged/before").await;
+    let change = "update buckets set quota_bytes = quota_bytes + 1 where name = ?";
+    let changed = ctl
+        .client
+        .execute(change, azlin_proto::args![bucket.clone()])
+        .await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let after = put_status(&http, &signup, "forged/after").await;
+    s.run(
+        "a bucket row changed without a signature counts on no node",
+        || async {
+            changed.map_err(|e| e.to_string())?;
+            match (before, after) {
+                // the nodes log this refusal once: `row refused: bucket <it>: no trusted
+                // generation signed it` stays in their logs after the suite, and is this test's
+                (200, a) if a != 200 => Ok(format!("200, then {a} ({bucket})")),
+                (b, a) => Err(format!("before {b}, after {a}")),
+            }
+        },
+    )
+    .await;
+    // the operator signs the row again (azctl): it counts again
+    let resigned = ctl.bucket_change(&bucket, |_| {}).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let again = put_status(&http, &signup, "forged/again").await;
+    s.run("the same row signed by azctl counts again", || async {
+        resigned.map_err(|e| e.to_string())?;
+        match again {
+            200 => Ok("200".into()),
+            other => Err(format!("{other}")),
+        }
+    })
+    .await;
+    // a signed revocation, seen by the nodes, then deleted by the writer
+    let (code, out) = azctl(&["revoke", &id]);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let revoked = put_status(&http, &signup, "forged/revoked").await;
+    let delete = "delete from revocations where drive = ?";
+    let deleted = ctl.client.execute(delete, azlin_proto::args![id]).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let undone = put_status(&http, &signup, "forged/undone").await;
+    s.run(
+        "a signed revocation a Turso writer deleted stays in force",
+        || async {
+            deleted.map_err(|e| e.to_string())?;
+            match (code, revoked, undone) {
+                (0, 403, 403) => Ok("403, and 403 after the delete".into()),
+                (c, r, u) => Err(format!(
+                    "revoke exit {c} ({out}), then {r}, after the delete {u}"
+                )),
+            }
+        },
+    )
+    .await;
+}
+
+/// The provider webhook (AZLINSEC17 fix 2): only events signed with the webhook secret count,
+/// each event id once, and none from outside the replay window.
+async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
+    let http = super::http_client();
+    let base = dev.dev.token_url.clone();
+    let secret = dev::webhook_secret();
+    let id = match paid_checkout(&http, &base).await {
+        Ok(id) => id,
+        Err(why) => {
+            s.run("a paid checkout", || async { Err(why) }).await;
+            return;
+        }
+    };
+    let forged = provider_event("chargeback", &id, Some("MD-FORGED"));
+    let unsigned = webhook_post(&http, &base, &forged, None).await;
+    s.run("an unsigned webhook is refused with 401", || async {
+        match unsigned? {
+            (401, v) => Ok(format!("401 {}", v["error"])),
+            (st, v) => Err(format!("{st} {v}")),
+        }
+    })
+    .await;
+    let wrong = webhook_post(&http, &base, &forged, Some("not the webhook secret")).await;
+    s.run(
+        "a webhook signed with another secret is refused with 401",
+        || async {
+            match wrong? {
+                (401, v) => Ok(format!("401 {}", v["error"])),
+                (st, v) => Err(format!("{st} {v}")),
+            }
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json payments list --all: the refused webhooks recorded nothing",
+        &["payments", "list", "--all"],
+        0,
+        |v| {
+            no_error(v)?;
+            match events_of(v, &id, "chargeback") {
+                0 => Ok("no chargeback recorded".into()),
+                n => Err(format!("{n} forged chargebacks recorded for {id}")),
+            }
+        },
+    )
+    .await;
+    // the same signed event twice: the provider's retry, or a replay by whoever saw it
+    let event = provider_event("sepa_return", &id, None);
+    let first = webhook_post(&http, &base, &event, secret.as_deref()).await;
+    let again = webhook_post(&http, &base, &event, secret.as_deref()).await;
+    s.run(
+        "a signed webhook is taken, its replay changes nothing",
+        || async {
+            match (first?, again?) {
+                ((200, _), (200, v)) if v["duplicate"] == true => Ok("taken once".into()),
+                (a, b) => Err(format!("first {a:?}, again {b:?}")),
+            }
+        },
+    )
+    .await;
+    check_json(
+        s,
+        "--json payments list --all: the replayed event is recorded once",
+        &["payments", "list", "--all"],
+        0,
+        |v| {
+            no_error(v)?;
+            match events_of(v, &id, "sepa_return") {
+                1 => Ok("one sepa_return".into()),
+                n => Err(format!("{n} sepa_return events for {id}")),
+            }
+        },
+    )
+    .await;
+    let mut stale = provider_event("refund", &id, None);
+    stale["created_at"] = json!(azinit::util::now() - 8 * 86_400);
+    let old = webhook_post(&http, &base, &stale, secret.as_deref()).await;
+    s.run(
+        "a signed webhook from outside the replay window is refused",
+        || async {
+            match old? {
+                (400, v) if v["error"] == "stale_event" => Ok("400 stale_event".into()),
+                (st, v) => Err(format!("{st} {v}")),
+            }
+        },
+    )
+    .await;
 }
 
 /// The first element of the array `list` whose `key` reads `want` (a string, or a number as text).
@@ -1013,6 +1422,21 @@ async fn keys_and_tokens(s: &mut Suite, dev: &DevView) {
     )
     .await;
     let before = azctl_json(&["secrets", "status"]).1["token_master"]["generation"].as_i64();
+    // a long-lived key a Turso writer planted with a made-up signature (AZLINSEC17 F35): the nodes
+    // refuse it, and the rotation must not sign it for them
+    let ctl = dev::dev_ctl(&dev.dev);
+    let planted = format!(
+        "AZKFORGED{}",
+        azlin_proto::random_id("").to_ascii_uppercase()
+    );
+    let plant = "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?, ?, 'c2VhbGVk', 'rw', ?, ?, 'forged')";
+    let t = azinit::util::now();
+    let row = azlin_proto::args![planted.clone(), dev.dev.test_bucket.clone(), t, t + 86_400];
+    let planted_ok = ctl
+        .client
+        .execute(plant, row)
+        .await
+        .map_err(|e| e.to_string());
     check_json(
         s,
         "--json secrets rotate token-master --yes takes effect at once",
@@ -1025,6 +1449,24 @@ async fn keys_and_tokens(s: &mut Suite, dev: &DevView) {
                 return Err(format!("from {before:?}: {v}"));
             }
             Ok(format!("generation {}", to.unwrap_or(0)))
+        },
+    )
+    .await;
+    let sql = "select sig from access_keys where id = ?";
+    let this = azlin_proto::args![planted.clone()];
+    let after = ctl.client.query(sql, this.clone()).await;
+    let gone = "delete from access_keys where id = ?";
+    let _ = ctl.client.execute(gone, this).await;
+    s.run(
+        "the rotation leaves a planted long-lived key unsigned for the nodes",
+        || async {
+            planted_ok?;
+            let rows = after.map_err(|e| e.to_string())?;
+            let sig = rows.first().map(|r| r.str("sig")).unwrap_or_default();
+            match sig.as_str() {
+                "forged" => Ok(format!("{planted}: still the made-up signature")),
+                other => Err(format!("{planted} was signed by the rotation: {other}")),
+            }
         },
     )
     .await;
@@ -1445,14 +1887,108 @@ pub async fn run(dev: &DevView) -> Suite {
     check(
         &mut s,
         "node move --dry-run without the node's toml explains itself",
-        &["node", "move", &n1, "2345003", "--dry-run"],
+        &[
+            "node",
+            "move",
+            &n1,
+            "2345003",
+            "--boot-disk",
+            "/dev/sda",
+            "--dry-run",
+        ],
         1,
         "node.toml",
     )
     .await;
     json_mode(&mut s, dev).await;
     payments_and_authority(&mut s, dev).await;
+    webhook_signatures(&mut s, dev).await;
+    d37_timing(&mut s, dev).await;
+    forged_rows(&mut s, dev).await;
     keys_and_tokens(&mut s, dev).await;
+    super::cli_dev::run(&mut s, dev).await;
+    first_server(&mut s, dev).await;
     check(&mut s, "--version", &["--version"], 0, "azctl").await;
     s
+}
+
+/// TRIAL17: the commands of RUNBOOKS "The first SX65" that run without Let's Encrypt, Turso
+/// Cloud or Hetzner - the plans, the refusals, and a certificate brought along.
+async fn first_server(s: &mut Suite, dev: &DevView) {
+    let b1 = dev.block.clone();
+    check(
+        s,
+        "firewall sync --dry-run --admin-from plans 443, 7000 to peers, 9100 to the operator",
+        &[
+            "firewall",
+            "sync",
+            "--dry-run",
+            "--admin-from",
+            "198.51.100.7/32",
+        ],
+        0,
+        "198.51.100.7/32",
+    )
+    .await;
+    check(
+        s,
+        "node token renew --dry-run without a Turso platform says what is missing",
+        &["node", "token", "renew", "--dry-run"],
+        1,
+        "turso_api_token",
+    )
+    .await;
+    check(
+        s,
+        "cert status: a block without a certificate is due (exit 1)",
+        &["cert", "status"],
+        1,
+        "cert issue",
+    )
+    .await;
+    check(
+        s,
+        "cert issue --dry-run plans the DNS-01 order",
+        &["cert", "issue", "--dry-run"],
+        0,
+        "_acme-challenge.",
+    )
+    .await;
+    // a certificate brought along (certbot's, here a self-signed one): sealed for every block
+    let dir = std::env::temp_dir().join(format!("azlin-cli-cert-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let names = vec![
+        "*.s3-trial.azlin.io".to_string(),
+        "s3-trial.azlin.io".to_string(),
+    ];
+    let made = rcgen::generate_simple_self_signed(names).map(|c| {
+        let cert = dir.join("chain.pem");
+        let key = dir.join("key.pem");
+        let _ = std::fs::write(&cert, c.cert.pem());
+        let _ = std::fs::write(&key, c.signing_key.serialize_pem());
+        (cert, key)
+    });
+    if let Ok((cert, key)) = made {
+        let (c, k) = (cert.display().to_string(), key.display().to_string());
+        let import = ["cert", "import", "--cert", c.as_str(), "--key", k.as_str()];
+        check(
+            s,
+            "cert import seals a certificate into tls_certs",
+            &import,
+            0,
+            "sealed",
+        )
+        .await;
+        check(
+            s,
+            "cert status after the import",
+            &["cert", "status"],
+            0,
+            &b1,
+        )
+        .await;
+        let ctl = dev::dev_ctl(&dev.dev);
+        let _ = ctl.client.execute("delete from tls_certs", vec![]).await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

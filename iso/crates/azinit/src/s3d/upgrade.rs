@@ -53,11 +53,15 @@ pub fn image_target() -> Option<String> {
     cmdline_value("azlin.target")
 }
 
-/// Whether s3d runs under the image's init (PID 1) rather than as a plain process.
+/// Whether s3d runs under the image's init (PID 1) rather than as a plain process: a Linux parent
+/// of pid 1 that made init's request directory. A plain process re-parented to pid 1 (launchd on
+/// macOS, once the `azctl` that started it exited) is not under init (REVIEW-2026-10.md F23).
 pub(crate) fn under_init() -> bool {
     #[cfg(unix)]
     {
-        std::os::unix::process::parent_id() == 1
+        cfg!(target_os = "linux")
+            && std::os::unix::process::parent_id() == 1
+            && std::path::Path::new(super::admin::CONFIG_DIR).is_dir()
     }
     #[cfg(not(unix))]
     {
@@ -132,8 +136,9 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
         .map(|(b, _)| b.to_string())
         .ok_or_else(|| format!("bad release url {}", first.url))?;
     let sums = fetch(node, &format!("{base}/SHA256SUMS")).await?;
-    release::verify_sums(&trusted_pubkeys(node), &sums, &first.sig)
-        .map_err(|e| format!("SHA256SUMS signature: {e}"))?;
+    // the signature names the version (F17): old bytes cannot pass as `version`
+    release::verify_release(&trusted_pubkeys(node), version, &sums, &first.sig)
+        .map_err(|e| format!("SHA256SUMS signature for {version}: {e}"))?;
     let entries = release::parse_sums(&String::from_utf8_lossy(&sums));
     let Some(target) = image_target() else {
         return Ok(Plan {
@@ -258,6 +263,22 @@ pub async fn run(node: Arc<Node>) {
             }
         };
         if failed_at.get(&want).is_some_and(|t| now() - t < backoff) {
+            continue;
+        }
+        // never below the highest release this node ran, unless the operator allowed it (F17)
+        let refused = node
+            .floor
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .refuses(&want);
+        if let Some(why) = refused {
+            let repeat = last_wait
+                .as_ref()
+                .is_some_and(|(w, at)| w == &why && now() - at < 3600);
+            if !repeat {
+                log::error!(target: "azlin::upgrade", "upgrade to {want} refused: {why}");
+                last_wait = Some((why, now()));
+            }
             continue;
         }
         if let Err(why) = gate(&node).await {

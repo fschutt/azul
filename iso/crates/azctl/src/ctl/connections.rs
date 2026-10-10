@@ -92,17 +92,21 @@ fn num(r: Option<&BTreeMap<String, String>>, c: &str) -> i64 {
 pub async fn report(ops: &Ops) -> anyhow::Result<ConnectionsDoc> {
     let ctl = &ops.ctl;
     let t = now();
+    // Times on the drive and payment side are day starts (D37), so "24 h" is "since yesterday
+    // 00:00 UTC" and "1 h" is "today"; signups are paid checkouts; the drives of the pool (not
+    // handed out) and the ones it retired are no customers (azlin-token pool.rs).
+    let today = azlin_proto::time::day_start(t);
     let d = ctl
         .rows(
-            "select count(*) as total, \
+            "select sum(case when status not in ('pool', 'retired') then 1 else 0 end) as total, \
              sum(case when status = 'active' and deleted_at is null then 1 else 0 end) as active, \
              sum(case when status = 'read_only' then 1 else 0 end) as read_only, \
-             sum(case when status = 'cancelled' or deleted_at is not null then 1 else 0 end) as cancelled, \
+             sum(case when status = 'cancelled' or (deleted_at is not null and status != 'retired') then 1 else 0 end) as cancelled, \
              sum(case when lockdown_at is not null then 1 else 0 end) as locked_down, \
-             sum(case when created_at >= ? then 1 else 0 end) as signups, \
-             sum(case when deleted_at >= ? then 1 else 0 end) as cancellations \
+             (select count(*) from checkouts where status in ('approved', 'reversed') and approved_at >= ?) as signups, \
+             sum(case when deleted_at >= ? and status != 'retired' then 1 else 0 end) as cancellations \
              from drives",
-            azlin_proto::args![t - 86_400, t - 86_400],
+            azlin_proto::args![today - 86_400, today - 86_400],
         )
         .await?;
     let d = d.first();
@@ -117,7 +121,8 @@ pub async fn report(ops: &Ops) -> anyhow::Result<ConnectionsDoc> {
     };
     let m = ctl
         .rows(
-            "select count(*) as n from drive_members where removed_at is null",
+            "select count(*) as n from drive_members m join drives d on d.id = m.drive \
+             where m.removed_at is null and d.status not in ('pool', 'retired')",
             vec![],
         )
         .await?;
@@ -127,13 +132,14 @@ pub async fn report(ops: &Ops) -> anyhow::Result<ConnectionsDoc> {
     let f = ctl
         .rows(
             "select \
-             sum(case when revoked_at is null then 1 else 0 end) as total, \
-             sum(case when revoked_at is null and last_used_at >= ? then 1 else 0 end) as h1, \
-             sum(case when revoked_at is null and last_used_at >= ? then 1 else 0 end) as d1, \
-             sum(case when revoked_at is null and last_used_at >= ? then 1 else 0 end) as d30, \
-             sum(case when revoked_at is not null then 1 else 0 end) as revoked \
-             from drive_tokens",
-            azlin_proto::args![t - 3600, t - 86_400, t - 30 * 86_400],
+             sum(case when f.revoked_at is null then 1 else 0 end) as total, \
+             sum(case when f.revoked_at is null and f.last_used_at >= ? then 1 else 0 end) as h1, \
+             sum(case when f.revoked_at is null and f.last_used_at >= ? then 1 else 0 end) as d1, \
+             sum(case when f.revoked_at is null and f.last_used_at >= ? then 1 else 0 end) as d30, \
+             sum(case when f.revoked_at is not null then 1 else 0 end) as revoked \
+             from drive_tokens f join drives d on d.id = f.drive \
+             where d.status not in ('pool', 'retired')",
+            azlin_proto::args![today, today - 86_400, today - 30 * 86_400],
         )
         .await?;
     let f = f.first();

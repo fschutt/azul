@@ -55,6 +55,8 @@ fn each_page_fetches_its_commands() {
     assert_eq!(args(&Page::Keys.fetches(&f), "secrets-list"), v(&["secrets", "list"]));
     assert_eq!(args(&Page::Customers.fetches(&f), "reports"), v(&["reports"]));
     assert_eq!(args(&Page::Releases.fetches(&f), "rollout"), v(&["rollout", "status"]));
+    assert_eq!(keys(&Page::Local.fetches(&f)), ["dev-quick", "dev-keys", "dev-logs"]);
+    assert_eq!(args(&Page::Local.fetches(&f), "dev-quick"), v(&["dev", "status", "--quick"]));
     assert_eq!(keys(&Page::Settings.fetches(&f)), ["config", "dev-status"]);
     assert_eq!(args(&Page::Settings.fetches(&f), "dev-status"), v(&["dev", "status"]));
 }
@@ -172,4 +174,22 @@ fn a_page_fetches_again_when_its_data_is_older_than_half_a_minute() {
     s.finish(1, status_doc(), 100);
     assert!(!s.stale(100 + STALE_SECS));
     assert!(s.stale(101 + STALE_SECS));
+}
+
+#[test]
+fn the_local_page_reveals_the_test_drives_secrets_only_when_asked() {
+    let hidden = Filters::default();
+    assert!(!hidden.dev_secrets);
+    assert_eq!(args(&Page::Local.fetches(&hidden), "dev-keys"), v(&["dev", "keys"]));
+    let shown = Filters {
+        dev_secrets: true,
+        ..Filters::default()
+    };
+    assert_eq!(
+        args(&Page::Local.fetches(&shown), "dev-keys"),
+        v(&["dev", "keys", "--show-secrets"])
+    );
+    assert_eq!(keys_fetch(&shown).key, "dev-keys");
+    assert_eq!(Page::named("local"), Some(Page::Local));
+    assert_eq!(Page::Local.title(), "Local environment");
 }

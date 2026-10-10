@@ -53,6 +53,16 @@ pub enum Field {
     RespondProvided,
     /// `authority respond --notes`.
     RespondNotes,
+    /// `dev up --nodes`.
+    LocalNodes,
+    /// `dev up --layout`.
+    LocalLayout,
+    /// `dev drive create --tier`.
+    DriveTier,
+    /// `dev drive create --name`.
+    DriveName,
+    /// The azctl binary set on the Settings page.
+    AzctlPath,
     /// Finance, Returns: the UStVA's month (YYYY-MM).
     FinanceMonth,
     /// Finance, Returns: the OSS return's quarter (YYYY-Qn).
@@ -94,6 +104,10 @@ pub enum Toggle {
     AuthorityAll,
     /// `authority add --gag-order`.
     GagOrder,
+    /// `dev down --wipe` (Teardown deletes the data too).
+    LocalWipe,
+    /// `dev keys --show-secrets` (the test drives' secrets shown).
+    DevSecrets,
 }
 
 /// The fields' and toggles' values.
@@ -106,6 +120,10 @@ pub struct Forms {
     pub selftest_nodes: bool,
     pub decide_block: bool,
     pub gag_order: bool,
+    /// The local environment's nodes are VMs (`dev up --vms`), else processes.
+    pub local_vms: bool,
+    /// Teardown wipes the data (`dev down --wipe`).
+    pub local_wipe: bool,
 }
 
 /// [`Field`] as a map key (ordered).
@@ -121,6 +139,8 @@ impl Default for Forms {
             selftest_nodes: false,
             decide_block: true,
             gag_order: false,
+            local_vms: false,
+            local_wipe: false,
         };
         for (field, value) in [
             (Field::OrderType, "sx65-2"),
@@ -133,6 +153,10 @@ impl Default for Forms {
             (Field::SelftestSize, "1MB"),
             (Field::AddCategory, "copyright"),
             (Field::HaltReason, "operator halt"),
+            (Field::LocalNodes, "3"),
+            (Field::LocalLayout, "2+1"),
+            (Field::DriveTier, "100GB"),
+            (Field::DriveName, "Test drive"),
             (Field::ProjMonths, "24"),
             (Field::ProjNew, "50"),
             (Field::ProjGrowth, "5"),
@@ -167,7 +191,7 @@ impl Forms {
     }
 
     /// A toggle's value; `listing_all` is the value of the one asked for when it lives in the
-    /// pages' filters (`ReportsAll`, `PaymentsAll`, `AuthorityAll`).
+    /// pages' filters (`ReportsAll`, `PaymentsAll`, `AuthorityAll`, `DevSecrets`).
     #[must_use]
     pub fn toggle(&self, t: Toggle, listing_all: bool) -> bool {
         match t {
@@ -177,7 +201,10 @@ impl Forms {
             Toggle::SelftestNodes => self.selftest_nodes,
             Toggle::DecideBlock => self.decide_block,
             Toggle::GagOrder => self.gag_order,
-            Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll => listing_all,
+            Toggle::LocalWipe => self.local_wipe,
+            Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll | Toggle::DevSecrets => {
+                listing_all
+            }
         }
     }
 
@@ -190,7 +217,8 @@ impl Forms {
             Toggle::SelftestNodes => self.selftest_nodes = !self.selftest_nodes,
             Toggle::DecideBlock => self.decide_block = !self.decide_block,
             Toggle::GagOrder => self.gag_order = !self.gag_order,
-            Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll => {}
+            Toggle::LocalWipe => self.local_wipe = !self.local_wipe,
+            Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll | Toggle::DevSecrets => {}
         }
     }
 }

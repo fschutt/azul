@@ -65,9 +65,23 @@ impl S3Auth for Auth {
     }
 }
 
-/// Dev builds and `AZLIN_TEST_HOOKS`: the wildcard key and CreateBucket exist only here (s3-tests).
+/// The `dev` feature, or `AZLIN_TEST_HOOKS` in a dev build ([`crate::s3d::dev_build`]): the
+/// wildcard key, CreateBucket, `/admin/fault` and raw compaction exist only here (s3-tests, chaos).
+/// A release image ignores the variable (AZLINSEC17 F27).
 pub fn test_hooks() -> bool {
-    cfg!(feature = "dev") || std::env::var("AZLIN_TEST_HOOKS").is_ok()
+    let env_set = std::env::var("AZLIN_TEST_HOOKS").is_ok();
+    cfg!(feature = "dev") || hooks_allowed(crate::s3d::dev_build(), env_set)
+}
+
+/// Whether a bucket is in a lockdown's delete pause at `now` (§18.7, AZLINSEC17 F11): its
+/// `lockdown_until` is still ahead. Nothing is deleted meanwhile.
+pub fn delete_paused(lockdown_until: Option<i64>, now: i64) -> bool {
+    lockdown_until.is_some_and(|until| until > now)
+}
+
+/// Whether `AZLIN_TEST_HOOKS` (`env_set`) turns the test hooks on in this build.
+pub fn hooks_allowed(dev_build: bool, env_set: bool) -> bool {
+    dev_build && env_set
 }
 
 /// The bucket release artifacts are published to (§16.2, D27); anonymous reads are allowed on it.
@@ -258,6 +272,15 @@ impl S3Access for Auth {
                         AzlinError::ReadOnlyUnpaid,
                         "drive is read-only",
                         &alt,
+                        &rid,
+                    ));
+                }
+                // a lockdown's delete pause (§18.7, AZLINSEC17 F11): a thief who locked the owner
+                // out deletes nothing for 24 h
+                if op.starts_with("Delete") && delete_paused(row.lockdown_until, now()) {
+                    return Err(errors::plain(
+                        S3ErrorCode::AccessDenied,
+                        "deletes are paused for 24 h after a lockdown",
                         &rid,
                     ));
                 }

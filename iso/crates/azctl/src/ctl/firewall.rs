@@ -1,0 +1,517 @@
+//! `azctl firewall sync` (§7.1: "7000 internal mTLS (Hetzner firewall: block peers only), 9100 admin
+//! (token auth)"): Hetzner's firewall in front of every node, not netfilter in the image (§8.1
+//! leaves netfilter out).
+//!
+//! - **Robot (dedicated, the SX65):** `POST /firewall/{server}`, stateless, at most 10 input rules,
+//!   IPv4 filtering only, first match wins, everything else dropped; not available with the 10G
+//!   uplink. Replies to the node's own connections (HTTPS to Turso, downloads, DNS, NTP) need rules
+//!   of their own. The nodes listen on IPv4 only (`0.0.0.0`), so unfiltered IPv6 reaches no port.
+//! - **Cloud (cloud-x86, the overflow block):** a stateful Cloud Firewall per block,
+//!   `POST /firewalls`, applied to the block's servers.
+//!
+//! Open to everyone: 443 (S3 over TLS) and, while the block has no certificate and a node runs the
+//! first-boot fallback, 9000. Port 7000 only from the block's other nodes; 9100 (admin) and 22 (the
+//! rescue system: the firewall stays in force there) only from `--admin-from`.
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use super::config::CtlConfig;
+use super::control::Ctl;
+use super::out::{self, Action};
+use super::providers::{self, Api, Provider};
+
+/// Robot's limit of input rules per server.
+pub const ROBOT_MAX_INPUT_RULES: usize = 10;
+
+/// Linux's ephemeral ports (32768-60999) inside the range Hetzner's templates use.
+const EPHEMERAL: &str = "32768-65535";
+
+/// What a node's firewall is made of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Inputs {
+    /// The other nodes of the block (IPv4).
+    pub peers: Vec<String>,
+    /// Where the operator works from (CIDR): the admin port and SSH to the rescue system.
+    pub admin_from: Vec<String>,
+    /// The first-boot plain-HTTP port, while the block has no certificate.
+    pub plain_port: Option<u16>,
+}
+
+/// One input rule (Robot's fields; an empty field matches anything).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Rule {
+    pub name: String,
+    pub protocol: String,
+    pub src_ip: Option<String>,
+    pub src_port: Option<String>,
+    pub dst_port: Option<String>,
+    pub tcp_flags: Option<String>,
+}
+
+fn rule(name: &str, protocol: &str) -> Rule {
+    Rule {
+        name: name.into(),
+        protocol: protocol.into(),
+        ..Default::default()
+    }
+}
+
+/// `a.b.c.d` as a /32; a CIDR as it is.
+fn cidr(ip: &str) -> String {
+    if ip.contains('/') {
+        ip.to_string()
+    } else {
+        format!("{ip}/32")
+    }
+}
+
+/// The input rules of a Robot server, in order (first match wins), or why they do not fit.
+pub fn robot_rules(i: &Inputs) -> Result<Vec<Rule>, String> {
+    if i.admin_from.is_empty() {
+        return Err(
+            "no --admin-from (or envs.<env>.admin_from): the admin port and the rescue system \
+             would be closed to the operator too"
+                .into(),
+        );
+    }
+    let mut rules = vec![Rule {
+        dst_port: Some("443".into()),
+        ..rule("s3 https", "tcp")
+    }];
+    if let Some(p) = i.plain_port {
+        rules.push(Rule {
+            dst_port: Some(p.to_string()),
+            ..rule("s3 plain, first boot", "tcp")
+        });
+    }
+    for peer in &i.peers {
+        rules.push(Rule {
+            src_ip: Some(cidr(peer)),
+            dst_port: Some("7000".into()),
+            ..rule("cluster from a peer", "tcp")
+        });
+    }
+    for from in &i.admin_from {
+        rules.push(Rule {
+            src_ip: Some(cidr(from)),
+            dst_port: Some("9100".into()),
+            ..rule("admin from the operator", "tcp")
+        });
+        rules.push(Rule {
+            src_ip: Some(cidr(from)),
+            dst_port: Some("22".into()),
+            ..rule("rescue ssh from the operator", "tcp")
+        });
+    }
+    rules.push(Rule {
+        dst_port: Some(EPHEMERAL.into()),
+        tcp_flags: Some("ack".into()),
+        ..rule("replies to own tcp", "tcp")
+    });
+    rules.push(Rule {
+        src_port: Some("53".into()),
+        dst_port: Some(EPHEMERAL.into()),
+        ..rule("dns replies", "udp")
+    });
+    rules.push(Rule {
+        src_port: Some("123".into()),
+        ..rule("ntp replies", "udp")
+    });
+    if rules.len() > ROBOT_MAX_INPUT_RULES {
+        return Err(format!(
+            "{} input rules, Robot takes {ROBOT_MAX_INPUT_RULES}: fewer --admin-from addresses \
+             (a /24 covers several), or Hetzner Cloud firewalls / a vSwitch for larger blocks",
+            rules.len()
+        ));
+    }
+    // path MTU discovery when there is room
+    if rules.len() < ROBOT_MAX_INPUT_RULES {
+        rules.push(rule("icmp", "icmp"));
+    }
+    Ok(rules)
+}
+
+/// The form `POST /firewall/{server}` takes: `status`, `filter_ipv6`, `whitelist_hos`, the input
+/// rules as `rules[input][N][field]`, one output rule that accepts everything.
+pub fn robot_form(rules: &[Rule]) -> Value {
+    let mut form = serde_json::Map::new();
+    let mut put = |k: String, v: &str| {
+        form.insert(k, Value::String(v.to_string()));
+    };
+    put("status".into(), "active");
+    put("filter_ipv6".into(), "false");
+    put("whitelist_hos".into(), "true");
+    for (n, r) in rules.iter().enumerate() {
+        let key = |field: &str| format!("rules[input][{n}][{field}]");
+        put(key("name"), &r.name);
+        put(key("ip_version"), "ipv4");
+        put(key("protocol"), &r.protocol);
+        for (field, v) in [
+            ("src_ip", &r.src_ip),
+            ("src_port", &r.src_port),
+            ("dst_port", &r.dst_port),
+            ("tcp_flags", &r.tcp_flags),
+        ] {
+            if let Some(v) = v {
+                put(key(field), v);
+            }
+        }
+        put(key("action"), "accept");
+    }
+    put("rules[output][0][name]".into(), "everything out");
+    put("rules[output][0][action]".into(), "accept");
+    Value::Object(form)
+}
+
+/// The rules of a block's Cloud Firewall (stateful: no reply rules).
+pub fn cloud_rules(i: &Inputs) -> Vec<Value> {
+    let anyone = json!(["0.0.0.0/0", "::/0"]);
+    let peers: Vec<String> = i.peers.iter().map(|p| cidr(p)).collect();
+    let admin: Vec<String> = i.admin_from.iter().map(|p| cidr(p)).collect();
+    let tcp = |port: String, from: Value, what: &str| json!({"direction": "in", "protocol": "tcp", "port": port, "source_ips": from, "description": what});
+    let mut rules = vec![tcp("443".into(), anyone.clone(), "s3 https")];
+    if let Some(p) = i.plain_port {
+        rules.push(tcp(p.to_string(), anyone.clone(), "s3 plain, first boot"));
+    }
+    if !peers.is_empty() {
+        rules.push(tcp("7000".into(), json!(peers), "cluster from the block"));
+    }
+    if !admin.is_empty() {
+        rules.push(tcp(
+            "9100".into(),
+            json!(admin.clone()),
+            "admin from the operator",
+        ));
+        rules.push(tcp(
+            "22".into(),
+            json!(admin),
+            "rescue ssh from the operator",
+        ));
+    }
+    rules.push(
+        json!({"direction": "in", "protocol": "icmp", "source_ips": anyone, "description": "icmp"}),
+    );
+    rules
+}
+
+/// `firewall sync`: every node of the blocks (or of `--block`) behind Hetzner's firewall: Robot
+/// servers one by one, the Cloud servers of a block in one Cloud Firewall.
+pub async fn sync(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    api: &Api,
+    only_block: Option<&str>,
+    admin_from: Vec<String>,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let admin_from = if admin_from.is_empty() {
+        cfg.env_config(env).admin_from
+    } else {
+        admin_from
+    };
+    let blocks: Vec<_> = ctl
+        .blocks()
+        .await?
+        .into_iter()
+        .filter(|b| only_block.is_none_or(|n| n == b.name))
+        .collect();
+    let nodes = ctl.nodes(None).await?;
+    let robot = providers::robot_servers(api).await.unwrap_or_default();
+    let cloud = providers::cloud_servers(api).await.unwrap_or_default();
+    let mut a = Action::new(
+        "firewall sync",
+        dry_run,
+        format!(
+            "Hetzner's firewall for the nodes of {} block(s): 443 open, 7000 to the block, 9100 and 22 to {}",
+            blocks.len(),
+            if admin_from.is_empty() { "nobody".to_string() } else { admin_from.join(", ") }
+        ),
+    );
+    let mut calls: Vec<(Provider, String, String, Value)> = Vec::new();
+    for b in &blocks {
+        let block_nodes: Vec<_> = nodes.iter().filter(|n| n.block_id == b.id).collect();
+        let mut ips: Vec<String> = block_nodes.iter().filter_map(|n| n.ipv4.clone()).collect();
+        ips.sort();
+        ips.dedup();
+        let plain_port = if super::fleet::has_cert(ctl, b).await {
+            None
+        } else {
+            a.warnings.push(format!(
+                "{} has no certificate: 9000 stays open for the first-boot fallback (`azctl cert issue`, then sync again)",
+                b.name
+            ));
+            Some(super::fleet::PLAIN_PORT)
+        };
+        let mut cloud_ids = Vec::new();
+        for n in &block_nodes {
+            let Some(ip) = n.ipv4.clone() else {
+                a.warnings
+                    .push(format!("{} has no IPv4: no firewall", n.name));
+                continue;
+            };
+            let inputs = Inputs {
+                peers: ips.iter().filter(|p| **p != ip).cloned().collect(),
+                admin_from: admin_from.clone(),
+                plain_port,
+            };
+            let number = robot
+                .iter()
+                .find(|s| s["server_ip"].as_str() == Some(ip.as_str()))
+                .and_then(|s| s["server_number"].as_i64());
+            let cloud_id = cloud
+                .iter()
+                .find(|s| s["public_net"]["ipv4"]["ip"].as_str() == Some(ip.as_str()))
+                .and_then(|s| s["id"].as_i64());
+            match (number, cloud_id) {
+                (Some(number), _) => {
+                    let rules = robot_rules(&inputs)
+                        .map_err(|e| out::err(out::REFUSED, format!("{}: {e}", n.name)))?;
+                    a.steps.push(format!(
+                        "{} (Robot #{number}, {ip}): {} input rules",
+                        n.name,
+                        rules.len()
+                    ));
+                    let path = format!("/firewall/{number}");
+                    calls.push((Provider::Robot, "POST".into(), path, robot_form(&rules)));
+                }
+                (None, Some(id)) => cloud_ids.push(id),
+                (None, None) => a.warnings.push(format!(
+                    "{} ({ip}) is neither a Robot nor a Cloud server of this account: no firewall",
+                    n.name
+                )),
+            }
+        }
+        if !cloud_ids.is_empty() {
+            let inputs = Inputs {
+                peers: ips.clone(),
+                admin_from: admin_from.clone(),
+                plain_port,
+            };
+            let name = format!("azlin-{env}-{}", b.name);
+            a.steps
+                .push(format!("Cloud Firewall {name} on servers {cloud_ids:?}"));
+            let apply: Vec<Value> = cloud_ids
+                .iter()
+                .map(|id| json!({"type": "server", "server": {"id": id}}))
+                .collect();
+            let body = json!({"name": name, "rules": cloud_rules(&inputs), "apply_to": apply});
+            calls.push((Provider::Cloud, "PUT-FIREWALL".into(), name, body));
+        }
+    }
+    a.details = json!({
+        "admin_from": admin_from,
+        "calls": calls.iter().map(|(p, m, path, _)| json!({"provider": format!("{p:?}"), "method": m, "path": path})).collect::<Vec<_>>(),
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    if admin_from.is_empty() {
+        return Err(out::err(
+            out::REFUSED,
+            "no --admin-from (or envs.<env>.admin_from): the admin port would be closed to the operator too",
+        ));
+    }
+    let mut applied = 0;
+    for (p, method, path, body) in calls {
+        if method == "PUT-FIREWALL" {
+            cloud_firewall(api, &path, body).await?;
+        } else {
+            api.call(p, &method, &path, Some(body)).await?;
+        }
+        applied += 1;
+    }
+    ctl.rollout_log(
+        "ctl",
+        "firewall-sync",
+        Some(&format!("{applied} firewalls")),
+    )
+    .await?;
+    a.finish(json!({ "applied": applied }));
+    Ok(a)
+}
+
+/// The block's Cloud Firewall `name`: created with `body`, or its rules and servers replaced.
+async fn cloud_firewall(api: &Api, name: &str, body: Value) -> anyhow::Result<()> {
+    let found = api
+        .call(
+            Provider::Cloud,
+            "GET",
+            &format!("/firewalls?name={name}"),
+            None,
+        )
+        .await?;
+    let id = found["firewalls"]
+        .as_array()
+        .and_then(|f| f.first())
+        .and_then(|f| f["id"].as_i64());
+    match id {
+        None => {
+            api.call(Provider::Cloud, "POST", "/firewalls", Some(body))
+                .await?;
+        }
+        Some(id) => {
+            let rules = json!({ "rules": body["rules"] });
+            let path = format!("/firewalls/{id}/actions/set_rules");
+            api.call(Provider::Cloud, "POST", &path, Some(rules))
+                .await?;
+            let apply = json!({ "apply_to": body["apply_to"] });
+            let path = format!("/firewalls/{id}/actions/apply_to_resources");
+            api.call(Provider::Cloud, "POST", &path, Some(apply))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inputs() -> Inputs {
+        Inputs {
+            peers: vec!["203.0.113.11".into(), "203.0.113.12".into()],
+            admin_from: vec!["198.51.100.7/32".into()],
+            plain_port: None,
+        }
+    }
+
+    fn find<'a>(rules: &'a [Rule], port: &str) -> Vec<&'a Rule> {
+        rules
+            .iter()
+            .filter(|r| r.dst_port.as_deref() == Some(port))
+            .collect()
+    }
+
+    #[test]
+    fn https_is_open_7000_only_to_the_peers_and_9100_and_22_only_to_the_operator() {
+        let rules = robot_rules(&inputs()).unwrap();
+        let https = find(&rules, "443");
+        assert_eq!(https.len(), 1);
+        assert_eq!(
+            (https[0].protocol.as_str(), &https[0].src_ip),
+            ("tcp", &None)
+        );
+        let cluster: Vec<_> = find(&rules, "7000")
+            .iter()
+            .map(|r| r.src_ip.clone())
+            .collect();
+        assert_eq!(
+            cluster,
+            vec![
+                Some("203.0.113.11/32".into()),
+                Some("203.0.113.12/32".into())
+            ]
+        );
+        for port in ["9100", "22"] {
+            let from: Vec<_> = find(&rules, port)
+                .iter()
+                .map(|r| r.src_ip.clone())
+                .collect();
+            assert_eq!(from, vec![Some("198.51.100.7/32".into())], "port {port}");
+        }
+        assert!(
+            find(&rules, "9000").is_empty(),
+            "no plain port with a certificate"
+        );
+        assert!(rules
+            .iter()
+            .all(|r| r.src_ip.is_some() || r.dst_port.as_deref() != Some("7000")));
+    }
+
+    #[test]
+    fn replies_to_the_nodes_own_connections_get_through_the_stateless_firewall() {
+        let rules = robot_rules(&inputs()).unwrap();
+        let ack = rules
+            .iter()
+            .find(|r| r.tcp_flags.as_deref() == Some("ack"))
+            .expect("established TCP");
+        assert_eq!(ack.dst_port.as_deref(), Some("32768-65535"));
+        let dns = rules
+            .iter()
+            .find(|r| r.protocol == "udp" && r.src_port.as_deref() == Some("53"))
+            .expect("DNS replies");
+        assert_eq!(dns.dst_port.as_deref(), Some("32768-65535"));
+        assert!(
+            rules
+                .iter()
+                .any(|r| r.protocol == "udp" && r.src_port.as_deref() == Some("123")),
+            "NTP replies"
+        );
+        assert!(rules.len() <= ROBOT_MAX_INPUT_RULES);
+    }
+
+    #[test]
+    fn the_plain_port_is_open_while_the_first_boot_fallback_runs() {
+        let i = Inputs {
+            plain_port: Some(9000),
+            ..inputs()
+        };
+        let rules = robot_rules(&i).unwrap();
+        let plain = find(&rules, "9000");
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].src_ip, None);
+    }
+
+    #[test]
+    fn more_rules_than_robot_takes_are_refused_with_the_reason() {
+        let i = Inputs {
+            peers: (11..16).map(|n| format!("203.0.113.{n}")).collect(),
+            admin_from: vec!["198.51.100.7/32".into(), "198.51.100.8/32".into()],
+            plain_port: Some(9000),
+        };
+        let err = robot_rules(&i).unwrap_err();
+        assert!(err.contains("10"), "{err}");
+        assert!(
+            robot_rules(&Inputs::default()).is_err(),
+            "no --admin-from: no admin access at all"
+        );
+    }
+
+    #[test]
+    fn the_robot_form_names_every_field_and_lets_all_output_through() {
+        let rules = robot_rules(&inputs()).unwrap();
+        let form = robot_form(&rules);
+        assert_eq!(form["status"], "active");
+        assert_eq!(form["filter_ipv6"], "false");
+        assert_eq!(form["whitelist_hos"], "true");
+        assert_eq!(form["rules[input][0][ip_version]"], "ipv4");
+        assert_eq!(form["rules[input][0][action]"], "accept");
+        assert_eq!(form["rules[input][0][dst_port]"], "443");
+        let last = rules.len() - 1;
+        assert!(form.get(format!("rules[input][{last}][name]")).is_some());
+        assert!(form
+            .get(format!("rules[input][{}][name]", last + 1))
+            .is_none());
+        assert_eq!(form["rules[output][0][action]"], "accept");
+        assert!(
+            form.get("rules[output][0][protocol]").is_none(),
+            "everything out"
+        );
+        assert!(
+            form.as_object().unwrap().values().all(|v| v.is_string()),
+            "a form of strings"
+        );
+    }
+
+    #[test]
+    fn a_cloud_firewall_is_stateful_and_opens_the_same_ports() {
+        let rules = cloud_rules(&inputs());
+        let port = |p: &str| -> Vec<Value> {
+            rules
+                .iter()
+                .filter(|r| r["port"] == p)
+                .map(|r| r["source_ips"].clone())
+                .collect()
+        };
+        assert_eq!(port("443"), vec![serde_json::json!(["0.0.0.0/0", "::/0"])]);
+        assert_eq!(
+            port("7000"),
+            vec![serde_json::json!(["203.0.113.11/32", "203.0.113.12/32"])]
+        );
+        assert_eq!(port("9100"), vec![serde_json::json!(["198.51.100.7/32"])]);
+        assert!(rules.iter().all(|r| r["direction"] == "in"));
+        assert!(rules.iter().all(|r| r["port"] != "32768-65535"), "stateful");
+    }
+}
