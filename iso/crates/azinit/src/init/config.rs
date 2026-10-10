@@ -42,15 +42,27 @@ pub fn local() -> Option<(Source, String)> {
         if let Err(e) = std::fs::create_dir_all(ESP_MOUNT) {
             crate::initwarn!("{ESP_MOUNT}: {e}");
         }
-        if let Err(e) = super::sys::mount(
-            dev,
-            ESP_MOUNT,
-            "vfat",
-            libc::MS_RDONLY | libc::MS_NOATIME,
-            "",
-        ) {
-            crate::initwarn!("mount {dev} at {ESP_MOUNT}: {e}");
-            return None;
+        let src = dev.clone();
+        let mounted =
+            super::sys::run_bounded("mount-esp", std::time::Duration::from_secs(30), move || {
+                super::sys::mount(
+                    &src,
+                    ESP_MOUNT,
+                    "vfat",
+                    libc::MS_RDONLY | libc::MS_NOATIME,
+                    "",
+                )
+            });
+        match mounted {
+            Some(Ok(())) => {}
+            Some(Err(e)) => {
+                crate::initwarn!("mount {dev} at {ESP_MOUNT}: {e}");
+                return None;
+            }
+            None => {
+                crate::initwarn!("mount {dev} at {ESP_MOUNT} did not finish within 30 s");
+                return None;
+            }
         }
     }
     let path = std::path::PathBuf::from(format!("{ESP_MOUNT}/azlin/node.toml"));

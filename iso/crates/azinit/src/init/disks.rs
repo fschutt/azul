@@ -48,16 +48,33 @@ pub fn fat_label(dev: &str) -> Option<String> {
 }
 
 /// The labels `probe` reads from `devs`, in order: (device, label).
+/// Each read is bounded by `limit` (REVIEW-INIT I11): a device that does not answer in time (a
+/// dying disk whose read sleeps in the kernel) is skipped with a warning.
 pub fn probe_labels(
     devs: &[String],
     probe: fn(&str) -> Option<String>,
     limit: std::time::Duration,
 ) -> Vec<(String, String)> {
-    let _ = limit;
-    devs.iter()
-        .filter_map(|d| probe(d).map(|l| (d.clone(), l)))
-        .collect()
+    let mut out = Vec::new();
+    for d in devs {
+        super::watchdog::alive();
+        let dev = d.clone();
+        match sys::run_bounded("probe", limit, move || probe(&dev)) {
+            Some(Some(label)) => out.push((d.clone(), label)),
+            Some(None) => {}
+            None => initwarn!(
+                "/dev/{d} did not answer within {} s (a dying disk?); skipped",
+                limit.as_secs()
+            ),
+        }
+    }
+    out
 }
+
+/// How long one superblock read may take.
+const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long one XFS mount (log recovery included) may take.
+const MOUNT_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 pub fn find_fat_label(label: &str) -> Option<String> {
     find_fat_labels(label).into_iter().next()
@@ -65,10 +82,10 @@ pub fn find_fat_label(label: &str) -> Option<String> {
 
 /// Every FAT volume labelled `label` (the ESP is copied to every disk, §4.5).
 pub fn find_fat_labels(label: &str) -> Vec<String> {
-    block_devices()
+    probe_labels(&block_devices(), fat_label, PROBE_LIMIT)
         .into_iter()
-        .filter(|d| fat_label(d).as_deref() == Some(label))
-        .map(|d| format!("/dev/{d}"))
+        .filter(|(_, l)| l == label)
+        .map(|(d, _)| format!("/dev/{d}"))
         .collect()
 }
 
@@ -93,8 +110,11 @@ fn parent_disk(dev: &str) -> String {
 }
 
 fn tune(disk: &str) {
-    let _ = sys::write_file(&format!("/sys/block/{disk}/queue/scheduler"), "mq-deadline");
-    let _ = sys::write_file(&format!("/sys/block/{disk}/queue/read_ahead_kb"), "4096");
+    for (knob, value) in [("scheduler", "mq-deadline"), ("read_ahead_kb", "4096")] {
+        if let Err(e) = sys::write_file(&format!("/sys/block/{disk}/queue/{knob}"), value) {
+            initwarn!("{disk}: {knob} {value}: {e}");
+        }
+    }
 }
 
 /// Whether `target` is a mount point (of type `fstype`, if given) according to `/proc/self/mounts`.
@@ -112,11 +132,12 @@ pub fn mounted_as(target: &str, fstype: Option<&str>) -> bool {
 /// label order (all of them at boot; the hot-added ones on a rescan request, §7.14).
 pub fn mount_data(uid: u32) -> Vec<String> {
     let mut mounts = Vec::new();
-    let _ = std::fs::create_dir_all(DATA_ROOT);
-    let mut found: Vec<(String, String)> = block_devices()
+    if let Err(e) = std::fs::create_dir_all(DATA_ROOT) {
+        initwarn!("{DATA_ROOT}: {e}");
+    }
+    let mut found: Vec<(String, String)> = probe_labels(&block_devices(), xfs_label, PROBE_LIMIT)
         .into_iter()
-        .filter_map(|d| {
-            let label = xfs_label(&d)?;
+        .filter_map(|(d, label)| {
             if !label.starts_with("azlin-data") {
                 return None;
             }
@@ -137,20 +158,25 @@ pub fn mount_data(uid: u32) -> Vec<String> {
             initwarn!("{target}: {e}");
             continue;
         }
-        match sys::mount(
-            &format!("/dev/{dev}"),
-            &target,
-            "xfs",
-            libc::MS_NOATIME,
-            "logbsize=256k",
-        ) {
-            Ok(()) => {
-                let _ = sys::chown(&target, uid, uid);
+        super::watchdog::alive();
+        let (src, at) = (format!("/dev/{dev}"), target.clone());
+        let mounted = sys::run_bounded("mount", MOUNT_LIMIT, move || {
+            sys::mount(&src, &at, "xfs", libc::MS_NOATIME, "logbsize=256k")
+        });
+        match mounted {
+            Some(Ok(())) => {
+                if let Err(e) = sys::chown(&target, uid, uid) {
+                    initwarn!("{target}: chown to s3d: {e}");
+                }
                 tune(&parent_disk(&dev));
                 initlog!("mounted /dev/{dev} ({label}) at {target}");
                 mounts.push(target);
             }
-            Err(e) => initwarn!("mount /dev/{dev} ({label}): {e}"),
+            Some(Err(e)) => initwarn!("mount /dev/{dev} ({label}): {e}"),
+            None => initwarn!(
+                "mount /dev/{dev} ({label}) did not finish within {} s; going on without it (it may still finish)",
+                MOUNT_LIMIT.as_secs()
+            ),
         }
     }
     mounts
