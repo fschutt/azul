@@ -6,7 +6,7 @@
 //! The target comes from `node_config`, per block: `remote_s3:<block_id>:endpoint`, `...:bucket`,
 //! `...:access_key` and `...:secret_sealed` (sealed to the block key, set by `azctl block remote-set`).
 
-use azlin_proto::raft::{ChunkRef, Locator};
+use azlin_proto::raft::{ChunkRef, Locator, UPLOAD_EXPIRY_SECS};
 use azlin_proto::s3req::S3Client;
 use bytes::Bytes;
 
@@ -110,9 +110,23 @@ pub async fn get_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeError
     Ok(Bytes::from(body))
 }
 
+/// Whether a listed remote chunk object is garbage (RC2): no chunk row references it, and it is older
+/// than an upload may take ([`UPLOAD_EXPIRY_SECS`]). Every chunk of a PUT is uploaded before the Raft
+/// entry that references it commits; a younger object may belong to a write still in flight. A
+/// `LastModified` that does not parse is kept.
+pub fn is_orphan(last_modified: &str, now: i64, has_row: bool) -> bool {
+    if has_row {
+        return false;
+    }
+    match azlin_proto::time::parse_iso(last_modified) {
+        Some(t) => now.saturating_sub(t) > UPLOAD_EXPIRY_SECS,
+        None => false,
+    }
+}
+
 /// Daily on the leader: remote objects no chunk references any more are deleted (garbage of aborted
-/// uploads and purged tombstones, D30). Nothing deletes a remote object eagerly: a purge only drops the
-/// chunk row, and this pass is what frees the bytes.
+/// uploads and purged tombstones, D30), once they are older than an upload may take. Nothing deletes
+/// a remote object eagerly: a purge only drops the chunk row, and this pass is what frees the bytes.
 pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
     let c = client(node).ok_or("remote backend not configured")?;
     let (mut seen, mut deleted) = (0u64, 0u64);
@@ -128,6 +142,7 @@ pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
         }
         let page = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&body));
         let mut orphans = Vec::new();
+        let t = now();
         {
             let db = node.sm.lock();
             for o in &page.contents {
@@ -141,17 +156,26 @@ pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
                 else {
                     continue;
                 };
-                if db.chunk(&id).ok().flatten().is_none() {
+                // a row that does not read counts as present: never delete on a doubt
+                let has_row = !matches!(db.chunk(&id), Ok(None));
+                if is_orphan(&o.last_modified, t, has_row) {
                     orphans.push(o.key.clone());
                 }
             }
         }
         if !orphans.is_empty() {
-            let (dst, _, _) =
+            let (dst, _, body) =
                 crate::util::http::send_signed(&node.http, c.delete_objects(now(), &orphans))
                     .await?;
             if dst == 200 {
                 deleted += orphans.len() as u64;
+            } else {
+                log::warn!(
+                    target: "azlin::remote",
+                    "remote reconcile: deleting {} orphans answered {dst}: {}",
+                    orphans.len(),
+                    String::from_utf8_lossy(&body).chars().take(200).collect::<String>()
+                );
             }
         }
         if !page.is_truncated {
