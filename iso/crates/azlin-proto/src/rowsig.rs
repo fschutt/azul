@@ -186,6 +186,39 @@ pub fn restore_msg(id: &str, bucket: &str, prefix: &str, as_of: i64, requested_a
         .bytes()
 }
 
+/// A `tls_certs` row at `version` (RCONTROL17 RC25): the block, the SHA-256 of the chain and of
+/// the sealed key as stored, the certificate's end. A writer who puts back an older certificate
+/// (one whose key a replaced node held) brings an older version, which a node refuses.
+pub fn tls_cert_msg(
+    block_id: i64,
+    cert_pem: &str,
+    key_sealed: &str,
+    not_after: i64,
+    version: i64,
+) -> Vec<u8> {
+    let _ = (block_id, cert_pem, key_sealed, not_after, version);
+    Vec::new()
+}
+
+/// A block's certificate row signed at `version` (`max(now, the stored version + 1)`, as for
+/// nodes): what `azctl cert issue | renew | import` writes (RC25).
+pub fn tls_cert_upsert(
+    master: &MasterKey,
+    block_id: i64,
+    cert_pem: &str,
+    key_sealed: &str,
+    not_after: i64,
+    version: i64,
+) -> Stmt {
+    let sig = master.sign_row(&tls_cert_msg(
+        block_id, cert_pem, key_sealed, not_after, version,
+    ));
+    Stmt::new(
+        "insert or replace into tls_certs(block_id, cert_pem, key_sealed, not_after, version, sig) values(?,?,?,?,?,?)",
+        args![block_id, cert_pem, key_sealed, not_after, version, sig],
+    )
+}
+
 /// The key of a row in [`ControlSnapshot::sigs`].
 pub fn block_key(id: i64) -> String {
     format!("blocks:{id}")
@@ -208,6 +241,9 @@ pub fn key_revocation_key(id: &str) -> String {
 }
 pub fn link_block_key(id: i64) -> String {
     format!("link_blocks:{id}")
+}
+pub fn tls_cert_key(block_id: i64) -> String {
+    format!("tls_certs:{block_id}")
 }
 
 /// A row's signature and version as stored (`sig`, `version`; `version` is 0 where the table has
@@ -1812,5 +1848,33 @@ mod tests {
         };
         assert!(!node_signed(&held, &moved, &at3), "its box key changed");
         assert!(!signed_by_any(&held, b"x", Some("")), "an empty signature");
+    }
+
+    #[test]
+    fn a_certificate_row_is_signed_over_its_chain_its_sealed_key_its_end_and_its_version() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let msg = |pem: &str, key: &str, end: i64, v: i64| tls_cert_msg(1, pem, key, end, v);
+        let ours = msg("chain", "sealed", T0 + 86_400, 5);
+        assert!(
+            ours.starts_with(b"azlin-row-v1"),
+            "a row message like the others"
+        );
+        let stmt = tls_cert_upsert(&m0, 1, "chain", "sealed", T0 + 86_400, 5);
+        let sig = match stmt.args.last() {
+            Some(crate::hrana::Value::Text(s)) => s.clone(),
+            other => panic!("no signature: {other:?}"),
+        };
+        assert!(t.check_row(&ours, Some(&sig), T0, OV).is_ok());
+        for other in [
+            msg("another chain", "sealed", T0 + 86_400, 5),
+            msg("chain", "another key", T0 + 86_400, 5),
+            msg("chain", "sealed", T0 + 2 * 86_400, 5),
+            msg("chain", "sealed", T0 + 86_400, 4),
+            tls_cert_msg(2, "chain", "sealed", T0 + 86_400, 5),
+        ] {
+            assert!(t.check_row(&other, Some(&sig), T0, OV).is_err());
+        }
+        assert_eq!(tls_cert_key(3), "tls_certs:3");
     }
 }

@@ -75,7 +75,9 @@ create table if not exists access_keys (     -- optional long-lived keys for thi
   revoked_sig text);                    -- AZLINSEC17: the signed revocation (id, revoked_at)
 create table if not exists tls_certs (
   block_id integer primary key, cert_pem text not null,
-  key_sealed text not null, not_after integer not null);
+  key_sealed text not null, not_after integer not null,
+  version integer not null default 0,   -- RCONTROL17 RC25: signed; a node refuses an older one (a replay)
+  sig text);                            -- a token-master generation's signature (rowsig::tls_cert_msg)
 create table if not exists node_tokens (       -- §4.9: a node's next Turso token, sealed to its box key
   node_id integer not null, not_after integer not null,   -- written by the token server's upkeep and
   sealed text not null, created_at integer not null,      -- `azctl node token renew`; the node takes the
