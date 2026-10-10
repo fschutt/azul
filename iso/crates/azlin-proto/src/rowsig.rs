@@ -226,6 +226,47 @@ pub fn tls_cert_upsert(
     )
 }
 
+/// A `tls_domain_certs` row at `version` (D36's failover domain; RC25 as [`tls_cert_msg`]): the
+/// domain is signed too, so a row cannot move to another domain.
+pub fn tls_domain_cert_msg(
+    block_id: i64,
+    domain: &str,
+    cert_pem: &str,
+    key_sealed: &str,
+    not_after: i64,
+    version: i64,
+) -> Vec<u8> {
+    let chain = crate::hex(&crate::sha256(cert_pem.as_bytes()));
+    let key = crate::hex(&crate::sha256(key_sealed.as_bytes()));
+    Msg::new("tls_domain_certs")
+        .int(block_id)
+        .text(domain)
+        .int(version)
+        .text(&chain)
+        .text(&key)
+        .int(not_after)
+        .bytes()
+}
+
+/// A block's certificate for an extra domain, signed at `version` (as [`tls_cert_upsert`]).
+pub fn tls_domain_cert_upsert(
+    master: &MasterKey,
+    block_id: i64,
+    domain: &str,
+    cert_pem: &str,
+    key_sealed: &str,
+    not_after: i64,
+    version: i64,
+) -> Stmt {
+    let sig = master.sign_row(&tls_domain_cert_msg(
+        block_id, domain, cert_pem, key_sealed, not_after, version,
+    ));
+    Stmt::new(
+        "insert or replace into tls_domain_certs(block_id, domain, cert_pem, key_sealed, not_after, version, sig) values(?,?,?,?,?,?,?)",
+        args![block_id, domain, cert_pem, key_sealed, not_after, version, sig],
+    )
+}
+
 /// The key of a row in [`ControlSnapshot::sigs`].
 pub fn block_key(id: i64) -> String {
     format!("blocks:{id}")
