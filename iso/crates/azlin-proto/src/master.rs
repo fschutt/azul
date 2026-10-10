@@ -444,20 +444,25 @@ impl Trust {
         self.trusted.iter().find(|p| p.gen == gen)
     }
 
-    /// The rows of `rows` this trust takes (each trusted generation with its key): what a node
-    /// remembers for [`merge_remembered`].
+    /// The rows of `rows` this trust took (RCONTROL17 RC4): for each generation trusted through a
+    /// vouch, the row it was trusted by (its key, its activation, a vouch that verifies under the
+    /// voucher's trusted key). What a node remembers for [`merge_remembered`]; the anchors are
+    /// node.toml's and need no row.
     pub fn rows_to_remember(&self, rows: &[GenerationRow]) -> Vec<GenerationRow> {
-        let mut out: Vec<GenerationRow> = rows
-            .iter()
-            .filter(|r| {
-                self.trusted
-                    .iter()
-                    .any(|p| p.gen == r.gen && p.pubkey == r.pubkey)
-            })
-            .cloned()
-            .collect();
+        let mut out: Vec<GenerationRow> = Vec::new();
+        for p in &self.trusted {
+            let took = rows.iter().find(|r| {
+                let voucher = r.vouched_by.and_then(|by| self.pin(by));
+                r.gen == p.gen
+                    && r.pubkey == p.pubkey
+                    && r.activated_at == p.activated_at
+                    && voucher.is_some_and(|v| r.vouch_verifies(&v.pubkey))
+            });
+            if let Some(r) = took {
+                out.push(r.clone());
+            }
+        }
         out.sort_by_key(|r| r.gen);
-        out.dedup_by_key(|r| r.gen);
         out
     }
 
@@ -895,7 +900,11 @@ mod tests {
         let t = evaluate(&anchors, &[], &rows);
         assert_eq!(gens(&t), vec![0, 1]);
         let remembered = t.rows_to_remember(&rows);
-        assert_eq!(remembered.len(), 2, "both rows, vouch included");
+        assert_eq!(
+            remembered,
+            vec![rows[1].clone()],
+            "generation 1's row, vouch included"
+        );
         // a Turso writer deletes generation 1's row: the node still knows it, so 0 stays retired
         let turso = vec![rows[0].clone()];
         let later = T0 + HOUR + 2 * OV;
