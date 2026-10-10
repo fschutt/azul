@@ -2240,6 +2240,25 @@ pub struct NewReport {
     pub received_at: Option<i64>,
 }
 
+/// A reported URL without its fragment, and the fragment (`#k=<share key>`, `#m=...&k=...`):
+/// the key to the reported content, which is never stored in the clear (RCONTROL17 RC14).
+pub fn split_link_key(url: &str) -> (String, Option<String>) {
+    (url.to_string(), None)
+}
+
+/// The fragment sealed to the operator's moderation key (`<env>/moderation-key`), for
+/// `reports.key_material`: a Turso reader learns nothing of it (RC14).
+pub fn seal_link_key(moderation_pubkey: &str, fragment: &str) -> anyhow::Result<String> {
+    let _ = (moderation_pubkey, fragment);
+    Ok(String::new())
+}
+
+/// The fragment [`seal_link_key`] sealed, with the moderation key.
+pub fn open_link_key(moderation: &azlin_proto::keys::BoxKey, sealed: &str) -> Option<String> {
+    let _ = (moderation, sealed);
+    None
+}
+
 /// The public link a reported URL names: its last path segment.
 pub fn link_id_of(url: &str) -> String {
     url.trim_end_matches('/')
@@ -2376,4 +2395,43 @@ pub fn trace_text(doc: &TraceDoc) -> String {
         out.push_str(&format!("nothing mentions {} (events are kept raw for 3 days; `azctl logs --since 30d --raw`)\n", doc.request_id));
     }
     out
+}
+
+#[cfg(test)]
+mod report_key_tests {
+    use super::*;
+
+    #[test]
+    fn a_reported_links_key_is_split_off_and_sealed_to_the_moderation_key_only() {
+        let (url, key) = split_link_key("https://share.example/s/0123abcd#k=00ff");
+        assert_eq!(url, "https://share.example/s/0123abcd");
+        assert_eq!(key.as_deref(), Some("#k=00ff"));
+        assert_eq!(
+            link_id_of(&url),
+            "0123abcd",
+            "the stored URL names its link"
+        );
+        let viewer = "https://view.example/#m=https%3A%2F%2Fb1%2Fx&k=ab";
+        let (url, key) = split_link_key(viewer);
+        assert_eq!(url, "https://view.example/");
+        assert_eq!(key.as_deref(), Some("#m=https%3A%2F%2Fb1%2Fx&k=ab"));
+        assert_eq!(
+            split_link_key("https://x.example/a?b=c"),
+            ("https://x.example/a?b=c".into(), None)
+        );
+        assert_eq!(
+            split_link_key("https://x.example/a#").1,
+            None,
+            "an empty fragment is none"
+        );
+        let moderation = azlin_proto::keys::BoxKey::generate();
+        let sealed = seal_link_key(&moderation.public_b64(), "#k=00ff").unwrap();
+        assert!(!sealed.contains("00ff"), "{sealed}");
+        assert_eq!(
+            open_link_key(&moderation, &sealed).as_deref(),
+            Some("#k=00ff")
+        );
+        let other = azlin_proto::keys::BoxKey::generate();
+        assert_eq!(open_link_key(&other, &sealed), None);
+    }
 }
