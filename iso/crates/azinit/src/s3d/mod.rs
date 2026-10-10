@@ -1510,6 +1510,43 @@ async fn tls_loop(node: Arc<Node>) {
 mod tests {
     use super::*;
 
+    fn row(id: i64, slot: u32) -> azlin_proto::control::Node {
+        azlin_proto::control::Node {
+            id,
+            block_id: 1,
+            slot,
+            name: format!("n{id}"),
+            sign_pubkey: String::new(),
+            box_pubkey: String::new(),
+            cluster_addr: format!("10.0.0.{id}:7000"),
+            public_url: String::new(),
+            desired_release: None,
+            created_at: 0,
+            ipv4: None,
+            ipv6: None,
+            site: None,
+            target: None,
+        }
+    }
+
+    #[test]
+    fn the_raft_group_is_one_node_per_slot_of_the_layout_and_nothing_else() {
+        let full = vec![row(1, 0), row(2, 1), row(3, 2)];
+        let ids =
+            |m: Option<BTreeMap<u64, BasicNode>>| m.map(|m| m.keys().copied().collect::<Vec<_>>());
+        assert_eq!(ids(voters_of(&full, 3)), Some(vec![1, 2, 3]));
+        // `node replace` deleted the old row and has not added the new one: the block keeps its
+        // three voters instead of running on two (RC12)
+        assert_eq!(ids(voters_of(&full[..2], 3)), None);
+        // a 4th row in a slot the layout does not have is no voter (RC11)
+        let four = vec![row(1, 0), row(2, 1), row(3, 2), row(4, 3)];
+        assert_eq!(ids(voters_of(&four, 3)), Some(vec![1, 2, 3]));
+        // the replacement in the old slot: a full layout again
+        let replaced = vec![row(1, 0), row(2, 1), row(5, 2)];
+        assert_eq!(ids(voters_of(&replaced, 3)), Some(vec![1, 2, 5]));
+        assert_eq!(ids(voters_of(&[], 3)), None);
+    }
+
     #[test]
     fn a_banned_drive_takes_no_write_and_no_presigned_link_at_once_and_reads_until_its_grace_ends()
     {

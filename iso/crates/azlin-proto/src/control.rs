@@ -574,6 +574,23 @@ mod tests {
     }
 
     #[test]
+    fn a_block_has_one_slot_per_piece_of_its_layout() {
+        let b = Block {
+            id: 1,
+            name: "b1".into(),
+            endpoint: String::new(),
+            box_pubkey: String::new(),
+            k: 2,
+            m: 1,
+            created_at: 0,
+            backend: "local".into(),
+        };
+        assert_eq!(b.slots(), 3);
+        assert!(b.has_slot(0) && b.has_slot(2));
+        assert!(!b.has_slot(3), "a 4th node in a 2+1 block has no slot");
+    }
+
+    #[test]
     fn a_bucket_move_knob_names_source_time_and_destination() {
         let v = bucket_move_value(1, 1_800_000_000, 2);
         assert_eq!(v, "1:1800000000:2");
