@@ -903,8 +903,9 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
         .map(String::from);
     match drive_id {
         Some(id) => {
-            drives::authenticate_read(svc, &id, req, now).await?;
+            let (_, member) = drives::authenticate_read(svc, &id, req, now).await?;
             let d = drives::load_drive(svc, &id).await?;
+            drives::not_pending(&d, &member)?;
             let tier = tiers::find(&d.tier)
                 .ok_or_else(|| Response::error(500, "internal", "drive tier"))?;
             let found = find_code(svc, code).await?;
@@ -931,7 +932,9 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 give_back_code(svc, hash.as_deref()).await;
                 return Err(db_err(e));
             }
-            drives::change_bucket(svc, &d.bucket, |b| b.read_only = false).await?;
+            // paid: writable again, unless a recovery-key lockdown pending freezes it (D42)
+            let frozen = d.lockdown_pending_until.is_some();
+            drives::change_bucket(svc, &d.bucket, |b| b.read_only = frozen).await?;
             Ok(Response::json(
                 200,
                 json!({"months_added": days / 30, "days_added": days, "period_until": azlin_proto::time::rfc3339(until)}),

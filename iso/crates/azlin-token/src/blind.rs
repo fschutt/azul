@@ -329,7 +329,8 @@ pub fn token_message(tier: &str, year: i64, nonce_hex: &str) -> Vec<u8> {
 /// by one month. Only the nonce hash is stored, with the tier.
 pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
     let drive = drives::load_drive(svc, id).await?;
-    drives::authenticate_read(svc, id, req, now).await?;
+    let (_, member) = drives::authenticate_read(svc, id, req, now).await?;
+    drives::not_pending(&drive, &member)?;
     let body = req.json();
     let tier = body
         .get("tier")
@@ -430,7 +431,9 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         )
         .await
         .map_err(db_err)?;
-    drives::change_bucket(svc, &drive.bucket, |b| b.read_only = false).await?;
+    // paid: writable again, unless a recovery-key lockdown pending freezes it (D42)
+    let frozen = drive.lockdown_pending_until.is_some();
+    drives::change_bucket(svc, &drive.bucket, |b| b.read_only = frozen).await?;
     Ok(Response::json(
         200,
         json!({"period_until": azlin_proto::time::rfc3339(until)}),

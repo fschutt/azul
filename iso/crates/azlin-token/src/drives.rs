@@ -704,7 +704,7 @@ pub async fn refresh<H: HttpPost>(
     // second after the hand-over's revocation row, which would cut them off otherwise.
     let mut issued_at = now;
     if drive.lockdown_pending_until.is_some_and(|u| u <= now) {
-        finish_lockdown(svc, &drive.id, &drive.bucket, now).await?;
+        finish_lockdown(svc, &drive.id, &drive.bucket, &drive.status, now).await?;
         drive = load_drive(svc, id).await?;
         issued_at = now + 1;
     }
@@ -753,6 +753,19 @@ pub async fn refresh<H: HttpPost>(
 pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
     let drive = load_drive(svc, id).await?;
     let (_, member) = authenticate_read(svc, id, req, now).await?;
+    // a pending family's status is its lockdown's, nothing more (D42): no tier, quota or the
+    // owner's devices before the hand-over
+    if member == RECOVERY_PENDING {
+        return Ok(Response::json(
+            200,
+            json!({
+                "id": drive.id,
+                "status": "lockdown_pending",
+                "lockdown_pending_until": drive.lockdown_pending_until.map(azlin_proto::time::rfc3339),
+                "you": member,
+            }),
+        ));
+    }
     let members = svc.db.query("select member, role, added_at from drive_members where drive = ? and removed_at is null", args![id]).await.map_err(db_err)?;
     let ro = svc.db.query("select read_only, canary, quota_bytes, retention_days, lockdown_until from buckets where name = ?", args![drive.bucket.clone()]).await.map_err(db_err)?;
     let b = ro.first();
@@ -782,8 +795,9 @@ pub async fn add_member<H: HttpPost>(
     req: &Request,
     now: i64,
 ) -> ApiResult {
-    load_drive(svc, id).await?;
-    let (_, _) = authenticate(svc, id, req, now).await?;
+    let drive = load_drive(svc, id).await?;
+    let (_, member) = authenticate(svc, id, req, now).await?;
+    not_pending(&drive, &member)?;
     let name = req
         .json()
         .get("member")
@@ -804,7 +818,8 @@ pub async fn create_key<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    authenticate(svc, id, req, now).await?;
+    let (_, member) = authenticate(svc, id, req, now).await?;
+    not_pending(&drive, &member)?;
     let body = req.json();
     let perms = body.get("perms").and_then(|p| p.as_str()).unwrap_or("rw");
     let days = body
@@ -861,7 +876,8 @@ pub async fn revoke_key<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    authenticate(svc, id, req, now).await?;
+    let (_, member) = authenticate(svc, id, req, now).await?;
+    not_pending(&drive, &member)?;
     // a signed revocation (AZLINSEC17 fix 5): nodes keep it even if the row is undone
     let master = svc.current_master().await?;
     let filter = "id = ? and bucket = ?";
@@ -883,8 +899,9 @@ pub async fn set_recovery<H: HttpPost>(
     req: &Request,
     now: i64,
 ) -> ApiResult {
-    load_drive(svc, id).await?;
-    authenticate(svc, id, req, now).await?;
+    let drive = load_drive(svc, id).await?;
+    let (_, member) = authenticate(svc, id, req, now).await?;
+    not_pending(&drive, &member)?;
     let pk = req
         .json()
         .get("recovery_pubkey")
@@ -941,10 +958,13 @@ pub async fn lockdown<H: HttpPost>(
         recovery_nonce_once(svc, id, nonce).await?;
         "recovery".to_string()
     } else {
-        authenticate(svc, id, req, now).await?.1
+        // the pending device's token locks nothing down: that would hand it the drive at once
+        let (_, member) = authenticate(svc, id, req, now).await?;
+        not_pending(&drive, &member)?;
+        member
     };
     let new_member = if by_recovery {
-        "recovery-pending".to_string()
+        RECOVERY_PENDING.to_string()
     } else {
         member.clone()
     };
@@ -1004,7 +1024,16 @@ pub async fn lockdown<H: HttpPost>(
             .await
             .map_err(db_err)?;
         let until = now + LOCKDOWN_DELETE_PAUSE_SECS;
-        change_bucket(svc, &drive.bucket, |b| b.lockdown_until = Some(until)).await?;
+        // it ends a pending recovery-key lockdown, and with it that one's freeze (unless unpaid)
+        let thaw = drive.lockdown_pending_until.is_some();
+        let unpaid = drive.status == "read_only";
+        change_bucket(svc, &drive.bucket, |b| {
+            b.lockdown_until = Some(until);
+            if thaw {
+                b.read_only = unpaid;
+            }
+        })
+        .await?;
     }
     if by_recovery {
         return Ok(Response::json(
@@ -1060,7 +1089,7 @@ pub async fn lockdown_cancel<H: HttpPost>(
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
     let (_, member) = authenticate(svc, id, req, now).await?;
-    if member == "recovery-pending" {
+    if member == RECOVERY_PENDING {
         return Err(Response::error(
             403,
             "forbidden",
@@ -1088,8 +1117,10 @@ pub async fn lockdown_cancel<H: HttpPost>(
     rowsig::mac_revoked_families(&svc.db, &master, "drive = ?", args![id], now)
         .await
         .map_err(db_err)?;
+    // the freeze ends; an unpaid drive stays read-only (§4.9)
+    let unpaid = drive.status == "read_only";
     change_bucket(svc, &drive.bucket, |b| {
-        b.read_only = false;
+        b.read_only = unpaid;
         b.lockdown_until = None;
     })
     .await?;
@@ -1101,21 +1132,24 @@ pub async fn finish_pending_lockdowns<H: HttpPost>(
     svc: &Service<H>,
     now: i64,
 ) -> Result<(), Response> {
-    let due = svc.db.query("select id, bucket from drives where lockdown_pending_until is not null and lockdown_pending_until <= ?", args![now]).await.map_err(db_err)?;
+    let due = svc.db.query("select id, bucket, status from drives where lockdown_pending_until is not null and lockdown_pending_until <= ?", args![now]).await.map_err(db_err)?;
     for r in due.iter() {
-        finish_lockdown(svc, &r.str("id"), &r.str("bucket"), now).await?;
+        let (id, bucket, status) = (r.str("id"), r.str("bucket"), r.str("status"));
+        finish_lockdown(svc, &id, &bucket, &status, now).await?;
     }
     Ok(())
 }
 
 /// A recovery-key lockdown past its 48 h: the drive handed over (every other family revoked, the
-/// pending one the owner's), its links and long-lived keys revoked, the delete pause started. The
-/// tick does it, and the refresh for its own drive when it comes first; done twice it changes
-/// nothing more (the revocations and the hand-over apply to what is left).
+/// pending one the owner's), its links and long-lived keys revoked, the delete pause started, the
+/// freeze ended (an unpaid drive, `status` `read_only`, stays read-only). The tick does it, and the
+/// refresh for its own drive when it comes first; done twice it changes nothing more (the
+/// revocations and the hand-over apply to what is left).
 async fn finish_lockdown<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
     bucket: &str,
+    status: &str,
     now: i64,
 ) -> Result<(), Response> {
     let master = svc.current_master().await?;
@@ -1149,8 +1183,9 @@ async fn finish_lockdown<H: HttpPost>(
         .await
         .map_err(db_err)?;
     let until = now + LOCKDOWN_DELETE_PAUSE_SECS;
+    let unpaid = status == "read_only";
     change_bucket(svc, bucket, |b| {
-        b.read_only = false;
+        b.read_only = unpaid;
         b.lockdown_until = Some(until);
     })
     .await?;
@@ -1166,7 +1201,8 @@ pub async fn restore<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    authenticate(svc, id, req, now).await?;
+    let (_, member) = authenticate(svc, id, req, now).await?;
+    not_pending(&drive, &member)?;
     let body = req.json();
     let prefix = body
         .get("prefix")
@@ -1207,7 +1243,8 @@ pub async fn restore_status<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    authenticate_read(svc, id, req, now).await?;
+    let (_, member) = authenticate_read(svc, id, req, now).await?;
+    not_pending(&drive, &member)?;
     let r = svc
         .db
         .query(
