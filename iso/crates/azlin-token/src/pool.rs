@@ -52,15 +52,26 @@ pub const CLAIM_WINDOW_SECS: i64 = 30 * 86_400;
 /// claim a token family of one's own (`POST /v1/drives/{id}/claim`). Derived, so the slot stays
 /// as it is; only its hash is stored (`drive_claims`, made with the drive, D37).
 pub fn claim_ticket(token: &str) -> String {
-    let _ = token;
-    String::new()
+    azlin_proto::b64url(&blake3::derive_key(
+        "azlin claim ticket v1",
+        token.as_bytes(),
+    ))
 }
 
 /// The sealed signup's `claim` field for a drive whose first token is `token`.
 pub fn claim_fields(token: &str) -> serde_json::Value {
-    let _ = token;
-    json!({})
+    json!({
+        "ticket": claim_ticket(token),
+        "max": CLAIMS_MAX,
+        "window_days": CLAIM_WINDOW_SECS / 86_400,
+    })
 }
+
+/// The pick-ups' table (also in schema/control.sql; made here for a database `schema apply` has
+/// not reached): the drive, its ticket's hash, the pick-ups so far, their end, a master's MAC.
+pub(crate) const CLAIMS_TABLE: &str =
+    "create table if not exists drive_claims(drive text primary key, \
+    ticket_hash text not null, claims integer not null default 0, until integer, mac text)";
 
 /// The key a pool slot is sealed with: `blake3::derive_key("azlin drive pool v1", master)` of the
 /// slot's token-master generation. Only the token server (and `ctl`) hold a master.
@@ -212,7 +223,10 @@ pub async fn provision<H: HttpPost>(
     let day = now.div_euclid(86_400);
     let at = day * 86_400;
     let until = pool_period_until(day);
-    let mut stmts = vec![Stmt::new(POOL_TABLE, vec![])];
+    let mut stmts = vec![
+        Stmt::new(POOL_TABLE, vec![]),
+        Stmt::new(CLAIMS_TABLE, vec![]),
+    ];
     for _ in 0..n {
         let id = azlin_proto::random_id("d_");
         let bucket = format!("d-{}", &id[2..]);
@@ -247,6 +261,13 @@ pub async fn provision<H: HttpPost>(
             revoked_at: None,
         };
         stmts.push(rowsig::family_insert(&master, &owner));
+        // each pick-up its own family later (CASHBAN17): only the ticket's hash, MAC'd
+        let ticket_hash = token_hash(&claim_ticket(&token));
+        let claim_mac = rowsig::row_mac(&master, &rowsig::claim_msg(&id, &ticket_hash));
+        stmts.push(Stmt::new(
+            "insert into drive_claims(drive, ticket_hash, claims, mac) values(?,?,0,?)",
+            args![id.clone(), ticket_hash, claim_mac],
+        ));
         stmts.push(Stmt::new("insert or ignore into drive_members(drive, member, role, added_at) values(?,'owner','member',?)", args![id, at]));
         stmts.push(Stmt::new(
             "insert into drive_pool(rowid, slot, tier, gen, sealed, day) values(?,?,?,?,?,?)",

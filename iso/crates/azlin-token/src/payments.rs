@@ -563,6 +563,8 @@ pub async fn approve_paid<H: HttpPost>(
     let (issue_key, issue_hash) = new_issue_key();
     let months = row.i64("months");
     signup["period_tokens"] = json!({"checkout_id": id, "months": months, "issue_key": issue_key});
+    // each computer that opens it claims a token family of its own (CASHBAN17)
+    signup["claim"] = pool::claim_fields(&token);
     let plain = serde_json::to_vec(&signup).expect("json");
     let sealed = claim::seal(&claim_key, id, &plain)
         .map_err(|e| Response::error(500, "internal", e.to_string()))?;
@@ -1067,7 +1069,9 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             let first = pool::first_credentials_at(now);
             let signup =
                 drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, first);
-            Ok(Response::json(201, signup.await?))
+            let mut signup = signup.await?;
+            signup["claim"] = pool::claim_fields(&token);
+            Ok(Response::json(201, signup))
         }
     }
 }

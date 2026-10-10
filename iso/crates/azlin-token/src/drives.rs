@@ -12,7 +12,7 @@ use azlin_proto::rowsig::FamilyRow;
 use azlin_proto::{args, keys, rowsig};
 use serde_json::{json, Value as J};
 
-use crate::{db_err, recovery, tiers, token_hash, ApiResult, Request, Response, Service};
+use crate::{db_err, pool, recovery, tiers, token_hash, ApiResult, Request, Response, Service};
 
 pub const FAMILY_IDLE_SECS: i64 = 90 * 86_400;
 pub const LOCKDOWN_PENDING_SECS: i64 = 48 * 3600;
@@ -825,16 +825,107 @@ pub async fn add_member<H: HttpPost>(
     let (_, member) = authenticate(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
     crate::ban::not_banned(&drive)?;
-    let name = req
+    let given = req
         .json()
         .get("member")
         .and_then(|m| m.as_str())
-        .map(String::from)
-        .unwrap_or_else(|| azlin_proto::random_id("m_"));
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(String::from);
+    if let Some(n) = &given {
+        member_name_ok(n)?;
+    }
+    let name = given.unwrap_or_else(|| azlin_proto::random_id("m_"));
     let token = new_family(svc, id, &name, now).await?;
     Ok(Response::json(
         201,
         json!({"member": name, "drive_token": token}),
+    ))
+}
+
+/// A member name a device may give: never one the server gives itself - `recovery-pending` (the
+/// recovery hand-over trusts that family), `ctl:...` (an operator's credential, which a banned
+/// bucket's node lets delete) or `recovery:...` (a recovery key in the drive's log); one line of
+/// at most 64 characters.
+fn member_name_ok(name: &str) -> Result<(), Response> {
+    let reserved =
+        name == RECOVERY_PENDING || name.starts_with("ctl:") || name.starts_with("recovery:");
+    if reserved {
+        let why = "that member name is the server's own";
+        return Err(Response::error(400, "bad_request", why));
+    }
+    if name.chars().count() > 64 || name.chars().any(char::is_control) {
+        let why = "a member name: one line, up to 64 characters";
+        return Err(Response::error(400, "bad_request", why));
+    }
+    Ok(())
+}
+
+/// `POST /v1/drives/{id}/claim {"ticket"}` (no token: the ticket of the sealed signup, CASHBAN17):
+/// a token family of the claiming computer's own, the way an added member gets one, so two
+/// computers that open the same sealed signup are two devices, not one family that the second's
+/// refresh revokes as a reuse. At most [`pool::CLAIMS_MAX`], within [`pool::CLAIM_WINDOW_SECS`]
+/// of the first; each logged. 201 `{"member", "drive_token", "claims_left"}`.
+pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
+    let drive = load_drive(svc, id).await?;
+    let body = req.json();
+    let ticket = body.get("ticket").and_then(|t| t.as_str()).unwrap_or("");
+    let unknown = || Response::error(401, "unauthorized", "unknown claim ticket");
+    let sql = "select * from drive_claims where drive = ?";
+    let rows = match svc.db.query(sql, args![id]).await {
+        Ok(rows) => rows,
+        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
+            return Err(unknown())
+        }
+        Err(e) => return Err(db_err(e)),
+    };
+    let row = rows.first().ok_or_else(unknown)?;
+    let hash = row.str("ticket_hash");
+    if ticket.is_empty() || !azlin_proto::ct_eq(token_hash(ticket).as_bytes(), hash.as_bytes()) {
+        return Err(unknown());
+    }
+    // only a ticket a token master MAC'd for this drive (AZLINSEC17 F25)
+    let mac = row.opt_str("mac");
+    let msg = rowsig::claim_msg(id, &hash);
+    if !rowsig::mac_ok(&svc.config().masters(), &msg, mac.as_deref()) {
+        return Err(unverified("claim ticket", mac.is_none()));
+    }
+    crate::ban::not_banned(&drive)?;
+    let taken = row.i64("claims");
+    if taken >= pool::CLAIMS_MAX {
+        let why = format!(
+            "this drive was picked up {} times already",
+            pool::CLAIMS_MAX
+        );
+        return Err(Response::error(409, "claims_used", why));
+    }
+    if row.opt_i64("until").is_some_and(|u| now >= u) {
+        let why = "the pick-ups of this drive ended 30 days after the first";
+        return Err(Response::error(410, "claim_expired", why));
+    }
+    // counted first, so two at once cannot both be the third
+    let until = azlin_proto::time::day_start(now) + pool::CLAIM_WINDOW_SECS;
+    let count = "update drive_claims set claims = claims + 1, until = coalesce(until, ?) where drive = ? and claims = ?";
+    let counted = svc
+        .db
+        .execute(count, args![until, id, taken])
+        .await
+        .map_err(db_err)?;
+    if counted != 1 {
+        let why = "another pick-up came first; try again";
+        return Err(Response::error(503, "try_again", why));
+    }
+    let token = new_family(svc, id, "owner", now).await?;
+    let n = taken + 1;
+    let detail = format!("pick-up {n} of {}", pool::CLAIMS_MAX);
+    let log = "insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'claim','ticket',?)";
+    svc.db
+        .execute(log, args![id, now, detail])
+        .await
+        .map_err(db_err)?;
+    Ok(Response::json(
+        201,
+        json!({"member": "owner", "drive_token": token, "claims_left": pool::CLAIMS_MAX - n}),
     ))
 }
 

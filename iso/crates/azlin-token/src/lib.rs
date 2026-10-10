@@ -525,6 +525,14 @@ impl<H: HttpPost> Service<H> {
                 drives::refresh(self, id, &req, now).await
             }
             ("GET", ["v1", "drives", id]) => drives::info(self, id, &req, now).await,
+            ("POST", ["v1", "drives", id, "claim"]) => {
+                if self.rate_limited("claim", req.client_ip.as_deref(), now) {
+                    let why = "too many pick-ups from this address";
+                    Err(Response::error(429, "rate_limited", why))
+                } else {
+                    drives::claim(self, id, &req, now).await
+                }
+            }
             ("POST", ["v1", "drives", id, "members"]) => {
                 drives::add_member(self, id, &req, now).await
             }

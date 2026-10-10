@@ -1225,6 +1225,26 @@ pub async fn remac_token_rows<H: HttpPost>(
             out.left += 1;
         }
     }
+    // the paid drives' claim tickets (CASHBAN17): born with a MAC; a database before the table
+    // has none
+    let sql = "select drive, ticket_hash, mac from drive_claims";
+    let tickets = match db.query(sql, vec![]).await {
+        Ok(rows) => rows,
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Default::default(),
+        Err(e) => return Err(e),
+    };
+    for r in tickets.iter() {
+        let (drive, hash) = (r.str("drive"), r.str("ticket_hash"));
+        let msg = claim_msg(&drive, &hash);
+        let old = r.opt_str("mac");
+        if mac_ok(held, &msg, old.as_deref()) {
+            let sql = "update drive_claims set mac = ? where drive = ? and mac = ?";
+            stmts.push(Stmt::new(sql, args![row_mac(master, &msg), drive, old]));
+            out.claims += 1;
+        } else {
+            out.left += 1;
+        }
+    }
     // the drives' further recovery keys (D51): born with a MAC, so none is adopted; a database
     // before the table has none
     let sql = "select id, drive, pubkey, label, mac from recovery_keys";

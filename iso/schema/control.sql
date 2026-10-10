@@ -195,6 +195,12 @@ create table if not exists recovery_keys (     -- §18.7, D51: a drive's recover
 create index if not exists recovery_keys_drive on recovery_keys(drive);
 create index if not exists recovery_keys_pubkey on recovery_keys(pubkey);   -- POST /v1/recovery/lookup
 create index if not exists drives_recovery_pubkey on drives(recovery_pubkey);
+create table if not exists drive_claims (      -- CASHBAN17: a paid drive's pick-ups, each its own token family; day starts (D37)
+  drive text primary key references drives(id),
+  ticket_hash text not null,                               -- blake3 of the claim ticket the sealed signup carries
+  claims integer not null default 0,                       -- at most 3 (pool::CLAIMS_MAX)
+  until integer,                                           -- the first pick-up's day + 30 days
+  mac text);                                               -- a token master's MAC of (drive, ticket_hash): rowsig::claim_msg
 create table if not exists drive_members (
   drive text not null references drives(id), member text not null, role text not null default 'member',
   added_at integer not null, removed_at integer, primary key (drive, member));
