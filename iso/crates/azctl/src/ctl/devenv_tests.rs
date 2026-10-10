@@ -424,6 +424,7 @@ fn the_apps_config_says_whether_the_apps_use_this_environment() {
     let local = r#"{"endpoints": {"profile": "local", "token": "http://127.0.0.1:8081"}}"#;
     let a = apps_config_of(path, Some(local), true, token);
     assert!(a.uses_local && a.exists);
+    assert!(a.names_local, "the file itself names this token server");
     assert_eq!(a.profile.as_deref(), Some("local"));
     assert_eq!(
         a.backup.as_deref(),
@@ -438,6 +439,27 @@ fn the_apps_config_says_whether_the_apps_use_this_environment() {
     assert!(broken.problem.is_some());
     let off = apps_config_of(None, None, false, token);
     assert!(off.path.is_none() && !off.exists);
+}
+
+/// No file, or one without endpoints: the apps' built-in profile is local, so they do use the
+/// local token server - but nothing names it, and `dev use-local` still has something to write.
+#[test]
+fn without_endpoints_the_apps_use_local_by_default_but_the_file_does_not_name_it() {
+    let path = Some(Path::new("/tmp/azctl-e2e/config.json"));
+    let token = "http://127.0.0.1:8081";
+    let none = apps_config_of(path, None, false, token);
+    assert!(none.uses_local, "the built-in local profile");
+    assert!(!none.names_local, "nothing in a file names it");
+    let look = apps_config_of(path, Some(r#"{"mode": "dark"}"#), false, token);
+    assert!(look.uses_local && !look.names_local);
+    let profile = r#"{"endpoints": {"profile": "local"}}"#;
+    let p = apps_config_of(path, Some(profile), false, token);
+    assert!(
+        p.uses_local && !p.names_local,
+        "a profile alone names no token server"
+    );
+    let trailing = r#"{"endpoints": {"token": "http://127.0.0.1:8081/"}}"#;
+    assert!(apps_config_of(path, Some(trailing), false, token).names_local);
 }
 
 #[test]

@@ -143,10 +143,11 @@ pub const LIGHT_ROW: &str = themed!(
 pub const LED: &str =
     "width: 10px; height: 10px; border-radius: 5px; flex-shrink: 0; padding: 0px;";
 
-/// The light's words.
-pub const LIGHT_TEXT: &str =
-    "flex-grow: 1; min-width: 0px; font-weight: 600; white-space: nowrap; overflow: hidden; \
-     text-overflow: ellipsis;";
+/// The light's caption ("Local environment").
+pub const LIGHT_CAPTION: &str = "font-size: 10px; letter-spacing: 1px; text-transform: uppercase;";
+
+/// The light's few words ("Running, 3 of 3 nodes"); they wrap rather than lose their end.
+pub const LIGHT_TEXT: &str = "font-weight: 600; overflow-wrap: anywhere;";
 
 /// Why the light is amber or red.
 pub const LIGHT_DETAIL: &str = "font-size: 11px; padding-top: 2px; overflow-wrap: anywhere;";

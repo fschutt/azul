@@ -1188,6 +1188,9 @@ pub extern "C" fn on_job(mut app: RefAny, mut msg: RefAny, mut info: CallbackInf
         return Update::DoNothing;
     };
     let s = &mut *guard;
+    let poll_label = QUICK.join(" ");
+    let poll = s.jobs.iter().any(|j| j.id == m.id && j.label == poll_label);
+    let before = poll.then(|| quick_view(s));
     for event in m.events {
         match event {
             JobEvent::Progress(lines) => {
@@ -1202,7 +1205,21 @@ pub extern "C" fn on_job(mut app: RefAny, mut msg: RefAny, mut info: CallbackInf
         }
     }
     note_light(s);
+    // the light's poll (every POLL_MS) that brought nothing new rebuilds nothing
+    if poll && before == Some(quick_view(s)) {
+        return Update::DoNothing;
+    }
     Update::RefreshDom
+}
+
+/// What the window shows of the light's slot: its document's body (not its time) and its error.
+fn quick_view(s: &AzCtl) -> (Option<Body>, Option<(String, String)>) {
+    let slot = s.slots.get(QUICK_KEY);
+    (
+        slot.and_then(|x| x.doc.as_ref()).map(|d| d.body.clone()),
+        slot.and_then(|x| x.error.as_ref())
+            .map(|e| (e.kind.clone(), e.message.clone())),
+    )
 }
 
 /// A button or a row.

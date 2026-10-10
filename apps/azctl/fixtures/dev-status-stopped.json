@@ -4,4 +4,4 @@
  "state_dir":"/Users/me/azul-apps/iso/dev/state","nodes_up":0,"nodes_total":0,"failure":null,
  "started_at":null,"nodes":[],"services":[],
  "apps_config":{"path":"/Users/me/.azlin/config.json","exists":true,"profile":"production",
-   "token":"https://token.azlin.io","uses_local":false,"backup":null,"problem":null}}
+   "token":"https://token.azlin.io","uses_local":false,"names_local":false,"backup":null,"problem":null}}

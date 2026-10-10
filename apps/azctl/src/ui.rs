@@ -610,7 +610,14 @@ fn light_tone(state: LocalState) -> Tone {
 #[must_use]
 pub fn local_light(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     let dot = div(&format!("{} {}", look::LED, light_tone(light.state).css()));
-    let words = div(look::LIGHT_TEXT).with_child(text(light.text.clone()));
+    // a caption over a few words: the sidebar is narrow (the whole sentence is the status bar's)
+    let words = vcol(
+        "flex-grow: 1; min-width: 0px;",
+        vec![
+            para("Local environment".to_string(), look::LIGHT_CAPTION),
+            para(light.short.clone(), look::LIGHT_TEXT),
+        ],
+    );
     let name = match &light.detail {
         Some(d) => format!("{}: {d}. Opens the Local environment page.", light.text),
         None => format!("{}. Opens the Local environment page.", light.text),

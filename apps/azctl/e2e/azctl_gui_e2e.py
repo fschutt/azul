@@ -293,9 +293,24 @@ def confirm_numbers_the_steps(app, window, steps):
                       "face: %s" % (steps, said))
 
 
+def command_words(argv):
+    """A call's command words: its arguments without the switches (`--env dev` with its value)."""
+    out, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--env":
+            i += 2
+            continue
+        if not a.startswith("--"):
+            out.append(a)
+        i += 1
+    return out
+
+
 def fleet_status(log_path):
-    """The `status` calls the fake got (not the light's `dev status --quick`)."""
-    return [c for c in calls(log_path) if "status" in c and "dev" not in c]
+    """The `status` calls the fake got (not the light's `dev status --quick`: every call carries
+    `--env dev`, so its words are what tell them apart)."""
+    return [c for c in calls(log_path) if command_words(c)[:1] == ["status"]]
 
 
 MASK = "********"
@@ -320,7 +335,9 @@ def local_environment(app, fake_log, out):
     """The status light, the Local environment page, keys masked and revealed, a test drive,
     use local everywhere, teardown with its data, create."""
     app.until("the light running", lambda: light_says(app, "running"))
-    must_show(app, "Local environment: running (3 of 3 nodes)", "Use local everywhere")
+    # the sidebar's few words, the status bar's whole sentence
+    must_show(app, "Running, 3 of 3 nodes", "Local environment: running (3 of 3 nodes)",
+              "Use local everywhere")
     shown = len(app.printed("AZCTL_PAGE", re_escape("local")))
     app.click(selector=P + "local-light")
     app.until("the light opens the Local environment page",
@@ -681,11 +698,15 @@ def real_body(args, logs, out):
         app.frame(2)
         must_show(app, "Local environment: running", "S3 endpoint")
         app.screenshot(os.path.join(out, "r-local.png"))
-        window = next_plan_window(app, "dev use-local",
-                                  lambda: app.click(selector=P + "local-page-everywhere"))
+        # the run's AZLIN_CONFIG is its own: "use local" unless it names the local environment
+        # already (then the way back); either is planned and declined
+        if app.has_id("__azctl_local-page-everywhere"):
+            action, button = "dev use-local", "local-page-everywhere"
+        else:
+            action, button = "dev use-default", "local-page-default"
+        window = next_plan_window(app, action, lambda: app.click(selector=P + button))
         app.click_exact("Cancel", window=window)
-        app.until("the decline of use-local",
-                  lambda: app.last("AZCTL_DECLINED") == "dev use-local")
+        app.until("the decline of %s" % action, lambda: app.last("AZCTL_DECLINED") == action)
         errors = [e for e in app.printed("AZCTL_ERROR") if e != "keys not_configured"]
         if errors:
             raise Failure("error documents on the read pages: %s" % errors)

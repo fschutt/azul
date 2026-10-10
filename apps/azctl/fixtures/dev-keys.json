@@ -14,5 +14,5 @@
    {"name":"AZLIN_TOKEN_URL","value":"http://127.0.0.1:8081"},
    {"name":"AZLIN_S3_URL","value":"http://127.0.0.1:9000"}],
  "apps_config":{"path":"/Users/me/.azlin/config.json","exists":true,"profile":"local",
-   "token":"http://127.0.0.1:8081","uses_local":true,"backup":"/Users/me/.azlin/config.json.before-local",
+   "token":"http://127.0.0.1:8081","uses_local":true,"names_local":true,"backup":"/Users/me/.azlin/config.json.before-local",
    "problem":null}}

@@ -145,12 +145,34 @@ fn the_start_and_the_stop_are_known_by_their_labels() {
 #[test]
 fn local_everywhere_is_azctl_on_dev_and_the_apps_on_the_local_environment() {
     let mut d = quick(include_str!("../../fixtures/dev-status-quick.json"));
-    assert!(everywhere(Some("dev"), Some(&d)), "the fixture's apps use local");
+    assert!(everywhere(Some("dev"), Some(&d)), "the fixture's config names local");
     assert!(!everywhere(Some("trial"), Some(&d)), "AzCtl itself is on trial");
     d.apps_config = Some(AppsConfig {
         uses_local: false,
         ..AppsConfig::default()
     });
     assert!(!everywhere(Some("dev"), Some(&d)), "the apps use another token server");
+    d.apps_config = Some(AppsConfig {
+        uses_local: true,
+        names_local: false,
+        ..AppsConfig::default()
+    });
+    assert!(
+        !everywhere(Some("dev"), Some(&d)),
+        "the apps' built-in default is local, but no file names it: Use local everywhere"
+    );
     assert!(!everywhere(Some("dev"), None));
+}
+
+#[test]
+fn the_sidebars_light_says_its_state_in_a_few_words_and_the_status_bar_says_all() {
+    let running = quick(include_str!("../../fixtures/dev-status-quick.json"));
+    let l = light(Some(&running), None, false, false, true);
+    assert_eq!(l.short, "Running, 3 of 3 nodes");
+    assert!(l.short.chars().count() <= 24, "fits the sidebar: {}", l.short);
+    assert_eq!(l.text, "Local environment: running (3 of 3 nodes)");
+    let stopped = quick(include_str!("../../fixtures/dev-status-stopped.json"));
+    assert_eq!(light(Some(&stopped), None, false, false, true).short, "Stopped");
+    assert_eq!(light(None, None, true, false, true).short, "Starting\u{2026}");
+    assert_eq!(light(None, None, false, false, false).short, "No azctl");
 }

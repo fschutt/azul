@@ -1262,8 +1262,11 @@ pub struct AppsConfig {
     pub profile: Option<String>,
     /// The token server the apps use after the file.
     pub token: String,
-    /// They use the local environment.
+    /// They use the local environment (with no endpoints in the file too: their built-in profile
+    /// is local).
     pub uses_local: bool,
+    /// The file itself names the local environment's token server: "use local everywhere" ran.
+    pub names_local: bool,
     /// The copy of the file before "use local" (what "back to default" puts back).
     pub backup: Option<String>,
     pub problem: Option<String>,

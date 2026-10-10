@@ -627,8 +627,8 @@ is the dev environment's local sqld. `dev` is null when no dev environment is ru
    {"name":"token","pid":4251,"alive":true,"url":"http://127.0.0.1:8081","log":"/.../token.log"},
    {"name":"proxy","pid":null,"alive":false,"url":null,"log":"/.../proxy.log"}],
  "apps_config":{"path":"/Users/me/.azlin/config.json","exists":true,"profile":"local",
-   "token":"http://127.0.0.1:8081","uses_local":true,"backup":"/Users/me/.azlin/config.json.before-local",
-   "problem":null}}
+   "token":"http://127.0.0.1:8081","uses_local":true,"names_local":true,
+   "backup":"/Users/me/.azlin/config.json.before-local","problem":null}}
 ```
 
 - `state`: `running` (every node and every started service runs) | `degraded` (one of them is down)
@@ -642,8 +642,10 @@ is the dev environment's local sqld. `dev` is null when no dev environment is ru
 - `apps_config`: the shared Azlin config (`$AZLIN_CONFIG`, else `~/.azlin/config.json`; `path` null
   when `AZLIN_CONFIG=off`): its `endpoints.profile`, the token server the apps use after it
   (`token`: its `token`, else the profile's address, else the built-in `local` profile's),
-  `uses_local` (that is this environment's token server), `backup` (`dev use-local`'s copy of the
-  file before it), `problem` (the file is no JSON object).
+  `uses_local` (that is this environment's token server - with no `endpoints` section too, since
+  the apps' built-in profile is `local`), `names_local` (the file itself names this environment's
+  token server: what `dev use-local` writes, the GUI's "use local everywhere" is on), `backup`
+  (`dev use-local`'s copy of the file before it), `problem` (the file is no JSON object).
 
 ### `dev keys [--show-secrets]`
 
@@ -663,7 +665,7 @@ What a person needs to point a client at the running environment.
  "variables":[{"name":"AZLIN_PROFILE","value":"local"},{"name":"AZLIN_TOKEN_URL","value":"http://127.0.0.1:8081"},
    {"name":"AZLIN_S3_URL","value":"http://127.0.0.1:9000"}],
  "apps_config":{"path":"/Users/me/.azlin/config.json","exists":true,"profile":null,
-   "token":"http://127.0.0.1:8081","uses_local":true,"backup":null,"problem":null}}
+   "token":"http://127.0.0.1:8081","uses_local":true,"names_local":false,"backup":null,"problem":null}}
 ```
 
 - `token_url` is null when the environment runs without a token server (`dev up --no-token`).
