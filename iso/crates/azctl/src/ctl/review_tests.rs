@@ -1230,3 +1230,42 @@ fn the_cold_archive_shows_per_block_what_is_out_and_what_waits_for_its_upload() 
     assert_eq!((c[0].bundles, c[0].bytes, c[0].pending), (30, 9_000_000, 2));
     assert_eq!(c[0].last_upload_at, Some(1_759_000_000));
 }
+
+// ---- D1: one way to send a signed S3 request ---------------------------------------------------------
+
+#[test]
+fn azctls_signed_requests_go_through_azinits_sender_with_the_same_answers() {
+    let bad = || azlin_proto::s3req::SignedRequest {
+        method: "B@D".into(),
+        url: "http://127.0.0.1:9/x".into(),
+        headers: vec![],
+        body: vec![],
+    };
+    let http = super::http::shared();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (text, any, ours) = rt.block_on(async {
+        (
+            azinit::util::http::send_signed(&http, bad())
+                .await
+                .unwrap_err(),
+            azinit::util::http::send_signed_any(&http, bad())
+                .await
+                .unwrap_err(),
+            super::testing::send(&http, bad()).await.unwrap_err(),
+        )
+    });
+    assert_eq!(
+        text,
+        any.to_string(),
+        "the text of the one implementation's error"
+    );
+    assert_eq!(ours.to_string(), any.to_string());
+    let src = include_str!("testing/mod.rs");
+    assert!(
+        src.contains("send_signed_any("),
+        "testing::send is azinit's sender"
+    );
+}
