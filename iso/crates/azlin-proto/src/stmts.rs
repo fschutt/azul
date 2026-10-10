@@ -44,3 +44,21 @@ pub fn payment_without_money(day: i64, checkout_id: &str, kind: &str, reason: &s
         args![day, checkout_id, kind, reason],
     )
 }
+
+/// A long-lived S3 key's `access_keys` row (§4.9): `sig` is the token master's signature over
+/// `fields` ([`crate::master::MasterKey::sign_access_key`]); `None` writes an unsigned row (a
+/// keychain without a master), which nodes that know generations refuse.
+pub fn access_key(fields: &crate::master::AccessKeyFields<'_>, sig: Option<&str>) -> Stmt {
+    Stmt::new(
+        "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,?,?,?,?)",
+        args![
+            fields.id,
+            fields.bucket,
+            fields.secret_sealed,
+            fields.perms,
+            fields.created_at,
+            fields.expires_at,
+            sig
+        ],
+    )
+}

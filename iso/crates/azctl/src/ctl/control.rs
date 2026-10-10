@@ -797,12 +797,8 @@ impl Ctl {
             secret_sealed: &sealed,
         };
         let sig = self.token_master().ok().map(|m| m.sign_access_key(&fields));
-        self.client
-            .execute(
-                "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,?,?,?,?)",
-                args![akid.clone(), bucket.name.clone(), sealed, perms.as_str(), t, expires_at, sig],
-            )
-            .await?;
+        let row = azlin_proto::stmts::access_key(&fields, sig.as_deref());
+        self.client.execute_many(&[row]).await?;
         Ok((akid, secret))
     }
 
