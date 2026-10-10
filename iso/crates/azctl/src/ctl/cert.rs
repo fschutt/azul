@@ -623,6 +623,23 @@ async fn issue_failover(
     Ok(a)
 }
 
+/// The files `cert schedule` writes: the job runs `cert renew` and `cert renew --failover` every
+/// day (each does nothing until a certificate is two thirds through its life).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScheduleFiles {
+    /// `(file name, contents)` in `~/Library/LaunchAgents` (macOS).
+    pub launchd: (String, String),
+    /// `(file name, contents)` of the service and the timer in `~/.config/systemd/user` (Linux).
+    pub systemd_service: (String, String),
+    pub systemd_timer: (String, String),
+}
+
+/// The scheduled renewal for `env`, running the azctl at `azctl`, its output in `log_dir`.
+pub fn schedule_files(azctl: &str, env: &str, log_dir: &str) -> anyhow::Result<ScheduleFiles> {
+    let _ = (azctl, env, log_dir);
+    anyhow::bail!("not built yet")
+}
+
 /// `cert import --cert chain.pem --key key.pem`: a certificate from elsewhere (certbot, another ACME
 /// client), checked (the key is the certificate's; a warning when the public roots do not trust it
 /// or it does not cover the domain) and sealed into `tls_certs` like an issued one.
@@ -773,6 +790,48 @@ mod tests {
             ],
             "the node names n<ID>.<failover domain>; no block names there (b<N> is a Cloudflare \
              load balancer)"
+        );
+    }
+
+    #[test]
+    fn the_scheduled_renewal_runs_both_certificates_every_day_for_its_environment() {
+        let f = schedule_files("/opt/azlin bin/azctl", "trial", "/Users/op/Library/Logs").unwrap();
+        let (name, plist) = &f.launchd;
+        assert_eq!(name, "io.azlin.cert-renew.trial.plist");
+        assert!(
+            plist.contains("<string>io.azlin.cert-renew.trial</string>"),
+            "{plist}"
+        );
+        assert!(
+            plist.contains("<key>StartCalendarInterval</key>"),
+            "{plist}"
+        );
+        assert!(
+            plist.contains("'/opt/azlin bin/azctl' cert renew --env trial --yes"),
+            "the path quoted for the shell: {plist}"
+        );
+        assert!(
+            plist.contains("cert renew --failover --env trial --yes"),
+            "{plist}"
+        );
+        assert!(plist.contains("/Users/op/Library/Logs/azlin-cert-renew-trial.log"));
+        let (sname, service) = &f.systemd_service;
+        let (tname, timer) = &f.systemd_timer;
+        assert_eq!(sname, "azlin-cert-renew-trial.service");
+        assert_eq!(tname, "azlin-cert-renew-trial.timer");
+        assert_eq!(
+            service.matches("ExecStart=").count(),
+            2,
+            "both certificates: {service}"
+        );
+        assert!(service.contains("Type=oneshot"), "{service}");
+        assert!(
+            timer.contains("OnCalendar=daily") && timer.contains("Persistent=true"),
+            "{timer}"
+        );
+        assert!(
+            schedule_files("/usr/bin/azctl", "trial; rm -rf ~", "/tmp").is_err(),
+            "an environment is a plain name"
         );
     }
 

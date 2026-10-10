@@ -34,6 +34,24 @@ use crate::util::http::host_of;
 /// renewal happens at two thirds of its life, `azctl cert renew`).
 pub const EXPIRY_WARN_SECS: i64 = 14 * 86_400;
 
+/// What a node says about a certificate it serves (AZINITREVIEW gap 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpiryNotice {
+    /// Fresh: nothing to say.
+    Fine,
+    /// Ends within [`EXPIRY_WARN_SECS`]: a `tls` warning a day.
+    Soon { days: i64 },
+    /// Expired and still served (clients refuse every handshake): a `tls_expired` error an hour,
+    /// which the watcher pages on.
+    Expired { days: i64 },
+}
+
+/// The notice for a certificate ending at `not_after`, at `now`.
+pub fn expiry_notice(not_after: i64, now: i64) -> ExpiryNotice {
+    let _ = (not_after, now);
+    ExpiryNotice::Fine
+}
+
 /// A certificate that passed [`check`]: what the listener serves.
 #[derive(Debug, Clone)]
 pub struct Loaded {
@@ -614,6 +632,32 @@ mod tests {
             azlin_proto::hex(&azlin_proto::sha256(&second.der))
         );
         assert_eq!(certs.status(now())["loaded"], true);
+    }
+
+    #[test]
+    fn a_node_warns_a_month_before_the_end_and_alerts_while_it_serves_an_expired_certificate() {
+        let day = 86_400;
+        let end = 2_000_000_000;
+        assert_eq!(
+            EXPIRY_WARN_SECS,
+            30 * day,
+            "a month: two renewal attempts fit"
+        );
+        assert_eq!(expiry_notice(end, end - 31 * day), ExpiryNotice::Fine);
+        assert_eq!(
+            expiry_notice(end, end - 29 * day - 1),
+            ExpiryNotice::Soon { days: 29 }
+        );
+        assert_eq!(expiry_notice(end, end - 1), ExpiryNotice::Soon { days: 0 });
+        assert_eq!(
+            expiry_notice(end, end),
+            ExpiryNotice::Expired { days: 0 },
+            "at notAfter clients refuse it"
+        );
+        assert_eq!(
+            expiry_notice(end, end + 3 * day + 5),
+            ExpiryNotice::Expired { days: 3 }
+        );
     }
 
     #[tokio::test]

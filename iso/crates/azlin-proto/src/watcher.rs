@@ -95,6 +95,7 @@ pub async fn health<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Vec<BlockHe
                             .iter()
                             .filter(|((nid, _), v)| *nid == n.id && v.2 > 0)
                             .count() as u32,
+                        cert_expired: false,
                     }
                 })
                 .collect(),
