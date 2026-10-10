@@ -1355,3 +1355,7 @@ mod tests {
         assert!(!family, "no pending device for a replay: {seen:#?}");
     }
 }
+
+#[cfg(test)]
+#[path = "tests/pending_tests.rs"]
+mod pending_tests;
