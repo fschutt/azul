@@ -22,12 +22,12 @@ pub fn node_event(
 }
 
 /// A `lockdown_log` row (§18.7; `ctl incident drive <id>` reads them): what happened to the drive,
-/// who asked (`ctl`, a member, `recovery`, `ban`, ...) and what with.
+/// who asked (`ctl`, a member, `recovery`, `ban`, ...; the column is `not null`) and what with.
 pub fn lockdown_log(
     drive: &str,
     at: i64,
     action: &str,
-    authorized_by: Option<&str>,
+    authorized_by: &str,
     detail: Option<&str>,
 ) -> Stmt {
     Stmt::new(

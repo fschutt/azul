@@ -427,13 +427,8 @@ pub async fn delete_objects(
     }
     let detail = format!("{n} object(s) ({source}): {reason}");
     let who = operator();
-    let log = azlin_proto::stmts::lockdown_log(
-        drive,
-        now(),
-        "objects_deleted",
-        Some(&who),
-        Some(&detail),
-    );
+    let log =
+        azlin_proto::stmts::lockdown_log(drive, now(), "objects_deleted", &who, Some(&detail));
     ctl.client.execute_many(&[log]).await?;
     let line = format!("{drive} {n}");
     ctl.log_done("ctl", "drives-delete-objects", Some(&line))
