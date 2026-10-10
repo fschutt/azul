@@ -6,11 +6,21 @@
 //! bank transfer approves after 5 s; vouchers `AZLIN-TEST-1M` / `AZLIN-TEST-EUR10`; a "fail the next
 //! debit" switch tests the read-only path.
 
-use azlin_proto::hrana::{HttpPost, Stmt};
-use azlin_proto::{args, voucher};
+use azlin_proto::hrana::{Client, HranaError, HttpPost, Stmt};
+use azlin_proto::{args, claim, voucher};
 use serde_json::json;
 
-use crate::{db_err, drives, tiers, ApiResult, Request, Response, Service};
+use crate::{db_err, drives, log_err, pool, tiers, ApiResult, Request, Response, Service};
+
+/// How long a sealed signup stays for its app to fetch (CLAIM CONTRACT v1): it is not deleted on
+/// read, so an app that crashed before it saved the drive gets it again; purged this many days
+/// after its `day`.
+pub const HANDOFF_KEPT_DAYS: i64 = 30;
+
+/// The handoff of CLAIM CONTRACT v1: only the sealed signup, keyed by the checkout, and the day
+/// (retention only). No drive id, no drive token, no exact time.
+const HANDOFF_TABLE: &str = "create table if not exists signup_handoff(\
+    checkout_id text primary key, sealed text not null, day integer not null)";
 
 /// The action a stopped mandate's events carry (§18.2: "a repeat: stop issuing tokens to that
 /// mandate"); the token server refuses period tokens for every checkout of that mandate.
@@ -21,6 +31,57 @@ pub const ACCEPTED: &str = "accepted: costs at most one period (§18.2)";
 
 /// The reversals (`payment_events.kind`): a SEPA return, a chargeback, a refund.
 pub const REVERSALS: [&str; 3] = ["sepa_return", "chargeback", "refund"];
+
+/// The header the provider signs a webhook in: the hex HMAC-SHA256 of the raw body under the
+/// webhook secret (`token-webhook-secret`, the Worker's `WEBHOOK_SECRET`), optionally `sha256=`.
+pub const SIGNATURE_HEADER: &str = "x-provider-signature";
+
+/// How old a webhook event may be (its signed `created_at`): the provider's retries stay inside;
+/// a replay of an older event is refused even after its id has left `webhook_events`.
+pub const WEBHOOK_MAX_AGE_SECS: i64 = 7 * 86_400;
+
+/// How far a webhook event's time may lie ahead of this server's clock.
+pub const WEBHOOK_MAX_SKEW_SECS: i64 = 300;
+
+/// How many days an event id stays in `webhook_events`: longer than [`WEBHOOK_MAX_AGE_SECS`].
+pub const WEBHOOK_IDS_KEPT_DAYS: i64 = 8;
+
+/// The signature the provider puts in [`SIGNATURE_HEADER`]: lowercase hex HMAC-SHA256 of `body`.
+pub fn webhook_signature(secret: &str, body: &[u8]) -> String {
+    azlin_proto::hex(&azlin_proto::hmac_sha256(secret.as_bytes(), body))
+}
+
+/// Whether `header` is the HMAC of the raw `body` under `secret`, compared in constant time. No
+/// secret configured (or an empty one) and no header are never a match.
+pub fn webhook_signature_ok(secret: Option<&str>, body: &[u8], header: Option<&str>) -> bool {
+    let Some(secret) = secret.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(given) = header.map(str::trim) else {
+        return false;
+    };
+    let given = given.strip_prefix("sha256=").unwrap_or(given);
+    let Some(given) = azlin_proto::hex_decode(given) else {
+        return false;
+    };
+    let want = azlin_proto::hmac_sha256(secret.as_bytes(), body);
+    azlin_proto::ct_eq(&want, &given)
+}
+
+/// The event's signed time: `created_at`, unix seconds or RFC 3339 (as GoCardless writes it).
+pub fn webhook_event_time(body: &serde_json::Value) -> Option<i64> {
+    match body.get("created_at")? {
+        serde_json::Value::Number(n) => n.as_i64(),
+        serde_json::Value::String(s) => azlin_proto::time::parse_iso(s),
+        _ => None,
+    }
+}
+
+/// An event from inside the window: at most [`WEBHOOK_MAX_AGE_SECS`] old and at most
+/// [`WEBHOOK_MAX_SKEW_SECS`] ahead of `now`.
+pub fn webhook_fresh(created_at: i64, now: i64) -> bool {
+    now - created_at <= WEBHOOK_MAX_AGE_SECS && created_at - now <= WEBHOOK_MAX_SKEW_SECS
+}
 
 /// What the webhook records with a reversal (§18.2, X27): the first one on a mandate stays open for
 /// the operator (`payments accept` or `payments stop-mandate`); a repeat on the same mandate stops
@@ -86,6 +147,13 @@ pub fn iban_ok(iban: &str) -> bool {
 
 pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
     let body = req.json();
+    // CLAIM CONTRACT v1: the app's X25519 key for this checkout; the signup is sealed to it
+    let claim_key = body
+        .get("claim_key")
+        .and_then(|k| k.as_str())
+        .ok_or(claim::ClaimError::BadKey)
+        .and_then(claim::parse_key)
+        .map_err(|e| Response::error(400, "claim_key_required", e.to_string()))?;
     let tier = tiers::find(body.get("tier").and_then(|t| t.as_str()).unwrap_or(""))
         .ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
     let method = body
@@ -131,13 +199,29 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         .map(String::from);
     let amount = tiers::price_cents(&tier, months);
     let id = azlin_proto::random_id("ck_");
-    svc.db
-        .execute(
-            "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id) values(?,?,?,?,?,?,?,'pending',?,?)",
-            args![id.clone(), tier.id, method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), now, business_vat],
-        )
-        .await
-        .map_err(db_err)?;
+    // the payment side keeps the day only (D37: the provider knows the second)
+    let day = azlin_proto::time::day_start(now);
+    let insert = Stmt::new(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key) values(?,?,?,?,?,?,?,'pending',?,?,?)",
+        args![id.clone(), tier.id, method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), day, business_vat, azlin_proto::b64(&claim_key)],
+    );
+    match svc.db.execute(&insert.sql, insert.args.clone()).await {
+        Ok(_) => {}
+        // a database `schema apply` has not reached yet: the column, then once more
+        Err(HranaError::Stmt(msg, _)) if msg.contains("claim_key") => {
+            let add = "alter table checkouts add column claim_key text";
+            if let Err(e) = svc.db.execute(add, vec![]).await {
+                if !e.to_string().contains("duplicate column") {
+                    return Err(db_err(e));
+                }
+            }
+            svc.db
+                .execute(&insert.sql, insert.args)
+                .await
+                .map_err(db_err)?;
+        }
+        Err(e) => return Err(db_err(e)),
+    }
     let cfg = svc.config();
     let pay_url = format!("{}/v1/pay/{id}", cfg.base_url.trim_end_matches('/'));
     Ok(Response::json(
@@ -172,8 +256,17 @@ fn vat_rate(country: Option<&str>) -> i64 {
     }
 }
 
-/// The hosted payment page of the fake provider (a form posting to `/pay`), dev only.
-pub fn pay_page(id: &str) -> Response {
+/// The hosted payment page of the fake provider (a form posting to `/pay`), dev only: a real
+/// server answers 404 (AZLINSEC17 F7). The checkout id is shown as text, never as markup.
+pub fn pay_page(dev: bool, id: &str) -> Response {
+    if !dev {
+        let why = "payments go through the provider's page";
+        return Response::error(404, "not_found", why);
+    }
+    let id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
     let html = format!(
         "<!doctype html><title>Azlin mock payment</title><h1>Mock payment for checkout {id}</h1>\
          <p>Phase 0: POST JSON to <code>/v1/checkout/{id}/pay</code> with one of: \
@@ -288,8 +381,9 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
                 )
                 .await
                 .map_err(db_err)?;
+            let day = azlin_proto::time::day_start(now);
             svc.db
-                .execute("insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?,?,'declined',0,?)", args![now, id, reason])
+                .execute("insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?,?,'declined',0,?)", args![day, id, reason])
                 .await
                 .map_err(db_err)?;
             Ok(Response::json(
@@ -300,8 +394,60 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
     }
 }
 
-/// Approval: creates the drive and records the payment event. The drive is created at approval; the
-/// first debit comes after the free month (§13.4). Idempotent.
+/// Approval: takes a drive of the pool (provisioned ahead of any purchase, D37), seals its signup
+/// to the checkout's claim key and records the payment event; the first debit comes after the free
+/// month (§13.4). Nothing on the drive side is written here, and the payment side keeps the day
+/// only. Idempotent: a second approval of a checkout changes nothing (the handoff's key admits
+/// one).
+/// A new issue key for a paid checkout's period tokens (AZLINSEC17 F24): `(key, its hash)`. Made
+/// at approval, handed to the app only inside the sealed signup (`period_tokens.issue_key`), kept
+/// as its hash on the checkout: the checkout id alone (which the provider knows) issues nothing.
+pub fn new_issue_key() -> (String, String) {
+    let key = azlin_proto::b64url(&azlin_proto::random_vec(32));
+    let hash = issue_key_hash(&key);
+    (key, hash)
+}
+
+/// What a checkout keeps of its issue key.
+fn issue_key_hash(key: &str) -> String {
+    azlin_proto::hex(&azlin_proto::sha256(
+        format!("azlin issue key v1:{key}").as_bytes(),
+    ))
+}
+
+/// Whether `given` is the issue key whose hash a checkout keeps (constant time).
+pub fn issue_key_ok(stored_hash: Option<&str>, given: Option<&str>) -> bool {
+    let (Some(want), Some(key)) = (stored_hash, given) else {
+        return false;
+    };
+    !key.is_empty() && azlin_proto::ct_eq(issue_key_hash(key).as_bytes(), want.as_bytes())
+}
+
+/// Adds a `checkouts` column `schema apply` has not added yet (a Worker on an older database).
+async fn add_checkouts_column<H: HttpPost>(svc: &Service<H>, column: &str) -> Result<(), Response> {
+    let add = format!("alter table checkouts add column {column} text");
+    match svc.db.execute(&add, vec![]).await {
+        Ok(_) => Ok(()),
+        Err(e) if e.to_string().contains("duplicate column") => Ok(()),
+        Err(e) => Err(db_err(e)),
+    }
+}
+
+/// Whether `mandate` was stopped (§18.2: a repeated reversal, or `payments stop-mandate`): no
+/// drive and no period token for any checkout of it.
+pub async fn mandate_stopped<H: HttpPost>(
+    svc: &Service<H>,
+    mandate: &str,
+) -> Result<bool, Response> {
+    let sql = "select 1 as stopped from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and pe.action = ? limit 1";
+    let rows = svc
+        .db
+        .query(sql, args![mandate, STOP_MANDATE])
+        .await
+        .map_err(db_err)?;
+    Ok(!rows.is_empty())
+}
+
 pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Result<(), Response> {
     let r = svc
         .db
@@ -314,45 +460,149 @@ pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Resul
     if row.str("status") != "pending" {
         return Ok(());
     }
-    svc.db
-        .execute_many(&[
-            Stmt::new("update checkouts set status = 'approved', approved_at = ? where id = ?", args![now, id]),
-            Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![now, id, row.i64("amount_cents"), row.opt_str("vat_country")]),
-        ])
-        .await
-        .map_err(db_err)?;
-    // The drive side: created without any link to the checkout (D37); the app learns about it only
-    // through the checkout poll it started, which is the one unavoidable link, and it is not stored.
-    let (drive, token) = drives::create_drive(svc, &row.str("tier"), false, 0, None, now).await?;
-    let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-    drop(st);
-    stash_signup(svc, id, &drive.id, &token, now).await
+    let day = azlin_proto::time::day_start(now);
+    // a checkout under a stopped mandate gets nothing (AZLINSEC17 F32, §18.2): declined
+    if let Some(mandate) = row.opt_str("mandate_ref") {
+        if mandate_stopped(svc, &mandate).await? {
+            let declined = [
+                Stmt::new("update checkouts set status = 'declined' where id = ? and status = 'pending'", args![id]),
+                Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?,?,'declined',0,?)", args![day, id, "mandate stopped"]),
+            ];
+            svc.db.transaction(&declined).await.map_err(db_err)?;
+            return Err(Response::error(
+                409,
+                "mandate_stopped",
+                "this payment mandate was stopped",
+            ));
+        }
+    }
+    let paid = [
+        Stmt::new("update checkouts set status = 'approved', approved_at = ? where id = ?", args![day, id]),
+        Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![day, id, row.i64("amount_cents"), row.opt_str("vat_country")]),
+    ];
+    let claim_key = row
+        .opt_str("claim_key")
+        .and_then(|k| claim::parse_key(&k).ok());
+    let Some(claim_key) = claim_key else {
+        // a checkout from before CLAIM CONTRACT v1: no key to seal a drive to, so none is made
+        log_err("approve: a checkout without a claim key is approved without a drive");
+        svc.db.transaction(&paid).await.map_err(db_err)?;
+        return Ok(());
+    };
+    // The drive side: a drive of the pool, made before this checkout existed (D37). The app learns
+    // about it only by opening the sealed signup with the key it made for this checkout; the
+    // plaintext never rests anywhere. Its first credentials start at the approval's 6-hour slot.
+    let (drive, token) = pool::take(svc, &row.str("tier"), now).await?;
+    let first = pool::first_credentials_at(now);
+    let signup = drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, first);
+    let mut signup = match signup.await {
+        Ok(s) => s,
+        Err(e) => {
+            pool::give_back(svc, &drive, &token, now).await;
+            return Err(e);
+        }
+    };
+    // the key the app's period tokens are issued against, sealed with the drive (AZLINSEC17 F24)
+    let (issue_key, issue_hash) = new_issue_key();
+    let months = row.i64("months");
+    signup["period_tokens"] = json!({"checkout_id": id, "months": months, "issue_key": issue_key});
+    let plain = serde_json::to_vec(&signup).expect("json");
+    let sealed = claim::seal(&claim_key, id, &plain)
+        .map_err(|e| Response::error(500, "internal", e.to_string()))?;
+    let handoff_day = now.div_euclid(86_400);
+    let mut stmts = vec![Stmt::new(
+        "insert into signup_handoff(checkout_id, sealed, day) values(?,?,?)",
+        args![id, sealed, handoff_day],
+    )];
+    stmts.extend(paid);
+    stmts.push(Stmt::new(
+        "update checkouts set claim_key = null, issue_key_hash = ? where id = ?",
+        args![issue_hash, id],
+    ));
+    let mut done = svc.db.transaction(&stmts).await;
+    if let Err(HranaError::Stmt(msg, _)) = &done {
+        if msg.contains("issue_key_hash") {
+            add_checkouts_column(svc, "issue_key_hash").await?;
+            done = svc.db.transaction(&stmts).await;
+        } else if old_handoff(msg) && !msg.contains("UNIQUE") {
+            migrate_handoff(&svc.db).await.map_err(db_err)?;
+            done = svc.db.transaction(&stmts).await;
+        }
+    }
+    match done {
+        Ok(_) => Ok(()),
+        // another approval of this checkout came first (its handoff row exists): this one's drive
+        // goes back to the pool, and nothing about it is logged next to the checkout
+        Err(HranaError::Stmt(msg, _)) if msg.contains("UNIQUE") => {
+            pool::give_back(svc, &drive, &token, now).await;
+            log_err("approve: a second approval of one checkout; the first one stands");
+            Ok(())
+        }
+        Err(e) => {
+            pool::give_back(svc, &drive, &token, now).await;
+            Err(db_err(e))
+        }
+    }
 }
 
-/// The signup result is handed to the polling app once, through a short-lived in-memory handoff table
-/// (never joined with checkouts afterwards; evicted after 14 days with the logs).
-async fn stash_signup<H: HttpPost>(
+/// A statement failed because `signup_handoff` is missing or still has its shape from before
+/// CLAIM CONTRACT v1.
+fn old_handoff(msg: &str) -> bool {
+    msg.contains("signup_handoff") || msg.contains("no such column")
+}
+
+/// Makes `signup_handoff` the table of CLAIM CONTRACT v1. The table from before held the drive id
+/// and the PLAINTEXT drive token next to the checkout id (a stored payer-drive link, and a leaked
+/// Turso token stole the drive): it is dropped, not migrated, since none of its drives can be
+/// handed over sealed. `true` when it dropped one. Run by `schema apply`, the native server's start
+/// and lazily by the Worker.
+pub async fn migrate_handoff<H: HttpPost>(db: &Client<H>) -> Result<bool, HranaError> {
+    let cols = db
+        .query("pragma table_info(signup_handoff)", vec![])
+        .await?;
+    let old = cols.iter().any(|c| c.str("name") == "token");
+    let mut stmts = Vec::new();
+    if old {
+        stmts.push(Stmt::new("drop table signup_handoff", vec![]));
+    }
+    stmts.push(Stmt::new(HANDOFF_TABLE, vec![]));
+    db.execute_many(&stmts).await?;
+    Ok(old)
+}
+
+/// Purges the sealed signups older than [`HANDOFF_KEPT_DAYS`] (from `tick`).
+pub async fn purge_handoffs<H: HttpPost>(svc: &Service<H>, now: i64) {
+    let day = now.div_euclid(86_400);
+    let sql = "delete from signup_handoff where day < ?";
+    match svc.db.execute(sql, args![day - HANDOFF_KEPT_DAYS]).await {
+        Ok(_) => {}
+        Err(HranaError::Stmt(msg, _)) if old_handoff(&msg) => {
+            if let Err(e) = migrate_handoff(&svc.db).await {
+                log_err(&format!("signup_handoff: {e}"));
+            }
+        }
+        Err(e) => log_err(&format!("signup_handoff purge: {e}")),
+    }
+}
+
+/// The sealed signup of an approved checkout, if its handoff row is still there.
+async fn sealed_signup<H: HttpPost>(
     svc: &Service<H>,
-    checkout: &str,
-    drive: &str,
-    token: &str,
-    now: i64,
-) -> Result<(), Response> {
-    svc.db
-        .execute("create table if not exists signup_handoff(checkout_id text primary key, drive text not null, token text not null, at integer not null)", vec![])
-        .await
-        .map_err(db_err)?;
-    svc.db
-        .execute(
-            "insert or replace into signup_handoff(checkout_id, drive, token, at) values(?,?,?,?)",
-            args![checkout, drive, token, now],
-        )
-        .await
-        .map_err(db_err)?;
-    Ok(())
+    id: &str,
+) -> Result<Option<String>, Response> {
+    let sql = "select sealed from signup_handoff where checkout_id = ?";
+    match svc.db.query(sql, args![id]).await {
+        Ok(rows) => Ok(rows.first().map(|r| r.str("sealed"))),
+        Err(HranaError::Stmt(msg, _)) if old_handoff(&msg) => {
+            migrate_handoff(&svc.db).await.map_err(db_err)?;
+            Ok(None)
+        }
+        Err(e) => Err(db_err(e)),
+    }
 }
 
-/// `GET /v1/checkout/{id}`: pending | approved (+ the signup response once) | declined.
+/// `GET /v1/checkout/{id}`: pending | approved (+ `sealed_signup`, the signup response sealed to the
+/// checkout's claim key, CLAIM CONTRACT v1) | declined | reversed.
 pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiResult {
     svc.tick(now).await;
     let r = svc
@@ -368,54 +618,108 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
         .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
     let status = row.str("status");
     let mut out = json!({"checkout_id": id, "status": status, "tier": row.str("tier"), "months": row.i64("months"), "amount_cents": row.i64("amount_cents")});
+    // the sealed text only; the row stays for the next poll (the app may crash before it saves the
+    // drive) until purge_handoffs removes it
     if status == "approved" {
-        let h = svc
-            .db
-            .query(
-                "select drive, token from signup_handoff where checkout_id = ?",
-                args![id],
-            )
-            .await
-            .unwrap_or_default();
-        if let Some(hr) = h.first() {
-            let drive = drives::load_drive(svc, &hr.str("drive")).await?;
-            let signup = drives::signup_response(
-                svc,
-                &drive,
-                "Azlin Storage",
-                "owner",
-                &hr.str("token"),
-                now,
-            )
-            .await?;
-            svc.db
-                .execute(
-                    "delete from signup_handoff where checkout_id = ?",
-                    args![id],
-                )
-                .await
-                .map_err(db_err)?;
-            svc.db
-                .execute(
-                    "delete from signup_handoff where at < ?",
-                    args![now - 14 * 86_400],
-                )
-                .await
-                .map_err(db_err)?;
-            out["signup"] = signup;
+        if let Some(sealed) = sealed_signup(svc, id).await? {
+            out["sealed_signup"] = json!(sealed);
         }
     }
     Ok(Response::json(200, out))
 }
 
-/// The provider's webhook (production): `{"event": "paid"|"sepa_return"|"chargeback"|"refund", "checkout_id", "amount_cents", "provider_ref", "mandate_ref"}`,
-/// verified with HMAC over the body (`x-provider-signature`) under the provider secret (`token-webhook-secret`).
+/// The webhook event ids seen in the last [`WEBHOOK_IDS_KEPT_DAYS`] (the payment side only).
+const WEBHOOK_EVENTS_TABLE: &str =
+    "create table if not exists webhook_events(event_id text primary key, day integer not null)";
+
+/// The provider's webhook: one event per body, `{"event": "paid"|"sepa_return"|"chargeback"|
+/// "refund", "event_id", "created_at", "checkout_id", "amount_cents", "provider_ref",
+/// "mandate_ref"}`, signed in [`SIGNATURE_HEADER`] with the HMAC-SHA256 of the raw body under the
+/// webhook secret (`token-webhook-secret`). Unsigned or wrongly signed: 401 and nothing recorded.
+/// Replays: an event id counts once (`webhook_events`, [`WEBHOOK_IDS_KEPT_DAYS`]), and an event
+/// outside the window ([`webhook_fresh`]) is refused, so a replay after its id left is refused too.
 pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
+    let secret = svc.config().webhook_secret;
+    let signature = req.header(SIGNATURE_HEADER);
+    if !webhook_signature_ok(secret.as_deref(), &req.body, signature) {
+        if secret.as_deref().is_none_or(str::is_empty) {
+            crate::log_err("webhook: no webhook secret configured: every event is refused");
+        }
+        return Err(Response::error(
+            401,
+            "bad_signature",
+            "the webhook signature does not verify",
+        ));
+    }
     let body = req.json();
+    let event_id = body
+        .get("event_id")
+        .and_then(|c| c.as_str())
+        .filter(|s| !s.is_empty() && s.len() <= 200)
+        .ok_or_else(|| Response::error(400, "bad_request", "event_id"))?
+        .to_string();
+    let created_at = webhook_event_time(&body)
+        .ok_or_else(|| Response::error(400, "bad_request", "created_at"))?;
+    if !webhook_fresh(created_at, now) {
+        return Err(Response::error(
+            400,
+            "stale_event",
+            "the event is outside the replay window",
+        ));
+    }
+    let event = body.get("event").and_then(|c| c.as_str()).unwrap_or("");
+    if event != "paid" && !REVERSALS.contains(&event) {
+        return Err(Response::error(400, "bad_event", "unknown event"));
+    }
+    // each event once: the provider's retries and a replay of a signed body change nothing
+    let day = now.div_euclid(86_400);
+    let seen = svc
+        .db
+        .execute_many(&[
+            Stmt::new(WEBHOOK_EVENTS_TABLE, vec![]),
+            Stmt::new(
+                "insert or ignore into webhook_events(event_id, day) values(?, ?)",
+                args![event_id.clone(), day],
+            ),
+            Stmt::new(
+                "delete from webhook_events where day < ?",
+                args![day - WEBHOOK_IDS_KEPT_DAYS],
+            ),
+        ])
+        .await
+        .map_err(db_err)?;
+    if seen.get(1).map(|r| r.affected_rows) == Some(0) {
+        return Ok(Response::json(200, json!({"ok": true, "duplicate": true})));
+    }
+    let applied = record_event(svc, &body, now).await;
+    if applied.is_err() {
+        // not recorded: forget the id, so the provider's retry is taken
+        let forget = "delete from webhook_events where event_id = ?";
+        if let Err(e) = svc.db.execute(forget, args![event_id]).await {
+            crate::log_err(&format!("webhook: forgetting a failed event: {e}"));
+        }
+    }
+    applied
+}
+
+/// What a verified, fresh, first-seen provider event does.
+async fn record_event<H: HttpPost>(
+    svc: &Service<H>,
+    body: &serde_json::Value,
+    now: i64,
+) -> ApiResult {
     let checkout = body
         .get("checkout_id")
         .and_then(|c| c.as_str())
         .ok_or_else(|| Response::error(400, "bad_request", "checkout_id"))?;
+    let known = svc
+        .db
+        .query("select id from checkouts where id = ?", args![checkout])
+        .await
+        .map_err(db_err)?;
+    if known.is_empty() {
+        return Err(Response::error(404, "no_such_checkout", "unknown checkout"));
+    }
     let event = body.get("event").and_then(|c| c.as_str()).unwrap_or("");
     let amount = body
         .get("amount_cents")
@@ -429,9 +733,6 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         .get("mandate_ref")
         .and_then(|c| c.as_str())
         .map(String::from);
-    if event != "paid" && !REVERSALS.contains(&event) {
-        return Err(Response::error(400, "bad_event", "unknown event"));
-    }
     // the provider's references, kept on the checkout (the payment side only, D37)
     svc.db
         .execute(
@@ -462,7 +763,7 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
     let action = reversal_action(event, earlier);
     svc.db
         .execute_many(&[
-            Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![now, checkout, event, amount, provider_ref, action]),
+            Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![azlin_proto::time::day_start(now), checkout, event, amount, provider_ref, action]),
             Stmt::new("update checkouts set status = 'reversed' where id = ?", args![checkout]),
         ])
         .await
@@ -470,19 +771,22 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
     Ok(Response::json(200, json!({"ok": true})))
 }
 
-/// Redeems a voucher code: `Some((tier, months, value_cents))` and marks it redeemed, or `None`.
-pub async fn redeem_code<H: HttpPost>(
+/// A voucher not redeemed yet: its code hash (`None` for the dev test codes), tier, months and
+/// value.
+pub type Voucher = (Option<String>, Option<String>, i64, i64);
+
+/// Looks a voucher code up without redeeming it: `None` when it is unknown, redeemed or voided.
+pub async fn find_code<H: HttpPost>(
     svc: &Service<H>,
     code: &str,
-    _now: i64,
-) -> Result<Option<(Option<String>, i64, i64)>, Response> {
+) -> Result<Option<Voucher>, Response> {
     let normalized = code.trim().to_ascii_uppercase();
     if svc.config().dev {
         if normalized == voucher::TEST_ONE_MONTH {
-            return Ok(Some((None, 1, 0)));
+            return Ok(Some((None, None, 1, 0)));
         }
         if normalized == voucher::TEST_EUR10 {
-            return Ok(Some((None, 0, 1000)));
+            return Ok(Some((None, None, 0, 1000)));
         }
     }
     let Some(n) = voucher::normalize(code) else {
@@ -503,26 +807,80 @@ pub async fn redeem_code<H: HttpPost>(
     if row.bool("redeemed") || row.bool("voided") {
         return Ok(None);
     }
-    // No redemption time is recorded (D57).
-    let n_upd = svc
-        .db
-        .execute(
-            "update vouchers set redeemed = 1 where code_hash = ? and redeemed = 0",
-            args![h],
-        )
-        .await
-        .map_err(db_err)?;
-    if n_upd == 0 {
-        return Ok(None);
-    }
     Ok(Some((
+        Some(h),
         row.opt_str("tier"),
         row.opt_i64("months").unwrap_or(0),
         row.opt_i64("value_cents").unwrap_or(0),
     )))
 }
 
+/// Marks a voucher [`find_code`] found redeemed: `false` when another request was first. No
+/// redemption time is recorded (D57).
+pub async fn consume_code<H: HttpPost>(
+    svc: &Service<H>,
+    hash: Option<&str>,
+) -> Result<bool, Response> {
+    let Some(h) = hash else {
+        return Ok(true);
+    };
+    let sql =
+        "update vouchers set redeemed = 1 where code_hash = ? and redeemed = 0 and voided = 0";
+    let n = svc.db.execute(sql, args![h]).await.map_err(db_err)?;
+    Ok(n == 1)
+}
+
+/// Gives a consumed voucher back: what it paid for could not be applied.
+async fn give_back_code<H: HttpPost>(svc: &Service<H>, hash: Option<&str>) {
+    let Some(h) = hash else {
+        return;
+    };
+    let sql = "update vouchers set redeemed = 0 where code_hash = ?";
+    if let Err(e) = svc.db.execute(sql, args![h]).await {
+        log_err(&format!(
+            "voucher: not given back after a failed redemption: {e}"
+        ));
+    }
+}
+
+/// Redeems a voucher code: `Some((tier, months, value_cents))` and marks it redeemed, or `None`.
+pub async fn redeem_code<H: HttpPost>(
+    svc: &Service<H>,
+    code: &str,
+    _now: i64,
+) -> Result<Option<(Option<String>, i64, i64)>, Response> {
+    let Some((hash, tier, months, value_cents)) = find_code(svc, code).await? else {
+        return Ok(None);
+    };
+    if !consume_code(svc, hash.as_deref()).await? {
+        return Ok(None);
+    }
+    Ok(Some((tier, months, value_cents)))
+}
+
+/// The days a voucher adds on a tier of `cents_month`: its months, and its value pro rata
+/// (AZLINSEC17 F29). 0: worth less than a day there - refused, and not consumed.
+pub fn voucher_days(months: i64, value_cents: i64, cents_month: i64) -> i64 {
+    let worth = if value_cents > 0 && cents_month > 0 {
+        value_cents * 30 / cents_month
+    } else {
+        0
+    };
+    30 * months.max(0) + worth
+}
+
+fn voucher_invalid() -> Response {
+    Response::error(400, "voucher_invalid", "this voucher is not valid")
+}
+
+fn voucher_too_small() -> Response {
+    let why = "this voucher is worth less than a day of this tier; it was not redeemed";
+    Response::error(400, "voucher_too_small", why)
+}
+
 /// `POST /v1/vouchers/redeem {"code"}` (Bearer drive_token for an existing drive, or none for a new one).
+/// The voucher is redeemed only once what it pays for is known to apply (AZLINSEC17 F13, F29): the
+/// drive's token checked, its worth on the tier at least a day.
 pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
     let body = req.json();
     let code = body
@@ -533,64 +891,79 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
         .get("drive_id")
         .and_then(|c| c.as_str())
         .map(String::from);
-    let Some((tier, months, value_cents)) = redeem_code(svc, code, now).await? else {
-        return Err(Response::error(
-            400,
-            "voucher_invalid",
-            "this voucher is not valid",
-        ));
-    };
     match drive_id {
         Some(id) => {
             drives::authenticate(svc, &id, req, now).await?;
             let d = drives::load_drive(svc, &id).await?;
             let tier = tiers::find(&d.tier)
                 .ok_or_else(|| Response::error(500, "internal", "drive tier"))?;
-            let add_months = months
-                + if value_cents > 0 {
-                    value_cents / tier.cents_month
-                } else {
-                    0
-                };
-            let base = d.period_until.unwrap_or(now).max(now);
-            let until = base + add_months * 30 * 86_400;
-            svc.db
+            let found = find_code(svc, code).await?;
+            let (hash, _, months, value_cents) = found.ok_or_else(voucher_invalid)?;
+            let days = voucher_days(months, value_cents, tier.cents_month);
+            if days == 0 {
+                return Err(voucher_too_small());
+            }
+            if !consume_code(svc, hash.as_deref()).await? {
+                return Err(voucher_invalid());
+            }
+            // from a day's start (D37): a lapsed drive's new period says nothing finer than the day
+            let tomorrow = azlin_proto::time::day_start(now) + 86_400;
+            let base = d.period_until.unwrap_or(0).max(tomorrow);
+            let until = base + days * 86_400;
+            let set = svc
+                .db
                 .execute(
                     "update drives set period_until = ?, status = 'active' where id = ?",
                     args![until, id],
                 )
-                .await
-                .map_err(db_err)?;
-            svc.db
-                .execute(
-                    "update buckets set read_only = 0 where name = ?",
-                    args![d.bucket],
-                )
-                .await
-                .map_err(db_err)?;
+                .await;
+            if let Err(e) = set {
+                give_back_code(svc, hash.as_deref()).await;
+                return Err(db_err(e));
+            }
+            drives::change_bucket(svc, &d.bucket, |b| b.read_only = false).await?;
             Ok(Response::json(
                 200,
-                json!({"months_added": add_months, "period_until": azlin_proto::time::rfc3339(until)}),
+                json!({"months_added": days / 30, "days_added": days, "period_until": azlin_proto::time::rfc3339(until)}),
             ))
         }
         None => {
+            let found = find_code(svc, code).await?;
+            let (hash, tier, months, value_cents) = found.ok_or_else(voucher_invalid)?;
             let tier_id = tier
                 .or_else(|| body.get("tier").and_then(|t| t.as_str()).map(String::from))
                 .unwrap_or_else(|| "100GB".into());
             let t = tiers::find(&tier_id)
                 .ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
-            let add_months = months
-                + if value_cents > 0 {
-                    value_cents / t.cents_month
-                } else {
-                    0
-                };
-            let (drive, token) =
-                drives::create_drive(svc, &tier_id, false, add_months, None, now).await?;
-            Ok(Response::json(
-                201,
-                drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, now).await?,
-            ))
+            let days = voucher_days(months, value_cents, t.cents_month);
+            if days == 0 {
+                return Err(voucher_too_small());
+            }
+            if !consume_code(svc, hash.as_deref()).await? {
+                return Err(voucher_invalid());
+            }
+            // a drive of the pool, as for a paid checkout (D37): the voucher is anonymous, its
+            // redemption must not date the drive either
+            let (mut drive, token) = match pool::take(svc, t.id, now).await {
+                Ok(taken) => taken,
+                Err(e) => {
+                    give_back_code(svc, hash.as_deref()).await;
+                    return Err(e);
+                }
+            };
+            let until = drive.period_until.unwrap_or(0) + days * 86_400;
+            svc.db
+                .execute(
+                    "update drives set period_until = ? where id = ?",
+                    args![until, drive.id.clone()],
+                )
+                .await
+                .map_err(db_err)?;
+            drive.period_until = Some(until);
+            let first = pool::first_credentials_at(now);
+            let signup =
+                drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, first);
+            Ok(Response::json(201, signup.await?))
         }
     }
 }
@@ -598,6 +971,81 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{post, ready, service};
+
+    #[test]
+    fn a_checkout_under_a_stopped_mandate_is_declined_and_gets_no_drive() {
+        let (_, public) = claim::generate();
+        let checkout: crate::tests::Row = vec![
+            ("id", json!("ck_1")),
+            ("status", json!("pending")),
+            ("tier", json!("100GB")),
+            ("amount_cents", json!(99)),
+            ("mandate_ref", json!("MD1")),
+            ("claim_key", json!(azlin_proto::b64(&public))),
+        ];
+        let stopped: crate::tests::Row = vec![("stopped", json!(1))];
+        let (svc, seen) = crate::tests::scripted(vec![
+            ("from checkouts where id", vec![checkout]),
+            ("pe.action = ?", vec![stopped]),
+        ]);
+        let r = ready(approve(&svc, "ck_1", 1_791_255_600));
+        let seen = seen.lock().unwrap().clone();
+        assert!(r.is_err(), "{seen:#?}");
+        let sealed = seen.iter().any(|s| s.contains("signup_handoff"));
+        assert!(!sealed, "no drive is sealed for it: {seen:#?}");
+        let declined = seen.iter().any(|s| s.contains("status = 'declined'"));
+        assert!(declined, "{seen:#?}");
+    }
+
+    #[test]
+    fn an_issue_key_counts_only_against_the_hash_its_checkout_keeps() {
+        let (key, hash) = new_issue_key();
+        let (other, _) = new_issue_key();
+        assert!(key.len() >= 43, "256 bits: {key:?}");
+        assert_ne!(key, other);
+        assert!(!hash.contains(&key), "the hash is not the key");
+        assert!(issue_key_ok(Some(&hash), Some(&key)));
+        let theirs = issue_key_ok(Some(&hash), Some(&other));
+        assert!(!theirs, "another checkout's key");
+        assert!(!issue_key_ok(Some(&hash), None), "the checkout id alone");
+        let unkeyed = issue_key_ok(None, Some(&key));
+        assert!(!unkeyed, "a checkout approved without one");
+        assert!(!issue_key_ok(Some(&hash), Some("")));
+    }
+
+    #[test]
+    fn period_tokens_without_the_issue_key_from_the_sealed_signup_are_refused() {
+        let svc = service(false);
+        let body = json!({"checkout_id": "ck_1", "blinded": ["AAAA"]}).to_string();
+        let r = ready(svc.handle(post("/v1/tokens/issue", &body), 1_791_255_600));
+        let answer = String::from_utf8_lossy(&r.body);
+        assert_eq!(r.status, 400, "{answer}");
+        assert!(answer.contains("issue_key_required"), "{answer}");
+    }
+
+    #[test]
+    fn a_value_voucher_adds_its_worth_in_days_on_every_tier() {
+        for t in tiers::TIERS.iter() {
+            let days = voucher_days(0, 1000, t.cents_month);
+            assert!(days > 0, "{}: EUR 10 adds nothing", t.id);
+            let worth = days * t.cents_month;
+            assert!(worth <= 1000 * 30, "{}: more than it is worth", t.id);
+        }
+        assert_eq!(voucher_days(0, 1000, 1999), 15, "EUR 10 on 6 TB");
+        assert_eq!(voucher_days(0, 1000, 3499), 8, "EUR 10 on 12 TB");
+        assert_eq!(voucher_days(1, 0, 1999), 30, "a month voucher");
+        assert_eq!(voucher_days(0, 1, 3499), 0, "worth less than a day");
+    }
+
+    #[test]
+    fn a_voucher_for_a_drive_is_looked_at_only_with_that_drive_s_token() {
+        let svc = service(false);
+        let body = json!({"code": voucher::generate(), "drive_id": "d_x"}).to_string();
+        let r = ready(svc.handle(post("/v1/vouchers/redeem", &body), 1_791_255_600));
+        let why = String::from_utf8_lossy(&r.body);
+        assert_eq!(r.status, 401, "no drive token, voucher untouched: {why}");
+    }
 
     #[test]
     fn a_first_reversal_stays_open_and_a_repeat_on_the_mandate_stops_it() {
@@ -610,6 +1058,75 @@ mod tests {
         assert_eq!(reversal_action("refund", 3), Some(STOP_MANDATE));
         assert_eq!(reversal_action("paid", 5), None, "not a reversal");
         assert!(REVERSALS.contains(&"chargeback"));
+    }
+
+    #[test]
+    fn the_webhook_accepts_only_the_hmac_of_its_raw_body_under_the_secret() {
+        let secret = "whsec_test";
+        let body = br#"{"event":"chargeback","checkout_id":"ck_x","event_id":"EV1"}"#;
+        let sig = webhook_signature(secret, body);
+        assert_eq!(sig.len(), 64, "hex of 32 bytes: {sig:?}");
+        assert_eq!(
+            sig,
+            azlin_proto::hex(&azlin_proto::hmac_sha256(secret.as_bytes(), body))
+        );
+        assert!(webhook_signature_ok(Some(secret), body, Some(&sig)));
+        let prefixed = format!("sha256={sig}");
+        assert!(webhook_signature_ok(Some(secret), body, Some(&prefixed)));
+        let upper = sig.to_ascii_uppercase();
+        assert!(webhook_signature_ok(Some(secret), body, Some(&upper)));
+        assert!(!webhook_signature_ok(Some(secret), body, None), "no header");
+        assert!(!webhook_signature_ok(Some(secret), body, Some("")));
+        assert!(!webhook_signature_ok(Some(secret), body, Some("nothex")));
+        let short = &sig[..62];
+        assert!(!webhook_signature_ok(Some(secret), body, Some(short)));
+        let other = webhook_signature("another secret", body);
+        assert!(!webhook_signature_ok(Some(secret), body, Some(&other)));
+        let mut flipped = body.to_vec();
+        flipped[10] ^= 1;
+        assert!(
+            !webhook_signature_ok(Some(secret), &flipped, Some(&sig)),
+            "the raw body is signed, byte for byte"
+        );
+        let spaced = br#"{"event": "chargeback", "checkout_id": "ck_x", "event_id": "EV1"}"#;
+        assert!(
+            !webhook_signature_ok(Some(secret), spaced, Some(&sig)),
+            "the same JSON in other bytes is another body"
+        );
+        assert!(
+            !webhook_signature_ok(None, body, Some(&sig)),
+            "no secret configured: nothing is accepted"
+        );
+        let empty = webhook_signature("", body);
+        assert!(!webhook_signature_ok(Some(""), body, Some(&empty)));
+    }
+
+    #[test]
+    fn a_webhook_event_counts_only_with_its_signed_time_inside_the_window() {
+        let now = 1_791_255_600; // 2026-10-06T03:00:00Z
+        let at = |v: serde_json::Value| webhook_event_time(&json!({"created_at": v}));
+        assert_eq!(at(json!(now - 60)), Some(now - 60));
+        assert_eq!(at(json!("2026-10-06T03:00:00.000Z")), Some(now));
+        assert_eq!(at(json!(true)), None);
+        assert_eq!(webhook_event_time(&json!({"event": "paid"})), None);
+        assert!(webhook_fresh(now, now));
+        assert!(
+            webhook_fresh(now - WEBHOOK_MAX_AGE_SECS, now),
+            "a late retry"
+        );
+        assert!(
+            !webhook_fresh(now - WEBHOOK_MAX_AGE_SECS - 1, now),
+            "a replay"
+        );
+        assert!(webhook_fresh(now + WEBHOOK_MAX_SKEW_SECS, now));
+        assert!(
+            !webhook_fresh(now + WEBHOOK_MAX_SKEW_SECS + 1, now),
+            "from the future"
+        );
+        assert!(
+            WEBHOOK_IDS_KEPT_DAYS * 86_400 > WEBHOOK_MAX_AGE_SECS,
+            "an id is kept for as long as its event can be replayed"
+        );
     }
 
     #[test]

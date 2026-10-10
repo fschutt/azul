@@ -1110,10 +1110,7 @@ pub enum DevCmd {
     },
     /// One node of the running environment: `stop` (SIGTERM; a VM loses power), `kill` (SIGKILL),
     /// `start` (with the arguments `up` gave it), `restart`.
-    Node {
-        action: String,
-        name: String,
-    },
+    Node { action: String, name: String },
     /// What a client needs: the token server, the S3 endpoint and each node, the relay, the
     /// control URL, the test drives (their secrets with --show-secrets).
     Keys {

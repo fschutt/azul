@@ -750,13 +750,16 @@ async fn d37_timing(s: &mut Suite, dev: &DevView) {
         .unwrap_or("")
         .to_string();
     let ahead = listed.contains(&bucket);
-    s.run("the paid drive was provisioned before its checkout existed", || async {
-        if ahead {
-            Ok(format!("{bucket} was in the pool"))
-        } else {
-            Err(format!("{bucket} is new ({} buckets before)", listed.len()))
-        }
-    })
+    s.run(
+        "the paid drive was provisioned before its checkout existed",
+        || async {
+            if ahead {
+                Ok(format!("{bucket} was in the pool"))
+            } else {
+                Err(format!("{bucket} is new ({} buckets before)", listed.len()))
+            }
+        },
+    )
     .await;
     check_json(
         s,
@@ -800,13 +803,16 @@ async fn d37_timing(s: &mut Suite, dev: &DevView) {
     let expires = signup["credentials"]["expires_at"]
         .as_str()
         .and_then(azlin_proto::time::parse_iso);
-    s.run("the paid drive's first credentials start at a 6-hour slot", || async {
-        let lifetime = azlin_proto::creds::TEMP_LIFETIME_SECS;
-        match expires {
-            Some(e) if (e - lifetime) % (6 * 3600) == 0 => Ok(format!("expires {e}")),
-            other => Err(format!("expires_at {other:?}")),
-        }
-    })
+    s.run(
+        "the paid drive's first credentials start at a 6-hour slot",
+        || async {
+            let lifetime = azlin_proto::creds::TEMP_LIFETIME_SECS;
+            match expires {
+                Some(e) if (e - lifetime) % (6 * 3600) == 0 => Ok(format!("expires {e}")),
+                other => Err(format!("expires_at {other:?}")),
+            }
+        },
+    )
     .await;
 }
 
@@ -874,12 +880,17 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
         let status = refresh.map(|r| r.status().as_u16()).unwrap_or(0);
         got.push((planted.map_err(|e| e.to_string()), status));
     }
-    s.run("a token family a Turso writer planted gets no credentials", || async {
-        match got.as_slice() {
-            [(Ok(_), 503), (Ok(_), 401)] => Ok("503 without a MAC, 401 with a made-up one".into()),
-            other => Err(format!("plant and refresh: {other:?}")),
-        }
-    })
+    s.run(
+        "a token family a Turso writer planted gets no credentials",
+        || async {
+            match got.as_slice() {
+                [(Ok(_), 503), (Ok(_), 401)] => {
+                    Ok("503 without a MAC, 401 with a made-up one".into())
+                }
+                other => Err(format!("plant and refresh: {other:?}")),
+            }
+        },
+    )
     .await;
     // a bucket row changed without a signature: the nodes refuse the bucket
     let before = put_status(&http, &signup, "forged/before").await;
@@ -890,13 +901,16 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
         .await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     let after = put_status(&http, &signup, "forged/after").await;
-    s.run("a bucket row changed without a signature counts on no node", || async {
-        changed.map_err(|e| e.to_string())?;
-        match (before, after) {
-            (200, a) if a != 200 => Ok(format!("200, then {a}")),
-            (b, a) => Err(format!("before {b}, after {a}")),
-        }
-    })
+    s.run(
+        "a bucket row changed without a signature counts on no node",
+        || async {
+            changed.map_err(|e| e.to_string())?;
+            match (before, after) {
+                (200, a) if a != 200 => Ok(format!("200, then {a}")),
+                (b, a) => Err(format!("before {b}, after {a}")),
+            }
+        },
+    )
     .await;
     // the operator signs the row again (azctl): it counts again
     let resigned = ctl.bucket_change(&bucket, |_| {}).await;
@@ -918,13 +932,18 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
     let deleted = ctl.client.execute(delete, azlin_proto::args![id]).await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     let undone = put_status(&http, &signup, "forged/undone").await;
-    s.run("a signed revocation a Turso writer deleted stays in force", || async {
-        deleted.map_err(|e| e.to_string())?;
-        match (code, revoked, undone) {
-            (0, 403, 403) => Ok("403, and 403 after the delete".into()),
-            (c, r, u) => Err(format!("revoke exit {c} ({out}), then {r}, after the delete {u}")),
-        }
-    })
+    s.run(
+        "a signed revocation a Turso writer deleted stays in force",
+        || async {
+            deleted.map_err(|e| e.to_string())?;
+            match (code, revoked, undone) {
+                (0, 403, 403) => Ok("403, and 403 after the delete".into()),
+                (c, r, u) => Err(format!(
+                    "revoke exit {c} ({out}), then {r}, after the delete {u}"
+                )),
+            }
+        },
+    )
     .await;
 }
 
@@ -951,12 +970,15 @@ async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
     })
     .await;
     let wrong = webhook_post(&http, &base, &forged, Some("not the webhook secret")).await;
-    s.run("a webhook signed with another secret is refused with 401", || async {
-        match wrong? {
-            (401, v) => Ok(format!("401 {}", v["error"])),
-            (st, v) => Err(format!("{st} {v}")),
-        }
-    })
+    s.run(
+        "a webhook signed with another secret is refused with 401",
+        || async {
+            match wrong? {
+                (401, v) => Ok(format!("401 {}", v["error"])),
+                (st, v) => Err(format!("{st} {v}")),
+            }
+        },
+    )
     .await;
     check_json(
         s,
@@ -976,12 +998,15 @@ async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
     let event = provider_event("sepa_return", &id, None);
     let first = webhook_post(&http, &base, &event, secret.as_deref()).await;
     let again = webhook_post(&http, &base, &event, secret.as_deref()).await;
-    s.run("a signed webhook is taken, its replay changes nothing", || async {
-        match (first?, again?) {
-            ((200, _), (200, v)) if v["duplicate"] == true => Ok("taken once".into()),
-            (a, b) => Err(format!("first {a:?}, again {b:?}")),
-        }
-    })
+    s.run(
+        "a signed webhook is taken, its replay changes nothing",
+        || async {
+            match (first?, again?) {
+                ((200, _), (200, v)) if v["duplicate"] == true => Ok("taken once".into()),
+                (a, b) => Err(format!("first {a:?}, again {b:?}")),
+            }
+        },
+    )
     .await;
     check_json(
         s,
@@ -1000,12 +1025,15 @@ async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
     let mut stale = provider_event("refund", &id, None);
     stale["created_at"] = json!(azinit::util::now() - 8 * 86_400);
     let old = webhook_post(&http, &base, &stale, secret.as_deref()).await;
-    s.run("a signed webhook from outside the replay window is refused", || async {
-        match old? {
-            (400, v) if v["error"] == "stale_event" => Ok("400 stale_event".into()),
-            (st, v) => Err(format!("{st} {v}")),
-        }
-    })
+    s.run(
+        "a signed webhook from outside the replay window is refused",
+        || async {
+            match old? {
+                (400, v) if v["error"] == "stale_event" => Ok("400 stale_event".into()),
+                (st, v) => Err(format!("{st} {v}")),
+            }
+        },
+    )
     .await;
 }
 

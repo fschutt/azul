@@ -49,7 +49,9 @@ async fn check_with(
     let (code, v, raw) = azctl_json(args, vars);
     let verdict = if v.is_null() {
         let shown: String = raw.chars().take(400).collect();
-        Err(format!("exit {code}: stdout is not one JSON document: {shown}"))
+        Err(format!(
+            "exit {code}: stdout is not one JSON document: {shown}"
+        ))
     } else if v["contract"] != 1 {
         Err(format!("contract {} in {v}", v["contract"]))
     } else if code != want {
@@ -211,7 +213,13 @@ pub async fn run(s: &mut Suite, dev: &DevView) {
 
     // a test drive: created, used through its key, listed masked and revealed, deleted
     let create = [
-        "dev", "drive", "create", "--tier", "100GB", "--name", "cli test drive",
+        "dev",
+        "drive",
+        "create",
+        "--tier",
+        "100GB",
+        "--name",
+        "cli test drive",
     ];
     let created = check(s, "dev drive create", &create, 0, |v| {
         done(v)?;
@@ -226,12 +234,16 @@ pub async fn run(s: &mut Suite, dev: &DevView) {
         .as_str()
         .unwrap_or("d_none")
         .to_string();
-    check(s, "dev keys lists it masked", &keys, 0, |v| {
-        match drive_of(v, &id) {
+    check(
+        s,
+        "dev keys lists it masked",
+        &keys,
+        0,
+        |v| match drive_of(v, &id) {
             Some(d) if d["secret_access_key"] == MASK => Ok("masked".into()),
             other => Err(format!("{id}: {other:?}")),
-        }
-    })
+        },
+    )
     .await;
     let reveal = ["dev", "keys", "--show-secrets"];
     let revealed = check(s, "dev keys --show-secrets", &reveal, 0, |v| {
@@ -244,9 +256,10 @@ pub async fn run(s: &mut Suite, dev: &DevView) {
     .await;
     let drive = drive_of(&revealed, &id).cloned().unwrap_or(Value::Null);
     let works = key_works(&drive).await;
-    s.run("a test drive's S3 key works through the endpoint", || async {
-        works
-    })
+    s.run(
+        "a test drive's S3 key works through the endpoint",
+        || async { works },
+    )
     .await;
     let delete = ["dev", "drive", "delete", id.as_str()];
     check(s, "dev drive delete asks first", &delete, 1, |v| {
@@ -266,12 +279,16 @@ pub async fn run(s: &mut Suite, dev: &DevView) {
         done(v).map(|()| format!("deleted {id}"))
     })
     .await;
-    check(s, "dev keys no longer lists it", &keys, 0, |v| {
-        match drive_of(v, &id) {
+    check(
+        s,
+        "dev keys no longer lists it",
+        &keys,
+        0,
+        |v| match drive_of(v, &id) {
             None => Ok("gone".into()),
             Some(d) => Err(format!("still listed: {d}")),
-        }
-    })
+        },
+    )
     .await;
 
     // the shared Azlin config: a throwaway file, never the user's own
@@ -351,7 +368,12 @@ pub async fn run(s: &mut Suite, dev: &DevView) {
     let (code, v, raw) = azctl_json(&open, &[]);
     s.run("dev open-azdrive --dry-run", || async {
         if code == 0 && v["dry_run"] == true {
-            Ok(v["steps"][0].as_str().unwrap_or("").chars().take(120).collect())
+            Ok(v["steps"][0]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(120)
+                .collect())
         } else if code == 1 && v["error"]["kind"] == "not_found" {
             Ok(format!("no azul build here: {}", v["error"]["message"]))
         } else {

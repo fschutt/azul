@@ -226,7 +226,8 @@ pub fn up_plan(
     ));
     a.steps.push(format!(
         "block b1 ({k}+{m}) with nodes n1 to n{n}: S3 on 127.0.0.1:9001-{}, admin on 9101-{}",
-        9000 + n, 9100 + n
+        9000 + n,
+        9100 + n
     ));
     a.steps
         .push("the test buckets d-devtest and d-devcanary, the ops and release buckets".into());
@@ -460,9 +461,8 @@ pub fn drive_create_plan(token_url: &str, tier: &str, name: &str, dry_run: bool)
     a.steps.push(format!(
         "POST {token_url}/v1/drives: the development sign-up, no payment"
     ));
-    a.steps.push(
-        "a long-lived S3 key for its bucket (read-write, 365 days): S3 tools take it".into(),
-    );
+    a.steps
+        .push("a long-lived S3 key for its bucket (read-write, 365 days): S3 tools take it".into());
     a.steps.push(format!(
         "keep the drive in {}: dev keys lists it",
         drives_path().display()
@@ -512,8 +512,8 @@ pub async fn drive_create(
         ));
     }
     let now = azinit::util::now();
-    let mut drive = drive_from_signup(&body, tier, now)
-        .map_err(|why| out::err(out::FAILED, why))?;
+    let mut drive =
+        drive_from_signup(&body, tier, now).map_err(|why| out::err(out::FAILED, why))?;
     say!("drive {}: bucket {}", drive.id, drive.bucket);
     let ctl = dev::dev_ctl(&d);
     let bucket = ctl
@@ -948,12 +948,7 @@ pub fn apps_config() -> AppsConfig {
     let path = config_path_now();
     let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
     let backup = path.as_ref().is_some_and(|p| backup_path(p).exists());
-    apps_config_of(
-        path.as_deref(),
-        text.as_deref(),
-        backup,
-        &local_token_url(),
-    )
+    apps_config_of(path.as_deref(), text.as_deref(), backup, &local_token_url())
 }
 
 fn local_token_url() -> String {

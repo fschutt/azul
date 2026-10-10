@@ -220,8 +220,7 @@ fn a_drive_from_the_development_sign_up_has_its_id_bucket_endpoint_region_and_dr
     assert_eq!(d.id, "d_7f3a");
     assert_eq!(d.name, "Test drive");
     assert_eq!(
-        d.tier,
-        "100GB",
+        d.tier, "100GB",
         "the token server's tier wins over the one asked for"
     );
     assert_eq!(d.bucket, "d-7f3a");
