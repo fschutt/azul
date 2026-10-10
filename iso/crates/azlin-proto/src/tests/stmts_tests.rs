@@ -141,3 +141,32 @@ fn a_payment_event_without_money_is_the_one_both_writers_wrote() {
         row(&token)
     );
 }
+
+#[test]
+fn a_long_lived_key_row_is_the_one_ctl_and_the_token_server_wrote() {
+    use crate::master::AccessKeyFields;
+    let f = AccessKeyFields {
+        id: "AKLL1",
+        bucket: "d-x",
+        perms: "rw",
+        created_at: 10,
+        expires_at: 20,
+        secret_sealed: "c2VhbGVk",
+    };
+    // azctl/src/ctl/control.rs (key create) and azlin-token/src/drives.rs (a drive's own key)
+    let ctl = Stmt::new(
+        "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,?,?,?,?)",
+        args!["AKLL1", "d-x", "c2VhbGVk", "rw", 10i64, 20i64, Some("sig1")],
+    );
+    assert_eq!(row(&stmts::access_key(&f, Some("sig1"))), row(&ctl));
+    let token = Stmt::new(
+        "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,'rw',?,?,?)",
+        args!["AKLL1", "d-x", "c2VhbGVk", 10i64, 20i64, "sig1"],
+    );
+    assert_eq!(row(&stmts::access_key(&f, Some("sig1"))), row(&token));
+    let unsigned = Stmt::new(
+        "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,?,?,?,?)",
+        args!["AKLL1", "d-x", "c2VhbGVk", "rw", 10i64, 20i64, None::<String>],
+    );
+    assert_eq!(row(&stmts::access_key(&f, None)), row(&unsigned));
+}
