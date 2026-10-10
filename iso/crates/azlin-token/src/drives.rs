@@ -1325,7 +1325,8 @@ pub async fn restore<H: HttpPost>(
         let why = format!("prefix: at most {RESTORE_PREFIX_MAX} bytes");
         return Err(Response::error(400, "bad_request", why));
     }
-    if as_of > now {
+    // five minutes for the client's clock (the conformance suite restores "as of now")
+    if as_of > now + 300 {
         let why = "as_of is in the future: a restore goes back to a moment that has been";
         return Err(Response::error(400, "bad_request", why));
     }
