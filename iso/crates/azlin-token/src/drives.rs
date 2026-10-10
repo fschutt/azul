@@ -1668,6 +1668,45 @@ mod tests {
     }
 
     #[test]
+    fn every_ready_node_names_its_iroh_address_next_to_its_iroh_id() {
+        let (n1, n2) = (node_of(1, "203.0.113.10"), node_of(2, "203.0.113.11"));
+        let mut n3 = node_of(3, "203.0.113.12");
+        n3.ipv4 = None;
+        let (list, _) = list(vec![
+            (
+                "from nodes where block_id",
+                vec![
+                    node_row(&n1, false),
+                    node_row(&n2, false),
+                    node_row(&n3, false),
+                ],
+            ),
+            (
+                "from node_status",
+                vec![
+                    status_row(1, true),
+                    status_row(2, false),
+                    status_row(3, true),
+                ],
+            ),
+        ]);
+        let by_name = |name: &str| {
+            list.iter()
+                .find(|n| n["name"] == name)
+                .cloned()
+                .unwrap_or_else(|| panic!("{name} in {list:?}"))
+        };
+        assert_eq!(
+            by_name("n1")["iroh_addrs"],
+            json!(["203.0.113.10:7001"]),
+            "the node's public IPv4 and the fleet's iroh port"
+        );
+        assert!(by_name("n1")["iroh_id"].is_string());
+        assert_eq!(by_name("n2")["iroh_addrs"], json!([]), "not ready: none");
+        assert_eq!(by_name("n3")["iroh_addrs"], json!([]), "no IPv4: none");
+    }
+
+    #[test]
     fn a_failover_domain_no_master_signed_sends_no_client_anywhere_once_generations_exist() {
         let (n1, n2) = (node_of(1, "203.0.113.10"), node_of(2, "203.0.113.11"));
         let gens: Row = vec![("gen", json!(0))];

@@ -90,9 +90,22 @@ pub struct Iroh {
     /// `n0` (the default) or `none`: no publishing to or resolving from n0's DNS.
     #[serde(default)]
     pub address_lookup: Option<String>,
+    /// The endpoint's UDP port on IPv4 ([`Iroh::udp_port`]: none = [`DEFAULT_IROH_PORT`], `0` = a
+    /// random one): fixed, so the firewall opens it and the refresh names `<ipv4>:<port>`.
+    #[serde(default)]
+    pub port: Option<u16>,
 }
 
+/// The iroh UDP port of every node (`firewall sync` opens it, the token server names it in
+/// `iroh_addrs`): fleet-wide, a fleet that moves it sets node.toml and both of those.
+pub const DEFAULT_IROH_PORT: u16 = 7001;
+
 impl Iroh {
+    /// The UDP port to bind on IPv4: node.toml's, else [`DEFAULT_IROH_PORT`]; 0 = random.
+    pub fn udp_port(&self) -> u16 {
+        0
+    }
+
     /// Whether the node announces itself to n0's DNS (`address_lookup` unset or `n0`).
     pub fn n0_lookup(&self) -> bool {
         !matches!(self.address_lookup.as_deref(), Some("none"))
@@ -267,6 +280,7 @@ mod tests {
             iroh: Iroh {
                 relays: vec!["http://10.0.2.2:3340".into()],
                 address_lookup: Some("none".into()),
+                port: Some(0),
             },
             tls: Tls::default(),
         };
@@ -393,6 +407,26 @@ mod tests {
         let mut defaults = DEFAULT_NTP.map(String::from).to_vec();
         defaults.extend(FALLBACK_NTP.map(String::from));
         assert_eq!(ntp_servers(&[]), defaults);
+    }
+
+    #[test]
+    fn the_iroh_port_is_fixed_by_default_so_the_firewall_and_the_refresh_can_name_it() {
+        assert_eq!(Iroh::default().udp_port(), DEFAULT_IROH_PORT);
+        assert_eq!(DEFAULT_IROH_PORT, 7001);
+        let random = Iroh {
+            port: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(
+            random.udp_port(),
+            0,
+            "0: a random port (several nodes on one host)"
+        );
+        let other = Iroh {
+            port: Some(7101),
+            ..Default::default()
+        };
+        assert_eq!(other.udp_port(), 7101);
     }
 
     #[test]

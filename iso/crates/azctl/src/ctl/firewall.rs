@@ -36,6 +36,16 @@ pub struct Inputs {
     pub admin_from: Vec<String>,
     /// The first-boot plain-HTTP port, while the block has no certificate.
     pub plain_port: Option<u16>,
+    /// S3 over iroh: the node's fixed UDP port (node.toml `[iroh] port`), open to everyone.
+    pub iroh_port: Option<u16>,
+}
+
+/// `peers` as at most `budget` IPv4 ranges (CIDR) that hold every one of them: a /32 each when
+/// they fit, else the two closest merged into their common prefix, again, until they fit. None
+/// when `budget` is 0 and there are peers, or a peer is no IPv4 address.
+pub fn cover(peers: &[String], budget: usize) -> Option<Vec<String>> {
+    let _ = budget;
+    Some(peers.iter().map(|p| cidr(p)).collect())
 }
 
 /// One input rule (Robot's fields; an empty field matches anything).
@@ -255,6 +265,7 @@ pub async fn sync(
                 peers: ips.iter().filter(|p| **p != ip).cloned().collect(),
                 admin_from: admin_from.clone(),
                 plain_port,
+                iroh_port: Some(azlin_proto::node_toml::DEFAULT_IROH_PORT),
             };
             let number = robot
                 .iter()
@@ -288,6 +299,7 @@ pub async fn sync(
                 peers: ips.clone(),
                 admin_from: admin_from.clone(),
                 plain_port,
+                iroh_port: Some(azlin_proto::node_toml::DEFAULT_IROH_PORT),
             };
             let name = format!("azlin-{env}-{}", b.name);
             a.steps
@@ -374,6 +386,7 @@ mod tests {
             peers: vec!["203.0.113.11".into(), "203.0.113.12".into()],
             admin_from: vec!["198.51.100.7/32".into()],
             plain_port: None,
+            iroh_port: Some(7001),
         }
     }
 
@@ -384,8 +397,18 @@ mod tests {
             .collect()
     }
 
+    /// Whether `ip` is inside `cidr` (IPv4).
+    fn holds(cidr: &str, ip: &str) -> bool {
+        let (net, len) = cidr.split_once('/').unwrap();
+        let len: u32 = len.parse().unwrap();
+        let net: u32 = net.parse::<std::net::Ipv4Addr>().unwrap().into();
+        let ip: u32 = ip.parse::<std::net::Ipv4Addr>().unwrap().into();
+        let mask = if len == 0 { 0 } else { u32::MAX << (32 - len) };
+        net & mask == ip & mask
+    }
+
     #[test]
-    fn https_is_open_7000_only_to_the_peers_and_9100_and_22_only_to_the_operator() {
+    fn https_and_iroh_are_open_7000_only_to_the_peers_and_22_to_9100_only_to_the_operator() {
         let rules = robot_rules(&inputs()).unwrap();
         let https = find(&rules, "443");
         assert_eq!(https.len(), 1);
@@ -393,6 +416,9 @@ mod tests {
             (https[0].protocol.as_str(), &https[0].src_ip),
             ("tcp", &None)
         );
+        let iroh = find(&rules, "7001");
+        assert_eq!(iroh.len(), 1, "{rules:#?}");
+        assert_eq!((iroh[0].protocol.as_str(), &iroh[0].src_ip), ("udp", &None));
         let cluster: Vec<_> = find(&rules, "7000")
             .iter()
             .map(|r| r.src_ip.clone())
@@ -402,22 +428,26 @@ mod tests {
             vec![
                 Some("203.0.113.11/32".into()),
                 Some("203.0.113.12/32".into())
-            ]
+            ],
+            "the trial block keeps a rule per peer"
         );
-        for port in ["9100", "22"] {
-            let from: Vec<_> = find(&rules, port)
-                .iter()
-                .map(|r| r.src_ip.clone())
-                .collect();
-            assert_eq!(from, vec![Some("198.51.100.7/32".into())], "port {port}");
-        }
+        let admin: Vec<_> = find(&rules, "22-9100")
+            .iter()
+            .map(|r| (r.protocol.clone(), r.src_ip.clone()))
+            .collect();
+        assert_eq!(
+            admin,
+            vec![("tcp".to_string(), Some("198.51.100.7/32".into()))],
+            "the admin port and the rescue ssh in one range rule per operator address"
+        );
         assert!(
             find(&rules, "9000").is_empty(),
             "no plain port with a certificate"
         );
-        assert!(rules
-            .iter()
-            .all(|r| r.src_ip.is_some() || r.dst_port.as_deref() != Some("7000")));
+        assert!(
+            rules.iter().any(|r| r.protocol == "icmp"),
+            "path MTU discovery"
+        );
     }
 
     #[test]
@@ -428,18 +458,80 @@ mod tests {
             .find(|r| r.tcp_flags.as_deref() == Some("ack"))
             .expect("established TCP");
         assert_eq!(ack.dst_port.as_deref(), Some("32768-65535"));
-        let dns = rules
+        let udp: Vec<_> = rules
             .iter()
-            .find(|r| r.protocol == "udp" && r.src_port.as_deref() == Some("53"))
-            .expect("DNS replies");
-        assert_eq!(dns.dst_port.as_deref(), Some("32768-65535"));
-        assert!(
-            rules
-                .iter()
-                .any(|r| r.protocol == "udp" && r.src_port.as_deref() == Some("123")),
-            "NTP replies"
+            .filter(|r| r.protocol == "udp" && r.dst_port.as_deref() == Some("32768-65535"))
+            .collect();
+        assert_eq!(
+            udp.len(),
+            1,
+            "DNS and NTP replies in one rule (their sockets use ephemeral ports): {rules:#?}"
         );
+        assert_eq!(udp[0].src_port, None);
         assert!(rules.len() <= ROBOT_MAX_INPUT_RULES);
+    }
+
+    #[test]
+    fn a_six_node_block_fits_robots_ten_rules_with_iroh_open_and_every_peer_covered() {
+        let peers: Vec<String> = [
+            "203.0.113.11",
+            "203.0.113.12",
+            "203.0.113.40",
+            "198.51.100.20",
+            "192.0.2.9",
+        ]
+        .map(String::from)
+        .to_vec();
+        for plain in [None, Some(9000)] {
+            let i = Inputs {
+                peers: peers.clone(),
+                plain_port: plain,
+                ..inputs()
+            };
+            let rules = robot_rules(&i).unwrap();
+            assert!(rules.len() <= ROBOT_MAX_INPUT_RULES, "{rules:#?}");
+            assert_eq!(find(&rules, "7001").len(), 1);
+            assert!(rules.iter().any(|r| r.protocol == "icmp"));
+            let cluster: Vec<String> = find(&rules, "7000")
+                .iter()
+                .filter_map(|r| r.src_ip.clone())
+                .collect();
+            for p in &peers {
+                assert!(
+                    cluster.iter().any(|c| holds(c, p)),
+                    "{p} not covered by {cluster:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn peers_that_do_not_fit_share_the_narrowest_covering_ranges() {
+        let peers: Vec<String> = ["203.0.113.11", "203.0.113.12", "198.51.100.20"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            cover(&peers, 3),
+            Some(vec![
+                "203.0.113.11/32".to_string(),
+                "203.0.113.12/32".to_string(),
+                "198.51.100.20/32".to_string()
+            ]),
+            "a /32 each when they fit"
+        );
+        let two = cover(&peers, 2).unwrap();
+        assert_eq!(two.len(), 2, "{two:?}");
+        assert!(
+            two.contains(&"203.0.113.8/29".to_string()),
+            "the two closest merged into their common prefix: {two:?}"
+        );
+        assert!(two.contains(&"198.51.100.20/32".to_string()), "{two:?}");
+        let one = cover(&peers, 1).unwrap();
+        assert_eq!(one.len(), 1);
+        assert!(peers.iter().all(|p| holds(&one[0], p)), "{one:?}");
+        assert_eq!(cover(&peers, 0), None);
+        assert_eq!(cover(&[], 0), Some(vec![]));
+        assert_eq!(cover(&["not an ip".to_string()], 1), None);
     }
 
     #[test]
@@ -458,8 +550,9 @@ mod tests {
     fn more_rules_than_robot_takes_are_refused_with_the_reason() {
         let i = Inputs {
             peers: (11..16).map(|n| format!("203.0.113.{n}")).collect(),
-            admin_from: vec!["198.51.100.7/32".into(), "198.51.100.8/32".into()],
+            admin_from: (1..7).map(|n| format!("198.51.100.{n}/32")).collect(),
             plain_port: Some(9000),
+            iroh_port: Some(7001),
         };
         let err = robot_rules(&i).unwrap_err();
         assert!(err.contains("10"), "{err}");
@@ -511,6 +604,13 @@ mod tests {
             vec![serde_json::json!(["203.0.113.11/32", "203.0.113.12/32"])]
         );
         assert_eq!(port("9100"), vec![serde_json::json!(["198.51.100.7/32"])]);
+        let iroh: Vec<&Value> = rules.iter().filter(|r| r["port"] == "7001").collect();
+        assert_eq!(iroh.len(), 1, "{rules:#?}");
+        assert_eq!(iroh[0]["protocol"], "udp");
+        assert_eq!(
+            iroh[0]["source_ips"],
+            serde_json::json!(["0.0.0.0/0", "::/0"])
+        );
         assert!(rules.iter().all(|r| r["direction"] == "in"));
         assert!(rules.iter().all(|r| r["port"] != "32768-65535"), "stateful");
     }
