@@ -64,7 +64,12 @@ subtle = { workspace = true }
 getrandom = { workspace = true }
 mimalloc = { workspace = true }
 toml = { workspace = true }
+# Only the few kernel calls rustix has no wrapper for (util/sys_raw.rs): sigaction, SO_BINDTODEVICE,
+# kexec_file_load, execv
 libc = { workspace = true }
+# The kernel calls of init and s3d. On Linux it makes the system calls itself (its linux_raw
+# backend), so they do not go through libc's C bindings. Already in the lock through tempfile.
+rustix = { version = "=1.1.5", features = ["event", "fs", "mount", "net", "pipe", "process", "system", "termios", "thread", "time"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 postcard = { workspace = true }

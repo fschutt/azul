@@ -442,6 +442,7 @@ dependencies = [
  "reqwest 0.12.28",
  "roxmltree",
  "rusqlite",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "s3s",
