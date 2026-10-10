@@ -469,6 +469,10 @@ pub struct Service<H: HttpPost> {
     pub platform: Option<upkeep::TursoPlatform>,
 }
 
+/// The most client addresses the in-memory rate limit remembers (RCONTROL17 RC10); past it the
+/// oldest windows are dropped first.
+pub const RATE_MAP_MAX: usize = 10_000;
+
 /// How often [`Service::tick`] runs the [`upkeep`] (the Worker's cron fires every 5 minutes).
 pub const UPKEEP_EVERY_SECS: i64 = 3600;
 
