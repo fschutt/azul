@@ -397,7 +397,10 @@ impl Ctl {
         let marker = secret_name(&self.env, ROWS_ADOPTED);
         let dev = super::dev::is_dev(&self.env);
         let forced = std::env::var("AZLIN_ADOPT_ROWS").is_ok_and(|v| v == "1");
-        (first || dev || forced || keychain::get(&marker).is_none(), dev)
+        (
+            first || dev || forced || keychain::get(&marker).is_none(),
+            dev,
+        )
     }
 
     /// Generations (§4.9): the first `ctl` with them publishes `master` as the root - the current

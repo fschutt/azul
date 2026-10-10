@@ -1457,15 +1457,18 @@ async fn keys_and_tokens(s: &mut Suite, dev: &DevView) {
     let after = ctl.client.query(sql, this.clone()).await;
     let gone = "delete from access_keys where id = ?";
     let _ = ctl.client.execute(gone, this).await;
-    s.run("the rotation leaves a planted long-lived key unsigned for the nodes", || async {
-        planted_ok?;
-        let rows = after.map_err(|e| e.to_string())?;
-        let sig = rows.first().map(|r| r.str("sig")).unwrap_or_default();
-        match sig.as_str() {
-            "forged" => Ok(format!("{planted}: still the made-up signature")),
-            other => Err(format!("{planted} was signed by the rotation: {other}")),
-        }
-    })
+    s.run(
+        "the rotation leaves a planted long-lived key unsigned for the nodes",
+        || async {
+            planted_ok?;
+            let rows = after.map_err(|e| e.to_string())?;
+            let sig = rows.first().map(|r| r.str("sig")).unwrap_or_default();
+            match sig.as_str() {
+                "forged" => Ok(format!("{planted}: still the made-up signature")),
+                other => Err(format!("{planted} was signed by the rotation: {other}")),
+            }
+        },
+    )
     .await;
     check_json(
         s,
