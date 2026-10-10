@@ -22,27 +22,49 @@ const SMART_RETURN_STATUS: u8 = 0xDA;
 /// these types. [`ata_smart`] fills in the request and reads back `host_status`.
 #[repr(C)]
 struct SgIoHdr {
+    /// Always `'S'`.
     interface_id: libc::c_int,
+    /// `SG_DXFER_FROM_DEV` when data comes back, else none (-1).
     dxfer_direction: libc::c_int,
+    /// The command's length (16).
     cmd_len: u8,
+    /// The sense buffer's size.
     mx_sb_len: u8,
+    /// 0: `dxferp` is one buffer, not a list.
     iovec_count: u16,
+    /// The data buffer's size.
     dxfer_len: u32,
+    /// The data buffer.
     dxferp: *mut libc::c_void,
+    /// The command.
     cmdp: *mut u8,
+    /// The sense buffer.
     sbp: *mut u8,
+    /// In milliseconds.
     timeout: u32,
+    /// Unused here (0).
     flags: u32,
+    /// Unused here (0).
     pack_id: libc::c_int,
+    /// Unused here.
     usr_ptr: *mut libc::c_void,
+    /// The SCSI status (out).
     status: u8,
+    /// Out, unused here.
     masked_status: u8,
+    /// Out, unused here.
     msg_status: u8,
+    /// How much sense data the kernel wrote (out).
     sb_len_wr: u8,
+    /// Non-zero when the host adapter failed the command (out).
     host_status: u16,
+    /// Out, unused here.
     driver_status: u16,
+    /// Out, unused here.
     resid: libc::c_int,
+    /// Out, unused here.
     duration: u32,
+    /// Out, unused here.
     info: u32,
 }
 

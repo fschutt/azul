@@ -160,7 +160,9 @@ pub fn jitter(random: [u8; 8]) -> Duration {
 /// TLS name stays the URL's host).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
+    /// The URL to fetch.
     pub url: String,
+    /// The host and the address it is dialled at, or None to resolve the host through DNS.
     pub pin: Option<(String, SocketAddr)>,
 }
 

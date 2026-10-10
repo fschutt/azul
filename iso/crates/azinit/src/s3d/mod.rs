@@ -840,11 +840,16 @@ impl Node {
 
 // ---- startup --------------------------------------------------------------------------------------------
 
+/// `azinit s3d`'s command line.
 #[derive(Debug, Clone)]
 pub struct Args {
+    /// `--node-toml`: the node.toml to read.
     pub node_toml: PathBuf,
+    /// `--data-dir`, once per data disk. The first holds meta.db and the caches.
     pub data_dirs: Vec<PathBuf>,
+    /// `--fast-raft`: the tests' short election timeouts.
     pub fast_raft: bool,
+    /// `--max-volume-bytes`: where volumes rotate (tests use small ones).
     pub max_volume_bytes: u64,
 }
 
@@ -1457,6 +1462,7 @@ async fn pins_loop(node: Arc<Node>) {
 
 /// `/health` on the S3 port too, for the load balancer's check.
 struct HealthRoute {
+    /// The node whose readiness `/health` reports.
     node: Arc<Node>,
 }
 
