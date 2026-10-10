@@ -32,6 +32,7 @@ pub mod inputs;
 pub mod keychain;
 pub mod net;
 pub mod node_admin;
+pub mod node_logs;
 pub mod ops;
 pub mod out;
 pub mod overflow;
