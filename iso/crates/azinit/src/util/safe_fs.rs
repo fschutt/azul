@@ -1,9 +1,11 @@
-//! Files a less trusted process can reach. init (root) reads and answers what s3d (uid 1000) leaves
-//! in its own directories under `/run/azlin` (`next/`, `config/`, `disks/`, logship's): such a file
-//! may be a symlink to anything, a FIFO that blocks the reader forever, `/dev/zero`, or huge. Every
-//! read here opens without following a symlink and without blocking, takes only a regular file and
-//! at most `cap` bytes; every write creates a new file after unlinking what was there, so nothing
-//! planted is written through (REVIEW-INIT-2026-10.md I4).
+//! Safe file access in directories a less trusted process can write. init runs as root and reads
+//! and answers what s3d (uid 1000) leaves in its own directories under `/run/azlin` (`next/`,
+//! `config/`, `disks/`, logship's). Such a file may be a symlink to anything, a FIFO that blocks the
+//! reader forever, `/dev/zero`, or huge.
+//!
+//! So every read here opens without following a symlink and without blocking, takes only a regular
+//! file, and reads at most `cap` bytes. Every write creates a new file after unlinking whatever was
+//! there, so nothing planted is written through.
 
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -97,7 +99,8 @@ pub fn temp_beside(path: &Path) -> io::Result<std::path::PathBuf> {
     Ok(path.with_file_name(tmp))
 }
 
-/// Replaces `path` with `body`: written to `<name>.new` ([`create_new_file`]), synced, renamed over.
+/// Replaces `path` with `body`: written to `<name>.new` ([`create_new_file`]), synced, and renamed
+/// over `path`, so a reader sees the old file or the new one, never half of one.
 pub fn write_atomic(path: &Path, body: &[u8]) -> io::Result<()> {
     write_atomic_mode(path, body, 0o644)
 }
