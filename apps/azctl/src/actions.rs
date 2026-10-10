@@ -44,6 +44,12 @@ pub enum ActionKind {
     CashActivate,
     /// `payments cash reject <code> --reason ..`: the customer's app shows the reason.
     CashReject,
+    /// `drives ban <drive> --reason .. --grace <hours>` (CONTRACT ban v1).
+    DrivesBan,
+    /// `drives unban <drive>`.
+    DrivesUnban,
+    /// `drives delete-objects <drive> (--share <link> | --key <k> ...) --reason ..`.
+    DrivesDeleteObjects,
 }
 
 impl ActionKind {
@@ -78,6 +84,9 @@ impl ActionKind {
             ActionKind::FinancePost => "finance post",
             ActionKind::CashActivate => "payments cash activate",
             ActionKind::CashReject => "payments cash reject",
+            ActionKind::DrivesBan => "drives ban",
+            ActionKind::DrivesUnban => "drives unban",
+            ActionKind::DrivesDeleteObjects => "drives delete-objects",
         }
     }
 
@@ -531,6 +540,40 @@ pub fn cash_reject(code: &str, reason: &str) -> Result<ActionRequest, String> {
     }
     let args = words(&["payments", "cash", "reject", code, "--reason", reason]);
     Ok(ActionRequest::new(ActionKind::CashReject, args))
+}
+
+/// `drives ban <drive> --reason R --grace H` (CONTRACT ban v1): the reason the app shows (one
+/// line, up to 300 characters), the hours it still reads (0 to 720).
+///
+/// # Errors
+/// A missing drive or reason, a grace that is not whole hours from 0 to 720.
+pub fn drives_ban(drive: &str, reason: &str, grace_hours: &str) -> Result<ActionRequest, String> {
+    let _ = (drive, reason, grace_hours);
+    Err("not built yet".to_string())
+}
+
+/// `drives unban <drive>`.
+///
+/// # Errors
+/// A missing drive.
+pub fn drives_unban(drive: &str) -> Result<ActionRequest, String> {
+    let _ = drive;
+    Err("not built yet".to_string())
+}
+
+/// `drives delete-objects <drive> (--share <link> | --key <k> ...) --reason R`: the reported
+/// share link, or object keys (spaces, commas or lines between them).
+///
+/// # Errors
+/// A missing drive or reason, both a link and keys, or neither.
+pub fn drives_delete_objects(
+    drive: &str,
+    share_link: &str,
+    keys: &str,
+    reason: &str,
+) -> Result<ActionRequest, String> {
+    let _ = (drive, share_link, keys, reason);
+    Err("not built yet".to_string())
 }
 
 /// `finance post`: the payment events the token server has not posted yet.

@@ -1,0 +1,13 @@
+{"contract":1,"command":"drives ban","env":"dev","at":1759900000,
+ "action":"drives ban","dry_run":true,
+ "summary":"Ban drive d_7f3a: it reads for 48 h, until 2025-10-10T05:06:40Z, then locks",
+ "steps":["share links stop at once: 1 public link(s) revoked, 2 share manifest(s) blocked for every node",
+   "presigned links stop at once: every credential of the drive issued before now is cut off (a signed revocations row); 0 long-lived key(s) revoked",
+   "writes are refused: the drive's credentials are read-only, an hour at most, until 2025-10-10T05:06:40Z; new members, keys and restores answer 403 drive_banned",
+   "the app shows: \"due to repeated uploads of films reported as infringing, your account has been banned, but you have 48 hours to migrate your stuff\"",
+   "at 2025-10-10T05:06:40Z: no credentials at all; the bucket is marked deleted and purged 30 days later (the cancelled drives' rule, PLAN.md §18.1); `drives unban` brings it back before then"],
+ "warnings":[],
+ "costs_money":false,"destructive":true,"done":false,
+ "details":{"drive":"d_7f3a","bucket":"d-7f3a","reason":"repeated uploads of films reported as infringing",
+   "grace_hours":48,"ban_until":"2025-10-10T05:06:40Z","public_links":1,"long_lived_keys":0,"share_manifests":2},
+ "result":null}

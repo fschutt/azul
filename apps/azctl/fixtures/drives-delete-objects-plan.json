@@ -1,0 +1,13 @@
+{"contract":1,"command":"drives delete-objects","env":"dev","at":1759900000,
+ "action":"drives delete-objects","dry_run":true,
+ "summary":"Delete 3 object(s) of drive d_7f3a (share 00ff00ff00ff00ff00ff00ff00ff00ff)",
+ "steps":["delete them with an operator's credential: hidden at once, purged after the bucket's retention (D48: no API purges early)",
+   "block each for every node (signed link blocks), so a restore cannot bring them back",
+   "the drive's log: 3 object(s), the reason, the operator ctl:operator"],
+ "warnings":[],
+ "costs_money":false,"destructive":true,"done":false,
+ "details":{"drive":"d_7f3a","bucket":"d-7f3a","source":"share 00ff00ff00ff00ff00ff00ff00ff00ff","count":3,
+   "keys":["data/ab/ab12cd34ef56ab12cd34ef56ab12cd34","data/00/00ff00ff00ff00ff00ff00ff00ff00ff",
+     ".azlin/shares/00ff00ff00ff00ff00ff00ff00ff00ff.azs"],
+   "reason":"a film reported as infringing"},
+ "result":null}

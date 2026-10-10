@@ -36,6 +36,9 @@ const FIXTURES: &[(&str, &str, i32)] = &[
     ("payments-cash-show", fixture!("payments-cash-show.json"), 0),
     ("payments-cash-activate-plan", fixture!("payments-cash-activate-plan.json"), 0),
     ("payments-cash-reject-plan", fixture!("payments-cash-reject-plan.json"), 0),
+    ("drives-ban-plan", fixture!("drives-ban-plan.json"), 0),
+    ("drives-unban-plan", fixture!("drives-unban-plan.json"), 0),
+    ("drives-delete-objects-plan", fixture!("drives-delete-objects-plan.json"), 0),
     ("authority-list", fixture!("authority-list.json"), 0),
     ("authority-show", fixture!("authority-show.json"), 0),
     ("rollout-status", fixture!("rollout-status.json"), 0),
@@ -702,4 +705,36 @@ fn a_cash_code_shows_its_checkout_and_whether_it_can_be_activated() {
         assert_eq!(a.destructive, destructive, "{action}");
     }
     assert!(!fixture!("payments-cash-show.json").contains("\"drive"), "unlinkable (D37)");
+}
+
+#[test]
+fn a_drive_s_ban_shows_and_its_actions_plan_first() {
+    let banned = fixture!("incident-drive.json").replacen(
+        "\"status\":\"active\"",
+        "\"status\":\"active\",\"ban_reason\":\"spam\",\"ban_until\":1760072800",
+        1,
+    );
+    let Body::IncidentDrive(d) = doc(&banned).body else {
+        panic!("not an incident drive document")
+    };
+    assert_eq!(d.drive.ban_reason.as_deref(), Some("spam"));
+    assert_eq!(d.drive.ban_until, Some(1_760_072_800));
+    let Body::IncidentDrive(plain) = doc(fixture!("incident-drive.json")).body else {
+        panic!("not an incident drive document")
+    };
+    assert_eq!((plain.drive.ban_reason, plain.drive.ban_until), (None, None));
+    for (text, action, destructive) in [
+        (fixture!("drives-ban-plan.json"), "drives ban", true),
+        (fixture!("drives-unban-plan.json"), "drives unban", false),
+        (fixture!("drives-delete-objects-plan.json"), "drives delete-objects", true),
+    ] {
+        let Body::Action(a) = doc(text).body else {
+            panic!("{action}: not an action document")
+        };
+        assert_eq!(a.action, action);
+        assert!(a.dry_run && !a.done, "{action}: a plan");
+        assert_eq!(a.destructive, destructive, "{action}");
+    }
+    let plan = fixture!("drives-delete-objects-plan.json");
+    assert!(!plan.contains(".mkv") && !plan.contains("name"), "no file names: the operator never sees them");
 }

@@ -222,6 +222,9 @@ fn every_action_has_its_command_path() {
         (ActionKind::FinancePost, "finance post"),
         (ActionKind::CashActivate, "payments cash activate"),
         (ActionKind::CashReject, "payments cash reject"),
+        (ActionKind::DrivesBan, "drives ban"),
+        (ActionKind::DrivesUnban, "drives unban"),
+        (ActionKind::DrivesDeleteObjects, "drives delete-objects"),
     ];
     for (kind, label) in kinds {
         assert_eq!(kind.label(), label);
@@ -363,4 +366,39 @@ fn cash_actions_take_the_code_what_arrived_in_euros_and_a_reason() {
     assert!(cash_reject(code, &"x".repeat(301)).is_err());
     assert!(cash_reject(code, "two\nlines").is_err());
     assert!(!a.long_running() && !r.long_running());
+}
+
+#[test]
+fn drive_actions_ban_with_a_reason_and_hours_unban_and_delete_by_link_or_keys() {
+    let b = drives_ban("d_7f3a", " repeated infringing uploads ", " 48 ").expect("valid");
+    assert_eq!(b.kind, ActionKind::DrivesBan);
+    assert_eq!(b.args, v(&["drives", "ban", "d_7f3a", "--reason", "repeated infringing uploads", "--grace", "48"]));
+    assert_eq!(b.plan_args().last().map(String::as_str), Some("--dry-run"));
+    assert!(drives_ban("", "x", "48").is_err(), "no drive");
+    assert!(drives_ban("d_7f3a", " ", "48").is_err(), "no reason");
+    assert!(drives_ban("d_7f3a", "two\nlines", "48").is_err());
+    assert!(drives_ban("d_7f3a", &"x".repeat(301), "48").is_err());
+    assert!(drives_ban("d_7f3a", "x", "two days").is_err());
+    assert!(drives_ban("d_7f3a", "x", "721").is_err());
+    assert!(drives_ban("d_7f3a", "x", "-1").is_err());
+    assert_eq!(drives_ban("d_7f3a", "x", "0").expect("it locks at once").args[6], "0");
+    let u = drives_unban(" d_7f3a ").expect("valid");
+    assert_eq!(u.kind, ActionKind::DrivesUnban);
+    assert_eq!(u.args, v(&["drives", "unban", "d_7f3a"]));
+    assert!(drives_unban("").is_err());
+    let link = "https://dl.azlin.io/s/00ff#k=ab";
+    let d = drives_delete_objects("d_7f3a", link, "", "reported film").expect("valid");
+    assert_eq!(d.kind, ActionKind::DrivesDeleteObjects);
+    assert_eq!(d.args, v(&["drives", "delete-objects", "d_7f3a", "--share", link, "--reason", "reported film"]));
+    let k = drives_delete_objects("d_7f3a", " ", "data/ab/1, data/cd/2\ndata/ef/3", "x").expect("valid");
+    assert_eq!(
+        k.args,
+        v(&["drives", "delete-objects", "d_7f3a", "--key", "data/ab/1", "--key", "data/cd/2", "--key", "data/ef/3", "--reason", "x"])
+    );
+    assert!(drives_delete_objects("d_7f3a", link, "data/ab/1", "x").is_err(), "not both");
+    assert!(drives_delete_objects("d_7f3a", "", "", "x").is_err(), "neither");
+    assert!(drives_delete_objects("d_7f3a", link, "", "").is_err(), "a reason");
+    for r in [&b, &u, &d] {
+        assert!(!r.long_running());
+    }
 }

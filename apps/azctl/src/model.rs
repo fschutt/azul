@@ -723,6 +723,9 @@ pub struct DriveRow {
     pub lockdown_at: Option<i64>,
     pub lockdown_by: Option<String>,
     pub lockdown_pending_until: Option<i64>,
+    /// A ban (CONTRACT ban v1): the reason the app shows, the end of its grace.
+    pub ban_reason: Option<String>,
+    pub ban_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
