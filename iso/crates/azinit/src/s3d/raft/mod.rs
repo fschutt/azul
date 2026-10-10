@@ -39,6 +39,23 @@ pub struct RaftNode {
     pub raft: Raft<TypeConfig>,
 }
 
+/// The most chunk refs one entry may carry (RC15): 8 GiB of object at 4 MiB a chunk, about 1 MB
+/// encoded; with [`RaftNode::config`]'s 64 entries an append stays within the cluster body cap.
+pub const MAX_CHUNKS_PER_ENTRY: usize = 2048;
+
+/// The chunk refs an entry carries.
+pub fn entry_chunks(req: &RaftRequest) -> usize {
+    match req {
+        RaftRequest::Put { meta, .. } => meta.chunks.len(),
+        RaftRequest::PartPut { part, .. } => part.chunks.len(),
+        _ => 0,
+    }
+}
+
+pub fn entry_fits(req: &RaftRequest) -> bool {
+    entry_chunks(req) <= MAX_CHUNKS_PER_ENTRY
+}
+
 /// What a node whose Raft log is empty does at start (RC3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bootstrap {
@@ -102,7 +119,8 @@ impl RaftNode {
             election_timeout_min: min,
             election_timeout_max: max,
             install_snapshot_timeout: 60_000,
-            max_payload_entries: 300,
+            // RC15: 64 entries of at most MAX_CHUNKS_PER_ENTRY refs per append
+            max_payload_entries: 64,
             snapshot_policy: openraft::SnapshotPolicy::LogsSinceLast(5000),
             max_in_snapshot_log_to_keep: 1000,
             purge_batch_size: 256,

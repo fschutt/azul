@@ -222,6 +222,14 @@ impl Node {
 
     /// Stamps the time and the quota, then proposes locally (this node must be the leader).
     pub async fn propose_local(&self, mut req: RaftRequest) -> Result<RaftResponse, ProposeError> {
+        if !raft::entry_fits(&req) {
+            // a forwarded entry from a node before RC15
+            return Err(ProposeError::Throttled(format!(
+                "an entry of {} chunk refs, over {}",
+                raft::entry_chunks(&req),
+                raft::MAX_CHUNKS_PER_ENTRY
+            )));
+        }
         // the delete throttle counts at the leader, so the limit holds per bucket across the block;
         // a lockdown's delete pause holds here too, whatever the forwarding node's snapshot said
         if let RaftRequest::Delete { bucket, .. } = &req {
@@ -311,6 +319,10 @@ impl Node {
 
     /// Proposes here when leader, else forwards to the leader; retries once over an election.
     pub async fn propose(&self, req: RaftRequest) -> Result<RaftResponse, NodeError> {
+        // RC15: an entry Raft could not replicate in time is refused before it is sent
+        if !raft::entry_fits(&req) {
+            return Err(NodeError::TooLarge);
+        }
         let mut last = String::new();
         for attempt in 0..4 {
             if attempt > 0 {
@@ -973,7 +985,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         .map_err(|e| anyhow::anyhow!("tls server: {e}"))?;
     let client_tls = cluster::tls::client_config(cert, key, pins.clone())
         .map_err(|e| anyhow::anyhow!("tls client: {e}"))?;
-    let cluster_client = Arc::new(ClusterClient::new(control.clone(), Some(client_tls)));
+    let cluster_client = Arc::new(
+        ClusterClient::new(control.clone(), Some(client_tls))
+            .map_err(|e| anyhow::anyhow!("cluster client: {e}"))?,
+    );
     let cluster_listener =
         cluster::bind(format!("{bind_ip}:{}", cfg.ports.cluster).parse()?).await?;
     let s3_listener = tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.s3)).await?;
