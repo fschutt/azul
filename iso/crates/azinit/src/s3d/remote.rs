@@ -135,9 +135,8 @@ pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
                 let Some(hex) = o.key.strip_prefix("chunks/") else {
                     continue;
                 };
-                let Some(id) = hex::decode(hex)
-                    .ok()
-                    .and_then(|v| <[u8; 16]>::try_from(v).ok())
+                let Some(id) =
+                    azlin_proto::hex_decode(hex).and_then(|v| <[u8; 16]>::try_from(v).ok())
                 else {
                     continue;
                 };

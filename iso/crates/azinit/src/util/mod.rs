@@ -4,7 +4,6 @@ pub mod http;
 pub mod logging;
 
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Seconds added to the wall clock (chaos: clock skew), set once at startup from `node.toml`.
 static CLOCK_OFFSET: AtomicI64 = AtomicI64::new(0);
@@ -15,11 +14,7 @@ pub fn set_clock_offset(secs: i64) {
 
 /// Unix seconds, with the dev clock offset applied.
 pub fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-        + CLOCK_OFFSET.load(Ordering::Relaxed)
+    azlin_proto::time::unix_now() + CLOCK_OFFSET.load(Ordering::Relaxed)
 }
 
 pub fn install_crypto_provider() {
