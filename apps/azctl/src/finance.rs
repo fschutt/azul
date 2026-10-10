@@ -993,6 +993,10 @@ fn projection(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         field("Fill %", Field::ProjFill, s, app, ids::PROJ_FILL, "30", 70.0),
         primary("Apply", ids::FIN_APPLY, app, Act::FinanceApply),
     ]));
+    col.add_child(quiet(
+        "Fill: the share of the quotas in use, in stored bytes - what the quota counts (D28) and what the \
+         fleet stores; what compression saves is the customer's, so the costs add no compression ratio.",
+    ));
     let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_PROJECT));
     match finance_doc(s, "finance-project", "the projection", &mut body) {
         Some(FinanceBody::Project(p)) => project_body(&mut body, p, app),

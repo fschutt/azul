@@ -39,7 +39,8 @@ pub struct Assumptions {
     pub yearly_share: f64,
     /// The average VAT of the country mix, per mille.
     pub vat_permille: u32,
-    /// The average share of the quota in use (what storage costs).
+    /// The average share of the quota in use (what storage costs). The quota counts stored bytes
+    /// (D28): this is what the fleet stores, no compression ratio on top.
     pub fill: f64,
     pub tiers: Vec<TierPlan>,
     pub route_monthly: Route,

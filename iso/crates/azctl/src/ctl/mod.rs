@@ -925,7 +925,7 @@ pub enum FinanceCmd {
         /// The share of new subscribers prepaying a year, per cent.
         #[arg(long)]
         yearly: Option<f64>,
-        /// The share of the quota in use, per cent.
+        /// The share of the quota in use, per cent: stored bytes, what the quota counts (D28).
         #[arg(long)]
         fill: Option<f64>,
         /// The country mix's VAT, per cent.
