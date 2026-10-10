@@ -399,6 +399,13 @@ pub fn add_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
     pubkey
         .parse::<age::x25519::Recipient>()
         .map_err(|e| anyhow::anyhow!("not an age public key: {e}"))?;
+    // every file opens before anything is written: one that does not leaves the repo as it was
+    let mut opened = Vec::new();
+    for entry in walk(&repo) {
+        let plain = decrypt(&std::fs::read(&entry)?)
+            .map_err(|e| anyhow::anyhow!("{}: {e:#}; nothing was changed", entry.display()))?;
+        opened.push((entry, plain));
+    }
     let rec = repo.join(".age-recipients");
     let existing = std::fs::read_to_string(&rec).unwrap_or_default();
     if !existing.lines().any(|l| l.trim() == pubkey) {
@@ -406,9 +413,8 @@ pub fn add_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
     }
     // re-encrypt everything for the new set
     let mut n = 0;
-    for entry in walk(&repo) {
-        let plain = decrypt(&std::fs::read(&entry)?)?;
-        std::fs::write(&entry, encrypt(&repo, &plain)?)?;
+    for (entry, plain) in &opened {
+        std::fs::write(entry, encrypt(&repo, plain)?)?;
         n += 1;
     }
     commit_and_push(
