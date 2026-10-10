@@ -356,12 +356,18 @@ impl Control {
     /// An out-of-cycle poll (a request for a bucket this node does not know yet: a fresh signup), at most
     /// once every 2 s so unknown bucket names cannot hammer the control plane.
     pub async fn refresh_now(&self) {
-        let mut last = self.last_forced.lock().await;
-        if let Some(t) = *last {
-            let spacing = Duration::from_secs(2);
-            if t.elapsed() < spacing {
-                tokio::time::sleep(spacing - t.elapsed()).await;
+        let spacing = Duration::from_secs(2);
+        // O2: one forced poll at a time. A caller that finds one running waits (3 s at most) for
+        // its result; within 2 s of the last one nobody polls again. No queue of polls.
+        let mut last = match self.last_forced.try_lock() {
+            Ok(g) => g,
+            Err(_) => {
+                let _ = tokio::time::timeout(Duration::from_secs(3), self.last_forced.lock()).await;
+                return;
             }
+        };
+        if (*last).is_some_and(|t| t.elapsed() < spacing) {
+            return;
         }
         *last = Some(std::time::Instant::now());
         if let Err(e) = self.poll_once().await {

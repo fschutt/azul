@@ -33,6 +33,24 @@ fn dec<T: for<'a> serde::Deserialize<'a>>(b: &[u8]) -> std::io::Result<T> {
     postcard::from_bytes(b).map_err(io_err)
 }
 
+/// A snapshot id as this code makes them (`<leader id>-<index>`, `empty`): letters, digits and
+/// dashes, at most 64, not starting with a dash. The id comes from the leader (O1): it is checked and
+/// kept in `current.json`, never used as a path.
+pub fn valid_snapshot_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('-')
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The file a snapshot is kept in, named from its last log index alone (O1).
+pub fn snapshot_file(meta: &SnapshotMeta<u64, openraft::BasicNode>) -> String {
+    match &meta.last_log_id {
+        Some(l) => format!("snap-{}.db", l.index),
+        None => "snap-empty.db".into(),
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct SnapInfo {
     meta: SnapshotMeta<u64, openraft::BasicNode>,
@@ -111,17 +129,15 @@ impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
                     Some(l) => format!("{}-{}", l.leader_id, l.index),
                     None => "empty".into(),
                 };
-                let file = format!("snap-{snapshot_id}.db");
+                let meta = SnapshotMeta {
+                    last_log_id,
+                    last_membership,
+                    snapshot_id,
+                };
+                let file = snapshot_file(&meta);
                 let path = me.snap_dir.join(&file);
                 db.vacuum_into(&path).map_err(io_err)?;
-                let info = SnapInfo {
-                    meta: SnapshotMeta {
-                        last_log_id,
-                        last_membership,
-                        snapshot_id,
-                    },
-                    file,
-                };
+                let info = SnapInfo { meta, file };
                 std::fs::write(
                     me.snap_dir.join("current.json"),
                     serde_json::to_vec(&info).map_err(io_err)?,
@@ -224,11 +240,24 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         snapshot: Box<tokio::fs::File>,
     ) -> Result<(), StorageError<u64>> {
         drop(snapshot);
+        // O1: the id is the leader's; it never becomes a path, and a malformed one is refused
+        if !valid_snapshot_id(&meta.snapshot_id) {
+            let shown: String = meta.snapshot_id.chars().take(80).collect();
+            crate::event!(
+                log::Level::Error,
+                "raft_snapshot",
+                "a snapshot with a malformed id was refused: {shown:?}"
+            );
+            let e = std::io::Error::other("malformed snapshot id");
+            return Err(StorageError::from(StorageIOError::<u64>::write_snapshot(
+                None, &e,
+            )));
+        }
         let me = self.clone();
         let meta = meta.clone();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             let incoming = me.snap_dir.join("incoming.db");
-            let file = format!("snap-{}.db", meta.snapshot_id);
+            let file = snapshot_file(&meta);
             let kept = me.snap_dir.join(&file);
             std::fs::copy(&incoming, &kept)?;
             // Replace the state machine under the lock: close, swap, reopen.
