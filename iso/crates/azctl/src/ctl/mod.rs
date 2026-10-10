@@ -3005,19 +3005,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     let plan = providers::lb_sync(&api, &ctl, yes || dry_run).await?;
-                    if !dry_run {
-                        ctl.rollout_log(
-                            "ctl",
-                            "lb-sync",
-                            Some(&format!(
-                                "{} creates, {} updates, {} deletes",
-                                plan.creates.len(),
-                                plan.updates.len(),
-                                plan.deletes.len()
-                            )),
-                        )
-                        .await?;
-                    }
+                    let logged = if dry_run {
+                        None
+                    } else {
+                        let detail = format!(
+                            "{} creates, {} updates, {} deletes",
+                            plan.creates.len(),
+                            plan.updates.len(),
+                            plan.deletes.len()
+                        );
+                        ctl.log_done("ctl", "lb-sync", Some(&detail)).await
+                    };
                     let mut a = Action::new(
                         "lb sync",
                         dry_run,
@@ -3029,6 +3027,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         ),
                     );
                     a.destructive = !plan.deletes.is_empty();
+                    a.warnings.extend(logged);
                     for c in &plan.creates {
                         a.steps.push(format!("create {c}"));
                     }

@@ -989,12 +989,12 @@ impl Ops {
             .map(|r| int(r, "id"))
             .unwrap_or(0);
         self.ctl
-            .rollout_log(
+            .log_done(
                 "ctl",
                 "report-add",
                 Some(&format!("#{id} {} {}", n.category, n.url)),
             )
-            .await?;
+            .await;
         let mut a = Action::new(
             "reports add",
             false,
@@ -1089,12 +1089,12 @@ impl Ops {
                 .await?;
         }
         self.ctl
-            .rollout_log(
+            .log_done(
                 "ctl",
                 "report-decide",
                 Some(&format!("#{id} {status}: {decision}")),
             )
-            .await?;
+            .await;
         a.finish(json!({ "status": status }));
         Ok(a)
     }

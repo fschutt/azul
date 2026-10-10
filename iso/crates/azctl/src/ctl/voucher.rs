@@ -125,7 +125,7 @@ pub async fn issue(ctl: &Ctl, o: IssueOpts) -> anyhow::Result<Issued> {
         codes.push(code);
     }
     ctl.client.execute_many(&stmts).await?;
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         "voucher-issue",
         Some(&format!(
@@ -136,7 +136,7 @@ pub async fn issue(ctl: &Ctl, o: IssueOpts) -> anyhow::Result<Issued> {
             o.channel
         )),
     )
-    .await?;
+    .await;
     let pdf = match &o.pdf {
         Some(p) => {
             std::fs::write(

@@ -1159,8 +1159,12 @@ pub async fn rotate(
         keep(&config::secret_name(env, "token-master"), &next.entry())?;
         let _ = keychain::delete(&config::secret_name(env, "token-master-next"));
     }
-    ctl.rollout_log("ctl", "secrets-rotate", Some("token-master"))
-        .await?;
+    if let Some(w) = ctl
+        .log_done("ctl", "secrets-rotate", Some("token-master"))
+        .await
+    {
+        a.warnings.push(w);
+    }
     let sealed: Vec<Value> = blocks
         .iter()
         .map(|b| json!({"block": b.name, "epochs": epochs}))

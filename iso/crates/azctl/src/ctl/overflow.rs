@@ -216,12 +216,12 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
     ] {
         ctl.node_config_set(&format!("{p}{key}"), &v).await?;
     }
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         "overflow-up",
         Some(&format!("{}: block {} on {}", o.name, block.id, r.endpoint)),
     )
-    .await?;
+    .await;
     let api = Api::new(cfg.clone(), env.to_string(), false);
     let mut names = Vec::new();
     for slot in 0..(k + m) {
@@ -404,12 +404,12 @@ pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<DrillDoc> {
         ),
         Err(e) => format!("FAILED: {e}"),
     };
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         "overflow-drill",
         Some(&format!("{}: {detail}", block.name)),
     )
-    .await?;
+    .await;
     Ok(DrillDoc {
         block: block.name.clone(),
         ok: result.is_ok(),

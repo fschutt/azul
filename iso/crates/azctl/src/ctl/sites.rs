@@ -104,12 +104,12 @@ pub async fn prefer(ctl: &Ctl, name: &str, weight: i64, others: i64) -> anyhow::
             args![weight, name],
         )
         .await?;
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         "site-prefer",
         Some(&format!("{name}: weight {weight}, others <= {others}")),
     )
-    .await?;
+    .await;
     sites(ctl).await
 }
 
@@ -121,12 +121,12 @@ pub async fn set_draining(ctl: &Ctl, name: &str, on: bool) -> anyhow::Result<()>
             args![on, name],
         )
         .await?;
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         if on { "site-drain" } else { "site-undrain" },
         Some(name),
     )
-    .await?;
+    .await;
     Ok(())
 }
 
@@ -743,8 +743,8 @@ pub async fn disk_evacuate(
     )
     .await?;
     ops.ctl
-        .rollout_log("ctl", "disk-evacuate", Some(&format!("{node}: {label}")))
-        .await?;
+        .log_done("ctl", "disk-evacuate", Some(&format!("{node}: {label}")))
+        .await;
     a.finish(json!({ "reply": r.trim() }));
     Ok(a)
 }
@@ -765,9 +765,7 @@ pub async fn disk_rebalance(ops: &Ops, node: &str, dry_run: bool) -> anyhow::Res
         return Ok(a);
     }
     let r = admin_post(ops, &n, "/admin/disks/rebalance", serde_json::json!({})).await?;
-    ops.ctl
-        .rollout_log("ctl", "disk-rebalance", Some(node))
-        .await?;
+    ops.ctl.log_done("ctl", "disk-rebalance", Some(node)).await;
     a.finish(json!({ "reply": r.trim() }));
     Ok(a)
 }
@@ -787,12 +785,12 @@ pub async fn disk_rescan(ops: &Ops, node: &str) -> anyhow::Result<Action> {
         .unwrap_or_default();
     if !added.is_empty() {
         ops.ctl
-            .rollout_log(
+            .log_done(
                 "ctl",
                 "disk-added",
                 Some(&format!("{node}: {}", added.join(","))),
             )
-            .await?;
+            .await;
     }
     let mut a = Action::new(
         "disk rescan",

@@ -619,7 +619,7 @@ pub async fn revoke(
     });
     if !dry_run {
         ctl.revoke(drive, member).await?;
-        ctl.rollout_log(
+        ctl.log_done(
             "ctl",
             "revoke",
             Some(&format!(
@@ -627,7 +627,7 @@ pub async fn revoke(
                 member.map(|m| format!(" member {m}")).unwrap_or_default()
             )),
         )
-        .await?;
+        .await;
         a.finish(json!({ "revoked": true }));
     }
     Ok(a)
@@ -679,8 +679,8 @@ pub async fn link_block(
     let key = l.get("object_key").cloned();
     ctl.link_block_add(&col(l, "bucket"), Some(link_id), key, reason, report)
         .await?;
-    ctl.rollout_log("ctl", "link-block", Some(&format!("{link_id}: {reason}")))
-        .await?;
+    ctl.log_done("ctl", "link-block", Some(&format!("{link_id}: {reason}")))
+        .await;
     a.finish(json!({ "blocked": true }));
     Ok(a)
 }
@@ -714,8 +714,7 @@ pub async fn link_unblock(ctl: &Ctl, link_id: &str, dry_run: bool) -> anyhow::Re
         return Ok(a);
     }
     ctl.link_blocks_lift(link_id).await?;
-    ctl.rollout_log("ctl", "link-unblock", Some(link_id))
-        .await?;
+    ctl.log_done("ctl", "link-unblock", Some(link_id)).await;
     a.finish(json!({ "lifted": n }));
     Ok(a)
 }

@@ -281,7 +281,9 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
             )?;
             ctl.client.execute_many(&stmts).await?;
             let detail = format!("{} -> {}", src.name, spread.join(", "));
-            ctl.rollout_log("ctl", "cert-spread", Some(&detail)).await?;
+            if let Some(w) = ctl.log_done("ctl", "cert-spread", Some(&detail)).await {
+                a.warnings.push(w);
+            }
         }
         due.retain(|b| !spread.contains(b));
     }
@@ -365,12 +367,10 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
     )?;
     ctl.client.execute_many(&stmts).await?;
     let until = azlin_proto::time::rfc3339(issued.not_after);
-    ctl.rollout_log(
-        "ctl",
-        "cert-issue",
-        Some(&format!("{}: until {until}", names.join(", "))),
-    )
-    .await?;
+    let detail = format!("{}: until {until}", names.join(", "));
+    if let Some(w) = ctl.log_done("ctl", "cert-issue", Some(&detail)).await {
+        a.warnings.push(w);
+    }
     a.finish(json!({
         "issued": true,
         "not_before": issued.not_before,
@@ -436,8 +436,10 @@ pub async fn import(
     }
     let stmts = seal_rows(&blocks, &chain_pem, &key_pem, not_after)?;
     ctl.client.execute_many(&stmts).await?;
-    ctl.rollout_log("ctl", "cert-import", Some(&cert.display().to_string()))
-        .await?;
+    let detail = cert.display().to_string();
+    if let Some(w) = ctl.log_done("ctl", "cert-import", Some(&detail)).await {
+        a.warnings.push(w);
+    }
     a.finish(json!({ "blocks": blocks.len(), "not_after": not_after }));
     Ok(a)
 }

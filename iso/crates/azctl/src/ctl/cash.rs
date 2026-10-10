@@ -380,8 +380,8 @@ pub async fn activate(
     }
     let after = facts(ctl, &id).await?.map(|f| status_now(&f, now()));
     let detail = format!("{id} {}", euros(received));
-    ctl.rollout_log("ctl", "payments-cash-activate", Some(&detail))
-        .await?;
+    ctl.log_done("ctl", "payments-cash-activate", Some(&detail))
+        .await;
     if after.as_deref() != Some("approved") {
         let now_is = after.clone().unwrap_or_else(|| "gone".into());
         a.warnings.push(format!(
@@ -461,8 +461,7 @@ pub async fn reject(
     let event = "insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?, ?, ?, 0, ?)";
     let row = args![day, id.clone(), tcash::REJECTED_EVENT, reason.clone()];
     ctl.client.execute(event, row).await?;
-    ctl.rollout_log("ctl", "payments-cash-reject", Some(&id))
-        .await?;
+    ctl.log_done("ctl", "payments-cash-reject", Some(&id)).await;
     a.finish(json!({ "status": tcash::REJECTED }));
     Ok(a)
 }

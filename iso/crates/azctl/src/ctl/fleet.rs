@@ -346,8 +346,7 @@ pub async fn token_renew(
         .map_err(|e| anyhow::anyhow!(e))?;
     if !renewed.is_empty() {
         let detail = format!("nodes {renewed:?}");
-        ctl.rollout_log("ctl", "node-token-renew", Some(&detail))
-            .await?;
+        ctl.log_done("ctl", "node-token-renew", Some(&detail)).await;
     }
     a.finish(json!({ "renewed": renewed }));
     Ok(a)
@@ -1193,12 +1192,10 @@ async fn provision_steps(
     );
     let password = boot_rescue(api, &server, o.ssh_key.as_deref()).await?;
     p.did(format!("booted {server} into the rescue system"));
-    ctl.rollout_log(
-        "ctl",
-        "node-provision",
-        Some(&format!("{name}: {server} rescue + reset")),
-    )
-    .await?;
+    let detail = format!("{name}: {server} rescue + reset");
+    if let Some(w) = ctl.log_done("ctl", "node-provision", Some(&detail)).await {
+        a.warnings.push(w);
+    }
     let url = fetchable(cfg, env, ctl, &image).await?;
     let sha = image.sha256.as_deref();
     flash(
@@ -1274,12 +1271,12 @@ pub async fn reset(ctl: &Ctl, api: &Api, node: &str, hard: bool, yes: bool) -> a
         Server::Robot(s) => providers::reset(api, s, hard).await?,
         Server::Cloud(id) => providers::cloud_reset(api, *id, hard).await?,
     }
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         "node-reset",
         Some(&format!("{node}: {}", if hard { "hw" } else { "sw" })),
     )
-    .await?;
+    .await;
     say!("reset sent to {node}");
     Ok(())
 }
@@ -1299,7 +1296,7 @@ pub async fn rescue(
     let server = find_server(api, &ip).await?;
     anyhow::ensure!(confirm(&format!("boot {node} ({server}) into the rescue system? It leaves the block until it boots the image again"), yes)?, "cancelled");
     let pw = boot_rescue(api, &server, ssh_key).await?;
-    ctl.rollout_log("ctl", "node-rescue", Some(node)).await?;
+    ctl.log_done("ctl", "node-rescue", Some(node)).await;
     let how = if pw.is_empty() {
         " (your SSH key)".to_string()
     } else {
@@ -1402,12 +1399,8 @@ pub async fn replace(
             cancelled = true;
         }
     }
-    ctl.rollout_log(
-        "ctl",
-        "node-replace",
-        Some(&format!("{old} -> {new_name} (server {new_server})")),
-    )
-    .await?;
+    let detail = format!("{old} -> {new_name} (server {new_server})");
+    let logged = ctl.log_done("ctl", "node-replace", Some(&detail)).await;
     let result = json!({
         "removed": old,
         "node": new_name,
@@ -1422,6 +1415,7 @@ pub async fn replace(
         new_server,
         cancel_old,
     );
+    a.warnings.extend(logged);
     a.finish(result);
     Ok(a)
 }
@@ -1506,12 +1500,12 @@ pub async fn bucket_move(
                 args![format!("bucket_move:{bucket}")],
             )
             .await?;
-        ctl.rollout_log(
+        ctl.log_done(
             "ctl",
             "bucket-move-finish",
             Some(&format!("{bucket}: {n} objects deleted on {}", old.name)),
         )
-        .await?;
+        .await;
         say!(
             "deleted the old copy of {bucket} on {} ({n} objects)",
             old.name
@@ -1605,7 +1599,7 @@ pub async fn bucket_move(
         }
         token = page.next_token.clone();
     }
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         "bucket-move",
         Some(&format!(
@@ -1615,7 +1609,7 @@ pub async fn bucket_move(
             azinit::util::human_bytes(bytes)
         )),
     )
-    .await?;
+    .await;
     say!("moved {bucket}: {copied} objects ({}) copied to {}; the old copy stays 7 days (`azctl bucket move {bucket} --to {} --finish`)", azinit::util::human_bytes(bytes), dst.name, dst.name);
     Ok(())
 }

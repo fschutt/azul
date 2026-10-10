@@ -375,8 +375,7 @@ pub async fn add(ctl: &Ctl, o: &AddOpts, dry_run: bool) -> anyhow::Result<Action
         .await?;
     let id = rows.first().map(|r| r.i64("id")).unwrap_or(0);
     let detail = format!("#{id} {authority}");
-    ctl.rollout_log("ctl", "authority-add", Some(&detail))
-        .await?;
+    ctl.log_done("ctl", "authority-add", Some(&detail)).await;
     a.finish(json!({ "id": id }));
     Ok(a)
 }
@@ -435,8 +434,8 @@ pub async fn respond(
         return Err(out::err(out::REFUSED, why));
     }
     let detail = format!("#{id} {decision}");
-    ctl.rollout_log("ctl", "authority-respond", Some(&detail))
-        .await?;
+    ctl.log_done("ctl", "authority-respond", Some(&detail))
+        .await;
     a.finish(json!({ "responded_at": t }));
     Ok(a)
 }

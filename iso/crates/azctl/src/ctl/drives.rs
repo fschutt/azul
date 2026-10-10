@@ -275,7 +275,7 @@ pub async fn ban(
         ctl.link_block_add(&f.bucket, None, Some(m.clone()), &blocked, None)
             .await?;
     }
-    ctl.rollout_log("ctl", "drives-ban", Some(drive)).await?;
+    ctl.log_done("ctl", "drives-ban", Some(drive)).await;
     a.finish(json!({"ban_until": when(until), "share_manifests_blocked": manifests.len()}));
     Ok(a)
 }
@@ -328,7 +328,7 @@ pub async fn unban(ctl: &Ctl, drive: &str, yes: bool, dry_run: bool) -> anyhow::
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
     let master = ctl.token_master()?;
     tban::unban_drive(&ctl.client, &master, drive, &f.bucket, &operator(), now()).await?;
-    ctl.rollout_log("ctl", "drives-unban", Some(drive)).await?;
+    ctl.log_done("ctl", "drives-unban", Some(drive)).await;
     a.finish(json!({"unbanned": true, "bucket_restored": restored}));
     Ok(a)
 }
@@ -431,8 +431,8 @@ pub async fn delete_objects(
         .execute(log, args![drive, now(), operator(), detail])
         .await?;
     let line = format!("{drive} {n}");
-    ctl.rollout_log("ctl", "drives-delete-objects", Some(&line))
-        .await?;
+    ctl.log_done("ctl", "drives-delete-objects", Some(&line))
+        .await;
     if failed > 0 {
         a.warnings.push(format!(
             "{failed} key(s) the nodes did not delete: `azctl incident drive {drive}` and the node logs"
