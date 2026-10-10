@@ -365,6 +365,7 @@ fn no_command_turns_a_done_change_into_an_error_because_its_log_row_failed() {
         ("cash.rs", include_str!("cash.rs")),
         ("cert.rs", include_str!("cert.rs")),
         ("drives.rs", include_str!("drives.rs")),
+        ("failover.rs", include_str!("failover.rs")),
         ("finance.rs", include_str!("finance.rs")),
         ("firewall.rs", include_str!("firewall.rs")),
         ("fleet.rs", include_str!("fleet.rs")),

@@ -278,6 +278,7 @@ mod tests {
             master_keys: vec![],
             net: vec![],
             dns: vec![],
+            dns_fallback: vec![],
             ntp: vec![],
             ports: Ports::default(),
             data_dirs: vec![],

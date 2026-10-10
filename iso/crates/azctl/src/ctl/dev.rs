@@ -586,6 +586,8 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
                 },
             )
             .await?;
+        // several nodes on one host: each iroh endpoint on a random UDP port (production: 7001)
+        toml.iroh.port = Some(0);
         if vm_target.is_none() {
             toml.bind = Some("127.0.0.1".into());
         } else {
@@ -609,6 +611,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
             toml.iroh = azlin_proto::node_toml::Iroh {
                 relays: vec![relay],
                 address_lookup: Some("none".into()),
+                port: Some(0),
             };
         }
         std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
@@ -836,6 +839,7 @@ pub async fn add_block(
             )
             .await?;
         toml.bind = Some("127.0.0.1".into());
+        toml.iroh.port = Some(0);
         std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
         let nd = DevNode {
             id: node.id,
@@ -932,6 +936,7 @@ pub async fn replace_node(old_name: &str) -> anyhow::Result<DevNode> {
         )
         .await?;
     toml.bind = Some("127.0.0.1".into());
+    toml.iroh.port = Some(0);
     std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
     let nd = DevNode {
         id: node.id,

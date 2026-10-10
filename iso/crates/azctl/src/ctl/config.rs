@@ -155,14 +155,16 @@ pub struct EnvConfig {
     pub ntp: Vec<String>,
 }
 
-/// The resolvers of Hetzner's network: what a provisioned node asks unless `dns` says otherwise.
-pub const HETZNER_DNS: [&str; 2] = ["185.12.64.1", "185.12.64.2"];
+/// What a provisioned node asks unless `dns` says otherwise: Hetzner's resolver (inside Hetzner's
+/// network), Quad9 and Cloudflare - three operators, so one operator's outage leaves two (PLAN §4.8
+/// "DNS"; s3d adds DoT/DoH fallbacks and a serve-stale cache on top).
+pub const DEFAULT_NODE_DNS: [&str; 3] = ["185.12.64.1", "9.9.9.9", "1.1.1.1"];
 
 impl EnvConfig {
-    /// The resolvers for a provisioned node's node.toml: `dns`, else [`HETZNER_DNS`].
+    /// The resolvers for a provisioned node's node.toml: `dns`, else [`DEFAULT_NODE_DNS`].
     pub fn node_dns(&self) -> Vec<String> {
         if self.dns.is_empty() {
-            HETZNER_DNS.iter().map(|s| s.to_string()).collect()
+            DEFAULT_NODE_DNS.iter().map(|s| s.to_string()).collect()
         } else {
             self.dns.clone()
         }
@@ -585,8 +587,13 @@ mod tests {
         assert_eq!(e.ntp, vec!["time.cloudflare.com".to_string()]);
         assert_eq!(
             EnvConfig::default().node_dns(),
-            HETZNER_DNS.map(String::from).to_vec(),
-            "Hetzner's resolvers unless the environment names others"
+            vec![
+                "185.12.64.1".to_string(),
+                "9.9.9.9".to_string(),
+                "1.1.1.1".to_string()
+            ],
+            "Hetzner's resolver, Quad9 and Cloudflare unless the environment names others: one \
+             operator's outage leaves two (PLAN §4.8 DNS)"
         );
         cfg.set("envs.trial.ntp", "").unwrap();
         assert!(

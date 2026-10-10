@@ -85,6 +85,46 @@ pub fn keep_issued(
     Ok((cert, key))
 }
 
+/// An issued certificate's rows: the certificate exists now (at most 5 a week for the same names),
+/// so it reaches Turso whole ([`store_rows`]) or it is kept for `cert import` ([`keep_issued`])
+/// and the error says where.
+async fn store_issued(
+    ctl: &Ctl,
+    stmts: &[Stmt],
+    names: &[String],
+    domain: &str,
+    issued: &acme::Issued,
+) -> anyhow::Result<()> {
+    let Err(e) = store_rows(ctl, stmts).await else {
+        return Ok(());
+    };
+    let until = azlin_proto::time::rfc3339(issued.not_after);
+    let mut p = Progress::new();
+    p.did(format!(
+        "Let's Encrypt issued the certificate for {} (valid until {until})",
+        names.join(", ")
+    ));
+    let dir = super::config::config_dir().join("certs");
+    match keep_issued(
+        &dir,
+        domain,
+        issued.not_after,
+        &issued.chain_pem,
+        &issued.key_pem,
+    ) {
+        Ok((cert, key)) => {
+            p.did(format!(
+                "kept it in {} and {} (0600): Turso did not take it; delete both once imported",
+                cert.display(),
+                key.display()
+            ));
+            p.next(import_command(&cert, &key));
+        }
+        Err(k) => p.did(format!("could not keep it either ({k:#}): it is lost")),
+    }
+    Err(p.fail(e))
+}
+
 /// The command that puts a kept certificate where an issued one goes.
 pub fn import_command(cert: &Path, key: &Path) -> String {
     format!(
@@ -92,6 +132,29 @@ pub fn import_command(cert: &Path, key: &Path) -> String {
         cert.display(),
         key.display()
     )
+}
+
+const INSERT_DOMAIN: &str = "insert or replace into tls_domain_certs(block_id, domain, cert_pem, key_sealed, not_after) values(?,?,?,?,?)";
+
+/// One `tls_domain_certs` row per block for an extra domain's certificate (D36: the failover
+/// domain's, picked by SNI on the nodes), the key sealed to each block like [`seal_rows`].
+pub fn seal_domain_rows(
+    blocks: &[Block],
+    domain: &str,
+    chain_pem: &str,
+    key_pem: &str,
+    not_after: i64,
+) -> anyhow::Result<Vec<Stmt>> {
+    blocks
+        .iter()
+        .map(|b| {
+            let sealed = azlin_proto::keys::seal_to_b64(&b.box_pubkey, key_pem.as_bytes())?;
+            Ok(Stmt::new(
+                INSERT_DOMAIN,
+                args![b.id, domain, chain_pem, sealed, not_after],
+            ))
+        })
+        .collect()
 }
 
 /// What `cert status` shows for one block.
@@ -191,9 +254,53 @@ async fn current(ctl: &Ctl) -> anyhow::Result<(Vec<Block>, Vec<(i64, String)>)> 
     Ok((blocks, rows))
 }
 
+/// Every block's `tls_domain_certs` chain for `domain` (none: no row; a database before the
+/// table: none at all).
+async fn current_domain(ctl: &Ctl, domain: &str) -> anyhow::Result<Vec<(i64, String)>> {
+    let rows = match ctl
+        .rows(
+            "select block_id, cert_pem from tls_domain_certs where domain = ?",
+            args![domain],
+        )
+        .await
+    {
+        Ok(rows) => rows,
+        Err(e) if e.to_string().contains("no such table") => {
+            say!("tls_domain_certs does not exist yet: `azctl schema apply`");
+            Vec::new()
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| {
+            let id = r.get("block_id")?.parse().ok()?;
+            Some((id, r.get("cert_pem")?.clone()))
+        })
+        .collect())
+}
+
+/// Every block's certificate for the extra domain `domain` (`tls_domain_certs`) at `now`.
+pub async fn domain_states(ctl: &Ctl, domain: &str) -> anyhow::Result<Vec<CertState>> {
+    let blocks = ctl.blocks().await?;
+    let rows = current_domain(ctl, domain).await?;
+    Ok(states(&blocks, &rows, now()))
+}
+
 /// `cert status`.
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusDoc {
+    pub domain: String,
+    pub names: Vec<String>,
+    pub blocks: Vec<CertState>,
+    /// The failover domain's certificate (D36), when its zone is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failover: Option<DomainStatus>,
+}
+
+/// One extra domain's certificate in `cert status`.
+#[derive(Debug, Clone, Serialize)]
+pub struct DomainStatus {
     pub domain: String,
     pub names: Vec<String>,
     pub blocks: Vec<CertState>,
@@ -202,16 +309,49 @@ pub struct StatusDoc {
 pub async fn status_doc(cfg: &CtlConfig, env: &str, ctl: &Ctl) -> anyhow::Result<StatusDoc> {
     let (blocks, rows) = current(ctl).await?;
     let domain = cfg.domain(env);
+    let failover = match super::providers::failover_zone(cfg, env) {
+        Some(_) => {
+            let fdomain = super::providers::failover_domain(cfg, env);
+            let rows = current_domain(ctl, &fdomain).await?;
+            Some(DomainStatus {
+                names: cert_names(&fdomain),
+                blocks: states(&blocks, &rows, now()),
+                domain: fdomain,
+            })
+        }
+        None => None,
+    };
     Ok(StatusDoc {
         names: cert_names(&domain),
         domain,
         blocks: states(&blocks, &rows, now()),
+        failover,
     })
+}
+
+impl StatusDoc {
+    /// Whether nothing is due: the main certificate and the failover domain's.
+    pub fn all_fresh(&self) -> bool {
+        let fresh = |b: &[CertState]| b.iter().all(|s| !s.due);
+        fresh(&self.blocks) && self.failover.as_ref().is_none_or(|f| fresh(&f.blocks))
+    }
 }
 
 pub fn status_text(d: &StatusDoc) -> String {
     let mut out = format!("certificate for {}\n", d.names.join(", "));
-    for b in &d.blocks {
+    block_lines(&mut out, &d.blocks, "`azctl cert issue`");
+    if let Some(f) = &d.failover {
+        out.push_str(&format!(
+            "failover certificate (D36) for {}\n",
+            f.names.join(", ")
+        ));
+        block_lines(&mut out, &f.blocks, "`azctl cert issue --failover`");
+    }
+    out
+}
+
+fn block_lines(out: &mut String, blocks: &[CertState], issue: &str) {
+    for b in blocks {
         let line = match (b.not_after, b.days_left) {
             (Some(na), Some(days)) => format!(
                 "  {:<8} valid until {} ({days} days){}\n",
@@ -219,14 +359,13 @@ pub fn status_text(d: &StatusDoc) -> String {
                 azlin_proto::time::rfc3339(na),
                 if b.due { ", renewal due" } else { "" }
             ),
-            _ => format!("  {:<8} none: `azctl cert issue`\n", b.block),
+            _ => format!("  {:<8} none: {issue}\n", b.block),
         };
         out.push_str(&line);
     }
-    if d.blocks.is_empty() {
+    if blocks.is_empty() {
         out.push_str("  no blocks yet\n");
     }
-    out
 }
 
 /// `cert issue` and `cert renew`.
@@ -239,6 +378,20 @@ pub struct IssueOpts {
     /// `renew`: only when a block's certificate is due (or missing).
     pub only_when_due: bool,
     pub dry_run: bool,
+    /// The failover domain's certificate (D36: DNS-01 at Hetzner DNS, `tls_domain_certs`) instead
+    /// of the main one.
+    pub failover: bool,
+}
+
+/// The ACME directory `o` names.
+fn directory_of(o: &IssueOpts) -> String {
+    o.directory.clone().unwrap_or_else(|| {
+        if o.staging {
+            acme::LETS_ENCRYPT_STAGING.to_string()
+        } else {
+            acme::LETS_ENCRYPT.to_string()
+        }
+    })
 }
 
 /// The Cloudflare zone of the environment's domain (`cloudflare.zone_id`, else `cloudflare_zone`).
@@ -263,6 +416,9 @@ fn account(env: &str) -> anyhow::Result<acme::AccountKey> {
 }
 
 pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyhow::Result<Action> {
+    if o.failover {
+        return issue_failover(cfg, env, ctl, o).await;
+    }
     let domain = cfg.domain(env);
     let names = cert_names(&domain);
     let (blocks, rows) = current(ctl).await?;
@@ -272,13 +428,7 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
         .filter(|s| s.due)
         .map(|s| s.block.clone())
         .collect();
-    let directory = o.directory.clone().unwrap_or_else(|| {
-        if o.staging {
-            acme::LETS_ENCRYPT_STAGING.to_string()
-        } else {
-            acme::LETS_ENCRYPT.to_string()
-        }
-    });
+    let directory = directory_of(&o);
     let name = if o.only_when_due {
         "cert renew"
     } else {
@@ -411,34 +561,7 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
         issued.not_after,
     )?;
     let until = azlin_proto::time::rfc3339(issued.not_after);
-    // the certificate exists now (at most 5 a week for the same names): it reaches Turso whole,
-    // or it is kept for `cert import`
-    if let Err(e) = store_rows(ctl, &stmts).await {
-        let mut p = Progress::new();
-        p.did(format!(
-            "Let's Encrypt issued the certificate for {} (valid until {until})",
-            names.join(", ")
-        ));
-        let dir = super::config::config_dir().join("certs");
-        match keep_issued(
-            &dir,
-            &domain,
-            issued.not_after,
-            &issued.chain_pem,
-            &issued.key_pem,
-        ) {
-            Ok((cert, key)) => {
-                p.did(format!(
-                    "kept it in {} and {} (0600): Turso did not take it; delete both once imported",
-                    cert.display(),
-                    key.display()
-                ));
-                p.next(import_command(&cert, &key));
-            }
-            Err(k) => p.did(format!("could not keep it either ({k:#}): it is lost")),
-        }
-        return Err(p.fail(e));
-    }
+    store_issued(ctl, &stmts, &names, &domain, &issued).await?;
     let detail = format!("{}: until {until}", names.join(", "));
     if let Some(w) = ctl.log_done("ctl", "cert-issue", Some(&detail)).await {
         a.warnings.push(w);
@@ -450,6 +573,269 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
         "blocks": block_names,
         "dns_calls": api.calls().len(),
     }));
+    Ok(a)
+}
+
+/// `cert issue --failover` and `cert renew --failover` (D36, §7.12): `*.<failover domain>` and the
+/// domain, DNS-01 at Hetzner DNS (`hetzner.failover_zone_id`), sealed into `tls_domain_certs` for
+/// every block; the nodes serve it to a handshake for `n<ID>.<failover domain>`. One certificate per
+/// domain: the failover domain's renews when Cloudflare is down, and the main one when Hetzner DNS
+/// is. Not configured: nothing to do (not an error, so a scheduled renew runs it everywhere).
+async fn issue_failover(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    o: IssueOpts,
+) -> anyhow::Result<Action> {
+    let fdomain = super::providers::failover_domain(cfg, env);
+    let names = cert_names(&fdomain);
+    let name = if o.only_when_due {
+        "cert renew"
+    } else {
+        "cert issue"
+    };
+    let mut a = Action::new(
+        name,
+        o.dry_run,
+        format!(
+            "Issue the failover domain's certificate for {} and seal it into tls_domain_certs",
+            names.join(", ")
+        ),
+    );
+    let Some(zone_id) = super::providers::failover_zone(cfg, env) else {
+        a.summary = format!(
+            "The failover domain is not configured ({env}/hetzner.failover_zone_id is empty): \
+             nothing to issue"
+        );
+        a.details = json!({ "names": names, "configured": false });
+        if o.dry_run {
+            return Ok(a);
+        }
+        a.finish(json!({ "issued": false, "configured": false }));
+        return Ok(a);
+    };
+    let blocks = ctl.blocks().await?;
+    let rows = current_domain(ctl, &fdomain).await?;
+    let st = states(&blocks, &rows, now());
+    let due: Vec<String> = st
+        .iter()
+        .filter(|s| s.due)
+        .map(|s| s.block.clone())
+        .collect();
+    if o.only_when_due && due.is_empty() {
+        let next = st.iter().filter_map(|s| s.days_left).min();
+        a.summary = "Nothing to renew: every block's failover certificate is in its first two \
+                     thirds"
+            .into();
+        a.details = json!({ "names": names, "blocks": st, "due": due });
+        if o.dry_run {
+            return Ok(a);
+        }
+        a.finish(json!({ "issued": false, "days_left": next }));
+        return Ok(a);
+    }
+    let directory = directory_of(&o);
+    a.steps.push(format!(
+        "ACME account at {directory} (key in the keychain as {})",
+        secret_name(env, "acme-account")
+    ));
+    a.steps.push(format!(
+        "new order for {}; two TXT records {} at Hetzner DNS zone {zone_id}",
+        names.join(", "),
+        acme::challenge_name(&fdomain)
+    ));
+    a.steps.push("answer the dns-01 challenges, remove the TXT records, send the CSR of a fresh P-256 key, download the chain".into());
+    a.steps.push(format!(
+        "tls_domain_certs for {} under {fdomain}: nodes serve it for n<ID>.{fdomain} at their next poll",
+        if blocks.is_empty() {
+            "no block yet".to_string()
+        } else {
+            blocks.iter().map(|b| b.name.clone()).collect::<Vec<_>>().join(", ")
+        }
+    ));
+    a.warnings
+        .push("Let's Encrypt issues at most 5 certificates for the same names per week".into());
+    a.details = json!({
+        "names": names,
+        "directory": directory,
+        "zone": zone_id,
+        "blocks": st,
+        "due": due,
+    });
+    if o.dry_run {
+        return Ok(a);
+    }
+    let account = account(env)?;
+    let api = Api::new(cfg.clone(), env.to_string(), false);
+    let dns = acme::HetznerDns {
+        api: &api,
+        zone_id,
+        zone_name: fdomain.clone(),
+    };
+    let http = acme::LiveHttp(super::testing::http_client());
+    let issued = acme::issue(
+        &http,
+        &dns,
+        &account,
+        &directory,
+        &names,
+        &Default::default(),
+    )
+    .await?;
+    let stmts = seal_domain_rows(
+        &blocks,
+        &fdomain,
+        &issued.chain_pem,
+        &issued.key_pem,
+        issued.not_after,
+    )?;
+    store_issued(ctl, &stmts, &names, &fdomain, &issued).await?;
+    let until = azlin_proto::time::rfc3339(issued.not_after);
+    let detail = format!("{}: until {until}", names.join(", "));
+    if let Some(w) = ctl.log_done("ctl", "cert-issue", Some(&detail)).await {
+        a.warnings.push(w);
+    }
+    a.finish(json!({
+        "issued": true,
+        "domain": fdomain,
+        "not_before": issued.not_before,
+        "not_after": issued.not_after,
+        "blocks": blocks.iter().map(|b| b.name.clone()).collect::<Vec<_>>(),
+        "dns_calls": api.calls().len(),
+    }));
+    Ok(a)
+}
+
+/// The files `cert schedule` writes: the job runs `cert renew` and `cert renew --failover` every
+/// day (each does nothing until a certificate is two thirds through its life).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScheduleFiles {
+    /// `(file name, contents)` in `~/Library/LaunchAgents` (macOS).
+    pub launchd: (String, String),
+    /// `(file name, contents)` of the service and the timer in `~/.config/systemd/user` (Linux).
+    pub systemd_service: (String, String),
+    pub systemd_timer: (String, String),
+}
+
+/// The scheduled renewal for `env`, running the azctl at `azctl`, its output in `log_dir`.
+pub fn schedule_files(azctl: &str, env: &str, log_dir: &str) -> anyhow::Result<ScheduleFiles> {
+    anyhow::ensure!(
+        !env.is_empty()
+            && env
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "{env:?}: an environment is a plain name"
+    );
+    let sh = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let xml = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let main = format!("{} cert renew --env {env} --yes", sh(azctl));
+    let failover = format!("{} cert renew --failover --env {env} --yes", sh(azctl));
+    let label = format!("io.azlin.cert-renew.{env}");
+    let log = format!(
+        "{}/azlin-cert-renew-{env}.log",
+        log_dir.trim_end_matches('/')
+    );
+    // both run whatever the first does: the failover domain's renews while Cloudflare is down
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{label}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>{cmd}</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>4</integer>
+    <key>Minute</key>
+    <integer>17</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>{log}</string>
+  <key>StandardErrorPath</key>
+  <string>{log}</string>
+</dict>
+</plist>
+"#,
+        cmd = xml(&format!("{main}; {failover}")),
+        log = xml(&log),
+    );
+    // `-`: a failed first renewal does not stop the second (systemd runs them in order)
+    let service = format!(
+        "[Unit]\nDescription=Azlin: renew the {env} certificates (azctl cert renew)\n\
+         Wants=network-online.target\nAfter=network-online.target\n\n\
+         [Service]\nType=oneshot\nExecStart=-{main}\nExecStart={failover}\n"
+    );
+    let timer = format!(
+        "[Unit]\nDescription=Azlin: renew the {env} certificates every day\n\n\
+         [Timer]\nOnCalendar=daily\nRandomizedDelaySec=1h\nPersistent=true\n\n\
+         [Install]\nWantedBy=timers.target\n"
+    );
+    Ok(ScheduleFiles {
+        launchd: (format!("{label}.plist"), plist),
+        systemd_service: (format!("azlin-cert-renew-{env}.service"), service),
+        systemd_timer: (format!("azlin-cert-renew-{env}.timer"), timer),
+    })
+}
+
+/// `cert schedule`: [`schedule_files`] for this machine (a launchd agent on macOS, a systemd user
+/// timer elsewhere), written to the user's agent directory; the plan names the files and the one
+/// command that loads them.
+pub fn schedule(env: &str, dry_run: bool) -> anyhow::Result<Action> {
+    let azctl = std::env::current_exe()?.display().to_string();
+    let home = std::env::var("HOME").map_err(|_| anyhow::anyhow!("no HOME"))?;
+    let mac = cfg!(target_os = "macos");
+    let log_dir = if mac {
+        format!("{home}/Library/Logs")
+    } else {
+        format!("{home}/.local/state/azlin")
+    };
+    let files = schedule_files(&azctl, env, &log_dir)?;
+    let (dir, written, load) = if mac {
+        let dir = format!("{home}/Library/LaunchAgents");
+        let load = format!("launchctl bootstrap gui/$(id -u) {dir}/{}", files.launchd.0);
+        (dir, vec![files.launchd.clone()], load)
+    } else {
+        let dir = format!("{home}/.config/systemd/user");
+        let load = format!(
+            "systemctl --user daemon-reload && systemctl --user enable --now {}",
+            files.systemd_timer.0
+        );
+        let units = vec![files.systemd_service.clone(), files.systemd_timer.clone()];
+        (dir, units, load)
+    };
+    let mut a = Action::new(
+        "cert schedule",
+        dry_run,
+        format!("Renew the {env} certificates every day (cert renew, cert renew --failover)"),
+    );
+    for (name, _) in &written {
+        a.steps.push(format!("write {dir}/{name}"));
+    }
+    a.steps.push(format!("load it: {load}"));
+    a.details = json!({ "files": files, "dir": dir, "load": load, "log_dir": log_dir });
+    if dry_run {
+        return Ok(a);
+    }
+    std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(&log_dir)?;
+    let mut paths = Vec::new();
+    for (name, body) in &written {
+        let path = format!("{dir}/{name}");
+        std::fs::write(&path, body)?;
+        paths.push(path);
+    }
+    a.finish(json!({ "written": paths, "load": load }));
     Ok(a)
 }
 
@@ -571,6 +957,82 @@ mod tests {
         assert!(
             k1.unseal_b64(&other).is_err(),
             "block 1 cannot open block 2's key"
+        );
+    }
+
+    #[test]
+    fn the_failover_domain_s_certificate_goes_to_every_block_under_its_domain() {
+        let (k1, k2) = (BoxKey::generate(), BoxKey::generate());
+        let blocks = vec![block(1, &k1), block(2, &k2)];
+        let key_pem = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
+        let stmts = seal_domain_rows(
+            &blocks,
+            "azlin-dns-failover.com",
+            "CHAIN",
+            key_pem,
+            1_798_588_800,
+        )
+        .unwrap();
+        assert_eq!(stmts.len(), 2);
+        for (stmt, key) in stmts.iter().zip([&k1, &k2]) {
+            assert!(stmt.sql.contains("tls_domain_certs"), "{}", stmt.sql);
+            assert_eq!(text(&stmt.args[1]), "azlin-dns-failover.com");
+            assert_eq!(text(&stmt.args[2]), "CHAIN");
+            assert_eq!(
+                key.unseal_b64(&text(&stmt.args[3])).unwrap(),
+                key_pem.as_bytes()
+            );
+        }
+        assert_eq!(
+            cert_names("azlin-dns-failover.com"),
+            vec![
+                "*.azlin-dns-failover.com".to_string(),
+                "azlin-dns-failover.com".to_string()
+            ],
+            "the node names n<ID>.<failover domain>; no block names there (b<N> is a Cloudflare \
+             load balancer)"
+        );
+    }
+
+    #[test]
+    fn the_scheduled_renewal_runs_both_certificates_every_day_for_its_environment() {
+        let f = schedule_files("/opt/azlin bin/azctl", "trial", "/Users/op/Library/Logs").unwrap();
+        let (name, plist) = &f.launchd;
+        assert_eq!(name, "io.azlin.cert-renew.trial.plist");
+        assert!(
+            plist.contains("<string>io.azlin.cert-renew.trial</string>"),
+            "{plist}"
+        );
+        assert!(
+            plist.contains("<key>StartCalendarInterval</key>"),
+            "{plist}"
+        );
+        assert!(
+            plist.contains("'/opt/azlin bin/azctl' cert renew --env trial --yes"),
+            "the path quoted for the shell: {plist}"
+        );
+        assert!(
+            plist.contains("cert renew --failover --env trial --yes"),
+            "{plist}"
+        );
+        assert!(plist.contains("/Users/op/Library/Logs/azlin-cert-renew-trial.log"));
+        let (sname, service) = &f.systemd_service;
+        let (tname, timer) = &f.systemd_timer;
+        assert_eq!(sname, "azlin-cert-renew-trial.service");
+        assert_eq!(tname, "azlin-cert-renew-trial.timer");
+        assert_eq!(
+            service.matches("ExecStart=").count(),
+            2,
+            "both certificates: {service}"
+        );
+        assert!(service.contains("Type=oneshot"), "{service}");
+        assert!(
+            timer.contains("OnCalendar=daily") && timer.contains("Persistent=true"),
+            "{timer}"
+        );
+        assert!(
+            schedule_files("/usr/bin/azctl", "trial; rm -rf ~", "/tmp").is_err(),
+            "an environment is a plain name"
         );
     }
 

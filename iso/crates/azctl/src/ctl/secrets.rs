@@ -193,13 +193,7 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
     if !repo.join("README.md").exists() {
         std::fs::write(repo.join("README.md"), "# azlin secrets\n\nage-encrypted YAML per environment (`trial/`, `live/`), edited with `azctl secrets edit`.\nRecipients: `.age-recipients`. Files: hetzner.yaml, cloudflare.yaml, token-server.yaml, discord.yaml, release.yaml.\n")?;
     }
-    for (sub, name, template) in [
-        ("trial", "hetzner.yaml", "robot_user: \"\"\nrobot_password: \"\"\ncloud_token: \"\"\ndns_token: \"\"\n"),
-        ("trial", "cloudflare.yaml", "token: \"\"\naccount_id: \"\"\nzone_id: \"\"\nfailover_zone_id: \"\"\n"),
-        ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\nwebhook_secret: \"\"   # the payment provider's endpoint secret (x-provider-signature)\ncash_key: \"\"   # cash by post: the activation codes' MAC key (CONTRACT cash v1)\ncash_mail_to: ''   # cash by post: the operator's postal address, JSON in single quotes: {\"name\": .., \"lines\": [..]}, no hash sign\nturso_api_token: \"\"   # node tokens: a Turso Platform API token (the group, db:mint-token)\nturso_org: \"\"\nturso_database: \"\"\n"),
-        ("trial", "discord.yaml", "webhook: \"\"\n"),
-        ("trial", "release.yaml", "r2_access_key: \"\"\nr2_secret_key: \"\"\nr2_endpoint: \"\"\nsigning_key: \"\"   # the CI key's copy for `release sign --offline` (D60)\n"),
-    ] {
+    for (sub, name, template) in TEMPLATES {
         let p = repo.join(sub).join(format!("{name}.age"));
         if !p.exists() {
             std::fs::write(&p, encrypt(&repo, template.as_bytes())?)?;
@@ -209,6 +203,15 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
     say!("secrets repo at {} (recipient {pubkey})", repo.display());
     Ok(())
 }
+
+/// The files `secrets init` makes for an environment, empty: `(environment, file, YAML)`.
+pub const TEMPLATES: [(&str, &str, &str); 5] = [
+    ("trial", "hetzner.yaml", "robot_user: \"\"\nrobot_password: \"\"\ncloud_token: \"\"\ndns_token: \"\"\nfailover_zone_id: \"\"   # D36: the failover domain's zone at Hetzner DNS\n"),
+    ("trial", "cloudflare.yaml", "token: \"\"\naccount_id: \"\"\nzone_id: \"\"\n"),
+    ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\nwebhook_secret: \"\"   # the payment provider's endpoint secret (x-provider-signature)\ncash_key: \"\"   # cash by post: the activation codes' MAC key (CONTRACT cash v1)\ncash_mail_to: ''   # cash by post: the operator's postal address, JSON in single quotes: {\"name\": .., \"lines\": [..]}, no hash sign\nturso_api_token: \"\"   # node tokens: a Turso Platform API token (the group, db:mint-token)\nturso_org: \"\"\nturso_database: \"\"\n"),
+    ("trial", "discord.yaml", "webhook: \"\"\n"),
+    ("trial", "release.yaml", "r2_access_key: \"\"\nr2_secret_key: \"\"\nr2_endpoint: \"\"\nsigning_key: \"\"   # the CI key's copy for `release sign --offline` (D60)\n"),
+];
 
 fn file_path(repo: &Path, name: &str) -> PathBuf {
     let name = name.trim_end_matches(".age");
@@ -1461,6 +1464,26 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    #[test]
+    fn the_failover_zone_is_a_hetzner_secret_where_lb_sync_and_cert_issue_read_it() {
+        let file = |name: &str| {
+            TEMPLATES
+                .iter()
+                .find(|(_, f, _)| *f == name)
+                .map(|(_, _, t)| *t)
+                .unwrap_or_default()
+        };
+        assert!(
+            file("hetzner.yaml").contains("failover_zone_id:"),
+            "D36: the failover domain's zone lives at Hetzner DNS: {}",
+            file("hetzner.yaml")
+        );
+        assert!(
+            !file("cloudflare.yaml").contains("failover_zone_id"),
+            "nothing reads cloudflare.failover_zone_id"
+        );
+    }
 
     /// The `[vars]` names of a Worker's wrangler.toml, and each `[env.<name>]`'s.
     fn worker_vars(worker: &str) -> (BTreeSet<String>, Vec<(String, BTreeSet<String>)>) {

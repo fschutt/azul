@@ -15,6 +15,21 @@ use crate::initlog;
 pub enum Request {
     Power(Power),
     Child,
+    /// The liveness probe found s3d hung ([`super::liveness`]): kill it, the supervisor restarts it.
+    KillHung,
+}
+
+/// What a signal to PID 1 asks for: SIGTERM powers off, SIGINT (ctrl-alt-del) and SIGUSR1 reboot,
+/// SIGUSR2 kexecs, SIGCHLD reaps; anything else (SIGHUP: a console hangup, nothing to reload) asks
+/// for nothing.
+pub fn request_of(sig: libc::c_int) -> Option<Request> {
+    match sig {
+        libc::SIGCHLD => Some(Request::Child),
+        libc::SIGINT | libc::SIGUSR1 => Some(Request::Power(Power::Reboot)),
+        libc::SIGUSR2 => Some(Request::Power(Power::Kexec)),
+        libc::SIGTERM => Some(Request::Power(Power::Off)),
+        _ => None,
+    }
 }
 
 static LAST_SIGNAL: AtomicI32 = AtomicI32::new(0);
@@ -65,14 +80,16 @@ pub fn install_signals(tx: Sender<Request>) {
             loop {
                 match f.read(&mut buf) {
                     Ok(n) if n > 0 => {
-                        for &b in &buf[..n] {
-                            let req = match b as libc::c_int {
-                                libc::SIGCHLD => Request::Child,
-                                libc::SIGINT | libc::SIGUSR1 => Request::Power(Power::Reboot),
-                                libc::SIGUSR2 => Request::Power(Power::Kexec),
-                                _ => Request::Power(Power::Off),
+                        for &b in buf.get(..n).unwrap_or(&[]) {
+                            let sig = b as libc::c_int;
+                            let Some(req) = request_of(sig) else {
+                                initlog!("signal {sig}: nothing to do (PID 1 reloads nothing)");
+                                continue;
                             };
-                            let _ = tx.send(req);
+                            if tx.send(req).is_err() {
+                                // the main loop is gone: init is shutting down
+                                return;
+                            }
                         }
                     }
                     Ok(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
@@ -148,4 +165,33 @@ fn watch_device(name: String, mut f: std::fs::File, tx: Sender<Request>) {
             }
         })
         .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sighup_asks_pid_1_for_nothing_and_sigterm_powers_off() {
+        assert_eq!(
+            request_of(libc::SIGHUP),
+            None,
+            "a hangup must not power the node off"
+        );
+        assert_eq!(request_of(libc::SIGTERM), Some(Request::Power(Power::Off)));
+        assert_eq!(
+            request_of(libc::SIGINT),
+            Some(Request::Power(Power::Reboot))
+        );
+        assert_eq!(
+            request_of(libc::SIGUSR1),
+            Some(Request::Power(Power::Reboot))
+        );
+        assert_eq!(
+            request_of(libc::SIGUSR2),
+            Some(Request::Power(Power::Kexec))
+        );
+        assert_eq!(request_of(libc::SIGCHLD), Some(Request::Child));
+        assert_eq!(request_of(libc::SIGPIPE), None);
+    }
 }

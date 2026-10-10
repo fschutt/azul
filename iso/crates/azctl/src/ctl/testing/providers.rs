@@ -215,7 +215,8 @@ pub async fn run(ctl: &Ctl) -> Suite {
                 let fields = body.as_object().cloned().unwrap_or_default();
                 fields.iter().filter(|(k, v)| k.ends_with("[dst_port]") && *v == port).count()
             };
-            expect(from("7000") >= 1 && from("9100") == 1 && from("22") == 1, format!("{body}"))?;
+            // the admin port and the rescue ssh share one range rule; iroh's UDP port is open
+            expect(from("7000") >= 1 && from("22-9100") == 1 && from("7001") == 1, format!("{body}"))?;
             expect(
                 calls.iter().any(|c| c.provider == Provider::Cloud && c.method == "POST" && c.path == "/firewalls"),
                 "a Cloud Firewall for the Cloud server".into(),

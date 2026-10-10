@@ -7,6 +7,7 @@ pub mod cli_dev;
 pub mod dev_helpers;
 pub mod differential;
 pub mod e2e;
+pub mod fake_dns;
 pub mod gui;
 pub mod invariants;
 pub mod kernel;

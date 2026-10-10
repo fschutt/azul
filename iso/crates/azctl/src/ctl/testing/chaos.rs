@@ -319,6 +319,12 @@ pub const CATALOGUE: &[Scenario] = &[
         quick: true,
     },
     Scenario {
+        name: "dns-outage",
+        about: "a node's primary resolver a black hole: Turso through the fallback; every resolver silent: the last good answer; a restart then: dns-cache.json",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
         name: "lb-drain",
         about: "a draining node answers 503 with alternative endpoints and leaves the balancer",
         needs_proxy: false,
@@ -2856,6 +2862,9 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "no-dns" => {
             no_dns(cx, &mut suite).await;
         }
+        "dns-outage" => {
+            dns_outage(cx, &mut suite).await;
+        }
         "compaction" => {
             compaction(cx, &mut suite).await;
         }
@@ -3563,6 +3572,189 @@ async fn no_dns(cx: &Ctx, suite: &mut Suite) {
         },
         &cx.res,
         suite,
+    )
+    .await;
+}
+
+/// The name the victim's control URL carries in `dns-outage`: only the fake DNS server knows it.
+const OUTAGE_NAME: &str = "turso.dns-outage.test";
+
+/// `control_fetched_at` and `dns` of a node's `/admin/status`.
+async fn control_and_dns(n: &super::super::dev::DevNode) -> (i64, serde_json::Value) {
+    let st = dh::admin_json(n, "/admin/status").await;
+    (
+        st["control_fetched_at"].as_i64().unwrap_or(0),
+        st["dns"].clone(),
+    )
+}
+
+/// Waits up to `secs` for a control poll after `after` (unix seconds) on `n`.
+async fn polled_after(
+    n: &super::super::dev::DevNode,
+    after: i64,
+    secs: u64,
+) -> Result<serde_json::Value, String> {
+    for _ in 0..secs {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (fetched, dns) = control_and_dns(n).await;
+        if fetched > after {
+            return Ok(dns);
+        }
+    }
+    let (fetched, dns) = control_and_dns(n).await;
+    Err(format!(
+        "no poll after {after} within {secs} s (last {fetched}); dns {dns}"
+    ))
+}
+
+/// PLAN §4.8 "DNS" (AZINITREVIEW gap 1) in process mode: one node reaches Turso by a name only the
+/// fake DNS server knows. Its primary resolver is a black hole: the fallback answers. Then every
+/// resolver goes silent and sqld restarts (the pooled connection dies, the next one needs the
+/// name): the last good answer serves. Then the node restarts while every resolver is silent: the
+/// answer from `dns-cache.json` finds Turso. The node.toml is restored at the end.
+async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
+    let dev = &cx.dev;
+    if dev.dev.mode == "vms" {
+        suite
+            .run(
+                "skipped in VM mode (the guest cannot reach the host's fake DNS server)",
+                || async { Ok("skipped".into()) },
+            )
+            .await;
+        return;
+    }
+    let Some(victim) = dev.nodes.get(1).cloned() else {
+        suite
+            .run("a second node", || async { Err("one node only".into()) })
+            .await;
+        return;
+    };
+    let toml_path = std::path::Path::new(&victim.dir).join("node.toml");
+    let original = match std::fs::read_to_string(&toml_path) {
+        Ok(t) => t,
+        Err(e) => {
+            let e = format!("{}: {e}", toml_path.display());
+            suite
+                .run("read the node.toml", || async move { Err(e) })
+                .await;
+            return;
+        }
+    };
+    let dns = match super::fake_dns::FakeDns::start(vec![(
+        OUTAGE_NAME.to_string(),
+        std::net::Ipv4Addr::LOCALHOST,
+    )])
+    .await
+    {
+        Ok(d) => d,
+        Err(e) => {
+            let e = e.to_string();
+            suite
+                .run("start the fake DNS server", || async move { Err(e) })
+                .await;
+            return;
+        }
+    };
+    let hole = match super::fake_dns::BlackHole::bind() {
+        Ok(h) => h,
+        Err(e) => {
+            let e = e.to_string();
+            suite
+                .run("bind the black hole", || async move { Err(e) })
+                .await;
+            return;
+        }
+    };
+    let load = cx.load("dns-outage");
+    tokio::time::sleep(cx.hold(3)).await;
+    suite
+        .run(
+            &format!(
+                "{}'s primary resolver is a black hole: it comes up and polls Turso through the fallback",
+                victim.name
+            ),
+            || async {
+                let mut toml = azlin_proto::node_toml::NodeToml::parse(&original)
+                    .map_err(|e| e.to_string())?;
+                let url = toml.control_url.clone().ok_or("no control_url in node.toml")?;
+                toml.control_url = Some(url.replace("127.0.0.1", OUTAGE_NAME));
+                toml.dns = vec![hole.addr.to_string()];
+                toml.dns_fallback = vec![format!("udp://{}", dns.addr)];
+                toml.dev.dns_min_ttl_secs = Some(1);
+                std::fs::write(&toml_path, toml.to_toml()).map_err(|e| e.to_string())?;
+                dh::kill_node(&victim, true);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let t0 = azinit::util::now();
+                dh::restart_node(dev, &victim).map_err(|e| e.to_string())?;
+                let st = polled_after(&victim, t0, 60).await?;
+                let by_fallback = st["answered_by"]["plain fallback"].as_u64().unwrap_or(0);
+                expect(by_fallback >= 1, format!("dns {st}"))?;
+                expect(dns.answered() >= 1, "the fake DNS server was never asked".into())?;
+                Ok(format!("{by_fallback} answer(s) from the fallback"))
+            },
+        )
+        .await;
+    suite
+        .run(
+            "every resolver silent and sqld restarted: the next connection uses the last good answer",
+            || async {
+                dns.set_answering(false);
+                let t0 = azinit::util::now();
+                dh::stop_sqld();
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                dh::start_sqld().map_err(|e| e.to_string())?;
+                let st = polled_after(&victim, t0 + 2, 60).await?;
+                let stale = st["stale"].as_u64().unwrap_or(0);
+                expect(stale >= 1, format!("polled without a stale answer: dns {st}"))?;
+                Ok(format!("{stale} stale answer(s)"))
+            },
+        )
+        .await;
+    suite
+        .run(
+            "restarted with every resolver silent: dns-cache.json finds Turso",
+            || async {
+                let cache = std::path::Path::new(&victim.dir)
+                    .join("azlin-data0")
+                    .join(azinit::util::dns::CACHE_FILE);
+                let text = std::fs::read_to_string(&cache).unwrap_or_default();
+                expect(
+                    text.contains(OUTAGE_NAME),
+                    format!("{}: {text}", cache.display()),
+                )?;
+                dh::kill_node(&victim, true);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let t0 = azinit::util::now();
+                dh::restart_node(dev, &victim).map_err(|e| e.to_string())?;
+                let st = polled_after(&victim, t0, 90).await?;
+                let stale = st["stale"].as_u64().unwrap_or(0);
+                expect(stale >= 1, format!("dns {st}"))?;
+                Ok("up from the cached answer".into())
+            },
+        )
+        .await;
+    suite
+        .run("node.toml restored, the node restarted", || async {
+            std::fs::write(&toml_path, &original).map_err(|e| e.to_string())?;
+            dh::kill_node(&victim, true);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            dh::restart_node(dev, &victim).map_err(|e| e.to_string())?;
+            Ok("restored".into())
+        })
+        .await;
+    drop(dns);
+    drop(hole);
+    finish(
+        cx,
+        suite,
+        load,
+        Expect {
+            nodes_down: 1,
+            m: dev.m as usize,
+            expect_serving: true,
+            expect_page: false,
+            ..Default::default()
+        },
     )
     .await;
 }

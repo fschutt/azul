@@ -130,6 +130,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "master_trust": node.control.trust_json(),
     });
     v["tls"] = node.tls_status();
+    v["dns"] = node.dns.status();
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
     v["release_floor"] = json!({ "highest": floor.highest, "allow": floor.allow });
     v
