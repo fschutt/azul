@@ -27,12 +27,19 @@ pub const DNS_APIS: [&str; 2] = ["legacy", "cloud"];
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DnsCheckDoc {
+    /// The API in use (`legacy` or `cloud`).
     pub configured: String,
+    /// The failover zone asked for (none: not configured).
     pub zone_id: Option<String>,
+    /// The failover domain.
     pub domain: String,
+    /// Each API's answer: the table.
     pub apis: Vec<ApiCheck>,
+    /// The API to use (none: neither answers).
     pub recommended: Option<String>,
+    /// The API in use is the recommended one: the badge.
     pub ok: bool,
+    /// What to do, in a sentence, under the table.
     pub advice: String,
 }
 
@@ -40,7 +47,9 @@ pub struct DnsCheckDoc {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct ApiCheck {
+    /// Which API was asked.
     pub api: String,
+    /// What was asked.
     pub url: String,
     /// `{"state": "answered" | "denied" | "gone" | "error" | "unreachable", ...}`.
     pub answer: Value,
@@ -50,22 +59,34 @@ pub struct ApiCheck {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct FirewallDoc {
+    /// One row per node.
     pub nodes: Vec<NodeFirewall>,
+    /// Per block the warning; the Overview's badge counts from `nodes`.
     pub blocks: Vec<BlockFirewall>,
+    /// Every node has a firewall: the card's badge.
     pub ok: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct NodeFirewall {
+    /// The node's name (the Overview matches its row by it).
     pub node: String,
+    /// Its block (the Overview's card).
     pub block: String,
+    /// Its public IPv4.
     pub ip: Option<String>,
+    /// `robot`, `cloud` or `none`.
     pub hetzner_kind: String,
+    /// Robot's or the Cloud Firewall's state in words.
     pub hetzner_state: String,
+    /// Hetzner's firewall is in front of it (none: not known).
     pub hetzner_active: Option<bool>,
+    /// node.toml `[firewall] enabled` in azctl's copy.
     pub node_configured: Option<bool>,
+    /// What the node says: `on`, `off`, `failed`.
     pub node_state: Option<String>,
+    /// Why it is not on, or why the node did not answer.
     pub node_error: Option<String>,
     /// `both`, `hetzner`, `node`, `neither` or `unknown`.
     pub protection: String,
@@ -74,9 +95,13 @@ pub struct NodeFirewall {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct BlockFirewall {
+    /// The block's name.
     pub block: String,
+    /// How many nodes it has.
     pub nodes: usize,
+    /// How many have no firewall at all.
     pub neither: usize,
+    /// The warning shown under the table.
     pub warning: Option<String>,
 }
 
@@ -84,22 +109,34 @@ pub struct BlockFirewall {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct VswitchDoc {
+    /// One row per node.
     pub nodes: Vec<VswitchRow>,
+    /// Every node with a row is on the vSwitch: the card's badge.
     pub ok: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct VswitchRow {
+    /// The node's name.
     pub node: String,
+    /// The node's id.
     pub node_id: i64,
+    /// The signed row's address (none: off).
     pub row: Option<String>,
+    /// The VLAN's state the node reports (`off`, `up`, `failed`; none: no answer).
     pub state: Option<String>,
+    /// The VLAN link.
     pub iface: Option<String>,
+    /// The address it is up with.
     pub address: Option<String>,
+    /// The VLAN id.
     pub vlan_id: Option<u64>,
+    /// The link's MTU.
     pub mtu: Option<u64>,
+    /// Why the VLAN is not up.
     pub error: Option<String>,
+    /// The peers dial the node on the vSwitch.
     pub in_use: bool,
 }
 
@@ -107,30 +144,45 @@ pub struct VswitchRow {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct StaleDoc {
+    /// One group of rows per node.
     pub nodes: Vec<NodeStale>,
+    /// How many names are served stale (the badge; 0: the empty line).
     pub total: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct NodeStale {
+    /// The node's name (Forget's `--node`).
     pub node: String,
+    /// The node's id.
     pub node_id: i64,
+    /// Its admin port answered.
     pub reachable: bool,
+    /// Why it did not.
     pub error: Option<String>,
+    /// The zones whose names it keeps over an NXDOMAIN.
     pub own_zones: Vec<String>,
+    /// The names it serves stale.
     pub names: Vec<StaleName>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct StaleName {
+    /// The name (Forget's argument).
     pub name: String,
+    /// The addresses served for it.
     pub addrs: Vec<String>,
+    /// When a resolver last answered it.
     pub answered_at: i64,
+    /// Since when it is served stale.
     pub stale_since: i64,
+    /// A resolver said it does not exist.
     pub nxdomain: bool,
+    /// It is in the operator's own zones.
     pub own: bool,
+    /// What the resolvers said last.
     pub error: String,
 }
 

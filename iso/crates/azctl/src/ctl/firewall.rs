@@ -532,38 +532,49 @@ pub fn block_warning(block: &str, rows: &[(String, Protection)]) -> Option<Strin
 /// One node's line of `firewall status`.
 #[derive(Debug, Clone, Serialize)]
 pub struct NodeFirewall {
+    /// The node's name.
     pub node: String,
+    /// Its block (the warning is per block).
     pub block: String,
+    /// Its public IPv4: how Robot's and the Cloud's servers are matched to it.
     pub ip: Option<String>,
     /// `robot`, `cloud` or `none` (neither a Robot nor a Cloud server of this account).
     pub hetzner_kind: String,
     /// Robot's status (`active`, `disabled`, `in process`, `unavailable (...)`), the Cloud
     /// Firewall's (`applied`, `not applied`), or `unknown`.
     pub hetzner_state: String,
+    /// Hetzner's firewall is in front of it (none: not known).
     pub hetzner_active: Option<bool>,
     /// node.toml `[firewall] enabled` in azctl's copy (none: no copy).
     pub node_configured: Option<bool>,
     /// What the node says (`/admin/status` `net.firewall.state`: `on`, `off`, `failed`; none: no
     /// answer or a release from before).
     pub node_state: Option<String>,
+    /// Why the node firewall is not on, or why the node did not answer.
     pub node_error: Option<String>,
+    /// What stands in front of the node: the GUI's badge.
     pub protection: Protection,
 }
 
 /// One block's line of `firewall status`.
 #[derive(Debug, Clone, Serialize)]
 pub struct BlockFirewall {
+    /// The block's name.
     pub block: String,
+    /// How many nodes it has.
     pub nodes: usize,
     /// How many have neither.
     pub neither: usize,
+    /// The warning naming the nodes with neither (none: every node has one).
     pub warning: Option<String>,
 }
 
 /// `azctl firewall status --json`.
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusDoc {
+    /// One line per node.
     pub nodes: Vec<NodeFirewall>,
+    /// One line per block.
     pub blocks: Vec<BlockFirewall>,
     /// Every node has Hetzner's firewall or its own.
     pub ok: bool,

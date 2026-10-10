@@ -69,6 +69,7 @@ pub struct NodeToml {
 /// serving behind mutual TLS and the admin token.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct Firewall {
+    /// init applies the ruleset at boot (off: no table, nothing filtered).
     #[serde(default)]
     pub enabled: bool,
     /// Where the admin port is open from (IPv4 CIDRs); empty: from anywhere (the admin token
@@ -98,6 +99,7 @@ pub struct Vswitch {
     pub vlan_id: u16,
     /// This node's address on it with its prefix (`10.42.0.11/24`).
     pub address: String,
+    /// The VLAN link's MTU ([`DEFAULT_VSWITCH_MTU`] unless set).
     #[serde(default = "default_vswitch_mtu")]
     pub mtu: u16,
     /// The uplink (none: the first `[[net]]` interface, else the first interface).

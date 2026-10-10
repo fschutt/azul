@@ -50,7 +50,9 @@ pub struct Plan {
     pub cluster_port: u16,
     /// The admin port, open to [`Plan::admin_from`] (everyone when empty).
     pub admin_port: u16,
+    /// The ranges the admin port is open to (network, prefix length); empty: anyone.
     pub admin_from: Vec<(Ipv4Addr, u8)>,
+    /// The cluster port's set: node.toml's boot peers, then what s3d names.
     pub peers: Vec<Ipv4Addr>,
     /// What node.toml said that the plan could not take (a bad CIDR, a peer that is no IPv4).
     pub warnings: Vec<String>,
@@ -516,6 +518,7 @@ pub fn peers_batch(peers: &[Ipv4Addr], seq: u32) -> (Vec<u8>, Vec<u32>) {
 pub fn parse_peers(bytes: &[u8]) -> Result<Vec<Ipv4Addr>, String> {
     #[derive(serde::Deserialize)]
     struct File {
+        /// The block's peers as s3d wrote them.
         peers: Vec<String>,
     }
     if bytes.len() as u64 > MAX_PEERS_BYTES {
@@ -570,6 +573,7 @@ impl Netfilter for Kernel {
 pub struct Firewall {
     /// node.toml `[firewall] enabled`.
     pub enabled: bool,
+    /// The ruleset to apply (none: off); a retry and a peers change build on it.
     pub plan: Option<Plan>,
     /// The ruleset is in the kernel.
     pub applied: bool,
@@ -581,6 +585,7 @@ pub struct Firewall {
     pub peers: Vec<Ipv4Addr>,
     /// The peers file's (length, modified) when last read.
     pub peers_seen: Option<(u64, i64)>,
+    /// The next batch's first netlink sequence number: each batch its own range.
     seq: u32,
 }
 
@@ -905,7 +910,9 @@ mod tests {
 
     /// A kernel stand-in: refuses while `fail` is set, records what it was sent.
     struct Fake {
+        /// The kernel's refusal while set.
         fail: Option<String>,
+        /// Every batch sent, in order.
         sent: Vec<Vec<u8>>,
     }
 

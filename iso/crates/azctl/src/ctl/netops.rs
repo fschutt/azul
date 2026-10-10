@@ -109,30 +109,43 @@ pub async fn forget(
 /// One name a node serves stale.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StaleRow {
+    /// The name as the node's cache keys it (lower case); `dns forget` takes it.
     pub name: String,
+    /// The addresses the node keeps serving for it.
     pub addrs: Vec<String>,
+    /// When a resolver last gave this answer (unix seconds).
     pub answered_at: i64,
+    /// Since when the node serves it stale (unix seconds).
     pub stale_since: i64,
+    /// A resolver said the name does not exist: the case `dns forget` is for.
     pub nxdomain: bool,
+    /// The name is in the operator's own zones (why it is kept over an NXDOMAIN).
     pub own: bool,
+    /// What the resolvers said last.
     pub error: String,
 }
 
 /// One node's line of `dns stale`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NodeStale {
+    /// The node's name (`--node` of the forget).
     pub node: String,
+    /// The node's id.
     pub node_id: i64,
+    /// Its admin port answered; else `error` says why and `names` is empty.
     pub reachable: bool,
+    /// Why the node did not answer.
     pub error: Option<String>,
     /// The operator's zones the node keeps stale answers for over an NXDOMAIN.
     pub own_zones: Vec<String>,
+    /// The names it serves stale, oldest first.
     pub names: Vec<StaleRow>,
 }
 
 /// `azctl dns stale --json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StaleDoc {
+    /// One line per node of the environment (or the one asked for).
     pub nodes: Vec<NodeStale>,
     /// How many names are served stale over all nodes.
     pub total: usize,
@@ -366,16 +379,23 @@ pub fn vswitch_steps(
 /// One node's line of `vswitch status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VswitchRow {
+    /// The node's name.
     pub node: String,
+    /// The node's id (the row's key `vswitch_addr:<id>`).
     pub node_id: i64,
     /// The signed row's address (none: off).
     pub row: Option<String>,
     /// What the node says (`net.vswitch`: `off`, `up`, `failed`; none: no answer).
     pub state: Option<String>,
+    /// The VLAN link init made (`vlan<id>`).
     pub iface: Option<String>,
+    /// The address the VLAN is up with, with its prefix; `in_use` compares it to the row.
     pub address: Option<String>,
+    /// The VLAN id node.toml names.
     pub vlan_id: Option<u64>,
+    /// The link's MTU.
     pub mtu: Option<u64>,
+    /// Why the VLAN is not up.
     pub error: Option<String>,
     /// The peers dial this node on the vSwitch (a row, and its VLAN up).
     pub in_use: bool,
@@ -409,6 +429,7 @@ pub fn vswitch_row(n: &Node, row: Option<String>, status: Option<&Value>) -> Vsw
 /// `azctl vswitch status --json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VswitchDoc {
+    /// One line per node of the block (or of every block).
     pub nodes: Vec<VswitchRow>,
     /// Every node on the vSwitch is up there (or none is configured).
     pub ok: bool,
@@ -495,16 +516,23 @@ pub fn vswitch_text(d: &VswitchDoc) -> String {
 /// What `vswitch set` is asked.
 #[derive(Debug, Clone, Default)]
 pub struct VswitchOpts {
+    /// Only this block's nodes (none: every node).
     pub block: Option<String>,
     /// One node only (`n3` or `3`), with `address`.
     pub node: Option<String>,
+    /// The node's address with its prefix, with `node`.
     pub address: Option<String>,
+    /// The VLAN id Robot gave the vSwitch (needed unless `off`).
     pub vlan: Option<u16>,
+    /// A private subnet: each node gets the subnet plus its id.
     pub subnet: Option<String>,
+    /// The VLAN's MTU (the vSwitch carries 1400).
     pub mtu: u16,
     /// Turn it off: the rows emptied, then the sections removed.
     pub off: bool,
+    /// Only the plan.
     pub dry_run: bool,
+    /// The answer to the question before the run (`--yes`).
     pub yes: bool,
 }
 

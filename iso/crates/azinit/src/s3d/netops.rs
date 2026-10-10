@@ -32,9 +32,11 @@ pub const MAX_STATUS_BYTES: u64 = 64 * 1024;
 /// An event from a change of init's network extras (it reaches Turso as a `node_events` row).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetEvent {
+    /// Error for a failure, warning for a recovery or a switch-off: both reach node_events.
     pub level: log::Level,
     /// `firewall` or `vswitch`.
     pub kind: &'static str,
+    /// What happened and what still protects the node.
     pub message: String,
 }
 

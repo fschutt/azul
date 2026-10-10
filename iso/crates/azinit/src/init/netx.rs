@@ -21,7 +21,9 @@ pub use crate::s3d::netops::STATUS_FILE;
 
 /// The extras of this boot.
 pub struct NetExtras {
+    /// The node firewall's state; its status goes to the status file.
     pub firewall: Firewall,
+    /// The vSwitch VLAN's state; its status goes to the status file.
     pub vlan: super::vlan::Vlan,
     /// The status last written (without its time).
     written: Option<Value>,

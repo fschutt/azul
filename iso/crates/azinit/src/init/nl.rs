@@ -42,6 +42,7 @@ pub fn align(n: usize) -> usize {
 /// One netlink message being built: the header, a family header, attributes.
 #[derive(Debug, Clone)]
 pub struct Msg {
+    /// The message so far, its header first.
     buf: Vec<u8>,
     /// Open nested attributes: where their headers start.
     open: Vec<usize>,
@@ -143,8 +144,11 @@ impl Msg {
 /// One parsed netlink attribute: its type (without the flag bits) and payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attr<'a> {
+    /// The attribute type, the nested and byte-order flags removed.
     pub typ: u16,
+    /// The attribute holds attributes (NLA_F_NESTED).
     pub nested: bool,
+    /// The payload without its padding.
     pub payload: &'a [u8],
 }
 
@@ -229,6 +233,7 @@ pub fn read_acks(b: &[u8], pending: &mut Vec<u32>) -> Option<Reply> {
 
 /// A netlink socket of one protocol (`libc::NETLINK_NETFILTER`, `libc::NETLINK_ROUTE`).
 pub struct Socket {
+    /// The netlink socket; closed on drop.
     fd: libc::c_int,
 }
 

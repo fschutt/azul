@@ -117,7 +117,9 @@ struct CacheFile {
 /// What [`CACHE_FILE`] holds once read.
 #[derive(Default)]
 struct Loaded {
+    /// The last good answers, seeded.
     names: BTreeMap<String, Entry>,
+    /// The forget requests applied before (name -> the request's time).
     forgotten: BTreeMap<String, i64>,
 }
 
@@ -415,7 +417,9 @@ struct StaleMark {
 /// A name served stale (`/admin/status` `dns.stale_names`, `azctl dns stale`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StaleName {
+    /// The name as the cache keys it.
     pub name: String,
+    /// The addresses served for it.
     pub addrs: Vec<IpAddr>,
     /// When a tier last answered it (unix seconds).
     pub answered_at: i64,
@@ -425,6 +429,7 @@ pub struct StaleName {
     pub nxdomain: bool,
     /// The name is in the operator's own zones ([`NodeResolver::set_own_zones`]).
     pub own: bool,
+    /// What the tiers said last.
     pub error: String,
 }
 

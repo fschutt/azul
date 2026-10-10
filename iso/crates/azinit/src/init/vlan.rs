@@ -19,9 +19,13 @@ pub struct Plan {
     pub name: String,
     /// The physical interface it rides on.
     pub uplink: String,
+    /// The 802.1Q tag.
     pub vlan_id: u16,
+    /// The node's address on the vSwitch.
     pub addr: Ipv4Addr,
+    /// Its prefix length: the subnet route comes with the address.
     pub prefix: u8,
+    /// The link's MTU (frames above the vSwitch's are dropped there).
     pub mtu: u16,
 }
 
@@ -134,14 +138,19 @@ impl Links for Kernel {
 /// The VLAN's state in init.
 #[derive(Debug, Clone, Default)]
 pub struct Vlan {
+    /// node.toml's `[vswitch]` (none: off); a reconfigure compares against it.
     pub config: Option<Vswitch>,
     /// node.toml as the plan reads it (its first `[[net]]` interface is the default uplink).
     node: Option<NodeToml>,
+    /// The link made from it, kept to take it down again.
     pub plan: Option<Plan>,
     /// The link is up with its address.
     pub up: bool,
+    /// Why the last bring-up failed (said once, shown in the status).
     pub error: Option<String>,
+    /// When the last bring-up ran (monotonic seconds): the retry waits from it.
     pub tried_at: Option<u64>,
+    /// The last netlink sequence number used.
     seq: u32,
 }
 
@@ -383,9 +392,13 @@ mod tests {
     /// The kernel stand-in.
     #[derive(Default)]
     struct Fake {
+        /// The kernel's refusal while set.
         fail: Option<String>,
+        /// The links that exist (a NEWLINK adds its name).
         links: Vec<String>,
+        /// The message types sent, in order.
         sent: Vec<u16>,
+        /// The links brought up and their addresses.
         up: Vec<(String, Ipv4Addr, u8)>,
     }
 

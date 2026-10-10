@@ -525,8 +525,11 @@ impl Api {
 /// What a [`Api::probe`] got back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Probe {
+    /// The HTTP status (none: no answer, or no credential to send).
     pub status: Option<u16>,
+    /// The answer's JSON (null when it was none).
     pub body: Value,
+    /// Why there was no answer.
     pub error: Option<String>,
 }
 

@@ -32,6 +32,7 @@ pub const CLOUD_PER_PAGE: u32 = 50;
 pub struct RecordSet {
     /// Relative to the zone (`n1`, `_acme-challenge`, `@`).
     pub name: String,
+    /// The record type (`A`, `TXT`); with the name the key a sync compares by.
     pub typ: String,
     /// The values, TXT values without their quotes.
     pub values: Vec<String>,
@@ -114,7 +115,9 @@ fn next_page(v: &Value, page: u32) -> Option<u32> {
 
 /// The DNS Console's API (`dns.hetzner.com/api/v1`): one record per value, `zone_id` a string.
 pub struct Legacy<'a> {
+    /// The provider calls (live, a stand-in, the fixtures).
     pub api: &'a Api,
+    /// The DNS Console's zone id (`hetzner.failover_zone_id`); every record call names it.
     pub zone_id: String,
 }
 
@@ -224,7 +227,9 @@ impl Zone for Legacy<'_> {
 /// The Cloud API's zones (`api.hetzner.cloud/v1/zones/{zone}`): one RRSet per name and type;
 /// `zone` is the zone's id or its name.
 pub struct Cloud<'a> {
+    /// The provider calls (live, a stand-in, the fixtures).
     pub api: &'a Api,
+    /// The zone's numeric id or its name: the Cloud API takes either in the path.
     pub zone: String,
 }
 
@@ -391,9 +396,11 @@ impl Answer {
 /// One API's line of `dns check`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApiCheck {
+    /// Which API was asked.
     pub api: HetznerDnsApi,
     /// The URL asked (`GET <base>/zones`).
     pub url: String,
+    /// What it said; the verdict and the GUI read it.
     pub answer: Answer,
 }
 
@@ -406,6 +413,7 @@ pub struct CheckDoc {
     pub zone_id: Option<String>,
     /// The failover domain's name (a Cloud zone may be named by it).
     pub domain: String,
+    /// Both APIs' answers, legacy first.
     pub apis: Vec<ApiCheck>,
     /// The API to configure (none: neither answers the token).
     pub recommended: Option<HetznerDnsApi>,
