@@ -995,7 +995,7 @@ pub async fn lockdown<H: HttpPost>(
     if by_recovery {
         return Ok(Response::json(
             202,
-            json!({"pending_until": azlin_proto::time::rfc3339(now + LOCKDOWN_PENDING_SECS), "drive_token": token, "note": "existing devices can cancel within 48 h; the drive is read-only meanwhile"}),
+            json!({"pending_until": azlin_proto::time::rfc3339(now + LOCKDOWN_PENDING_SECS), "drive_token": token, "note": "the recovery code can cancel it within 48 h; the drive is read-only meanwhile"}),
         ));
     }
     let d = load_drive(svc, id).await?;

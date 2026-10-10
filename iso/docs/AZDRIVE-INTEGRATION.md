@@ -223,14 +223,26 @@ What the app must know besides the format:
   `lockdown_pending` with `pending_until` (the token is not rotated: retry with the same one after
   that time), and so does every other drive-token route; `GET /v1/drives/{id}` answers `{"id",
   "status": "lockdown_pending", "lockdown_pending_until", "you"}`. The first refresh after the
-  notice returns the drive with credentials, as for the owner. A 401 there means an existing device
-  cancelled the lockdown.
+  notice returns the drive with credentials, as for the owner. A 401 there means the lockdown was
+  cancelled with the recovery code.
+- **The recovery code always wins (F12).** Every refresh names `lockdown_pending_until`: the owner's
+  devices show "a recovery lockdown is pending" at once. Only the code calls it off: `POST
+  /v1/drives/{id}/lockdown/cancel {"nonce", "signature", "key_id"?}`, the signature over
+  `lockdown-cancel:<drive>:<nonce>`, no drive token (a device's token alone gets 403
+  `recovery_key_required`). A device lockdown leaves a pending recovery lockdown alone. Once the
+  drive has a recovery key, replacing it (`POST .../recovery`, signed over
+  `recovery:<drive>:<new recovery_pubkey>:<nonce>`), adding one (`POST .../recovery_keys`,
+  `recovery-add:<drive>:<new recovery_pubkey>:<nonce>`) and removing one (`DELETE
+  .../recovery_keys/{key_id}`, `recovery-remove:<drive>:<key_id>:<nonce>`) take the drive token AND
+  a current key's signature, the `recovery_pubkey` exactly as sent; nonces as for the lockdown,
+  once per drive across all of them.
 - **Several recovery keys** (D51): the kit's code and a passkey's PRF output each give one.
   `POST /v1/drives/{id}/recovery_keys {"recovery_pubkey", "label"}` adds one (201 `{"key_id",
   "label", "recovery_pubkey", "created_at", "verified"}`), `GET` lists them, `DELETE
   .../recovery_keys/{key_id}` removes one but never the last (409 `last_recovery_key`). `POST
   /v1/drives/{id}/recovery` makes the key given the only one (a new recovery code: the old kit
-  stops working). All of them take the current token, as every grant.
+  stops working). All of them take the current token, as every grant, and the changes a current
+  key's signature (above).
 - **Finding the drive from the kit** (a computer that never had it; the kit names no drive id):
   `POST /v1/recovery/challenge` -> `{"challenge", "expires_at"}` (opaque, 5 minutes), then `POST
   /v1/recovery/lookup {"recovery_pubkey", "challenge", "signature"}` with the Ed25519 signature
