@@ -25,6 +25,7 @@ pub mod release;
 pub mod rowsig;
 pub mod rpc;
 pub mod s3req;
+pub mod share;
 pub mod sigv4;
 pub mod time;
 pub mod voucher;
