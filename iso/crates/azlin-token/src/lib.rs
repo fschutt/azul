@@ -110,6 +110,31 @@ pub const MAX_BODY_BYTES: usize = 256 * 1024;
 /// How long the token server's own `node_events` (node id 0) are kept (AZLINSEC17 F18).
 pub const EVENTS_KEPT_SECS: i64 = 30 * 86_400;
 
+/// How long rows that only grow are kept (RCONTROL17 RC12), by table.
+pub mod kept {
+    /// `revocations`: the nodes read 3 days of them; signed ones they remember themselves.
+    pub const REVOCATIONS_SECS: i64 = 7 * 86_400;
+    /// `client_error_rollups`: the daily report's counts.
+    pub const ERROR_ROLLUPS_DAYS: i64 = 90;
+    /// `pages`, once resolved.
+    pub const PAGES_SECS: i64 = 90 * 86_400;
+    /// Revoked `drive_tokens` families.
+    pub const REVOKED_FAMILIES_SECS: i64 = 90 * 86_400;
+    /// Families unused past their 90 days, which open nothing any more.
+    pub const IDLE_FAMILIES_SECS: i64 = crate::drives::FAMILY_IDLE_SECS + 30 * 86_400;
+    /// Long-lived keys past their `expires_at`.
+    pub const EXPIRED_KEYS_SECS: i64 = 30 * 86_400;
+    /// Finished `restore_requests` (done, failed, refused).
+    pub const RESTORES_SECS: i64 = 30 * 86_400;
+}
+
+/// The deletes of the token server's retention at `now` (RCONTROL17 RC12): every table that only
+/// grows and that no node compacts. Run by the tick.
+pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
+    let _ = now;
+    Vec::new()
+}
+
 /// The `node_events` kind of a failure of the [`Service::upkeep`] (node tokens, block secrets).
 pub const EVENT_UPKEEP: &str = "token_upkeep";
 /// The `node_events` kind of a failure of the rest of the [`Service::tick`].

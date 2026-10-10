@@ -1,7 +1,7 @@
 //! The control database's schema (RCONTROL17 RC11): every query a node, the watcher or the token
 //! server runs often finds an index (Turso bills the rows a query reads).
 
-use crate::SCHEMA_SQL;
+use crate::{kept, retention, SCHEMA_SQL};
 
 /// `(table, first column)` of every `create index` in `sql`.
 fn indexes(sql: &str) -> Vec<(String, String)> {
@@ -50,4 +50,42 @@ fn every_hot_query_has_an_index() {
         let found = have.iter().any(|(t, c)| t == table && c == col);
         assert!(found, "no index on {table}({col}): {have:?}");
     }
+}
+
+#[test]
+fn the_tick_applies_every_retention_rule() {
+    let now = 1_791_590_400;
+    let stmts = retention(now);
+    let find = |table: &str, cond: &str| {
+        stmts
+            .iter()
+            .find(|s| s.sql.starts_with(&format!("delete from {table} ")) && s.sql.contains(cond))
+            .unwrap_or_else(|| panic!("no retention for {table} ({cond})"))
+    };
+    let first = |s: &azlin_proto::hrana::Stmt| s.args[0].clone();
+    use azlin_proto::hrana::Value;
+    let at = |secs: i64| Value::Integer(now - secs);
+    assert_eq!(
+        first(find("revocations", "created_at")),
+        at(kept::REVOCATIONS_SECS)
+    );
+    let day = azlin_proto::time::ymd(now - kept::ERROR_ROLLUPS_DAYS * 86_400);
+    assert_eq!(first(find("client_error_rollups", "day")), Value::Text(day));
+    assert_eq!(first(find("pages", "resolved_at")), at(kept::PAGES_SECS));
+    let revoked = find("drive_tokens", "revoked_at is not null");
+    assert_eq!(first(revoked), at(kept::REVOKED_FAMILIES_SECS));
+    let idle = find("drive_tokens", "last_used_at");
+    assert_eq!(first(idle), at(kept::IDLE_FAMILIES_SECS));
+    assert_eq!(
+        first(find("access_keys", "expires_at")),
+        at(kept::EXPIRED_KEYS_SECS)
+    );
+    assert_eq!(
+        first(find("restore_requests", "status")),
+        at(kept::RESTORES_SECS)
+    );
+    assert!(
+        kept::REVOCATIONS_SECS > 3 * 86_400,
+        "longer than the 3 days the nodes read"
+    );
 }
