@@ -143,9 +143,9 @@ fn oldest_ready_day(now: i64) -> i64 {
     now.div_euclid(86_400) - POOL_MAX_AGE_DAYS
 }
 
-/// The pool key of generation `gen`, from the masters this server holds.
-fn key_of<H: HttpPost>(svc: &Service<H>, gen: u32) -> Option<[u8; 32]> {
-    let masters = svc.config().masters();
+/// The pool key of generation `gen`, from `masters` (the ones that count now: a slot a retired
+/// generation sealed, a leaked master's, opens nothing; RCONTROL17 RC3).
+fn key_of(masters: &[MasterKey], gen: u32) -> Option<[u8; 32]> {
     masters.iter().find(|m| m.gen == gen).map(pool_key)
 }
 
@@ -157,6 +157,7 @@ pub async fn take<H: HttpPost>(
     tier: &str,
     now: i64,
 ) -> Result<(Drive, String), Response> {
+    let masters = svc.verifying_masters(now).await?;
     for round in 0..2 {
         let stmts = [
             Stmt::new(POOL_TABLE, vec![]),
@@ -190,7 +191,7 @@ pub async fn take<H: HttpPost>(
             if taken != 1 {
                 continue; // another approval took it
             }
-            let key = key_of(svc, s.gen).ok_or_else(|| format!("no master of gen {}", s.gen));
+            let key = key_of(&masters, s.gen).ok_or_else(|| format!("no master of gen {}", s.gen));
             match key.and_then(|k| open_slot(&k, &s.slot, &s.sealed)) {
                 Ok((id, token)) => return Ok((drives::load_drive(svc, &id).await?, token)),
                 Err(why) => log_err(&format!(

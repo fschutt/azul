@@ -177,8 +177,35 @@ pub fn counting_masters(
     rows: &[master::GenerationRow],
     now: i64,
 ) -> Vec<MasterKey> {
-    let _ = (rows, now);
-    held.to_vec()
+    let listed = |m: &MasterKey| {
+        let key = m.public_b64();
+        rows.iter().find(|r| r.gen == m.gen && r.pubkey == key)
+    };
+    if rows.is_empty() || !held.iter().any(|m| listed(m).is_some()) {
+        return held.to_vec();
+    }
+    // the activation of the next generation this server holds, its vouch checked
+    let successor = |m: &MasterKey| -> Option<i64> {
+        let vouched = |r: &&master::GenerationRow| {
+            let Some(by) = r.vouched_by else {
+                return false;
+            };
+            held.iter()
+                .any(|v| v.gen == by && r.vouch_verifies(&v.public_b64()))
+        };
+        held.iter()
+            .filter(|h| h.gen > m.gen)
+            .filter_map(|h| listed(h))
+            .filter(vouched)
+            .map(|r| r.activated_at)
+            .min()
+    };
+    let overlap = master::DEFAULT_OVERLAP_SECS;
+    held.iter()
+        .filter(|m| listed(m).is_some())
+        .filter(|m| successor(m).is_none_or(|t| now < t.saturating_add(overlap)))
+        .cloned()
+        .collect()
 }
 
 /// Whether the dev switches may be on for a server its clients reach at `base_url`
@@ -366,7 +393,7 @@ impl<H: HttpPost> Service<H> {
             st.last_upkeep = now;
         }
         // only to rows a master signed (RCONTROL17 RC1, RC2): never to a key a Turso writer chose
-        let signers = match self.signers().await {
+        let signers = match self.signers(now).await {
             Ok(s) => s,
             Err(e) => {
                 let why = String::from_utf8_lossy(&e.body).to_string();
@@ -421,17 +448,39 @@ impl<H: HttpPost> Service<H> {
         }
     }
 
-    /// The masters whose signatures count for this server's own checks of node-trusted rows
-    /// (RCONTROL17 RC1): `None` for a database before generations, where no row is signed yet
-    /// and every row counts (as on the nodes); else the masters it holds.
-    pub async fn signers(&self) -> Result<Option<Vec<MasterKey>>, Response> {
-        let sql = "select gen from master_generations limit 1";
+    /// `master_generations`; none in a database from before generations.
+    pub async fn generation_rows(&self) -> Result<Vec<master::GenerationRow>, Response> {
+        let sql = "select * from master_generations order by gen";
         match self.db.query(sql, vec![]).await {
-            Ok(rows) if rows.is_empty() => Ok(None),
-            Ok(_) => Ok(Some(self.config().masters())),
-            Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(None),
+            Ok(rows) => Ok(rows
+                .iter()
+                .map(azlin_proto::control::rows::row_generation)
+                .collect()),
+            Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),
             Err(e) => Err(db_err(e)),
         }
+    }
+
+    /// The masters whose signatures count for this server's own checks of node-trusted rows
+    /// (RCONTROL17 RC1): `None` for a database before generations, where no row is signed yet
+    /// and every row counts (as on the nodes); else the masters it holds that are not retired at
+    /// `now` ([`counting_masters`], RC3).
+    pub async fn signers(&self, now: i64) -> Result<Option<Vec<MasterKey>>, Response> {
+        let rows = self.generation_rows().await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(counting_masters(&self.config().masters(), &rows, now)))
+    }
+
+    /// The masters whose MACs count at `now` (the token server's own rows: families, recovery
+    /// keys, claim tickets, bans; RCONTROL17 RC3): [`Service::signers`], and every held master
+    /// before generations (MACs came with AZLINSEC17 F25, signatures with fix 5; both adopt).
+    pub async fn verifying_masters(&self, now: i64) -> Result<Vec<MasterKey>, Response> {
+        Ok(self
+            .signers(now)
+            .await?
+            .unwrap_or_else(|| self.config().masters()))
     }
 
     pub fn config(&self) -> Config {

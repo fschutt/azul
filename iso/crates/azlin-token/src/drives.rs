@@ -292,7 +292,8 @@ async fn authenticate_as<H: HttpPost>(
     // pointed at another drive or member, gave its own token hash or took the revocation off
     let mac = row.opt_str("mac");
     let msg = rowsig::family_msg(&rowsig::row_family(&row));
-    if !rowsig::mac_ok(&svc.config().masters(), &msg, mac.as_deref()) {
+    // by a generation that is not retired (RCONTROL17 RC3)
+    if !rowsig::mac_ok(&svc.verifying_masters(now).await?, &msg, mac.as_deref()) {
         return Err(unverified("token", mac.is_none()));
     }
     let h = token_hash(token);
@@ -400,6 +401,7 @@ pub(crate) fn unverified(what: &str, missing: bool) -> Response {
 pub(crate) async fn verified_block<H: HttpPost>(
     svc: &Service<H>,
     block_id: i64,
+    now: i64,
 ) -> Result<azlin_proto::control::Block, Response> {
     let found = svc
         .db
@@ -410,7 +412,7 @@ pub(crate) async fn verified_block<H: HttpPost>(
         .first()
         .ok_or_else(|| Response::error(500, "internal", "the drive's block is gone"))?;
     let b = rows::row_block(r);
-    let signers = svc.signers().await?;
+    let signers = svc.signers(now).await?;
     if let Some(masters) = signers.as_deref() {
         if !rowsig::block_signed(masters, &b, &rows::row_sig(r)) {
             crate::log_err(&format!(
@@ -427,6 +429,7 @@ pub async fn node_list<H: HttpPost>(
     svc: &Service<H>,
     block_id: i64,
     canary: bool,
+    now: i64,
 ) -> Result<(Vec<J>, Vec<String>), Response> {
     let found = svc
         .db
@@ -438,7 +441,7 @@ pub async fn node_list<H: HttpPost>(
         .map_err(db_err)?;
     // clients go to these addresses: once generations exist, only rows a master this server holds
     // signed (AZLINSEC17 fix 5; a Turso writer cannot send clients elsewhere)
-    let signers = svc.signers().await?;
+    let signers = svc.signers(now).await?;
     let mut nodes: Vec<Node> = Vec::new();
     for r in found.iter() {
         let n = rows::row_node(r);
@@ -566,7 +569,7 @@ pub async fn signup_response<H: HttpPost>(
         .first()
         .map(|r| (r.bool("canary"), r.bool("read_only")))
         .unwrap_or((false, false));
-    let (nodes, failover) = node_list(svc, drive.block_id, is_canary).await?;
+    let (nodes, failover) = node_list(svc, drive.block_id, is_canary, now).await?;
     let master = svc.current_master().await?;
     let (auth, credentials) = if cfg.long_lived {
         // Today's AzDrive (before C5): a long-lived key, shown once (§10.1).
@@ -577,7 +580,7 @@ pub async fn signup_response<H: HttpPost>(
         );
         let secret = azlin_proto::b64url(&azlin_proto::random_vec(30));
         // sealed only to a block row a master signed (RCONTROL17 RC1)
-        let block = verified_block(svc, drive.block_id).await?;
+        let block = verified_block(svc, drive.block_id, now).await?;
         let sealed = keys::seal_to_b64(&block.box_pubkey, secret.as_bytes())
             .map_err(|e| Response::error(500, "internal", e.to_string()))?;
         let expires_at = now + 366 * 86_400;
@@ -897,7 +900,7 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
     // only a ticket a token master MAC'd for this drive (AZLINSEC17 F25)
     let mac = row.opt_str("mac");
     let msg = rowsig::claim_msg(id, &hash);
-    if !rowsig::mac_ok(&svc.config().masters(), &msg, mac.as_deref()) {
+    if !rowsig::mac_ok(&svc.verifying_masters(now).await?, &msg, mac.as_deref()) {
         return Err(unverified("claim ticket", mac.is_none()));
     }
     crate::ban::not_banned(&drive)?;
@@ -957,7 +960,7 @@ pub async fn create_key<H: HttpPost>(
         .unwrap_or(365)
         .clamp(1, 366);
     // sealed only to a block row a master signed (RCONTROL17 RC1)
-    let pk = verified_block(svc, drive.block_id).await?.box_pubkey;
+    let pk = verified_block(svc, drive.block_id, now).await?.box_pubkey;
     let akid = format!(
         "{}{}",
         creds::LONG_LIVED_PREFIX,
@@ -1027,7 +1030,7 @@ pub async fn lockdown<H: HttpPost>(
     let member = if by_recovery {
         // signed by any of the drive's recovery keys, one a token master MAC'd for it (D51,
         // AZLINSEC17 F25); the log names the key
-        let signer = recovery::lockdown_signer(svc, &drive, &body).await?;
+        let signer = recovery::lockdown_signer(svc, &drive, &body, now).await?;
         let nonce = body.get("nonce").and_then(|n| n.as_str()).unwrap_or("");
         recovery_nonce_once(svc, id, nonce).await?;
         format!("recovery:{}", signer.id)
@@ -1166,7 +1169,7 @@ pub async fn lockdown_cancel<H: HttpPost>(
     // calls a recovery-key lockdown off (`lockdown-cancel:<drive>:<nonce>`), never a device's
     // token: a stolen device would keep the drive.
     let what = format!("lockdown-cancel:{id}");
-    let signer = recovery::signed_by(svc, &drive, &req.json(), &what).await?;
+    let signer = recovery::signed_by(svc, &drive, &req.json(), &what, now).await?;
     let member = format!("recovery:{}", signer.id);
     if drive.lockdown_pending_until.is_none() {
         return Err(Response::error(
@@ -1225,7 +1228,7 @@ async fn finish_lockdown<H: HttpPost>(
     now: i64,
 ) -> Result<(), Response> {
     let master = svc.current_master().await?;
-    let held = svc.config().masters();
+    let held = svc.verifying_masters(now).await?;
     let others = "drive = ? and member != 'recovery-pending'";
     let revoke = rowsig::family_revoke(others, args![id], now, "lockdown");
     let mut stmts = vec![revoke];
