@@ -1009,3 +1009,74 @@ fn the_cash_checkouts_waiting_for_their_money_are_listed_and_the_expired_apart()
     assert_eq!(d.waiting_cents, 1188, "only what may still arrive");
     assert!(super::cash::CASH_LIST_SQL.contains("method = 'cash' and status = 'awaiting_cash'"));
 }
+
+// ---- RCONTROL17 RC25: certificate rows are signed at their next version ------------------------------
+
+#[test]
+fn every_certificate_row_azctl_writes_is_signed_at_its_next_version() {
+    use azlin_proto::hrana::Value;
+    use azlin_proto::keys::BoxKey;
+    use azlin_proto::master::MasterKey;
+    use azlin_proto::rowsig::{tls_cert_msg, tls_domain_cert_msg};
+    let text = |v: &Value| match v {
+        Value::Text(s) => s.clone(),
+        other => panic!("not text: {other:?}"),
+    };
+    let m = MasterKey::generate(2);
+    let k = BoxKey::generate();
+    let block = azlin_proto::control::Block {
+        id: 1,
+        name: "b1".into(),
+        endpoint: String::new(),
+        box_pubkey: k.public_b64(),
+        k: 2,
+        m: 1,
+        created_at: 0,
+        backend: "local".into(),
+    };
+    let mut versions = std::collections::BTreeMap::new();
+    versions.insert((1i64, String::new()), 5_000i64);
+    let signer = super::cert::CertSigner {
+        master: m.clone(),
+        now: 1_000,
+        versions,
+    };
+    let st = super::cert::seal_rows(&signer, std::slice::from_ref(&block), "CHAIN", "KEY", 9_999)
+        .unwrap();
+    assert!(st[0].sql.contains("version, sig"), "{}", st[0].sql);
+    assert_eq!(
+        st[0].args[4],
+        Value::Integer(5_001),
+        "the stored version + 1 beats an old clock"
+    );
+    let sealed = text(&st[0].args[2]);
+    assert_eq!(
+        text(&st[0].args[5]),
+        m.sign_row(&tls_cert_msg(1, "CHAIN", &sealed, 9_999, 5_001))
+    );
+    let st = super::cert::seal_domain_rows(&signer, &[block], "f.example", "CHAIN", "KEY", 9_999)
+        .unwrap();
+    assert!(st[0].sql.contains("tls_domain_certs") && st[0].sql.contains("version, sig"));
+    assert_eq!(
+        st[0].args[5],
+        Value::Integer(1_000),
+        "no row yet: the clock"
+    );
+    let sealed = text(&st[0].args[3]);
+    assert_eq!(
+        text(&st[0].args[6]),
+        m.sign_row(&tls_domain_cert_msg(
+            1,
+            "f.example",
+            "CHAIN",
+            &sealed,
+            9_999,
+            1_000
+        ))
+    );
+    assert_ne!(
+        tls_domain_cert_msg(1, "f.example", "C", "K", 1, 1),
+        tls_domain_cert_msg(1, "g.example", "C", "K", 1, 1),
+        "the domain is signed too"
+    );
+}
