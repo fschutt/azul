@@ -325,6 +325,12 @@ pub const CATALOGUE: &[Scenario] = &[
         quick: false,
     },
     Scenario {
+        name: "datacenter-loss",
+        about: "nodes tagged with datacenters: losing every node of one keeps the data readable exactly when `block placement` says the layout survives it (round robin over ceil(n/m) datacenters), and the claim says no for a split over two (4+2 as 3+3)",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
         name: "lb-drain",
         about: "a draining node answers 503 with alternative endpoints and leaves the balancer",
         needs_proxy: false,
@@ -2868,6 +2874,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "compaction" => {
             compaction(cx, &mut suite).await;
         }
+        "datacenter-loss" => datacenter_loss(cx, &mut suite).await,
         other => {
             suite
                 .run("known scenario", || async {
@@ -3753,6 +3760,235 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
             m: dev.m as usize,
             expect_serving: true,
             expect_page: false,
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
+/// Tags every node of the block with the datacenter `dcs[slot]` and returns the placement as
+/// `block placement` reads it from Turso.
+async fn tag_datacenters(
+    cx: &Ctx,
+    nodes: &[super::super::dev::DevNode],
+    dcs: &[String],
+) -> Result<azlin_proto::control::Placement, String> {
+    let ctl = cx.dev.ctl();
+    for (n, dc) in nodes.iter().zip(dcs) {
+        super::super::sites::node_set_datacenter(&ctl, &n.name, dc)
+            .await
+            .map_err(|e| format!("{}: {e:#}", n.name))?;
+    }
+    let block = ctl
+        .block_by_name(&cx.dev.block)
+        .await
+        .map_err(|e| e.to_string())?;
+    let rows = ctl.nodes(Some(block.id)).await.map_err(|e| e.to_string())?;
+    Ok(azlin_proto::control::placement(&block, &rows))
+}
+
+/// One acknowledged object, read through the balancer with a few retries (a dead backend until
+/// the balancer's next health pass): whether it came back with one of the hashes the ledger knew.
+async fn reads_back(cx: &Ctx, key: &str, hashes: &[[u8; 32]]) -> Result<(), String> {
+    let mut last = String::new();
+    for _ in 0..6 {
+        let req = cx
+            .target
+            .client
+            .get_object((cx.target.now)(), key, None, vec![]);
+        match tokio::time::timeout(Duration::from_secs(20), send(&cx.target.http, req)).await {
+            Ok(Ok(r)) if r.0 == 200 => {
+                let got = *blake3::hash(&r.2).as_bytes();
+                return if hashes.contains(&got) {
+                    Ok(())
+                } else {
+                    Err(format!("{key}: other bytes"))
+                };
+            }
+            Ok(Ok(r)) => last = format!("{key}: {}", r.0),
+            Ok(Err(e)) => last = format!("{key}: {e}"),
+            Err(_) => last = format!("{key}: timeout"),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Err(last)
+}
+
+/// `datacenter-loss`: the placement claim against what the loss of a datacenter does (the user:
+/// "verify that in the 4+2 setups blocks are replicated across two physically separate
+/// datacenters"; DECISIONS-2026-10-10: 4+2 over three, two pieces each).
+async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
+    let dev = &cx.dev;
+    let (k, m) = (dev.k as usize, dev.m as usize);
+    let n = k + m;
+    let mut nodes = dev.nodes.clone();
+    nodes.sort_by_key(|x| x.slot);
+    let load = cx.load("datacenter-loss");
+    tokio::time::sleep(cx.hold(4)).await;
+    // 1. round robin over ceil(n / m) datacenters: at most m pieces in each
+    let spread = n.div_ceil(m.max(1)).max(1);
+    let spread_dcs: Vec<String> = (0..n).map(|s| format!("dc-{}", s % spread + 1)).collect();
+    suite
+        .run(
+            &format!("{n} nodes round robin over {spread} datacenters: `block placement` says one may go"),
+            || async {
+                let p = tag_datacenters(cx, &nodes, &spread_dcs).await?;
+                expect(p.survives_datacenter_loss || m == 0, p.verdict.clone())?;
+                Ok(p.verdict)
+            },
+        )
+        .await;
+    let lost: Vec<_> = nodes
+        .iter()
+        .zip(&spread_dcs)
+        .filter(|(_, d)| d.as_str() == "dc-1")
+        .map(|(x, _)| x.clone())
+        .collect();
+    let snapshot = |ledger: &super::load::Ledger| -> Vec<(String, [u8; 32])> {
+        let deleted = ledger.deleted.lock().map(|d| d.clone()).unwrap_or_default();
+        ledger
+            .writes
+            .lock()
+            .map(|w| {
+                w.iter()
+                    .filter(|(key, _)| !deleted.contains(*key))
+                    .map(|(key, r)| (key.clone(), r.blake3))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let before = snapshot(load.ledger.as_ref());
+    let names = lost
+        .iter()
+        .map(|x| x.name.clone())
+        .collect::<Vec<_>>()
+        .join(", ");
+    suite
+        .run(&format!("dc-1 ({names}) loses power"), || async {
+            for x in &lost {
+                dh::kill_node(x, true);
+            }
+            Ok(format!("{} node(s) down", lost.len()))
+        })
+        .await;
+    tokio::time::sleep(cx.hold(8)).await;
+    suite
+        .run(
+            "every object acknowledged before the loss reads back with its bytes",
+            || async {
+                let mut bad = Vec::new();
+                for (key, h) in before.iter().take(200) {
+                    let now_h = load
+                        .ledger
+                        .writes
+                        .lock()
+                        .ok()
+                        .and_then(|w| w.get(key).map(|r| r.blake3));
+                    let hashes: Vec<[u8; 32]> = std::iter::once(*h).chain(now_h).collect();
+                    if let Err(e) = reads_back(cx, key, &hashes).await {
+                        bad.push(e);
+                    }
+                }
+                expect(bad.is_empty(), format!("{bad:?}"))?;
+                Ok(format!("{} objects", before.len().min(200)))
+            },
+        )
+        .await;
+    for x in &lost {
+        if let Err(e) = dh::restart_node(dev, x) {
+            say!("  restart {}: {e:#}", x.name);
+        }
+    }
+    let healthy = invariants::wait_healthy(dev, Duration::from_secs(180)).await;
+    suite
+        .run("dc-1 back: every node healthy", || async {
+            expect(healthy, "a node did not come back".into())?;
+            Ok("healthy".into())
+        })
+        .await;
+    // 2. a split over two datacenters (4+2 as 3+3, 2+1 as 2+1): the claim says no, and it is right
+    let first = n.div_ceil(2);
+    let split_dcs: Vec<String> = (0..n)
+        .map(|s| {
+            if s < first {
+                "dc-a".to_string()
+            } else {
+                "dc-b".to_string()
+            }
+        })
+        .collect();
+    let mut claim_survives = true;
+    suite
+        .run(
+            &format!("split {first}+{} over two datacenters: `block placement` says the block does NOT survive", n - first),
+            || async {
+                let p = tag_datacenters(cx, &nodes, &split_dcs).await?;
+                expect(!p.survives_datacenter_loss, p.verdict.clone())?;
+                Ok(p.verdict)
+            },
+        )
+        .await;
+    if let Ok(p) = tag_datacenters(cx, &nodes, &split_dcs).await {
+        claim_survives = p.survives_datacenter_loss;
+    }
+    let lost_a: Vec<_> = nodes.iter().take(first).cloned().collect();
+    let before = snapshot(load.ledger.as_ref());
+    suite
+        .run(&format!("dc-a ({first} node(s)) loses power"), || async {
+            for x in &lost_a {
+                dh::kill_node(x, true);
+            }
+            Ok("down".into())
+        })
+        .await;
+    tokio::time::sleep(cx.hold(8)).await;
+    suite
+        .run(
+            "reads fail while dc-a is down, as the claim says (the data is back with it)",
+            || async {
+                let Some((key, h)) = before.first() else {
+                    return Ok("nothing written to read".into());
+                };
+                let r = reads_back(cx, key, &[*h]).await;
+                expect(
+                    r.is_err() || claim_survives,
+                    format!("{key} read back with {first} of {n} pieces away: the claim was wrong"),
+                )?;
+                Ok(format!("{key}: {}", r.err().unwrap_or_default()))
+            },
+        )
+        .await;
+    for x in &lost_a {
+        if let Err(e) = dh::restart_node(dev, x) {
+            say!("  restart {}: {e:#}", x.name);
+        }
+    }
+    // the tags go again: the other scenarios run untagged
+    let none: Vec<String> = vec![String::new(); n];
+    if let Err(e) = tag_datacenters(cx, &nodes, &none).await {
+        say!("  datacenter tags stay: {e}");
+    }
+    tokio::time::sleep(cx.hold(6)).await;
+    finish(
+        cx,
+        suite,
+        load,
+        Expect {
+            nodes_down: first,
+            m,
+            expect_serving: false,
+            expect_page: false,
+            allowed_errors: [
+                "503",
+                "put-503",
+                "get-503",
+                "head-503",
+                "list-503",
+                "delete-503",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
             ..Default::default()
         },
     )
