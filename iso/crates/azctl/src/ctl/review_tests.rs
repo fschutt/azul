@@ -736,3 +736,50 @@ fn secrets_files_written_before_read_as_they_did_except_a_hash_inside_a_value() 
     assert_eq!(get("token: \"\"\n").as_deref(), Some(""));
     assert_eq!(get("other: 1\n"), None);
 }
+
+// ---- M5: a remote backend's node_config rows are written together ------------------------------------
+
+#[test]
+fn a_node_config_row_is_signed_at_its_next_version_the_way_set_config_writes_it() {
+    use azlin_proto::hrana::Value;
+    use azlin_proto::master::MasterKey;
+    use azlin_proto::rowsig::{config_msg, config_stmt};
+    let m = MasterKey::generate(3);
+    let st = config_stmt(&m, "remote_s3:4:endpoint", "https://s3.example", 7, 1_000);
+    assert_eq!(
+        st.sql,
+        "insert or replace into node_config(key, value, version, sig) values(?,?,?,?)"
+    );
+    assert_eq!(st.args[0], Value::from("remote_s3:4:endpoint"));
+    assert_eq!(st.args[1], Value::from("https://s3.example"));
+    assert_eq!(st.args[2], Value::Integer(1_000), "now beats version + 1");
+    let sig = m.sign_row(&config_msg(
+        "remote_s3:4:endpoint",
+        "https://s3.example",
+        1_000,
+    ));
+    assert_eq!(st.args[3], Value::from(sig));
+    let later = config_stmt(&m, "k", "v", 5_000, 1_000);
+    assert_eq!(
+        later.args[2],
+        Value::Integer(5_001),
+        "version + 1 beats an old clock"
+    );
+    let top = config_stmt(&m, "k", "v", i64::MAX, 1_000);
+    assert_eq!(top.args[2], Value::Integer(i64::MAX), "no overflow");
+}
+
+#[test]
+fn the_remote_backends_rows_are_written_in_one_transaction() {
+    for (name, src) in [
+        ("mod.rs", include_str!("mod.rs")),
+        ("overflow.rs", include_str!("overflow.rs")),
+    ] {
+        let flat: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            !flat.contains("ctl.node_config_set(&format!(\"{p}{k}\"), &v).await?;")
+                && !flat.contains("ctl.node_config_set(&format!(\"{p}{key}\"), &v).await?;"),
+            "{name} writes remote_s3 rows one by one"
+        );
+    }
+}
