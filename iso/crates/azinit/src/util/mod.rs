@@ -25,36 +25,10 @@ pub fn sha256_hex(data: &[u8]) -> String {
     azlin_proto::hex(&azlin_proto::sha256(data))
 }
 
+/// MD5 hex and the streaming hasher: azlin-proto's, the one MD5 (REVIEW-AZCTL-2026-10 D21).
 #[cfg(feature = "host")]
-pub fn md5_hex(data: &[u8]) -> String {
-    use md5::Digest;
-    azlin_proto::hex(&md5::Md5::digest(data))
-}
-
-/// Incremental MD5 for streamed bodies.
-pub struct Md5 {
-    inner: md5::Md5,
-}
-
-impl Default for Md5 {
-    fn default() -> Self {
-        use md5::Digest;
-        Md5 {
-            inner: md5::Md5::new(),
-        }
-    }
-}
-
-impl Md5 {
-    pub fn update(&mut self, data: &[u8]) {
-        use md5::Digest;
-        self.inner.update(data);
-    }
-    pub fn finish(self) -> [u8; 16] {
-        use md5::Digest;
-        self.inner.finalize().into()
-    }
-}
+pub use azlin_proto::s3req::md5_hex;
+pub use azlin_proto::s3req::Md5;
 
 /// Human-readable bytes (`1.5 GiB`).
 #[cfg(feature = "host")]

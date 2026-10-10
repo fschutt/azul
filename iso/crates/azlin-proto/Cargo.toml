@@ -23,6 +23,8 @@ blake3 = { workspace = true }
 sha2 = { workspace = true }
 hmac = { workspace = true }
 subtle = { workspace = true }
+# MD5 for S3 (Content-MD5, ETags): the one implementation, pure Rust (already in Cargo.lock)
+md-5 = { workspace = true }
 getrandom = { workspace = true }
 # The claim seal of a paid checkout (CLAIM CONTRACT v1, src/claim.rs): the crates the apps seal and
 # open with, as `age` requests them (already in Cargo.lock; nothing new is resolved)
