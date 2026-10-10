@@ -1,7 +1,8 @@
-//! One line of a node's log ring (init/ring.rs) as it is stored on the node and in Turso's
-//! `node_logs` (NDJSON: `{"s","t","k","src","l","m"}`). Here, not in `init`, because `azctl node logs`
-//! reads it on any host (REVIEW-INIT-2026-10.md I6).
+//! One line of a node's log ring (`init/ring.rs`), as it is stored on the node and in Turso's
+//! `node_logs` table: NDJSON with the keys `s`, `t`, `k`, `src`, `l` and `m`. It lives here and not
+//! in `init`, because `azctl node logs` reads it too, on any host, and `init` builds only on Linux.
 
+/// A line's level, worst first, so the smallest of several levels is the worst.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Error,
@@ -30,6 +31,7 @@ impl Level {
     }
 }
 
+/// Which program wrote a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Kernel,
@@ -61,14 +63,19 @@ impl Source {
 /// One line of the ring.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
-    /// 1, 2, ... within the boot (the boot key, see `mod.rs`).
+    /// 1, 2, ... within one boot key (each run of init has its own key). Segments are named by it,
+    /// and logship resumes after the highest one Turso has.
     pub seq: u64,
-    /// The wall clock in milliseconds (before SNTP: the RTC's).
+    /// The wall clock in Unix milliseconds. Before SNTP has set the clock, it is what the hardware
+    /// clock said.
     pub at_ms: i64,
     /// Microseconds since the kernel started (the kernel's own stamp for its lines).
     pub boot_us: u64,
+    /// Which program wrote the line.
     pub source: Source,
+    /// The line's level. Over logship's byte budget, only warnings and errors are shipped.
     pub level: Level,
+    /// The text, scrubbed, at most 4 KiB plus a ` [cut]` mark.
     pub message: String,
 }
 
