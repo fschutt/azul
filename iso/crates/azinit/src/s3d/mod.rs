@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use azlin_proto::node_toml::NodeToml;
+use azlin_proto::node_toml::{Dev, NodeToml};
 use azlin_proto::raft::{ChunkRef, ListPage, Locator, ObjectMeta, RaftRequest, RaftResponse};
 use azlin_proto::rpc::{self, ProposeReply};
 use bytes::Bytes;
@@ -49,6 +49,13 @@ use crate::util::now;
 
 /// The control URL compiled into the image (§4.6, D3). Dev builds may override it from `node.toml`.
 pub const CONTROL_URL: Option<&str> = option_env!("AZLIN_CONTROL_URL");
+
+/// A build for local work and tests: the `dev` feature, or an image built without a compiled-in
+/// control URL (X12: the VM suites' images). Only such a build trusts a token-master generation on
+/// first use (AZLINSEC17 fix 6); a release image (its control URL compiled in) never does.
+pub fn dev_build() -> bool {
+    cfg!(feature = "dev") || CONTROL_URL.is_none()
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
@@ -210,8 +217,18 @@ impl Node {
 
     /// Stamps the time and the quota, then proposes locally (this node must be the leader).
     pub async fn propose_local(&self, mut req: RaftRequest) -> Result<RaftResponse, ProposeError> {
-        // the delete throttle counts at the leader, so the limit holds per bucket across the block
+        // the delete throttle counts at the leader, so the limit holds per bucket across the block;
+        // a lockdown's delete pause holds here too, whatever the forwarding node's snapshot said
         if let RaftRequest::Delete { bucket, .. } = &req {
+            let until = self
+                .control
+                .get()
+                .bucket(bucket)
+                .and_then(|b| b.lockdown_until);
+            if s3::auth::delete_paused(until, now()) {
+                let why = "deletes are paused after a lockdown".to_string();
+                return Err(ProposeError::Throttled(why));
+            }
             self.delete_throttle(bucket)
                 .await
                 .map_err(|e| ProposeError::Throttled(e.to_string()))?;
@@ -678,7 +695,7 @@ fn parse_args(args: &[String]) -> anyhow::Result<Args> {
 
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let a = parse_args(&args)?;
-    let cfg = NodeToml::parse(
+    let mut cfg = NodeToml::parse(
         &std::fs::read_to_string(&a.node_toml)
             .map_err(|e| anyhow::anyhow!("{}: {e}", a.node_toml.display()))?,
     )?;
@@ -689,6 +706,13 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         true,
     );
     crate::util::logging::tail_kmsg();
+    // a release build takes none of `[dev]` (AZLINSEC17 F27): no extra release keys, no short
+    // retention, overlap or intervals, no clock offset
+    let (knobs, dropped) = dev_knobs(std::mem::take(&mut cfg.dev), dev_build());
+    if dropped {
+        log::warn!("node.toml [dev] ignored: this is a release build");
+    }
+    cfg.dev = knobs;
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
     let node = start(cfg, a).await?;
     disks::resume(&node);
@@ -799,7 +823,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         poll,
         max_age,
     )
-    .with_trust(anchors, pins, overlap);
+    .with_trust(anchors, pins, overlap)
+    .allow_tofu(dev_build());
     let control = Arc::new(control);
     control.start().await;
     // the admin port answers 503 "waiting for the control plane" meanwhile, so a booted node is visible
@@ -878,6 +903,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     .map_err(|e| anyhow::anyhow!("raft: {e}"))?;
 
     let admin_hash = cfg.admin_token_sha256.clone();
+    if admin_hash.is_none() {
+        log::warn!("node.toml has no admin_token_sha256: the admin port refuses every request");
+    }
     let admin = admin::AdminToken::new(admin_hash, persist_target(&a.node_toml));
     let node = Arc::new(Node {
         admin,
@@ -960,6 +988,15 @@ fn trust_anchors(keys: &[String]) -> Vec<azlin_proto::master::Pin> {
 
 /// The overlap of token-master generations: node.toml's `[dev]` setting (the tests shorten it), never
 /// below the default in a release build.
+/// node.toml's `[dev]` as this build takes it (AZLINSEC17 F27): a dev build ([`dev_build`]) all of
+/// it, a release build none of it. `true` when something was dropped (to log).
+pub fn dev_knobs(dev: Dev, dev_build: bool) -> (Dev, bool) {
+    if dev_build || dev == Dev::default() {
+        return (dev, false);
+    }
+    (Dev::default(), true)
+}
+
 fn generation_overlap(configured: Option<i64>) -> i64 {
     let default = azlin_proto::master::DEFAULT_OVERLAP_SECS;
     match configured {
@@ -1026,7 +1063,7 @@ async fn membership_loop(node: Arc<Node>) {
 }
 
 fn refresh_pins(control: &Control, pins: &Pins) {
-    let keys: Vec<[u8; 32]> = control
+    let nodes: Vec<(String, [u8; 32])> = control
         .get()
         .snap
         .nodes
@@ -1034,10 +1071,10 @@ fn refresh_pins(control: &Control, pins: &Pins) {
         .filter_map(|n| {
             azlin_proto::keys::ed::verifying_key_from_b64(&n.sign_pubkey)
                 .ok()
-                .map(|k| k.to_bytes())
+                .map(|k| (n.cluster_addr.clone(), k.to_bytes()))
         })
         .collect();
-    pins.set(keys);
+    pins.set_nodes(nodes);
 }
 
 async fn pins_loop(node: Arc<Node>) {
@@ -1301,5 +1338,37 @@ async fn tls_loop(node: Arc<Node>) {
             }
         }
         tokio::time::sleep(node.control.poll_interval).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bucket_in_a_lockdown_s_delete_pause_deletes_nothing_until_it_ends() {
+        let t = 1_791_255_600;
+        let paused = |until: Option<i64>| s3::auth::delete_paused(until, t);
+        assert!(paused(Some(t + 86_400)), "the 24 h after a lockdown");
+        assert!(!paused(Some(t)), "over");
+        assert!(!paused(None), "no lockdown");
+    }
+
+    #[test]
+    fn a_release_build_takes_none_of_node_toml_dev_knobs_and_no_test_hooks() {
+        let knobs = Dev {
+            release_pubkeys: vec!["their release key".into()],
+            delete_flag_secs: Some(1),
+            generation_overlap_secs: Some(1),
+            clock_offset_secs: 5,
+            ..Default::default()
+        };
+        assert_eq!(dev_knobs(knobs.clone(), false), (Dev::default(), true));
+        assert_eq!(dev_knobs(knobs.clone(), true), (knobs, false));
+        assert_eq!(dev_knobs(Dev::default(), false), (Dev::default(), false));
+        // AZLIN_TEST_HOOKS (the wildcard key, CreateBucket, faults) only in a dev build
+        assert!(!s3::auth::hooks_allowed(false, true));
+        assert!(s3::auth::hooks_allowed(true, true));
+        assert!(!s3::auth::hooks_allowed(true, false));
     }
 }

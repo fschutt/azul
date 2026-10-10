@@ -38,7 +38,9 @@ const SUITES: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
-fn azul_dir(explicit: Option<&str>) -> Option<PathBuf> {
+/// The azul checkout: `explicit`, else `$AZUL_DIR`, else `../azul` next to this repository (one
+/// holding `scripts/azcloud_e2e.py`); `azctl dev open-azdrive` finds it the same way.
+pub fn azul_dir(explicit: Option<&str>) -> Option<PathBuf> {
     let candidates: Vec<PathBuf> = match explicit {
         Some(d) => vec![PathBuf::from(d)],
         None => std::env::var_os("AZUL_DIR")

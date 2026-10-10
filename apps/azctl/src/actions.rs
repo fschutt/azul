@@ -28,6 +28,14 @@ pub enum ActionKind {
     AuthorityRespond,
     NodeAdminRotate,
     SecretsAnchor,
+    /// `dev down --wipe`: the local environment stopped and its data deleted.
+    DevDownWipe,
+    /// `dev drive delete <id>`: a test drive, its key and its bucket.
+    DevDriveDelete,
+    /// `dev use-local`: every Azlin app on this computer on the local environment.
+    DevUseLocal,
+    /// `dev use-default`: the apps back where they were.
+    DevUseDefault,
 }
 
 impl ActionKind {
@@ -54,6 +62,10 @@ impl ActionKind {
             ActionKind::AuthorityRespond => "authority respond",
             ActionKind::NodeAdminRotate => "secrets rotate",
             ActionKind::SecretsAnchor => "secrets anchor",
+            ActionKind::DevDownWipe => "dev down",
+            ActionKind::DevDriveDelete => "dev drive delete",
+            ActionKind::DevUseLocal => "dev use-local",
+            ActionKind::DevUseDefault => "dev use-default",
         }
     }
 
@@ -69,6 +81,7 @@ impl ActionKind {
                 | ActionKind::RolloutStart
                 | ActionKind::NodeAdminRotate
                 | ActionKind::SecretsAnchor
+                | ActionKind::DevDownWipe
         )
     }
 }
@@ -502,6 +515,37 @@ pub fn secrets_anchor(node: &str) -> Result<ActionRequest, String> {
 #[must_use]
 pub fn secrets_anchor_all() -> ActionRequest {
     ActionRequest::new(ActionKind::SecretsAnchor, words(&["secrets", "anchor", "--all"]))
+}
+
+/// `dev down --wipe`: Teardown with "wipe data" (planned, then confirmed).
+#[must_use]
+pub fn dev_down_wipe() -> ActionRequest {
+    ActionRequest::new(ActionKind::DevDownWipe, words(&["dev", "down", "--wipe"]))
+}
+
+/// `dev drive delete <id>`.
+///
+/// # Errors
+/// A missing drive id.
+pub fn dev_drive_delete(id: &str) -> Result<ActionRequest, String> {
+    let id = required(id, "the test drive")?;
+    Ok(ActionRequest::new(
+        ActionKind::DevDriveDelete,
+        words(&["dev", "drive", "delete", id]),
+    ))
+}
+
+/// `dev use-local`: "Use local everywhere" (the shared Azlin config; AzCtl itself goes to dev
+/// once it ran).
+#[must_use]
+pub fn dev_use_local() -> ActionRequest {
+    ActionRequest::new(ActionKind::DevUseLocal, words(&["dev", "use-local"]))
+}
+
+/// `dev use-default`: "Back to default".
+#[must_use]
+pub fn dev_use_default() -> ActionRequest {
+    ActionRequest::new(ActionKind::DevUseDefault, words(&["dev", "use-default"]))
 }
 
 /// The action a capacity suggestion names (`["block", "order", ...]`, `["overflow", "up"]`);

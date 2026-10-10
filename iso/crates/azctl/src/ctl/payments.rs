@@ -179,13 +179,16 @@ pub async fn list_doc(
     kind: Option<&str>,
     days: i64,
 ) -> anyhow::Result<ListDoc> {
-    let since = now() - days.max(1) * 86_400;
+    // from the start of the window's first day: `at` is a day's start (D37)
+    let since = azlin_proto::time::day_start(now() - days.max(1) * 86_400);
     let filter = match (kind, all) {
         (Some(_), _) => " and pe.kind = ?",
         (None, true) => "",
         (None, false) => " and pe.kind in ('sepa_return', 'chargeback', 'refund')",
     };
-    let sql = format!("{EVENT_SQL} where pe.at >= ?{filter} order by pe.at desc limit 500");
+    // the id orders the events of one day
+    let sql =
+        format!("{EVENT_SQL} where pe.at >= ?{filter} order by pe.at desc, pe.id desc limit 500");
     let rows = match kind {
         Some(k) => ctl.client.query(&sql, args![since, k]).await?,
         None => ctl.client.query(&sql, args![since]).await?,
@@ -239,7 +242,7 @@ pub async fn show_doc(ctl: &Ctl, id: i64) -> anyhow::Result<ShowDoc> {
     let others = ctl
         .client
         .query(
-            "select id, at, kind, amount_cents, action from payment_events where checkout_id = ? order by at",
+            "select id, at, kind, amount_cents, action from payment_events where checkout_id = ? order by at, id",
             args![event.checkout_id.clone()],
         )
         .await?;

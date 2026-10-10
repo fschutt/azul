@@ -483,6 +483,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "chacha20poly1305",
  "crypto_box",
  "data-encoding",
  "ed25519-dalek 3.0.0",
@@ -490,14 +491,17 @@ dependencies = [
  "getrandom 0.3.4",
  "getrandom 0.4.3",
  "hex",
+ "hkdf",
  "hmac 0.13.0",
  "postcard",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sha2 0.11.0",
  "subtle",
  "thiserror 2.0.21",
  "toml 1.1.6+spec-1.1.0",
+ "x25519-dalek 2.0.1",
  "x25519-dalek 3.0.0",
 ]
 

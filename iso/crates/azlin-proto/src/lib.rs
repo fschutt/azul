@@ -10,6 +10,7 @@
     clippy::large_enum_variant
 )]
 
+pub mod claim;
 pub mod control;
 pub mod creds;
 pub mod errors;
@@ -21,6 +22,7 @@ pub mod node_toml;
 pub mod paging;
 pub mod raft;
 pub mod release;
+pub mod rowsig;
 pub mod rpc;
 pub mod s3req;
 pub mod sigv4;

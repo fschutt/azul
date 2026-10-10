@@ -22,12 +22,15 @@ pub enum Page {
     Keys,
     Customers,
     Releases,
+    /// The local test environment: start and stop it, its processes and logs, its access keys,
+    /// test drives, the apps on this computer pointed at it.
+    Local,
     Settings,
 }
 
 impl Page {
     /// Every page, in the sidebar's order.
-    pub const ALL: [Page; 11] = [
+    pub const ALL: [Page; 12] = [
         Page::Overview,
         Page::Connections,
         Page::Capacity,
@@ -38,6 +41,7 @@ impl Page {
         Page::Keys,
         Page::Customers,
         Page::Releases,
+        Page::Local,
         Page::Settings,
     ];
 
@@ -55,6 +59,7 @@ impl Page {
             Page::Keys => "keys",
             Page::Customers => "customers",
             Page::Releases => "releases",
+            Page::Local => "local",
             Page::Settings => "settings",
         }
     }
@@ -73,6 +78,7 @@ impl Page {
             Page::Keys => "Keys & secrets",
             Page::Customers => "Customers",
             Page::Releases => "Releases",
+            Page::Local => "Local environment",
             Page::Settings => "Settings",
         }
     }
@@ -91,6 +97,7 @@ impl Page {
             Page::Keys => "vpn_key",
             Page::Customers => "support_agent",
             Page::Releases => "rocket_launch",
+            Page::Local => "computer",
             Page::Settings => "settings",
         }
     }
@@ -154,6 +161,11 @@ impl Page {
                 _ => vec![Fetch::new("reports", &["reports"])],
             },
             Page::Releases => vec![Fetch::new("rollout", &["rollout", "status"])],
+            Page::Local => vec![
+                Fetch::new(QUICK_KEY, &QUICK),
+                keys_fetch(f),
+                Fetch::new("dev-logs", &["dev", "logs", "--lines", LOG_TAIL]),
+            ],
             Page::Settings => vec![
                 Fetch::new("config", &["config", "show"]),
                 Fetch::new("dev-status", &["dev", "status"]),
@@ -177,6 +189,25 @@ fn logs_fetch(f: &Filters) -> Fetch {
         args.push(level);
     }
     Fetch::new("logs", &args)
+}
+
+/// The slot of `dev status --quick`: the status light's, polled on every page.
+pub const QUICK_KEY: &str = "dev-quick";
+
+/// `dev status --quick`: files and pids only, a stopped environment answers too.
+pub const QUICK: [&str; 3] = ["dev", "status", "--quick"];
+
+/// How many lines of each process's log the Local environment page shows.
+pub const LOG_TAIL: &str = "12";
+
+/// The Local environment page's keys: `dev keys`, with `--show-secrets` while they are revealed.
+#[must_use]
+pub fn keys_fetch(f: &Filters) -> Fetch {
+    if f.dev_secrets {
+        Fetch::new("dev-keys", &["dev", "keys", "--show-secrets"])
+    } else {
+        Fetch::new("dev-keys", &["dev", "keys"])
+    }
 }
 
 /// The `--since` choices of the Logs page.
@@ -213,6 +244,8 @@ pub struct Filters {
     pub payments_all: bool,
     /// Every authority request, the answered ones too.
     pub authority_all: bool,
+    /// The test drives' secrets are shown (`dev keys --show-secrets`).
+    pub dev_secrets: bool,
 }
 
 impl Default for Filters {
@@ -226,6 +259,7 @@ impl Default for Filters {
             incident_days: 7,
             payments_all: false,
             authority_all: false,
+            dev_secrets: false,
         }
     }
 }

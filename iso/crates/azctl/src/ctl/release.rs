@@ -919,11 +919,9 @@ pub async fn rollback(
     }
     let mut set = Vec::new();
     for n in &targets {
-        ctl.client
-            .execute(
-                "update nodes set desired_release = ? where id = ?",
-                azlin_proto::args![version, n.id],
-            )
+        // signed (AZLINSEC17 fix 5): a node takes no desired release no generation signed
+        let wanted = Some(version.to_string());
+        ctl.node_change(n.id, |row| row.desired_release = wanted.clone())
             .await?;
         say!("{}: desired_release -> {version}", n.name);
         set.push(json!({"block": block_of(n), "node": n.name}));
@@ -943,6 +941,42 @@ pub async fn rollback(
     .await?;
     a.finish(json!({ "set": set }));
     Ok(a)
+}
+
+/// The operator's view of the environment `ctl` talks to (the admin endpoints, for the anchors).
+fn rollout_ops(ctl: &Ctl) -> anyhow::Result<super::ops::Ops> {
+    let cfg = CtlConfig::load().unwrap_or_default();
+    super::ops::Ops::new(cfg, ctl.env.clone())
+}
+
+/// Waits until `node` reports `version`, ready or not (a release build without an anchor trusts no
+/// generation until the rollout anchors it, AZLINSEC17 fix 6); `false` on a timeout or a halt.
+async fn wait_for_release(
+    ctl: &Ctl,
+    node_id: i64,
+    name: &str,
+    version: &str,
+    wait_secs: u64,
+) -> anyhow::Result<bool> {
+    let started = std::time::Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if halted(ctl).await? {
+            say!("{name}: rollout halted while waiting");
+            return Ok(false);
+        }
+        let st = ctl.statuses().await?;
+        let running = |s: &&NodeStatus| s.node_id == node_id;
+        let release = st.iter().find(running).and_then(|s| s.release.clone());
+        if release.as_deref() == Some(version) {
+            return Ok(true);
+        }
+        if started.elapsed() > Duration::from_secs(wait_secs) {
+            let shown = release.unwrap_or_else(|| "-".into());
+            say!("{name}: not on {version} after {wait_secs} s (reports {shown})");
+            return Ok(false);
+        }
+    }
 }
 
 /// Waits until `node` reports `version` and ready, then for `soak` healthy seconds (§7.6); `false` on
@@ -1072,6 +1106,16 @@ pub async fn rollout(
         )?,
         "cancelled"
     );
+    // AZLINSEC17: every row the nodes act on is signed by the keychain's generation before a
+    // node runs a release that refuses unsigned rows (fix 5); every upgraded node is anchored (fix 6)
+    let master = ctl.token_master()?;
+    if let Some(note) = ctl.ensure_generations(&master).await? {
+        say!("{note}");
+    }
+    let signed = ctl.resign().await?;
+    let gen = master.gen;
+    say!("{} rows signed by generation {gen}", signed.total());
+    let ops = rollout_ops(ctl)?;
     let mut set: Vec<Value> = Vec::new();
     for b in &blocks {
         for n in nodes.iter().filter(|n| n.block_id == b.id) {
@@ -1129,11 +1173,9 @@ pub async fn rollout(
             return Ok(a);
         }
         let running = step.from.clone().unwrap_or_default();
-        ctl.client
-            .execute(
-                "update nodes set desired_release = ? where id = ?",
-                azlin_proto::args![version, step.node_id],
-            )
+        // signed (AZLINSEC17 fix 5): a node takes no desired release no generation signed
+        let wanted = Some(version.to_string());
+        ctl.node_change(step.node_id, |row| row.desired_release = wanted.clone())
             .await?;
         ctl.rollout_log(
             "ctl",
@@ -1151,7 +1193,27 @@ pub async fn rollout(
             a.finish(json!({ "set": set, "complete": false }));
             return Ok(a);
         };
-        if !wait_for_node(ctl, step.node_id, &step.node, version, wait_secs, soak_secs).await? {
+        // the node runs the release (ready or not: a release build without an anchor trusts
+        // nothing yet), then its anchor, then the soak
+        let reached = wait_for_release(ctl, step.node_id, &step.node, version, wait_secs).await?;
+        if reached {
+            let row = nodes.iter().find(|n| n.id == step.node_id);
+            let anchored = match row {
+                Some(n) => super::node_admin::anchor_after_upgrade(&ops, n).await,
+                None => Err("no nodes row".to_string()),
+            };
+            match anchored {
+                Ok(what) => say!("{}/{}: {what}", b.name, step.node),
+                Err(why) => {
+                    let line = format!("{}/{}: not anchored: {why}", b.name, step.node);
+                    say!("{line}");
+                    a.warnings.push(line);
+                }
+            }
+        }
+        let healthy = reached
+            && wait_for_node(ctl, step.node_id, &step.node, version, wait_secs, soak_secs).await?;
+        if !healthy {
             ctl.rollout_log(
                 "ctl",
                 "rollout-stopped",

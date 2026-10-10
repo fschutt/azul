@@ -196,7 +196,7 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
     for (sub, name, template) in [
         ("trial", "hetzner.yaml", "robot_user: \"\"\nrobot_password: \"\"\ncloud_token: \"\"\ndns_token: \"\"\n"),
         ("trial", "cloudflare.yaml", "token: \"\"\naccount_id: \"\"\nzone_id: \"\"\nfailover_zone_id: \"\"\n"),
-        ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\n"),
+        ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\nwebhook_secret: \"\"   # the payment provider's endpoint secret (x-provider-signature)\nturso_api_token: \"\"   # node tokens: a Turso Platform API token (the group, db:mint-token)\nturso_org: \"\"\nturso_database: \"\"\n"),
         ("trial", "discord.yaml", "webhook: \"\"\n"),
         ("trial", "release.yaml", "r2_access_key: \"\"\nr2_secret_key: \"\"\nr2_endpoint: \"\"\nsigning_key: \"\"   # the CI key's copy for `release sign --offline` (D60)\n"),
     ] {
@@ -361,6 +361,9 @@ pub const TOKEN_SERVER_SECRETS: &[(&str, &str)] = &[
     ("control_token", "CONTROL_TOKEN"),
     ("control_url", "CONTROL_URL"),
     ("issuer_keys", "ISSUER_KEYS"),
+    // the payment provider's webhook secret (`token-webhook-secret`): without it the Worker
+    // refuses every webhook (x-provider-signature, AZLINSEC17)
+    ("webhook_secret", "WEBHOOK_SECRET"),
     // the upkeep's node tokens (azlin_token::upkeep): a Platform API token scoped to the
     // environment's group and db:mint-token
     ("turso_api_token", "TURSO_API_TOKEN"),

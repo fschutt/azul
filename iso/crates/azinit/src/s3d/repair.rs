@@ -163,7 +163,13 @@ pub async fn restore_requests(node: &Node) {
     if buckets.is_empty() {
         return;
     }
-    let rows = match client.query("select id, bucket, prefix, as_of from restore_requests where status = 'queued' order by requested_at limit 20", vec![]).await {
+    let rows = match client
+        .query(
+            "select * from restore_requests where status = 'queued' order by requested_at limit 20",
+            vec![],
+        )
+        .await
+    {
         Ok(r) => r,
         Err(_) => return, // the table only exists once a restore was requested
     };
@@ -174,6 +180,20 @@ pub async fn restore_requests(node: &Node) {
         }
         let id = r.str("id");
         let t = now();
+        // AZLINSEC17 fix 5: only a request the token server signed (a Turso writer could otherwise
+        // tombstone any prefix of any bucket of this block)
+        let (prefix, as_of, at) = (r.str("prefix"), r.i64("as_of"), r.i64("requested_at"));
+        let msg = azlin_proto::rowsig::restore_msg(&id, &bucket, &prefix, as_of, at);
+        let sig = r.opt_str("sig");
+        if let Err(why) = st.trust.check_row(&msg, sig.as_deref(), t, st.overlap) {
+            let sql = "update restore_requests set status = 'refused', error = ? where id = ? and status = 'queued'";
+            let error = format!("refused: {why}");
+            let _ = client
+                .execute(sql, azlin_proto::args![error, id.clone()])
+                .await;
+            log::warn!(target: "azlin::restore", "restore {id}: refused ({why})");
+            continue;
+        }
         let res = node
             .propose(RaftRequest::Restore {
                 bucket,

@@ -394,9 +394,27 @@ pub struct ControlSnapshot {
     /// `master_generations` (§4.9 "Generations"): the vouch chain of the token master.
     #[serde(default)]
     pub master_generations: Vec<crate::master::GenerationRow>,
+    /// The `sig` and `version` of every signed row above, by [`crate::rowsig`] key (AZLINSEC17
+    /// fix 5); none in a cache from before.
+    #[serde(default)]
+    pub sigs: std::collections::BTreeMap<String, crate::rowsig::RowSig>,
+}
+
+/// The bucket of a drive: the token server names a drive `d_<x>` and its bucket `d-<x>`.
+pub fn drive_bucket(drive: &str) -> Option<String> {
+    drive.strip_prefix("d_").map(|rest| format!("d-{rest}"))
 }
 
 impl ControlSnapshot {
+    /// Keeps the revocations of drives whose bucket this block holds (its own and the old copies of
+    /// moved ones): a node caches no other drive's (AZLINSEC17 F19).
+    pub fn scope_revocations(&mut self) {
+        let buckets = &self.buckets;
+        let held = |b: String| buckets.iter().any(|x| x.name == b);
+        self.revocations
+            .retain(|r| drive_bucket(&r.drive).is_some_and(held));
+    }
+
     pub fn bucket(&self, name: &str) -> Option<&Bucket> {
         self.buckets.iter().find(|b| b.name == name)
     }
@@ -477,6 +495,48 @@ mod tests {
             site: None,
             target: None,
         }
+    }
+
+    fn bucket(name: &str) -> Bucket {
+        Bucket {
+            name: name.into(),
+            block_id: 1,
+            quota_bytes: 1,
+            read_only: false,
+            canary: false,
+            created_at: 0,
+            deleted_at: None,
+            retention_days: 14,
+            lockdown_until: None,
+        }
+    }
+
+    fn revocation(drive: &str) -> Revocation {
+        Revocation {
+            drive: drive.into(),
+            member: None,
+            not_before: 5,
+            created_at: 5,
+        }
+    }
+
+    #[test]
+    fn a_node_keeps_only_the_revocations_of_drives_on_its_block() {
+        assert_eq!(drive_bucket("d_abc").as_deref(), Some("d-abc"));
+        assert_eq!(drive_bucket("ctl"), None);
+        let mut snap = ControlSnapshot {
+            buckets: vec![bucket("d-here"), bucket("d-moved")],
+            moved_away: vec!["d-moved".into()],
+            revocations: vec![
+                revocation("d_here"),
+                revocation("d_elsewhere"),
+                revocation("d_moved"),
+            ],
+            ..Default::default()
+        };
+        snap.scope_revocations();
+        let kept: Vec<&str> = snap.revocations.iter().map(|r| r.drive.as_str()).collect();
+        assert_eq!(kept, vec!["d_here", "d_moved"]);
     }
 
     #[test]
@@ -575,6 +635,36 @@ pub mod rows {
             deleted_at: r.opt_i64("deleted_at"),
             retention_days: r.opt_i64("retention_days").unwrap_or(14),
             lockdown_until: r.opt_i64("lockdown_until"),
+        }
+    }
+
+    pub fn row_revocation(r: Row<'_>) -> Revocation {
+        Revocation {
+            drive: r.str("drive"),
+            member: r.opt_str("member"),
+            not_before: r.i64("not_before"),
+            created_at: r.i64("created_at"),
+        }
+    }
+
+    pub fn row_link_block(r: Row<'_>) -> LinkBlock {
+        LinkBlock {
+            id: r.i64("id"),
+            bucket: r.str("bucket"),
+            link_id: r.opt_str("link_id"),
+            object_key: r.opt_str("object_key"),
+            reason: r.str("reason"),
+            report_id: r.opt_i64("report_id"),
+            created_at: r.i64("created_at"),
+            lifted_at: r.opt_i64("lifted_at"),
+        }
+    }
+
+    /// A row's `sig` and `version` (AZLINSEC17 fix 5; `version` 0 where the table has none).
+    pub fn row_sig(r: Row<'_>) -> crate::rowsig::RowSig {
+        crate::rowsig::RowSig {
+            sig: r.opt_str("sig"),
+            version: r.opt_i64("version").unwrap_or(0),
         }
     }
 

@@ -29,11 +29,55 @@ azctl secrets set trial/cloudflare.token ...   # DNS and load balancer; zone_id
 azctl secrets set trial/release.r2_endpoint ...        # optional R2 mirror: r2_endpoint, r2_access_key, r2_secret_key
 azctl secrets set trial/discord.webhook ...    # paging
 azctl secrets set trial/healthchecks.ping ...  # the dead-man's switch
+azctl secrets set trial/token-server.webhook_secret ...  # the payment provider's endpoint secret: the
+                                               # token server refuses (401) every webhook without it
 azctl secrets set trial/token-server.turso_api_token ...  # node tokens: a Turso Platform API token
                                                # (the trial group, db:mint-token); turso_org, turso_database
 azctl secrets list | get <name> | edit <file> | rotate <name> | add-recipient <age-pubkey>
 azctl secrets push token-server --env trial    # installs the Worker's secrets with wrangler
 ```
+
+## Signed rows (AZLINSEC17): the order of an upgrade
+
+Every row a node acts on carries a token-master generation's signature, and a node refuses a row
+that grants and is not signed. The order on trial and live:
+
+```sh
+azctl schema apply --env trial                 # sig / version / revoked_sig columns, claim_key, drive_pool
+azctl secrets push token-server --env trial    # WEBHOOK_SECRET among them
+(cd iso/azworker/token && npx wrangler deploy --env trial)   # the token server signs what it writes
+azctl rollout start <release> --env trial      # signs every existing row first (and MACs the token
+                                               # server's, adopting the old ones once), then the
+                                               # nodes, each anchored once it runs the release
+```
+
+`azctl secrets anchor --all` and `azctl secrets rotate token-master` sign every row again too. A row
+a node refuses is in its events (`row refused: ...`, `azctl logs --node <n>`).
+
+The token server's own rows (`drive_tokens`, `drives.recovery_pubkey`) carry a token master's MAC
+(AZLINSEC17 F25). The token server refuses a row without one with a 503 ("not verified yet"; apps
+retry), so between the Worker deploy and the rollout a device from before the upgrade cannot refresh;
+keep the two close. The rollout's signing adopts the rows from before the signatures and MACs once
+and notes it in the keychain (`<env>/rows-adopted`); later signings (rollout, anchor, rotation) sign
+and MAC again only rows a generation the keychain holds signed or MAC'd, and print how many they
+left (`left`, `token_rows.left` in the JSON; AZLINSEC17 F33). Rows an older release wrote after that
+first signing (the order above not kept) are adopted by `AZLIN_ADOPT_ROWS=1 azctl secrets anchor
+--all`; do that only when the rows left are explained by the order, since it adopts a Turso writer's
+too.
+
+## The issuer keys of a new year (AZLINSEC17 F31)
+
+The token server signs period tokens with the blind-RSA keys of the clock's year. The Worker cannot
+make keys: before 1 January, add next year's and push them (the older years stay, for the tokens
+they signed):
+
+```sh
+azctl token keys --file <secrets>/issuer-keys.json --year 2027   # adds 2027's, keeps the rest
+azctl secrets push token-server --env live                       # ISSUER_KEYS
+```
+
+Without them the Worker keeps issuing with the newest earlier year's keys and logs "ISSUER_KEYS has
+no keys for <year>"; `azctl secrets status` shows whether the year is complete.
 
 ## Rotating keys (§4.9, §7.2, §18.9)
 
@@ -44,7 +88,8 @@ azctl secrets rotate token-master --yes                # token server first, the
                                                        # within a node poll, the old generation works 13 h more
 azctl secrets rotate node-admin n2 --dry-run           # or --all
 azctl secrets rotate node-admin --all --yes            # through each node, authorised by its current token
-azctl secrets anchor --all --dry-run                   # pin the current generation on every node (node.toml)
+azctl secrets anchor --all --dry-run                   # pin the current generation on every node (node.toml);
+                                                       # the rollout does it for every upgraded node by itself
 azctl block secret-rotate --block b1                   # monthly: the next epoch, sealed and signed
 ```
 

@@ -53,11 +53,15 @@ pub fn image_target() -> Option<String> {
     cmdline_value("azlin.target")
 }
 
-/// Whether s3d runs under the image's init (PID 1) rather than as a plain process.
+/// Whether s3d runs under the image's init (PID 1) rather than as a plain process: a Linux parent
+/// of pid 1 that made init's request directory. A plain process re-parented to pid 1 (launchd on
+/// macOS, once the `azctl` that started it exited) is not under init (REVIEW-2026-10.md F23).
 pub(crate) fn under_init() -> bool {
     #[cfg(unix)]
     {
-        std::os::unix::process::parent_id() == 1
+        cfg!(target_os = "linux")
+            && std::os::unix::process::parent_id() == 1
+            && std::path::Path::new(super::admin::CONFIG_DIR).is_dir()
     }
     #[cfg(not(unix))]
     {

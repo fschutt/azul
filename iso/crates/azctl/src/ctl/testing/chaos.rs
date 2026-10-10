@@ -242,7 +242,7 @@ pub const CATALOGUE: &[Scenario] = &[
     },
     Scenario {
         name: "bucket-move-under-load",
-        about: "the test bucket moves to a second block while writes continue: every acknowledged object reads back from the new block",
+        about: "the test bucket moves to a second block while writes continue: every acknowledged object reads back from the new block, and a moved drive's refresh names the new block",
         needs_proxy: false,
         quick: false,
     },
@@ -1347,8 +1347,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             .and_then(|v| v.parse().ok())
                             .unwrap_or(0);
                         expect(n >= 1, format!("{n} upgrade error events"))?;
-                        ctl.client
-                            .execute("update nodes set desired_release = null", vec![])
+                        ctl.clear_desired_releases()
                             .await
                             .map_err(|e| e.to_string())?;
                         Ok(format!("refused on every node, {n} error event(s)"))
@@ -1694,10 +1693,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 })
                 .await;
             // undo: no desired release, the canary back on the running release
-            let _ = ctl
-                .client
-                .execute("update nodes set desired_release = null", vec![])
-                .await;
+            let _ = ctl.clear_desired_releases().await;
             let _ = ctl
                 .node_config_set(&format!("dev_release_behaviour:{version}"), "")
                 .await;
@@ -2291,6 +2287,54 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         .map_err(|e| e.to_string())?;
                         expect(r.0 == 301, format!("old block {}", r.0))?;
                         Ok("301".into())
+                    },
+                )
+                .await;
+            // AZLINSEC17 F30: the token server names the block of the bucket row, not the one the
+            // drive was made on
+            suite
+                .run(
+                    "a drive's credential refresh after bucket move names the new block",
+                    || async {
+                        let url = cx.target.token_url.clone().ok_or("no token server")?;
+                        let http = &cx.target.http;
+                        let made = json!({"tier": "100GB", "name": "moved drive"});
+                        let v: serde_json::Value = http
+                            .post(format!("{url}/v1/drives"))
+                            .json(&made)
+                            .send()
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .json()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let d = &v["drive"];
+                        let id = d["id"].as_str().ok_or("no drive")?;
+                        let bucket = d["location"]["bucket"].as_str().ok_or("no bucket")?;
+                        let token = v["drive_token"].as_str().ok_or("no drive token")?;
+                        let before = d["location"]["endpoint"].as_str().unwrap_or("");
+                        let blocks = ctl.blocks().await.map_err(|e| e.to_string())?;
+                        let to = blocks
+                            .iter()
+                            .find(|b| b.endpoint != before)
+                            .ok_or("one block only")?;
+                        super::super::fleet::bucket_move(&ctl, bucket, &to.name, false, true)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let r: serde_json::Value = http
+                            .post(format!("{url}/v1/drives/{id}/credentials"))
+                            .bearer_auth(token)
+                            .json(&json!({}))
+                            .send()
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .json()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let after = r["drive"]["location"]["endpoint"].as_str().unwrap_or("");
+                        let why = format!("{before} -> {}: the refresh names {after}", to.name);
+                        expect(after == to.endpoint, why)?;
+                        Ok(format!("{} ({after})", to.name))
                     },
                 )
                 .await;

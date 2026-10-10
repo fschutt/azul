@@ -1,0 +1,1571 @@
+//! Signed rows (AZLINSEC17 fix 5, REVIEW-2026-10.md F4): every row a node trusts for an
+//! authorization or routing decision carries the signature of a token-master generation, as
+//! `block_secrets` and `access_keys` do since KEYROT16 (§4.9 "Generations").
+//!
+//! - **What is signed:** `blocks`, `nodes`, `buckets`, `node_config`, `revocations`,
+//!   `link_blocks`, the revocation of an `access_keys` row (`revoked_sig`) and
+//!   `restore_requests`. The message of a row is its table and every field a node uses, typed and
+//!   length-prefixed ([`Msg`]).
+//! - **Who signs:** whoever holds a master: `azctl` and the token server, with the newest active
+//!   generation. Nodes only verify ([`Trust::check_row`]).
+//! - **What a node does with a row that does not verify** (once it trusts a generation): a row
+//!   that would GRANT something (a block, a node, a bucket, a config value, a restore) is refused,
+//!   as if it were not there. A row that only takes access away (a revocation, a revoked key, a
+//!   link block) is honoured signed or not, since a Turso writer can take access away anyway by
+//!   deleting rows; what it must not do is undo one, so a node remembers every signed one
+//!   ([`Sticky`]) until it is moot, whatever Turso says later.
+//! - **Replays:** `nodes`, `buckets` and `node_config` rows carry a `version` inside the
+//!   signature; a node remembers the highest version of each row it has accepted and refuses an
+//!   older one (a signed row from before, put back).
+//!
+//! Everything here is pure except the write helpers at the end, which go through the Hrana client.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::args;
+use crate::control::rows::{row_block, row_bucket, row_link_block, row_node, row_revocation};
+use crate::control::{Block, Bucket, ControlSnapshot, LinkBlock, Node, Revocation};
+use crate::hrana::{Client, HranaError, HttpPost, Row, Stmt, Value};
+use crate::master::{MasterKey, Trust};
+
+/// How long a node remembers a signed revocation after its `not_before`: the longest credential
+/// (12 h) and an hour for clocks; then every credential it cut off has expired anyway.
+pub const REVOCATION_MEMORY_SECS: i64 = crate::creds::TEMP_LIFETIME_SECS + 3600;
+
+/// The fields of one row as its signature covers them: the table, then each field typed and
+/// length-prefixed, so no two tables and no two field lists sign the same bytes.
+pub struct Msg(Vec<u8>);
+
+impl Msg {
+    pub fn new(table: &str) -> Msg {
+        let mut m = b"azlin-row-v1".to_vec();
+        push_str(&mut m, table);
+        Msg(m)
+    }
+    pub fn text(mut self, s: &str) -> Msg {
+        self.0.push(b's');
+        push_str(&mut self.0, s);
+        self
+    }
+    pub fn opt_text(self, s: Option<&str>) -> Msg {
+        match s {
+            Some(s) => self.text(s),
+            None => self.null(),
+        }
+    }
+    pub fn int(mut self, v: i64) -> Msg {
+        self.0.push(b'i');
+        self.0.extend_from_slice(&v.to_be_bytes());
+        self
+    }
+    pub fn opt_int(self, v: Option<i64>) -> Msg {
+        match v {
+            Some(v) => self.int(v),
+            None => self.null(),
+        }
+    }
+    pub fn null(mut self) -> Msg {
+        self.0.push(b'n');
+        self
+    }
+    pub fn bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+fn push_str(m: &mut Vec<u8>, s: &str) {
+    m.extend_from_slice(&(s.len() as u32).to_be_bytes());
+    m.extend_from_slice(s.as_bytes());
+}
+
+/// A `blocks` row.
+pub fn block_msg(b: &Block) -> Vec<u8> {
+    Msg::new("blocks")
+        .int(b.id)
+        .text(&b.name)
+        .text(&b.endpoint)
+        .text(&b.box_pubkey)
+        .int(b.k as i64)
+        .int(b.m as i64)
+        .text(&b.backend)
+        .int(b.created_at)
+        .bytes()
+}
+
+/// A `nodes` row at `version`.
+pub fn node_msg(n: &Node, version: i64) -> Vec<u8> {
+    Msg::new("nodes")
+        .int(n.id)
+        .int(n.block_id)
+        .int(n.slot as i64)
+        .text(&n.name)
+        .text(&n.sign_pubkey)
+        .text(&n.box_pubkey)
+        .text(&n.cluster_addr)
+        .text(&n.public_url)
+        .opt_text(n.ipv4.as_deref())
+        .opt_text(n.ipv6.as_deref())
+        .opt_text(n.desired_release.as_deref())
+        .opt_text(n.site.as_deref())
+        .opt_text(n.target.as_deref())
+        .int(n.created_at)
+        .int(version)
+        .bytes()
+}
+
+/// A `buckets` row at `version`.
+pub fn bucket_msg(b: &Bucket, version: i64) -> Vec<u8> {
+    Msg::new("buckets")
+        .text(&b.name)
+        .int(b.block_id)
+        .int(b.quota_bytes)
+        .int(b.read_only as i64)
+        .int(b.canary as i64)
+        .int(b.retention_days)
+        .opt_int(b.lockdown_until)
+        .int(b.created_at)
+        .opt_int(b.deleted_at)
+        .int(version)
+        .bytes()
+}
+
+/// A `node_config` row at `version`.
+pub fn config_msg(key: &str, value: &str, version: i64) -> Vec<u8> {
+    Msg::new("node_config")
+        .text(key)
+        .text(value)
+        .int(version)
+        .bytes()
+}
+
+/// A `revocations` row (its id and `created_at` are not covered: neither decides anything).
+pub fn revocation_msg(r: &Revocation) -> Vec<u8> {
+    Msg::new("revocations")
+        .text(&r.drive)
+        .opt_text(r.member.as_deref())
+        .int(r.not_before)
+        .bytes()
+}
+
+/// The revocation of a long-lived key (`access_keys.revoked_sig`).
+pub fn key_revocation_msg(id: &str, revoked_at: i64) -> Vec<u8> {
+    Msg::new("access_key_revocations")
+        .text(id)
+        .int(revoked_at)
+        .bytes()
+}
+
+/// A `link_blocks` row (its id is not covered: the writer signs before the insert).
+pub fn link_block_msg(l: &LinkBlock) -> Vec<u8> {
+    Msg::new("link_blocks")
+        .text(&l.bucket)
+        .opt_text(l.link_id.as_deref())
+        .opt_text(l.object_key.as_deref())
+        .text(&l.reason)
+        .opt_int(l.report_id)
+        .int(l.created_at)
+        .opt_int(l.lifted_at)
+        .bytes()
+}
+
+/// A `restore_requests` row (what the leader applies; its status is the leader's own).
+pub fn restore_msg(id: &str, bucket: &str, prefix: &str, as_of: i64, requested_at: i64) -> Vec<u8> {
+    Msg::new("restore_requests")
+        .text(id)
+        .text(bucket)
+        .text(prefix)
+        .int(as_of)
+        .int(requested_at)
+        .bytes()
+}
+
+/// The key of a row in [`ControlSnapshot::sigs`].
+pub fn block_key(id: i64) -> String {
+    format!("blocks:{id}")
+}
+pub fn node_key(id: i64) -> String {
+    format!("nodes:{id}")
+}
+pub fn bucket_key(name: &str) -> String {
+    format!("buckets:{name}")
+}
+pub fn config_key(key: &str) -> String {
+    format!("node_config:{key}")
+}
+pub fn revocation_key(r: &Revocation) -> String {
+    let member = r.member.as_deref().unwrap_or("");
+    format!("revocations:{}:{member}:{}", r.drive, r.not_before)
+}
+pub fn key_revocation_key(id: &str) -> String {
+    format!("access_key_revocations:{id}")
+}
+pub fn link_block_key(id: i64) -> String {
+    format!("link_blocks:{id}")
+}
+
+/// A row's signature and version as stored (`sig`, `version`; `version` is 0 where the table has
+/// none).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RowSig {
+    #[serde(default)]
+    pub sig: Option<String>,
+    #[serde(default)]
+    pub version: i64,
+}
+
+/// What a node remembers between polls (persisted next to its control cache).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Sticky {
+    /// Signed revocations seen, kept [`REVOCATION_MEMORY_SECS`] past their `not_before`.
+    #[serde(default)]
+    pub revocations: Vec<Revocation>,
+    /// Long-lived keys a signed revocation revoked: id -> (revoked_at, the key's expires_at), kept
+    /// until the key expires.
+    #[serde(default)]
+    pub revoked_keys: BTreeMap<String, (i64, i64)>,
+    /// Signed link blocks seen and not lifted by a signed lift, by row id.
+    #[serde(default)]
+    pub link_blocks: BTreeMap<i64, LinkBlock>,
+    /// The highest version accepted per row key (`nodes`, `buckets`, `node_config`).
+    #[serde(default)]
+    pub versions: BTreeMap<String, i64>,
+}
+
+/// How a node judges a snapshot.
+pub struct Policy<'a> {
+    pub now: i64,
+    /// The generations' overlap (§4.9).
+    pub overlap: i64,
+    /// Unsigned bucket rows it accepts anyway (the test hooks' own CreateBucket rows).
+    pub unsigned_bucket: &'a dyn Fn(&str) -> bool,
+}
+
+/// What a node uses from a poll, what it remembers from now on, and the rows it refused.
+pub struct Verified {
+    pub snap: ControlSnapshot,
+    pub sticky: Sticky,
+    pub refused: Vec<String>,
+}
+
+/// Judges a polled snapshot: keeps the signed rows that grant, every row that takes away, the
+/// remembered signed take-aways that are gone from Turso, and refuses replays. With legacy trust
+/// (no generation known: a database from before) everything is taken as it is.
+pub fn verify_snapshot(
+    mut snap: ControlSnapshot,
+    trust: &Trust,
+    before: &Sticky,
+    policy: &Policy<'_>,
+) -> Verified {
+    let mut sticky = before.clone();
+    let mut refused = Vec::new();
+    if trust.is_legacy() {
+        return Verified {
+            snap,
+            sticky,
+            refused,
+        };
+    }
+    let sigs = std::mem::take(&mut snap.sigs);
+    let mut j = Judge {
+        trust,
+        sigs: &sigs,
+        policy,
+        sticky: &mut sticky,
+        refused: &mut refused,
+    };
+    // rows that grant: signed, by a live trusted generation, and no replay
+    if let Some(b) = snap.block.take() {
+        let what = format!("block {}", b.id);
+        if j.grant(&block_key(b.id), &block_msg(&b), false, &what) {
+            snap.block = Some(b);
+        }
+    }
+    for n in std::mem::take(&mut snap.nodes) {
+        let key = node_key(n.id);
+        let msg = node_msg(&n, j.version(&key));
+        if j.grant(&key, &msg, true, &format!("node {}", n.id)) {
+            snap.nodes.push(n);
+        }
+    }
+    for b in std::mem::take(&mut snap.buckets) {
+        let key = bucket_key(&b.name);
+        let unsigned_ok = j.sig(&key).is_none() && (policy.unsigned_bucket)(&b.name);
+        let msg = bucket_msg(&b, j.version(&key));
+        if unsigned_ok || j.grant(&key, &msg, true, &format!("bucket {}", b.name)) {
+            snap.buckets.push(b);
+        }
+    }
+    for (k, v) in std::mem::take(&mut snap.node_config) {
+        let key = config_key(&k);
+        let msg = config_msg(&k, &v, j.version(&key));
+        if j.grant(&key, &msg, true, &format!("node_config {k}")) {
+            snap.node_config.insert(k, v);
+        }
+    }
+    // a bucket that moved away needs its own row and its signed `bucket_move` entry; without them
+    // it is no bucket of this block at all
+    let moved = std::mem::take(&mut snap.moved_away);
+    for name in moved {
+        let row = snap.buckets.iter().any(|b| b.name == name);
+        if row
+            && snap
+                .node_config
+                .contains_key(&format!("bucket_move:{name}"))
+        {
+            snap.moved_away.push(name);
+        } else {
+            snap.buckets.retain(|b| b.name != name);
+        }
+    }
+    j.revocations(&mut snap.revocations);
+    j.revoked_keys(&mut snap.access_keys);
+    j.link_blocks(&mut snap.link_blocks);
+    Verified {
+        snap,
+        sticky,
+        refused,
+    }
+}
+
+/// One snapshot's judgement (see [`verify_snapshot`]).
+struct Judge<'a> {
+    trust: &'a Trust,
+    sigs: &'a BTreeMap<String, RowSig>,
+    policy: &'a Policy<'a>,
+    sticky: &'a mut Sticky,
+    refused: &'a mut Vec<String>,
+}
+
+impl Judge<'_> {
+    fn sig(&self, key: &str) -> Option<&str> {
+        self.sigs.get(key).and_then(|r| r.sig.as_deref())
+    }
+
+    fn version(&self, key: &str) -> i64 {
+        self.sigs.get(key).map(|r| r.version).unwrap_or(0)
+    }
+
+    fn signed(&self, key: &str, msg: &[u8]) -> Result<(), String> {
+        let (now, overlap) = (self.policy.now, self.policy.overlap);
+        self.trust.check_row(msg, self.sig(key), now, overlap)
+    }
+
+    /// A row that grants: signed, and (`versioned`) not older than the newest accepted before.
+    fn grant(&mut self, key: &str, msg: &[u8], versioned: bool, what: &str) -> bool {
+        if let Err(why) = self.signed(key, msg) {
+            self.refused.push(format!("{what}: {why}"));
+            return false;
+        }
+        if versioned {
+            let version = self.version(key);
+            let seen = self.sticky.versions.get(key).copied().unwrap_or(i64::MIN);
+            if version < seen {
+                let why = format!("version {version} after {seen} (a signed row put back)");
+                self.refused.push(format!("{what}: {why}"));
+                return false;
+            }
+            self.sticky.versions.insert(key.to_string(), version);
+        }
+        true
+    }
+
+    /// Every revocation counts; the signed ones are remembered until moot.
+    fn revocations(&mut self, rows: &mut Vec<Revocation>) {
+        let now = self.policy.now;
+        let live = |r: &Revocation| r.not_before + REVOCATION_MEMORY_SECS > now;
+        self.sticky.revocations.retain(live);
+        for r in rows.iter() {
+            let seen = &self.sticky.revocations;
+            let known = seen.iter().any(|x| same_revocation(x, r));
+            if !known && live(r) && self.signed(&revocation_key(r), &revocation_msg(r)).is_ok() {
+                self.sticky.revocations.push(r.clone());
+            }
+        }
+        for r in &self.sticky.revocations {
+            if !rows.iter().any(|x| same_revocation(x, r)) {
+                rows.push(r.clone());
+            }
+        }
+    }
+
+    /// A key's `revoked_at` counts signed or not; a signed revocation is remembered until the key
+    /// expires, so a row whose `revoked_at` was cleared stays revoked.
+    fn revoked_keys(&mut self, keys: &mut [crate::control::AccessKey]) {
+        let now = self.policy.now;
+        let keys_seen = &mut self.sticky.revoked_keys;
+        keys_seen.retain(|_, (_, expires)| *expires > now);
+        for k in keys.iter() {
+            let Some(at) = k.revoked_at else { continue };
+            let msg = key_revocation_msg(&k.id, at);
+            if k.expires_at > now && self.signed(&key_revocation_key(&k.id), &msg).is_ok() {
+                let entry = (at, k.expires_at);
+                self.sticky.revoked_keys.insert(k.id.clone(), entry);
+            }
+        }
+        for k in keys.iter_mut() {
+            if let (None, Some((at, _))) = (k.revoked_at, self.sticky.revoked_keys.get(&k.id)) {
+                k.revoked_at = Some(*at);
+            }
+        }
+    }
+
+    /// Every unlifted block counts; a signed block is remembered until a signed lift.
+    fn link_blocks(&mut self, rows: &mut Vec<LinkBlock>) {
+        for l in rows.iter() {
+            if self
+                .signed(&link_block_key(l.id), &link_block_msg(l))
+                .is_err()
+            {
+                continue;
+            }
+            match l.lifted_at {
+                None => {
+                    self.sticky.link_blocks.insert(l.id, l.clone());
+                }
+                Some(_) => {
+                    self.sticky.link_blocks.remove(&l.id);
+                }
+            }
+        }
+        rows.retain(|l| l.lifted_at.is_none());
+        for (id, l) in &self.sticky.link_blocks {
+            if !rows.iter().any(|x| x.id == *id) {
+                rows.push(l.clone());
+            }
+        }
+        rows.sort_by_key(|l| l.id);
+    }
+}
+
+fn same_revocation(a: &Revocation, b: &Revocation) -> bool {
+    a.drive == b.drive && a.member == b.member && a.not_before == b.not_before
+}
+
+// ---- writing signed rows (`azctl`, the token server) -------------------------------------------
+
+/// How often a compare-and-swap write re-reads a row a concurrent writer changed.
+const CAS_TRIES: usize = 5;
+
+fn conflict(what: &str) -> HranaError {
+    HranaError::Protocol(format!(
+        "{what}: changed by others {CAS_TRIES} times in a row"
+    ))
+}
+
+/// A new bucket row, signed at version 1.
+pub fn bucket_insert(master: &MasterKey, b: &Bucket) -> Stmt {
+    let sig = master.sign_row(&bucket_msg(b, 1));
+    Stmt::new(
+        "insert into buckets(name, block_id, quota_bytes, read_only, canary, retention_days, lockdown_until, created_at, deleted_at, version, sig) values(?,?,?,?,?,?,?,?,?,1,?)",
+        args![
+            b.name.clone(),
+            b.block_id,
+            b.quota_bytes,
+            b.read_only,
+            b.canary,
+            b.retention_days,
+            b.lockdown_until,
+            b.created_at,
+            b.deleted_at,
+            sig
+        ],
+    )
+}
+
+/// Changes a bucket row and signs it at the next version: compare-and-swap on the version, so a
+/// concurrent writer's change is neither lost nor left with a signature over other values. `false`
+/// when there is no such bucket.
+pub async fn update_bucket<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    name: &str,
+    change: impl Fn(&mut Bucket),
+) -> Result<bool, HranaError> {
+    let sql = "update buckets set block_id = ?, quota_bytes = ?, read_only = ?, canary = ?, retention_days = ?, lockdown_until = ?, deleted_at = ?, version = ?, sig = ? where name = ? and version = ?";
+    for _ in 0..CAS_TRIES {
+        let rows = db
+            .query("select * from buckets where name = ?", args![name])
+            .await?;
+        let Some(r) = rows.first() else {
+            return Ok(false);
+        };
+        let (mut b, version) = (row_bucket(r), r.i64("version"));
+        change(&mut b);
+        let next = version + 1;
+        let sig = master.sign_row(&bucket_msg(&b, next));
+        let values = args![
+            b.block_id,
+            b.quota_bytes,
+            b.read_only,
+            b.canary,
+            b.retention_days,
+            b.lockdown_until,
+            b.deleted_at,
+            next,
+            sig,
+            name,
+            version
+        ];
+        if db.execute(sql, values).await? == 1 {
+            return Ok(true);
+        }
+    }
+    Err(conflict(&format!("bucket {name}")))
+}
+
+/// Changes a `nodes` row and signs it at the next version (`max(now, version + 1)`: a row that
+/// replaces a deleted one with the same id is still newer), compare-and-swap. `false` when there
+/// is no such node.
+pub async fn update_node<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    id: i64,
+    now: i64,
+    change: impl Fn(&mut Node),
+) -> Result<bool, HranaError> {
+    let sql = "update nodes set block_id = ?, slot = ?, name = ?, sign_pubkey = ?, box_pubkey = ?, cluster_addr = ?, public_url = ?, ipv4 = ?, ipv6 = ?, desired_release = ?, site = ?, target = ?, version = ?, sig = ? where id = ? and version = ?";
+    for _ in 0..CAS_TRIES {
+        let rows = db
+            .query("select * from nodes where id = ?", args![id])
+            .await?;
+        let Some(r) = rows.first() else {
+            return Ok(false);
+        };
+        let (mut n, version) = (row_node(r), r.i64("version"));
+        change(&mut n);
+        let next = now.max(version + 1);
+        let sig = master.sign_row(&node_msg(&n, next));
+        let values = args![
+            n.block_id,
+            n.slot,
+            n.name.clone(),
+            n.sign_pubkey.clone(),
+            n.box_pubkey.clone(),
+            n.cluster_addr.clone(),
+            n.public_url.clone(),
+            n.ipv4.clone(),
+            n.ipv6.clone(),
+            n.desired_release.clone(),
+            n.site.clone(),
+            n.target.clone(),
+            next,
+            sig,
+            id,
+            version
+        ];
+        if db.execute(sql, values).await? == 1 {
+            return Ok(true);
+        }
+    }
+    Err(conflict(&format!("node {id}")))
+}
+
+/// Signs a `blocks` row as it stands (blocks never change after `block create`).
+pub async fn sign_block<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    id: i64,
+) -> Result<(), HranaError> {
+    let rows = db
+        .query("select * from blocks where id = ?", args![id])
+        .await?;
+    if let Some(r) = rows.first() {
+        let sig = master.sign_row(&block_msg(&row_block(r)));
+        let sql = "update blocks set sig = ? where id = ?";
+        db.execute(sql, args![sig, id]).await?;
+    }
+    Ok(())
+}
+
+/// Sets a `node_config` key, signed at the next version (`max(now, version + 1)`).
+pub async fn set_config<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    key: &str,
+    value: &str,
+    now: i64,
+) -> Result<(), HranaError> {
+    let rows = db
+        .query("select version from node_config where key = ?", args![key])
+        .await?;
+    let version = rows.first().map(|r| r.i64("version")).unwrap_or(0);
+    let next = now.max(version + 1);
+    let sig = master.sign_row(&config_msg(key, value, next));
+    let sql = "insert or replace into node_config(key, value, version, sig) values(?,?,?,?)";
+    db.execute(sql, args![key, value, next, sig]).await?;
+    Ok(())
+}
+
+/// A new `revocations` row, signed.
+pub fn revocation_insert(master: &MasterKey, r: &Revocation) -> Stmt {
+    let sig = master.sign_row(&revocation_msg(r));
+    Stmt::new(
+        "insert into revocations(drive, member, not_before, created_at, sig) values(?,?,?,?,?)",
+        args![
+            r.drive.clone(),
+            r.member.clone(),
+            r.not_before,
+            r.created_at,
+            sig
+        ],
+    )
+}
+
+/// Revokes every unrevoked long-lived key `filter` selects (`where revoked_at is null and
+/// (filter)`), each with its signed revocation; how many.
+pub async fn revoke_keys<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    filter: &str,
+    filter_args: Vec<Value>,
+    revoked_at: i64,
+) -> Result<usize, HranaError> {
+    let select = format!("select id from access_keys where revoked_at is null and ({filter})");
+    let rows = db.query(&select, filter_args).await?;
+    let sql = "update access_keys set revoked_at = ?, revoked_sig = ? where id = ? and revoked_at is null";
+    let mut stmts = Vec::new();
+    for r in rows.iter() {
+        let id = r.str("id");
+        let sig = master.sign_row(&key_revocation_msg(&id, revoked_at));
+        stmts.push(Stmt::new(sql, args![revoked_at, sig, id]));
+    }
+    let n = stmts.len();
+    for chunk in stmts.chunks(100) {
+        db.execute_many(chunk).await?;
+    }
+    Ok(n)
+}
+
+/// A new `link_blocks` row, signed (its id is the database's).
+pub fn link_block_insert(master: &MasterKey, l: &LinkBlock) -> Stmt {
+    let sig = master.sign_row(&link_block_msg(l));
+    Stmt::new(
+        "insert into link_blocks(bucket, link_id, object_key, reason, report_id, created_at, lifted_at, sig) values(?,?,?,?,?,?,?,?)",
+        args![
+            l.bucket.clone(),
+            l.link_id.clone(),
+            l.object_key.clone(),
+            l.reason.clone(),
+            l.report_id,
+            l.created_at,
+            l.lifted_at,
+            sig
+        ],
+    )
+}
+
+/// Lifts every unlifted link block `filter` selects, each re-signed with its `lifted_at`; how many.
+pub async fn lift_link_blocks<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    filter: &str,
+    filter_args: Vec<Value>,
+    lifted_at: i64,
+) -> Result<usize, HranaError> {
+    let select = format!("select * from link_blocks where lifted_at is null and ({filter})");
+    let rows = db.query(&select, filter_args).await?;
+    let sql = "update link_blocks set lifted_at = ?, sig = ? where id = ? and lifted_at is null";
+    let mut n = 0;
+    for r in rows.iter() {
+        let mut l = row_link_block(r);
+        l.lifted_at = Some(lifted_at);
+        let sig = master.sign_row(&link_block_msg(&l));
+        n += db.execute(sql, args![lifted_at, sig, l.id]).await? as usize;
+    }
+    Ok(n)
+}
+
+/// A new `restore_requests` row, signed.
+pub fn restore_insert(
+    master: &MasterKey,
+    id: &str,
+    bucket: &str,
+    prefix: &str,
+    as_of: i64,
+    requested_at: i64,
+) -> Stmt {
+    let sig = master.sign_row(&restore_msg(id, bucket, prefix, as_of, requested_at));
+    Stmt::new(
+        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, sig) values(?,?,?,?,?,?)",
+        args![id, bucket, prefix, as_of, requested_at, sig],
+    )
+}
+
+/// What [`resign_all`] signed.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct Resigned {
+    pub blocks: usize,
+    pub nodes: usize,
+    pub buckets: usize,
+    pub node_config: usize,
+    pub revocations: usize,
+    pub revoked_keys: usize,
+    pub link_blocks: usize,
+    pub restores: usize,
+    /// Rows neither signed by a held generation nor adopted: left as they are, refused by the
+    /// nodes (AZLINSEC17 F33; not in `total`).
+    pub left: usize,
+    /// The token server's rows, MAC'd (AZLINSEC17 F25, [`remac_token_rows`]; not in `total`).
+    pub token_rows: Remaced,
+}
+
+impl Resigned {
+    pub fn total(&self) -> usize {
+        self.blocks
+            + self.nodes
+            + self.buckets
+            + self.node_config
+            + self.revocations
+            + self.revoked_keys
+            + self.link_blocks
+            + self.restores
+    }
+}
+
+/// Whether signing again takes a row (AZLINSEC17 F33): its signature is one of `held`'s, or it
+/// has none and this signing adopts the rows from before the signatures.
+pub fn resign_ok(held: &[MasterKey], msg: &[u8], sig: Option<&str>, adopt: bool) -> bool {
+    match sig.filter(|s| !s.is_empty()) {
+        Some(s) => held
+            .iter()
+            .any(|m| crate::keys::ed::verify_b64(&m.public_b64(), msg, s).is_ok()),
+        None => adopt,
+    }
+}
+
+/// Signs again, with `master`, every row a node trusts that one of `held` signed (the first
+/// generation, an anchor, a rollout, a rotation), and an unsigned one only when `adopt` (the rows
+/// from before the signatures, once): a row a Turso writer forged or added unsigned stays as it
+/// is, refused by the nodes, and is counted in `left` (AZLINSEC17 F33). The rows as they stand, at
+/// their versions (compare-and-swap, so a concurrent change keeps its own signature). Revocations
+/// of the last 3 days, revoked keys not expired yet, link blocks unlifted or lifted within 30
+/// days, queued restores.
+pub async fn resign_all<H: HttpPost>(
+    db: &Client<H>,
+    held: &[MasterKey],
+    master: &MasterKey,
+    now: i64,
+    adopt: bool,
+) -> Result<Resigned, HranaError> {
+    let mut out = Resigned::default();
+    let mut stmts = Vec::new();
+    let take = |msg: &[u8], sig: Option<String>| resign_ok(held, msg, sig.as_deref(), adopt);
+    for r in db.query("select * from blocks", vec![]).await?.iter() {
+        let (b, old) = (row_block(r), r.opt_str("sig"));
+        let msg = block_msg(&b);
+        if !take(&msg, old) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
+        stmts.push(Stmt::new(
+            "update blocks set sig = ? where id = ?",
+            args![sig, b.id],
+        ));
+        out.blocks += 1;
+    }
+    for r in db.query("select * from nodes", vec![]).await?.iter() {
+        let (n, v, old) = (row_node(r), r.i64("version"), r.opt_str("sig"));
+        let msg = node_msg(&n, v);
+        if !take(&msg, old) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
+        let sql = "update nodes set sig = ? where id = ? and version = ?";
+        stmts.push(Stmt::new(sql, args![sig, n.id, v]));
+        out.nodes += 1;
+    }
+    for r in db.query("select * from buckets", vec![]).await?.iter() {
+        let (b, v, old) = (row_bucket(r), r.i64("version"), r.opt_str("sig"));
+        let msg = bucket_msg(&b, v);
+        if !take(&msg, old) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
+        let sql = "update buckets set sig = ? where name = ? and version = ?";
+        stmts.push(Stmt::new(sql, args![sig, b.name, v]));
+        out.buckets += 1;
+    }
+    let config = db
+        .query("select key, value, version, sig from node_config", vec![])
+        .await?;
+    for r in config.iter() {
+        let (k, value, v) = (r.str("key"), r.str("value"), r.i64("version"));
+        let msg = config_msg(&k, &value, v);
+        if !take(&msg, r.opt_str("sig")) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
+        let sql = "update node_config set sig = ? where key = ? and version = ?";
+        stmts.push(Stmt::new(sql, args![sig, k, v]));
+        out.node_config += 1;
+    }
+    let sql = "select * from revocations where created_at > ?";
+    for r in db.query(sql, args![now - 3 * 86_400]).await?.iter() {
+        let msg = revocation_msg(&row_revocation(r));
+        if !take(&msg, r.opt_str("sig")) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
+        let update = "update revocations set sig = ? where id = ?";
+        stmts.push(Stmt::new(update, args![sig, r.i64("id")]));
+        out.revocations += 1;
+    }
+    let sql = "select id, revoked_at, revoked_sig from access_keys where revoked_at is not null and expires_at > ?";
+    for r in db.query(sql, args![now]).await?.iter() {
+        let id = r.str("id");
+        let msg = key_revocation_msg(&id, r.i64("revoked_at"));
+        if !take(&msg, r.opt_str("revoked_sig")) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
+        let update = "update access_keys set revoked_sig = ? where id = ?";
+        stmts.push(Stmt::new(update, args![sig, id]));
+        out.revoked_keys += 1;
+    }
+    let sql = "select * from link_blocks where lifted_at is null or lifted_at > ?";
+    for r in db.query(sql, args![now - 30 * 86_400]).await?.iter() {
+        let l = row_link_block(r);
+        let msg = link_block_msg(&l);
+        if !take(&msg, r.opt_str("sig")) {
+            out.left += 1;
+            continue;
+        }
+        let sig = master.sign_row(&msg);
+        stmts.push(Stmt::new(
+            "update link_blocks set sig = ? where id = ?",
+            args![sig, l.id],
+        ));
+        out.link_blocks += 1;
+    }
+    // created by the token server on its first restore; a database without one has none to sign
+    let sql = "select * from restore_requests where status = 'queued'";
+    match db.query(sql, vec![]).await {
+        Ok(rows) => {
+            for r in rows.iter() {
+                let (id, bucket, prefix) = (r.str("id"), r.str("bucket"), r.str("prefix"));
+                let (as_of, at) = (r.i64("as_of"), r.i64("requested_at"));
+                let msg = restore_msg(&id, &bucket, &prefix, as_of, at);
+                if !take(&msg, r.opt_str("sig")) {
+                    out.left += 1;
+                    continue;
+                }
+                let sig = master.sign_row(&msg);
+                let update = "update restore_requests set sig = ? where id = ?";
+                stmts.push(Stmt::new(update, args![sig, id]));
+                out.restores += 1;
+            }
+        }
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
+        Err(e) => return Err(e),
+    }
+    for chunk in stmts.chunks(100) {
+        db.execute_many(chunk).await?;
+    }
+    Ok(out)
+}
+
+// ---- the token server's own rows (REVIEW-2026-10.md F25) ----------------------------------------
+//
+// The token server trusts `drive_tokens` (which token opens which drive) and
+// `drives.recovery_pubkey` (which key may lock a drive down). Nodes never read them, so they carry
+// an HMAC under a key derived from the token master instead of a signature: `mac = "g<N>:<hex>"`.
+// Only the masters' holders (the token server, `azctl`) compute it; a row a Turso writer added or
+// changed does not verify, and the token server refuses it.
+
+/// A `drive_tokens` row as its MAC covers it (`revoked_reason` and `used_hashes` order aside, every
+/// field that decides who gets credentials).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FamilyRow {
+    pub family: String,
+    pub drive: String,
+    pub member: String,
+    pub current_hash: String,
+    pub generation: i64,
+    pub used_hashes: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+}
+
+/// What a `drive_tokens` row's MAC covers.
+pub fn family_msg(f: &FamilyRow) -> Vec<u8> {
+    Msg::new("drive_tokens")
+        .text(&f.family)
+        .text(&f.drive)
+        .text(&f.member)
+        .text(&f.current_hash)
+        .int(f.generation)
+        .text(&f.used_hashes)
+        .int(f.created_at)
+        .opt_int(f.last_used_at)
+        .opt_int(f.revoked_at)
+        .bytes()
+}
+
+/// What a drive's `recovery_mac` covers: the drive and its recovery key (none: none registered).
+pub fn recovery_msg(drive: &str, recovery_pubkey: Option<&str>) -> Vec<u8> {
+    Msg::new("drives.recovery_pubkey")
+        .text(drive)
+        .opt_text(recovery_pubkey)
+        .bytes()
+}
+
+/// The key a master MACs the token server's rows with (never the master itself).
+fn mac_key(master: &MasterKey) -> [u8; 32] {
+    blake3::derive_key("azlin token row mac v1", &master.key)
+}
+
+/// The MAC of a token-server row under `master`'s generation: `g<N>:<hex HMAC-SHA256>`.
+pub fn row_mac(master: &MasterKey, msg: &[u8]) -> String {
+    let mac = crate::hmac_sha256(&mac_key(master), msg);
+    format!("g{}:{}", master.gen, hex::encode(mac))
+}
+
+/// Whether `mac` is the MAC of `msg` under the master of its generation among `masters`.
+pub fn mac_ok(masters: &[MasterKey], msg: &[u8], mac: Option<&str>) -> bool {
+    let Some((gen, given)) = mac.and_then(|m| m.strip_prefix('g')?.split_once(':')) else {
+        return false;
+    };
+    let (Ok(gen), Some(given)) = (gen.parse::<u32>(), crate::hex_decode(given)) else {
+        return false;
+    };
+    let Some(master) = masters.iter().find(|m| m.gen == gen) else {
+        return false;
+    };
+    crate::ct_eq(&crate::hmac_sha256(&mac_key(master), msg), &given)
+}
+
+/// The `drive_tokens` row `r` as its MAC covers it.
+pub fn row_family(r: &Row<'_>) -> FamilyRow {
+    FamilyRow {
+        family: r.str("family"),
+        drive: r.str("drive"),
+        member: r.str("member"),
+        current_hash: r.str("current_hash"),
+        generation: r.i64("generation"),
+        used_hashes: r.str("used_hashes"),
+        created_at: r.i64("created_at"),
+        last_used_at: r.opt_i64("last_used_at"),
+        revoked_at: r.opt_i64("revoked_at"),
+    }
+}
+
+/// The insert of a new token family, MAC'd by `master`.
+pub fn family_insert(master: &MasterKey, f: &FamilyRow) -> Stmt {
+    let mac = row_mac(master, &family_msg(f));
+    Stmt::new(
+        "insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at, revoked_at, mac) values(?,?,?,?,?,?,?,?,?,?)",
+        args![
+            f.family.as_str(),
+            f.drive.as_str(),
+            f.member.as_str(),
+            f.current_hash.as_str(),
+            f.generation,
+            f.used_hashes.as_str(),
+            f.created_at,
+            f.last_used_at,
+            f.revoked_at,
+            mac
+        ],
+    )
+}
+
+/// A family's token rotated: `new` (the same family, member and drive) replaces what the family
+/// holds, MAC'd by `master`. Applies to nothing when the family was revoked or handed to another
+/// member meanwhile (zero rows: the caller answers "try again").
+pub fn family_rotate(master: &MasterKey, new: &FamilyRow) -> Stmt {
+    let mac = row_mac(master, &family_msg(new));
+    Stmt::new(
+        "update drive_tokens set current_hash = ?, generation = ?, used_hashes = ?, last_used_at = ?, mac = ? where family = ? and drive = ? and member = ? and revoked_at is null",
+        args![
+            new.current_hash.as_str(),
+            new.generation,
+            new.used_hashes.as_str(),
+            new.last_used_at,
+            mac,
+            new.family.as_str(),
+            new.drive.as_str(),
+            new.member.as_str()
+        ],
+    )
+}
+
+/// A family handed to `member` (a recovery lockdown's pending device becoming the owner), MAC'd by
+/// `master`. Applies to nothing when the family rotated or was revoked meanwhile.
+pub fn family_hand_over(master: &MasterKey, f: &FamilyRow, member: &str) -> Stmt {
+    let to = FamilyRow {
+        member: member.to_string(),
+        ..f.clone()
+    };
+    let mac = row_mac(master, &family_msg(&to));
+    Stmt::new(
+        "update drive_tokens set member = ?, mac = ? where family = ? and member = ? and current_hash = ? and revoked_at is null",
+        args![
+            member,
+            mac,
+            f.family.as_str(),
+            f.member.as_str(),
+            f.current_hash.as_str()
+        ],
+    )
+}
+
+/// Revokes the families `filter` selects that are not revoked yet (`filter_args` its arguments).
+/// [`mac_revoked_families`] after it MACs them as revoked.
+pub fn family_revoke(filter: &str, filter_args: Vec<Value>, revoked_at: i64, reason: &str) -> Stmt {
+    let sql = format!(
+        "update drive_tokens set revoked_at = ?, revoked_reason = ? where revoked_at is null and ({filter})"
+    );
+    let mut all = args![revoked_at, reason];
+    all.extend(filter_args);
+    Stmt::new(sql, all)
+}
+
+/// MACs the families `filter` selects that were revoked at `revoked_at`, as revoked: then a
+/// writer who clears `revoked_at` breaks the MAC. A revoked row grants nothing whatever else it
+/// says, so every such row gets one (a row a writer planted too).
+pub async fn mac_revoked_families<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    filter: &str,
+    filter_args: Vec<Value>,
+    revoked_at: i64,
+) -> Result<usize, HranaError> {
+    let sql = format!("select * from drive_tokens where revoked_at = ? and ({filter})");
+    let mut all = args![revoked_at];
+    all.extend(filter_args);
+    let mut stmts = Vec::new();
+    for r in db.query(&sql, all).await?.iter() {
+        let f = row_family(&r);
+        let mac = row_mac(master, &family_msg(&f));
+        let update = "update drive_tokens set mac = ? where family = ? and revoked_at = ?";
+        stmts.push(Stmt::new(update, args![mac, f.family, revoked_at]));
+    }
+    for chunk in stmts.chunks(100) {
+        db.execute_many(chunk).await?;
+    }
+    Ok(stmts.len())
+}
+
+/// What [`remac_token_rows`] did.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct Remaced {
+    /// Unrevoked token families whose MAC verified, MAC'd again by the newest master.
+    pub families: usize,
+    /// Recovery keys whose MAC verified, MAC'd again.
+    pub recovery_keys: usize,
+    /// Rows without a MAC that got their first one (`adopt`: the rows from before the MACs).
+    pub adopted: usize,
+    /// Rows left as they were: a MAC no held master verifies, or none and nothing adopted. The
+    /// token server refuses them.
+    pub left: usize,
+}
+
+/// MACs the token server's rows again with `master` (a rotation, an anchor, a rollout): every
+/// unrevoked family and every recovery key whose MAC one of `held` verifies; a row without a MAC
+/// only when `adopt` (the rows from before the MACs). Compare-and-swap on the MAC read, so a
+/// concurrent rotation keeps its own.
+pub async fn remac_token_rows<H: HttpPost>(
+    db: &Client<H>,
+    held: &[MasterKey],
+    master: &MasterKey,
+    adopt: bool,
+) -> Result<Remaced, HranaError> {
+    let mut out = Remaced::default();
+    let mut stmts = Vec::new();
+    let sql = "select * from drive_tokens where revoked_at is null";
+    for r in db.query(sql, vec![]).await?.iter() {
+        let (f, old) = (row_family(&r), r.opt_str("mac"));
+        let msg = family_msg(&f);
+        let mac = row_mac(master, &msg);
+        if mac_ok(held, &msg, old.as_deref()) {
+            let sql = "update drive_tokens set mac = ? where family = ? and mac = ?";
+            stmts.push(Stmt::new(sql, args![mac, f.family, old]));
+            out.families += 1;
+        } else if old.is_none() && adopt {
+            let sql = "update drive_tokens set mac = ? where family = ? and mac is null and current_hash = ? and generation = ?";
+            let row = args![mac, f.family, f.current_hash, f.generation];
+            stmts.push(Stmt::new(sql, row));
+            out.adopted += 1;
+        } else {
+            out.left += 1;
+        }
+    }
+    let sql =
+        "select id, recovery_pubkey, recovery_mac from drives where recovery_pubkey is not null";
+    for r in db.query(sql, vec![]).await?.iter() {
+        let (id, key) = (r.str("id"), r.str("recovery_pubkey"));
+        let old = r.opt_str("recovery_mac");
+        let msg = recovery_msg(&id, Some(key.as_str()));
+        let mac = row_mac(master, &msg);
+        if mac_ok(held, &msg, old.as_deref()) {
+            let sql = "update drives set recovery_mac = ? where id = ? and recovery_mac = ?";
+            stmts.push(Stmt::new(sql, args![mac, id, old]));
+            out.recovery_keys += 1;
+        } else if old.is_none() && adopt {
+            let sql = "update drives set recovery_mac = ? where id = ? and recovery_mac is null and recovery_pubkey = ?";
+            stmts.push(Stmt::new(sql, args![mac, id, key]));
+            out.adopted += 1;
+        } else {
+            out.left += 1;
+        }
+    }
+    for chunk in stmts.chunks(100) {
+        db.execute_many(chunk).await?;
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::AccessKey;
+    use crate::master::{evaluate, GenerationRow, MasterKey, Pin, DEFAULT_OVERLAP_SECS};
+
+    const T0: i64 = 1_791_255_600;
+    const OV: i64 = DEFAULT_OVERLAP_SECS;
+
+    fn master(gen: u32, fill: u8) -> MasterKey {
+        MasterKey::new(gen, [fill; 32])
+    }
+
+    /// Trust anchored at generation 0 of `m0`.
+    fn trust(m0: &MasterKey) -> Trust {
+        let anchor = Pin::parse_anchor(&m0.anchor()).unwrap();
+        evaluate(&[anchor], &[], &[GenerationRow::root(m0, T0 - 3600)])
+    }
+
+    fn node(id: i64) -> Node {
+        Node {
+            id,
+            block_id: 1,
+            slot: id as u32 - 1,
+            name: format!("n{id}"),
+            sign_pubkey: format!("sign{id}"),
+            box_pubkey: format!("box{id}"),
+            cluster_addr: format!("10.0.0.{id}:7000"),
+            public_url: format!("http://10.0.0.{id}:9000"),
+            desired_release: None,
+            created_at: T0 - 86_400,
+            ipv4: None,
+            ipv6: None,
+            site: None,
+            target: None,
+        }
+    }
+
+    fn block() -> Block {
+        Block {
+            id: 1,
+            name: "b1".into(),
+            endpoint: "http://127.0.0.1:9000".into(),
+            box_pubkey: "boxkey".into(),
+            k: 2,
+            m: 1,
+            created_at: T0 - 86_400,
+            backend: "local".into(),
+        }
+    }
+
+    fn bucket(name: &str) -> Bucket {
+        Bucket {
+            name: name.into(),
+            block_id: 1,
+            quota_bytes: 100,
+            read_only: false,
+            canary: false,
+            created_at: T0 - 86_400,
+            deleted_at: None,
+            retention_days: 14,
+            lockdown_until: None,
+        }
+    }
+
+    fn revocation(drive: &str, not_before: i64) -> Revocation {
+        Revocation {
+            drive: drive.into(),
+            member: None,
+            not_before,
+            created_at: not_before,
+        }
+    }
+
+    fn link_block(id: i64, key: &str) -> LinkBlock {
+        LinkBlock {
+            id,
+            bucket: "d-x".into(),
+            link_id: None,
+            object_key: Some(key.into()),
+            reason: "csam".into(),
+            report_id: None,
+            created_at: T0 - 60,
+            lifted_at: None,
+        }
+    }
+
+    fn sig(m: &MasterKey, msg: Vec<u8>, version: i64) -> RowSig {
+        RowSig {
+            sig: Some(m.sign_row(&msg)),
+            version,
+        }
+    }
+
+    fn all(_: &str) -> bool {
+        false
+    }
+
+    fn policy(now: i64) -> Policy<'static> {
+        Policy {
+            now,
+            overlap: OV,
+            unsigned_bucket: &all,
+        }
+    }
+
+    #[test]
+    fn a_signed_row_verifies_only_unchanged_and_only_under_a_live_trusted_generation() {
+        let (m0, evil) = (master(0, 1), master(0, 66));
+        let t = trust(&m0);
+        let n = node(1);
+        let msg = node_msg(&n, 7);
+        let good = m0.sign_row(&msg);
+        assert_eq!(t.check_row(&msg, Some(&good), T0, OV), Ok(()));
+        assert!(t.check_row(&msg, None, T0, OV).is_err(), "unsigned");
+        let forged = evil.sign_row(&msg);
+        let own_key = t.check_row(&msg, Some(&forged), T0, OV);
+        assert!(own_key.is_err(), "a key of its own");
+        let moved = Node {
+            cluster_addr: "203.0.113.9:7000".into(),
+            ..n.clone()
+        };
+        let changed = t.check_row(&node_msg(&moved, 7), Some(&good), T0, OV);
+        assert!(changed.is_err(), "a field changed under the signature");
+        let bumped = t.check_row(&node_msg(&n, 8), Some(&good), T0, OV);
+        assert!(bumped.is_err(), "another version");
+        // a bucket and a node with alike fields never sign the same bytes
+        assert_ne!(bucket_msg(&bucket("n1"), 7), node_msg(&n, 7));
+        assert_ne!(config_msg("a", "b", 0), config_msg("ab", "", 0));
+        let legacy = evaluate(&[], &[], &[]);
+        let any = legacy.check_row(&msg, None, T0, OV);
+        assert_eq!(any, Ok(()), "legacy takes every row");
+        // generation 0 retired after generation 1's activation and the overlap
+        let m1 = master(1, 2);
+        let rows = vec![
+            GenerationRow::root(&m0, T0 - 3600),
+            GenerationRow::vouched(&m0, &m1, T0),
+        ];
+        let anchor = Pin::parse_anchor(&m0.anchor()).unwrap();
+        let rotated = evaluate(&[anchor], &[], &rows);
+        let in_overlap = rotated.check_row(&msg, Some(&good), T0 + OV - 1, OV);
+        assert_eq!(in_overlap, Ok(()));
+        let retired = rotated.check_row(&msg, Some(&good), T0 + OV, OV);
+        assert!(retired.is_err(), "generation 0 retired");
+        let new = m1.sign_row(&msg);
+        assert_eq!(rotated.check_row(&msg, Some(&new), T0 + OV, OV), Ok(()));
+    }
+
+    #[test]
+    fn a_node_keeps_the_signed_rows_that_grant_and_refuses_the_rest() {
+        let (m0, evil) = (master(0, 1), master(0, 66));
+        let t = trust(&m0);
+        let mut snap = ControlSnapshot {
+            fetched_at: T0,
+            block: Some(block()),
+            nodes: vec![node(1), node(2), node(3)],
+            buckets: vec![bucket("d-good"), bucket("d-bare"), bucket("d-evil")],
+            ..Default::default()
+        };
+        snap.node_config.insert("rollout_halt".into(), "1".into());
+        let (remote, evil_url) = ("remote_s3:1:endpoint", "https://evil");
+        snap.node_config.insert(remote.into(), evil_url.into());
+        let s = &mut snap.sigs;
+        s.insert(block_key(1), sig(&m0, block_msg(&block()), 0));
+        s.insert(node_key(1), sig(&m0, node_msg(&node(1), 5), 5));
+        s.insert(node_key(3), sig(&evil, node_msg(&node(3), 5), 5));
+        let good = sig(&m0, bucket_msg(&bucket("d-good"), 2), 2);
+        s.insert(bucket_key("d-good"), good);
+        let evil_bucket = sig(&evil, bucket_msg(&bucket("d-evil"), 2), 2);
+        s.insert(bucket_key("d-evil"), evil_bucket);
+        let halt = config_msg("rollout_halt", "1", 9);
+        s.insert(config_key("rollout_halt"), sig(&m0, halt, 9));
+        let v = verify_snapshot(snap, &t, &Sticky::default(), &policy(T0));
+        assert_eq!(v.snap.block, Some(block()));
+        let ids: Vec<i64> = v.snap.nodes.iter().map(|n| n.id).collect();
+        assert_eq!(ids, vec![1], "node 2 is unsigned, node 3 forged");
+        let names: Vec<&str> = v.snap.buckets.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, vec!["d-good"]);
+        let halted = v.snap.node_config.get("rollout_halt").map(String::as_str);
+        assert_eq!(halted, Some("1"));
+        let target = v.snap.node_config.contains_key("remote_s3:1:endpoint");
+        assert!(!target, "an unsigned target");
+        assert_eq!(v.refused.len(), 5, "{:?}", v.refused);
+        // a forged block row: no block at all
+        let mut snap = ControlSnapshot {
+            block: Some(Block { k: 1, ..block() }),
+            ..Default::default()
+        };
+        let signed_block = sig(&m0, block_msg(&block()), 0);
+        snap.sigs.insert(block_key(1), signed_block);
+        let v = verify_snapshot(snap, &t, &Sticky::default(), &policy(T0));
+        assert_eq!(v.snap.block, None, "k changed under the signature");
+    }
+
+    #[test]
+    fn an_older_signed_version_of_a_row_is_a_replay() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let snap_at = |version: i64, read_only: bool| {
+            let b = Bucket {
+                read_only,
+                ..bucket("d-x")
+            };
+            let mut snap = ControlSnapshot {
+                buckets: vec![b.clone()],
+                ..Default::default()
+            };
+            let msg = bucket_msg(&b, version);
+            snap.sigs.insert(bucket_key("d-x"), sig(&m0, msg, version));
+            snap
+        };
+        let v = verify_snapshot(snap_at(3, true), &t, &Sticky::default(), &policy(T0));
+        assert_eq!(v.snap.buckets.len(), 1);
+        assert_eq!(v.sticky.versions.get(&bucket_key("d-x")), Some(&3));
+        // the signed row from before the lockdown, put back
+        let replay = verify_snapshot(snap_at(2, false), &t, &v.sticky, &policy(T0));
+        assert!(replay.snap.buckets.is_empty(), "version 2 after version 3");
+        assert_eq!(replay.refused.len(), 1);
+        let next = verify_snapshot(snap_at(4, false), &t, &v.sticky, &policy(T0));
+        assert_eq!(next.snap.buckets.len(), 1, "a newer version");
+    }
+
+    #[test]
+    fn a_take_away_row_counts_signed_or_not_and_a_signed_one_outlives_its_row() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let signed = revocation("d-signed", T0 - 60);
+        let bare = revocation("d-bare", T0 - 60);
+        let mut snap = ControlSnapshot {
+            revocations: vec![signed.clone(), bare.clone()],
+            link_blocks: vec![link_block(7, "bad.bin"), link_block(8, "bare.bin")],
+            ..Default::default()
+        };
+        let s = &mut snap.sigs;
+        let rev = sig(&m0, revocation_msg(&signed), 0);
+        s.insert(revocation_key(&signed), rev);
+        let block7 = sig(&m0, link_block_msg(&link_block(7, "bad.bin")), 0);
+        s.insert(link_block_key(7), block7);
+        let v = verify_snapshot(snap, &t, &Sticky::default(), &policy(T0));
+        assert_eq!(v.snap.revocations.len(), 2, "both cut off");
+        assert_eq!(v.snap.link_blocks.len(), 2, "both blocked");
+        assert_eq!(v.sticky.revocations, vec![signed.clone()], "remembered");
+        let remembered: Vec<i64> = v.sticky.link_blocks.keys().copied().collect();
+        assert_eq!(remembered, vec![7]);
+        // a Turso writer deletes both revocations and lifts both blocks without a signature
+        let lifted = |id: i64, key: &str| LinkBlock {
+            lifted_at: Some(T0),
+            ..link_block(id, key)
+        };
+        let gone = ControlSnapshot {
+            link_blocks: vec![lifted(7, "bad.bin"), lifted(8, "bare.bin")],
+            ..Default::default()
+        };
+        let later = verify_snapshot(gone, &t, &v.sticky, &policy(T0 + 60));
+        assert_eq!(later.snap.revocations, vec![signed.clone()], "it stays");
+        let blocked: Vec<i64> = later.snap.link_blocks.iter().map(|l| l.id).collect();
+        assert_eq!(
+            blocked,
+            vec![7],
+            "an unsigned lift lifts nothing it did not sign"
+        );
+        // moot after the longest credential
+        let moot = T0 - 60 + REVOCATION_MEMORY_SECS;
+        let end = verify_snapshot(ControlSnapshot::default(), &t, &later.sticky, &policy(moot));
+        assert!(
+            end.snap.revocations.is_empty() && end.sticky.revocations.is_empty(),
+            "moot"
+        );
+        // a signed lift does lift
+        let mut lift = ControlSnapshot {
+            link_blocks: vec![lifted(7, "bad.bin")],
+            ..Default::default()
+        };
+        let msg = link_block_msg(&lifted(7, "bad.bin"));
+        lift.sigs.insert(link_block_key(7), sig(&m0, msg, 0));
+        let open = verify_snapshot(lift, &t, &later.sticky, &policy(T0 + 120));
+        assert!(open.snap.link_blocks.is_empty() && open.sticky.link_blocks.is_empty());
+    }
+
+    #[test]
+    fn a_long_lived_key_revoked_with_a_signature_stays_revoked_when_the_row_is_undone() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let key = |revoked_at: Option<i64>| AccessKey {
+            id: "AZKX".into(),
+            bucket: "d-x".into(),
+            secret_sealed: "c2VhbGVk".into(),
+            perms: "rw".into(),
+            created_at: T0 - 86_400,
+            expires_at: T0 + 86_400,
+            revoked_at,
+            sig: None,
+        };
+        let mut snap = ControlSnapshot {
+            access_keys: vec![key(Some(T0 - 10))],
+            ..Default::default()
+        };
+        let msg = key_revocation_msg("AZKX", T0 - 10);
+        let signed = sig(&m0, msg, 0);
+        snap.sigs.insert(key_revocation_key("AZKX"), signed);
+        let v = verify_snapshot(snap, &t, &Sticky::default(), &policy(T0));
+        let remembered = v.sticky.revoked_keys.get("AZKX").copied();
+        assert_eq!(remembered, Some((T0 - 10, T0 + 86_400)));
+        let undone = ControlSnapshot {
+            access_keys: vec![key(None)],
+            ..Default::default()
+        };
+        let later = verify_snapshot(undone, &t, &v.sticky, &policy(T0 + 60));
+        let revoked = later.snap.access_keys[0].revoked_at;
+        assert_eq!(revoked, Some(T0 - 10), "still revoked");
+        let after = policy(T0 + 86_400);
+        let expired = verify_snapshot(ControlSnapshot::default(), &t, &later.sticky, &after);
+        assert!(
+            expired.sticky.revoked_keys.is_empty(),
+            "forgotten once the key expired"
+        );
+    }
+
+    fn family() -> FamilyRow {
+        FamilyRow {
+            family: "f_abc".into(),
+            drive: "d_x".into(),
+            member: "owner".into(),
+            current_hash: "a1b2".into(),
+            generation: 3,
+            used_hashes: "c3,d4".into(),
+            created_at: T0 - 86_400,
+            last_used_at: Some(T0),
+            revoked_at: None,
+        }
+    }
+
+    #[test]
+    fn a_token_row_counts_only_with_the_mac_of_a_master_the_server_holds() {
+        let (m0, m1) = (master(0, 1), master(1, 2));
+        let held = vec![m1.clone(), m0.clone()];
+        let f = family();
+        let msg = family_msg(&f);
+        let mac = row_mac(&m1, &msg);
+        assert!(mac.starts_with("g1:"), "{mac}");
+        assert!(mac_ok(&held, &msg, Some(&mac)));
+        let old = row_mac(&m0, &msg);
+        assert!(mac_ok(&held, &msg, Some(&old)), "an older one it holds");
+        assert!(!mac_ok(&[m1.clone()], &msg, Some(&old)), "one it dropped");
+        assert!(!mac_ok(&held, &msg, None), "a Turso writer's row");
+        assert!(!mac_ok(&held, &msg, Some("g1:00")));
+        let forged = row_mac(&master(1, 66), &msg);
+        assert!(!mac_ok(&held, &msg, Some(&forged)), "a master of its own");
+        // a writer that puts its own token's hash in, or undoes a revocation
+        let theirs = FamilyRow {
+            current_hash: "ffff".into(),
+            ..f.clone()
+        };
+        assert!(!mac_ok(&held, &family_msg(&theirs), Some(&mac)));
+        let revoked = FamilyRow {
+            revoked_at: Some(T0),
+            ..f.clone()
+        };
+        let revoked_mac = row_mac(&m1, &family_msg(&revoked));
+        assert!(!mac_ok(&held, &msg, Some(&revoked_mac)), "un-revoked");
+        // the recovery key of a drive
+        let rec = recovery_msg("d_x", Some("pubkey"));
+        let rec_mac = row_mac(&m1, &rec);
+        assert!(mac_ok(&held, &rec, Some(&rec_mac)));
+        let swapped = recovery_msg("d_x", Some("their key"));
+        assert!(!mac_ok(&held, &swapped, Some(&rec_mac)));
+    }
+
+    fn text_arg(s: &Stmt, i: usize) -> String {
+        match &s.args[i] {
+            Value::Text(t) => t.clone(),
+            other => panic!("argument {i}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn signing_again_takes_rows_a_held_generation_signed_and_unsigned_ones_only_when_adopting() {
+        let (m0, m1) = (master(0, 1), master(1, 2));
+        let msg = bucket_msg(&bucket("d-a"), 3);
+        let ours = m0.sign_row(&msg);
+        let theirs = master(0, 66).sign_row(&msg);
+        let held = [m1.clone(), m0.clone()];
+        let ok = |sig: Option<&str>, adopt: bool| resign_ok(&held, &msg, sig, adopt);
+        assert!(ok(Some(&ours), false), "a generation it holds");
+        assert!(!ok(Some(&theirs), true), "a forged signature");
+        assert!(!ok(Some(""), false), "an empty one");
+        assert!(!ok(None, false), "unsigned, after the first signing");
+        assert!(ok(None, true), "unsigned, the first signing");
+        let other = bucket_msg(&bucket("d-a"), 4);
+        let again = resign_ok(&held, &other, Some(&ours), false);
+        assert!(!again, "another version");
+    }
+
+    #[test]
+    fn a_rotated_or_handed_over_family_carries_the_mac_of_what_it_says_now() {
+        let m1 = master(1, 2);
+        let held = vec![m1.clone()];
+        let f = family();
+        let new = FamilyRow {
+            current_hash: "e5".into(),
+            generation: 4,
+            ..f.clone()
+        };
+        let mac = text_arg(&family_rotate(&m1, &new), 4);
+        assert!(mac_ok(&held, &family_msg(&new), Some(&mac)));
+        assert!(!mac_ok(&held, &family_msg(&f), Some(&mac)));
+        let pending = FamilyRow {
+            member: "recovery-pending".into(),
+            ..f.clone()
+        };
+        let mac = text_arg(&family_hand_over(&m1, &pending, "owner"), 1);
+        let owners = family_msg(&f);
+        assert!(mac_ok(&held, &owners, Some(&mac)), "the owner's now");
+        assert!(!mac_ok(&held, &family_msg(&pending), Some(&mac)));
+        let inserted = text_arg(&family_insert(&m1, &f), 9);
+        assert!(mac_ok(&held, &family_msg(&f), Some(&inserted)));
+    }
+
+    #[test]
+    fn unsigned_buckets_count_only_where_the_node_allows_them_and_legacy_takes_everything() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let snap = ControlSnapshot {
+            buckets: vec![bucket("s3t-own"), bucket("d-bare")],
+            ..Default::default()
+        };
+        let hooks = |name: &str| name.starts_with("s3t-");
+        let p = Policy {
+            now: T0,
+            overlap: OV,
+            unsigned_bucket: &hooks,
+        };
+        let v = verify_snapshot(snap.clone(), &t, &Sticky::default(), &p);
+        let names: Vec<&str> = v.snap.buckets.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, vec!["s3t-own"]);
+        let legacy = evaluate(&[], &[], &[]);
+        let v = verify_snapshot(snap, &legacy, &Sticky::default(), &policy(T0));
+        assert_eq!(
+            v.snap.buckets.len(),
+            2,
+            "a database from before generations"
+        );
+        assert!(v.refused.is_empty());
+    }
+}

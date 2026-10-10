@@ -21,6 +21,7 @@ pub mod config;
 pub mod connections;
 pub mod control;
 pub mod dev;
+pub mod devenv;
 pub mod firewall;
 pub mod fleet;
 pub mod incident;
@@ -126,7 +127,8 @@ pub enum Cmd {
         #[arg(long, default_value = "rw")]
         perms: String,
     },
-    /// The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`.
+    /// The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`, `dev keys`,
+    /// test drives, `dev use-local` for the apps on this computer.
     Dev {
         #[command(subcommand)]
         cmd: DevCmd,
@@ -1197,12 +1199,22 @@ pub enum DevCmd {
         /// VM mode: the kernel target (cloud-x86, sx65, qemu-arm64).
         #[arg(long)]
         target: Option<String>,
+        /// The plan: what starts on which ports (nothing starts).
+        #[arg(long)]
+        dry_run: bool,
     },
     Down {
+        /// Delete the state dir too: the database, the nodes' data, the test drives (asks first).
         #[arg(long)]
         wipe: bool,
+        #[arg(long)]
+        dry_run: bool,
     },
-    Status,
+    Status {
+        /// Files and pids only, no node asked; a stopped environment answers too.
+        #[arg(long)]
+        quick: bool,
+    },
     Logs {
         #[arg(long)]
         node: Option<String>,
@@ -1211,9 +1223,36 @@ pub enum DevCmd {
     },
     /// One node of the running environment: `stop` (SIGTERM; a VM loses power), `kill` (SIGKILL),
     /// `start` (with the arguments `up` gave it), `restart`.
-    Node {
-        action: String,
-        name: String,
+    Node { action: String, name: String },
+    /// What a client needs: the token server, the S3 endpoint and each node, the relay, the
+    /// control URL, the test drives (their secrets with --show-secrets).
+    Keys {
+        #[arg(long)]
+        show_secrets: bool,
+    },
+    /// Test drives at the local token server: `drive create`, `drive delete <id>`.
+    Drive {
+        #[command(subcommand)]
+        cmd: devenv::DriveCmd,
+    },
+    /// Points every Azlin app on this computer at the local environment (the shared Azlin
+    /// config's endpoints; a copy of the file first).
+    UseLocal {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Points the Azlin apps on this computer back where they were before `dev use-local`.
+    UseDefault {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Starts AzDrive of the azul checkout on the local environment (with its own data folder).
+    OpenAzdrive {
+        /// The azul checkout (else $AZUL_DIR, else ../azul next to this repository).
+        #[arg(long)]
+        azul: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -2186,8 +2225,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 fault_proxy,
                 canary_release,
                 target,
+                dry_run,
             } => {
-                dev::up(dev::UpOpts {
+                let opts = dev::UpOpts {
                     processes: processes || !vms,
                     nodes,
                     layout,
@@ -2198,12 +2238,20 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     fault_proxy,
                     canary_release,
                     target,
-                })
-                .await?;
+                };
+                let a = devenv::up(opts, dry_run).await?;
+                out::emit(&a, |a| devenv::action_text(a, |_| String::new()))?;
             }
-            DevCmd::Down { wipe } => dev::down(wipe).await?,
-            DevCmd::Status => {
-                let d = dev::status().await?;
+            DevCmd::Down { wipe, dry_run } => {
+                let a = devenv::down(wipe, dry_run, yes).await?;
+                out::emit(&a, |a| devenv::action_text(a, |_| String::new()))?;
+            }
+            DevCmd::Status { quick } => {
+                let d = if quick {
+                    devenv::quick_status()
+                } else {
+                    dev::status().await?
+                };
                 out::emit(&d, dev::status_text)?;
             }
             DevCmd::Logs { node, lines } => {
@@ -2218,6 +2266,36 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     json!({"node": name, "action": action}),
                 );
                 out::emit(&a, |a| format!("{}\n", a.summary))?;
+            }
+            DevCmd::Keys { show_secrets } => {
+                let k = devenv::keys(show_secrets)?;
+                out::emit(&k, devenv::keys_text)?;
+            }
+            DevCmd::Drive { cmd } => {
+                let a = match cmd {
+                    devenv::DriveCmd::Create {
+                        tier,
+                        name,
+                        show_secrets,
+                        dry_run,
+                    } => devenv::drive_create(&tier, &name, show_secrets, dry_run).await?,
+                    devenv::DriveCmd::Delete { id, dry_run } => {
+                        devenv::drive_delete(&id, dry_run, yes).await?
+                    }
+                };
+                out::emit(&a, |a| devenv::action_text(a, devenv::result_text))?;
+            }
+            DevCmd::UseLocal { dry_run } => {
+                let a = devenv::use_local(dry_run, yes)?;
+                out::emit(&a, |a| devenv::action_text(a, devenv::result_text))?;
+            }
+            DevCmd::UseDefault { dry_run } => {
+                let a = devenv::use_default(dry_run, yes)?;
+                out::emit(&a, |a| devenv::action_text(a, devenv::result_text))?;
+            }
+            DevCmd::OpenAzdrive { azul, dry_run } => {
+                let a = devenv::open_azdrive(azul.as_deref(), dry_run)?;
+                out::emit(&a, |a| devenv::action_text(a, devenv::result_text))?;
             }
         },
         Cmd::Test { cmd } => match cmd {

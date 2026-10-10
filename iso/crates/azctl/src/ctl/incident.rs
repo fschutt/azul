@@ -671,11 +671,8 @@ pub async fn link_block(
     if dry_run {
         return Ok(a);
     }
-    ctl.client
-        .execute(
-            "insert into link_blocks(bucket, link_id, object_key, reason, report_id, created_at) values(?,?,?,?,?,?)",
-            args![col(l, "bucket"), link_id, l.get("object_key").cloned(), reason, report, now()],
-        )
+    let key = l.get("object_key").cloned();
+    ctl.link_block_add(&col(l, "bucket"), Some(link_id), key, reason, report)
         .await?;
     ctl.rollout_log("ctl", "link-block", Some(&format!("{link_id}: {reason}")))
         .await?;
@@ -711,12 +708,7 @@ pub async fn link_unblock(ctl: &Ctl, link_id: &str, dry_run: bool) -> anyhow::Re
     if dry_run {
         return Ok(a);
     }
-    ctl.client
-        .execute(
-            "update link_blocks set lifted_at = ? where link_id = ? and lifted_at is null",
-            args![now(), link_id],
-        )
-        .await?;
+    ctl.link_blocks_lift(link_id).await?;
     ctl.rollout_log("ctl", "link-unblock", Some(link_id))
         .await?;
     a.finish(json!({ "lifted": n }));

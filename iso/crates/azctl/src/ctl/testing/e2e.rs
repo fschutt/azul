@@ -57,6 +57,22 @@ fn expect(cond: bool, msg: String) -> Result<(), String> {
     }
 }
 
+/// A claim key pair for one checkout (CLAIM CONTRACT v1): the secret, and the public half as the
+/// `claim_key` of `POST /v1/checkout` (standard padded base64).
+fn claim_pair() -> ([u8; 32], String) {
+    let (secret, public) = azlin_proto::claim::generate();
+    (secret, azlin_proto::b64(&public))
+}
+
+/// A checkout poll's `sealed_signup`, opened with the checkout's claim secret: the signup response.
+fn open_signup(secret: &[u8; 32], checkout: &str, poll: &Value) -> Result<Value, String> {
+    let sealed = poll["sealed_signup"]
+        .as_str()
+        .ok_or_else(|| format!("no sealed_signup: {poll}"))?;
+    let plain = azlin_proto::claim::open(secret, checkout, sealed).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&plain).map_err(|e| e.to_string())
+}
+
 pub async fn azdrive_profile(t: &Target) -> Suite {
     let mut s = Suite::new("azdrive-profile");
     let prefix = format!("e2e/{}/", azlin_proto::random_id(""));
@@ -986,9 +1002,23 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     s.run(
         "checkout: card 4242 approves, 4000...0002 declines, bank transfer approves after 5 s",
         || async {
+            let (st, none) = post(
+                "/v1/checkout".into(),
+                json!({"tier": "1TB", "method": "card", "months": 3}),
+                None,
+            )
+            .await?;
+            expect(
+                st == 400 && none["error"] == "claim_key_required",
+                format!("a checkout without a claim key: {st} {none}"),
+            )?;
+            let (secret, claim_key) = claim_pair();
             let (st, ck) = post(
                 "/v1/checkout".into(),
-                json!({"tier": "1TB", "method": "card", "months": 3, "vat_country": "DE"}),
+                json!({
+                    "tier": "1TB", "method": "card", "months": 3, "vat_country": "DE",
+                    "claim_key": claim_key,
+                }),
                 None,
             )
             .await?;
@@ -1010,17 +1040,28 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             )?;
             let (st, g) = getj(format!("/v1/checkout/{id}"), None).await?;
             expect(
-                st == 200 && g["status"] == "approved" && !g["signup"]["drive_token"].is_null(),
+                st == 200 && g["status"] == "approved" && g["signup"].is_null(),
                 format!("poll {st} {g}"),
+            )?;
+            let signup = open_signup(&secret, &id, &g)?;
+            expect(
+                !signup["drive_token"].is_null() && !signup["drive"]["id"].is_null(),
+                format!("the opened signup: {signup}"),
+            )?;
+            let (other, _) = claim_pair();
+            expect(
+                open_signup(&other, &id, &g).is_err(),
+                "another claim key opened the sealed signup".into(),
             )?;
             let (st, g2) = getj(format!("/v1/checkout/{id}"), None).await?;
             expect(
-                st == 200 && g2["signup"].is_null(),
-                "the signup is handed out once".into(),
+                st == 200 && g2["sealed_signup"] == g["sealed_signup"] && g2["signup"].is_null(),
+                format!("the sealed signup stays for the next poll: {st} {g2}"),
             )?;
+            let (_, claim2) = claim_pair();
             let (_, ck2) = post(
                 "/v1/checkout".into(),
-                json!({"tier": "100GB", "method": "card", "months": 1}),
+                json!({"tier": "100GB", "method": "card", "months": 1, "claim_key": claim2}),
                 None,
             )
             .await?;
@@ -1032,9 +1073,13 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             )
             .await?;
             expect(p2["status"] == "declined", format!("decline {p2}"))?;
+            let (_, claim3) = claim_pair();
             let (_, ck3) = post(
                 "/v1/checkout".into(),
-                json!({"tier": "100GB", "method": "bank_transfer", "months": 12}),
+                json!({
+                    "tier": "100GB", "method": "bank_transfer", "months": 12,
+                    "claim_key": claim3,
+                }),
                 None,
             )
             .await?;
@@ -1062,14 +1107,16 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run("blind period tokens: issue up to the paid months, redeem once each, no timestamps", || async {
-        let (_, ck) = post("/v1/checkout".into(), json!({"tier": "100GB", "method": "sepa", "months": 3}), None).await?;
+    s.run("blind period tokens: issue with the sealed issue key up to the paid months, redeem once each, no timestamps", || async {
+        let (secret, claim_key) = claim_pair();
+        let (_, ck) = post("/v1/checkout".into(), json!({"tier": "100GB", "method": "sepa", "months": 3, "claim_key": claim_key}), None).await?;
         let id = ck["checkout_id"].as_str().unwrap_or("").to_string();
         let (st, p) = post(format!("/v1/checkout/{id}/pay"), json!({"iban": "DE89 3704 0044 0532 0130 00"}), None).await?;
         expect(st == 200 && p["status"] == "approved", format!("iban {st} {p}"))?;
         let (_, g) = getj(format!("/v1/checkout/{id}"), None).await?;
-        let drive = g["signup"]["drive"]["id"].as_str().unwrap_or("").to_string();
-        let token = g["signup"]["drive_token"].as_str().unwrap_or("").to_string();
+        let signup = open_signup(&secret, &id, &g)?;
+        let drive = signup["drive"]["id"].as_str().unwrap_or("").to_string();
+        let token = signup["drive_token"].as_str().unwrap_or("").to_string();
         let (st, keys) = getj("/v1/tokens/keys".into(), None).await?;
         expect(st == 200, format!("keys {st}"))?;
         let k = keys["keys"].as_array().and_then(|a| a.iter().find(|k| k["tier"] == "100GB")).cloned().ok_or("no 100GB key")?;
@@ -1082,11 +1129,20 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             client_tokens.push(ct);
             blinded.push(b);
         }
-        let (st, issued) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "blinded": blinded}), None).await?;
+        // the issue key comes only inside the sealed signup (AZLINSEC17 F24): the checkout id alone,
+        // which the provider knows, issues nothing
+        let issue_key = signup["period_tokens"]["issue_key"].as_str().unwrap_or("").to_string();
+        expect(!issue_key.is_empty(), format!("no period_tokens.issue_key in the signup: {signup}"))?;
+        expect(signup["period_tokens"]["months"] == 3, format!("period_tokens {}", signup["period_tokens"]))?;
+        let (st, bare) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "blinded": blinded}), None).await?;
+        expect(st == 400 && bare["error"] == "issue_key_required", format!("no issue key: {st} {bare}"))?;
+        let (st, wrong) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": "AAAA", "blinded": blinded}), None).await?;
+        expect(st == 403 && wrong["error"] == "issue_key_wrong", format!("a wrong issue key: {st} {wrong}"))?;
+        let (st, issued) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "blinded": blinded}), None).await?;
         expect(st == 200, format!("issue {st} {issued}"))?;
         let sigs: Vec<String> = issued["blind_signatures"].as_array().unwrap_or(&vec![]).iter().filter_map(|s| s.as_str().map(String::from)).collect();
         expect(sigs.len() == 3, format!("{} signatures", sigs.len()))?;
-        let (st, again) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "blinded": [blinded[0]]}), None).await?;
+        let (st, again) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "blinded": [blinded[0]]}), None).await?;
         expect(st == 409, format!("a 4th token must be refused: {st} {again}"))?;
         let (sig, rnd) = azlin_token::blind::client_finalize(&pem, "100GB", year, &client_tokens[0], &sigs[0])?;
         let body = json!({"tier": "100GB", "year": year, "nonce": client_tokens[0].nonce_hex, "signature": sig, "randomizer": rnd});
