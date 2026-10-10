@@ -58,23 +58,24 @@ impl DiskOps {
             .collect();
         serde_json::json!({
             "disks": disks,
-            "evacuations": self.evacuations.lock().expect("lock").values().cloned().collect::<Vec<_>>(),
-            "evacuated": self.evacuated.lock().expect("lock").clone(),
+            "evacuations": self.evacuations.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect::<Vec<_>>(),
+            "evacuated": self.evacuated.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             "rebalancing": self.rebalancing.load(Ordering::Relaxed),
-            "last_rebalance": self.last_rebalance.lock().expect("lock").clone(),
+            "last_rebalance": self.last_rebalance.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         })
     }
 }
 
 /// Moves every piece of this node's slot off `from` (onto `to`, or round-robin over the writable disks),
-/// at most `limit_bytes`. Returns `(pieces, bytes)`.
+/// at most `limit_bytes`. Returns `(pieces, bytes, unreadable)`: a piece that does not read there is
+/// marked missing (RC28), so the repair rebuilds it from the peers before the disk is forgotten.
 async fn move_pieces(
     node: &Node,
     from: &str,
     to: Option<&str>,
     limit_bytes: Option<u64>,
     progress: Option<&str>,
-) -> Result<(u64, u64), String> {
+) -> Result<(u64, u64, u64), String> {
     let slot = node.my_slot();
     let cap = node
         .cfg
@@ -84,8 +85,10 @@ async fn move_pieces(
         .unwrap_or(100 * 1024 * 1024)
         .max(1024);
     let started = Instant::now();
-    let (mut moved, mut bytes) = (0u64, 0u64);
+    let (mut moved, mut bytes, mut unreadable) = (0u64, 0u64, 0u64);
     let mut cursor: Option<[u8; 16]> = None;
+    // RC19: an evacuation's progress as a status event once a minute
+    let mut reported = Instant::now();
     loop {
         let (batch, next) = node
             .sm
@@ -100,13 +103,23 @@ async fn move_pieces(
             let data = match node.store.get_piece(&loc).await {
                 Ok(d) => d,
                 Err(e) => {
-                    // unreadable here: repair rebuilds it from the peers once the disk is gone
+                    // unreadable here: marked missing now (RC28), so the repair rebuilds it from
+                    // the peers; the leader keeps the locator if the chunk would fall below k
                     log::warn!(
-                        "disk move: {} v{}@{}: {e}",
+                        target: "azlin::disk_move",
+                        "disk move: {} v{}@{}: {e}; marked for repair",
                         loc.disk,
                         loc.volume,
                         loc.offset
                     );
+                    match node.mark_missing(&chunk, slot).await {
+                        Ok(()) => unreadable += 1,
+                        Err(m) => log::warn!(
+                            target: "azlin::disk_move",
+                            "disk move: chunk {}: the missing mark was refused: {m}",
+                            azlin_proto::hex(&chunk.id)
+                        ),
+                    }
                     continue;
                 }
             };
@@ -134,6 +147,13 @@ async fn move_pieces(
         flush(node, slot, &mut moves, &mut moved).await?;
         if let Some(p) = progress {
             report(node, p, moved, bytes);
+            if reported.elapsed() > Duration::from_secs(60) {
+                super::status::status_event(
+                    "evacuation",
+                    format!("evacuating {p}: {moved} pieces ({bytes} bytes) moved, {unreadable} unreadable so far"),
+                );
+                reported = Instant::now();
+            }
         }
         let done = limit_bytes.map(|l| bytes >= l).unwrap_or(false);
         match next {
@@ -141,7 +161,7 @@ async fn move_pieces(
             _ => break,
         }
     }
-    Ok((moved, bytes))
+    Ok((moved, bytes, unreadable))
 }
 
 async fn flush(
@@ -165,7 +185,13 @@ async fn flush(
 }
 
 fn report(node: &Node, label: &str, moved: u64, bytes: u64) {
-    if let Some(p) = node.disks.evacuations.lock().expect("lock").get_mut(label) {
+    if let Some(p) = node
+        .disks
+        .evacuations
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(label)
+    {
         p.moved = moved;
         p.bytes = bytes;
     }
@@ -187,7 +213,11 @@ pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
         return Err("no other writable disk to move the pieces to".into());
     }
     {
-        let mut ev = node.disks.evacuations.lock().expect("lock");
+        let mut ev = node
+            .disks
+            .evacuations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if ev
             .get(&label)
             .map(|p| p.state == "running")
@@ -211,10 +241,14 @@ pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
     log::warn!(target: "azlin::disk_evacuating", "evacuating {label} ({})", disk.dir.display());
     tokio::spawn(async move {
         let res = move_pieces(&node, &label, None, None, Some(&label)).await;
-        let mut ev = node.disks.evacuations.lock().expect("lock");
+        let mut ev = node
+            .disks
+            .evacuations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let p = ev.entry(label.clone()).or_default();
         match res {
-            Ok((moved, bytes)) => {
+            Ok((moved, bytes, unreadable)) => {
                 p.moved = moved;
                 p.bytes = bytes;
                 p.state = "done".into();
@@ -223,10 +257,10 @@ pub fn evacuate(node: Arc<Node>, label: String) -> Result<(), String> {
                 node.disks
                     .evacuated
                     .lock()
-                    .expect("lock")
+                    .unwrap_or_else(|e| e.into_inner())
                     .push(label.clone());
                 request_init(&format!("umount-{label}"));
-                log::warn!(target: "azlin::disk_evacuated", "{label} evacuated: {moved} pieces, {bytes} bytes; the disk can be pulled");
+                log::warn!(target: "azlin::disk_evacuated", "{label} evacuated: {moved} pieces, {bytes} bytes, {unreadable} unreadable (marked for repair from the peers); the disk can be pulled");
             }
             Err(e) => {
                 p.state = "error".into();
@@ -294,9 +328,13 @@ pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
             )
             .await
             {
-                Ok((m, b)) if m > 0 => {
+                Ok((m, b, _)) if m > 0 => {
                     moved += m;
                     bytes += b;
+                    super::status::status_event(
+                        "rebalance",
+                        format!("rebalance: {moved} pieces ({bytes} bytes) moved so far"),
+                    );
                 }
                 Ok(_) => break,
                 Err(e) => {
@@ -305,7 +343,11 @@ pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
                 }
             }
         }
-        *node.disks.last_rebalance.lock().expect("lock") = Some(Progress {
+        *node
+            .disks
+            .last_rebalance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Progress {
             label: "*".into(),
             moved,
             bytes,
@@ -316,7 +358,10 @@ pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
         node.disks.rebalancing.store(false, Ordering::Relaxed);
         match err {
             Some(e) => log::error!(target: "azlin::rebalance_failed", "rebalance failed: {e}"),
-            None => log::info!("rebalance: moved {moved} pieces ({bytes} bytes)"),
+            None => super::status::status_event(
+                "rebalance",
+                format!("rebalance done: moved {moved} pieces ({bytes} bytes)"),
+            ),
         }
     });
     Ok(())
@@ -338,6 +383,8 @@ pub async fn rescan(node: &Node) -> Vec<String> {
 
 fn request_init(what: &str) {
     if Path::new(REQUEST_DIR).is_dir() {
-        let _ = std::fs::write(Path::new(REQUEST_DIR).join(what), b"");
+        if let Err(e) = std::fs::write(Path::new(REQUEST_DIR).join(what), b"") {
+            log::error!(target: "azlin::disk_request", "asking init for {what}: {e}");
+        }
     }
 }
