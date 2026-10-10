@@ -213,10 +213,30 @@ What the app must know besides the format:
   (members, keys, the recovery key, lockdown and its cancel, restores) take only the current
   token, and any older token is a reuse everywhere: keep those calls behind the refresh, one at a
   time, with the token the last refresh returned.
-- **A recovery-key lockdown** (`POST /v1/drives/{id}/lockdown {"nonce", "signature"}`, the
-  signature over `lockdown:<drive>:<nonce>`): the nonce is 16 to 128 characters and new for every
+- **A recovery-key lockdown** (`POST /v1/drives/{id}/lockdown {"nonce", "signature", "key_id"?}`,
+  the signature over `lockdown:<drive>:<nonce>`): the nonce is 16 to 128 characters and new for every
   request (random, e.g. 32 hex characters); the server keeps its hash and answers a second use with
-  409 `nonce_used` (AZLINSEC17 F14).
+  409 `nonce_used` (AZLINSEC17 F14). Any of the drive's recovery keys signs it; `key_id` (from the
+  lookup) narrows it to one.
+- **Until the 48 h notice ends, the pending device gets nothing but the status** (D42). Keep the
+  `drive_token` of the 202; `POST /v1/drives/{id}/credentials` with it answers 403
+  `lockdown_pending` with `pending_until` (the token is not rotated: retry with the same one after
+  that time), and so does every other drive-token route; `GET /v1/drives/{id}` answers `{"id",
+  "status": "lockdown_pending", "lockdown_pending_until", "you"}`. The first refresh after the
+  notice returns the drive with credentials, as for the owner. A 401 there means an existing device
+  cancelled the lockdown.
+- **Several recovery keys** (D51): the kit's code and a passkey's PRF output each give one.
+  `POST /v1/drives/{id}/recovery_keys {"recovery_pubkey", "label"}` adds one (201 `{"key_id",
+  "label", "recovery_pubkey", "created_at", "verified"}`), `GET` lists them, `DELETE
+  .../recovery_keys/{key_id}` removes one but never the last (409 `last_recovery_key`). `POST
+  /v1/drives/{id}/recovery` makes the key given the only one (a new recovery code: the old kit
+  stops working). All of them take the current token, as every grant.
+- **Finding the drive from the kit** (a computer that never had it; the kit names no drive id):
+  `POST /v1/recovery/challenge` -> `{"challenge", "expires_at"}` (opaque, 5 minutes), then `POST
+  /v1/recovery/lookup {"recovery_pubkey", "challenge", "signature"}` with the Ed25519 signature
+  over `recovery-lookup:<challenge>` -> `{"drives": [{"drive_id", "key_id"}]}`, empty when the key
+  is nobody's (a typo in the code gives another key). 401 `bad_challenge`: get a new challenge;
+  429: wait 10 minutes. Then the lockdown above with that drive id.
 - **Keep the claim secret until the drive is saved and the period tokens are issued, then delete it
   and the issue key.** Whoever holds the claim secret and the checkout id can open the signup (and
   with it the issue key) within the 30 days; the server cannot.
