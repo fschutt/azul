@@ -640,11 +640,21 @@ pub async fn set_config<H: HttpPost>(
         .query("select version from node_config where key = ?", args![key])
         .await?;
     let version = rows.first().map(|r| r.i64("version")).unwrap_or(0);
-    let next = now.max(version + 1);
-    let sig = master.sign_row(&config_msg(key, value, next));
-    let sql = "insert or replace into node_config(key, value, version, sig) values(?,?,?,?)";
-    db.execute(sql, args![key, value, next, sig]).await?;
+    db.execute_many(&[config_stmt(master, key, value, version, now)])
+        .await?;
     Ok(())
+}
+
+/// The signed `node_config` row [`set_config`] writes for `key` over a row at `version`: the next
+/// version is `now` or `version + 1`, whichever is later (no overflow); several of them go into
+/// one transaction when they belong together (a remote backend's endpoint, bucket and keys).
+pub fn config_stmt(master: &MasterKey, key: &str, value: &str, version: i64, now: i64) -> Stmt {
+    let next = now.max(version.saturating_add(1));
+    let sig = master.sign_row(&config_msg(key, value, next));
+    Stmt::new(
+        "insert or replace into node_config(key, value, version, sig) values(?,?,?,?)",
+        args![key, value, next, sig],
+    )
 }
 
 /// A new `revocations` row, signed.

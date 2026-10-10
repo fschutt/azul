@@ -877,6 +877,27 @@ impl Ctl {
         Some(w)
     }
 
+    /// Several `node_config` keys that belong together, each signed by the keychain's
+    /// generation, in one transaction: a remote backend is never half-configured (M5).
+    pub async fn node_config_set_many(&self, pairs: &[(String, String)]) -> anyhow::Result<()> {
+        let master = self.token_master()?;
+        let t = now();
+        let mut stmts = Vec::with_capacity(pairs.len());
+        for (key, value) in pairs {
+            let rows = self
+                .client
+                .query(
+                    "select version from node_config where key = ?",
+                    args![key.clone()],
+                )
+                .await?;
+            let version = rows.first().map(|r| r.i64("version")).unwrap_or(0);
+            stmts.push(rowsig::config_stmt(&master, key, value, version, t));
+        }
+        self.client.transaction(&stmts).await?;
+        Ok(())
+    }
+
     /// Sets a `node_config` key, signed by the keychain's generation (AZLINSEC17 fix 5).
     pub async fn node_config_set(&self, key: &str, value: &str) -> anyhow::Result<()> {
         let master = self.token_master()?;

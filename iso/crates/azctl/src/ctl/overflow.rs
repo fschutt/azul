@@ -213,14 +213,16 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
     let sealed = azlin_proto::keys::seal_to_b64(&block.box_pubkey, r.secret_key.as_bytes())
         .map_err(|e| anyhow::anyhow!("seal: {e}"))?;
     let p = format!("remote_s3:{}:", block.id);
-    for (key, v) in [
+    let rows: Vec<(String, String)> = [
         ("endpoint", r.endpoint.clone()),
         ("bucket", r.bucket.clone()),
         ("access_key", r.access_key.clone()),
         ("secret_sealed", sealed),
-    ] {
-        ctl.node_config_set(&format!("{p}{key}"), &v).await?;
-    }
+    ]
+    .into_iter()
+    .map(|(key, v)| (format!("{p}{key}"), v))
+    .collect();
+    ctl.node_config_set_many(&rows).await?;
     ctl.log_done(
         "ctl",
         "overflow-up",

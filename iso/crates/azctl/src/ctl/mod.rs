@@ -1936,14 +1936,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         azlin_proto::keys::seal_to_b64(&b.box_pubkey, secret_key.as_bytes())
                             .map_err(|e| anyhow::anyhow!("seal: {e}"))?;
                     let p = format!("remote_s3:{}:", b.id);
-                    for (k, v) in [
+                    let rows: Vec<(String, String)> = [
                         ("endpoint", endpoint),
                         ("bucket", bucket),
                         ("access_key", access_key),
                         ("secret_sealed", sealed),
-                    ] {
-                        ctl.node_config_set(&format!("{p}{k}"), &v).await?;
-                    }
+                    ]
+                    .into_iter()
+                    .map(|(k, v)| (format!("{p}{k}"), v))
+                    .collect();
+                    ctl.node_config_set_many(&rows).await?;
                     let a = done(
                         "block remote-set",
                         format!(
