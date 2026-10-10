@@ -170,7 +170,7 @@ fn tail_kmsg_linux() {
                     rec.usec as f64 / 1e6,
                     level
                 ));
-                if level <= Level::Warn && !msg.starts_with("azlin-init:") {
+                if level <= Level::Warn && rec.from_kernel() {
                     if let Some(l) = LOGGER.get() {
                         if let Ok(mut ev) = l.events.lock() {
                             if ev.len() < 10_000 {

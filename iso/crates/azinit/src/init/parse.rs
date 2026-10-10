@@ -240,10 +240,9 @@ pub fn sntp_reply(buf: &[u8], sent: u64, local: i64) -> Result<i64, &'static str
 pub struct KmsgRecord<'a> {
     /// The syslog level, 0 (emerg) .. 7 (debug).
     pub level: u8,
-    /// The syslog facility: 0 for the kernel, 1 for userspace lines. Only the tests read it.
+    /// The syslog facility: 0 for the kernel, at least 1 for lines written from userspace
+    /// ([`KmsgRecord::from_kernel`]).
     pub facility: u32,
-    /// The record's sequence number. Only the tests read it.
-    pub seq: u64,
     /// Microseconds since boot.
     pub usec: u64,
     /// The text, without the continuation lines.
@@ -255,7 +254,7 @@ impl KmsgRecord<'_> {
     /// (init's own among them) a facility of at least 1, so the facility tells them apart
     /// whatever the text says.
     pub fn from_kernel(&self) -> bool {
-        !self.message.starts_with("azlin-init:")
+        self.facility == 0
     }
 }
 
@@ -265,12 +264,12 @@ pub fn kmsg_record(record: &str) -> Option<KmsgRecord<'_>> {
     let (head, message) = first.split_once(';')?;
     let mut f = head.split(',');
     let prio: u32 = f.next()?.parse().ok()?;
-    let seq: u64 = f.next()?.parse().ok()?;
+    // the sequence number: nothing needs it, but a record without one is no record
+    f.next()?.parse::<u64>().ok()?;
     let usec: u64 = f.next()?.parse().ok()?;
     Some(KmsgRecord {
         level: (prio & 7) as u8,
         facility: prio >> 3,
-        seq,
         usec,
         message,
     })
@@ -647,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kmsg_record_gives_its_level_sequence_time_and_message() {
+    fn a_kmsg_record_gives_its_level_facility_time_and_message() {
         let r = kmsg_record("6,339,5140900,-;NET: Registered PF_PACKET protocol family\n")
             .expect("a record");
         assert_eq!(
@@ -655,14 +654,13 @@ mod tests {
             KmsgRecord {
                 level: 6,
                 facility: 0,
-                seq: 339,
                 usec: 5_140_900,
                 message: "NET: Registered PF_PACKET protocol family",
             }
         );
         // a userspace line (facility 1), continuation lines dropped, a missing flags field
         let r = kmsg_record("12,7,99;azlin-init: x\n SUBSYSTEM=net\n DEVICE=n2\n").expect("rec");
-        assert_eq!((r.level, r.facility, r.seq, r.usec), (4, 1, 7, 99));
+        assert_eq!((r.level, r.facility, r.usec), (4, 1, 99));
         assert_eq!(r.message, "azlin-init: x");
         // a message may hold semicolons and commas
         let r = kmsg_record("3,1,2,-,caller=T1;a;b,c").expect("rec");

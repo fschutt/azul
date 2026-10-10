@@ -279,8 +279,8 @@ fn kernel_level(level: u8) -> Level {
     }
 }
 
-/// Starts a thread that copies `/dev/kmsg`, from the start of the boot, into the ring. init's own
-/// lines there are skipped, because the ring has them already.
+/// Starts a thread that copies `/dev/kmsg`, from the start of the boot, into the ring. Lines
+/// written from userspace (init's own) are skipped, because the ring has them already.
 pub fn start_kmsg_reader() {
     let f = match std::fs::File::open("/dev/kmsg") {
         Ok(f) => f,
@@ -307,7 +307,7 @@ pub fn start_kmsg_reader() {
                         let Some(r) = super::parse::kmsg_record(&text) else {
                             continue;
                         };
-                        if r.message.starts_with("azlin-init: ") {
+                        if !r.from_kernel() {
                             continue;
                         }
                         ring::push(
