@@ -918,6 +918,52 @@ mod tests {
     }
 
     #[test]
+    fn a_bucket_moving_here_takes_the_mover_s_writes_while_the_source_is_frozen() {
+        let f = fx();
+        let m0 = master(0, 1);
+        let c = control(&f, vec![anchor(&m0)], None, master::DEFAULT_OVERLAP_SECS);
+        let gens = vec![GenerationRow::root(&m0, f.now - 7200)];
+        let mut snap = snapshot(&f, vec![], gens);
+        let signed = |msg: Vec<u8>, version: i64| rowsig::RowSig {
+            sig: Some(m0.sign_row(&msg)),
+            version,
+        };
+        if let Some(b) = &snap.block {
+            let s = signed(rowsig::block_msg(b), 0);
+            snap.sigs.insert(rowsig::block_key(1), s);
+        }
+        // the source's row (block 3) during the final pass's write freeze; banned and locked down
+        // as well: none of it may stop the mover from filling the copy here (RC4)
+        let row = Bucket {
+            name: "d-in".into(),
+            block_id: 3,
+            quota_bytes: 0,
+            read_only: true,
+            canary: false,
+            created_at: 0,
+            deleted_at: None,
+            retention_days: 14,
+            lockdown_until: Some(f.now + 3600),
+            ban_until: Some(f.now + 3600),
+        };
+        let s = signed(rowsig::bucket_msg(&row, 1), 1);
+        snap.sigs.insert(rowsig::bucket_key("d-in"), s);
+        snap.buckets.push(row);
+        snap.moving_in.push("d-in".into());
+        let key = "bucket_move:d-in".to_string();
+        let value = azlin_proto::control::bucket_move_value(3, f.now, 1);
+        let s = signed(rowsig::config_msg(&key, &value, 1), 1);
+        snap.sigs.insert(rowsig::config_key(&key), s);
+        snap.node_config.insert(key, value);
+        c.install(snap);
+        let st = c.get();
+        let b = st.bucket("d-in").expect("the incoming bucket");
+        let free = !b.read_only && b.lockdown_until.is_none() && b.ban_until.is_none();
+        assert!(free, "{b:?}");
+        assert!(st.snap.moving_in("d-in"));
+    }
+
+    #[test]
     fn a_forged_generation_and_unsigned_or_foreign_rows_are_refused() {
         let f = fx();
         let (m0, m1, evil) = (master(0, 1), master(1, 2), master(0, 66));
