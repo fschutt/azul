@@ -500,19 +500,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_certificate_for_other_names_untrusted_or_expired_is_refused_the_old_one_stays() {
-        let ca = ca("azlin test CA");
-        let roots = roots_of(&ca);
+        let trusted = ca("azlin test CA");
+        let roots = roots_of(&trusted);
         let block_key = BoxKey::generate();
-        let good = leaf(&ca, &["*.s3.test", "s3.test"], later());
+        let good = leaf(&trusted, &["*.s3.test", "s3.test"], later());
         let certs = BlockCert::new();
         let cfg = server_config(certs.clone());
         let ok = certs.install(&row(&block_key, &good), &block_key, &names(), &roots, now());
         assert_eq!(ok, Ok(true));
-        let other_names = leaf(&ca, &["*.elsewhere.test"], later());
+        let other_names = leaf(&trusted, &["*.elsewhere.test"], later());
         let mallory = ca("a CA nobody trusts");
         let untrusted = leaf(&mallory, &["*.s3.test", "s3.test"], later());
         let expired = leaf(
-            &ca,
+            &trusted,
             &["*.s3.test", "s3.test"],
             rcgen::date_time_ymd(2020, 1, 1),
         );
@@ -520,7 +520,7 @@ mod tests {
             let r = certs.install(&row(&block_key, bad), &block_key, &names(), &roots, now());
             assert!(r.is_err(), "refused: {r:?}");
             assert_eq!(
-                handshake(cfg.clone(), &ca, "n1.s3.test").await,
+                handshake(cfg.clone(), &trusted, "n1.s3.test").await,
                 good.der,
                 "the served one stays"
             );
