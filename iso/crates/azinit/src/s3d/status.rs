@@ -588,6 +588,8 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut last_disk = 0i64;
     let mut last_stats = 0i64;
     let mut events_this_minute = (0i64, 0u32);
+    let mut queue = EventQueue::default();
+    let mut failing_since: Option<i64> = None;
     let mut last_role = "";
     loop {
         tokio::time::sleep(interval).await;
@@ -595,7 +597,10 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let role = role_of(&m);
         if role != last_role {
             if role == "leader" {
-                log::info!(target: "azlin::became_leader", "became leader in term {}", m.current_term);
+                status_event(
+                    "leader",
+                    format!("became leader in term {}", m.current_term),
+                );
             }
             last_role = role;
         }
@@ -606,13 +611,9 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let (ready, _) = node.is_ready();
         let (used, total) = node.store.usage();
         let slot = node.my_slot();
-        let (missing, bytes_left) = {
-            let db = node.sm.lock();
-            (
-                db.missing_count(Some(slot)).unwrap_or(0),
-                db.missing_bytes(slot).unwrap_or(0),
-            )
-        };
+        let missing = node.sm.lock().missing_count(Some(slot)).unwrap_or(0);
+        // the rebuildable bytes (RC10): a lost chunk is reported by its event, not as work left
+        let bytes_left = node.repair.bytes_left.load(Ordering::Relaxed) as i64;
         let rate = node.repair.rate.load(Ordering::Relaxed) as i64;
         let eta = if rate > 0 { bytes_left / rate } else { 0 };
         let failed = node.store.failed_disks().join(",");
@@ -640,27 +641,16 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 failed
             ],
         )];
-        // events: at most 60 per minute per node, repeats folded (§7.8)
-        let mut events = crate::util::logging::take_events();
-        events.extend(take_status_events());
+        // events: at most 60 per minute per node, repeats folded (§7.8); what does not go out now
+        // waits in the queue (RC18)
+        for e in crate::util::logging::take_events()
+            .into_iter()
+            .chain(take_status_events())
+        {
+            queue.push(e);
+        }
         if events_this_minute.0 != t / 60 {
             events_this_minute = (t / 60, 0);
-        }
-        let mut folded: Vec<(String, String, String, i64, i64)> = Vec::new();
-        for e in events {
-            let msg: String = e.message.chars().take(500).collect();
-            if let Some(f) = folded.iter_mut().find(|f| f.1 == e.kind && f.2 == msg) {
-                f.3 += 1;
-                continue;
-            }
-            folded.push((e.level.to_string().to_lowercase(), e.kind, msg, 1, e.at));
-        }
-        for (level, kind, msg, count, at) in folded {
-            if events_this_minute.1 >= 60 {
-                break;
-            }
-            events_this_minute.1 += 1;
-            stmts.push(Stmt::new("insert into node_events(node_id, at, level, kind, message, count) values(?1,?2,?3,?4,?5,?6)", args![node.node_id as i64, at, level, kind, msg, count]));
         }
         if t - last_disk >= 3600 {
             last_disk = t;
@@ -700,8 +690,152 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             ));
         }
         if let Err(e) = client.execute_many(&stmts).await {
-            log::debug!("heartbeat: {e}");
+            if failing_since.is_none() {
+                log::warn!(target: "azlin::heartbeat", "heartbeat to Turso failed: {e} (events wait in the queue)");
+                failing_since = Some(t);
+            }
+        } else {
+            failing_since = None;
         }
+        let budget = 60usize.saturating_sub(events_this_minute.1 as usize);
+        let batch = queue.batch(budget);
+        if batch.is_empty() {
+            continue;
+        }
+        let rows: Vec<Stmt> = batch
+            .iter()
+            .map(|q| {
+                Stmt::new(
+                    "insert into node_events(node_id, at, level, kind, message, count) values(?1,?2,?3,?4,?5,?6)",
+                    args![
+                        node.node_id as i64,
+                        q.at,
+                        q.level.clone(),
+                        q.kind.clone(),
+                        q.message.clone(),
+                        q.count
+                    ],
+                )
+            })
+            .collect();
+        match client.execute_many(&rows).await {
+            Ok(_) => {
+                let n = queue.last_batch();
+                queue.sent(n);
+                events_this_minute.1 = events_this_minute.1.saturating_add(batch.len() as u32);
+            }
+            Err(e) => {
+                if queue.failed() {
+                    log::warn!(target: "azlin::heartbeat", "a batch of events was refused three times and dropped (counted): {e}");
+                }
+            }
+        }
+    }
+}
+
+/// How many events wait for Turso at most (RC18); past it the oldest go, counted.
+pub const EVENT_QUEUE_MAX: usize = 2000;
+/// Sends of one batch before it is dropped (a row Turso refuses must not stop every later event).
+const EVENT_SEND_TRIES: u32 = 3;
+
+/// One folded event on its way to `node_events`.
+#[derive(Debug, Clone)]
+pub struct QueuedEvent {
+    pub level: String,
+    pub kind: String,
+    pub message: String,
+    pub count: i64,
+    pub at: i64,
+}
+
+/// The events that did not reach Turso yet: repeats folded, bounded, the dropped ones counted and
+/// reported with the next batch (RC18).
+#[derive(Default)]
+pub struct EventQueue {
+    items: VecDeque<QueuedEvent>,
+    dropped: u64,
+    failures: u32,
+    last_batch: usize,
+}
+
+impl EventQueue {
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn push(&mut self, e: crate::util::logging::Event) {
+        let message: String = e.message.chars().take(500).collect();
+        if let Some(q) = self
+            .items
+            .iter_mut()
+            .find(|q| q.kind == e.kind && q.message == message)
+        {
+            q.count = q.count.saturating_add(1);
+            return;
+        }
+        if self.items.len() >= EVENT_QUEUE_MAX {
+            self.items.pop_front();
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        self.items.push_back(QueuedEvent {
+            level: e.level.to_string().to_lowercase(),
+            kind: e.kind,
+            message,
+            count: 1,
+            at: e.at,
+        });
+    }
+
+    /// The next `budget` events, and one that says how many were dropped since the last send.
+    pub fn batch(&mut self, budget: usize) -> Vec<QueuedEvent> {
+        let mut v: Vec<QueuedEvent> = self.items.iter().take(budget).cloned().collect();
+        self.last_batch = v.len();
+        if self.dropped > 0 && budget > 0 {
+            v.push(QueuedEvent {
+                level: "warn".into(),
+                kind: "events_dropped".into(),
+                message: format!(
+                    "{} event(s) dropped: the queue holds {EVENT_QUEUE_MAX} while Turso does not take them",
+                    self.dropped
+                ),
+                count: 1,
+                at: now(),
+            });
+        }
+        v
+    }
+
+    /// How many queued events the last batch held (the dropped summary not counted).
+    pub fn last_batch(&self) -> usize {
+        self.last_batch
+    }
+
+    /// The first `n` went out.
+    pub fn sent(&mut self, n: usize) {
+        for _ in 0..n.min(self.items.len()) {
+            self.items.pop_front();
+        }
+        self.dropped = 0;
+        self.failures = 0;
+    }
+
+    /// The last batch did not go out; `true` when it was dropped after [`EVENT_SEND_TRIES`].
+    pub fn failed(&mut self) -> bool {
+        self.failures = self.failures.saturating_add(1);
+        if self.failures < EVENT_SEND_TRIES {
+            return false;
+        }
+        let n = self.last_batch.min(self.items.len());
+        for _ in 0..n {
+            self.items.pop_front();
+        }
+        self.dropped = self.dropped.saturating_add(n as u64);
+        self.failures = 0;
+        true
     }
 }
 
