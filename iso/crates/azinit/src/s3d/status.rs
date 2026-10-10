@@ -827,16 +827,13 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let rows: Vec<Stmt> = batch
             .iter()
             .map(|q| {
-                Stmt::new(
-                    "insert into node_events(node_id, at, level, kind, message, count) values(?1,?2,?3,?4,?5,?6)",
-                    args![
-                        node.node_id as i64,
-                        q.at,
-                        q.level.clone(),
-                        q.kind.clone(),
-                        q.message.clone(),
-                        q.count
-                    ],
+                azlin_proto::stmts::node_event(
+                    node.node_id as i64,
+                    q.at,
+                    &q.level,
+                    &q.kind,
+                    &q.message,
+                    q.count,
                 )
             })
             .collect();

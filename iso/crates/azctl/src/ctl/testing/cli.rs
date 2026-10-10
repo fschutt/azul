@@ -1886,7 +1886,7 @@ pub async fn run(dev: &DevView) -> Suite {
     .await;
     check(
         &mut s,
-        "node move --dry-run without the node's toml explains itself",
+        "node move --dry-run without the node's toml plans and says the run refuses",
         &[
             "node",
             "move",
@@ -1896,7 +1896,7 @@ pub async fn run(dev: &DevView) -> Suite {
             "/dev/sda",
             "--dry-run",
         ],
-        1,
+        0,
         "node.toml",
     )
     .await;

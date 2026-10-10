@@ -21,6 +21,9 @@ pub struct IssueOpts {
 pub struct Issued {
     pub codes: Vec<String>,
     pub pdf: Option<String>,
+    /// What went wrong after the vouchers existed (the log row, the PDF file): never a reason to
+    /// hide the codes, which are shown only this once.
+    pub warnings: Vec<String>,
 }
 
 /// `voucher list`: the issued vouchers (their hashes, never a code) and how many were redeemed.
@@ -91,7 +94,7 @@ pub fn list_text(d: &ListDoc) -> String {
     for v in &d.vouchers {
         out.push_str(&format!(
             "  {}  {:<8} {:<10} {}{}\n",
-            &v.code_hash[..v.code_hash.len().min(12)],
+            v.code_hash.get(..12).unwrap_or(&v.code_hash),
             v.tier.clone().unwrap_or_else(|| "any".into()),
             v.channel,
             if v.redeemed { "redeemed" } else { "open" },
@@ -124,30 +127,46 @@ pub async fn issue(ctl: &Ctl, o: IssueOpts) -> anyhow::Result<Issued> {
         ));
         codes.push(code);
     }
-    ctl.client.execute_many(&stmts).await?;
-    ctl.rollout_log(
-        "ctl",
-        "voucher-issue",
-        Some(&format!(
-            "{} x {} {} ({})",
-            codes.len(),
+    // the PDF first: one that cannot be made stops before any voucher exists
+    let rendered = match &o.pdf {
+        Some(_) => Some(render_pdf(
+            &codes,
+            o.tier.as_deref(),
             o.months,
-            o.tier.as_deref().unwrap_or("any tier"),
-            o.channel
-        )),
-    )
-    .await?;
-    let pdf = match &o.pdf {
-        Some(p) => {
-            std::fs::write(
-                p,
-                render_pdf(&codes, o.tier.as_deref(), o.months, o.value_cents)?,
-            )?;
-            Some(p.clone())
-        }
+            o.value_cents,
+        )?),
         None => None,
     };
-    Ok(Issued { codes, pdf })
+    // all or none: a voucher in Turso whose code nobody saw is worth money to no one
+    ctl.client.transaction(&stmts).await?;
+    let mut warnings = Vec::new();
+    let detail = format!(
+        "{} x {} {} ({})",
+        codes.len(),
+        o.months,
+        o.tier.as_deref().unwrap_or("any tier"),
+        o.channel
+    );
+    if let Some(w) = ctl.log_done("ctl", "voucher-issue", Some(&detail)).await {
+        warnings.push(w);
+    }
+    let pdf = match (&o.pdf, rendered) {
+        (Some(p), Some(bytes)) => match std::fs::write(p, bytes) {
+            Ok(()) => Some(p.clone()),
+            Err(e) => {
+                warnings.push(format!(
+                    "the PDF {p} was not written ({e}): the codes shown here are their only copy"
+                ));
+                None
+            }
+        },
+        _ => None,
+    };
+    Ok(Issued {
+        codes,
+        pdf,
+        warnings,
+    })
 }
 
 fn pdf_escape(s: &str) -> String {

@@ -47,20 +47,19 @@ fn series(v: &str) -> String {
     v.split('.').take(2).collect::<Vec<_>>().join(".")
 }
 
-fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
+fn client() -> anyhow::Result<reqwest::Client> {
+    super::http::builder(std::time::Duration::from_secs(60))
         .user_agent(format!(
             "azctl/{} (+https://azlin.io)",
             azlin_proto::version()
         ))
         .build()
-        .expect("client")
+        .map_err(|e| anyhow::anyhow!("the HTTP client: {e}"))
 }
 
 /// kernel.org's `releases.json`: the newest version of the pinned series, or the series' end of life.
 pub async fn kernel_latest(rep: &mut Report) -> anyhow::Result<()> {
-    let v: Value = client()
+    let v: Value = client()?
         .get("https://www.kernel.org/releases.json")
         .send()
         .await?
@@ -107,7 +106,7 @@ pub async fn kernel_latest(rep: &mut Report) -> anyhow::Result<()> {
 pub async fn kernel_sha256(version: &str) -> anyhow::Result<String> {
     let major = version.split('.').next().unwrap_or("7");
     let url = format!("https://cdn.kernel.org/pub/linux/kernel/v{major}.x/sha256sums.asc");
-    let text = client()
+    let text = client()?
         .get(&url)
         .send()
         .await?
@@ -204,7 +203,7 @@ fn affects_us(files: &[String], compiled: &[String]) -> Vec<String> {
 
 /// The kernel CNA's announcements (lore's atom feed): CVEs whose affected files we compile.
 pub async fn kernel_cves(rep: &mut Report) -> anyhow::Result<()> {
-    let text = client()
+    let text = client()?
         .get("https://lore.kernel.org/linux-cve-announce/new.atom")
         .send()
         .await?
@@ -269,6 +268,7 @@ pub async fn kernel_cves(rep: &mut Report) -> anyhow::Result<()> {
 
 async fn gh_latest_tag(repo: &str, prefix: &str) -> Option<String> {
     let v: Value = client()
+        .ok()?
         .get(format!(
             "https://api.github.com/repos/{repo}/releases?per_page=30"
         ))
@@ -292,7 +292,14 @@ async fn gh_latest_tag(repo: &str, prefix: &str) -> Option<String> {
 
 /// Rust, Limine, Zig, sqld, Debian: pinned vs latest.
 pub async fn other_inputs(rep: &mut Report) {
-    let c = client();
+    let c = match client() {
+        Ok(c) => c,
+        Err(e) => {
+            rep.notes
+                .push(format!("the other inputs were not checked: {e:#}"));
+            return;
+        }
+    };
     let rust = c
         .get("https://static.rust-lang.org/dist/channel-rust-stable.toml")
         .send()
@@ -497,7 +504,7 @@ pub async fn bump_kernel(version: Option<String>) -> anyhow::Result<()> {
     let major = new.split('.').next().unwrap_or("7");
     let url = format!("https://cdn.kernel.org/pub/linux/kernel/v{major}.x/linux-{new}.tar.xz");
     say!("downloading {url}");
-    let bytes = client()
+    let bytes = client()?
         .get(&url)
         .send()
         .await?

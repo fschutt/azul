@@ -139,12 +139,36 @@ pub fn control_client_with(
     )
 }
 
-/// Sends a SigV4-signed request (`azlin_proto::s3req`) and returns `(status, headers, body)`.
+/// Sends a SigV4-signed request (`azlin_proto::s3req`) and returns `(status, headers, body)`; the
+/// node's sender: an answer is read up to [`S3_BODY_MAX`].
 pub async fn send_signed(
     http: &reqwest::Client,
     r: azlin_proto::s3req::SignedRequest,
 ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
-    let method = reqwest::Method::from_bytes(r.method.as_bytes()).map_err(|e| e.to_string())?;
+    send_signed_capped(http, r, S3_BODY_MAX)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The largest answer azctl's suites read in one request (a test object of 150 MiB and more).
+pub const SUITE_BODY_MAX: usize = 4 * 1024 * 1024 * 1024;
+
+/// [`send_signed`] with its cause kept (the `reqwest::Error` tells an unreachable node from a
+/// refusal): azctl's suites send through it too (REVIEW-AZCTL D1), up to [`SUITE_BODY_MAX`].
+pub async fn send_signed_any(
+    http: &reqwest::Client,
+    r: azlin_proto::s3req::SignedRequest,
+) -> anyhow::Result<(u16, Vec<(String, String)>, Vec<u8>)> {
+    send_signed_capped(http, r, SUITE_BODY_MAX).await
+}
+
+/// The one implementation of [`send_signed`] and [`send_signed_any`]: the answer read up to `cap`.
+pub async fn send_signed_capped(
+    http: &reqwest::Client,
+    r: azlin_proto::s3req::SignedRequest,
+    cap: usize,
+) -> anyhow::Result<(u16, Vec<(String, String)>, Vec<u8>)> {
+    let method = reqwest::Method::from_bytes(r.method.as_bytes())?;
     let mut req = http.request(method, &r.url);
     for (k, v) in &r.headers {
         req = req.header(k, v);
@@ -152,14 +176,17 @@ pub async fn send_signed(
     if !r.body.is_empty() {
         req = req.body(r.body);
     }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let resp = req.send().await?;
     let status = resp.status().as_u16();
     let headers: Vec<(String, String)> = resp
         .headers()
         .iter()
         .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
-    let body = read_capped(resp, S3_BODY_MAX).await?.to_vec();
+    let body = read_capped(resp, cap)
+        .await
+        .map_err(anyhow::Error::msg)?
+        .to_vec();
     Ok((status, headers, body))
 }
 

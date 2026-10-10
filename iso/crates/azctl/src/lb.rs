@@ -26,8 +26,8 @@ struct State {
 
 impl State {
     fn pick(&self) -> Option<String> {
-        let healthy = self.healthy.read().expect("lock");
-        let forced = self.forced_down.read().expect("lock");
+        let healthy = self.healthy.read().unwrap_or_else(|p| p.into_inner());
+        let forced = self.forced_down.read().unwrap_or_else(|p| p.into_inner());
         let ignore = self.ignore_health.load(Ordering::Relaxed);
         let candidates: Vec<usize> = (0..self.backends.len())
             .filter(|i| !forced.contains(i) && (ignore || healthy.contains(i)))
@@ -109,19 +109,19 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
 }
 
 async fn health_pass(state: &State) {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .expect("client");
+    let client = crate::ctl::http::shared();
     let mut healthy = HashSet::new();
     for (i, b) in state.backends.iter().enumerate() {
-        if let Ok(r) = client.get(format!("http://{b}/health")).send().await {
+        let probe = client
+            .get(format!("http://{b}/health"))
+            .timeout(Duration::from_secs(2));
+        if let Ok(r) = probe.send().await {
             if r.status().is_success() {
                 healthy.insert(i);
             }
         }
     }
-    let mut h = state.healthy.write().expect("lock");
+    let mut h = state.healthy.write().unwrap_or_else(|p| p.into_inner());
     if *h != healthy {
         log::info!(
             "healthy backends: {:?}",
@@ -162,8 +162,8 @@ async fn admin_server(state: Arc<State>, addr: SocketAddr) {
                             StatusCode::OK,
                             serde_json::json!({
                                 "backends": state.backends,
-                                "healthy": state.healthy.read().expect("lock").iter().copied().collect::<Vec<_>>(),
-                                "forced_down": state.forced_down.read().expect("lock").iter().copied().collect::<Vec<_>>(),
+                                "healthy": state.healthy.read().unwrap_or_else(|p| p.into_inner()).iter().copied().collect::<Vec<_>>(),
+                                "forced_down": state.forced_down.read().unwrap_or_else(|p| p.into_inner()).iter().copied().collect::<Vec<_>>(),
                                 "ignore_health": state.ignore_health.load(Ordering::Relaxed),
                                 "connections": state.connections.load(Ordering::Relaxed),
                             })
@@ -171,14 +171,14 @@ async fn admin_server(state: Arc<State>, addr: SocketAddr) {
                         ),
                         ("POST", p) if p.starts_with("/down/") => match p[6..].parse::<usize>() {
                             Ok(i) => {
-                                state.forced_down.write().expect("lock").insert(i);
+                                state.forced_down.write().unwrap_or_else(|p| p.into_inner()).insert(i);
                                 (StatusCode::OK, "ok".into())
                             }
                             Err(_) => (StatusCode::BAD_REQUEST, "index".into()),
                         },
                         ("POST", p) if p.starts_with("/up/") => match p[4..].parse::<usize>() {
                             Ok(i) => {
-                                state.forced_down.write().expect("lock").remove(&i);
+                                state.forced_down.write().unwrap_or_else(|p| p.into_inner()).remove(&i);
                                 (StatusCode::OK, "ok".into())
                             }
                             Err(_) => (StatusCode::BAD_REQUEST, "index".into()),
@@ -193,12 +193,9 @@ async fn admin_server(state: Arc<State>, addr: SocketAddr) {
                         }
                         _ => (StatusCode::NOT_FOUND, "not found".into()),
                     };
-                    Ok::<_, std::convert::Infallible>(
-                        Response::builder()
-                            .status(status)
-                            .body(Full::new(Bytes::from(body)))
-                            .expect("response"),
-                    )
+                    let mut r = Response::new(Full::new(Bytes::from(body)));
+                    *r.status_mut() = status;
+                    Ok::<_, std::convert::Infallible>(r)
                 }
             });
             let _ = hyper::server::conn::http1::Builder::new()

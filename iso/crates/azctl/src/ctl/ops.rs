@@ -335,10 +335,24 @@ impl Ops {
             }
         }
         let mut last_id = 0;
+        let mut failures = 0u32;
         loop {
-            let (events, max_id, _) = self
+            let read = self
                 .events_after(&nodes, t - secs, last_id, level, node_id)
-                .await?;
+                .await;
+            let (events, max_id, _) = match read {
+                Ok(r) => {
+                    failures = 0;
+                    r
+                }
+                Err(e) => {
+                    // a Turso blip does not end the follow (M7)
+                    failures += 1;
+                    let wait = out::loop_failed("logs", failures, e)?;
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+            };
             last_id = last_id.max(max_id);
             for e in &events {
                 if out::json() {
@@ -694,7 +708,10 @@ impl Ops {
         }
         let mut out = Vec::new();
         for ((nid, disk), s) in series {
-            let (first, last) = (s.first().expect("non-empty"), s.last().expect("non-empty"));
+            // a series holds at least the row that made it
+            let (Some(first), Some(last)) = (s.first(), s.last()) else {
+                continue;
+            };
             if last.0 > first.0 || last.1 > first.1 || !last.2 || last.0 > 0 {
                 out.push(WorseningDisk {
                     node: name_of(&nodes, nid),
@@ -894,10 +911,22 @@ impl Ops {
                 t,
             ));
         }
+        // a database from before the cold archive shows none
+        let cold_rows = self
+            .ctl
+            .client
+            .query(
+                "select block_id, count(*) as bundles, sum(bytes) as bytes, sum(case when uploaded_at is null then 1 else 0 end) as pending, max(uploaded_at) as last_upload from cold_bundles group by block_id",
+                vec![],
+            )
+            .await
+            .unwrap_or_default();
+        let names: Vec<(i64, String)> = blocks.iter().map(|b| (b.id, b.name.clone())).collect();
         Ok(CapacityDoc {
             thresholds: thresholds(),
             suggestions: capacity_suggestions(&out),
             blocks: out,
+            cold: cold_of(&cold_rows, &names),
         })
     }
 
@@ -1010,12 +1039,12 @@ impl Ops {
             .map(|r| int(r, "id"))
             .unwrap_or(0);
         self.ctl
-            .rollout_log(
+            .log_done(
                 "ctl",
                 "report-add",
                 Some(&format!("#{id} {} {url}", n.category)),
             )
-            .await?;
+            .await;
         let mut a = Action::new(
             "reports add",
             false,
@@ -1111,12 +1140,12 @@ impl Ops {
                 .await?;
         }
         self.ctl
-            .rollout_log(
+            .log_done(
                 "ctl",
                 "report-decide",
                 Some(&format!("#{id} {status}: {decision}")),
             )
-            .await?;
+            .await;
         a.finish(json!({ "status": status }));
         Ok(a)
     }
@@ -2012,6 +2041,41 @@ pub struct CapacityDoc {
     pub thresholds: Thresholds,
     pub blocks: Vec<CapacityBlock>,
     pub suggestions: Vec<Suggestion>,
+    /// The cold archive per block (D58): bundles sent, their bytes, uploads still pending.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cold: Vec<ColdBlock>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ColdBlock {
+    pub block: String,
+    pub bundles: i64,
+    pub bytes: i64,
+    /// Bundles made and not uploaded yet (their bodies wait in `cold_bundle_bodies`).
+    pub pending: i64,
+    pub last_upload_at: Option<i64>,
+}
+
+/// The cold archive of `select block_id, count(*) as bundles, sum(bytes) as bytes, sum(case when
+/// uploaded_at is null then 1 else 0 end) as pending, max(uploaded_at) as last_upload from
+/// cold_bundles group by block_id`, with the blocks' names.
+pub fn cold_of(rows: &azlin_proto::hrana::Rows, blocks: &[(i64, String)]) -> Vec<ColdBlock> {
+    rows.iter()
+        .map(|r| {
+            let id = r.i64("block_id");
+            ColdBlock {
+                block: blocks
+                    .iter()
+                    .find(|(b, _)| *b == id)
+                    .map(|(_, n)| n.clone())
+                    .unwrap_or_else(|| format!("block {id}")),
+                bundles: r.i64("bundles"),
+                bytes: r.i64("bytes"),
+                pending: r.i64("pending"),
+                last_upload_at: r.opt_i64("last_upload"),
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -2192,6 +2256,18 @@ pub fn capacity_text(doc: &CapacityDoc) -> String {
             "  -> {}: `azctl {} --dry-run`\n",
             s.message,
             s.command.join(" ")
+        ));
+    }
+    for c in &doc.cold {
+        out.push_str(&format!(
+            "cold archive {}: {} bundle(s), {}, {} waiting for their upload{}\n",
+            c.block,
+            c.bundles,
+            azinit::util::human_bytes(c.bytes.max(0) as u64),
+            c.pending,
+            c.last_upload_at
+                .map(|t| format!(", the last uploaded {}", rfc3339(t)))
+                .unwrap_or_default()
         ));
     }
     out

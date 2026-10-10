@@ -126,6 +126,8 @@ pub enum Toggle {
     DevSecrets,
     /// `payments cash activate --accept-short`.
     CashAcceptShort,
+    /// The Logs page's node log, fetched again on every poll (follow).
+    NodeLogFollow,
 }
 
 /// The fields' and toggles' values.
@@ -144,6 +146,8 @@ pub struct Forms {
     pub local_wipe: bool,
     /// Cash by post: activate although less arrived than the price.
     pub cash_accept_short: bool,
+    /// The node log follows (fetched on every poll).
+    pub node_log_follow: bool,
 }
 
 /// [`Field`] as a map key (ordered).
@@ -162,6 +166,7 @@ impl Default for Forms {
             local_vms: false,
             local_wipe: false,
             cash_accept_short: false,
+            node_log_follow: false,
         };
         for (field, value) in [
             (Field::OrderType, "sx65-2"),
@@ -225,6 +230,7 @@ impl Forms {
             Toggle::GagOrder => self.gag_order,
             Toggle::LocalWipe => self.local_wipe,
             Toggle::CashAcceptShort => self.cash_accept_short,
+            Toggle::NodeLogFollow => self.node_log_follow,
             Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll | Toggle::DevSecrets => {
                 listing_all
             }
@@ -242,6 +248,7 @@ impl Forms {
             Toggle::GagOrder => self.gag_order = !self.gag_order,
             Toggle::LocalWipe => self.local_wipe = !self.local_wipe,
             Toggle::CashAcceptShort => self.cash_accept_short = !self.cash_accept_short,
+            Toggle::NodeLogFollow => self.node_log_follow = !self.node_log_follow,
             Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll | Toggle::DevSecrets => {}
         }
     }

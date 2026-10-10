@@ -6,6 +6,19 @@
 //! - `dev` feature: `lb`, `proxy`, the fake payment provider, `--long-lived` keys
 
 #![deny(unsafe_code)]
+// A CLI may stop with an error, never with a panic (REVIEW-AZCTL-2026-10 L1). The `testing`
+// suites (the dev harness, where a panic is a failed check) opt out in ctl/mod.rs.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 #![allow(
     clippy::type_complexity,
     clippy::too_many_arguments,

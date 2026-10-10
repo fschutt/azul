@@ -231,15 +231,98 @@ pub fn get(cfg: &CtlConfig, path: &str) -> anyhow::Result<String> {
         .ok_or_else(|| anyhow::anyhow!("no `{key}` in {file}.yaml"))
 }
 
+/// The value of `key` in a flat YAML file: a double-quoted value with its escapes (`\"`, `\\`,
+/// `\n`, `\t`, `\r`; any other backslash stays), a single-quoted one (`''` is a quote), or a plain
+/// one, whose comment starts at a `#` after white space (a `#` inside a value is the value's).
 pub fn yaml_get(text: &str, key: &str) -> Option<String> {
     text.lines().find_map(|l| {
-        let l = l.split('#').next().unwrap_or("").trim();
+        if l.trim_start().starts_with('#') {
+            return None;
+        }
         let (k, v) = l.split_once(':')?;
-        (k.trim() == key).then(|| v.trim().trim_matches('"').trim_matches('\'').to_string())
+        (k.trim() == key).then(|| yaml_value(v.trim_start()))
     })
 }
 
+/// One YAML scalar, its comment and its quotes taken off.
+fn yaml_value(v: &str) -> String {
+    let mut chars = v.chars();
+    match chars.next() {
+        Some('"') => {
+            let mut out = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => break,
+                    '\\' => match chars.next() {
+                        Some('"') => out.push('"'),
+                        Some('\\') => out.push('\\'),
+                        Some('n') => out.push('\n'),
+                        Some('t') => out.push('\t'),
+                        Some('r') => out.push('\r'),
+                        Some(other) => {
+                            out.push('\\');
+                            out.push(other);
+                        }
+                        None => out.push('\\'),
+                    },
+                    c => out.push(c),
+                }
+            }
+            out
+        }
+        Some('\'') => {
+            let mut out = String::new();
+            let mut rest = chars.peekable();
+            while let Some(c) = rest.next() {
+                if c == '\'' {
+                    if rest.peek() == Some(&'\'') {
+                        rest.next();
+                        out.push('\'');
+                        continue;
+                    }
+                    break;
+                }
+                out.push(c);
+            }
+            out
+        }
+        _ => {
+            let end = v
+                .char_indices()
+                .find(|&(i, c)| {
+                    c == '#'
+                        && v.get(..i)
+                            .and_then(|before| before.chars().next_back())
+                            .is_some_and(char::is_whitespace)
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(v.len());
+            v.get(..end).unwrap_or(v).trim().to_string()
+        }
+    }
+}
+
+/// `value` as a double-quoted YAML scalar: backslashes, quotes and line ends escaped, so a value
+/// never ends its line or the file.
+fn yaml_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 pub fn yaml_set(text: &str, key: &str, value: &str) -> String {
+    let line = format!("{key}: {}", yaml_quote(value));
     let mut found = false;
     let mut out: Vec<String> = text
         .lines()
@@ -247,14 +330,14 @@ pub fn yaml_set(text: &str, key: &str, value: &str) -> String {
             let k = l.split(':').next().unwrap_or("").trim();
             if k == key {
                 found = true;
-                format!("{key}: \"{value}\"")
+                line.clone()
             } else {
                 l.to_string()
             }
         })
         .collect();
     if !found {
-        out.push(format!("{key}: \"{value}\""));
+        out.push(line);
     }
     out.join("\n") + "\n"
 }
@@ -319,6 +402,13 @@ pub fn add_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
     pubkey
         .parse::<age::x25519::Recipient>()
         .map_err(|e| anyhow::anyhow!("not an age public key: {e}"))?;
+    // every file opens before anything is written: one that does not leaves the repo as it was
+    let mut opened = Vec::new();
+    for entry in walk(&repo) {
+        let plain = decrypt(&std::fs::read(&entry)?)
+            .map_err(|e| anyhow::anyhow!("{}: {e:#}; nothing was changed", entry.display()))?;
+        opened.push((entry, plain));
+    }
     let rec = repo.join(".age-recipients");
     let existing = std::fs::read_to_string(&rec).unwrap_or_default();
     if !existing.lines().any(|l| l.trim() == pubkey) {
@@ -326,9 +416,8 @@ pub fn add_recipient(cfg: &CtlConfig, pubkey: &str) -> anyhow::Result<()> {
     }
     // re-encrypt everything for the new set
     let mut n = 0;
-    for entry in walk(&repo) {
-        let plain = decrypt(&std::fs::read(&entry)?)?;
-        std::fs::write(&entry, encrypt(&repo, &plain)?)?;
+    for (entry, plain) in &opened {
+        std::fs::write(entry, encrypt(&repo, plain)?)?;
         n += 1;
     }
     commit_and_push(
@@ -429,7 +518,12 @@ pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::R
             .current_dir(&workers)
             .stdin(std::process::Stdio::piped())
             .spawn()?;
-        c.stdin.take().expect("stdin").write_all(v.as_bytes())?;
+        // the child was spawned with a piped stdin, so it has one; the value goes through it
+        let Some(mut stdin) = c.stdin.take() else {
+            anyhow::bail!("wrangler secret put {var}: no stdin to send the value through");
+        };
+        stdin.write_all(v.as_bytes())?;
+        drop(stdin);
         anyhow::ensure!(c.wait()?.success(), "wrangler secret put {var} failed");
         say!("{var}: installed");
     }
@@ -524,6 +618,49 @@ pub struct StatusDoc {
     pub issuer_year_complete: bool,
     pub access_keys: AccessKeys,
     pub repo_files: Vec<RepoFile>,
+    /// Every node's Turso token: when the one in use ends, and the renewal sealed for it (§4.9).
+    pub node_tokens: Vec<NodeTokenState>,
+}
+
+/// A node's Turso token (§4.9 "Node Turso tokens"): the end of the one it uses (its heartbeat's
+/// `token_until`, RCONTROL17 RC7) and of the newest renewal sealed for it in `node_tokens`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct NodeTokenState {
+    pub node: String,
+    pub in_use_until: Option<i64>,
+    pub next_until: Option<i64>,
+    /// Whole days left of the token in use (else of the sealed one).
+    pub days_left: Option<i64>,
+}
+
+/// [`NodeTokenState`] of every node: `sealed` is `select node_id, max(not_after) as not_after
+/// from node_tokens group by node_id`, `status` is `select node_id, token_until from node_status`.
+pub fn node_tokens_of(
+    nodes: &[(i64, String)],
+    sealed: &azlin_proto::hrana::Rows,
+    status: &azlin_proto::hrana::Rows,
+    now: i64,
+) -> Vec<NodeTokenState> {
+    let find = |rows: &azlin_proto::hrana::Rows, id: i64, col: &str| {
+        rows.iter()
+            .find(|r| r.i64("node_id") == id)
+            .and_then(|r| r.opt_i64(col))
+    };
+    nodes
+        .iter()
+        .map(|(id, name)| {
+            let in_use_until = find(status, *id, "token_until");
+            let next_until = find(sealed, *id, "not_after");
+            NodeTokenState {
+                node: name.clone(),
+                days_left: in_use_until
+                    .or(next_until)
+                    .map(|end| end.saturating_sub(now).div_euclid(86_400)),
+                in_use_until,
+                next_until,
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -643,6 +780,22 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
         .first()
         .and_then(|r| num(r, "at"));
     let nodes = ctl.nodes(None).await?;
+    // a database from before the columns shows no ends
+    let sealed = ctl
+        .client
+        .query(
+            "select node_id, max(not_after) as not_after from node_tokens group by node_id",
+            vec![],
+        )
+        .await
+        .unwrap_or_default();
+    let in_use = ctl
+        .client
+        .query("select node_id, token_until from node_status", vec![])
+        .await
+        .unwrap_or_default();
+    let ids: Vec<(i64, String)> = nodes.iter().map(|n| (n.id, n.name.clone())).collect();
+    let node_tokens = node_tokens_of(&ids, &sealed, &in_use, t);
     let node_admin_tokens = nodes
         .iter()
         .map(|n| NodeToken {
@@ -758,6 +911,7 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
             present: super::control::jwt_seed(env).is_some(),
         },
         node_admin_tokens,
+        node_tokens,
         node_trust,
         block_secrets,
         issuer_year_complete: issuer_year_complete(&pairs, &tiers, year),
@@ -1162,8 +1316,12 @@ pub async fn rotate(
         keep(&config::secret_name(env, "token-master"), &next.entry())?;
         let _ = keychain::delete(&config::secret_name(env, "token-master-next"));
     }
-    ctl.rollout_log("ctl", "secrets-rotate", Some("token-master"))
-        .await?;
+    if let Some(w) = ctl
+        .log_done("ctl", "secrets-rotate", Some("token-master"))
+        .await
+    {
+        a.warnings.push(w);
+    }
     let sealed: Vec<Value> = blocks
         .iter()
         .map(|b| json!({"block": b.name, "epochs": epochs}))

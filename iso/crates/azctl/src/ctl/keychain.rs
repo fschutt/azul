@@ -67,6 +67,11 @@ pub fn get(name: &str) -> Option<String> {
     if let Ok(v) = std::env::var(env_name(name)) {
         return Some(v);
     }
+    backend_get(name)
+}
+
+/// `name` from the keychain itself (no environment override).
+fn backend_get(name: &str) -> Option<String> {
     match backend() {
         Backend::MacOs => run(Command::new("security").args(["find-generic-password", "-a", SERVICE, "-s", name, "-w"]), None),
         Backend::SecretTool => run(Command::new("secret-tool").args(["lookup", "service", SERVICE, "key", name]), None),
@@ -82,21 +87,75 @@ pub fn get(name: &str) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
+/// Stores `value` as `name`. The value never goes on a command line (`ps` shows those to every
+/// user of the computer): the macOS `security` and Windows' PowerShell read it from stdin, as
+/// `secret-tool` does. The macOS write is read back, since `security -i` answers 0 either way.
 pub fn set(name: &str, value: &str) -> Result<(), String> {
     match backend() {
-        Backend::MacOs => run(Command::new("security").args(["add-generic-password", "-U", "-a", SERVICE, "-s", name, "-w", value]), None).map(|_| ()).ok_or("security failed".into()),
-        Backend::SecretTool => run(Command::new("secret-tool").args(["store", "--label", &format!("azlin ctl: {name}"), "service", SERVICE, "key", name]), Some(value)).map(|_| ()).ok_or("secret-tool failed".into()),
-        Backend::Windows => run(
-            Command::new("powershell").args(["-NoProfile", "-Command", &format!(
-                "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$v=New-Object Windows.Security.Credentials.PasswordVault;$v.Add((New-Object Windows.Security.Credentials.PasswordCredential('{SERVICE}','{name}','{}')))",
-                value.replace('\'', "''")
-            )]),
-            None,
+        Backend::MacOs => {
+            let cmd = macos_add_command(name, value)?;
+            run(Command::new("security").arg("-i"), Some(&cmd)).ok_or("security failed")?;
+            match backend_get(name) {
+                Some(v) if v == value.trim_end_matches(['\r', '\n']) => Ok(()),
+                _ => Err(format!("the macOS keychain did not take {name}")),
+            }
+        }
+        Backend::SecretTool => run(
+            Command::new("secret-tool").args([
+                "store",
+                "--label",
+                &format!("azlin ctl: {name}"),
+                "service",
+                SERVICE,
+                "key",
+                name,
+            ]),
+            Some(value),
         )
         .map(|_| ())
-        .ok_or("powershell failed".into()),
+        .ok_or("secret-tool failed".into()),
+        Backend::Windows => {
+            if value.contains(['\r', '\n']) {
+                return Err(format!("{name}: a value of more than one line"));
+            }
+            let script = windows_add_script(name);
+            let args = ["-NoProfile", "-Command", script.as_str()];
+            run(
+                Command::new("powershell").args(args),
+                Some(&format!("{value}\n")),
+            )
+            .map(|_| ())
+            .ok_or("powershell failed".into())
+        }
         Backend::File => file::set(name, value),
     }
+}
+
+/// The `security -i` command that stores `value` as `name`: the value hex-encoded (`-X`), so it
+/// needs no quoting and appears nowhere in clear; a name is a plain path (letters, digits, `/`,
+/// `-`, `_`, `.`), so it cannot end the command.
+pub fn macos_add_command(name: &str, value: &str) -> Result<String, String> {
+    let plain = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'));
+    if !plain {
+        return Err(format!(
+            "keychain name {name:?}: only letters, digits and / - _ ."
+        ));
+    }
+    Ok(format!(
+        "add-generic-password -U -a {SERVICE} -s {name} -X {}\n",
+        azlin_proto::hex(value.as_bytes())
+    ))
+}
+
+/// The PowerShell script that stores the line on its stdin as `name` in the Credential Manager.
+pub fn windows_add_script(name: &str) -> String {
+    format!(
+        "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$p=[Console]::In.ReadLine();$v=New-Object Windows.Security.Credentials.PasswordVault;$v.Add((New-Object Windows.Security.Credentials.PasswordCredential('{SERVICE}','{}',$p)))",
+        name.replace('\'', "''")
+    )
 }
 
 /// Removes `name`; nothing happens when it is not there.
@@ -160,13 +219,14 @@ mod file {
         std::env::var("AZLIN_KEYCHAIN_PASSPHRASE").map_err(|_| "no OS keychain available: set AZLIN_KEYCHAIN_PASSPHRASE to use the encrypted file instead".to_string())
     }
 
-    fn key(pass: &str, salt: &[u8]) -> [u8; 32] {
+    fn key(pass: &str, salt: &[u8]) -> Result<[u8; 32], String> {
         let mut out = [0u8; 32];
-        let params = argon2::Params::new(64 * 1024, 3, 1, Some(32)).expect("params");
+        let params = argon2::Params::new(64 * 1024, 3, 1, Some(32))
+            .map_err(|e| format!("argon2 parameters: {e}"))?;
         argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
             .hash_password_into(pass.as_bytes(), salt, &mut out)
-            .expect("argon2");
-        out
+            .map_err(|e| format!("argon2: {e}"))?;
+        Ok(out)
     }
 
     fn load() -> Result<(Vec<u8>, BTreeMap<String, String>), String> {
@@ -180,7 +240,7 @@ mod file {
         }
         let (salt, rest) = raw.split_at(16);
         let (nonce, ct) = rest.split_at(24);
-        let cipher = XSalsa20Poly1305::new((&key(&passphrase()?, salt)).into());
+        let cipher = XSalsa20Poly1305::new((&key(&passphrase()?, salt)?).into());
         let pt = cipher
             .decrypt(nonce.into(), ct)
             .map_err(|_| "wrong passphrase for the keychain file".to_string())?;
@@ -191,7 +251,7 @@ mod file {
     }
 
     fn save(salt: &[u8], map: &BTreeMap<String, String>) -> Result<(), String> {
-        let cipher = XSalsa20Poly1305::new((&key(&passphrase()?, salt)).into());
+        let cipher = XSalsa20Poly1305::new((&key(&passphrase()?, salt)?).into());
         let nonce = azlin_proto::random_vec(24);
         let ct = cipher
             .encrypt(
@@ -204,17 +264,8 @@ mod file {
         let mut out = salt.to_vec();
         out.extend_from_slice(&nonce);
         out.extend_from_slice(&ct);
-        let p = super::file_path();
-        if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&p, out).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        // the only copy of every secret: 0600 from its first byte, replaced whole (M4)
+        super::super::config::write_private(&super::file_path(), &out).map_err(|e| format!("{e:#}"))
     }
 
     pub fn get(name: &str) -> Option<String> {

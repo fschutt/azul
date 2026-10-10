@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
-use super::out::{self, Action};
+use super::out::{self, Action, Progress};
 use super::secrets;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +123,9 @@ pub struct Api {
     pub cfg: CtlConfig,
     pub env: String,
     pub calls: Mutex<Vec<Call>>,
+    /// The changes (every call but a GET) a provider accepted, in order: what a run that stops
+    /// halfway has done ([`Api::halfway`]).
+    pub applied: Mutex<Vec<String>>,
 }
 
 /// Where a dry run's GET calls go: the stand-in server when one is named, else the live API outside
@@ -155,6 +158,7 @@ impl Api {
             cfg,
             env,
             calls: Mutex::new(Vec::new()),
+            applied: Mutex::new(Vec::new()),
         }
     }
 
@@ -219,12 +223,47 @@ impl Api {
         path: &str,
         body: Option<Value>,
     ) -> anyhow::Result<Value> {
-        self.calls.lock().expect("lock").push(Call {
-            provider: p,
-            method: method.into(),
-            path: path.into(),
-            body: body.clone(),
-        });
+        let described = describe(p, method, path, body.as_ref());
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push(Call {
+                provider: p,
+                method: method.into(),
+                path: path.into(),
+                body: body.clone(),
+            });
+        }
+        let r = self.dispatch(p, method, path, body).await;
+        if r.is_ok() && method != "GET" && !matches!(self.transport, Transport::DryRun) {
+            if let Ok(mut applied) = self.applied.lock() {
+                applied.push(described);
+            }
+        }
+        r
+    }
+
+    /// The changes the providers accepted so far.
+    pub fn applied(&self) -> Vec<String> {
+        self.applied.lock().map(|a| a.clone()).unwrap_or_default()
+    }
+
+    /// `e` as the error of a run that stopped after the changes in [`Api::applied`] (the bare
+    /// error when none was made); `next` finishes it (a sync run again picks up where it was).
+    pub fn halfway(&self, e: anyhow::Error, next: &str) -> anyhow::Error {
+        let mut p = Progress::new();
+        for change in self.applied() {
+            p.did(change);
+        }
+        p.next(next);
+        p.fail(e)
+    }
+
+    async fn dispatch(
+        &self,
+        p: Provider,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> anyhow::Result<Value> {
         match &self.transport {
             Transport::DryRun => {
                 if method == "GET" {
@@ -249,7 +288,9 @@ impl Api {
         }
     }
 
-    /// One call over the live API or the stand-in server.
+    /// One call over the live API or the stand-in server. GET / PUT / DELETE are tried three
+    /// times on a dropped connection, a 429 or a 5xx ([`retryable`], [`retry_wait`]); a POST
+    /// once (an order or a create may have been done).
     async fn send(
         &self,
         transport: &Transport,
@@ -258,51 +299,125 @@ impl Api {
         path: &str,
         body: Option<Value>,
     ) -> anyhow::Result<Value> {
-        match transport {
-            Transport::Live { http } | Transport::Mock { http, .. } => {
-                let mock = match transport {
-                    Transport::Mock { base, .. } => Some(base.as_str()),
-                    _ => None,
-                };
-                // A stand-in server gets the environment's credentials when it has them.
-                let (basic, bearer) = match mock {
-                    Some(_) => self.auth(p).unwrap_or((None, None)),
-                    None => self.auth(p)?,
-                };
-                let url = call_url(p, mock, path);
-                let mut req = http.request(reqwest::Method::from_bytes(method.as_bytes())?, &url);
-                if let Some((u, pw)) = basic {
-                    req = req.basic_auth(u, Some(pw));
-                }
-                if let Some(t) = bearer {
-                    if p == Provider::HetznerDns {
-                        req = req.header("Auth-API-Token", t);
-                    } else {
-                        req = req.bearer_auth(t);
-                    }
-                }
-                if let Some(b) = body {
-                    req = if p == Provider::Robot {
-                        req.form(&flatten_form(&b))
-                    } else {
-                        req.json(&b)
-                    };
-                }
-                let r = req.send().await?;
-                let st = r.status();
-                let v: Value = r.json().await.unwrap_or(Value::Null);
-                if matches!(st.as_u16(), 401 | 403) {
-                    return Err(out::err(out::DENIED, format!("{method} {path}: {st} {v}")));
-                }
-                anyhow::ensure!(st.is_success(), "{method} {path}: {st} {v}");
-                Ok(v)
-            }
+        let (http, mock) = match transport {
+            Transport::Live { http } => (http, None),
+            Transport::Mock { base, http } => (http, Some(base.as_str())),
             _ => anyhow::bail!("{method} {path}: not a sending transport"),
+        };
+        // A stand-in server gets the environment's credentials when it has them.
+        let (basic, bearer) = match mock {
+            Some(_) => self.auth(p).unwrap_or((None, None)),
+            None => self.auth(p)?,
+        };
+        let url = call_url(p, mock, path);
+        let verb = reqwest::Method::from_bytes(method.as_bytes())?;
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            let mut req = http.request(verb.clone(), &url);
+            if let Some((u, pw)) = &basic {
+                req = req.basic_auth(u, Some(pw));
+            }
+            if let Some(t) = &bearer {
+                if p == Provider::HetznerDns {
+                    req = req.header("Auth-API-Token", t);
+                } else {
+                    req = req.bearer_auth(t);
+                }
+            }
+            if let Some(b) = &body {
+                req = if p == Provider::Robot {
+                    req.form(&flatten_form(b))
+                } else {
+                    req.json(b)
+                };
+            }
+            let r = match req.send().await {
+                Ok(r) => r,
+                Err(e) if retryable(method, None) && attempt < RETRY_TRIES => {
+                    say!("{method} {path}: {e}; trying again");
+                    tokio::time::sleep(retry_wait(attempt, None)).await;
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let st = r.status();
+            let retry_after = r
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .map(String::from);
+            let v = body_value(&r.bytes().await?);
+            if matches!(st.as_u16(), 401 | 403) {
+                return Err(out::err(out::DENIED, format!("{method} {path}: {st} {v}")));
+            }
+            if st.is_success() {
+                return Ok(v);
+            }
+            if retryable(method, Some(st.as_u16())) && attempt < RETRY_TRIES {
+                say!("{method} {path}: {st}; trying again");
+                tokio::time::sleep(retry_wait(attempt, retry_after.as_deref())).await;
+                continue;
+            }
+            anyhow::bail!("{method} {path}: {st} {v}");
         }
     }
 
     pub fn calls(&self) -> Vec<Call> {
-        self.calls.lock().expect("lock").clone()
+        self.calls.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+}
+
+/// How many tries a retryable provider call gets.
+const RETRY_TRIES: u32 = 3;
+
+/// Whether a provider call that failed (`status`: its answer; `None`: no answer) is tried again:
+/// only an idempotent one (GET, PUT, DELETE, HEAD), and only when the failure may pass (no
+/// answer, 429, 5xx).
+pub fn retryable(method: &str, status: Option<u16>) -> bool {
+    let idempotent = matches!(method, "GET" | "PUT" | "DELETE" | "HEAD");
+    idempotent && status.is_none_or(|s| s == 429 || (500..=599).contains(&s))
+}
+
+/// The wait before retry `attempt` (1 = the first retry): the provider's `Retry-After` seconds
+/// (at most 30), else 1 s doubling ([`azlin_proto::retry::Backoff`]).
+pub fn retry_wait(attempt: u32, retry_after: Option<&str>) -> std::time::Duration {
+    use std::time::Duration;
+    const MAX: Duration = Duration::from_secs(30);
+    if let Some(secs) = retry_after.and_then(|r| r.trim().parse::<u64>().ok()) {
+        return Duration::from_secs(secs).min(MAX);
+    }
+    let b = azlin_proto::retry::Backoff::doubling(Duration::from_secs(1), MAX, u32::MAX);
+    b.after_failures(attempt.saturating_sub(1))
+}
+
+/// A provider's answer body: nothing is `null`, JSON is the value, anything else its text (never
+/// dropped: an error names it).
+pub fn body_value(bytes: &[u8]) -> Value {
+    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        return Value::Null;
+    }
+    serde_json::from_slice(bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(bytes).into_owned()))
+}
+
+/// Under `--json` nobody answers: a provider sync that asks midway (before each delete) runs only
+/// as a plan or with `--yes`.
+pub fn needs_plan_or_yes(json: bool, dry_run: bool, yes: bool) -> bool {
+    json && !dry_run && !yes
+}
+
+/// A change as the record of a stopped run lists it: `POST cloudflare /zones/z/dns_records (A
+/// n5.s3.example 203.0.113.5)`.
+fn describe(p: Provider, method: &str, path: &str, body: Option<&Value>) -> String {
+    let fields: Vec<String> = ["type", "name", "content", "value"]
+        .iter()
+        .filter_map(|k| body.and_then(|b| b[*k].as_str()).map(String::from))
+        .collect();
+    if fields.is_empty() {
+        format!("{method} {} {path}", p.dir())
+    } else {
+        format!("{method} {} {path} ({})", p.dir(), fields.join(" "))
     }
 }
 
@@ -576,8 +691,11 @@ pub async fn block_order_tx(
         )?,
         "cancelled"
     );
+    // every placed order is kept: a stop names them and the order for the rest (an order is a
+    // POST, never retried; a timeout does not say whether Robot placed it)
+    let mut p = Progress::new();
     let mut out = Vec::new();
-    for _ in 0..count {
+    for i in 1..=count {
         let mut body = json!({"product_id": product["id"], "location": location, "dist": "Rescue system", "lang": "en"});
         if let Some(k) = ssh_key {
             body["authorized_key"] = json!([k]);
@@ -585,23 +703,72 @@ pub async fn block_order_tx(
         if !addons.is_empty() {
             body["addon"] = json!(addons);
         }
-        let r = api
+        let r = match api
             .call(
                 Provider::Robot,
                 "POST",
                 "/order/server/transaction",
                 Some(body),
             )
-            .await?;
-        let id = r["transaction"]["id"].as_str().unwrap_or("?").to_string();
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                p.next(order_rest_command(
+                    server_type,
+                    locations,
+                    count - i + 1,
+                    uplink_10g,
+                ));
+                return Err(p.fail(order_failed(i, count, e)));
+            }
+        };
+        let Some(id) = r["transaction"]["id"].as_str().map(String::from) else {
+            p.next(order_rest_command(
+                server_type,
+                locations,
+                count - i,
+                uplink_10g,
+            ));
+            let e = anyhow::anyhow!("Robot answered without a transaction id: {r}");
+            return Err(p.fail(order_failed(i, count, e)));
+        };
         let status = r["transaction"]["status"]
             .as_str()
             .unwrap_or("?")
             .to_string();
         say!("transaction {id}: {status}");
+        p.did(format!(
+            "ordered server {i} of {count}: transaction {id} ({status})"
+        ));
         out.push((id, status));
     }
     Ok(out)
+}
+
+/// The order for the servers a stopped `block order` did not place.
+pub fn order_rest_command(
+    server_type: &str,
+    locations: &[String],
+    left: u32,
+    uplink_10g: bool,
+) -> String {
+    let mut c = format!("azctl block order --type {server_type} --count {left}");
+    if !locations.is_empty() {
+        c.push_str(&format!(" --locations {}", locations.join(",")));
+    }
+    if uplink_10g {
+        c.push_str(" --uplink-10g");
+    }
+    c
+}
+
+/// The error of order `i` of `count`: it may have been placed (a timeout does not say), so the
+/// transactions are looked at before anything is ordered again.
+pub fn order_failed(i: u32, count: u32, e: anyhow::Error) -> anyhow::Error {
+    e.context(format!(
+        "order {i} of {count} failed and may have been placed: look at the transactions (`azctl hetzner status`) before ordering again"
+    ))
 }
 
 pub async fn transaction_wait(api: &Api, ids: &[String]) -> anyhow::Result<Vec<Value>> {

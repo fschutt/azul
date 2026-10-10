@@ -31,10 +31,7 @@ pub fn install_crypto_provider() {
 }
 
 fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    azlin_proto::time::unix_now()
 }
 
 /// What `POST /v1/drives` answers: everything AzDrive stores (`drives.json`, the keyring, the node list).

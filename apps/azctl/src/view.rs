@@ -402,6 +402,7 @@ fn overview(s: &AzCtl, app: &RefAny) -> Dom {
     for b in &st.blocks {
         col.add_child(block_card(s, app, b));
     }
+    crate::cover::placement(&mut col, s, app);
     col
 }
 
@@ -514,6 +515,7 @@ fn connections(s: &AzCtl, app: &RefAny) -> Dom {
             ("Note", or_dash(c.lb.note.as_deref())),
         ]),
     ));
+    crate::cover::pool(&mut col, s, app);
     col
 }
 
@@ -636,6 +638,8 @@ fn capacity(s: &AzCtl, app: &RefAny) -> Dom {
         _ => hz.add_child(pending(s, "hetzner", "Hetzner view")),
     }
     col.add_child(card("Hetzner's servers next to ours", hz));
+    crate::cover::cold(&mut col, s, app);
+    crate::cover::buckets(&mut col, s, app);
     col
 }
 
@@ -953,6 +957,8 @@ fn logs(s: &AzCtl, app: &RefAny) -> Dom {
     } else if s.slots.contains_key("trace") {
         col.add_child(tr);
     }
+    crate::cover::audit(&mut col, s, app);
+    crate::cover::node_log(&mut col, s, app);
     col
 }
 
@@ -1130,6 +1136,7 @@ fn node_disks(col: &mut Dom, d: &DiskStatusDoc, app: &RefAny) {
 
 fn network(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
+    crate::cover::failover(&mut col, s, app);
     let f = &s.forms;
     let net_running = s.fetching("net");
     col.add_child(card(
@@ -1508,6 +1515,8 @@ fn keys(s: &AzCtl, app: &RefAny) -> Dom {
         }
     }
     col.add_child(card("Secrets repo (age-encrypted, per environment)", repo));
+    crate::cover::certs(&mut col, s, app);
+    crate::cover::node_tokens(&mut col, s, app);
     col
 }
 
@@ -1853,7 +1862,12 @@ fn customers(s: &AzCtl, app: &RefAny) -> Dom {
         2 => link_blocks(&mut col, s, app),
         3 => payments(&mut col, s, app),
         4 => authority(&mut col, s, app),
-        5 => cash(&mut col, s, app),
+        5 => {
+            crate::cover::cash_waiting(&mut col, s, app);
+            cash(&mut col, s, app);
+        }
+        6 => crate::cover::vouchers(&mut col, s, app),
+        7 => crate::cover::bans(&mut col, s, app),
         _ => reports(&mut col, s, app),
     }
     col
@@ -2159,6 +2173,7 @@ fn incident_tables(col: &mut Dom, app: &RefAny, i: &IncidentListDoc) {
 }
 
 fn drive_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &IncidentDriveDoc) {
+    crate::cover::drive_claims(col, d);
     let x = &d.drive;
     col.add_child(facts(vec![
         (
@@ -3617,5 +3632,6 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
             ],
         ),
     ));
+    crate::cover::knobs(&mut col, s, app);
     col
 }

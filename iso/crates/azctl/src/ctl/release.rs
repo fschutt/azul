@@ -388,7 +388,7 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
         say!("[dry-run] {} release rows", stmts.len());
     } else {
         ctl.client.execute_many(&stmts).await?;
-        ctl.rollout_log(
+        ctl.log_done(
             "ctl",
             "release-publish",
             Some(&format!(
@@ -398,7 +398,7 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
                 if o.offline { ", offline" } else { "" }
             )),
         )
-        .await?;
+        .await;
     }
     say!(
         "published {}: {uploaded} uploads, {} release rows under {base}",
@@ -566,13 +566,13 @@ pub const HALT_KEY: &str = "rollout_halt";
 /// `desired_release` changes; `rollout start` refuses to run while it is set.
 pub async fn halt(ctl: &Ctl, reason: &str) -> anyhow::Result<()> {
     ctl.node_config_set(HALT_KEY, "1").await?;
-    ctl.rollout_log("ctl", "rollout-halt", Some(reason)).await?;
+    ctl.log_done("ctl", "rollout-halt", Some(reason)).await;
     Ok(())
 }
 
 pub async fn resume(ctl: &Ctl) -> anyhow::Result<()> {
     ctl.node_config_set(HALT_KEY, "0").await?;
-    ctl.rollout_log("ctl", "rollout-resume", None).await?;
+    ctl.log_done("ctl", "rollout-resume", None).await;
     Ok(())
 }
 
@@ -926,7 +926,7 @@ pub async fn rollback(
         say!("{}: desired_release -> {version}", n.name);
         set.push(json!({"block": block_of(n), "node": n.name}));
     }
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         "rollback",
         Some(&format!(
@@ -938,7 +938,7 @@ pub async fn rollback(
                 .join(",")
         )),
     )
-    .await?;
+    .await;
     a.finish(json!({ "set": set }));
     Ok(a)
 }
@@ -1177,12 +1177,12 @@ pub async fn rollout(
         let wanted = Some(version.to_string());
         ctl.node_change(step.node_id, |row| row.desired_release = wanted.clone())
             .await?;
-        ctl.rollout_log(
+        ctl.log_done(
             "ctl",
             "rollout",
             Some(&format!("{} {}: {running} -> {version}", b.name, step.node)),
         )
-        .await?;
+        .await;
         say!(
             "{}/{}: desired_release set to {version}; the node verifies, drains and kexecs",
             b.name,
@@ -1214,7 +1214,7 @@ pub async fn rollout(
         let healthy = reached
             && wait_for_node(ctl, step.node_id, &step.node, version, wait_secs, soak_secs).await?;
         if !healthy {
-            ctl.rollout_log(
+            ctl.log_done(
                 "ctl",
                 "rollout-stopped",
                 Some(&format!(
@@ -1222,12 +1222,11 @@ pub async fn rollout(
                     b.name, step.node
                 )),
             )
-            .await?;
+            .await;
             anyhow::bail!("rollout stopped at {}/{}", b.name, step.node);
         }
     }
-    ctl.rollout_log("ctl", "rollout-done", Some(version))
-        .await?;
+    ctl.log_done("ctl", "rollout-done", Some(version)).await;
     say!("rollout of {version} complete");
     a.finish(json!({ "set": set, "complete": true }));
     Ok(a)

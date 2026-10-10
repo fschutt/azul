@@ -17,9 +17,16 @@ renaming or removing one, or changing its type, bumps the contract.
 - **Errors** are a document too, with a nonzero exit:
   `{"contract":1,"command":"status","env":"dev","at":1759900000,"error":{"kind":"unreachable","message":"..."}}`.
   Exit 2 for `usage` errors, 1 for every other kind.
+- **A run that stops halfway** says what it changed: its error carries `completed` (the steps
+  done, in order) and `next` (the command that finishes it from there), both absent when nothing
+  changed. The kind is still the cause's:
+  `{"error":{"kind":"unreachable","message":"stopped halfway; ...","completed":["registered node n5 ..."],"next":"azctl node provision ..."}}`.
 - **Findings are not errors.** A command that ran and found problems (`verify`, `selftest`,
   `overflow drill`, `speed` with a failed target) prints its normal document and exits 1. Only a
   document with a top-level `error` means the command itself failed.
+- **Secrets from stdin.** `secrets set <path> -`, `block remote-set --secret-key -`, `overflow up
+  --secret-key -` and `node add --token -` read the secret from stdin for a person; under `--json`
+  a `-` is a `usage` error (see the next rule).
 - **No prompts.** Under `--json` azctl never reads stdin: a command that would ask
   ("costs money", "wipes its disks", the LIVE guard) fails with kind `needs_confirmation` unless
   `--yes` is given. `--dry-run` never asks.
@@ -35,7 +42,7 @@ renaming or removing one, or changing its type, bumps the contract.
   for a person (`secrets get`, `release keygen`, `jwt`) refuse `--json` (kind `refused`). azctl
   reads secrets from the keychain and the secrets repo as it always does.
 - **Every command answers with a document under `--json`.** A command without a document of its
-  own prints `{"exit": <code>}` in the envelope (`test ...`, `build ...`, `node move`,
+  own prints `{"exit": <code>}` in the envelope (`test ...`, `build ...`,
   `bucket move`, `site drain`, `release prepare | publish`, `secrets init | edit | push`); one whose
   text has no structure prints `{"text": "..."}` (`site status`); the small mutating commands
   (`config set`, `bucket create | set | delete`, `key revoke`, `node add`, `node-config`, ...) answer
@@ -144,6 +151,8 @@ Cloudflare's DNS-only balancer keeps none).
 - `lb.source`: `dev-lb` | `cloudflare` | `none`; `connections`, `backends` and `healthy` are null
   when the source keeps no count (`note` says why).
 - `s3_connections`: the sum over the reachable nodes (null when none reported one).
+- `pool`: `[{"tier","slots","oldest_at"}]`: the drive pool's ready drives per tier (D37); a tier at
+  0 takes no paid signup until the token server's upkeep makes more.
 
 ### `capacity`
 
@@ -162,6 +171,8 @@ Cloudflare's DNS-only balancer keeps none).
 - `level`: `ok` | `warn` (40 %) | `order` (50 %) | `stop_placing` (85 %); `flag` is the text's words.
 - `suggestions`: what to do, each with the azctl arguments that do it (the GUI runs them with
   `--dry-run` first): `block order` at `order`, `overflow up` at `stop_placing`.
+- `cold` (absent when nothing was archived): `[{"block","bundles","bytes","pending",
+  "last_upload_at"}]`, the cold archive per block (D58); `pending` bundles wait for their upload.
 
 ### `logs [--since 24h] [--node <n>] [--level warn|error] [--raw]`
 
@@ -190,6 +201,10 @@ them:
 
 An event line carries the fields of `events[]`, except that the event's own time is `event_at` (the
 envelope's `at` is when the line was printed).
+
+A read that fails does not end the follow (nor `watch --interval`, nor `verify --loop`): a
+`{"type":"gap","message":"...","retry_in_secs":4}` line says so, and the next read waits 2 s
+doubling up to a minute; 30 failures in a row end the stream with an error document.
 
 ### `report` (the daily report)
 
@@ -385,6 +400,10 @@ device token), and the opt-in client error counts.
 
 - `ban_reason`, `ban_until`: a ban (CONTRACT ban v1, `drives ban`); the log names `ban`,
   `ban_locked`, `unban`, `objects_deleted` with the operator (`ctl:<login>`).
+- `claims`: a paid drive's pick-ups `{"used","max","until"}` (CASHBAN17), null without a claim
+  ticket; never the ticket's hash.
+- `recovery_keys`: `{"count","legacy":bool,"newest_created_at"}`: how many keys can lock the drive
+  down, whether the key from before (`drives.recovery_pubkey`) counts; never a key.
 
 ### `link list`
 
@@ -476,6 +495,9 @@ The age and presence of everything azctl can rotate or must renew - never a valu
 - `issuer_keys`: the tiers and years Turso holds public issuer keys for; `issuer_year_complete` says
   whether every tier has one for the current UTC year.
 - `repo` / `repo_files`: the secrets repo (null and `repo_error` when none is configured, as in dev).
+- `node_tokens`: `[{"node","in_use_until","next_until","days_left"}]`: when each node's Turso token
+  ends (its heartbeat's `token_until`) and the renewal sealed for it (`node_tokens`); `days_left`
+  of the one in use.
 
 ### `secrets list`
 
@@ -510,6 +532,37 @@ Fails with `not_configured` when there is no secrets repo.
 ```json
 {"contract":1,"command":"trial report","env":"dev","at":1759900000,"ready":false,
  "items":[{"ok":false,"what":"0 lost acknowledged writes and 0 wrong bytes (D49: verify, chaos, differential)","evidence":"0 verify runs ..."}]}
+```
+
+### `audit [--days 30] [--action <prefix>]`
+
+The operator's actions (`rollout_log`), newest first:
+
+```json
+{"contract":1,"command":"audit","env":"dev","at":1759900000,"days":30,"action":null,
+ "entries":[{"at":1759899000,"actor":"ctl","action":"lb-sync","detail":"1 creates, 0 updates, 0 deletes"}],
+ "truncated":false}
+```
+
+`truncated`: more than 1000 entries fall in the window (the newest 1000 are listed).
+
+### `drives bans`
+
+```json
+{"contract":1,"command":"drives bans","env":"dev","at":1759900000,
+ "bans":[{"drive":"d_x","bucket":"d-x","reason":"spam","ban_until":1760000000,"locked":false,
+   "hours_left":28,"bucket_ban_until":1760000000}]}
+```
+
+`locked`: the grace is over; `hours_left` is null then.
+
+### `payments cash list`
+
+```json
+{"contract":1,"command":"payments cash list","env":"dev","at":1759900000,
+ "waiting":[{"checkout_id":"ck_...","tier":"1TB","months":12,"amount_cents":1188,
+   "created_at":1759800000,"expires_at":1764984000,"status":"awaiting_cash"}],
+ "expired":[],"waiting_cents":1188}
 ```
 
 ### `voucher list`
@@ -717,6 +770,22 @@ node's log, then `sqld`, `lb`, `token` and `proxy` (with `--node` only that node
 
 A failed drill is a finding (exit 1).
 
+### `node-config` (no arguments)
+
+```json
+{"contract":1,"command":"node-config","env":"dev","at":1759900000,
+ "knobs":[{"key":"delete_rate_per_10s","value":"2000","sealed_bytes":null,"version":1759800000,"signed":true},
+   {"key":"remote_s3:4:secret_sealed","value":null,"sealed_bytes":64,"version":1759800001,"signed":true}]}
+```
+
+A key holding `secret` or `sealed` shows only its size. `signed` false: the nodes refuse the row.
+
+### `cert status`
+
+`{"domain","names","blocks":[{"block","not_before","not_after","days_left","due"}],"failover":{...}
+(D36, when configured),"schedule":{"installed":bool,"file":path} (the daily renewal job of this
+computer, `cert schedule`; null without a HOME)}`.
+
 ### `site list` / `site create` / `site set` / `site prefer`
 
 `{"sites": [<site>]}` (or `{"site": <site>}`), a site being `{"name","provider","location","target",
@@ -834,7 +903,9 @@ Each answers with the action document; `details` and `result` per command:
 | command | details | result |
 |---|---|---|
 | `block order --type sx65-2 --count 3 [--locations fsn1] [--uplink-10g]` | `{"server_type","count","locations":[..],"uplink_10g","products":[{"id","name","price_monthly_net","price_setup_net","locations":[..]}],"chosen":{"id","name","location","price_monthly_net"} or null,"total_monthly_net":string or null}` | `{"transactions":[{"id","status"}]}` |
-| `node provision <server> --block b --slot s [--cloud cx32 --location fsn1] [--ip ..] [--site ..] [--target ..]` | `{"block","slot","name","hostname","server":{"provider":"hetzner-robot"/"hetzner-cloud","id"/"name","type","location","ip"},"site","target","image_url","data_disks":[..],"slot_taken_by":string or null}` | `{"node_id","node_toml":path,"healthy":bool}` |
+| `node provision <server> --block b --slot s [--cloud cx32 --location fsn1] [--ip ..] [--site ..] [--target ..]` | `{"block","slot","name","hostname","server":{"provider":"hetzner-robot"/"hetzner-cloud","id"/"name","type","location","ip"},"site","target","image_url","data_disks":[..],"slot_taken_by":string or null,"refuses":[string]}` (`refuses`: what makes the run refuse, empty when it can go) | `{"node_id","node_toml":path,"healthy":bool}` |
+| `node move <node> <new-server> --boot-disk .. [--cloud cx32] [--ip ..] [--keep-data] [--cancel-old]` | `{"node","block","slot","new_server","cloud","location","target","site","boot_disk":{"device","data_partition"},"keep_data","node_toml":path or null,"cancel_old"}`; no node.toml on this computer: a warning, the run refuses; a stop before the nodes row changes undrains the node again | `{"node","ip","healthy":true,"old_server_cancelled":bool}` |
+| `node replace <old> <new-server> --boot-disk .. [--cancel-old]` | `{"old","block","slot","new_server","cancel_old","provision":{the provision plan's details, the old slot counted free}}`; the first step removes the old node (one transaction); a refusing provision plan refuses before anything changes | `{"removed","node","provision":{the provision result},"old_server_cancelled":bool}` |
 | `overflow up --endpoint .. --bucket .. [--access-key ..] [--name b-overflow] [--layout 2+1] [--server-type cx32] [--location fsn1]` | `{"name","layout","endpoint","bucket","access_key","secret_source","block_endpoint","servers":{"count","type","location","provider"}}` | `{"block_id","nodes":[name]}` |
 | `rollout start <version> [--block b] [--no-wait]` | `{"version","blocks":[..],"order":[{"block","node","from","to"}]}` | `{"set":[{"block","node"}],"complete":bool}`; every row the nodes act on is signed first, and each upgraded node not anchored to the keychain's generation is anchored (a failure is a warning; AZLINSEC17) |
 | `rollout halt [--reason ..]` | `{"reason"}` | `{"halted":true}` |

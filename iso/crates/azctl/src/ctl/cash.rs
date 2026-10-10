@@ -254,6 +254,86 @@ fn token_url(cfg: &CtlConfig, env: &str) -> Option<String> {
         .filter(|u| !u.is_empty())
 }
 
+/// The cash checkouts still waiting for their money (the expired ones among them by
+/// [`status_now`]), the oldest first.
+pub const CASH_LIST_SQL: &str = "select id, status, method, tier, months, amount_cents, created_at, vat_country from checkouts where method = 'cash' and status = 'awaiting_cash' order by created_at limit 500";
+
+/// `payments cash list`: what may still arrive by post, and what expired waiting.
+#[derive(Debug, Clone, Serialize)]
+pub struct CashListDoc {
+    pub waiting: Vec<CashWaiting>,
+    pub expired: Vec<CashWaiting>,
+    /// The sum of the waiting ones' prices.
+    pub waiting_cents: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CashWaiting {
+    pub checkout_id: String,
+    pub tier: String,
+    pub months: i64,
+    pub amount_cents: i64,
+    pub created_at: i64,
+    pub expires_at: i64,
+    /// `awaiting_cash` or `expired`.
+    pub status: String,
+}
+
+/// The list of `facts` (cash checkouts awaiting their money) at `now`.
+pub fn cash_list(facts: Vec<CheckoutFacts>, now: i64) -> CashListDoc {
+    let mut doc = CashListDoc {
+        waiting: Vec::new(),
+        expired: Vec::new(),
+        waiting_cents: 0,
+    };
+    for f in facts {
+        let status = status_now(&f, now);
+        let row = CashWaiting {
+            expires_at: f.created_at.saturating_add(tcash::EXPIRES_SECS),
+            checkout_id: f.id,
+            tier: f.tier,
+            months: f.months,
+            amount_cents: f.amount_cents,
+            created_at: f.created_at,
+            status: status.clone(),
+        };
+        if status == tcash::EXPIRED {
+            doc.expired.push(row);
+        } else {
+            doc.waiting_cents = doc.waiting_cents.saturating_add(row.amount_cents);
+            doc.waiting.push(row);
+        }
+    }
+    doc
+}
+
+/// `azctl payments cash list`.
+pub async fn list(ctl: &Ctl) -> anyhow::Result<CashListDoc> {
+    let rows = ctl.client.query(CASH_LIST_SQL, vec![]).await?;
+    Ok(cash_list(rows.iter().map(facts_of).collect(), now()))
+}
+
+pub fn list_text(d: &CashListDoc) -> String {
+    let mut out = format!(
+        "{} cash checkout(s) waiting ({}), {} expired\n",
+        d.waiting.len(),
+        euros(d.waiting_cents),
+        d.expired.len()
+    );
+    for w in d.waiting.iter().chain(d.expired.iter()) {
+        out.push_str(&format!(
+            "  {}  {} x {} months  {}  made {}  {}\n",
+            w.checkout_id,
+            w.tier,
+            w.months,
+            euros(w.amount_cents),
+            azlin_proto::time::ymd(w.created_at),
+            w.status
+        ));
+    }
+    out
+}
+
 const FACTS_SQL: &str = "select id, status, method, tier, months, amount_cents, created_at, vat_country from checkouts where id = ?";
 
 fn facts_of(r: Row<'_>) -> CheckoutFacts {
@@ -380,8 +460,8 @@ pub async fn activate(
     }
     let after = facts(ctl, &id).await?.map(|f| status_now(&f, now()));
     let detail = format!("{id} {}", euros(received));
-    ctl.rollout_log("ctl", "payments-cash-activate", Some(&detail))
-        .await?;
+    ctl.log_done("ctl", "payments-cash-activate", Some(&detail))
+        .await;
     if after.as_deref() != Some("approved") {
         let now_is = after.clone().unwrap_or_else(|| "gone".into());
         a.warnings.push(format!(
@@ -458,11 +538,9 @@ pub async fn reject(
         return Err(out::err(out::REFUSED, why));
     }
     let day = azlin_proto::time::day_start(now());
-    let event = "insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?, ?, ?, 0, ?)";
-    let row = args![day, id.clone(), tcash::REJECTED_EVENT, reason.clone()];
-    ctl.client.execute(event, row).await?;
-    ctl.rollout_log("ctl", "payments-cash-reject", Some(&id))
-        .await?;
+    let event = azlin_proto::stmts::payment_without_money(day, &id, tcash::REJECTED_EVENT, &reason);
+    ctl.client.execute_many(&[event]).await?;
+    ctl.log_done("ctl", "payments-cash-reject", Some(&id)).await;
     a.finish(json!({ "status": tcash::REJECTED }));
     Ok(a)
 }

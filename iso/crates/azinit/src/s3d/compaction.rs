@@ -24,7 +24,7 @@ use azlin_proto::args;
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{Row, Stmt};
 use azlin_proto::s3req::S3Client;
-use azlin_proto::time::ymd;
+use azlin_proto::time::{day_start, ymd};
 use serde::Serialize;
 
 use super::Node;
@@ -46,10 +46,6 @@ pub struct Outcome {
     pub disks_daily: u64,
     pub deleted_rows: u64,
     pub skipped: Vec<String>,
-}
-
-fn day_start(t: i64) -> i64 {
-    t - t.rem_euclid(DAY)
 }
 
 fn ids_list(ids: &[i64]) -> String {

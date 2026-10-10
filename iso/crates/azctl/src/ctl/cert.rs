@@ -18,7 +18,7 @@ use super::acme;
 use super::config::{secret_name, CtlConfig};
 use super::control::Ctl;
 use super::keychain;
-use super::out::{self, Action};
+use super::out::{self, Action, Progress};
 use super::providers::Api;
 use super::secrets;
 use azinit::util::now;
@@ -29,12 +29,62 @@ pub fn cert_names(domain: &str) -> Vec<String> {
     vec![format!("*.{domain}"), domain.to_string()]
 }
 
-const INSERT: &str =
-    "insert or replace into tls_certs(block_id, cert_pem, key_sealed, not_after) values(?,?,?,?)";
+/// What signs certificate rows (RCONTROL17 RC25): the keychain's token-master generation, the
+/// time, and the version every row has now (`(block id, domain)`, "" for `tls_certs`), so a row
+/// is written at `max(now, stored + 1)` and a node refuses an older one put back.
+#[derive(Debug, Clone)]
+pub struct CertSigner {
+    pub master: azlin_proto::master::MasterKey,
+    pub now: i64,
+    pub versions: std::collections::BTreeMap<(i64, String), i64>,
+}
+
+impl CertSigner {
+    /// The version the next row of `block_id` (and `domain`, "" for the block's own) is signed at.
+    pub fn next(&self, block_id: i64, domain: &str) -> i64 {
+        let stored = self
+            .versions
+            .get(&(block_id, domain.to_string()))
+            .copied()
+            .unwrap_or(0);
+        self.now.max(stored.saturating_add(1))
+    }
+
+    /// The keychain's master and the versions Turso holds now.
+    pub async fn read(ctl: &Ctl) -> anyhow::Result<CertSigner> {
+        let master = ctl.token_master()?;
+        let mut versions = std::collections::BTreeMap::new();
+        for r in ctl
+            .client
+            .query("select block_id, version from tls_certs", vec![])
+            .await?
+            .iter()
+        {
+            versions.insert((r.i64("block_id"), String::new()), r.i64("version"));
+        }
+        for r in ctl
+            .client
+            .query(
+                "select block_id, domain, version from tls_domain_certs",
+                vec![],
+            )
+            .await?
+            .iter()
+        {
+            versions.insert((r.i64("block_id"), r.str("domain")), r.i64("version"));
+        }
+        Ok(CertSigner {
+            master,
+            now: now(),
+            versions,
+        })
+    }
+}
 
 /// One `tls_certs` row per block: the chain as it is, the key (PEM) sealed to that block's
-/// `box_pubkey`.
+/// `box_pubkey`, signed at the block's next version (RC25).
 pub fn seal_rows(
+    signer: &CertSigner,
     blocks: &[Block],
     chain_pem: &str,
     key_pem: &str,
@@ -44,16 +94,119 @@ pub fn seal_rows(
         .iter()
         .map(|b| {
             let sealed = azlin_proto::keys::seal_to_b64(&b.box_pubkey, key_pem.as_bytes())?;
-            Ok(Stmt::new(INSERT, args![b.id, chain_pem, sealed, not_after]))
+            Ok(azlin_proto::rowsig::tls_cert_upsert(
+                &signer.master,
+                b.id,
+                chain_pem,
+                &sealed,
+                not_after,
+                signer.next(b.id, ""),
+            ))
         })
         .collect()
 }
 
-const INSERT_DOMAIN: &str = "insert or replace into tls_domain_certs(block_id, domain, cert_pem, key_sealed, not_after) values(?,?,?,?,?)";
+/// One certificate's rows in one transaction (no block keeps the old one while another has the new
+/// one), tried three times.
+async fn store_rows(ctl: &Ctl, stmts: &[Stmt]) -> anyhow::Result<()> {
+    let mut last = None;
+    for attempt in 0..3u64 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(attempt)).await;
+        }
+        match ctl.client.transaction(stmts).await {
+            Ok(_) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(match last {
+        Some(e) => anyhow::Error::from(e),
+        None => anyhow::anyhow!("tls_certs: not written"),
+    })
+}
+
+/// An issued certificate Turso did not take, kept under `dir` (`<config>/certs`) for `cert
+/// import`: the chain and its key, both 0600; the paths.
+pub fn keep_issued(
+    dir: &Path,
+    domain: &str,
+    not_after: i64,
+    chain_pem: &str,
+    key_pem: &str,
+) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
+    let stem = format!("{domain}-{}", azlin_proto::time::ymd(not_after));
+    let cert = dir.join(format!("{stem}.pem"));
+    let key = dir.join(format!("{stem}.key.pem"));
+    super::config::write_private(&cert, chain_pem.as_bytes())?;
+    super::config::write_private(&key, key_pem.as_bytes())?;
+    Ok((cert, key))
+}
+
+/// An issued certificate's rows: the certificate exists now (at most 5 a week for the same names),
+/// so it reaches Turso whole ([`store_rows`]) or it is kept for `cert import` ([`keep_issued`])
+/// and the error says where.
+async fn store_issued(
+    ctl: &Ctl,
+    stmts: &[Stmt],
+    names: &[String],
+    domain: &str,
+    issued: &acme::Issued,
+) -> anyhow::Result<()> {
+    match store_rows(ctl, stmts).await {
+        Ok(()) => Ok(()),
+        Err(e) => store_issued_failed(e, names, domain, issued),
+    }
+}
+
+/// [`store_issued`]'s failure: the issued certificate kept for `cert import`, the error says
+/// where (a signer that cannot be read ends here too).
+fn store_issued_failed<T>(
+    e: anyhow::Error,
+    names: &[String],
+    domain: &str,
+    issued: &acme::Issued,
+) -> anyhow::Result<T> {
+    let until = azlin_proto::time::rfc3339(issued.not_after);
+    let mut p = Progress::new();
+    p.did(format!(
+        "Let's Encrypt issued the certificate for {} (valid until {until})",
+        names.join(", ")
+    ));
+    let dir = super::config::config_dir().join("certs");
+    match keep_issued(
+        &dir,
+        domain,
+        issued.not_after,
+        &issued.chain_pem,
+        &issued.key_pem,
+    ) {
+        Ok((cert, key)) => {
+            p.did(format!(
+                "kept it in {} and {} (0600): Turso did not take it; delete both once imported",
+                cert.display(),
+                key.display()
+            ));
+            p.next(import_command(&cert, &key));
+        }
+        Err(k) => p.did(format!("could not keep it either ({k:#}): it is lost")),
+    }
+    Err(p.fail(e))
+}
+
+/// The command that puts a kept certificate where an issued one goes.
+pub fn import_command(cert: &Path, key: &Path) -> String {
+    format!(
+        "azctl cert import --cert {} --key {} --yes",
+        cert.display(),
+        key.display()
+    )
+}
 
 /// One `tls_domain_certs` row per block for an extra domain's certificate (D36: the failover
-/// domain's, picked by SNI on the nodes), the key sealed to each block like [`seal_rows`].
+/// domain's, picked by SNI on the nodes), the key sealed to each block like [`seal_rows`] and
+/// signed at its next version, the domain signed too (RC25).
 pub fn seal_domain_rows(
+    signer: &CertSigner,
     blocks: &[Block],
     domain: &str,
     chain_pem: &str,
@@ -64,9 +217,14 @@ pub fn seal_domain_rows(
         .iter()
         .map(|b| {
             let sealed = azlin_proto::keys::seal_to_b64(&b.box_pubkey, key_pem.as_bytes())?;
-            Ok(Stmt::new(
-                INSERT_DOMAIN,
-                args![b.id, domain, chain_pem, sealed, not_after],
+            Ok(azlin_proto::rowsig::tls_domain_cert_upsert(
+                &signer.master,
+                b.id,
+                domain,
+                chain_pem,
+                &sealed,
+                not_after,
+                signer.next(b.id, domain),
             ))
         })
         .collect()
@@ -141,6 +299,7 @@ pub fn spread_plan(st: &[CertState]) -> Option<(usize, Vec<usize>)> {
 /// The source block's row for `targets`: its key unsealed with the source block's box secret (the
 /// keychain's), sealed to each target.
 pub fn reseal_rows(
+    signer: &CertSigner,
     chain_pem: &str,
     key_sealed: &str,
     source_key: &azlin_proto::keys::BoxKey,
@@ -151,7 +310,7 @@ pub fn reseal_rows(
         .unseal_b64(key_sealed)
         .map_err(|e| anyhow::anyhow!("the source block's key does not open its row: {e}"))?;
     let key_pem = String::from_utf8(key)?;
-    seal_rows(targets, chain_pem, &key_pem, not_after)
+    seal_rows(signer, targets, chain_pem, &key_pem, not_after)
 }
 
 /// Every block with its `tls_certs` chain (none: no row).
@@ -211,6 +370,8 @@ pub struct StatusDoc {
     /// The failover domain's certificate (D36), when its zone is configured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failover: Option<DomainStatus>,
+    /// The daily renewal job of this computer (`cert schedule`); none without a HOME.
+    pub schedule: Option<ScheduleState>,
 }
 
 /// One extra domain's certificate in `cert status`.
@@ -236,11 +397,15 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str, ctl: &Ctl) -> anyhow::Result
         }
         None => None,
     };
+    let schedule = std::env::var("HOME")
+        .ok()
+        .map(|home| schedule_state(&home, env, cfg!(target_os = "macos"), Path::exists));
     Ok(StatusDoc {
         names: cert_names(&domain),
         domain,
         blocks: states(&blocks, &rows, now()),
         failover,
+        schedule,
     })
 }
 
@@ -261,6 +426,13 @@ pub fn status_text(d: &StatusDoc) -> String {
             f.names.join(", ")
         ));
         block_lines(&mut out, &f.blocks, "`azctl cert issue --failover`");
+    }
+    if let Some(s) = &d.schedule {
+        if s.installed {
+            out.push_str(&format!("daily renewal: installed ({})\n", s.file));
+        } else {
+            out.push_str("daily renewal: not installed (`azctl cert schedule`)\n");
+        }
     }
     out
 }
@@ -385,16 +557,20 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
             for b in &to {
                 ctl.check_sealing_key(b).await?;
             }
+            let signer = CertSigner::read(ctl).await?;
             let stmts = reseal_rows(
+                &signer,
                 &field("cert_pem"),
                 &field("key_sealed"),
                 &key,
                 not_after,
                 &to,
             )?;
-            ctl.client.execute_many(&stmts).await?;
+            store_rows(ctl, &stmts).await?;
             let detail = format!("{} -> {}", src.name, spread.join(", "));
-            ctl.rollout_log("ctl", "cert-spread", Some(&detail)).await?;
+            if let Some(w) = ctl.log_done("ctl", "cert-spread", Some(&detail)).await {
+                a.warnings.push(w);
+            }
         }
         due.retain(|b| !spread.contains(b));
     }
@@ -475,20 +651,26 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
         &Default::default(),
     )
     .await?;
+    // the certificate exists from here: a signer that cannot be read keeps it for `cert import`
+    let signer = match CertSigner::read(ctl).await {
+        Ok(signer) => signer,
+        Err(e) => {
+            return store_issued_failed(e, &names, &domain, &issued);
+        }
+    };
     let stmts = seal_rows(
+        &signer,
         &blocks,
         &issued.chain_pem,
         &issued.key_pem,
         issued.not_after,
     )?;
-    ctl.client.execute_many(&stmts).await?;
     let until = azlin_proto::time::rfc3339(issued.not_after);
-    ctl.rollout_log(
-        "ctl",
-        "cert-issue",
-        Some(&format!("{}: until {until}", names.join(", "))),
-    )
-    .await?;
+    store_issued(ctl, &stmts, &names, &domain, &issued).await?;
+    let detail = format!("{}: until {until}", names.join(", "));
+    if let Some(w) = ctl.log_done("ctl", "cert-issue", Some(&detail)).await {
+        a.warnings.push(w);
+    }
     a.finish(json!({
         "issued": true,
         "not_before": issued.not_before,
@@ -608,21 +790,26 @@ async fn issue_failover(
         &Default::default(),
     )
     .await?;
+    let signer = match CertSigner::read(ctl).await {
+        Ok(signer) => signer,
+        Err(e) => {
+            return store_issued_failed(e, &names, &fdomain, &issued);
+        }
+    };
     let stmts = seal_domain_rows(
+        &signer,
         &blocks,
         &fdomain,
         &issued.chain_pem,
         &issued.key_pem,
         issued.not_after,
     )?;
-    ctl.client.execute_many(&stmts).await?;
+    store_issued(ctl, &stmts, &names, &fdomain, &issued).await?;
     let until = azlin_proto::time::rfc3339(issued.not_after);
-    ctl.rollout_log(
-        "ctl",
-        "cert-issue",
-        Some(&format!("{}: until {until}", names.join(", "))),
-    )
-    .await?;
+    let detail = format!("{}: until {until}", names.join(", "));
+    if let Some(w) = ctl.log_done("ctl", "cert-issue", Some(&detail)).await {
+        a.warnings.push(w);
+    }
     a.finish(json!({
         "issued": true,
         "domain": fdomain,
@@ -645,6 +832,42 @@ pub struct ScheduleFiles {
     pub systemd_timer: (String, String),
 }
 
+/// The launchd label of `env`'s renewal job (its plist is `<label>.plist`).
+fn schedule_label(env: &str) -> String {
+    format!("io.azlin.cert-renew.{env}")
+}
+
+/// The systemd timer of `env`'s renewal job.
+fn schedule_timer(env: &str) -> String {
+    format!("azlin-cert-renew-{env}.timer")
+}
+
+/// Whether `cert schedule`'s daily renewal job is installed: its file where `cert schedule`
+/// writes it (`~/Library/LaunchAgents` on macOS, `~/.config/systemd/user` elsewhere).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ScheduleState {
+    pub installed: bool,
+    pub file: String,
+}
+
+/// [`ScheduleState`] for `env` under `home`; `exists` looks at the file.
+pub fn schedule_state(
+    home: &str,
+    env: &str,
+    mac: bool,
+    exists: impl Fn(&Path) -> bool,
+) -> ScheduleState {
+    let file = if mac {
+        format!("{home}/Library/LaunchAgents/{}.plist", schedule_label(env))
+    } else {
+        format!("{home}/.config/systemd/user/{}", schedule_timer(env))
+    };
+    ScheduleState {
+        installed: exists(Path::new(&file)),
+        file,
+    }
+}
+
 /// The scheduled renewal for `env`, running the azctl at `azctl`, its output in `log_dir`.
 pub fn schedule_files(azctl: &str, env: &str, log_dir: &str) -> anyhow::Result<ScheduleFiles> {
     anyhow::ensure!(
@@ -662,7 +885,7 @@ pub fn schedule_files(azctl: &str, env: &str, log_dir: &str) -> anyhow::Result<S
     };
     let main = format!("{} cert renew --env {env} --yes", sh(azctl));
     let failover = format!("{} cert renew --failover --env {env} --yes", sh(azctl));
-    let label = format!("io.azlin.cert-renew.{env}");
+    let label = schedule_label(env);
     let log = format!(
         "{}/azlin-cert-renew-{env}.log",
         log_dir.trim_end_matches('/')
@@ -712,7 +935,7 @@ pub fn schedule_files(azctl: &str, env: &str, log_dir: &str) -> anyhow::Result<S
     Ok(ScheduleFiles {
         launchd: (format!("{label}.plist"), plist),
         systemd_service: (format!("azlin-cert-renew-{env}.service"), service),
-        systemd_timer: (format!("azlin-cert-renew-{env}.timer"), timer),
+        systemd_timer: (schedule_timer(env), timer),
     })
 }
 
@@ -823,10 +1046,13 @@ pub async fn import(
     for b in &blocks {
         ctl.check_sealing_key(b).await?;
     }
-    let stmts = seal_rows(&blocks, &chain_pem, &key_pem, not_after)?;
-    ctl.client.execute_many(&stmts).await?;
-    ctl.rollout_log("ctl", "cert-import", Some(&cert.display().to_string()))
-        .await?;
+    let signer = CertSigner::read(ctl).await?;
+    let stmts = seal_rows(&signer, &blocks, &chain_pem, &key_pem, not_after)?;
+    store_rows(ctl, &stmts).await?;
+    let detail = cert.display().to_string();
+    if let Some(w) = ctl.log_done("ctl", "cert-import", Some(&detail)).await {
+        a.warnings.push(w);
+    }
     a.finish(json!({ "blocks": blocks.len(), "not_after": not_after }));
     Ok(a)
 }
@@ -858,6 +1084,15 @@ mod tests {
         }
     }
 
+    /// A signer with a fresh master and no stored rows (RC25).
+    fn signer() -> CertSigner {
+        CertSigner {
+            master: azlin_proto::master::MasterKey::generate(1),
+            now: 1_000,
+            versions: std::collections::BTreeMap::new(),
+        }
+    }
+
     #[test]
     fn the_certificate_covers_the_domain_and_its_wildcard() {
         assert_eq!(
@@ -874,7 +1109,7 @@ mod tests {
         let (k1, k2) = (BoxKey::generate(), BoxKey::generate());
         let blocks = vec![block(1, &k1), block(2, &k2)];
         let key_pem = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
-        let stmts = seal_rows(&blocks, "CHAIN", key_pem, 1_798_588_800).unwrap();
+        let stmts = seal_rows(&signer(), &blocks, "CHAIN", key_pem, 1_798_588_800).unwrap();
         assert_eq!(stmts.len(), 2);
         for (stmt, key) in stmts.iter().zip([&k1, &k2]) {
             assert!(stmt.sql.contains("tls_certs"), "{}", stmt.sql);
@@ -895,6 +1130,7 @@ mod tests {
         let blocks = vec![block(1, &k1), block(2, &k2)];
         let key_pem = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
         let stmts = seal_domain_rows(
+            &signer(),
             &blocks,
             "azlin-dns-failover.com",
             "CHAIN",
@@ -999,11 +1235,11 @@ mod tests {
         let (k1, k2) = (BoxKey::generate(), BoxKey::generate());
         let key_pem = "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n";
         let sealed = azlin_proto::keys::seal_to_b64(&k1.public_b64(), key_pem.as_bytes()).unwrap();
-        let stmts = reseal_rows("CHAIN", &sealed, &k1, 7, &[block(2, &k2)]).unwrap();
+        let stmts = reseal_rows(&signer(), "CHAIN", &sealed, &k1, 7, &[block(2, &k2)]).unwrap();
         assert_eq!(stmts.len(), 1);
         let resealed = text(&stmts[0].args[2]);
         assert_eq!(k2.unseal_b64(&resealed).unwrap(), key_pem.as_bytes());
-        let wrong = reseal_rows("CHAIN", &sealed, &k2, 7, &[block(2, &k2)]);
+        let wrong = reseal_rows(&signer(), "CHAIN", &sealed, &k2, 7, &[block(2, &k2)]);
         assert!(wrong.is_err(), "the source's key opens it, no other");
     }
 

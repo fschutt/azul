@@ -327,7 +327,13 @@ async fn authenticate_as<H: HttpPost>(
             .execute_many(&[
                 rowsig::family_revoke("family = ?", this.clone(), now, "reuse"),
                 revocation(&master, drive, Some(row.str("member")), now),
-                Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'token_reuse',?,?)", args![drive, now, row.str("member"), family]),
+                azlin_proto::stmts::lockdown_log(
+                    &*drive,
+                    now,
+                    "token_reuse",
+                    &row.str("member"),
+                    Some(&*family),
+                ),
             ])
             .await
             .map_err(db_err)?;
@@ -662,16 +668,17 @@ pub async fn signup_response<H: HttpPost>(
             .map_err(|e| Response::error(500, "internal", e.to_string()))?;
         let expires_at = now + 366 * 86_400;
         // signed by the current generation: nodes accept no unsigned key (§4.9)
-        let sig = master.sign_access_key(&AccessKeyFields {
+        let fields = AccessKeyFields {
             id: &akid,
             bucket: &drive.bucket,
             perms: "rw",
             created_at: now,
             expires_at,
             secret_sealed: &sealed,
-        });
+        };
+        let sig = master.sign_access_key(&fields);
         svc.db
-            .execute("insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,'rw',?,?,?)", args![akid.clone(), drive.bucket.clone(), sealed, now, expires_at, sig])
+            .execute_many(&[azlin_proto::stmts::access_key(&fields, Some(&sig))])
             .await
             .map_err(db_err)?;
         (
@@ -1022,9 +1029,14 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
     let token = new_family(svc, id, "owner", now).await?;
     let n = taken + 1;
     let detail = format!("pick-up {n} of {}", pool::CLAIMS_MAX);
-    let log = "insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'claim','ticket',?)";
     svc.db
-        .execute(log, args![id, now, detail])
+        .execute_many(&[azlin_proto::stmts::lockdown_log(
+            &*id,
+            now,
+            "claim",
+            "ticket",
+            Some(&*detail),
+        )])
         .await
         .map_err(db_err)?;
     Ok(Response::json(
@@ -1068,16 +1080,17 @@ pub async fn create_key<H: HttpPost>(
     let expires_at = now + days * 86_400;
     let master = svc.current_master().await?;
     // signed by the current generation: nodes accept no unsigned key (§4.9)
-    let sig = master.sign_access_key(&AccessKeyFields {
+    let fields = AccessKeyFields {
         id: &akid,
         bucket: &drive.bucket,
         perms,
         created_at: now,
         expires_at,
         secret_sealed: &sealed,
-    });
+    };
+    let sig = master.sign_access_key(&fields);
     svc.db
-        .execute("insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,?,?,?,?)", args![akid.clone(), drive.bucket, sealed, perms, now, expires_at, sig])
+        .execute_many(&[azlin_proto::stmts::access_key(&fields, Some(&sig))])
         .await
         .map_err(db_err)?;
     Ok(Response::json(
@@ -1149,25 +1162,31 @@ pub async fn lockdown<H: HttpPost>(
         .and_then(|t| t.split('.').next())
         .unwrap_or("")
         .to_string();
-    let mut stmts = vec![Stmt::new(
-        "insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,?,?,?)",
-        args![
-            id,
-            now,
-            if by_recovery {
-                "lockdown_pending"
-            } else {
-                "lockdown"
-            },
-            member.clone(),
-            new_family_id.clone()
-        ],
+    let action = if by_recovery {
+        "lockdown_pending"
+    } else {
+        "lockdown"
+    };
+    let mut stmts = vec![azlin_proto::stmts::lockdown_log(
+        &*id,
+        now,
+        action,
+        &*member,
+        Some(&*new_family_id),
     )];
     let master = svc.current_master().await?;
     if by_recovery {
         // Frozen for writes, not handed over: existing devices keep their tokens for 48 h and can cancel.
         stmts.push(Stmt::new("update drives set lockdown_at = ?, lockdown_by = 'recovery', lockdown_pending_until = ? where id = ?", args![now, now + LOCKDOWN_PENDING_SECS, id]));
-        stmts.push(Stmt::new("insert into node_events(node_id, at, level, kind, message, count) values(0, ?, 'warn', 'lockdown_pending', ?, 1)", args![now, format!("drive {id}: recovery-key lockdown pending 48 h")]));
+        let message = format!("drive {id}: recovery-key lockdown pending 48 h");
+        stmts.push(azlin_proto::stmts::node_event(
+            0,
+            now,
+            "warn",
+            "lockdown_pending",
+            &message,
+            1,
+        ));
     } else {
         // every other family, the one that asked included (it gets the new one) - but not a
         // pending recovery-key lockdown's: the recovery key wins (F12, option 1), so a thief's
@@ -1281,7 +1300,7 @@ pub async fn lockdown_cancel<H: HttpPost>(
         .execute_many(&[
             rowsig::family_revoke(pending, args![id], now, "lockdown_cancelled"),
             Stmt::new("update drives set lockdown_pending_until = null, lockdown_at = null, lockdown_by = null where id = ?", args![id]),
-            Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'lockdown_cancelled',?,null)", args![id, now, member]),
+            azlin_proto::stmts::lockdown_log(&*id, now, "lockdown_cancelled", &*member, None),
         ])
         .await
         .map_err(db_err)?;
@@ -1342,10 +1361,16 @@ async fn finish_lockdown<H: HttpPost>(
         }
     }
     stmts.extend([
-        Stmt::new("update public_links set revoked_at = ? where bucket = ? and revoked_at is null", args![now, bucket]),
+        Stmt::new(
+            "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
+            args![now, bucket],
+        ),
         revocation(&master, id, None, now),
-        Stmt::new("update drives set lockdown_pending_until = null where id = ?", args![id]),
-        Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'lockdown_completed','recovery',null)", args![id, now]),
+        Stmt::new(
+            "update drives set lockdown_pending_until = null where id = ?",
+            args![id],
+        ),
+        azlin_proto::stmts::lockdown_log(&*id, now, "lockdown_completed", "recovery", None),
     ]);
     svc.db.execute_many(&stmts).await.map_err(db_err)?;
     rowsig::mac_revoked_families(&svc.db, &master, "drive = ?", args![id], now)
@@ -1427,7 +1452,9 @@ pub async fn restore<H: HttpPost>(
         .execute(&insert.sql, insert.args)
         .await
         .map_err(db_err)?;
-    svc.db.execute("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'restore_requested','device',?)", args![id, now, rid.clone()]).await.map_err(db_err)?;
+    let log =
+        azlin_proto::stmts::lockdown_log(&*id, now, "restore_requested", "device", Some(&*rid));
+    svc.db.execute_many(&[log]).await.map_err(db_err)?;
     Ok(Response::json(
         202,
         json!({"request_id": rid, "status": "queued"}),

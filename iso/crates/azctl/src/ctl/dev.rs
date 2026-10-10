@@ -275,13 +275,11 @@ pub fn azinit_exe() -> anyhow::Result<PathBuf> {
 }
 
 pub async fn wait_http(url: &str, timeout: Duration) -> bool {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .expect("client");
+    let client = super::http::shared();
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        if let Ok(r) = client.get(url).send().await {
+        let probe = client.get(url).timeout(Duration::from_secs(2));
+        if let Ok(r) = probe.send().await {
             if r.status().is_success() {
                 return true;
             }
@@ -338,37 +336,59 @@ pub fn webhook_secret() -> Option<String> {
 }
 
 /// The dev environment's own keychain-free secrets: everything is throwaway and lives in the state dir.
+/// A file that cannot be written or read is said (the environment's next step then names what
+/// is missing), never a panic.
 fn dev_secret_env(dir: &Path) {
+    if let Err(e) = dev_secrets_into_env(dir) {
+        say!(
+            "warning: the local environment's secrets in {}: {e:#}",
+            dir.display()
+        );
+    }
+    // Block box secrets and admin tokens of the dev env also go to files, through the same env override.
+    std::env::set_var("AZLIN_KEYCHAIN", "file");
+    std::env::set_var("AZLIN_CONFIG_DIR", dir.join("config"));
+    if std::env::var("AZLIN_KEYCHAIN_PASSPHRASE").is_err() {
+        std::env::set_var("AZLIN_KEYCHAIN_PASSPHRASE", "dev");
+    }
+}
+
+/// [`dev_secret_env`]'s files, made once (0600) and read into `AZLIN_SECRET_DEV_*`.
+fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
     // The keychain module reads AZLIN_SECRET_<NAME>; point the dev env's secrets at files in the state dir.
+    let made_once = |path: &Path, value: &dyn Fn() -> String| -> anyhow::Result<()> {
+        if !path.exists() {
+            super::config::write_private(path, value().as_bytes())?;
+        }
+        Ok(())
+    };
     let seed_path = dir.join("jwt-seed");
-    if !seed_path.exists() {
-        std::fs::write(&seed_path, azlin_proto::keys::Seed::generate().to_b64()).expect("write");
-    }
+    made_once(&seed_path, &|| azlin_proto::keys::Seed::generate().to_b64())?;
     let master_path = dir.join("token-master");
-    if !master_path.exists() {
-        std::fs::write(&master_path, azlin_proto::b64(&azlin_proto::random_vec(32)))
-            .expect("write");
-    }
+    made_once(&master_path, &|| {
+        azlin_proto::b64(&azlin_proto::random_vec(32))
+    })?;
     // the dev provider's webhook secret: the token server checks `x-provider-signature` with it
     let hook_path = dir.join(WEBHOOK_SECRET_FILE);
-    if !hook_path.exists() {
-        let random = azlin_proto::b64url(&azlin_proto::random_vec(32));
-        std::fs::write(&hook_path, format!("whsec_{random}")).expect("write");
-    }
+    made_once(&hook_path, &|| {
+        format!(
+            "whsec_{}",
+            azlin_proto::b64url(&azlin_proto::random_vec(32))
+        )
+    })?;
     // cash by post (CONTRACT cash v1): the codes' key, and a placeholder address
     let cash_path = dir.join(CASH_KEY_FILE);
-    if !cash_path.exists() {
-        let random = azlin_proto::b64url(&azlin_proto::random_vec(32));
-        std::fs::write(&cash_path, format!("cash_{random}")).expect("write");
-    }
+    made_once(&cash_path, &|| {
+        format!("cash_{}", azlin_proto::b64url(&azlin_proto::random_vec(32)))
+    })?;
     let mail_to = dir.join(CASH_MAIL_TO_FILE);
-    if !mail_to.exists() {
-        let placeholder = serde_json::json!({
+    made_once(&mail_to, &|| {
+        serde_json::json!({
             "name": "Azlin local test environment",
             "lines": ["This is a placeholder address", "Nothing posted here arrives"],
-        });
-        std::fs::write(&mail_to, placeholder.to_string()).expect("write");
-    }
+        })
+        .to_string()
+    })?;
     let secrets = [
         ("jwt-seed", seed_path),
         ("token-master", master_path),
@@ -376,8 +396,8 @@ fn dev_secret_env(dir: &Path) {
         (CASH_KEY_FILE, cash_path),
     ];
     for (name, path) in secrets {
-        let v = std::fs::read_to_string(path)
-            .expect("read")
+        let v = std::fs::read_to_string(&path)
+            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?
             .trim()
             .to_string();
         std::env::set_var(
@@ -389,12 +409,7 @@ fn dev_secret_env(dir: &Path) {
             v,
         );
     }
-    // Block box secrets and admin tokens of the dev env also go to files, through the same env override.
-    std::env::set_var("AZLIN_KEYCHAIN", "file");
-    std::env::set_var("AZLIN_CONFIG_DIR", dir.join("config"));
-    if std::env::var("AZLIN_KEYCHAIN_PASSPHRASE").is_err() {
-        std::env::set_var("AZLIN_KEYCHAIN_PASSPHRASE", "dev");
-    }
+    Ok(())
 }
 
 /// Starts the environment; while it runs the state dir holds `up.json` (the status light's
@@ -491,7 +506,8 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     }
 
     // 2. schema, block, secrets, nodes
-    let admin_jwt = control::mint_jwt(&seed, "rw", azinit::util::now() + 365 * 86_400, Some("ctl"));
+    let admin_jwt =
+        control::mint_jwt(&seed, "rw", azinit::util::now() + 365 * 86_400, Some("ctl"))?;
     std::fs::write(dir.join("admin.jwt"), &admin_jwt)?;
     let ctl = Ctl::with_token(&control_url(), Some(admin_jwt), DEV_ENV);
     let n_stmts = ctl.apply_schema().await?;
@@ -621,9 +637,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         );
     }
     // the load balancer must see every node healthy before anyone uses the endpoint
-    let lb_client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()?;
+    let lb_client = super::http::client(Duration::from_secs(2))?;
     let mut lb_healthy = false;
     for _ in 0..60 {
         if let Ok(r) = lb_client
@@ -1180,9 +1194,7 @@ pub fn status_doc(
 /// `dev status`: the environment's processes and what each node's admin endpoint says.
 pub async fn status() -> anyhow::Result<DevStatusDoc> {
     let dev = load_dev()?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()?;
+    let client = super::http::client(Duration::from_secs(3))?;
     let (mut nodes, services) = processes(&dev);
     for (nd, n) in dev.nodes.iter().zip(nodes.iter_mut()) {
         let status = client

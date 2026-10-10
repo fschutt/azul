@@ -239,8 +239,12 @@ pub async fn enable(
     .await?;
     if !st.on {
         ctl.node_config_set(FAILOVER_DOMAIN_KEY, &st.domain).await?;
-        ctl.rollout_log("ctl", "failover-enable", Some(&st.domain))
-            .await?;
+        if let Some(w) = ctl
+            .log_done("ctl", "failover-enable", Some(&st.domain))
+            .await
+        {
+            a.warnings.push(w);
+        }
     }
     a.finish(json!({
         "on": true,
@@ -272,8 +276,12 @@ pub async fn disable(
     let was_on = st.node_config.as_deref().is_some_and(|v| !v.is_empty());
     if was_on {
         ctl.node_config_set(FAILOVER_DOMAIN_KEY, "").await?;
-        ctl.rollout_log("ctl", "failover-disable", Some(&st.domain))
-            .await?;
+        if let Some(w) = ctl
+            .log_done("ctl", "failover-disable", Some(&st.domain))
+            .await
+        {
+            a.warnings.push(w);
+        }
     }
     a.finish(json!({ "on": false, "domain": st.domain, "changed": was_on }));
     Ok(a)

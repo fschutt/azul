@@ -624,13 +624,12 @@ impl<H: HttpPost> Service<H> {
         if problems.is_empty() {
             return;
         }
-        let sql = "insert into node_events(node_id, at, level, kind, message, count) values(0, ?, 'error', ?, ?, 1)";
         let stmts: Vec<azlin_proto::hrana::Stmt> = problems
             .iter()
             .map(|p| {
                 log_err(&p.message);
                 let message: String = p.message.chars().take(500).collect();
-                azlin_proto::hrana::Stmt::new(sql, args![now, p.kind, message])
+                azlin_proto::stmts::node_event(0, now, "error", &*p.kind, &message, 1)
             })
             .collect();
         if let Err(e) = self.db.execute_many(&stmts).await {

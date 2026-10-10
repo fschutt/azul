@@ -66,7 +66,12 @@ fn remote(cfg: &CtlConfig, env: &str, o: &UpOpts) -> anyhow::Result<Remote> {
     let (endpoint, _) = pick(&o.endpoint, "endpoint")?;
     let (bucket, _) = pick(&o.bucket, "bucket")?;
     let (access_key, _) = pick(&o.access_key, "key_id")?;
-    let (secret_key, secret_source) = pick(&o.secret_key, "application_key")?;
+    let given = o
+        .secret_key
+        .as_deref()
+        .map(|v| super::config::secret_arg(v, "--secret-key"))
+        .transpose()?;
+    let (secret_key, secret_source) = pick(&given, "application_key")?;
     Ok(Remote {
         endpoint,
         bucket,
@@ -208,20 +213,22 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
     let sealed = azlin_proto::keys::seal_to_b64(&block.box_pubkey, r.secret_key.as_bytes())
         .map_err(|e| anyhow::anyhow!("seal: {e}"))?;
     let p = format!("remote_s3:{}:", block.id);
-    for (key, v) in [
+    let rows: Vec<(String, String)> = [
         ("endpoint", r.endpoint.clone()),
         ("bucket", r.bucket.clone()),
         ("access_key", r.access_key.clone()),
         ("secret_sealed", sealed),
-    ] {
-        ctl.node_config_set(&format!("{p}{key}"), &v).await?;
-    }
-    ctl.rollout_log(
+    ]
+    .into_iter()
+    .map(|(key, v)| (format!("{p}{key}"), v))
+    .collect();
+    ctl.node_config_set_many(&rows).await?;
+    ctl.log_done(
         "ctl",
         "overflow-up",
         Some(&format!("{}: block {} on {}", o.name, block.id, r.endpoint)),
     )
-    .await?;
+    .await;
     let api = Api::new(cfg.clone(), env.to_string(), false);
     let mut names = Vec::new();
     for slot in 0..(k + m) {
@@ -252,6 +259,7 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
                 plain_http: true,
                 dry_run: false,
                 yes: true,
+                replacing: None,
             },
         )
         .await?;
@@ -403,12 +411,12 @@ pub async fn drill(ctl: &Ctl, o: DrillOpts) -> anyhow::Result<DrillDoc> {
         ),
         Err(e) => format!("FAILED: {e}"),
     };
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         "overflow-drill",
         Some(&format!("{}: {detail}", block.name)),
     )
-    .await?;
+    .await;
     Ok(DrillDoc {
         block: block.name.clone(),
         ok: result.is_ok(),
