@@ -131,8 +131,38 @@ pub mod kept {
 /// The deletes of the token server's retention at `now` (RCONTROL17 RC12): every table that only
 /// grows and that no node compacts. Run by the tick.
 pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
-    let _ = now;
-    Vec::new()
+    use azlin_proto::hrana::Stmt;
+    let rollup_day = azlin_proto::time::ymd(now - kept::ERROR_ROLLUPS_DAYS * 86_400);
+    vec![
+        Stmt::new(
+            "delete from revocations where created_at < ?",
+            args![now - kept::REVOCATIONS_SECS],
+        ),
+        Stmt::new(
+            "delete from client_error_rollups where day < ?",
+            args![rollup_day],
+        ),
+        Stmt::new(
+            "delete from pages where resolved_at is not null and resolved_at < ?",
+            args![now - kept::PAGES_SECS],
+        ),
+        Stmt::new(
+            "delete from drive_tokens where revoked_at is not null and revoked_at < ?",
+            args![now - kept::REVOKED_FAMILIES_SECS],
+        ),
+        Stmt::new(
+            "delete from drive_tokens where revoked_at is null and last_used_at < ?",
+            args![now - kept::IDLE_FAMILIES_SECS],
+        ),
+        Stmt::new(
+            "delete from access_keys where expires_at < ?",
+            args![now - kept::EXPIRED_KEYS_SECS],
+        ),
+        Stmt::new(
+            "delete from restore_requests where status in ('done', 'failed', 'refused') and requested_at < ?",
+            args![now - kept::RESTORES_SECS],
+        ),
+    ]
 }
 
 /// The `node_events` kind of a failure of the [`Service::upkeep`] (node tokens, block secrets).
@@ -662,6 +692,14 @@ impl<H: HttpPost> Service<H> {
         let sql = "delete from node_events where node_id = 0 and at < ?";
         if let Err(e) = self.db.execute(sql, args![now - EVENTS_KEPT_SECS]).await {
             fail(format!("events: {e}"));
+        }
+        // what only grows (RCONTROL17 RC12); each on its own, a table an older database lacks
+        // fails alone
+        let kept = retention(now);
+        match self.db.execute_many(&kept).await {
+            Ok(_) => {}
+            Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => {}
+            Err(e) => fail(format!("retention: {e}")),
         }
         problems.extend(self.upkeep(now).await);
         self.record(&problems, now).await;
