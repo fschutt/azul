@@ -388,6 +388,54 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 "text/plain",
             ),
         },
+        ("POST", "/admin/purge-moved") => {
+            // RC31: the old copy of a moved bucket, purged through Raft by this block's leader
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let bucket = v["bucket"].as_str().unwrap_or("").to_string();
+            let early = v["early"].as_bool().unwrap_or(false);
+            if !node.raft.is_leader().await {
+                return reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "not the leader\n".into(),
+                    "text/plain",
+                );
+            }
+            let st = node.control.get();
+            let switched = st
+                .config(&format!("bucket_move:{bucket}"))
+                .and_then(azlin_proto::control::parse_bucket_move)
+                .map(|(_, at, _)| at);
+            if let Err(why) =
+                purge_moved_allowed(st.snap.moved_away(&bucket), switched, now(), early)
+            {
+                return reply(StatusCode::CONFLICT, format!("{why}\n"), "text/plain");
+            }
+            let purge = azlin_proto::raft::RaftRequest::BucketPurge {
+                bucket: bucket.clone(),
+                at: now(),
+            };
+            match node.propose(purge).await {
+                Ok(azlin_proto::raft::RaftResponse::Purged { objects, bytes }) => {
+                    status_event(
+                        "bucket_move",
+                        format!("purged the moved-away copy of {bucket}: {objects} versions, {bytes} bytes"),
+                    );
+                    let body =
+                        json!({"bucket": bucket, "objects": objects, "bytes": bytes}).to_string();
+                    reply(StatusCode::OK, body, "application/json")
+                }
+                Ok(other) => reply(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("{other:?}\n"),
+                    "text/plain",
+                ),
+                Err(e) => reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("{e}\n"),
+                    "text/plain",
+                ),
+            }
+        }
         ("POST", "/admin/repair-now") => {
             node.repair.kick.notify_one();
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
@@ -756,6 +804,32 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
 /// When the node's Turso token ends (its `exp`), for `node_status.token_until` (RCONTROL17 RC7).
 pub fn token_until(token: Option<&str>) -> Option<i64> {
     azlin_proto::hrana::jwt_exp(token?)
+}
+
+/// Whether `/admin/purge-moved` may purge a bucket's copy here (RC31): only a copy this block holds
+/// as moved away (a signed `bucket_move` knob, the row on another block), seven days after the
+/// switch, or earlier when the operator asked (`bucket move --finish --yes`). The data lives on the
+/// new block; this is not the early purge D48 rules out.
+pub fn purge_moved_allowed(
+    moved_away: bool,
+    switched_at: Option<i64>,
+    now: i64,
+    early: bool,
+) -> Result<(), String> {
+    if !moved_away {
+        return Err("not a moved-away copy on this block".into());
+    }
+    let Some(at) = switched_at else {
+        return Err("the move's knob names no switch time".into());
+    };
+    if early || now.saturating_sub(at) >= 7 * 86_400 {
+        Ok(())
+    } else {
+        Err(format!(
+            "the old copy is kept 7 days after the switch ({} s so far); `early` to purge now",
+            now.saturating_sub(at)
+        ))
+    }
 }
 
 /// How many events wait for Turso at most (RC18); past it the oldest go, counted.

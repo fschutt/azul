@@ -485,8 +485,10 @@ pub async fn drain(
                         .find(|p| p.block.id == x.block_id)
                         .map(|p| p.block.name.clone())
                 });
-            let Some(to) = to else { continue };
-            if let Err(e) = fleet::bucket_move(ctl, b, &to, true, yes).await {
+            if to.is_none() {
+                continue;
+            }
+            if let Err(e) = fleet::bucket_move_finish(ops, b, yes).await {
                 say!("  {b} (from block {old}): {e}");
             }
         }

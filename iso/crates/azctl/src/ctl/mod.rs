@@ -2444,7 +2444,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 BucketCmd::Move { name, to, finish } => {
                     live_guard(&e, yes)?;
-                    fleet::bucket_move(&ctl, &name, &to, finish, yes).await?;
+                    if finish {
+                        let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+                        fleet::bucket_move_finish(&ops, &name, yes).await?;
+                    } else {
+                        fleet::bucket_move(&ctl, &name, &to, finish, yes).await?;
+                    }
                 }
                 BucketCmd::Delete { name } => {
                     if !config::confirm(

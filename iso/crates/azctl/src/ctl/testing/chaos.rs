@@ -2354,7 +2354,8 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         )
                         .await
                         .map_err(|e| e.to_string())?;
-                        super::super::fleet::bucket_move(&ctl, &cx.target.bucket, "b2", true, true)
+                        let ops = ops_for_dev().map_err(|e| e.to_string())?;
+                        super::super::fleet::bucket_move_finish(&ops, &cx.target.bucket, true)
                             .await
                             .map_err(|e| e.to_string())?;
                         Ok("moved".into())

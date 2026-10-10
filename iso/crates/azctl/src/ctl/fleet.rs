@@ -1362,6 +1362,53 @@ pub fn placement_text(p: &azlin_proto::control::Placement, warnings: &[String]) 
     t
 }
 
+/// `bucket move <bucket> --finish` with the node admin tokens at hand (RC31): the old block's leader
+/// purges its moved-away copy through Raft (`/admin/purge-moved`; tombstones under the retention would
+/// stay for ever on a block that stops loading the row), then [`bucket_move`]'s finish deletes what
+/// is left through S3 and removes the knob.
+pub async fn bucket_move_finish(
+    ops: &super::ops::Ops,
+    bucket: &str,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let ctl = &ops.ctl;
+    let knob = format!("bucket_move:{bucket}");
+    let pending = ctl
+        .rows("select value from node_config where key = ?", args![knob])
+        .await?
+        .first()
+        .and_then(|r| r.get("value"))
+        .and_then(|v| azlin_proto::control::parse_bucket_move(v));
+    let row = ctl
+        .buckets(None)
+        .await?
+        .into_iter()
+        .find(|x| x.name == bucket)
+        .ok_or_else(|| anyhow::anyhow!("no bucket {bucket}"))?;
+    let old_block = match pending {
+        Some((old, _, _)) if old != row.block_id => old,
+        _ => anyhow::bail!("no finished move of {bucket} to clean up"),
+    };
+    let mut last = String::from("no node of the old block");
+    let mut purged = None;
+    for n in ctl.nodes(Some(old_block)).await? {
+        let body = json!({ "bucket": bucket, "early": yes });
+        match super::sites::admin_post(ops, &n, "/admin/purge-moved", body).await {
+            Ok(text) => {
+                purged = Some(text);
+                break;
+            }
+            // a follower answers 503 "not the leader": the next node
+            Err(e) => last = format!("{e:#}"),
+        }
+    }
+    match purged {
+        Some(t) => say!("  the old block purged its copy of {bucket}: {}", t.trim()),
+        None => say!("  the old block's leader did not purge the copy of {bucket} ({last}); it is deleted through S3 (its tombstones stay under the retention there)"),
+    }
+    bucket_move(ctl, bucket, "", true, yes).await
+}
+
 /// One object as a listing names it (the move's copy passes, RC4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
@@ -1843,11 +1890,6 @@ pub async fn bucket_move(
         .find(|x| x.id == b.block_id)
         .ok_or_else(|| anyhow::anyhow!("source block"))?
         .clone();
-    let dst = blocks
-        .iter()
-        .find(|x| x.name == to)
-        .ok_or_else(|| anyhow::anyhow!("no block {to}"))?
-        .clone();
     let master = ctl.token_master()?;
     let http = super::testing::http_client();
     let now = azinit::util::now;
@@ -1893,6 +1935,11 @@ pub async fn bucket_move(
         );
         return Ok(());
     }
+    let dst = blocks
+        .iter()
+        .find(|x| x.name == to)
+        .ok_or_else(|| anyhow::anyhow!("no block {to}"))?
+        .clone();
     anyhow::ensure!(src.id != dst.id, "{bucket} is already on {to}");
     if let Some((from, _, Some(towards))) = pending {
         anyhow::ensure!(
