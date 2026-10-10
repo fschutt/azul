@@ -3,6 +3,18 @@
 //! year) and a brotli NDJSON archive in the ops bucket, `block_stats` become hourly (90 days) and daily
 //! (forever) rollups, and `disk_health` becomes one row per disk and day. Nothing is deleted faster than
 //! the plan says, and a day's raw events leave Turso only after their archive is stored.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;

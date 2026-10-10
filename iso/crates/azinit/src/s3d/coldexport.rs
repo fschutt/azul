@@ -13,6 +13,18 @@
 //! buckets come in one delete-time order. A bundle is uploaded as soon as it is full (at most
 //! [`BUNDLE_MAX`], RC7) and recorded only once its upload succeeded; a tombstone whose chunks did not
 //! come together with k pieces each holds the cursor before it (RC8).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::sync::atomic::Ordering;
 

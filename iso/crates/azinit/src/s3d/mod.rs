@@ -122,6 +122,10 @@ pub struct Node {
 }
 
 impl Node {
+    /// The node's own `Arc`. Holds: `start` builds the node in an `Arc` and sets `me` before any
+    /// task or request can reach it, and a request holds an `Arc` while it runs, so the upgrade
+    /// succeeds. (RCLUSTER17 for RS3D17: an `Option` here would need datapath's caller to change.)
+    #[allow(clippy::expect_used)]
     pub fn self_arc(&self) -> Arc<Node> {
         self.me
             .get()
@@ -217,7 +221,7 @@ impl Node {
             .config("delete_rate_per_10s")
             .and_then(|v| v.parse().ok())
             .unwrap_or(2000);
-        let mut w = self.delete_window.lock().expect("lock");
+        let mut w = self.delete_window.lock().unwrap_or_else(|p| p.into_inner());
         let t = now() / 10;
         if w.0 != t {
             *w = (t, Default::default());
@@ -530,10 +534,15 @@ impl Node {
             return;
         }
         if let Some(n) = self.node_for_slot(slot) {
-            let _ = self
+            // garbage is only bytes counted for a later compaction: a lost note costs space, not
+            // data; logged at debug
+            if let Err(e) = self
                 .cluster
                 .post::<_, ()>(n, "/rpc/piece/garbage", loc, Duration::from_secs(5))
-                .await;
+                .await
+            {
+                log::debug!("garbage note to node {n}: {e}");
+            }
         }
     }
 
@@ -887,11 +896,21 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
 async fn wait_for_shutdown() {
     #[cfg(unix)]
     {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("signal");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            Err(e) => {
+                // without SIGTERM handling init's stop still ends the process (SIGKILL after it)
+                log::error!(target: "azlin::shutdown", "SIGTERM handler: {e}; waiting for ctrl-c only");
+                if let Err(e) = tokio::signal::ctrl_c().await {
+                    log::error!(target: "azlin::shutdown", "ctrl-c handler: {e}");
+                    std::future::pending::<()>().await;
+                }
+            }
         }
     }
     #[cfg(not(unix))]

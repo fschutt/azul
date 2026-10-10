@@ -34,7 +34,8 @@ pub fn node_identity(
     ))
 }
 
-/// Minimal DER walk to the SubjectPublicKeyInfo's Ed25519 key of an X.509 certificate.
+/// Minimal DER walk to the SubjectPublicKeyInfo's Ed25519 key of an X.509 certificate. A peer's
+/// certificate is network input: every step is bounds-checked (`get`), nothing panics.
 pub fn ed25519_pubkey_of(cert: &[u8]) -> Option<[u8; 32]> {
     let (_, cert_body) = tlv(cert)?; // Certificate SEQUENCE
     let (_, tbs) = tlv(cert_body)?; // tbsCertificate SEQUENCE
@@ -42,12 +43,12 @@ pub fn ed25519_pubkey_of(cert: &[u8]) -> Option<[u8; 32]> {
     // optional [0] version
     if rest.first() == Some(&0xa0) {
         let (len, _) = tlv(rest)?;
-        rest = &rest[len..];
+        rest = rest.get(len..)?;
     }
     for _ in 0..5 {
         // serial, signature, issuer, validity, subject
         let (len, _) = tlv(rest)?;
-        rest = &rest[len..];
+        rest = rest.get(len..)?;
     }
     let (_, spki) = tlv(rest)?; // SubjectPublicKeyInfo SEQUENCE
     let (alg_len, alg) = tlv(spki)?;
@@ -56,26 +57,23 @@ pub fn ed25519_pubkey_of(cert: &[u8]) -> Option<[u8; 32]> {
     if oid != [0x2b, 0x65, 0x70] {
         return None;
     }
-    let (_, bits) = tlv(&spki[alg_len..])?; // BIT STRING
-    if bits.len() != 33 || bits[0] != 0 {
+    let (_, bits) = tlv(spki.get(alg_len..)?)?; // BIT STRING
+    if bits.len() != 33 || bits.first() != Some(&0) {
         return None;
     }
-    bits[1..].try_into().ok()
+    bits.get(1..)?.try_into().ok()
 }
 
 /// Parses one TLV: returns `(total length including header, contents)`.
 pub(crate) fn tlv(b: &[u8]) -> Option<(usize, &[u8])> {
-    if b.len() < 2 {
-        return None;
-    }
-    let (len, hdr) = match b[1] {
+    let (len, hdr) = match *b.get(1)? {
         n if n < 0x80 => (n as usize, 2),
         0x81 => (*b.get(2)? as usize, 3),
         0x82 => (u16::from_be_bytes([*b.get(2)?, *b.get(3)?]) as usize, 4),
         _ => return None,
     };
-    let end = hdr + len;
-    (end <= b.len()).then(|| (end, &b[hdr..end]))
+    let end = hdr.checked_add(len)?;
+    Some((end, b.get(hdr..end)?))
 }
 
 /// The peers allowed right now (updated on every control poll): every node of the block, the host
@@ -89,7 +87,7 @@ impl Pins {
     /// Keys without addresses (tests): they pass inbound only.
     pub fn set(&self, keys: Vec<[u8; 32]>) {
         let nodes = keys.into_iter().map(|k| (String::new(), k)).collect();
-        *self.nodes.write().expect("lock") = nodes;
+        *self.nodes.write().unwrap_or_else(|p| p.into_inner()) = nodes;
     }
     /// Every node of the block: its `cluster_addr` and its key (AZLINSEC17 F16).
     pub fn set_nodes(&self, nodes: Vec<(String, [u8; 32])>) {
@@ -97,18 +95,18 @@ impl Pins {
             .into_iter()
             .map(|(addr, k)| (addr_host(&addr), k))
             .collect();
-        *self.nodes.write().expect("lock") = nodes;
+        *self.nodes.write().unwrap_or_else(|p| p.into_inner()) = nodes;
     }
     /// An inbound peer: any node of the block.
     pub fn allows(&self, key: &[u8; 32]) -> bool {
-        let nodes = self.nodes.read().expect("lock");
+        let nodes = self.nodes.read().unwrap_or_else(|p| p.into_inner());
         nodes.iter().any(|(_, k)| k == key)
     }
     /// A peer this node dialed at `host`: the node of the block at that host, with its own key -
     /// not another node's, which a compromised node holds and could answer with from a stolen
     /// address (AZLINSEC17 F16).
     pub fn allows_at(&self, host: &str, key: &[u8; 32]) -> bool {
-        let nodes = self.nodes.read().expect("lock");
+        let nodes = self.nodes.read().unwrap_or_else(|p| p.into_inner());
         nodes
             .iter()
             .any(|(h, k)| k == key && !h.is_empty() && h == host)

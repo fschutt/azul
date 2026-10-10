@@ -1,5 +1,17 @@
 //! openraft's `RaftStateMachine` over `MetaDb`: apply in log order, snapshots by `VACUUM INTO`,
 //! streamed as files (§4.4). A node with a lost `meta.db` rejoins by installing one.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -25,8 +37,8 @@ fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
     std::io::Error::other(e.to_string())
 }
 
-fn enc<T: serde::Serialize>(v: &T) -> Vec<u8> {
-    postcard::to_allocvec(v).expect("postcard")
+fn enc<T: serde::Serialize>(v: &T) -> std::io::Result<Vec<u8>> {
+    postcard::to_allocvec(v).map_err(io_err)
 }
 
 fn dec<T: for<'a> serde::Deserialize<'a>>(b: &[u8]) -> std::io::Result<T> {
@@ -212,11 +224,11 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                     },
                     EntryPayload::Membership(m) => {
                         let sm = StoredMembership::new(Some(e.log_id), m.clone());
-                        tx.execute("insert or replace into sm_meta(key, value) values('membership', ?1)", params![enc(&sm)]).map_err(io_err)?;
+                        tx.execute("insert or replace into sm_meta(key, value) values('membership', ?1)", params![enc(&sm)?]).map_err(io_err)?;
                         RaftResponse::Ok
                     }
                 };
-                tx.execute("insert or replace into sm_meta(key, value) values('last_applied', ?1)", params![enc(&Some(e.log_id))]).map_err(io_err)?;
+                tx.execute("insert or replace into sm_meta(key, value) values('last_applied', ?1)", params![enc(&Some(e.log_id))?]).map_err(io_err)?;
                 tx.commit().map_err(io_err)?;
                 out.push(resp);
             }
@@ -288,9 +300,9 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             }
             std::fs::rename(&incoming, &me.db_path)?;
             let db = MetaDb::open(&me.db_path).map_err(io_err)?;
-            db.meta_set("last_applied", &enc(&meta.last_log_id))
+            db.meta_set("last_applied", &enc(&meta.last_log_id)?)
                 .map_err(io_err)?;
-            db.meta_set("membership", &enc(&meta.last_membership))
+            db.meta_set("membership", &enc(&meta.last_membership)?)
                 .map_err(io_err)?;
             *guard = db;
             let info = SnapInfo {

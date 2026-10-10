@@ -1,5 +1,17 @@
 //! openraft's log storage (`raft.db` next to `meta.db`): vote, committed, purged, and the entries.
 //! Kept in its own file so a state-machine snapshot can replace `meta.db` without touching the log.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::ops::RangeBounds;
 use std::path::Path;

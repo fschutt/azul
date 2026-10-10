@@ -1,6 +1,18 @@
 //! Internal RPC between the nodes of a block (§4.1 `cluster`): HTTP/1.1 + h2 over mTLS with pinned keys.
 //! The server hands every request to the node's `RpcHandler`; the client resolves node IDs through the
 //! control snapshot and reuses pooled connections.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 pub mod tls;
 

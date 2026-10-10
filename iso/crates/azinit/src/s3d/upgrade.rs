@@ -10,6 +10,18 @@
 //!   is what makes the rolling-upgrade scenario testable without a kernel.
 //!
 //! A failed verification is an error event; the node backs off and the release stays where it was.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};

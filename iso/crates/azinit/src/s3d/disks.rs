@@ -3,6 +3,18 @@
 //! append it on another disk, record the new locator through Raft as `ColdMoved` does), so the block's
 //! redundancy never drops; a pulled disk after a finished evacuation holds nothing the node still
 //! references.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::collections::HashMap;
 use std::path::Path;

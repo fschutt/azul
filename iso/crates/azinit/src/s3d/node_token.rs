@@ -7,6 +7,18 @@
 //! carries it on every control request (no restart) and persists it into node.toml the way the
 //! admin token is (§4.8 "node.toml changes at runtime"), so a reboot starts with it. A token that
 //! ends within [`WARN_BEFORE_SECS`] is an `azlin::control_token` event once a day.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::sync::Arc;
 

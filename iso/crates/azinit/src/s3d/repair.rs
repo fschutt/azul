@@ -3,6 +3,18 @@
 //! replacement's fresh disks, a dead disk, an evacuation that could not read a piece) and marks them
 //! missing. Also the leader's retention tick (D48: flag -> cold -> purge, never early) and the cold
 //! mover that copies pieces of cold tombstones into cold volumes.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;

@@ -1,5 +1,17 @@
 //! openraft glue (§4.4, D7): one Raft group per block; the log carries `RaftRequest`s; the state machine
 //! is `meta.db`. Followers forward writes and linearizable reads to the leader (the `cluster` module).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 pub mod network;
 

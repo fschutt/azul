@@ -5,6 +5,18 @@
 //!
 //! The target comes from `node_config`, per block: `remote_s3:<block_id>:endpoint`, `...:bucket`,
 //! `...:access_key` and `...:secret_sealed` (sealed to the block key, set by `azctl block remote-set`).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use azlin_proto::raft::{ChunkRef, Locator, UPLOAD_EXPIRY_SECS};
 use azlin_proto::s3req::S3Client;

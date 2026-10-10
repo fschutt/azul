@@ -1,5 +1,17 @@
 //! `/health`, `/admin/*` (§7.2) and the reports to Turso (§7.8): the heartbeat, warnings and errors,
 //! disk health and block stats.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -99,7 +111,7 @@ impl Stats {
             self.errors.fetch_add(1, Ordering::Relaxed);
             self.window_errors.fetch_add(1, Ordering::Relaxed);
         }
-        let mut l = self.latencies.lock().expect("lock");
+        let mut l = self.latencies.lock().unwrap_or_else(|p| p.into_inner());
         if l.len() >= 8192 {
             l.remove(0);
         }
@@ -110,14 +122,11 @@ impl Stats {
     pub fn take_window(&self) -> (u64, u64, u64, u64) {
         let req = self.window_requests.swap(0, Ordering::Relaxed);
         let err = self.window_errors.swap(0, Ordering::Relaxed);
-        let mut l = std::mem::take(&mut *self.latencies.lock().expect("lock"));
+        let mut l = std::mem::take(&mut *self.latencies.lock().unwrap_or_else(|p| p.into_inner()));
         l.sort_unstable();
         let pct = |p: f64| {
-            if l.is_empty() {
-                0
-            } else {
-                l[((l.len() - 1) as f64 * p) as usize]
-            }
+            let i = (l.len().saturating_sub(1) as f64 * p) as usize;
+            l.get(i).copied().unwrap_or(0)
         };
         (req, err, pct(0.5), pct(0.99))
     }
@@ -168,7 +177,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "repair_rate": node.repair.rate.load(Ordering::Relaxed),
         "control_fetched_at": st.snap.fetched_at,
         "control_fresh": node.control.is_fresh(),
-        "control_error": node.control.last_error.read().expect("lock").clone(),
+        "control_error": node.control.last_error.read().unwrap_or_else(|p| p.into_inner()).clone(),
         "requests": node.stats.requests.load(Ordering::Relaxed),
         "errors": node.stats.errors.load(Ordering::Relaxed),
         "s3_connections": node.stats.open_connections(),
@@ -268,11 +277,12 @@ async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
 }
 
 fn reply(status: StatusCode, body: String, content_type: &str) -> Response<Full<Bytes>> {
-    Response::builder()
-        .status(status)
-        .header("content-type", content_type)
-        .body(Full::new(Bytes::from(body)))
-        .expect("response")
+    let mut r = Response::new(Full::new(Bytes::from(body)));
+    *r.status_mut() = status;
+    if let Ok(v) = http::HeaderValue::from_str(content_type) {
+        r.headers_mut().insert(http::header::CONTENT_TYPE, v);
+    }
+    r
 }
 
 async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>> {
@@ -300,12 +310,17 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             "text/plain",
         );
     }
-    let body = req
-        .into_body()
-        .collect()
-        .await
-        .map(|b| b.to_bytes())
-        .unwrap_or_default();
+    // an admin request's body is small (a token hash, a label, a version): 1 MiB at most
+    let body = match super::cluster::collect_capped(req.into_body(), 1024 * 1024).await {
+        Ok(b) => b,
+        Err(e) => {
+            return reply(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("{e}\n"),
+                "text/plain",
+            )
+        }
+    };
     match (method.as_str(), path.as_str()) {
         ("GET", "/admin/status") => reply(
             StatusCode::OK,
