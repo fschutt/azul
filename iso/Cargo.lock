@@ -432,6 +432,8 @@ dependencies = [
  "log",
  "md-5",
  "mimalloc",
+ "n0-dns-resolver",
+ "n0-error",
  "openraft",
  "postcard",
  "rcgen",

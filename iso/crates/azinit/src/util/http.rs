@@ -2,9 +2,12 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_proto::hrana::{Client, HttpPost};
+
+use super::dns::NodeResolver;
 
 #[derive(Clone)]
 pub struct Reqwest {
@@ -13,20 +16,37 @@ pub struct Reqwest {
 
 impl Reqwest {
     pub fn new(timeout: Duration) -> Self {
+        Reqwest::with_resolver(timeout, None)
+    }
+
+    /// Names resolved through `dns` (s3d: the node's resolver); none: the system's.
+    pub fn with_resolver(timeout: Duration, dns: Option<&NodeResolver>) -> Self {
         Reqwest {
-            client: build_client(timeout),
+            client: build_client_with(timeout, dns),
         }
     }
 }
 
+/// The HTTP client with the system's resolver (`getaddrinfo`): azctl and the tools.
 pub fn build_client(timeout: Duration) -> reqwest::Client {
-    reqwest::Client::builder()
+    build_client_with(timeout, None)
+}
+
+/// [`build_client`] with names resolved through `dns`: s3d passes the node's resolver (PLAN §4.8
+/// "DNS": fallback resolvers and a serve-stale cache), so Turso, the token server and the release
+/// mirror stay reachable when the primary resolvers fail.
+pub fn build_client_with(timeout: Duration, dns: Option<&NodeResolver>) -> reqwest::Client {
+    let mut b = reqwest::Client::builder()
         .use_rustls_tls()
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(10))
-        .user_agent(format!("azctl/{}", azlin_proto::version()))
-        .build()
-        .expect("reqwest client")
+        .user_agent(format!("azctl/{}", azlin_proto::version()));
+    if let Some(r) = dns {
+        b = b.dns_resolver(Arc::new(r.clone()));
+    }
+    // `build` fails only when the TLS backend cannot be set up: rustls with the bundled webpki roots
+    // and the process-wide aws-lc-rs provider (`install_crypto_provider`, first thing in main)
+    b.build().expect("reqwest client")
 }
 
 impl HttpPost for Reqwest {
@@ -56,7 +76,20 @@ impl HttpPost for Reqwest {
 pub type ControlClient = Client<Reqwest>;
 
 pub fn control_client(url: &str, token: Option<String>) -> ControlClient {
-    Client::new(Reqwest::new(Duration::from_secs(20)), url, token)
+    control_client_with(url, token, None)
+}
+
+/// [`control_client`] resolving through `dns` (s3d: the node's resolver).
+pub fn control_client_with(
+    url: &str,
+    token: Option<String>,
+    dns: Option<&NodeResolver>,
+) -> ControlClient {
+    Client::new(
+        Reqwest::with_resolver(Duration::from_secs(20), dns),
+        url,
+        token,
+    )
 }
 
 /// Sends a SigV4-signed request (`azlin_proto::s3req`) and returns `(status, headers, body)`.

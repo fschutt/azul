@@ -157,6 +157,7 @@ pub fn main(_args: &[String]) {
             net::configure(node.as_ref().map(|n| n.net.as_slice()).unwrap_or(&[]), &dns);
         net::renewal_thread(leases);
     } else if !dns.is_empty() {
+        // the metadata path wrote the lease's resolvers; node.toml's come first
         net::write_resolv_conf(&dns);
     }
     if let Some(name) = node.as_ref().map(|n| format!("n{}", n.node_id)) {

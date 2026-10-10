@@ -100,8 +100,11 @@ pub struct Node {
     repair_queued: Mutex<HashSet<([u8; 16], u32)>>,
     delete_window: Mutex<(i64, std::collections::HashMap<String, u32>)>,
     pub s3_addr: SocketAddr,
-    /// Outgoing HTTP (the ops-bucket archive through our own S3 port, webhooks).
+    /// Outgoing HTTP (the ops-bucket archive through our own S3 port, webhooks), resolving
+    /// through [`Node::dns`].
     pub http: reqwest::Client,
+    /// The node's resolver (PLAN §4.8 "DNS"): every name s3d dials, iroh's too.
+    pub dns: crate::util::dns::NodeResolver,
     /// The block's certificate the S3 port serves with node.toml `[tls] enabled` (D13).
     pub tls: Arc<tls::BlockCert>,
     /// The highest release this node ran, and a downgrade the operator allowed (F17).
@@ -803,9 +806,17 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     } else {
         CONTROL_URL.map(String::from)
     };
-    let client = control_url
-        .as_deref()
-        .map(|u| crate::util::http::control_client(u, Some(cfg.control_token.clone())));
+    // the node's resolver (PLAN §4.8 "DNS"): node.toml `dns`, then Quad9 and Cloudflare over
+    // DoT/DoH and UDP; the last good answers on the first disk, served for 7 days in an outage
+    let dns = crate::util::dns::NodeResolver::for_node(
+        &cfg.dns,
+        &cfg.dns_fallback,
+        dirs.first().map(|d| d.join(crate::util::dns::CACHE_FILE)),
+        cfg.dev.dns_min_ttl_secs,
+    );
+    let client = control_url.as_deref().map(|u| {
+        crate::util::http::control_client_with(u, Some(cfg.control_token.clone()), Some(&dns))
+    });
     if client.is_none() {
         log::warn!(target: "azlin::control", "no control URL: serving from the cache only");
     }
@@ -928,7 +939,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         repair_queued: Mutex::new(HashSet::new()),
         delete_window: Mutex::new((0, Default::default())),
         s3_addr,
-        http: crate::util::http::build_client(std::time::Duration::from_secs(60)),
+        http: crate::util::http::build_client_with(std::time::Duration::from_secs(60), Some(&dns)),
+        dns,
         tls: tls::BlockCert::new(),
         floor: Mutex::new(floor),
         floor_path,
@@ -1169,6 +1181,7 @@ async fn s3_serve_iroh(node: Arc<Node>) {
         }
     };
     let ep = match builder
+        .dns_resolver(node.dns.for_iroh())
         .secret_key(sk)
         .alpns(vec![IROH_ALPN.to_vec()])
         .bind()

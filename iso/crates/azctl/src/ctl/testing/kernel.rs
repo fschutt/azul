@@ -87,6 +87,7 @@ fn throwaway_node_toml(dir: &std::path::Path) -> anyhow::Result<(PathBuf, String
             ..Default::default()
         }],
         dns: vec![],
+        dns_fallback: vec![],
         ntp: vec![],
         ports: Default::default(),
         data_dirs: vec![],

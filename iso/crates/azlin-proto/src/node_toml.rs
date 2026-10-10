@@ -23,8 +23,16 @@ pub struct NodeToml {
     pub master_keys: Vec<String>,
     #[serde(default)]
     pub net: Vec<Net>,
+    /// The resolvers: `init` writes them (with Quad9 and Cloudflare, three operators) into
+    /// `/etc/resolv.conf`, and they are s3d's primary tier (PLAN §4.8 "DNS"). An address, or
+    /// `ip:port` (s3d only). Empty: the DHCP lease's, else Hetzner's.
     #[serde(default)]
     pub dns: Vec<String>,
+    /// s3d's fallback resolvers when `dns` fails (`azinit::util::dns`): `udp://`, `tcp://`,
+    /// `tls://ip#name`, `https://ip#name` entries. Empty: Quad9 and Cloudflare over DoT and DoH,
+    /// then over UDP; `["off"]`: none.
+    #[serde(default)]
+    pub dns_fallback: Vec<String>,
     /// The NTP servers `init` sets the clock from ([`ntp_servers`]: none named = [`DEFAULT_NTP`],
     /// `["off"]` = none).
     #[serde(default)]
@@ -158,6 +166,10 @@ pub struct Dev {
     /// (default 13 h, §4.9); the tests shorten it. Release builds never go below 13 h.
     #[serde(default)]
     pub generation_overlap_secs: Option<i64>,
+    /// How long s3d keeps a DNS answer before asking again (default 300 s, `util::dns`); the
+    /// dns-outage chaos scenario shortens it so its outage reaches the resolvers.
+    #[serde(default)]
+    pub dns_min_ttl_secs: Option<i64>,
 }
 
 /// The NTP servers `init` asks when `node.toml` names none: Hetzner's, then the public pool.
@@ -231,6 +243,7 @@ mod tests {
                 ..Default::default()
             }],
             dns: vec!["185.12.64.1".into()],
+            dns_fallback: vec![],
             ntp: vec![],
             ports: Ports::default(),
             data_dirs: vec!["/tmp/d0".into()],
@@ -272,6 +285,7 @@ mod tests {
                 ..Default::default()
             }],
             dns: vec!["185.12.64.1".into()],
+            dns_fallback: vec![],
             ntp: vec![],
             ports: Ports::default(),
             data_dirs: vec![],
@@ -326,6 +340,7 @@ mod tests {
             master_keys: vec![],
             net: vec![],
             dns: vec![],
+            dns_fallback: vec![],
             ntp: vec![],
             ports: Ports::default(),
             data_dirs: vec![],
