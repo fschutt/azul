@@ -228,15 +228,98 @@ pub fn get(cfg: &CtlConfig, path: &str) -> anyhow::Result<String> {
         .ok_or_else(|| anyhow::anyhow!("no `{key}` in {file}.yaml"))
 }
 
+/// The value of `key` in a flat YAML file: a double-quoted value with its escapes (`\"`, `\\`,
+/// `\n`, `\t`, `\r`; any other backslash stays), a single-quoted one (`''` is a quote), or a plain
+/// one, whose comment starts at a `#` after white space (a `#` inside a value is the value's).
 pub fn yaml_get(text: &str, key: &str) -> Option<String> {
     text.lines().find_map(|l| {
-        let l = l.split('#').next().unwrap_or("").trim();
+        if l.trim_start().starts_with('#') {
+            return None;
+        }
         let (k, v) = l.split_once(':')?;
-        (k.trim() == key).then(|| v.trim().trim_matches('"').trim_matches('\'').to_string())
+        (k.trim() == key).then(|| yaml_value(v.trim_start()))
     })
 }
 
+/// One YAML scalar, its comment and its quotes taken off.
+fn yaml_value(v: &str) -> String {
+    let mut chars = v.chars();
+    match chars.next() {
+        Some('"') => {
+            let mut out = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => break,
+                    '\\' => match chars.next() {
+                        Some('"') => out.push('"'),
+                        Some('\\') => out.push('\\'),
+                        Some('n') => out.push('\n'),
+                        Some('t') => out.push('\t'),
+                        Some('r') => out.push('\r'),
+                        Some(other) => {
+                            out.push('\\');
+                            out.push(other);
+                        }
+                        None => out.push('\\'),
+                    },
+                    c => out.push(c),
+                }
+            }
+            out
+        }
+        Some('\'') => {
+            let mut out = String::new();
+            let mut rest = chars.peekable();
+            while let Some(c) = rest.next() {
+                if c == '\'' {
+                    if rest.peek() == Some(&'\'') {
+                        rest.next();
+                        out.push('\'');
+                        continue;
+                    }
+                    break;
+                }
+                out.push(c);
+            }
+            out
+        }
+        _ => {
+            let end = v
+                .char_indices()
+                .find(|&(i, c)| {
+                    c == '#'
+                        && v.get(..i)
+                            .and_then(|before| before.chars().next_back())
+                            .is_some_and(char::is_whitespace)
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(v.len());
+            v.get(..end).unwrap_or(v).trim().to_string()
+        }
+    }
+}
+
+/// `value` as a double-quoted YAML scalar: backslashes, quotes and line ends escaped, so a value
+/// never ends its line or the file.
+fn yaml_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 pub fn yaml_set(text: &str, key: &str, value: &str) -> String {
+    let line = format!("{key}: {}", yaml_quote(value));
     let mut found = false;
     let mut out: Vec<String> = text
         .lines()
@@ -244,14 +327,14 @@ pub fn yaml_set(text: &str, key: &str, value: &str) -> String {
             let k = l.split(':').next().unwrap_or("").trim();
             if k == key {
                 found = true;
-                format!("{key}: \"{value}\"")
+                line.clone()
             } else {
                 l.to_string()
             }
         })
         .collect();
     if !found {
-        out.push(format!("{key}: \"{value}\""));
+        out.push(line);
     }
     out.join("\n") + "\n"
 }
