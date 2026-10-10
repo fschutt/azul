@@ -1885,8 +1885,13 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         return Ok(1);
                     }
                     let (b, _) = ctl.block_create(&name, &endpoint, k, m, &backend).await?;
-                    let master = ctl.token_master()?;
-                    let epochs = ctl.block_secrets_rotate(&b, &master).await?;
+                    // the block exists from here: a stop says so and how to seal its secrets
+                    let mut p = out::Progress::new();
+                    p.did(format!("created block {} (id {})", b.name, b.id));
+                    p.next(format!("azctl block secret-rotate {}", b.name));
+                    let master = p.check(ctl.token_master())?;
+                    let sealed = ctl.block_secrets_rotate(&b, &master).await;
+                    let epochs = p.check(sealed)?;
                     let a = done(
                         "block create",
                         format!(
