@@ -23,6 +23,7 @@ pub mod money;
 pub mod project;
 pub mod rates;
 pub mod returns;
+pub mod tedb;
 pub mod threshold;
 
 pub use country::Country;
