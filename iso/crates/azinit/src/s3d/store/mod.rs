@@ -436,6 +436,11 @@ impl Store {
         }
     }
 
+    /// Piece bytes written and read since start, for `/admin/status` `store_io`.
+    pub fn io_bytes(&self) -> (u64, u64) {
+        (0, 0)
+    }
+
     pub fn garbage_bytes(&self) -> u64 {
         self.disks()
             .iter()
@@ -583,6 +588,18 @@ mod tests {
         let loc = store.put_piece([5; 16], data.clone(), false).await.unwrap();
         let back = store.get_piece(&loc).await.unwrap();
         assert_eq!(back, data, "writes again once cleared");
+    }
+
+    #[tokio::test]
+    async fn the_store_counts_the_piece_bytes_it_writes_and_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&[dir.path().join("azlin-data0")], 64 * 1024).unwrap();
+        assert_eq!(store.io_bytes(), (0, 0));
+        let data = Bytes::from(vec![1u8; 700]);
+        let loc = store.put_piece([1; 16], data.clone(), false).await.unwrap();
+        store.get_piece(&loc).await.unwrap();
+        store.get_piece(&loc).await.unwrap();
+        assert_eq!(store.io_bytes(), (700, 1400), "(written, read)");
     }
 
     #[tokio::test]
