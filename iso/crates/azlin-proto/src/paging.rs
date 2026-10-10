@@ -240,16 +240,21 @@ mod tests {
         let two = assess(&block(2, 1, &[true, true, false]));
         assert_eq!(
             two.page.as_ref().map(|p| p.key.as_str()),
-            Some("block:b1:down")
+            Some("block-down:b1")
         );
         assert!(!two.can_serve);
+        assert_eq!(
+            two.page.as_ref().map(|p| p.message.as_str()),
+            Some("Azlin critical: block 1 cannot serve. Open AzCtl."),
+            "no node names"
+        );
         // one node down plus SMART pending sectors on a peer during repair: a page
         let mut b = block(2, 1, &[true, false, false]);
         b.nodes[1].missing_pieces = 10;
         b.nodes[2].smart_warning_disks = 1;
         assert_eq!(
             assess(&b).page.as_ref().map(|p| p.key.as_str()),
-            Some("block:b1:second-fault")
+            Some("block-second-fault:b1")
         );
         assert_eq!(pages(&[b]).len(), 1, "exactly one page");
     }
@@ -261,13 +266,14 @@ mod tests {
         b.nodes[1].cert_expired = true;
         let p = pages(&[b.clone()]);
         assert_eq!(p.len(), 1, "{p:?}");
-        assert_eq!(p[0].key, "block:b1:cert-expired");
+        assert_eq!(p[0].key, "cert-expired:b1");
         assert_eq!(p[0].severity, Severity::Page);
-        assert!(
-            p[0].message.contains("n2") && p[0].message.contains("cert renew"),
-            "{}",
-            p[0].message
+        // the notice names the block's id and nothing of the node (AzCtl shows which one)
+        assert_eq!(
+            p[0].message,
+            "Azlin critical: block 1's TLS certificate has expired and clients refuse it. Open AzCtl."
         );
+        assert!(!p[0].message.contains("n2"), "{}", p[0].message);
         // the block down as well: both pages, each its own key
         b.nodes[0] = node(1, true);
         b.nodes[2] = node(3, true);
@@ -275,8 +281,8 @@ mod tests {
         assert_eq!(
             keys,
             vec![
-                "block:b1:down".to_string(),
-                "block:b1:cert-expired".to_string()
+                "block-down:b1".to_string(),
+                "cert-expired:b1".to_string()
             ]
         );
     }
@@ -295,14 +301,14 @@ mod tests {
         let two = assess(&block(4, 2, &[true, true, false, false, false, false]));
         assert_eq!(
             two.page.as_ref().map(|p| p.key.as_str()),
-            Some("block:b1:second-fault")
+            Some("block-second-fault:b1")
         );
         assert!(two.can_serve);
         let three = assess(&block(4, 2, &[true, true, true, false, false, false]));
         assert!(!three.can_serve);
         assert_eq!(
             three.page.as_ref().map(|p| p.key.as_str()),
-            Some("block:b1:down")
+            Some("block-down:b1")
         );
     }
 }
