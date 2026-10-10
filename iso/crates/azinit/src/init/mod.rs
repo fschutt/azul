@@ -11,6 +11,7 @@ pub mod log;
 pub mod net;
 pub mod parse;
 pub mod power;
+pub mod scrub;
 pub mod sntp;
 pub mod supervisor;
 pub mod sys;
