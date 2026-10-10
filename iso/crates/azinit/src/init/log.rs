@@ -1,13 +1,15 @@
-//! Init's log (REVIEW-INIT-2026-10.md I5, I6). Every line - init's own, the kernel's from
-//! `/dev/kmsg`, s3d's and logship's stdout and stderr - is scrubbed (`scrub.rs`) and pushed into the
-//! durable ring (`ring.rs`), which `azinit logship` ships to Turso. init's and the children's lines
-//! also go to the console (the serial line or Hetzner's KVM, what `azctl test kernel` reads), and
-//! init's to `/dev/kmsg` (dmesg, s3d's `/admin/logs`).
+//! init's logging. Every line ends up in the durable log ring (`ring.rs`), which `azinit logship`
+//! sends to Turso: init's own lines, the kernel's from `/dev/kmsg`, and what s3d and logship print
+//! on stdout and stderr. Each line is scrubbed of secrets and customer data first (`scrub.rs`).
 //!
-//! Nothing here blocks: the console is opened `O_NONBLOCK` with XON/XOFF off; a line it cannot take
-//! waits at most 50 ms once, and while it stays full lines are dropped from the console only (the
-//! ring has them). init's lines go to kmsg at levels 6 and 5, under the console level, so the kernel
-//! does not print them a second time.
+//! init's and the children's lines also go to the console (the serial line, or Hetzner's KVM
+//! console). init's own lines go to `/dev/kmsg` too, so they show in dmesg and in s3d's
+//! `/admin/logs`. They use kmsg levels 5 and 6, below the console level (`loglevel=5`), so the
+//! kernel does not print them on the console a second time.
+//!
+//! Nothing here may block init. The console is opened non-blocking with XON/XOFF off. A line the
+//! console cannot take waits at most 50 ms, once; while the console stays full, lines are dropped
+//! from the console only. The ring still has them.
 
 use std::fs::OpenOptions;
 use std::hash::{BuildHasher, Hasher};
@@ -18,11 +20,18 @@ use std::sync::{Mutex, OnceLock, RwLock};
 
 use super::ring::{self, Level, Source};
 
+/// Where init's lines go besides the ring.
 struct Out {
+    /// `/dev/kmsg`, opened by [`open`]. None before that, or when it cannot be opened. init's lines
+    /// go here so they show in dmesg and in s3d's `/admin/logs`.
     kmsg: Option<std::fs::File>,
+    /// `/dev/console`, opened non-blocking by [`open`]. None before that, or when it cannot be
+    /// opened. [`to_console`] writes init's and the children's lines here.
     console: Option<std::fs::File>,
-    /// The last console write was dropped: the next one does not wait.
+    /// Set when the last console write was dropped. The next write then does not wait, so a stuck
+    /// console costs at most one 50 ms wait.
     console_full: bool,
+    /// How many lines the console dropped. Only [`console_dropped`] reads it.
     console_dropped: u64,
 }
 
@@ -37,14 +46,15 @@ fn out() -> std::sync::MutexGuard<'static, Out> {
     OUT.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Addresses the scrubber keeps (the node's own, its gateways and resolvers, the block's nodes).
+/// IP addresses the scrubber leaves readable: the node's own, its gateways and resolvers, and the
+/// other nodes of its block. Every other public address becomes a tag.
 static KEEP: RwLock<Vec<IpAddr>> = RwLock::new(Vec::new());
-/// The key of the IP tags: random per boot (per process: a re-executed init gets a new one).
+/// The key for the IP tags. It is random per process, so nobody can work out which address a tag
+/// stands for by hashing every address. A re-executed init gets a new key.
 static TAG_KEY: OnceLock<std::collections::hash_map::RandomState> = OnceLock::new();
-/// At most this many kept addresses (logship's allow file is untrusted input).
+/// The allow file comes from logship, which init does not trust, so the list is capped.
 const KEEP_MAX: usize = 1024;
 
-/// Adds addresses the scrubber keeps.
 pub fn keep_addresses(addrs: &[IpAddr]) {
     let mut k = KEEP.write().unwrap_or_else(|p| p.into_inner());
     for a in addrs {
@@ -54,11 +64,11 @@ pub fn keep_addresses(addrs: &[IpAddr]) {
     }
 }
 
-/// Keeps the addresses listed in `path` (one a line: logship's list of the block's nodes; s3d's
-/// uid writes it, so it is read capped and only addresses count).
+/// Adds the addresses in `path`, one per line: logship's list of the block's nodes. logship runs
+/// as s3d's user, so the file is read with a size cap and lines that are not addresses are ignored.
 pub fn keep_allow_file(path: &std::path::Path) {
     let Ok(text) = crate::util::safe_fs::read_regular_string(path, 64 * 1024) else {
-        return; // not there yet: logship writes it once it reached Turso
+        return; // Not there yet: logship writes it once it has reached Turso.
     };
     let addrs: Vec<IpAddr> = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
     keep_addresses(&addrs);
@@ -76,7 +86,7 @@ fn tag(bytes: &[u8]) -> String {
     format!("{:06x}", h.finish() & 0xff_ffff)
 }
 
-/// `msg` cut to a ring line and scrubbed.
+/// Cuts `msg` to the length of a ring line and scrubs it. A cut line ends in ` [cut]`.
 pub fn clean(msg: &str) -> String {
     let mut cut = msg.len().min(ring::LINE_BYTES);
     while !msg.is_char_boundary(cut) {
@@ -90,21 +100,22 @@ pub fn clean(msg: &str) -> String {
     s
 }
 
-/// Opens the console (or any other terminal or pipe at `path`) for init's lines: without blocking
-/// and without becoming init's controlling terminal, XON/XOFF off where it is a terminal.
+/// Opens the console, or another terminal or pipe at `path`, for writing. It is opened non-blocking
+/// and does not become init's controlling terminal. XON/XOFF is turned off, so a Ctrl-S on the
+/// console cannot stop init.
 pub fn open_console(path: &std::path::Path) -> Option<std::fs::File> {
     let f = OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
         .ok()?;
-    // a pipe or a file is not a terminal (ENOTTY): nothing to turn off there
+    // A pipe or a file is not a terminal (ENOTTY) and has no flow control to turn off.
     let _ = super::sys::console_no_flow_control(&f);
     Some(f)
 }
 
-/// Writes `line` to the console without blocking; when it is full, waits at most 50 ms once (not
-/// at all with `hurry`). `false`: the console did not take all of it.
+/// Writes `line` to the console without blocking. When the console is full it waits at most 50 ms,
+/// once, or not at all with `hurry`. Returns false if the console did not take the whole line.
 pub fn console_write_hurry(f: &mut std::fs::File, line: &[u8], hurry: bool) -> bool {
     let mut rest = line;
     let mut waited = hurry;
@@ -130,7 +141,8 @@ pub fn console_write(f: &mut std::fs::File, line: &[u8]) -> bool {
     console_write_hurry(f, line, true)
 }
 
-/// A line for the console, counted when the console could not take it.
+/// Writes a line to the console. After a dropped line the next one does not wait (see
+/// `Out::console_full`).
 fn to_console(o: &mut Out, line: &str) {
     let hurry = o.console_full;
     let Some(c) = o.console.as_mut() else {
@@ -179,7 +191,7 @@ fn init_line(level: Level, msg: &str) {
     ring::push(Source::Init, level, clean.clone(), None);
     let mut o = out();
     if let Some(k) = o.kmsg.as_mut() {
-        // a full kmsg (the kernel's rate limit) drops the line there: the ring has it
+        // When the kernel rate-limits kmsg, the line is lost there only. The ring has it.
         let kmsg_level = if warn { 5 } else { 6 };
         let _ = k.write_all(format!("<{kmsg_level}>azlin-init: {prefix}{clean}\n").as_bytes());
     }
@@ -194,12 +206,14 @@ pub fn warn(msg: &str) {
     init_line(Level::Warn, msg);
 }
 
-/// Makes what was logged so far durable (before the hardware resets the node, before a reboot).
+/// Writes what was logged so far to disk. Called before the watchdog resets the node and before a
+/// reboot.
 pub fn sync() {
     ring::sync();
 }
 
-/// One line of a child (`source`): its level from its own format, into the ring, onto the console.
+/// Stores one line a child printed, in the ring and on the console. The level is read from the
+/// child's own log format.
 fn child_line(source: Source, bytes: &[u8], cut: bool) {
     let text = String::from_utf8_lossy(bytes);
     let level = Level::parse(super::parse::s3d_level(&text)).unwrap_or(Level::Info);
@@ -211,9 +225,9 @@ fn child_line(source: Source, bytes: &[u8], cut: bool) {
     to_console(&mut out(), &format!("{clean}\r\n"));
 }
 
-/// Reads a child's stdout or stderr (`reader`) line by line into the ring and onto the console,
-/// on a thread of its own that ends with the stream. A line longer than a ring line is cut and the
-/// rest of it skipped.
+/// Reads a child's stdout or stderr line by line into the ring and onto the console. It runs on a
+/// thread of its own that ends with the stream. A line longer than a ring line is cut, and the rest
+/// of it is skipped.
 pub fn forward(
     source: Source,
     name: &str,
@@ -266,7 +280,7 @@ pub fn forward(
     }
 }
 
-/// The kernel's level as the ring's.
+/// Maps a kernel log level (0 emergency ... 7 debug) to the ring's levels.
 fn kernel_level(level: u8) -> Level {
     match level {
         0..=3 => Level::Error,
@@ -276,8 +290,8 @@ fn kernel_level(level: u8) -> Level {
     }
 }
 
-/// Reads `/dev/kmsg` from the start of the boot into the ring (init's own lines there skipped: the
-/// ring has them already).
+/// Starts a thread that copies `/dev/kmsg`, from the start of the boot, into the ring. init's own
+/// lines there are skipped, because the ring has them already.
 pub fn start_kmsg_reader() {
     let f = match std::fs::File::open("/dev/kmsg") {
         Ok(f) => f,
@@ -314,7 +328,8 @@ pub fn start_kmsg_reader() {
                             Some(r.usec),
                         );
                     }
-                    // the kernel's ring overwrote records before we read them; the next read goes on
+                    // EPIPE: the kernel overwrote records before we read them. The next read goes
+                    // on with the oldest record left.
                     Err(e) if e.raw_os_error() == Some(libc::EPIPE) => {
                         overwritten += 1;
                         if overwritten.is_power_of_two() {
@@ -364,8 +379,8 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5)).ok()
     }
 
-    /// Hetzner's KVM console after a Ctrl-S, a serial line behind a burst: a console that takes
-    /// nothing must not stop init (nor s3d, whose lines init forwards).
+    /// A console that takes nothing, like Hetzner's KVM console after a Ctrl-S or a slow serial
+    /// line after a burst, must not stop init, nor s3d, whose lines init forwards.
     #[test]
     fn a_console_that_does_not_drain_never_blocks_a_writer() {
         let d = tempfile::tempdir().unwrap();
@@ -374,7 +389,7 @@ mod tests {
         if !made.map(|s| s.success()).unwrap_or(false) {
             return;
         }
-        // a reader that never reads
+        // A reader that never reads.
         let _reader = {
             use std::os::unix::fs::OpenOptionsExt;
             std::fs::OpenOptions::new()

@@ -1,6 +1,6 @@
-//! Internal RPC between the nodes of a block (§4.1 `cluster`): HTTP/1.1 + h2 over mTLS with pinned keys.
-//! The server hands every request to the node's `RpcHandler`; the client resolves node IDs through the
-//! control snapshot and reuses pooled connections.
+//! The internal RPC between the nodes of a block: HTTP/1.1 and h2 over mutual TLS with pinned keys.
+//! The server hands every request to the node's `RpcHandler`. The client finds a node's address in
+//! the control snapshot and reuses pooled connections.
 #![cfg_attr(
     not(test),
     deny(
@@ -38,14 +38,19 @@ pub use tls::Pins;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClusterError {
+    /// The request or reading the answer failed, or the blackhole test fault is on.
     #[error("unreachable: {0}")]
     Unreachable(String),
+    /// The peer did not answer in time.
     #[error("timeout: {0}")]
     Timeout(String),
+    /// The peer answered with an error status and this body.
     #[error("remote error {0}: {1}")]
     Remote(u16, String),
+    /// The control snapshot names no such node.
     #[error("unknown node {0}")]
     UnknownNode(u64),
+    /// The answer did not decode.
     #[error("decode: {0}")]
     Decode(String),
 }
@@ -63,8 +68,9 @@ pub trait RpcHandler: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = (StatusCode, Bytes)> + Send + '_>>;
 }
 
-/// The largest RPC body either way (RC14): an append of at most 64 entries of at most 2048 chunk
-/// refs each, a 3 MiB snapshot chunk, one piece.
+/// The largest RPC body either way, so a peer cannot make a node run out of memory. It fits an
+/// append of at most 64 entries of at most 2048 chunk refs each, a 3 MiB snapshot chunk, and one
+/// piece.
 pub const RPC_BODY_MAX: usize = 96 * 1024 * 1024;
 /// Cluster connections at once: peers hold a few each; a flood of handshakes is bounded.
 const MAX_CONNECTIONS: usize = 256;
@@ -72,7 +78,7 @@ const MAX_CONNECTIONS: usize = 256;
 const TLS_HANDSHAKE_SECS: u64 = 10;
 const HEADER_READ_SECS: u64 = 30;
 
-/// Reads a body up to `cap` bytes; past it, an error (RC14).
+/// Reads a body up to `cap` bytes; past it, an error.
 pub async fn collect_capped<B>(body: B, cap: usize) -> Result<Bytes, String>
 where
     B: http_body::Body<Data = Bytes>,
@@ -84,7 +90,7 @@ where
     }
 }
 
-/// Reads a peer's answer up to `cap` bytes (RC14): the one implementation in util/http.rs.
+/// Reads a peer's answer up to `cap` bytes, with the implementation in util/http.rs.
 pub use crate::util::http::read_capped;
 
 fn reply(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
@@ -97,9 +103,9 @@ fn reply(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
     r
 }
 
-/// Serves RPCs on `addr` (mTLS when `tls` is given; plain for the turmoil simulation). At most
-/// [`MAX_CONNECTIONS`] at once, a handshake within [`TLS_HANDSHAKE_SECS`], bodies up to
-/// [`RPC_BODY_MAX`] (RC14).
+/// Serves RPCs on `addr` (mutual TLS when `tls` is given; plain for the turmoil simulation). At
+/// most [`MAX_CONNECTIONS`] at once, a handshake within [`TLS_HANDSHAKE_SECS`], bodies up to
+/// [`RPC_BODY_MAX`].
 pub async fn serve(
     listener: TcpListener,
     tls: Option<Arc<rustls::ServerConfig>>,
@@ -194,8 +200,11 @@ pub async fn serve(
 
 /// The client side: one reqwest client with the node's certificate and the pinned verifier.
 pub struct Client {
+    /// Pooled connections to the peers, with the node's certificate and the pinned verifier.
     http: reqwest::Client,
+    /// Where the peers' addresses come from (the control snapshot).
     control: Arc<Control>,
+    /// `https`, or `http` in the turmoil simulation.
     scheme: &'static str,
     /// Test override: node id -> address (the turmoil simulation and unit tests).
     pub addr_override: std::sync::RwLock<std::collections::HashMap<u64, String>>,
@@ -228,13 +237,14 @@ impl Client {
         })
     }
 
+    /// Where to dial `node`: a test override, else its vSwitch address when both sides have one
+    /// and it answers, else its public cluster address.
     pub fn addr_of(&self, node: u64) -> Option<String> {
         let overrides = self.addr_override.read().unwrap_or_else(|p| p.into_inner());
         if let Some(a) = overrides.get(&node) {
             return Some(a.clone());
         }
         drop(overrides);
-        // the vSwitch address when both sides have one and it answers, else the public one
         let st = self.control.get();
         let peer = st.snap.node(i64::try_from(node).ok()?)?;
         let mine = super::netops::my_private(&st.snap, self.control.node_id);
@@ -293,7 +303,7 @@ impl Client {
         rpc::decode(&body).map_err(ClusterError::Decode)
     }
 
-    /// `/rpc/ping`: the peer's readiness, role and release (the upgrade gate, §7.6).
+    /// `/rpc/ping`: the peer's readiness, role and release (the upgrade gate reads them).
     pub async fn ping(&self, node: u64) -> Result<rpc::Ping, ClusterError> {
         let url = self.url(node, "/rpc/ping")?;
         let body = self

@@ -1,5 +1,5 @@
-//! `/health`, `/admin/*` (§7.2) and the reports to Turso (§7.8): the heartbeat, warnings and errors,
-//! disk health and block stats.
+//! s3d's admin port: `/health` and `/admin/*`, and the reports to Turso: the heartbeat, warnings
+//! and errors, disk health and block stats.
 #![cfg_attr(
     not(test),
     deny(
@@ -31,11 +31,12 @@ use super::admin::{self, AdminError, ConfigRequest};
 use super::Node;
 use crate::util::now;
 
-/// Status events (RC19): what a migration does - membership changes, the slot audit, repair,
-/// rebalances, upgrade gates - for `node_events` (level `info`), shipped by the heartbeat next to
-/// the warnings and errors. Bounded: past [`STATUS_EVENTS_MAX`] the oldest go, and the next batch
-/// says how many.
+/// Status events: what a long operation does (membership changes, the slot audit, repair,
+/// rebalances, upgrade gates), for `node_events` at level `info`. The heartbeat ships them next
+/// to the warnings and errors. Bounded: past [`STATUS_EVENTS_MAX`] the oldest go, and the next
+/// batch says how many.
 static STATUS_EVENTS: Mutex<VecDeque<crate::util::logging::Event>> = Mutex::new(VecDeque::new());
+/// Status events dropped since the last batch.
 static STATUS_DROPPED: AtomicU64 = AtomicU64::new(0);
 pub const STATUS_EVENTS_MAX: usize = 1000;
 
@@ -80,11 +81,18 @@ pub fn take_status_events() -> Vec<crate::util::logging::Event> {
 /// open right now (`/admin/status` `s3_connections`: `azctl connections`).
 #[derive(Default)]
 pub struct Stats {
+    /// S3 requests since start, for `/admin/status`.
     pub requests: AtomicU64,
+    /// Failed S3 requests since start, for `/admin/status`.
     pub errors: AtomicU64,
+    /// The latest request latencies in ms, at most 8192. [`Stats::take_window`] takes them for
+    /// p50 and p99.
     latencies: Mutex<Vec<u64>>,
+    /// Requests since the last [`Stats::take_window`] (the block stats report).
     window_requests: AtomicU64,
+    /// Failed requests since the last [`Stats::take_window`].
     window_errors: AtomicU64,
+    /// S3 connections open now.
     connections: AtomicU64,
 }
 
@@ -240,8 +248,9 @@ fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
     reply(status, body, "application/json")
 }
 
-/// `POST /admin/allow-downgrade {"version": "v1"}` (`azctl rollback`, F17): the node may go to this
-/// one version below its floor; kept on its first data disk until it runs it.
+/// `POST /admin/allow-downgrade {"version": "v1"}` (`azctl rollback`): the node may go to this one
+/// version below its release floor. The permission is kept on its first data disk until the node
+/// runs that version.
 fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
     let v: serde_json::Value =
         serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
@@ -265,8 +274,8 @@ fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
     Ok(version)
 }
 
-/// `POST /admin/master-keys {"keys": ["g<N>:<public key>"]}`: the anchors are persisted in
-/// node.toml first, then they replace what the node trusts (§4.9).
+/// `POST /admin/master-keys {"keys": ["g<N>:<public key>"]}`: the token-master anchors are stored
+/// in node.toml first, and only then replace what the node trusts.
 async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
     let v: serde_json::Value =
         serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
@@ -475,7 +484,7 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             ),
         },
         ("POST", "/admin/purge-moved") => {
-            // RC31: the old copy of a moved bucket, purged through Raft by this block's leader
+            // The old copy of a moved bucket, purged through Raft by this block's leader.
             let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
             let bucket = v
                 .get("bucket")
@@ -536,7 +545,7 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
         }
         ("POST", "/admin/audit") => {
-            // a slot audit pass now (RC1); `/admin/status` `audit.passes` counts it when it ends
+            // A slot audit pass now. `/admin/status` `audit.passes` counts it when it ends.
             node.repair.audit.requested.store(true, Ordering::Relaxed);
             node.repair.audit.kick.notify_one();
             reply(StatusCode::OK, "audit requested\n".into(), "text/plain")
@@ -675,9 +684,9 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
     }
 }
 
-/// Before the control plane answered: every request gets 503 with the reason; `/admin/status` shows
-/// the data directories init mounted. The listener comes back when the task is aborted... it cannot,
-/// so the task returns it only when the loop ends; the caller rebinds after an abort.
+/// The admin port before the control plane answered: every request gets 503 with the reason, and
+/// `/admin/status` lists the data directories, so a booted node is visible. The loop never ends;
+/// the caller aborts the task and binds the port again.
 pub async fn serve_waiting(
     listener: tokio::net::TcpListener,
     disks: usize,
@@ -753,8 +762,8 @@ pub async fn serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
     }
 }
 
-/// The heartbeat (every 30 s; 10 s in dev), node events (rate-limited, folded), disk health hourly,
-/// block stats every 5 minutes by the leader (§7.8).
+/// The heartbeat (every 30 s; 10 s in dev), node events (rate-limited, folded), disk health
+/// hourly, and block stats every 5 minutes from the leader.
 pub async fn heartbeat_loop(node: Arc<Node>) {
     let interval = Duration::from_secs(if cfg!(feature = "dev") { 10 } else { 30 });
     let mut last_disk = 0i64;
@@ -785,7 +794,8 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let (used, total) = node.store.usage();
         let slot = node.my_slot();
         let missing = node.sm.lock().missing_count(Some(slot)).unwrap_or(0);
-        // the rebuildable bytes (RC10): a lost chunk is reported by its event, not as work left
+        // The bytes repair can still rebuild. A lost chunk is reported by its event, not as work
+        // left.
         let bytes_left = node.repair.bytes_left.load(Ordering::Relaxed) as i64;
         let rate = node.repair.rate.load(Ordering::Relaxed) as i64;
         let eta = if rate > 0 { bytes_left / rate } else { 0 };
@@ -814,8 +824,8 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 failed
             ],
         )];
-        // events: at most 60 per minute per node, repeats folded (§7.8); what does not go out now
-        // waits in the queue (RC18)
+        // Events: at most 60 per minute per node, repeats folded. What does not go out now waits
+        // in the queue.
         for e in crate::util::logging::take_events()
             .into_iter()
             .chain(take_status_events())
@@ -869,8 +879,8 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             }
         } else {
             failing_since = None;
-            // RCONTROL17 RC7: the token's end, in a statement of its own (a database before the
-            // column keeps the heartbeat above whole)
+            // The token's end goes in a statement of its own, so on a database without the
+            // column the heartbeat above still goes through whole.
             if let Some(until) = token_until(client.token().as_deref()) {
                 let set = Stmt::new(
                     "update node_status set token_until = ?1 where node_id = ?2",
@@ -917,15 +927,15 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     }
 }
 
-/// When the node's Turso token ends (its `exp`), for `node_status.token_until` (RCONTROL17 RC7).
+/// When the node's Turso token ends (its `exp`), for `node_status.token_until`.
 pub fn token_until(token: Option<&str>) -> Option<i64> {
     azlin_proto::hrana::jwt_exp(token?)
 }
 
-/// Whether `/admin/purge-moved` may purge a bucket's copy here (RC31): only a copy this block holds
-/// as moved away (a signed `bucket_move` knob, the row on another block), seven days after the
-/// switch, or earlier when the operator asked (`bucket move --finish --yes`). The data lives on the
-/// new block; this is not the early purge D48 rules out.
+/// Whether `/admin/purge-moved` may purge a bucket's copy here. Only a copy this block holds as
+/// moved away (a signed `bucket_move` knob, the row on another block) qualifies, seven days after
+/// the switch, or earlier when the operator asked (`bucket move --finish --yes`). The data lives on
+/// the new block, so this is not an early purge of live data.
 pub fn purge_moved_allowed(
     moved_away: bool,
     switched_at: Option<i64>,
@@ -948,7 +958,7 @@ pub fn purge_moved_allowed(
     }
 }
 
-/// How many events wait for Turso at most (RC18); past it the oldest go, counted.
+/// How many events wait for Turso at most; past it the oldest go, counted.
 pub const EVENT_QUEUE_MAX: usize = 2000;
 /// Sends of one batch before it is dropped (a row Turso refuses must not stop every later event).
 const EVENT_SEND_TRIES: u32 = 3;
@@ -956,20 +966,29 @@ const EVENT_SEND_TRIES: u32 = 3;
 /// One folded event on its way to `node_events`.
 #[derive(Debug, Clone)]
 pub struct QueuedEvent {
+    /// `warn`, `error` or `info`.
     pub level: String,
+    /// The `node_events.kind` column.
     pub kind: String,
+    /// The text, cut to 500 characters.
     pub message: String,
+    /// How many times this kind and message came while queued (repeats fold into one row).
     pub count: i64,
+    /// Unix seconds of the first one.
     pub at: i64,
 }
 
 /// The events that did not reach Turso yet: repeats folded, bounded, the dropped ones counted and
-/// reported with the next batch (RC18).
+/// reported with the next batch.
 #[derive(Default)]
 pub struct EventQueue {
+    /// The events waiting, oldest first, at most [`EVENT_QUEUE_MAX`].
     items: VecDeque<QueuedEvent>,
+    /// Events dropped since the last batch that went out.
     dropped: u64,
+    /// Failed sends of the current batch. After [`EVENT_SEND_TRIES`] the batch is dropped.
     failures: u32,
+    /// How many queued events the last batch held, so `sent` and `failed` know what to remove.
     last_batch: usize,
 }
 
@@ -1054,7 +1073,7 @@ impl EventQueue {
     }
 }
 
-/// The node's "S3 over iroh" endpoint id: its Ed25519 identity, hex (docs/AZDRIVE-INTEGRATION.md).
+/// The node's "S3 over iroh" endpoint id: its Ed25519 identity, hex.
 fn iroh_id(node: &Node) -> Option<String> {
     #[cfg(feature = "iroh")]
     {
@@ -1084,9 +1103,9 @@ mod tests {
 
     #[test]
     fn only_a_moved_away_copy_is_purged_and_not_before_its_seven_days_unless_asked() {
-        // RC31: `bucket move --finish` deleted the old copy through S3, as tombstones under the
-        // bucket's retention on a block that stops loading the row once the knob is gone: they
-        // stayed for ever
+        // The old copy must be purged through Raft. Deleting it through S3 would leave
+        // tombstones under the bucket's retention on a block that stops loading the row once the
+        // knob is gone, so they would stay for ever.
         let day = 86_400;
         assert!(
             purge_moved_allowed(false, Some(0), 30 * day, true).is_err(),
@@ -1109,7 +1128,7 @@ mod tests {
 
     #[test]
     fn the_heartbeat_tells_when_the_node_s_turso_token_ends() {
-        // RCONTROL17 RC7: the watcher pages 5 days before `node_status.token_until`
+        // The watcher pages 5 days before `node_status.token_until`.
         let claims = azlin_proto::b64url(br#"{"iat":1,"exp":1900000000}"#);
         let jwt = format!("h.{claims}.s");
         assert_eq!(token_until(Some(&jwt)), Some(1_900_000_000));
@@ -1119,7 +1138,8 @@ mod tests {
 
     #[test]
     fn events_wait_for_turso_folded_and_bounded_and_say_what_they_dropped() {
-        // RC18: the heartbeat took the events and lost them when Turso did not answer
+        // Events wait in the queue until Turso takes them; nothing is lost when it does not
+        // answer.
         let mut q = EventQueue::default();
         for _ in 0..3 {
             q.push(ev("repair", "same"));

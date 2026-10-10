@@ -1,5 +1,5 @@
-//! The S3 front's rules that need no node: the s3s configuration, the access helpers, the handlers'
-//! pure parts. The front as a whole (s3s + the configuration) is in `front_tests.rs`.
+//! Tests of the S3 front's rules that need no node: the s3s configuration, the access helpers, and
+//! the pure parts of the handlers. The front as a whole is tested in `front_tests.rs`.
 
 use super::*;
 

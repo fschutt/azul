@@ -1,10 +1,15 @@
-//! PID 1's panic hook (REVIEW-INIT-2026-10.md I1). The binary aborts on a panic (`panic = "abort"`),
-//! and an aborting PID 1 panics the kernel. The hook writes the panic where the next run and Turso
-//! find it (`/dev/kmsg` at level 2, and `panic-<run>.txt` in the ring's directory, synced), kills
-//! the supervised children, and re-executes init (`/init --run=<n+1>`): PID 1 stays, the mounts and
-//! the network stay, and the boot goes on (every step is safe to run twice, I18). After the third
-//! re-execution of a boot it lets the abort happen: the kernel panics and `panic=10` reboots the
-//! node (a new release then falls back to the old slot).
+//! PID 1's panic hook. The binary aborts on a panic (`panic = "abort"`), and when PID 1 dies the
+//! kernel panics. So the hook tries to keep the node up instead:
+//!
+//! 1. It records the panic where the next run and Turso find it: in `/dev/kmsg` at level 2, and in
+//!    `panic-<run>.txt` next to the log ring, synced to disk.
+//! 2. It kills the supervised children.
+//! 3. It re-executes init as `/init --run=<n+1>`. The process stays PID 1, and the mounts and the
+//!    network stay as they are. Every boot step is safe to run twice, so the boot simply goes on.
+//!
+//! After three re-executions in one boot it lets the abort happen. The kernel panics and
+//! `panic=10` reboots the node. If a new release has not been promoted yet, that reboot starts the
+//! old release again.
 
 use std::ffi::CString;
 use std::io::Write;
@@ -15,12 +20,16 @@ use std::sync::OnceLock;
 pub const S3D: usize = 0;
 pub const LOGSHIP: usize = 1;
 
+/// This run's number in the boot: 0 for the first start, one more for each re-execution.
 static RUN: AtomicU32 = AtomicU32::new(0);
+/// The pids of the supervised children, by slot. 0: not running. The supervisor writes them, the
+/// hook kills them.
 static CHILDREN: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
-/// The path and arguments of the next run, made before any panic (none: the runs are used up).
+/// The path and arguments for the next run, built at install time so the hook has less that can
+/// fail. None when this boot's runs are used up.
 static NEXT: OnceLock<Option<(CString, Vec<CString>)>> = OnceLock::new();
 
-/// The pid in child slot `slot` (none: not running).
+/// Records the pid in child `slot` (None: not running), for the hook to kill.
 pub fn set_child(slot: usize, pid: Option<u32>) {
     if let Some(c) = CHILDREN.get(slot) {
         let pid = pid.and_then(|p| i32::try_from(p).ok()).unwrap_or(0);
@@ -48,7 +57,7 @@ pub fn install(run: u32) {
 
 fn kmsg(line: &str) {
     if let Ok(mut k) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
-        // nothing to do when even this fails: the file below still holds it
+        // If even this fails there is nothing more to do. The panic file still has it.
         let _ = k.write_all(format!("<2>azlin-init: {line}\n").as_bytes());
     }
 }
@@ -57,13 +66,14 @@ fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
     let run = RUN.load(Ordering::Relaxed);
     let msg = format!("init panicked (run {run}): {info}");
     kmsg(&msg);
-    // next to the ring's segments, synced: the next run (or boot) reports it, logship ships that
+    // Next to the ring's segments, synced. The next run (or the next boot) reports it in the log,
+    // and logship ships that.
     if let Some(dir) = super::ring::current_dir() {
         if let Ok(mut f) = std::fs::File::create(dir.join(format!("panic-{run}.txt"))) {
             let _ = f.write_all(msg.as_bytes()).and_then(|()| f.sync_all()); // kmsg has it too
         }
     }
-    // the children go with this run; the next one starts them again
+    // The next run starts new children and knows nothing of these, so they must go.
     for c in &CHILDREN {
         let pid = c.load(Ordering::Relaxed);
         if pid > 0 {

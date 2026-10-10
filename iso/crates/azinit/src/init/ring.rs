@@ -1,19 +1,20 @@
-//! The durable log ring (REVIEW-INIT-2026-10.md I6, "The logs as soon as possible"): the kernel's
-//! lines (`/dev/kmsg`), init's own and s3d's stdout and stderr, from the moment `/dev/kmsg` is
-//! readable, kept on disk across reboots so `azinit logship` can ship them to Turso, a crashed
-//! boot's included.
+//! The durable log ring. It holds the kernel's lines, init's own, and what s3d and logship print,
+//! from the moment `/dev/kmsg` is readable. It is kept on a data disk across reboots, so
+//! `azinit logship` can ship the logs of a boot that crashed, too.
 //!
-//! - Callers never block: [`push`] puts a record into a RAM queue (at most [`QUEUE_BYTES`]; when it
-//!   is full the oldest record goes and is counted) under a short lock and returns.
-//! - One writer thread moves the queue into segment files of NDJSON ([`Record::to_json`]), first
-//!   under `/run/azlin/log/<boot>/` (tmpfs, [`TMP_BYTES`]), and after [`attach`] under
-//!   `<data disk>/.azlin-log/<boot>/` ([`DISK_BYTES`] for every boot together), copying the tmpfs
-//!   segments there first. A segment is at most [`SEGMENT_BYTES`] and named by its first line's
-//!   number; when a ring is over its cap the oldest segment goes (lines not shipped yet are counted
-//!   as dropped). The writer syncs every 2 s and after a warning or an error. A disk that hangs
-//!   stalls only the writer; a disk that fails sends the ring back to tmpfs.
+//! - [`push`] never blocks. It puts a record into a RAM queue under a short lock and returns. When
+//!   the queue is over [`QUEUE_BYTES`], its oldest record is dropped and counted.
+//! - One writer thread moves the queue into NDJSON segment files. At first they live on tmpfs,
+//!   under `/run/azlin/log/<boot>/` (at most [`TMP_BYTES`]). After [`attach`] they live on a data
+//!   disk, under `<mount>/.azlin-log/<boot>/` (at most [`DISK_BYTES`] for all boots together), and
+//!   the tmpfs segments move there first.
+//! - A segment is at most [`SEGMENT_BYTES`] and named after the sequence number of its first line.
+//!   When a ring is over its cap, the oldest segment is deleted. Lines in it that logship has not
+//!   shipped yet are counted as dropped.
+//! - The writer syncs every 2 s, and at once after a warning or an error. A disk that hangs stalls
+//!   only the writer. A disk that fails sends the ring back to tmpfs.
 //! - Before a data disk is unmounted, [`detach`] moves the ring off it.
-//! - Next to the segments the writer keeps `boot.json`, the boot status (`status.rs`).
+//! - Next to the segments the writer keeps `boot.json`, the boot status from `status.rs`.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -43,10 +44,15 @@ pub use crate::util::logrec::{Level, Record, Source};
 /// A ring directory: `<root>/<order>-<boot>/<first seq>.ndjson` and `boot.json`. `<order>` counts
 /// the boots this root has seen, so the oldest boot sorts first whatever the clock said then.
 pub struct Store {
+    /// The ring's root, like `/run/azlin/log`. The cap counts every boot under it, and
+    /// `enforce_cap` deletes old boots there.
     root: PathBuf,
+    /// This boot's directory under `root`. New segments go here.
     dir: PathBuf,
+    /// The most bytes of segments under `root`, all boots together.
     cap: u64,
-    /// The open segment, its path and its length.
+    /// The open segment, its path and its length. None before the first append, or after the
+    /// writer closed it to move the ring; the next append opens a new one.
     segment: Option<(std::fs::File, PathBuf, u64)>,
 }
 
@@ -100,8 +106,9 @@ pub fn segments(dir: &Path) -> Vec<(u64, PathBuf, u64)> {
     out
 }
 
-/// Fails unless `p` is a directory itself (not a symlink to one): a data disk's root is s3d's, so
-/// what init writes under it is checked before each new segment.
+/// Fails unless `p` is a real directory, not a symlink to one. A data disk belongs to s3d, so init
+/// checks the ring's directories before each new segment: a symlink there could point init's
+/// writes at some other file.
 fn real_dir(p: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(p)?.is_dir() {
         Ok(())
@@ -114,8 +121,8 @@ fn real_dir(p: &Path) -> std::io::Result<()> {
 }
 
 impl Store {
-    /// The ring under `root` for `boot` (a directory made for it, or the one it had), at most `cap`
-    /// bytes of segments for every boot together.
+    /// Opens the ring under `root` for `boot`, reusing the boot's directory if it has one. `cap`
+    /// limits the segments of all boots under `root` together.
     pub fn open(root: &Path, boot: &str, cap: u64) -> std::io::Result<Store> {
         std::fs::create_dir_all(root)?;
         real_dir(root)?;
@@ -164,8 +171,8 @@ impl Store {
         Ok(())
     }
 
-    /// Appends `recs`; returns how many lines the cap pushed out before logship shipped them
-    /// (`shipped`: the last line of this boot logship has; `None`: nothing yet).
+    /// Appends `recs` and returns how many lines the cap pushed out before logship shipped them.
+    /// `shipped` is the last line of this boot that logship has, None if nothing yet.
     pub fn append(&mut self, recs: &[Record], shipped: Option<u64>) -> std::io::Result<u64> {
         let mut buf = String::new();
         for r in recs {
@@ -221,7 +228,8 @@ impl Store {
                 continue;
             }
             if *dir == self.dir {
-                // this boot's lines first..next-1; the ones after `shipped` were never shipped
+                // This segment holds lines first..next-1 of this boot. Those after `shipped`
+                // were never shipped, so they count as lost.
                 if let Some(next) = all.get(k + 1).filter(|n| n.0 == *dir).map(|n| n.1) {
                     let last = next.saturating_sub(1);
                     let done = shipped.unwrap_or(0).max(first.saturating_sub(1));
@@ -235,7 +243,7 @@ impl Store {
         }
         for dir in left_empty {
             if segments(&dir).is_empty() {
-                // its boot.json goes with it; one that cannot go keeps a few bytes
+                // The boot.json goes with the directory. If that fails, only a few bytes stay.
                 let _ = std::fs::remove_dir_all(&dir);
             }
         }
@@ -275,8 +283,8 @@ impl Store {
     }
 }
 
-/// Reports the `panic-<run>.txt` a panicking run of init left in any boot's directory under `root`
-/// (`panic.rs`) as a warning, and marks each one reported.
+/// Logs a warning for each `panic-<run>.txt` that a panicking run of init left under `root` (see
+/// `panic.rs`), and renames the file to `.reported` so it is reported only once.
 pub fn report_panics(root: &Path) {
     for dir in boot_dirs(root) {
         let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -340,11 +348,18 @@ pub fn read_dir_records(dir: &Path) -> Vec<Record> {
 
 // ---- the queue and the writer ---------------------------------------------------------------------
 
+/// The RAM queue between [`push`] and the writer thread.
 struct Queue {
+    /// Records waiting for the writer, oldest first.
     recs: VecDeque<Record>,
+    /// The [`cost`] of `recs` together. `push` keeps it under [`QUEUE_BYTES`].
     bytes: usize,
+    /// The last sequence number given out. They start at 1 and are unique per boot key (each run
+    /// of init has its own key). logship and the segment names rely on that.
     next_seq: u64,
+    /// Lines pushed so far, for `boot.json`. Always equal to `next_seq`.
     lines: u64,
+    /// Records the full queue dropped, for `boot.json`.
     dropped: u64,
 }
 
@@ -355,6 +370,7 @@ static QUEUE: Mutex<Queue> = Mutex::new(Queue {
     lines: 0,
     dropped: 0,
 });
+/// Wakes the writer when `push` added a record.
 static WAKE: Condvar = Condvar::new();
 
 fn queue() -> std::sync::MutexGuard<'static, Queue> {
@@ -366,7 +382,8 @@ fn cost(r: &Record) -> usize {
     r.message.len() + 64
 }
 
-/// Puts a line into the ring; never blocks on I/O. `message` is scrubbed already (`log.rs`).
+/// Puts a line into the ring. Never blocks on I/O. `message` must be scrubbed already (`log.rs`
+/// does that).
 pub fn push(source: Source, level: Level, message: String, boot_us: Option<u64>) {
     let at_ms = wall_ms();
     let boot_us = boot_us.unwrap_or_else(super::sys::boottime_us);
@@ -427,12 +444,17 @@ fn wall_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// What the writer thread is asked to do besides writing.
 enum Cmd {
+    /// Move the ring onto the data disk mounted here.
     Attach(PathBuf),
+    /// Move the ring off this mount point, then reply.
     Detach(PathBuf, mpsc::Sender<()>),
+    /// Write and sync everything queued, then reply.
     Sync(mpsc::Sender<()>),
 }
 
+/// The writer's command channel, set once by [`start`].
 static CMDS: OnceLock<mpsc::Sender<Cmd>> = OnceLock::new();
 /// This boot's key, once [`start`] ran.
 static BOOT: OnceLock<String> = OnceLock::new();
@@ -454,7 +476,7 @@ pub fn wait_shipped(upto: u64, limit: Duration) -> bool {
         std::thread::sleep(Duration::from_secs(2));
     }
 }
-/// The directory the writer writes to now (the panic hook writes there, `mod.rs`).
+/// The directory the writer writes to now. The panic hook (`panic.rs`) puts its file there.
 static CURRENT_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// The directory of this boot's ring right now, if the lock is free (the panic hook must not wait).
@@ -466,14 +488,14 @@ fn send(cmd: Cmd) -> bool {
     CMDS.get().is_some_and(|tx| tx.send(cmd).is_ok())
 }
 
-/// The ring moves onto the data disk mounted at `mount_point` (tmpfs segments copied there first).
+/// Moves the ring onto the data disk mounted at `mount_point`. The tmpfs segments move there first.
 pub fn attach(mount_point: &str) {
     if !send(Cmd::Attach(PathBuf::from(mount_point))) {
         crate::initwarn!("log ring: no writer to move onto {mount_point}");
     }
 }
 
-/// Before `mount_point` is unmounted: the ring leaves it (waits at most 5 s).
+/// Moves the ring off `mount_point` before it is unmounted, back to tmpfs. Waits at most 5 s.
 pub fn detach(mount_point: &str) {
     let (tx, rx) = mpsc::channel();
     if send(Cmd::Detach(PathBuf::from(mount_point), tx))
@@ -483,7 +505,7 @@ pub fn detach(mount_point: &str) {
     }
 }
 
-/// Everything pushed so far on disk and synced (waits at most 2 s).
+/// Writes and syncs everything pushed so far. Waits at most 2 s.
 pub fn sync() {
     let (tx, rx) = mpsc::channel();
     if send(Cmd::Sync(tx)) {
@@ -517,16 +539,25 @@ fn shipped_of(boot: &str) -> Option<u64> {
     (b == boot).then(|| seq.parse().ok()).flatten()
 }
 
+/// The writer thread's state.
 struct Writer {
+    /// This boot's key. It names the ring directories and is matched against logship's
+    /// [`SHIPPED_FILE`].
     boot: String,
+    /// The tmpfs ring. None if `/run/azlin/log` could not be opened.
     tmp: Option<Store>,
-    /// The data disk's mount point and its ring.
+    /// The data disk's mount point and its ring, set by [`attach`]. While set, it is the ring that
+    /// is written.
     disk: Option<(PathBuf, Store)>,
+    /// When the written ring was synced last. It is synced at least every 2 s.
     last_sync: Instant,
+    /// Lines were written since the last sync.
     unsynced: bool,
+    /// When `boot.json` was written last. It is rewritten at least every 10 s for the counters.
     last_status: Instant,
     /// Lines lost after the queue: pushed out unshipped, or not writable anywhere.
     lost: u64,
+    /// The "lines are lost" warning was given. It is given once until a write works again.
     warned: bool,
 }
 
@@ -658,7 +689,8 @@ impl Writer {
                 match Store::open(&mount.join(DISK_DIR), &self.boot, DISK_BYTES) {
                     Ok(mut disk) => {
                         if let Some(t) = self.tmp.as_mut() {
-                            // the tmpfs segment is complete on its own: what is left moves now
+                            // Close the tmpfs segment. It is complete on its own, and everything
+                            // on tmpfs moves to the disk now.
                             let _ = t.sync(); // tmpfs: nothing to wait for
                             t.segment = None;
                             match disk.import(&t.dir) {

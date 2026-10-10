@@ -46,7 +46,9 @@ impl Seen {
     }
 }
 
+/// A store that records each call and answers with a fixed reply.
 pub struct StubStore {
+    /// Where it records each call, for the tests to read.
     seen: Seen,
 }
 
@@ -121,6 +123,7 @@ impl S3 for StubStore {
     }
 }
 
+/// Knows only the stub key [`AK`] with secret [`SK`].
 pub struct StubAuth;
 
 #[async_trait::async_trait]
@@ -137,6 +140,7 @@ impl S3Auth for StubAuth {
 /// Records the operation and whether our ban rule sees a presigned request, then lets every
 /// authenticated request through (the real hook is `auth::Auth`, which needs a node).
 pub struct StubAccess {
+    /// Where it records each check, shared with the [`StubStore`].
     seen: Seen,
 }
 
@@ -169,9 +173,11 @@ pub fn front(config: s3s::config::S3Config) -> (s3s::service::S3Service, Seen) {
 /// A response as a client reads it.
 #[derive(Debug)]
 pub struct Answer {
+    /// The HTTP status.
     pub status: u16,
     /// The XML error `<Code>`, empty on success.
     pub code: String,
+    /// The whole response body.
     pub body: String,
 }
 

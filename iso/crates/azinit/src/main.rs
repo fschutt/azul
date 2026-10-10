@@ -1,10 +1,18 @@
-//! `azinit`: the image binary. PID 1 runs `init` (§4.8); `azinit s3d ...` is the S3 server it supervises,
-//! and `azinit logship` its log shipper. `azctl dev up --processes` starts `azinit s3d` as plain host
-//! processes; `azctl dev up` without it boots the real image (this binary as PID 1) in qemu VMs
-//! (iso/crates/azctl/src/ctl/dev.rs, `up` / `spawn_vm`).
+//! `azinit` is the only program on the storage node image. What it does depends on how it is
+//! started:
+//!
+//! - As PID 1, or as `azinit init`, it is the init process. It sets up the machine (file systems,
+//!   network, disks) and then runs the other roles below.
+//! - `azinit s3d ...` is the S3 server. init starts it and restarts it when it exits.
+//! - `azinit logship` sends init's logs to Turso. init starts it too.
+//! - `azinit poweroff` asks PID 1 to shut the machine down cleanly.
+//!
+//! For local development, `azctl dev up --processes` runs `azinit s3d` as plain processes on the
+//! host, and `azctl dev up` boots the full image in qemu VMs, with this binary as PID 1.
 
 #![deny(unsafe_code)]
-// PID 1 enters here: no panic paths
+// This binary is PID 1, and the kernel panics when PID 1 dies. These lints forbid the usual ways to
+// panic outside of tests.
 #![cfg_attr(
     not(test),
     deny(
@@ -31,13 +39,14 @@ fn main() {
     let rest = args.get(2..).map(<[String]>::to_vec).unwrap_or_default();
     let code = match args.get(1).map(String::as_str) {
         Some("s3d") => run(azinit::s3d::main(rest)),
-        // init's log shipper (a child of init, REVIEW-INIT-2026-10.md I6): one thread is plenty
+        // The log shipper only sends log lines to Turso, so one thread is enough.
         #[cfg(target_os = "linux")]
         Some("logship") => run_on(
             tokio::runtime::Builder::new_current_thread(),
             azinit::init::logship::main(rest),
         ),
-        // the kernel's `poweroff_cmd` (init sets it): PID 1 powers off in order
+        // init sets the kernel's `poweroff_cmd` to this. It signals PID 1, which then shuts down in
+        // order.
         #[cfg(target_os = "linux")]
         Some("poweroff") => azinit::init::power::request_poweroff(),
         Some("version") | Some("--version") | Some("-V") => {

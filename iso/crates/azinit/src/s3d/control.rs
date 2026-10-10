@@ -1,6 +1,7 @@
-//! The control plane as a node sees it (§4.6): poll Turso, cache the snapshot on the first data disk,
-//! unseal the block key and the block secrets in memory, and keep serving from the cache when Turso is
-//! down. Writes are refused once the cache is older than 24 h (configurable).
+//! The control plane as a node sees it: poll Turso, cache the snapshot on the first data disk,
+//! unseal the block key and the block secrets in memory, and keep serving from the cache when
+//! Turso is down. Writes are refused once the cache is older than 24 h (configurable), because
+//! revocations and read-only flags must not be ignored for long.
 #![cfg_attr(
     not(test),
     deny(
@@ -34,16 +35,22 @@ use crate::util::now;
 
 /// The snapshot plus everything unsealed from it. Replaced whole on every successful poll.
 pub struct Unsealed {
+    /// The rows of the last good poll (or of the cache), after the signature checks.
     pub snap: ControlSnapshot,
+    /// The block's box key, unsealed with this node's key. None until the node's block row is
+    /// signed and the key matches the block's public key.
     pub block_key: Option<BoxKey>,
+    /// The block secrets per epoch that check temporary credentials, unsealed.
     pub epoch_secrets: Vec<EpochSecret>,
     /// Long-lived access keys: id -> (secret, row, the generation that signed the row; none while
     /// no generation is known).
     pub access_keys: HashMap<String, (String, AccessKey, Option<u32>)>,
     /// Which slot this node holds, from its `nodes` row.
     pub my_slot: Option<u32>,
+    /// This node's own `nodes` row. None before the first poll that found it; s3d waits for it at
+    /// start.
     pub my_node: Option<Node>,
-    /// The token-master generations this node trusts (§4.9 "Generations").
+    /// The token-master generations this node trusts.
     pub trust: Trust,
     /// How long a superseded generation keeps working after the next one's activation.
     pub overlap: i64,
@@ -67,7 +74,7 @@ impl Unsealed {
         self.generation_live(es.gen(), at).then_some(es)
     }
     /// The secret the node's own credentials use (archives, cold export): the current epoch in the
-    /// newest live generation (X28: not the next epoch during its 7-day lead).
+    /// newest live generation (not the next epoch during its 7-day lead).
     pub fn current_epoch_secret(&self, at: i64) -> Option<&EpochSecret> {
         let epoch = creds::epoch_of(at);
         self.epoch_secrets
@@ -110,13 +117,13 @@ impl Unsealed {
     }
 
     /// A key ID names a generation newer than every trusted one: a rotation this node has not
-    /// polled yet (§4.9: it re-polls at once).
+    /// polled yet, so it polls again at once.
     pub fn unknown_generation(&self, word: u32) -> bool {
         creds::word_gen(word) > self.trust.newest().unwrap_or(0)
     }
 }
 
-/// Where a node's trust in the token-master generations starts (§4.9).
+/// Where a node's trust in the token-master generations starts.
 #[derive(Debug, Clone)]
 pub struct TrustConfig {
     /// node.toml's `master_keys`.
@@ -126,8 +133,8 @@ pub struct TrustConfig {
     /// The overlap, seconds.
     pub overlap: i64,
     /// Whether a node with neither anchors nor pins may trust the first generation it sees: dev
-    /// builds only ([`crate::s3d::dev_build`]); a release build trusts nothing until it is anchored
-    /// (AZLINSEC17 fix 6).
+    /// builds only ([`crate::s3d::dev_build`]); a release build trusts nothing until it is
+    /// anchored.
     pub allow_tofu: bool,
 }
 
@@ -145,12 +152,13 @@ impl Default for TrustConfig {
 /// The pinned file's name, next to `control-cache.json` on the first data disk.
 pub const PINS_FILE: &str = "master-trust.json";
 
-/// What the node remembers of the signed rows between polls (AZLINSEC17 fix 5: revocations, revoked
-/// keys and link blocks a Turso writer deleted later, the newest version of each row), next to
-/// `control-cache.json`.
+/// What the node remembers of the signed rows between polls, next to `control-cache.json`: the
+/// revocations, revoked keys and link blocks (so a Turso writer cannot undo them by deleting the
+/// rows), and the newest version of each row (so an older one is a replay).
 pub const STICKY_FILE: &str = "control-sticky.json";
 
-/// The generation rows this node trusted (RCONTROL17 RC4), next to [`PINS_FILE`].
+/// The generation rows this node trusted, next to [`PINS_FILE`]. Deleting a newer row in Turso
+/// cannot undo a rotation.
 pub const REMEMBERED_FILE: &str = "master-generations.json";
 
 fn load_remembered(p: &Path) -> Vec<GenerationRow> {
@@ -205,7 +213,9 @@ fn save_sticky(p: &Path, sticky: &Sticky) {
 /// The pinned file: the generations trusted on first use and after (only without anchors).
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PinsFile {
+    /// The file's format version.
     v: u32,
+    /// The pinned generations and their keys.
     pins: Vec<Pin>,
 }
 
@@ -245,49 +255,69 @@ fn signer_of(trust: &Trust, row: &AccessKeyFields<'_>, sig: Option<&str>) -> Opt
     trust.trusted.iter().find(signed).map(|p| p.gen)
 }
 
+/// One `releases` row: where one target's kernel of a version is.
 #[derive(Debug, Clone)]
 pub struct ReleaseRow {
+    /// The image target, like `cloud-x86`.
     pub target: String,
+    /// Where the kernel file is.
     pub url: String,
+    /// The kernel's SHA-256 (hex), checked against the signed `SHA256SUMS` too.
     pub sha256: String,
+    /// The signature of the version's `SHA256SUMS`.
     pub sig: String,
 }
 
+/// The node's connection to the control plane and what it knows from it.
 pub struct Control {
+    /// This node's id, the key of its own `nodes` row.
     pub node_id: i64,
+    /// The Turso client. None without a control plane (some tests).
     client: Option<ControlClient>,
+    /// Where the snapshot is cached (`control-cache.json` on the first data disk). None: no cache.
     cache_path: Option<PathBuf>,
+    /// This node's box key, which unseals the block key.
     box_secret: BoxKey,
+    /// What the node knows now, replaced whole on every poll ([`Control::get`]).
     state: RwLock<Arc<Unsealed>>,
+    /// How often the control plane is polled.
     pub poll_interval: Duration,
+    /// How old the snapshot may be before writes are refused, in seconds ([`Control::is_fresh`]).
     pub max_age: i64,
     /// Seconds added to the cache's age (the `control_age_secs` test fault: "Turso unreachable for a day").
     pub extra_age: std::sync::atomic::AtomicI64,
     /// Last poll error, for `/admin/status`.
     pub last_error: RwLock<Option<String>>,
+    /// When the last forced poll ran. Held while one runs, so forced polls go one at a time.
     last_forced: tokio::sync::Mutex<Option<std::time::Instant>>,
+    /// Where the trust in the generations starts (anchors, pins, overlap).
     trust_cfg: RwLock<TrustConfig>,
     /// Refusals logged already (each once, not on every poll).
     logged: std::sync::Mutex<std::collections::HashSet<String>>,
-    /// The generation rows this node trusted (RCONTROL17 RC4): evaluated with Turso's on every
-    /// poll, so deleting a newer row never undoes a rotation; [`REMEMBERED_FILE`] next to the pins.
+    /// The generation rows this node trusted, evaluated with Turso's on every poll, so deleting a
+    /// newer row never undoes a rotation. Kept in [`REMEMBERED_FILE`] next to the pins.
     remembered: RwLock<Vec<GenerationRow>>,
     /// What the node remembers of signed rows between polls ([`STICKY_FILE`]).
     sticky: RwLock<Sticky>,
+    /// Where [`STICKY_FILE`] is, next to the cache. None: nothing is kept across restarts.
     sticky_path: Option<PathBuf>,
-    /// The last poll found no `nodes` row for this node: replaced or drained out of the block (RC13).
+    /// The last poll found no `nodes` row for this node: it was replaced or drained out of the
+    /// block.
     removed: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ControlError {
+    /// Turso failed or refused the query.
     #[error("hrana: {0}")]
     Hrana(#[from] HranaError),
+    /// No `nodes` row for this node.
     #[error("this node ({0}) is not registered in `nodes`")]
     NotRegistered(i64),
+    /// The cache file could not be read or written.
     #[error("cache: {0}")]
     Cache(String),
-    /// A row the node will not act on (AZLINSEC17 fix 5), e.g. its own `nodes` row unsigned.
+    /// A row the node will not act on, e.g. its own `nodes` row unsigned.
     #[error("refused: {0}")]
     Refused(String),
 }
@@ -333,7 +363,7 @@ impl Control {
         }
     }
 
-    /// Whether this node's `nodes` row is gone (RC13): it serves nothing, its peers no longer pin it.
+    /// Whether this node's `nodes` row is gone: it serves nothing, and its peers no longer pin it.
     pub fn removed(&self) -> bool {
         self.removed.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -365,7 +395,7 @@ impl Control {
     }
 
     /// The node's trust in the token-master generations: node.toml's anchors, the pinned file, the
-    /// overlap (§4.9).
+    /// overlap.
     pub fn with_trust(self, anchors: Vec<Pin>, pins_path: Option<PathBuf>, overlap: i64) -> Self {
         if let Some(p) = &pins_path {
             let rows = load_remembered(&p.with_file_name(REMEMBERED_FILE));
@@ -385,7 +415,7 @@ impl Control {
         self
     }
 
-    /// Whether this node may trust on first use (dev builds; AZLINSEC17 fix 6).
+    /// Whether this node may trust on first use (dev builds only).
     pub fn allow_tofu(self, allow: bool) -> Self {
         self.trust_cfg
             .write()
@@ -451,8 +481,8 @@ impl Control {
     /// once every 2 s so unknown bucket names cannot hammer the control plane.
     pub async fn refresh_now(&self) {
         let spacing = Duration::from_secs(2);
-        // O2: one forced poll at a time. A caller that finds one running waits (3 s at most) for
-        // its result; within 2 s of the last one nobody polls again. No queue of polls.
+        // One forced poll at a time. A caller that finds one running waits (3 s at most) for its
+        // result; within 2 s of the last one nobody polls again. Callers never queue up polls.
         let mut last = match self.last_forced.try_lock() {
             Ok(g) => g,
             Err(_) => {
@@ -480,7 +510,7 @@ impl Control {
         self.client.as_ref()
     }
 
-    /// Fresh enough for writes (§4.6: revocations and read-only flags can't be ignored for long).
+    /// Fresh enough for writes: revocations and read-only flags must not be ignored for long.
     pub fn is_fresh(&self) -> bool {
         let s = self.get();
         let extra = self.extra_age.load(std::sync::atomic::Ordering::Relaxed);
@@ -551,7 +581,7 @@ impl Control {
         }
     }
 
-    /// The trust a snapshot's `master_generations` gives (§4.9): the anchors, else the pinned
+    /// The trust a snapshot's `master_generations` gives: the anchors, else the pinned
     /// file, else trust on first use; with the configuration and the pins it started from.
     fn trust_of(&self, gens: &[GenerationRow]) -> (Trust, TrustConfig, Vec<Pin>) {
         let cfg = self
@@ -563,7 +593,7 @@ impl Control {
             (Some(p), true) => load_pins(p),
             _ => Vec::new(),
         };
-        // RC4 (RCONTROL17): Turso's rows plus every row this node trusted before
+        // Turso's rows plus every row this node trusted before.
         let remembered = self
             .remembered
             .read()
@@ -584,7 +614,7 @@ impl Control {
 
     /// Unseals what this node can and swaps the state in.
     fn install(&self, snap: ControlSnapshot) {
-        // the token-master generations (§4.9): anchors, else the pinned file, then the vouch chain
+        // The token-master generations: anchors, else the pinned file, then the vouch chain.
         let (trust, cfg, pins) = self.trust_of(&snap.master_generations);
         if let (Some(p), true) = (&cfg.pins_path, cfg.anchors.is_empty()) {
             if !trust.is_legacy() && trust.trusted != pins {
@@ -600,8 +630,8 @@ impl Control {
             self.log_once("no token-master anchor: this release build trusts no generation until it is anchored (the rollout does it; azctl secrets anchor)".to_string());
         }
         let t = now();
-        // AZLINSEC17 fix 5: only signed rows grant; take-aways count anyway, the signed ones are
-        // remembered; an older signed version is a replay
+        // Only signed rows grant anything. Take-aways (revocations, blocks) count anyway, and the
+        // signed ones are remembered. An older signed version of a row is a replay.
         let before = self
             .sticky
             .read()
@@ -625,9 +655,9 @@ impl Control {
             *self.sticky.write().unwrap_or_else(|p| p.into_inner()) = verified.sticky;
         }
         let mut snap = verified.snap;
-        // a bucket moving here takes the mover's copy whatever the source's flags say (RC4): the
-        // final pass's write freeze sets `read_only` on the row both blocks read, and before the
-        // switch only the mover holds credentials for this block's copy
+        // A bucket moving here takes the mover's copy whatever the source's flags say: the final
+        // pass's write freeze sets `read_only` on the row both blocks read, and before the switch
+        // only the mover holds credentials for this block's copy.
         let incoming = snap.moving_in.clone();
         for b in snap
             .buckets
@@ -654,8 +684,8 @@ impl Control {
                 }
             }
         });
-        // RCONTROL17 RC1 (the node half): the key must be the signed block's (`blocks.box_pubkey`);
-        // a key a Turso writer sealed to this node's public box key is refused
+        // The key must be the signed block's (`blocks.box_pubkey`). A key a Turso writer sealed
+        // to this node's public box key is refused.
         let block_key = match (unsealed_key, snap.block.as_ref()) {
             (Some(k), Some(b)) if k.public_b64() != b.box_pubkey => {
                 self.log_once(format!(
@@ -736,7 +766,8 @@ impl Control {
         *self.state.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(unsealed);
     }
 
-    /// The `releases` rows of one version (the node-side upgrade, §7.6); empty without a control plane.
+    /// The `releases` rows of one version, for the node-side upgrade; empty without a control
+    /// plane.
     pub async fn release_rows(&self, version: &str) -> Result<Vec<ReleaseRow>, ControlError> {
         let Some(c) = &self.client else {
             return Ok(Vec::new());
@@ -781,8 +812,8 @@ impl Control {
             return Err(ControlError::NotRegistered(self.node_id));
         };
         self.note_registration(true);
-        // AZLINSEC17 fix 5: a row no trusted generation signed never moves this node to another
-        // block (it would load that block's rows and hand its own Raft group their membership)
+        // A row no trusted generation signed never moves this node to another block. Otherwise it
+        // would load that block's rows and hand its own Raft group their membership.
         let block_id = self.own_block(&gens, row_node(me), rows::row_sig(me))?;
         let t = now();
         let results = c
@@ -792,8 +823,8 @@ impl Control {
                 azlin_proto::hrana::Stmt::new("select sealed_key from block_keys where block_id = ? and node_id = ?", args![block_id, self.node_id]),
                 azlin_proto::hrana::Stmt::new("select * from block_secrets where block_id = ? and not_after > ?", args![block_id, t - 86_400]),
                 azlin_proto::hrana::Stmt::new("select * from buckets where block_id = ?", args![block_id]),
-                // the revocations of this block's drives only, its moved-away copies included
-                // (AZLINSEC17 F19; `scope_revocations` below keeps it so whatever this query says)
+                // The revocations of this block's drives only, its moved-away copies included.
+                // `scope_revocations` below keeps it so, whatever this query returns.
                 azlin_proto::hrana::Stmt::new(
                     "select revocations.* from revocations join buckets on buckets.name = 'd-' || substr(revocations.drive, 3) where revocations.created_at > ? and (buckets.block_id = ? or exists (select 1 from node_config where node_config.key = 'bucket_move:' || buckets.name and node_config.value like ?))",
                     args![t - 3 * 86_400, block_id, format!("{block_id}:%")],
@@ -809,22 +840,22 @@ impl Control {
                 ),
                 azlin_proto::hrana::Stmt::new("select * from tls_certs where block_id = ?", args![block_id]),
                 azlin_proto::hrana::Stmt::new("select * from node_config", args![]),
-                // buckets that moved away but whose old copy is still here (bucket move, §7.10)
+                // Buckets that moved away but whose old copy is still here (bucket move).
                 azlin_proto::hrana::Stmt::new(
                     "select buckets.* from buckets join node_config on node_config.key = 'bucket_move:' || buckets.name where node_config.value like ? and buckets.block_id != ?",
                     args![format!("{block_id}:%"), block_id],
                 ),
-                // buckets moving here: the mover copies into them before the switch (RC4); the
-                // knob's destination is checked again in `rowsig::verify_snapshot`
+                // Buckets moving here: the mover copies into them before the switch. The knob's
+                // destination is checked again in `rowsig::verify_snapshot`.
                 azlin_proto::hrana::Stmt::new(
                     "select buckets.* from buckets join node_config on node_config.key = 'bucket_move:' || buckets.name where node_config.value like ? and buckets.block_id != ?",
                     args![format!("%:%:{block_id}"), block_id],
                 ),
             ])
             .await?;
-        // the extra domains' certificates (D36: the failover domain's), asked on their own: a
-        // database before the table keeps the poll whole, and what the last poll saw
-        // RC25: each row's signature and version go with it (verify_snapshot judges them)
+        // The extra domains' certificates (the failover domain's), asked for on their own, so a
+        // database without the table keeps the poll whole and what the last poll saw. Each row's
+        // signature and version go with it; verify_snapshot judges them.
         let mut sigs_tls: Vec<(String, rowsig::RowSig)> = Vec::new();
         let domain_certs = match c
             .query(
@@ -1002,7 +1033,7 @@ pub use azlin_proto::control::rows::{row_block, row_bucket, row_node};
 
 #[cfg(test)]
 mod tests {
-    //! The node's side of token-master generations (§4.9): what a poll's snapshot makes it accept.
+    //! The node's side of token-master generations: what a poll's snapshot makes it accept.
 
     use azlin_proto::creds::epoch_of;
     use azlin_proto::keys::{seal_to_b64, BoxKey, Seed};
@@ -1010,10 +1041,15 @@ mod tests {
 
     use super::*;
 
+    /// A test node and its block.
     struct Fx {
+        /// The node's seed (its box key).
         seed: Seed,
+        /// The block's box key, sealed to the node in the rows.
         block_key: BoxKey,
+        /// The tests' clock.
         now: i64,
+        /// The epoch at `now`.
         epoch: u32,
     }
 
@@ -1143,8 +1179,8 @@ mod tests {
 
     #[tokio::test]
     async fn forced_polls_are_one_at_a_time_and_never_a_queue_of_callers() {
-        // O2: every caller waited for the lock, then 2 s, then its own poll: 50 requests for an
-        // unknown bucket waited 100 s in line
+        // Callers must not each wait for the lock, then 2 s, then poll themselves: 50 requests for
+        // an unknown bucket would wait 100 s in line.
         let f = fx();
         let c = std::sync::Arc::new(control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS));
         let calls = (0..50).map(|_| {
@@ -1158,8 +1194,8 @@ mod tests {
 
     #[test]
     fn a_deleted_newer_generation_row_does_not_undo_a_rotation() {
-        // RCONTROL17 RC4 (the node half): trust is evaluated over Turso's rows plus the rows this
-        // node trusted before, anchored or not
+        // Trust is evaluated over Turso's rows plus the rows this node trusted before, anchored
+        // or not.
         let f = fx();
         let (m0, m1) = (master(0, 1), master(1, 2));
         let overlap = 60;
@@ -1187,7 +1223,7 @@ mod tests {
 
     #[test]
     fn a_block_key_that_is_not_the_signed_block_s_is_refused() {
-        // RCONTROL17: a Turso writer seals a key of its own to this node's public box key
+        // A Turso writer seals a key of its own to this node's public box key.
         let f = fx();
         let m0 = master(0, 1);
         let c = control(&f, vec![anchor(&m0)], None, master::DEFAULT_OVERLAP_SECS);
@@ -1245,7 +1281,7 @@ mod tests {
             snap.sigs.insert(rowsig::block_key(1), s);
         }
         // the source's row (block 3) during the final pass's write freeze; banned and locked down
-        // as well: none of it may stop the mover from filling the copy here (RC4)
+        // as well: none of it may stop the mover from filling the copy here.
         let row = Bucket {
             name: "d-in".into(),
             block_id: 3,

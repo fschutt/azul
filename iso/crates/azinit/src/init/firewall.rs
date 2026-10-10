@@ -11,10 +11,10 @@
 //! [`PEERS_FILE`]); the admin port from `admin_from` (anyone when empty: the admin token guards
 //! it). Output is not filtered.
 //!
-//! PID 1 rules: a failure to apply (a kernel without nf_tables, a refused rule) is logged, written
-//! to [`super::netx`]'s status file (s3d turns it into an event that reaches Turso) and retried
-//! every [`RETRY_SECS`]; it never stops the boot. The cluster port stays mutual TLS with pinned
-//! keys either way, the admin port needs its token either way.
+//! Like everything in PID 1, a failure to apply (a kernel without nf_tables, a refused rule) never
+//! stops the boot. It is logged, written to [`super::netx`]'s status file (s3d turns it into an
+//! event that reaches Turso) and retried every [`RETRY_SECS`]. The cluster port stays mutual TLS
+//! with pinned keys either way, and the admin port needs its token either way.
 
 use std::net::Ipv4Addr;
 
@@ -195,12 +195,19 @@ const IPPROTO_ICMPV6: u8 = 58;
 /// One nf_tables expression.
 #[derive(Debug, Clone)]
 enum Expr {
+    /// Loads a packet meta key (`META_*`) into register 1.
     Meta(u32),
+    /// Compares register 1 with the bytes (`CMP_*`); the rule ends when it does not match.
     Cmp(u32, Vec<u8>),
+    /// Loads `len` bytes at `offset` of the network or transport header (`base`) into register 1.
     Payload { base: u32, offset: u32, len: u32 },
+    /// Register 1 becomes (register 1 & `mask`) ^ `xor`.
     Bitwise { mask: Vec<u8>, xor: Vec<u8> },
+    /// Loads a conntrack key (`CT_*`) into register 1.
     Ct(u32),
+    /// Matches when register 1 is in the named set.
     Lookup(&'static str),
+    /// Ends the rule with a verdict (`NF_ACCEPT`, `NF_DROP`).
     Verdict(u32),
 }
 
@@ -603,8 +610,8 @@ impl Firewall {
                 fw.apply(nf, now);
             }
             None => {
-                // a table an earlier run left (a re-executed init, a test kernel): gone; a kernel
-                // without nf_tables has none to remove, which is no news
+                // Remove a table an earlier run left (a re-executed init, a test kernel). A kernel
+                // without nf_tables has none to remove, which is no news.
                 let (b, acks) = remove_batch(fw.next_seq());
                 if nf.send(&b, &acks).is_ok() {
                     crate::initlog!("firewall: off (node.toml [firewall] enabled = false)");

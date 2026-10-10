@@ -1,4 +1,6 @@
-//! The native HTTP transport for the Hrana client (reqwest + rustls with the bundled webpki roots).
+//! The HTTP clients of the node and of azctl: reqwest with rustls and the bundled webpki roots.
+//! They carry the Hrana client for Turso and the SigV4-signed S3 requests. Every answer is read
+//! with a size cap.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -10,8 +12,10 @@ use azlin_proto::hrana::{Client, HttpPost};
 
 use super::dns::NodeResolver;
 
+/// The [`HttpPost`] transport the Hrana client sends through.
 #[derive(Clone)]
 pub struct Reqwest {
+    /// Built with the timeout and resolver given to [`Reqwest::with_resolver`].
     client: reqwest::Client,
 }
 
@@ -33,16 +37,16 @@ pub fn build_client(timeout: Duration) -> reqwest::Client {
     build_client_with(timeout, None)
 }
 
-/// [`build_client`] with names resolved through `dns`: s3d passes the node's resolver (PLAN §4.8
-/// "DNS": fallback resolvers and a serve-stale cache), so Turso, the token server and the release
-/// mirror stay reachable when the primary resolvers fail.
+/// [`build_client`] with names resolved through `dns`. s3d passes the node's resolver, which has
+/// fallback resolvers and a cache that can serve stale answers, so Turso, the token server and the
+/// release mirror stay reachable when the primary resolvers fail.
 pub fn build_client_with(timeout: Duration, dns: Option<&NodeResolver>) -> reqwest::Client {
     finish(builder(timeout, dns))
 }
 
-/// [`build_client_with`] with `pins`: each host dialled at its address whatever DNS says, the TLS
-/// name still the host (a pinned port 0 is the URL's): a node's calls to itself, a release file
-/// from the block's nodes by IP.
+/// [`build_client_with`] with `pins`: each pinned host is dialled at its address whatever DNS says,
+/// while TLS still checks the host name. A pinned port of 0 means the URL's port. Used for a node's
+/// calls to itself, and to fetch a release file from the block's nodes by IP.
 pub fn build_client_pinned(
     timeout: Duration,
     dns: Option<&NodeResolver>,
@@ -68,10 +72,10 @@ fn builder(timeout: Duration, dns: Option<&NodeResolver>) -> reqwest::ClientBuil
 }
 
 fn finish(b: reqwest::ClientBuilder) -> reqwest::Client {
-    // `build` fails only when the TLS backend cannot be set up: rustls with the bundled webpki roots
-    // and the process-wide aws-lc-rs provider (`install_crypto_provider`, first thing in main). Then
-    // the error is logged and reqwest's default client stands in (RINIT17 O3: no `expect`); s3d uses
-    // the `try_` builders and fails its start instead.
+    // `build` fails only when the TLS backend cannot be set up (rustls, the bundled webpki roots,
+    // and the aws-lc-rs provider that `install_crypto_provider` installs first thing in main). Then
+    // the error is logged and reqwest's default client stands in, so the caller never panics. s3d
+    // uses the `try_` builders instead and fails its start.
     match b.build() {
         Ok(c) => c,
         Err(e) => {
@@ -126,8 +130,8 @@ impl HttpPost for Reqwest {
     }
 }
 
-/// The largest answer of Turso a node or azctl reads (RCLUSTER17 RC14's twin: a control-plane
-/// answer is bounded too); the control poll's batch is far below it.
+/// The largest Turso answer a node or azctl reads, so a broken server cannot make it run out of
+/// memory. The control poll's batch is far below it.
 pub const HRANA_BODY_MAX: usize = 64 * 1024 * 1024;
 /// The largest S3 answer `send_signed` reads (a cold bundle is 32 MiB, a remote chunk 4 MiB).
 pub const S3_BODY_MAX: usize = 128 * 1024 * 1024;
@@ -149,6 +153,7 @@ pub async fn read_capped(mut resp: reqwest::Response, cap: usize) -> Result<byte
     Ok(buf.freeze())
 }
 
+/// The Hrana client for the control database in Turso.
 pub type ControlClient = Client<Reqwest>;
 
 pub fn control_client(url: &str, token: Option<String>) -> ControlClient {
@@ -182,8 +187,8 @@ pub async fn send_signed(
 /// The largest answer azctl's suites read in one request (a test object of 150 MiB and more).
 pub const SUITE_BODY_MAX: usize = 4 * 1024 * 1024 * 1024;
 
-/// [`send_signed`] with its cause kept (the `reqwest::Error` tells an unreachable node from a
-/// refusal): azctl's suites send through it too (REVIEW-AZCTL D1), up to [`SUITE_BODY_MAX`].
+/// [`send_signed`] that keeps the cause: the `reqwest::Error` tells an unreachable node from a
+/// refusal. azctl's test suites send through it, up to [`SUITE_BODY_MAX`].
 pub async fn send_signed_any(
     http: &reqwest::Client,
     r: azlin_proto::s3req::SignedRequest,

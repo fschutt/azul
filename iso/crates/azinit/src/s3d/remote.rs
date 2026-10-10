@@ -1,10 +1,12 @@
-//! The overflow backend (§7.10, D32): a block with `backend = "remote-s3"` keeps Raft and `meta.db`
-//! on its (small) nodes but stores every 4 MiB chunk as one object in an external S3 bucket (Backblaze
-//! B2 in production; `s3s-fs` or MinIO as the stand-in in tests), which keeps its own redundancy. A
-//! remote chunk is a `ChunkRef` with `rot = REMOTE_ROT` and one locator on disk `remote`.
+//! The overflow backend. A block with `backend = "remote-s3"` keeps Raft and `meta.db` on its
+//! small nodes, but stores every 4 MiB chunk as one object in an external S3 bucket (Backblaze B2
+//! in production; `s3s-fs` or MinIO in tests). That bucket keeps its own redundancy, so a remote
+//! chunk is not erasure coded: it is a `ChunkRef` with `rot = REMOTE_ROT` and one locator on disk
+//! `remote`.
 //!
-//! The target comes from `node_config`, per block: `remote_s3:<block_id>:endpoint`, `...:bucket`,
-//! `...:access_key` and `...:secret_sealed` (sealed to the block key, set by `azctl block remote-set`).
+//! The bucket comes from `node_config`, per block: `remote_s3:<block_id>:endpoint`, `...:bucket`,
+//! `...:access_key` and `...:secret_sealed` (sealed to the block key, set by
+//! `azctl block remote-set`).
 #![cfg_attr(
     not(test),
     deny(
@@ -25,7 +27,9 @@ use bytes::Bytes;
 use super::{Node, NodeError};
 use crate::util::now;
 
+/// The `rot` value that marks a chunk as stored in the remote bucket.
 pub const REMOTE_ROT: u8 = 0xFF;
+/// The disk name in a remote chunk's locator.
 pub const REMOTE_DISK: &str = "remote";
 
 pub fn is_remote(chunk: &ChunkRef) -> bool {
@@ -57,6 +61,7 @@ pub fn client(node: &Node) -> Option<S3Client> {
     ))
 }
 
+/// Uploads one chunk to the remote bucket and returns its `ChunkRef`.
 pub async fn put_chunk(node: &Node, id: [u8; 16], data: Bytes) -> Result<ChunkRef, NodeError> {
     let c =
         client(node).ok_or_else(|| NodeError::Internal("remote backend not configured".into()))?;
@@ -96,6 +101,7 @@ pub async fn put_chunk(node: &Node, id: [u8; 16], data: Bytes) -> Result<ChunkRe
     })
 }
 
+/// Downloads one chunk and checks it against its BLAKE3 hash.
 pub async fn get_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeError> {
     let c =
         client(node).ok_or_else(|| NodeError::Internal("remote backend not configured".into()))?;
@@ -122,10 +128,10 @@ pub async fn get_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeError
     Ok(Bytes::from(body))
 }
 
-/// Whether a listed remote chunk object is garbage (RC2): no chunk row references it, and it is older
-/// than an upload may take ([`UPLOAD_EXPIRY_SECS`]). Every chunk of a PUT is uploaded before the Raft
-/// entry that references it commits; a younger object may belong to a write still in flight. A
-/// `LastModified` that does not parse is kept.
+/// Whether a listed remote chunk object is garbage: no chunk row references it, and it is older
+/// than an upload may take ([`UPLOAD_EXPIRY_SECS`]). Every chunk of a PUT is uploaded before the
+/// Raft entry that references it commits, so a younger object may belong to a write still in
+/// flight. A `LastModified` that does not parse is kept.
 pub fn is_orphan(last_modified: &str, now: i64, has_row: bool) -> bool {
     if has_row {
         return false;
@@ -136,9 +142,10 @@ pub fn is_orphan(last_modified: &str, now: i64, has_row: bool) -> bool {
     }
 }
 
-/// Daily on the leader: remote objects no chunk references any more are deleted (garbage of aborted
-/// uploads and purged tombstones, D30), once they are older than an upload may take. Nothing deletes
-/// a remote object eagerly: a purge only drops the chunk row, and this pass is what frees the bytes.
+/// Runs daily on the leader. Deletes the remote objects no chunk references any more (left by
+/// aborted uploads and purged tombstones), once they are older than an upload may take. Nothing
+/// deletes a remote object eagerly: a purge only drops the chunk row, and this pass is what frees
+/// the bytes.
 pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
     let c = client(node).ok_or("remote backend not configured")?;
     let (mut seen, mut deleted) = (0u64, 0u64);
@@ -167,7 +174,7 @@ pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
                 else {
                     continue;
                 };
-                // a row that does not read counts as present: never delete on a doubt
+                // A row that does not read counts as present: never delete on a doubt.
                 let has_row = !matches!(db.chunk(&id), Ok(None));
                 if is_orphan(&o.last_modified, t, has_row) {
                     orphans.push(o.key.clone());
@@ -197,6 +204,8 @@ pub async fn reconcile(node: &Node) -> Result<(u64, u64), String> {
     Ok((seen, deleted))
 }
 
+/// Runs [`reconcile`] once a day while this node is the leader of an overflow block, starting 20
+/// minutes after start (1 minute in dev builds).
 pub async fn reconcile_loop(node: std::sync::Arc<Node>) {
     tokio::time::sleep(std::time::Duration::from_secs(if cfg!(feature = "dev") {
         60

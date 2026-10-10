@@ -1,12 +1,12 @@
 //! The optional network extras init sets up after the network: the node firewall
-//! ([`super::firewall`]) and, with the vSwitch, its VLAN ([`super::vlan`]). Two hook points in
-//! init's main: [`NetExtras::boot`] right after the network is configured (before s3d starts, so
-//! no port is open unfiltered once the firewall is on) and [`NetExtras::tick`] in the main loop.
-//! Neither ever fails or blocks longer than a netlink deadline (5 s).
+//! ([`super::firewall`]) and, with the vSwitch, its VLAN ([`super::vlan`]). init's main calls them
+//! at two points. [`NetExtras::boot`] runs right after the network is configured and before s3d
+//! starts, so no port is open unfiltered while the firewall is on. [`NetExtras::tick`] runs in the
+//! main loop. Neither ever fails or blocks longer than a netlink deadline (5 s).
 //!
-//! What they did goes to [`STATUS_FILE`] (root's, world-readable): s3d shows it in
-//! `/admin/status` `net` and turns a failure into an event that reaches Turso
-//! (`s3d::netops`); init's own warnings reach Turso through the log ring and logship.
+//! What they did goes to [`STATUS_FILE`] (root's, world-readable). s3d shows it under `net` in
+//! `/admin/status` and turns a failure into an event that reaches Turso (`s3d::netops`). init's own
+//! warnings reach Turso through the log ring and logship.
 
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -50,8 +50,8 @@ fn seen(path: &Path) -> Option<(u64, i64)> {
 }
 
 impl NetExtras {
-    /// The VLAN up (when node.toml has `[vswitch]`), then the firewall applied (when `[firewall]
-    /// enabled`); the status written.
+    /// Brings the VLAN up (when node.toml has `[vswitch]`), then applies the firewall (when
+    /// `[firewall]` is enabled), and writes the status.
     pub fn boot(node: Option<&NodeToml>) -> NetExtras {
         let vlan = super::vlan::Vlan::boot(node.and_then(|n| n.vswitch.as_ref()), node);
         let firewall = Firewall::boot(node, &mut Kernel, super::liveness::mono());
@@ -71,8 +71,8 @@ impl NetExtras {
         x
     }
 
-    /// The peers s3d left (when the file changed), a retry of a failed firewall or VLAN, the
-    /// status written when it changed.
+    /// Takes the peers s3d left (when the file changed), retries a failed firewall or VLAN, and
+    /// writes the status when it changed.
     pub fn tick(&mut self) {
         self.follow_node_toml();
         let peers = if self.firewall.enabled {
@@ -86,8 +86,8 @@ impl NetExtras {
         self.write_status();
     }
 
-    /// node.toml's `[vswitch]` and `[firewall]` applied again when they changed (init rewrote
-    /// the file for a request of s3d).
+    /// Applies node.toml's `[vswitch]` and `[firewall]` again when they changed, because init
+    /// rewrote the file for a request from s3d.
     fn follow_node_toml(&mut self) {
         let path = Path::new(super::NODE_TOML);
         let now_seen = seen(path);

@@ -1,5 +1,6 @@
-//! Test hooks in the store (§16.4, process mode): bit flips, I/O errors, ENOSPC, slow disks. Set through
-//! `POST /admin/fault` in `dev` builds; always compiled so the chaos tests run the same code paths.
+//! Faults the chaos tests inject into the store: bit flips, I/O errors, a full disk, slow disks and
+//! a pulled disk. They are set through `POST /admin/fault`, which exists only when test hooks are
+//! on. The hooks are always compiled in, so the tests run the same code paths as production.
 
 use std::collections::HashMap;
 use std::io;
@@ -8,23 +9,30 @@ use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
 
+/// The faults of one disk, as `/admin/fault` takes them and `/admin/status` shows them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiskFault {
+    /// Every write fails ([`Faults::write_error`]).
     pub fail_writes: bool,
+    /// Every read fails ([`Faults::read_error`]).
     pub fail_reads: bool,
+    /// Every write fails with "no space left on device".
     pub enospc: bool,
+    /// Each needle read and each write batch waits this long first.
     pub slow_io_ms: Option<u64>,
-    /// Flip one bit in the next N reads from this disk.
+    /// Flip one bit in the next N reads from this disk ([`Faults::take_bitflip`]).
     pub bitflip_reads: u64,
-    /// Removed while running: every I/O fails with ENODEV.
+    /// Pulled while running: every read and write fails with `NotFound`.
     pub removed: bool,
 }
 
 #[derive(Default)]
 pub struct Faults {
+    /// The faults per disk label.
     disks: RwLock<HashMap<String, DiskFault>>,
-    /// Global: refuse every write (used by "Turso stale" and drain tests).
+    /// Meant to refuse every write (for the "Turso stale" and drain tests). Set by
+    /// `/admin/fault`, but nothing reads it.
     pub refuse_writes: AtomicBool,
 }
 
