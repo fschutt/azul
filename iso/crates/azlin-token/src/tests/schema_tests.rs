@@ -89,3 +89,29 @@ fn the_tick_applies_every_retention_rule() {
         "longer than the 3 days the nodes read"
     );
 }
+
+#[test]
+fn the_tick_forgets_checkouts_never_paid_and_their_evidence_first() {
+    let now = 1_791_590_400;
+    let stmts = retention(now);
+    let pos = |table: &str| {
+        stmts
+            .iter()
+            .position(|s| s.sql.starts_with(&format!("delete from {table} ")))
+            .unwrap_or_else(|| panic!("no retention for {table}"))
+    };
+    let (evidence, checkouts) = (pos("tax_evidence"), pos("checkouts"));
+    assert!(
+        evidence < checkouts,
+        "the evidence goes while its checkout is still there"
+    );
+    let c = &stmts[checkouts];
+    assert!(c.sql.contains("status = 'pending'"), "{}", c.sql);
+    assert!(
+        c.sql.contains("payment_events"),
+        "never one with a payment: {}",
+        c.sql
+    );
+    use azlin_proto::hrana::Value;
+    assert_eq!(c.args[0], Value::Integer(now - kept::UNPAID_CHECKOUTS_SECS));
+}

@@ -126,6 +126,8 @@ pub mod kept {
     pub const EXPIRED_KEYS_SECS: i64 = 30 * 86_400;
     /// Finished `restore_requests` (done, failed, refused).
     pub const RESTORES_SECS: i64 = 30 * 86_400;
+    /// Checkouts never paid (`pending`) and their tax evidence (RC9): no sale, nothing to keep.
+    pub const UNPAID_CHECKOUTS_SECS: i64 = 30 * 86_400;
 }
 
 /// The deletes of the token server's retention at `now` (RCONTROL17 RC12): every table that only

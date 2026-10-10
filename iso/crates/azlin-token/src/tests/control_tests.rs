@@ -350,3 +350,33 @@ fn a_body_over_the_limit_is_refused_413_before_anything_is_read_or_written() {
         "the limit itself is fine"
     );
 }
+
+#[test]
+fn diagnostics_take_only_codes_and_versions_and_a_bounded_number_of_rows_a_day() {
+    let (svc, seen, _) = scripted_sent(vec![]);
+    let send = |body: &str| {
+        let req = call("POST", "/v1/drives/d_x/diagnostics", body);
+        ready(svc.handle(req, T))
+    };
+    for bad in [
+        r#"{"code": "<script>"}"#,
+        r#"{"code": "upload_failed", "app_version": "1.0 (\u0007)"}"#,
+        r#"{"code": "upload_failed", "os": "a/b"}"#,
+        r#"{"code": "upload_failed", "block": "B1; drop"}"#,
+        r#"{}"#,
+    ] {
+        assert_eq!(send(bad).status, 400, "{bad}");
+    }
+    assert!(writes(&seen).is_empty(), "nothing counted for a bad report");
+    let ok = send(
+        r#"{"code": "upload_failed", "app_version": "1.4.2", "os": "macos-15", "block": "b1"}"#,
+    );
+    assert_eq!(ok.status, 204);
+    let counted = writes(&seen);
+    assert_eq!(counted.len(), 1, "{counted:#?}");
+    assert!(
+        counted[0].contains("(select count(*) from client_error_rollups where day = ?) < ?"),
+        "at most so many rows a day: {}",
+        counted[0]
+    );
+}
