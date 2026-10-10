@@ -580,3 +580,25 @@ fn the_router_answers_every_request_with_a_status_and_a_body_and_never_panics() 
         }
     }
 }
+
+#[test]
+fn a_config_printed_for_a_log_shows_no_master_and_no_issuer_key() {
+    let mut cfg = crate::tests::service(false).config();
+    cfg.token_masters = vec![master().entry()];
+    cfg.issuer_keys.insert(
+        "100GB/2026".into(),
+        "-----BEGIN PRIVATE KEY-----\nsecret\n".into(),
+    );
+    cfg.webhook_secret = Some("whsec".into());
+    let shown = format!("{cfg:?}");
+    assert!(!shown.contains(&azlin_proto::b64(&[7u8; 32])), "{shown}");
+    assert!(
+        !shown.contains("PRIVATE KEY") && !shown.contains("secret"),
+        "{shown}"
+    );
+    assert!(!shown.contains("whsec"), "{shown}");
+    assert!(
+        shown.contains("100GB/2026"),
+        "it names what it holds: {shown}"
+    );
+}
