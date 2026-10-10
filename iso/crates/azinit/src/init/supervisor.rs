@@ -1,9 +1,13 @@
-//! The supervised children (§4.8): `s3d` (the same binary, role `s3d`, uid 1000 with
-//! `CAP_NET_BIND_SERVICE`) and `logship` (role `logship`, uid 1000 without any capability: it ships
-//! the log ring and the boot status to Turso, REVIEW-INIT-2026-10.md I6). A child that exits is
-//! restarted with a backoff; its stdout and stderr are pipes init reads into the log ring (I5); a
-//! shutdown stops it: SIGTERM, a grace, SIGKILL, and a bounded wait (a child stuck in the kernel
-//! does not hold the shutdown, I13).
+//! Starts and watches init's two children. Both are this same binary in another role:
+//!
+//! - `s3d`, the S3 server. It runs as uid 1000 with only `CAP_NET_BIND_SERVICE`, so it can listen
+//!   on ports below 1024.
+//! - `logship`, which ships the log ring and the boot status to Turso. It runs as uid 1000 without
+//!   any capability.
+//!
+//! A child that exits is restarted after a backoff. Its stdout and stderr are pipes that init reads
+//! into the log ring. On shutdown a child gets SIGTERM, a grace period, then SIGKILL, and init waits
+//! only a bounded time, so a child stuck in the kernel cannot hold up the shutdown.
 
 #![allow(unsafe_code)]
 
@@ -14,30 +18,42 @@ use std::time::{Duration, Instant};
 use super::ring::Source;
 use crate::{initlog, initwarn};
 
+/// The unprivileged user (and group) both children run as.
 pub const S3D_UID: u32 = 1000;
 const CAP_NET_BIND_SERVICE: u32 = 10;
 
+/// capset(2)'s `struct __user_cap_header_struct`.
 #[repr(C)]
 struct CapHeader {
+    /// `_LINUX_CAPABILITY_VERSION_3`, which takes two [`CapData`]s (capabilities 0-31 and 32-63).
     version: u32,
+    /// 0: the calling thread.
     pid: i32,
 }
 
+/// capset(2)'s `struct __user_cap_data_struct`: one bit per capability in each set.
 #[repr(C)]
 struct CapData {
+    /// The capabilities in use now.
     effective: u32,
+    /// The most the thread may ever have.
     permitted: u32,
+    /// What may pass on through an exec.
     inheritable: u32,
 }
 
-/// Drops to `uid` (groups none), with only `CAP_NET_BIND_SERVICE` (permitted, effective,
-/// inheritable, ambient) when `bind_cap`, and always with no-new-privileges. Runs between fork and
-/// exec: only async-signal-safe calls.
+/// Drops to `uid` with no supplementary groups. With `bind_cap` it keeps only
+/// `CAP_NET_BIND_SERVICE` (permitted, effective, inheritable and ambient). It always sets
+/// no-new-privileges. Runs between fork and exec, so it makes only async-signal-safe calls.
 fn drop_privileges(uid: u32, bind_cap: bool) -> std::io::Result<()> {
     unsafe {
+        // KEEPCAPS keeps the permitted set across setuid, so the bind capability can be raised
+        // again below.
         if bind_cap && libc::prctl(libc::PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0 {
             return Err(std::io::Error::last_os_error());
         }
+        // No supplementary groups. The gid goes before the uid: once the uid is dropped, the gid
+        // can no longer change.
         if libc::setgroups(0, std::ptr::null()) != 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -62,7 +78,8 @@ fn drop_privileges(uid: u32, bind_cap: bool) -> std::io::Result<()> {
                     inheritable: 0,
                 },
             ];
-            // not fatal: ports above 1024 (the dev layout) need no capability
+            // Not fatal: ports above 1024 (the dev layout) need no capability. The ambient set
+            // is what keeps the capability across the exec (see `man 7 capabilities`).
             if libc::syscall(libc::SYS_capset, &hdr as *const CapHeader, data.as_ptr()) == 0 {
                 libc::prctl(
                     libc::PR_CAP_AMBIENT,
@@ -73,6 +90,7 @@ fn drop_privileges(uid: u32, bind_cap: bool) -> std::io::Result<()> {
                 );
             }
         }
+        // Nothing the child executes can gain privileges (setuid binaries, file capabilities).
         if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -85,10 +103,12 @@ pub const CRASH_LOOP_STARTS: usize = 5;
 /// ... within this many seconds crash-loops: init rolls back to the other slot (`upgrade`).
 pub const CRASH_LOOP_WINDOW_SECS: u64 = 600;
 
-/// The times (monotonic seconds) of the child's last failed starts, at most [`CRASH_LOOP_STARTS`]
-/// (DNSNODE17, gap 9).
+/// The child's last failed starts, for the crash-loop check.
 #[derive(Debug, Default, Clone)]
 pub struct CrashWindow {
+    /// [`super::liveness::mono`] seconds of the last failed starts, oldest first, at most
+    /// [`CRASH_LOOP_STARTS`]. The main loop rolls the release back when [`CrashWindow::count`]
+    /// reaches that limit.
     failures: std::collections::VecDeque<u64>,
 }
 
@@ -109,23 +129,34 @@ impl CrashWindow {
     }
 }
 
+/// One supervised child: how to start it, and its restart state.
 pub struct Supervisor {
+    /// `s3d` or `logship`, for log lines and thread names.
     pub name: &'static str,
+    /// The ring source the child's output lines get.
     source: Source,
     /// The panic hook's slot for this child's pid (`panic.rs`).
     slot: usize,
+    /// This binary's path. The child is the same binary in another role.
     exe: String,
+    /// The child's arguments. For s3d, `args[2]` is the node.toml path; `set_data_dirs` reads it.
     args: Vec<String>,
+    /// Whether the child keeps `CAP_NET_BIND_SERVICE` (s3d only).
     bind_cap: bool,
-    /// A failed spawn is tried again after the backoff (review D3).
+    /// Whether a failed spawn is tried again after the backoff. True for both children.
     retry_spawn: bool,
+    /// The running child. None while it is down.
     pub child: Option<Child>,
+    /// Failed starts in a row. Sets the backoff, and is reset after a run of over 10 minutes.
     failures: u32,
+    /// When the child was started last, for the reset of `failures`.
     last_start: Instant,
+    /// When the next start is due. None while the child runs, and after `stop`.
     restart_at: Option<Instant>,
     /// The failed starts of the last ten minutes (a crash-looping s3d rolls the release back).
     pub crashes: CrashWindow,
-    /// [`super::liveness::mono`] + 1 of the running child's start, 0 for none (the liveness probe's).
+    /// The running child's start in [`super::liveness::mono`] seconds plus 1, or 0 when none runs.
+    /// Shared with the liveness probe, which gives a fresh s3d its grace from here.
     pub started: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -197,14 +228,18 @@ impl Supervisor {
         )
     }
 
-    /// The next (re)start of s3d sees the disks mounted since boot (§7.14).
+    /// Updates the `--data-dir` arguments, so the next start of s3d sees the disks mounted since
+    /// boot.
     pub fn set_data_dirs(&mut self, data_dirs: &[String]) {
         let node_toml = self.args.get(2).cloned().unwrap_or_default();
         self.args = Self::args_for(&node_toml, data_dirs);
     }
 
-    /// Whether it spawned; a failed spawn counts as a failure and is tried again after the backoff.
+    /// Starts the child and says whether it spawned. A failed spawn counts as a failure and is
+    /// tried again after the backoff.
     pub fn start(&mut self) -> bool {
+        // The kernel hands unknown command line parameters to init as environment variables, so
+        // the child gets a clean environment.
         let mut cmd = Command::new(&self.exe);
         cmd.args(&self.args)
             .env_clear()
@@ -215,6 +250,8 @@ impl Supervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let bind_cap = self.bind_cap;
+        // pre_exec runs in the child between fork and exec. drop_privileges makes only
+        // async-signal-safe calls, which is what that requires.
         unsafe {
             cmd.pre_exec(move || drop_privileges(S3D_UID, bind_cap));
         }
@@ -258,8 +295,9 @@ impl Supervisor {
         }
     }
 
-    /// After `waitpid` reaped `pid`: when it was this child, the restart is scheduled (1 s, 2 s, ...
-    /// 60 s; the count starts again after 10 healthy minutes). Returns whether it was this child.
+    /// Called after `waitpid` reaped `pid`. If it was this child, schedules the restart after the
+    /// backoff (2 s, 4 s, ... up to 60 s; the count starts again after a run of over 10 minutes).
+    /// Returns whether it was this child.
     pub fn on_child_exit(&mut self, pid: i32, status: i32) -> bool {
         let Some(c) = self.child.as_ref() else {
             return false;
