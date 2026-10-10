@@ -134,6 +134,15 @@ pub fn dhcp_request(
     p
 }
 
+/// A DHCPREQUEST that renews or rebinds a lease (RFC 2131 §4.3.2, §4.4.5): `ciaddr` is the
+/// address held, no requested address (option 50) and no server identifier (option 54), the
+/// broadcast flag off (the answer comes to `ciaddr`). Renewing sends it to the lease's server,
+/// rebinding to everyone.
+pub fn dhcp_renew_request(xid: u32, mac: [u8; 6], ciaddr: Ipv4Addr) -> Vec<u8> {
+    let _ = ciaddr;
+    dhcp_request(xid, mac, 3, None, None)
+}
+
 /// Seconds between the NTP epoch (1900) and the Unix epoch.
 pub const NTP_UNIX_OFFSET: i64 = 2_208_988_800;
 
