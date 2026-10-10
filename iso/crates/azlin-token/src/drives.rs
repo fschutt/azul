@@ -201,6 +201,30 @@ pub async fn authenticate<H: HttpPost>(
     req: &Request,
     now: i64,
 ) -> Result<(String, String), Response> {
+    authenticate_as(svc, drive, req, now, false).await
+}
+
+/// [`authenticate`] for the calls that only read or add (the drive's info, a restore's status,
+/// diagnostics, redeeming period tokens and vouchers): the token the family rotated from last
+/// counts too, so a refresh running at the same moment does not make the other call a "reuse"
+/// that revokes the family. The refresh and every call that grants (members, keys, the recovery
+/// key, lockdowns, restores) keep the strict check; an older token is a reuse everywhere.
+pub async fn authenticate_read<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    req: &Request,
+    now: i64,
+) -> Result<(String, String), Response> {
+    authenticate_as(svc, drive, req, now, true).await
+}
+
+async fn authenticate_as<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    req: &Request,
+    now: i64,
+    previous_ok: bool,
+) -> Result<(String, String), Response> {
     let token = req
         .bearer()
         .ok_or_else(|| Response::error(401, "unauthorized", "a drive token is required"))?;
@@ -244,7 +268,12 @@ pub async fn authenticate<H: HttpPost>(
     if row.str("current_hash") == h {
         return Ok((family.to_string(), row.str("member")));
     }
-    if row.str("used_hashes").split(',').any(|u| u == h) {
+    let used = row.str("used_hashes");
+    // the token rotated from last (it is the newest of the used ones)
+    if previous_ok && used.rsplit(',').next() == Some(h.as_str()) {
+        return Ok((family.to_string(), row.str("member")));
+    }
+    if used.split(',').any(|u| u == h) {
         // Reuse of a rotated token: it leaked. Revoke the whole family and cut the nodes off.
         let master = svc.current_master().await?;
         let this = args![family];
@@ -685,7 +714,7 @@ pub async fn refresh<H: HttpPost>(
 
 pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    let (_, member) = authenticate(svc, id, req, now).await?;
+    let (_, member) = authenticate_read(svc, id, req, now).await?;
     let members = svc.db.query("select member, role, added_at from drive_members where drive = ? and removed_at is null", args![id]).await.map_err(db_err)?;
     let ro = svc.db.query("select read_only, canary, quota_bytes, retention_days, lockdown_until from buckets where name = ?", args![drive.bucket.clone()]).await.map_err(db_err)?;
     let b = ro.first();
@@ -1131,7 +1160,7 @@ pub async fn restore_status<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    authenticate(svc, id, req, now).await?;
+    authenticate_read(svc, id, req, now).await?;
     let r = svc
         .db
         .query(
@@ -1216,6 +1245,83 @@ pub fn _value(v: Value) -> Value {
 mod tests {
     use super::*;
     use crate::tests::{post, ready, scripted, Row};
+
+    /// Drive `d_x` with token family `f_x` at its third token: `current` its token now, `previous`
+    /// the one it rotated from, `older` the one before; MAC'd as the server does.
+    fn family_rows(current: &str, previous: &str, older: &str) -> Vec<(&'static str, Vec<Row>)> {
+        let master = MasterKey::new(0, [7; 32]);
+        let f = FamilyRow {
+            family: "f_x".into(),
+            drive: "d_x".into(),
+            member: "owner".into(),
+            current_hash: token_hash(current),
+            generation: 2,
+            used_hashes: format!("{},{}", token_hash(older), token_hash(previous)),
+            created_at: 1_791_000_000,
+            last_used_at: Some(1_791_200_000),
+            revoked_at: None,
+        };
+        let mac = rowsig::row_mac(&master, &rowsig::family_msg(&f));
+        let family: Row = vec![
+            ("family", json!(f.family)),
+            ("drive", json!(f.drive)),
+            ("member", json!(f.member)),
+            ("current_hash", json!(f.current_hash)),
+            ("generation", json!(f.generation)),
+            ("used_hashes", json!(f.used_hashes)),
+            ("created_at", json!(f.created_at)),
+            ("last_used_at", json!(f.last_used_at)),
+            ("revoked_at", json!(null)),
+            ("mac", json!(mac)),
+        ];
+        let drive: Row = vec![
+            ("id", json!("d_x")),
+            ("bucket", json!("d-x")),
+            ("block_id", json!(1)),
+            ("tier", json!("100GB")),
+            ("quota_bytes", json!(1)),
+            ("status", json!("active")),
+        ];
+        vec![
+            ("from drives d", vec![drive]),
+            ("from drive_tokens where family", vec![family]),
+        ]
+    }
+
+    fn with_token(method: &str, path: &str, token: &str) -> Request {
+        Request {
+            method: method.into(),
+            headers: vec![("authorization".into(), format!("Bearer {token}"))],
+            ..post(path, "")
+        }
+    }
+
+    fn revoked(seen: &std::sync::Mutex<Vec<String>>) -> bool {
+        let seen = seen.lock().unwrap();
+        seen.iter().any(|s| s.contains("revoked_reason"))
+    }
+
+    #[test]
+    fn the_token_a_family_just_rotated_from_still_reads_the_drive_but_never_refreshes_it() {
+        let (current, previous, older) = ("dt_f_x.2.c", "dt_f_x.1.b", "dt_f_x.0.a");
+        let t = 1_791_255_600;
+        // a read (the drive's info) with the token a concurrent refresh just replaced
+        let (svc, seen) = scripted(family_rows(current, previous, older));
+        let r = ready(svc.handle(with_token("GET", "/v1/drives/d_x", previous), t));
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        assert!(!revoked(&seen), "the previous token on a read");
+        // the refresh keeps its reuse detection: the previous token there is a leak
+        let (svc, seen) = scripted(family_rows(current, previous, older));
+        let refresh = with_token("POST", "/v1/drives/d_x/credentials", previous);
+        let r = ready(svc.handle(refresh, t));
+        assert_eq!(r.status, 401, "{}", String::from_utf8_lossy(&r.body));
+        assert!(revoked(&seen), "the refresh still revokes the family");
+        // and a token older than the previous one is a reuse on a read too
+        let (svc, seen) = scripted(family_rows(current, previous, older));
+        let r = ready(svc.handle(with_token("GET", "/v1/drives/d_x", older), t));
+        assert_eq!(r.status, 401, "{}", String::from_utf8_lossy(&r.body));
+        assert!(revoked(&seen), "an older token revokes the family");
+    }
 
     #[test]
     fn a_recovery_lockdown_request_counts_once() {
