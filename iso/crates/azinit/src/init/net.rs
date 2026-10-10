@@ -149,19 +149,21 @@ pub fn set_addr6(iface: &str, addr: Ipv6Addr, prefix: u8) -> io::Result<()> {
     s.call(libc::SIOCSIFADDR as _, &mut req)
 }
 
+/// The kernel's `struct in6_rtmsg` (include/uapi/linux/ipv6_route.h), field for field. libc has the
+/// type but its fields are private, so it cannot be built; the test below holds the two together.
 #[repr(C)]
 struct In6Rtmsg {
     dst: libc::in6_addr,
     src: libc::in6_addr,
     gateway: libc::in6_addr,
-    flags: u32,
-    metric: u32,
-    info: libc::c_ulong,
+    /// `rtmsg_type`: unused by the ioctl path (0).
+    kind: u32,
     dst_len: u16,
     src_len: u16,
+    metric: u32,
+    info: libc::c_ulong,
+    flags: u32,
     ifindex: libc::c_int,
-    window: libc::c_ulong,
-    irtt: libc::c_ulong,
 }
 
 pub fn default_route6(iface: &str, gw: Ipv6Addr) -> io::Result<()> {
@@ -173,14 +175,13 @@ pub fn default_route6(iface: &str, gw: Ipv6Addr) -> io::Result<()> {
         gateway: libc::in6_addr {
             s6_addr: gw.octets(),
         },
-        flags: (libc::RTF_UP | libc::RTF_GATEWAY) as u32,
-        metric: 1024,
-        info: 0,
+        kind: 0,
         dst_len: 0,
         src_len: 0,
+        metric: 1024,
+        info: 0,
+        flags: (libc::RTF_UP | libc::RTF_GATEWAY) as u32,
         ifindex: ifindex(iface)?,
-        window: 0,
-        irtt: 0,
     };
     match s.call(libc::SIOCADDRT as _, &mut rt) {
         Err(e) if e.raw_os_error() == Some(libc::EEXIST) => Ok(()),
