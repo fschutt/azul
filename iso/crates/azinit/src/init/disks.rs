@@ -47,6 +47,18 @@ pub fn fat_label(dev: &str) -> Option<String> {
     parse::fat_label(&read_at(dev, 0, 512)?)
 }
 
+/// The labels `probe` reads from `devs`, in order: (device, label).
+pub fn probe_labels(
+    devs: &[String],
+    probe: fn(&str) -> Option<String>,
+    limit: std::time::Duration,
+) -> Vec<(String, String)> {
+    let _ = limit;
+    devs.iter()
+        .filter_map(|d| probe(d).map(|l| (d.clone(), l)))
+        .collect()
+}
+
 pub fn find_fat_label(label: &str) -> Option<String> {
     find_fat_labels(label).into_iter().next()
 }
@@ -189,5 +201,41 @@ pub fn unmount_all(mounts: &[String]) {
             Ok(()) => initlog!("unmounted {m}"),
             Err(e) => initwarn!("umount {m}: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn slow(dev: &str) -> Option<String> {
+        if dev == "sdb" {
+            // a dying disk: the read sleeps in the kernel
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        (dev != "sdd").then(|| format!("label-{dev}"))
+    }
+
+    #[test]
+    fn a_device_that_never_answers_is_skipped_and_the_others_are_read() {
+        let devs: Vec<String> = ["sda", "sdb", "sdc", "sdd"]
+            .iter()
+            .map(|d| d.to_string())
+            .collect();
+        let start = Instant::now();
+        let got = probe_labels(&devs, slow, Duration::from_millis(300));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "waited {:?} for a disk that never answers",
+            start.elapsed()
+        );
+        assert_eq!(
+            got,
+            vec![
+                ("sda".to_string(), "label-sda".to_string()),
+                ("sdc".to_string(), "label-sdc".to_string())
+            ]
+        );
     }
 }
