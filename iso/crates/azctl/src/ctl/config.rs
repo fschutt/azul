@@ -506,8 +506,13 @@ mod tests {
         assert_eq!(e.ntp, vec!["time.cloudflare.com".to_string()]);
         assert_eq!(
             EnvConfig::default().node_dns(),
-            HETZNER_DNS.map(String::from).to_vec(),
-            "Hetzner's resolvers unless the environment names others"
+            vec![
+                "185.12.64.1".to_string(),
+                "9.9.9.9".to_string(),
+                "1.1.1.1".to_string()
+            ],
+            "Hetzner's resolver, Quad9 and Cloudflare unless the environment names others: one \
+             operator's outage leaves two (PLAN §4.8 DNS)"
         );
         cfg.set("envs.trial.ntp", "").unwrap();
         assert!(

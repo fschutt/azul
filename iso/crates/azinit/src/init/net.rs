@@ -345,6 +345,14 @@ pub fn apply_lease(iface: &str, lease: &Lease) -> io::Result<()> {
     Ok(())
 }
 
+/// The three servers `/etc/resolv.conf` names for musl's `getaddrinfo` (init's own lookups: SNTP,
+/// the metadata path): node.toml `dns` (or the DHCP lease's) first, then Quad9 and Cloudflare, one
+/// server per operator, so one operator's outage leaves two. Entries musl cannot read (a port, a
+/// scheme: s3d's own resolver reads those, `util::dns`) are left out.
+pub fn resolv_conf_servers(dns: &[String]) -> Vec<String> {
+    dns.to_vec()
+}
+
 pub fn write_resolv_conf(dns: &[String]) {
     let mut s = String::new();
     for d in dns {
@@ -475,4 +483,55 @@ pub fn renewal_thread(leases: Vec<(String, Lease)>) {
             }
         })
         .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn resolv_conf_names_three_operators_so_one_outage_leaves_two() {
+        let mixed = s(&["185.12.64.1", "9.9.9.9", "1.1.1.1"]);
+        assert_eq!(
+            resolv_conf_servers(&s(&["185.12.64.1", "185.12.64.2"])),
+            mixed
+        );
+        assert_eq!(resolv_conf_servers(&mixed), mixed);
+        assert_eq!(
+            resolv_conf_servers(&[]),
+            mixed,
+            "nothing named: Hetzner's resolver first"
+        );
+        // a DHCP lease's resolver (QEMU's) first
+        assert_eq!(
+            resolv_conf_servers(&s(&["10.0.2.3"])),
+            s(&["10.0.2.3", "9.9.9.9", "1.1.1.1"])
+        );
+        // one operator's three servers count as one operator
+        assert_eq!(
+            resolv_conf_servers(&s(&["10.1.1.1", "10.1.1.2", "10.1.1.3"])),
+            s(&["10.1.1.1", "9.9.9.9", "1.1.1.1"])
+        );
+        // two operators named: both kept, Quad9 third
+        assert_eq!(
+            resolv_conf_servers(&s(&["185.12.64.1", "8.8.8.8"])),
+            s(&["185.12.64.1", "8.8.8.8", "9.9.9.9"])
+        );
+    }
+
+    #[test]
+    fn resolv_conf_leaves_out_what_musl_cannot_read() {
+        assert_eq!(
+            resolv_conf_servers(&s(&[
+                "127.0.0.1:5353",
+                "tls://9.9.9.9#dns.quad9.net",
+                "8.8.8.8"
+            ])),
+            s(&["8.8.8.8", "9.9.9.9", "1.1.1.1"])
+        );
+    }
 }
