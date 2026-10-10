@@ -1,18 +1,14 @@
-//! `azinit` is the only program on the storage node image. What it does depends on how it is
-//! started:
-//!
-//! - As PID 1, or as `azinit init`, it is the init process. It sets up the machine (file systems,
-//!   network, disks) and then runs the other roles below.
-//! - `azinit s3d ...` is the S3 server. init starts it and restarts it when it exits.
-//! - `azinit logship` sends init's logs to Turso. init starts it too.
-//! - `azinit poweroff` asks PID 1 to shut the machine down cleanly.
-//!
-//! For local development, `azctl dev up --processes` runs `azinit s3d` as plain processes on the
-//! host, and `azctl dev up` boots the full image in qemu VMs, with this binary as PID 1.
+//! `azinit`: the image binary.
+//! 
+//! - PID 1 runs `init`
+//! - `azinit s3d ...` is the S3 server it supervises
+//! - azinit logship` its log shipper
+//! - `azctl dev up --processes` starts `azinit s3d` as plain host processes for local testing
+//! - `azctl dev up` without it boots the real qemu VM images (wtih this binary as PID 1)
+//!   - see iso/crates/azctl/src/ctl/dev.rs, functions `up` and `spawn_vm`
 
 #![deny(unsafe_code)]
-// This binary is PID 1, and the kernel panics when PID 1 dies. These lints forbid the usual ways to
-// panic outside of tests.
+// PID 1 enters here: no panic paths allowed
 #![cfg_attr(
     not(test),
     deny(

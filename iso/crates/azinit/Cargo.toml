@@ -16,14 +16,14 @@ name = "azinit"
 path = "src/main.rs"
 
 [features]
-# "S3 over iroh": the same HTTP/1.1 S3 requests on iroh streams (ALPN azlin/s3/1).
+# Needed for "S3 over iroh" feature: S3 HTTP/1.1 requests, but on iroh streams, ALPN azlin/s3/1.
 iroh = ["dep:iroh", "dep:n0-error"]
 default = []
-# helpers azctl needs from util (MD5 hex, human sizes); no extra dependencies
+# Helper functions that azctl needs from util (MD5 hex, human sizes), no extra dependencies
 host = []
-# test hooks (/admin/fault), short intervals, the simulation's state-machine access
+# Test hooks (/admin/fault), short intervals, the simulation's state-machine access
 dev = ["host"]
-# the S3 front without a node (s3d::s3::stub) for iso/fuzz; no extra dependencies
+# The S3 front without a node (s3d::s3::stub) for iso/fuzz; no extra dependencies
 fuzzing = []
 
 [dependencies]
@@ -38,8 +38,8 @@ bytes = { workspace = true }
 futures = { workspace = true }
 reqwest = { workspace = true }
 iroh = { version = "=1.3.0", default-features = false, features = ["tls-ring"], optional = true }
-# The node's resolver (util/dns.rs): the stub resolver iroh uses, with DoT and DoH. It is in the
-# lock through iroh-dns already. The crypto provider is ours (aws-lc-rs, passed in).
+# The node's resolver (util/dns.rs): the stub resolver iroh resolves with (already in
+# the lock through iroh-dns); DoT and DoH, the crypto provider is ours (aws-lc-rs, passed in)
 n0-dns-resolver = { version = "=0.1.0", default-features = false, features = ["transport-tls", "transport-https"] }
 # iroh's resolver errors (util/dns.rs `for_iroh`), the version iroh 1.3.0 uses
 n0-error = { version = "=1.0.1", optional = true }
@@ -82,5 +82,5 @@ time = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 roxmltree = { workspace = true }
-# A second, independent Reed-Solomon code for the erasure coding property test.
+# Independent Reed-Solomon witness of the EC property test
 reed-solomon-erasure = { workspace = true }
