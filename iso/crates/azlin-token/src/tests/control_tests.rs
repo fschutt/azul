@@ -406,3 +406,105 @@ fn the_rate_limit_still_limits_and_its_memory_forgets_old_windows_and_stays_boun
         st.rate.len()
     );
 }
+
+/// [`rows`] with `needle`'s rows replaced (or added).
+fn with(
+    mut answers: Vec<(&'static str, Vec<Row>)>,
+    needle: &'static str,
+    found: Vec<Row>,
+) -> Vec<(&'static str, Vec<Row>)> {
+    answers.retain(|(n, _)| *n != needle);
+    answers.insert(0, (needle, found));
+    answers
+}
+
+#[test]
+fn a_long_lived_key_names_rw_or_ro() {
+    let key = BoxKey::generate();
+    let block = vec![block_row(1, &key.public_b64(), None)];
+    let answers = with(rows("owner", false), "from blocks where id", block);
+    let (svc, _, sent) = scripted_sent(answers.clone());
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/keys", r#"{"perms": "r"}"#), T));
+    let out = body_of(&r);
+    assert_eq!(r.status, 201, "{out}");
+    assert_eq!(out["perms"], "ro", "{out}");
+    let sent = sent.lock().unwrap();
+    let insert = sent
+        .iter()
+        .find(|s| s["sql"].as_str().unwrap_or("").contains("into access_keys"))
+        .expect("the key is stored");
+    assert_eq!(insert["args"][3]["value"], "ro", "{insert}");
+    let (svc, seen, _) = scripted_sent(answers);
+    let r = ready(svc.handle(
+        call("POST", "/v1/drives/d_x/keys", r#"{"perms": "admin"}"#),
+        T,
+    ));
+    assert_eq!(r.status, 400, "{}", body_of(&r));
+    assert!(writes(&seen).iter().all(|w| !w.contains("access_keys")));
+}
+
+#[test]
+fn a_refresh_without_a_token_hands_nothing_over() {
+    let mut answers = rows("owner", true);
+    for (needle, found) in answers.iter_mut() {
+        if *needle == "from drives d" {
+            for (col, v) in found[0].iter_mut() {
+                if *col == "lockdown_pending_until" {
+                    *v = json!(T - 1);
+                }
+            }
+        }
+    }
+    let (svc, seen, _) = scripted_sent(answers);
+    let mut req = call("POST", "/v1/drives/d_x/credentials", "{}");
+    req.headers.clear();
+    let r = ready(svc.handle(req, T));
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    let written = writes(&seen);
+    assert!(written.is_empty(), "nothing handed over: {written:#?}");
+}
+
+#[test]
+fn a_fourth_restore_waits_for_the_others_and_one_as_of_the_future_is_refused() {
+    let busy = vec![vec![("n", json!(3))]];
+    let answers = with(
+        rows("owner", false),
+        "from restore_requests where bucket",
+        busy,
+    );
+    let (svc, seen, _) = scripted_sent(answers);
+    let body = r#"{"prefix": "a/", "as_of": "2026-10-01T00:00:00Z"}"#;
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/restore", body), T));
+    let out = body_of(&r);
+    assert_eq!(r.status, 429, "{out}");
+    assert_eq!(out["error"], "too_many_restores", "{out}");
+    assert!(writes(&seen)
+        .iter()
+        .all(|w| !w.contains("into restore_requests")));
+    let (svc, _, _) = scripted_sent(rows("owner", false));
+    let later = azlin_proto::time::rfc3339(T + 3600);
+    let body = json!({"prefix": "a/", "as_of": later}).to_string();
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/restore", &body), T));
+    assert_eq!(r.status, 400, "{}", body_of(&r));
+    let long = json!({"prefix": "p".repeat(1025), "as_of": T - 60}).to_string();
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/restore", &long), T));
+    assert_eq!(r.status, 400, "{}", body_of(&r));
+}
+
+#[test]
+fn a_drive_takes_at_most_64_devices() {
+    let full = vec![vec![("n", json!(64))]];
+    let answers = with(
+        rows("owner", false),
+        "count(*) as n from drive_tokens",
+        full,
+    );
+    let (svc, seen, _) = scripted_sent(answers);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/members", "{}"), T));
+    let out = body_of(&r);
+    assert_eq!(r.status, 409, "{out}");
+    assert_eq!(out["error"], "too_many_devices", "{out}");
+    assert!(writes(&seen)
+        .iter()
+        .all(|w| !w.contains("into drive_tokens")));
+}
