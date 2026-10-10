@@ -336,3 +336,153 @@ fn a_rotation_macs_the_drives_further_recovery_keys_again() {
     assert!(mac.starts_with("g1:"), "{update}");
     assert!(rowsig::mac_ok(&[next], &msg, Some(mac)), "{update}");
 }
+
+// ---- the lookup by recovery key: a computer that never had the drive, with the emergency kit ----
+
+/// A fresh challenge from the server at `now`.
+fn challenge(svc: &crate::Service<crate::tests::Scripted>, now: i64) -> String {
+    let r = ready(svc.handle(post("/v1/recovery/challenge", ""), now));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert!(body["expires_at"].is_string(), "{body}");
+    body["challenge"].as_str().unwrap_or("").to_string()
+}
+
+/// A lookup request for `public`'s drives, signed by `signer` over `recovery-lookup:<challenge>`.
+fn lookup_body(public_of: &SigningKey, signer: &SigningKey, challenge: &str) -> String {
+    let msg = format!("recovery-lookup:{challenge}");
+    let sig = keys::ed::sign_b64(signer, msg.as_bytes());
+    json!({"recovery_pubkey": public(public_of), "challenge": challenge, "signature": sig})
+        .to_string()
+}
+
+/// The answers for a lookup: `key` in the table for `d_x` and from before on `d_y`.
+fn lookup_answers(k: &SigningKey) -> Vec<(&'static str, Vec<Row>)> {
+    let pk = public(k);
+    let mac = rowsig::row_mac(&master(), &rowsig::recovery_msg("d_y", Some(pk.as_str())));
+    let legacy: Row = vec![
+        ("id", json!("d_y")),
+        ("recovery_pubkey", json!(pk)),
+        ("recovery_mac", json!(mac)),
+    ];
+    vec![
+        (
+            "from recovery_keys k join drives",
+            vec![key_row("rk_passkey", k, "passkey")],
+        ),
+        ("from drives where recovery_pubkey", vec![legacy]),
+    ]
+}
+
+#[test]
+fn the_lookup_names_the_drives_of_a_recovery_key_whose_holder_signed_the_challenge() {
+    let passkey = key(2);
+    let (svc, _) = scripted(lookup_answers(&passkey));
+    let c = challenge(&svc, T);
+    let body = lookup_body(&passkey, &passkey, &c);
+    let r = ready(svc.handle(post("/v1/recovery/lookup", &body), T + 10));
+    let answer = body_of(&r);
+    assert_eq!(r.status, 200, "{answer}");
+    let found = json!([
+        {"drive_id": "d_x", "key_id": "rk_passkey"},
+        {"drive_id": "d_y", "key_id": "rk_legacy"},
+    ]);
+    assert_eq!(answer["drives"], found, "{answer}");
+    // a key nobody registered: the same answer's shape, empty
+    let (svc, _) = scripted(vec![]);
+    let c = challenge(&svc, T);
+    let stranger = key(3);
+    let body = lookup_body(&stranger, &stranger, &c);
+    let r = ready(svc.handle(post("/v1/recovery/lookup", &body), T + 10));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["drives"], json!([]));
+}
+
+#[test]
+fn a_lookup_without_the_key_s_signature_asks_the_database_nothing_and_answers_alike() {
+    let (passkey, stranger) = (key(2), key(3));
+    let mut answers = Vec::new();
+    for registered in [true, false] {
+        let rows = if registered {
+            lookup_answers(&passkey)
+        } else {
+            vec![]
+        };
+        let (svc, seen) = scripted(rows);
+        let c = challenge(&svc, T);
+        // the registered key's public half, signed by someone else's
+        let body = lookup_body(&passkey, &stranger, &c);
+        let r = ready(svc.handle(post("/v1/recovery/lookup", &body), T + 10));
+        assert_eq!(r.status, 401, "{}", body_of(&r));
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "{:#?}",
+            seen.lock().unwrap()
+        );
+        answers.push(r.body.clone());
+    }
+    assert_eq!(
+        answers[0], answers[1],
+        "a registered key looks like any other"
+    );
+}
+
+#[test]
+fn a_lookup_takes_only_a_fresh_challenge_of_this_server() {
+    let passkey = key(2);
+    let (svc, seen) = scripted(lookup_answers(&passkey));
+    let c = challenge(&svc, T);
+    // the same challenge with a later expiry: its MAC no longer fits
+    let expires = (T + 3600).to_string();
+    let mut parts: Vec<&str> = c.split('.').collect();
+    parts[1] = &expires;
+    let forged = parts.join(".");
+    for (c, at) in [(c.as_str(), T + 301), (forged.as_str(), T + 10), ("", T)] {
+        let body = lookup_body(&passkey, &passkey, c);
+        let r = ready(svc.handle(post("/v1/recovery/lookup", &body), at));
+        assert_eq!(r.status, 401, "{c}: {}", body_of(&r));
+        assert_eq!(body_of(&r)["error"], "bad_challenge", "{c}");
+    }
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "{:#?}",
+        seen.lock().unwrap()
+    );
+}
+
+#[test]
+fn a_recovery_key_a_database_writer_planted_is_not_found() {
+    let planted = key(6);
+    let mut row = key_row("rk_planted", &planted, "x");
+    row.retain(|(c, _)| *c != "mac");
+    row.push(("mac", json!(format!("g0:{}", "00".repeat(32)))));
+    let (svc, _) = scripted(vec![("from recovery_keys k join drives", vec![row])]);
+    let c = challenge(&svc, T);
+    let body = lookup_body(&planted, &planted, &c);
+    let r = ready(svc.handle(post("/v1/recovery/lookup", &body), T + 10));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["drives"], json!([]));
+}
+
+#[test]
+fn the_recovery_routes_are_rate_limited_per_address() {
+    let (svc, _) = scripted(vec![]);
+    let from = |ip: &str, path: &str| Request {
+        client_ip: Some(ip.to_string()),
+        ..post(path, "{}")
+    };
+    for _ in 0..20 {
+        let r = ready(svc.handle(from("203.0.113.9", "/v1/recovery/challenge"), T));
+        assert_eq!(r.status, 200, "{}", body_of(&r));
+    }
+    for path in ["/v1/recovery/challenge", "/v1/recovery/lookup"] {
+        let r = ready(svc.handle(from("203.0.113.9", path), T));
+        assert_eq!(r.status, 429, "{path}: {}", body_of(&r));
+        assert_eq!(body_of(&r)["error"], "rate_limited");
+    }
+    let r = ready(svc.handle(from("198.51.100.4", "/v1/recovery/challenge"), T));
+    assert_eq!(r.status, 200, "another address: {}", body_of(&r));
+    // the signups keep their own window
+    let r = ready(svc.handle(from("203.0.113.9", "/v1/drives"), T));
+    assert_ne!(r.status, 429, "{}", body_of(&r));
+}
