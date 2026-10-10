@@ -71,6 +71,9 @@ ACTIONS = [
     (("dev", "use-default"), "dev-use-default"),
     (("finance", "filed"), "finance-filed"),
     (("finance", "post"), "finance-post"),
+    (("dns", "failover", "enable"), "dns-failover-enable"),
+    (("dns", "failover", "disable"), "dns-failover-disable"),
+    (("cert", "schedule"), "cert-schedule"),
 ]
 
 # A read command's words (as many as given) and its fixture.
@@ -103,6 +106,16 @@ READS = [
     (("finance", "journal"), "finance-journal.json"),
     (("finance", "costs"), "finance-costs.json"),
     (("finance", "project"), "finance-project.json"),
+    # the coverage views (iso/docs/REVIEW-AZCTL-2026-10.md "Coverage")
+    (("audit",), "audit.json"),
+    (("drives", "bans"), "drives-bans.json"),
+    (("payments", "cash", "list"), "payments-cash-list.json"),
+    (("voucher", "list"), "voucher-list.json"),
+    (("cert", "status"), "cert-status.json"),
+    (("dns", "failover", "status"), "dns-failover-status.json"),
+    (("node-config",), "node-config.json"),
+    (("bucket", "list"), "bucket-list.json"),
+    (("block", "placement"), "block-placement.json"),
 ]
 
 
@@ -425,6 +438,11 @@ def main(argv):
     elif words[:2] == ["authority", "list"]:
         doc = load("authority-list.json")
         doc["all"] = "--all" in flags
+    elif words[:2] == ["node", "logs"]:
+        # RINIT17's `node logs <node> [--boot]`: the lines, or the boots
+        doc = load("node-logs-boot.json" if "--boot" in flags else "node-logs.json")
+        if len(words) > 2:
+            doc["node"] = words[2]
     elif words[:1] == ["net"]:
         doc = load("net.json")
         doc["env"] = env
