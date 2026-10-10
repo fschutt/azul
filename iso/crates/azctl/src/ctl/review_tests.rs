@@ -430,3 +430,45 @@ fn every_node_toml_azctl_writes_goes_through_the_private_writer() {
         );
     }
 }
+
+// ---- H7: a secret never goes on a command line on its way into the keychain -------------------------
+
+#[test]
+fn a_keychain_write_on_macos_sends_the_value_hex_encoded_on_stdin_never_as_an_argument() {
+    let cmd = super::keychain::macos_add_command("trial/turso-token", "s3cr\"et value#1").unwrap();
+    assert_eq!(
+        cmd,
+        format!(
+            "add-generic-password -U -a io.azlin.ctl -s trial/turso-token -X {}\n",
+            azlin_proto::hex(b"s3cr\"et value#1")
+        )
+    );
+    assert!(!cmd.contains("s3cr"), "the value itself never appears");
+    assert!(
+        super::keychain::macos_add_command("trial/x; delete-keychain", "v").is_err(),
+        "a name that is not a plain path is refused"
+    );
+}
+
+#[test]
+fn a_keychain_write_on_windows_reads_the_value_from_stdin() {
+    let script = super::keychain::windows_add_script("trial/turso-token");
+    assert!(script.contains("[Console]::In.ReadLine()"), "{script}");
+    assert!(script.contains("'trial/turso-token'"), "{script}");
+}
+
+#[test]
+fn the_keychain_file_is_replaced_whole_through_the_private_writer() {
+    let src: String = include_str!("keychain.rs")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        src.contains("write_private("),
+        "the encrypted file holding every secret is written whole (M4)"
+    );
+    assert!(
+        !src.contains("\"-w\", value"),
+        "no `security ... -w <secret>` (H7)"
+    );
+}
