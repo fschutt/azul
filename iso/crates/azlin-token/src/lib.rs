@@ -828,6 +828,10 @@ mod claim_tests;
 mod control_tests;
 
 #[cfg(test)]
+#[path = "tests/schema_tests.rs"]
+mod schema_tests;
+
+#[cfg(test)]
 mod tests {
     use std::future::Future;
     use std::pin::Pin;
