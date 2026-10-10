@@ -833,3 +833,38 @@ fn the_cert_dispatch_has_no_unreachable_arm() {
     let a = arm("Cmd::Cert { cmd } =>", 2500);
     assert!(!a.contains("unreachable!"), "{a}");
 }
+
+// ---- M7: a loop survives a passing failure --------------------------------------------------------------
+
+#[test]
+fn a_loop_waits_longer_after_each_failure_and_gives_up_after_thirty_in_a_row() {
+    use super::out::loop_wait;
+    use std::time::Duration;
+    assert_eq!(loop_wait(1), Some(Duration::from_secs(2)));
+    assert_eq!(loop_wait(2), Some(Duration::from_secs(4)));
+    assert_eq!(
+        loop_wait(6),
+        Some(Duration::from_secs(60)),
+        "capped at a minute"
+    );
+    assert_eq!(loop_wait(29), Some(Duration::from_secs(60)));
+    assert_eq!(loop_wait(30), None, "the loop ends with its error");
+}
+
+#[test]
+fn the_follow_the_watcher_and_the_verify_loop_keep_going_through_a_turso_blip() {
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let ops = flat(include_str!("ops.rs"));
+    let follow = &ops[ops.find("pub async fn logs_follow(").unwrap()..];
+    let follow = &follow[..follow.find("async fn rollups(").unwrap()];
+    assert!(follow.contains("loop_wait("), "{follow}");
+    assert!(
+        follow.contains("\"gap\""),
+        "a JSON line says the follow is retrying"
+    );
+    let m = flat(include_str!("mod.rs"));
+    let watch = &m[m.find("Cmd::Watch { dry_run, interval } =>").unwrap()..];
+    assert!(watch[..2000].contains("loop_wait("), "watch --interval");
+    let verify = &m[m.find("Cmd::Verify {").unwrap()..];
+    assert!(verify[..1500].contains("loop_wait("), "verify --loop");
+}
