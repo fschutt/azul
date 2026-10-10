@@ -86,6 +86,78 @@ pub fn keys_ok(keys: &[String]) -> Result<Vec<String>, String> {
 }
 
 /// Who runs this, as the drive's log names them: `ctl:<login>`.
+/// Every banned drive (CONTRACT ban v1), the soonest grace end first.
+pub const BANS_SQL: &str = "select d.id, d.bucket, d.ban_reason, d.ban_until, b.ban_until as bucket_ban_until from drives d left join buckets b on b.name = d.bucket where d.ban_until is not null order by d.ban_until";
+
+/// `drives bans`: every banned drive, why, and when its grace ends (or that it is locked).
+#[derive(Debug, Clone, Serialize)]
+pub struct BansDoc {
+    pub bans: Vec<BanRow>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BanRow {
+    pub drive: String,
+    pub bucket: String,
+    pub reason: Option<String>,
+    /// The grace's end: writes and links stop at once, everything else at this time.
+    pub ban_until: i64,
+    /// The grace is over: nothing is served any more.
+    pub locked: bool,
+    /// Hours of grace left, rounded up; none once locked.
+    pub hours_left: Option<i64>,
+    /// The bucket's own ban as the nodes read it (null: not mirrored yet).
+    pub bucket_ban_until: Option<i64>,
+}
+
+/// The document of [`BANS_SQL`]'s rows at `now`.
+pub fn bans_doc(rows: &azlin_proto::hrana::Rows, now: i64) -> BansDoc {
+    BansDoc {
+        bans: rows
+            .iter()
+            .map(|r| {
+                let ban_until = r.i64("ban_until");
+                let locked = now >= ban_until;
+                BanRow {
+                    drive: r.str("id"),
+                    bucket: r.str("bucket"),
+                    reason: r.opt_str("ban_reason"),
+                    ban_until,
+                    locked,
+                    hours_left: (!locked)
+                        .then(|| ban_until.saturating_sub(now).saturating_add(3_599) / 3_600),
+                    bucket_ban_until: r.opt_i64("bucket_ban_until"),
+                }
+            })
+            .collect(),
+    }
+}
+
+/// `azctl drives bans`.
+pub async fn bans(ctl: &Ctl) -> anyhow::Result<BansDoc> {
+    let rows = ctl.client.query(BANS_SQL, vec![]).await?;
+    Ok(bans_doc(&rows, now()))
+}
+
+pub fn bans_text(d: &BansDoc) -> String {
+    let mut out = format!("{} banned drive(s)\n", d.bans.len());
+    for b in &d.bans {
+        let when = if b.locked {
+            "locked".to_string()
+        } else {
+            format!("{} h of grace left", b.hours_left.unwrap_or(0))
+        };
+        out.push_str(&format!(
+            "  {} ({}): {} until {} - {when}\n",
+            b.drive,
+            b.bucket,
+            b.reason.as_deref().unwrap_or("-"),
+            azlin_proto::time::rfc3339(b.ban_until)
+        ));
+    }
+    out
+}
+
 pub fn operator() -> String {
     let login = std::env::var("USER")
         .or_else(|_| std::env::var("LOGNAME"))

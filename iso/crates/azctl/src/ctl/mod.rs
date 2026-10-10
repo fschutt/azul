@@ -14,6 +14,7 @@ macro_rules! say {
 }
 
 pub mod acme;
+pub mod audit;
 pub mod authority;
 pub mod build;
 pub mod cash;
@@ -283,6 +284,14 @@ pub enum Cmd {
     Authority {
         #[command(subcommand)]
         cmd: AuthorityCmd,
+    },
+    /// The operator's actions (`rollout_log`): every one of the window, newest first.
+    Audit {
+        #[arg(long, default_value_t = 30)]
+        days: i64,
+        /// Only actions starting with this (`rollout`, `drives-`, `secrets-rotate`).
+        #[arg(long)]
+        action: Option<String>,
     },
     /// Find a request id (`<node>-<seq>`) in the node's events and live ring.
     Trace { request_id: String },
@@ -825,6 +834,8 @@ pub enum PaymentsCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum DrivesCmd {
+    /// Every banned drive: the reason, the grace's end, locked or not.
+    Bans,
     /// Ban a drive: its share and presigned links stop at once, it reads (never writes) until
     /// the grace ends, then it locks; the app shows the reason and the hours left.
     Ban {
@@ -865,6 +876,8 @@ pub enum DrivesCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum CashCmd {
+    /// The cash checkouts waiting for their money, and the ones that expired waiting.
+    List,
     /// Read and check a code (`AZC1-...`, any case, spaces or dashes): its MAC, its checkout, the
     /// amount, the status.
     Show { code: String },
@@ -4002,6 +4015,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 PaymentsCmd::Cash { cmd } => match cmd {
+                    CashCmd::List => {
+                        let d = cash::list(&ctl).await?;
+                        out::emit(&d, cash::list_text)?;
+                    }
                     CashCmd::Show { code } => {
                         let d = cash::show(&ctl, &cfg, &e, &code).await?;
                         out::emit(&d, cash::show_text)?;
@@ -4042,6 +4059,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let e = env_of(&cfg, &env);
             let ctl = ctl_for(&cfg, &e)?;
             let a = match cmd {
+                DrivesCmd::Bans => {
+                    let d = drives::bans(&ctl).await?;
+                    out::emit(&d, drives::bans_text)?;
+                    return Ok(0);
+                }
                 DrivesCmd::Ban {
                     drive,
                     reason,
@@ -4248,6 +4270,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
             }
+        }
+        Cmd::Audit { days, action } => {
+            let e = env_of(&cfg, &env);
+            let ctl = ctl_for(&cfg, &e)?;
+            let d = audit::audit(&ctl, days, action.as_deref()).await?;
+            out::emit(&d, audit::audit_text)?;
         }
         Cmd::Trace { request_id } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;

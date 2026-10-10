@@ -523,6 +523,37 @@ Fails with `not_configured` when there is no secrets repo.
  "items":[{"ok":false,"what":"0 lost acknowledged writes and 0 wrong bytes (D49: verify, chaos, differential)","evidence":"0 verify runs ..."}]}
 ```
 
+### `audit [--days 30] [--action <prefix>]`
+
+The operator's actions (`rollout_log`), newest first:
+
+```json
+{"contract":1,"command":"audit","env":"dev","at":1759900000,"days":30,"action":null,
+ "entries":[{"at":1759899000,"actor":"ctl","action":"lb-sync","detail":"1 creates, 0 updates, 0 deletes"}],
+ "truncated":false}
+```
+
+`truncated`: more than 1000 entries fall in the window (the newest 1000 are listed).
+
+### `drives bans`
+
+```json
+{"contract":1,"command":"drives bans","env":"dev","at":1759900000,
+ "bans":[{"drive":"d_x","bucket":"d-x","reason":"spam","ban_until":1760000000,"locked":false,
+   "hours_left":28,"bucket_ban_until":1760000000}]}
+```
+
+`locked`: the grace is over; `hours_left` is null then.
+
+### `payments cash list`
+
+```json
+{"contract":1,"command":"payments cash list","env":"dev","at":1759900000,
+ "waiting":[{"checkout_id":"ck_...","tier":"1TB","months":12,"amount_cents":1188,
+   "created_at":1759800000,"expires_at":1764984000,"status":"awaiting_cash"}],
+ "expired":[],"waiting_cents":1188}
+```
+
 ### `voucher list`
 
 ```json
