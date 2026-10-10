@@ -36,6 +36,7 @@ fn every_hot_query_has_an_index() {
         ("restore_requests", "status"),
         // the watcher, every 5 minutes
         ("disk_health", "at"),
+        ("node_events", "kind"),
         // the token server's tick, every 5 minutes
         ("drives", "lockdown_pending_until"),
         ("drives", "ban_until"),
@@ -126,6 +127,7 @@ fn every_table_the_server_makes_on_the_fly_is_control_sqls_own() {
         "drive_pool",
         "drive_claims",
         "restore_requests",
+        "service_status",
     ] {
         let sql = crate::schema_table(table);
         let named = azlin_proto::hrana::table_of(&sql);

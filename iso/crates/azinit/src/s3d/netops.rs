@@ -10,6 +10,7 @@
 
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -28,6 +29,39 @@ pub const PEERS_FILE: &str = "/run/azlin/firewall/peers.json";
 pub const STATUS_FILE: &str = "/run/azlin/netx.json";
 /// The largest status file s3d reads.
 pub const MAX_STATUS_BYTES: u64 = 64 * 1024;
+/// The status file's object about init's clock (`{"time": {"sync_failed_since": <unix secs>}}`;
+/// absent or null while the SNTP sync works).
+pub const TIME_KEY: &str = "time";
+/// The field of [`TIME_KEY`]: since when init's SNTP sync fails.
+pub const SYNC_FAILED_SINCE: &str = "sync_failed_since";
+
+/// Since when init's firewall state is `failed` in its status `status`, `prev` being what s3d saw
+/// before; none while it is on or off (the watcher's `firewall` alert).
+pub fn firewall_failed_since(
+    prev: Option<i64>,
+    status: &serde_json::Value,
+    now: i64,
+) -> Option<i64> {
+    let failed = status["firewall"]["state"].as_str() == Some("failed");
+    azlin_proto::alerts::since(prev, failed, now)
+}
+
+/// Since when init's SNTP sync fails, from its status `status` (the watcher's `time-sync` alert).
+pub fn time_sync_failed_since(status: &serde_json::Value) -> Option<i64> {
+    status[TIME_KEY][SYNC_FAILED_SINCE]
+        .as_i64()
+        .filter(|t| *t > 0)
+}
+
+/// Since when init's firewall is `failed` as this s3d first saw it (unix seconds; 0: it is not).
+static FIREWALL_FAILED_SINCE: AtomicI64 = AtomicI64::new(0);
+
+/// What init's status says for the alerts: since when its firewall failed and since when its
+/// SNTP sync fails (the heartbeat writes both into `node_status.conditions`).
+pub fn init_conditions() -> (Option<i64>, Option<i64>) {
+    let fw = FIREWALL_FAILED_SINCE.load(Ordering::Relaxed);
+    ((fw > 0).then_some(fw), time_sync_failed_since(&status_json()))
+}
 
 /// An event from a change of init's network extras (it reaches Turso as a `node_events` row).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,6 +319,9 @@ fn tick(node: &Node, seen: &mut Seen) {
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
     if let Some(status) = status {
+        let prev = Some(FIREWALL_FAILED_SINCE.load(Ordering::Relaxed)).filter(|t| *t > 0);
+        let since = firewall_failed_since(prev, &status, now);
+        FIREWALL_FAILED_SINCE.store(since.unwrap_or(0), Ordering::Relaxed);
         for e in status_events(&seen.status, &status) {
             match e.kind {
                 "firewall" => log::log!(target: "azlin::firewall", e.level, "{}", e.message),
@@ -314,6 +351,24 @@ pub async fn netops_loop(node: Arc<Node>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_failed_firewall_counts_from_when_s3d_first_saw_it_and_an_up_one_not_at_all() {
+        let failed = json!({"firewall": {"state": "failed"}});
+        let on = json!({"firewall": {"state": "on"}});
+        assert_eq!(firewall_failed_since(None, &failed, 100), Some(100));
+        assert_eq!(firewall_failed_since(Some(100), &failed, 400), Some(100));
+        assert_eq!(firewall_failed_since(Some(100), &on, 500), None);
+        assert_eq!(firewall_failed_since(None, &json!(null), 500), None, "no status: no claim");
+    }
+
+    #[test]
+    fn inits_time_sync_failure_reads_from_its_status_file() {
+        let failing = json!({TIME_KEY: {SYNC_FAILED_SINCE: 1_000}});
+        assert_eq!(time_sync_failed_since(&failing), Some(1_000));
+        assert_eq!(time_sync_failed_since(&json!({TIME_KEY: {SYNC_FAILED_SINCE: null}})), None);
+        assert_eq!(time_sync_failed_since(&json!({"firewall": {}})), None, "an older init");
+    }
 
     #[test]
     fn a_firewall_request_names_enabled_and_may_name_admin_from_as_ipv4_ranges() {

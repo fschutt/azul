@@ -30,7 +30,7 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -495,6 +495,9 @@ struct Inner {
     failed: AtomicU64,
     /// What the tiers said when every one of them last failed, for `/admin/status`.
     last_error: Mutex<Option<String>>,
+    /// Since when a fallback tier answers and the primary does not (unix seconds; 0 while the
+    /// primary answers). The heartbeat reports it for the watcher's `dns-fallback` alert.
+    fallback_since: AtomicI64,
 }
 
 impl Inner {
@@ -677,6 +680,7 @@ impl NodeResolver {
                 stale: AtomicU64::new(0),
                 failed: AtomicU64::new(0),
                 last_error: Mutex::new(None),
+                fallback_since: AtomicI64::new(0),
             }),
         }
     }
@@ -716,10 +720,17 @@ impl NodeResolver {
         }
         let mut errors = Vec::new();
         let mut nxdomain = false;
-        for (tier, count) in i.tiers.iter().zip(&i.answered_by) {
+        for (index, (tier, count)) in i.tiers.iter().zip(&i.answered_by).enumerate() {
             match tokio::time::timeout(i.opts.tier_timeout, tier.lookup_ip(&host)).await {
                 Ok(Ok(addrs)) if !addrs.is_empty() => {
                     count.fetch_add(1, Ordering::Relaxed);
+                    // the primary (tier 0) answering ends a fallback stretch; a fallback's answer
+                    // starts one unless it runs already
+                    if index == 0 {
+                        i.fallback_since.store(0, Ordering::Relaxed);
+                    } else if i.fallback_since.load(Ordering::Relaxed) == 0 {
+                        i.fallback_since.store(now.max(1), Ordering::Relaxed);
+                    }
                     if !errors.is_empty() {
                         log::warn!(target: "azlin::dns", "{host}: answered by the {} ({})", tier.label(), errors.join("; "));
                     }
@@ -982,6 +993,19 @@ impl NodeResolver {
             .collect();
         out.sort_by_key(|s| s.stale_since);
         out
+    }
+
+    /// Since when only a fallback tier answers this node: set by a fallback's answer, cleared by
+    /// the primary's next answer (the watcher's `dns-fallback` alert).
+    pub fn fallback_since(&self) -> Option<i64> {
+        let v = self.inner.fallback_since.load(Ordering::Relaxed);
+        (v > 0).then_some(v)
+    }
+
+    /// Since when the node serves a name from a stale answer: the oldest of [`Self::stale_names`]
+    /// (the watcher's `dns-stale` alert).
+    pub fn oldest_stale_since(&self) -> Option<i64> {
+        self.stale_names().iter().map(|s| s.stale_since).min()
     }
 
     /// `/admin/status.dns`.
@@ -1462,6 +1486,38 @@ mod tests {
         clock.at(2_000 + STALE_RETRY_SECS);
         assert_eq!(r.lookup("db-org.turso.io").await, Ok(vec![ip("10.0.0.8")]));
         assert!(r.stale_names().is_empty(), "answered again: not stale");
+    }
+
+    #[tokio::test]
+    async fn the_fallback_counts_from_its_first_answer_until_the_primary_answers_again() {
+        let (p, primary) = tier("primary", Mode::Fail);
+        let (f, _) = tier("encrypted fallback", Mode::Answer(vec![ip("10.0.0.7")]));
+        let (r, clock) = resolver(vec![p, f], None, 1_000);
+        assert_eq!(r.fallback_since(), None);
+        r.lookup("a.example").await.unwrap();
+        assert_eq!(r.fallback_since(), Some(1_000));
+        clock.at(2_000);
+        r.lookup("b.example").await.unwrap();
+        assert_eq!(r.fallback_since(), Some(1_000), "still only the fallback");
+        primary.set(Mode::Answer(vec![ip("10.0.0.8")]));
+        clock.at(3_000);
+        r.lookup("c.example").await.unwrap();
+        assert_eq!(r.fallback_since(), None, "the primary answers again");
+    }
+
+    #[tokio::test]
+    async fn the_oldest_stale_name_says_since_when_the_node_serves_stale_answers() {
+        let (p, primary) = tier("primary", Mode::Answer(vec![ip("10.0.0.7")]));
+        let (r, clock) = resolver(vec![p], None, 1_000);
+        r.lookup("a.example").await.unwrap();
+        r.lookup("b.example").await.unwrap();
+        assert_eq!(r.oldest_stale_since(), None);
+        primary.set(Mode::Fail);
+        clock.at(2_000);
+        r.lookup("a.example").await.unwrap();
+        clock.at(2_500);
+        r.lookup("b.example").await.unwrap();
+        assert_eq!(r.oldest_stale_since(), Some(2_000));
     }
 
     #[tokio::test]

@@ -112,6 +112,17 @@ class FakeAzctl(unittest.TestCase):
             asked = self.run_fake(*words)
             self.assertEqual(asked["error"]["kind"], "needs_confirmation")
 
+    def test_the_alerts_list_and_its_buttons_answer_without_a_confirm(self):
+        listed = self.run_fake("alerts", "list")
+        self.assertEqual(listed["command"], "alerts list")
+        self.assertEqual([a["key"] for a in listed["open"]], ["block-down:b1", "node-down:n3"])
+        for words in (["alerts", "test"],
+                      ["alerts", "mute", "node-down", "--for", "2h", "--node", "3"],
+                      ["alerts", "unmute", "node-down", "--node", "3"]):
+            done = self.run_fake(*words)
+            self.assertEqual(done["command"], " ".join(words[:2]))
+            self.assertTrue(done["done"], words)
+
     def test_the_node_firewall_goes_on_or_off_after_a_plan_and_the_plan_follows_the_switch(self):
         on = ("firewall", "set", "--node", "n3", "--enabled", "true")
         plan = self.run_fake(*on, "--dry-run")

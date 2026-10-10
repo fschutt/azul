@@ -730,6 +730,19 @@ pub fn rows_from_json(result: &serde_json::Value) -> Rows {
     }
 }
 
+/// Polls a future that never waits to its end: the tests' transports answer at once, so no
+/// runtime is needed (the crate has none).
+#[cfg(test)]
+pub(crate) fn ready<F: Future>(f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,17 +764,6 @@ mod tests {
             self.bearers.lock().unwrap().push(bearer.map(String::from));
             let ok = r#"{"results":[{"type":"ok","response":{"type":"execute","result":{"cols":[],"rows":[]}}},{"type":"ok","response":{"type":"close"}}]}"#;
             Box::pin(async move { Ok((200, ok.as_bytes().to_vec())) })
-        }
-    }
-
-    /// Polls a future that never waits (the recorder answers at once).
-    fn ready<F: Future>(f: F) -> F::Output {
-        let mut f = std::pin::pin!(f);
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        loop {
-            if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-                return v;
-            }
         }
     }
 

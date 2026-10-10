@@ -1,263 +1,476 @@
-//! The watcher (§7.8 "who watches the watchers"): reads the heartbeats from the control database,
-//! runs the paging rules of [`crate::paging`], keeps one open page per block and condition in the
-//! `pages` table, and builds `status.json`. The Cloudflare Worker runs it every 5 minutes; `azctl watch`
-//! runs the same code natively (once, or in a loop) and the chaos suite checks it (I8).
+//! The watcher: reads the control database (Turso), runs the
+//! alert rules of [`crate::alerts`], keeps one open page per alert in the `pages` table, and builds
+//! `status.json`. The Cloudflare Worker runs it every 5 minutes; `azctl watch` runs the same code
+//! natively (once, or in a loop) and the chaos suite checks it.
 //!
-//! Delivery (the Discord webhook, the healthchecks.io ping) is the host's job: `run_once` returns what
-//! to send, the host sends it and calls [`mark_delivered`].
+//! Delivery (Discord, the second channel, the healthchecks.io ping) is the host's job: [`run_once`]
+//! returns the notices to send, the host sends them and calls [`mark_sent`] with the ones a channel
+//! took. A notice no channel took stays due and goes out on a later run.
 
-use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 
+use crate::alerts::{self, Alert, Mark, Mute, Notice, PageRow, Step};
 use crate::args;
 use crate::control::rows::{row_block, row_node, row_status};
-use crate::control::{Block, Node, NodeStatus};
-use crate::hrana::{Client, HranaError, HttpPost, Row, Stmt};
-use crate::paging::{self, BlockHealth, NodeHealth, Page, Severity, HEARTBEAT_DOWN_SECS};
+use crate::control::{Block, Node};
+use crate::hrana::{Client, HranaError, HttpPost, Rows, Stmt};
+use crate::paging::{self, BlockHealth, HEARTBEAT_DOWN_SECS};
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// What one run did and what it wants sent.
+#[derive(Debug, Clone, Default)]
 pub struct Outcome {
-    /// Pages opened by this run (to deliver), with their row ids.
-    pub opened: Vec<(i64, Page)>,
-    /// Page keys whose condition ended (an "all clear" is sent for each).
-    pub resolved: Vec<(i64, String)>,
-    /// Pages still open from earlier runs.
-    pub open: Vec<String>,
+    /// The alerts that opened a page in this run.
+    pub opened: Vec<Alert>,
+    /// The keys of the pages this run resolved.
+    pub resolved: Vec<String>,
+    /// The alerts whose pages stay open from earlier runs.
+    pub open: Vec<Alert>,
+    /// What to send now, within the rate limit; the host calls [`mark_sent`] with what went out.
+    pub notices: Vec<Notice>,
+    /// Notices that wait for a later run (the rate limit).
+    pub held: usize,
+    /// What went wrong without stopping the run: a table or column the database lacks, the marks,
+    /// the watcher's own status row. Each may leave a rule blind, so the host logs each and the
+    /// dead-man switch hears "failed" ([`Self::healthy`]).
+    pub problems: Vec<String>,
+    /// The status page's document (`/status.json`).
     pub status: Value,
 }
 
-/// The block health view from the control tables.
-pub async fn health<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Vec<BlockHealth>, HranaError> {
-    let blocks: Vec<Block> = db
-        .query("select * from blocks order by id", vec![])
-        .await?
-        .iter()
-        .map(row_block)
-        .collect();
-    let nodes: Vec<Node> = db
-        .query("select * from nodes order by block_id, slot", vec![])
-        .await?
-        .iter()
-        .map(row_node)
-        .collect();
-    let statuses: Vec<NodeStatus> = db
-        .query("select * from node_status", vec![])
-        .await?
-        .iter()
-        .map(row_status)
-        .collect();
-    // SMART warnings: pending or reallocated sectors growing over the last two hourly samples
-    let smart = db
-        .query(
-            "select node_id, disk, pending, reallocated from disk_health where at > ? order by at",
-            args![now - 3 * 3600],
-        )
-        .await?;
-    let mut warn: std::collections::HashMap<(i64, String), (i64, i64, u32)> =
-        std::collections::HashMap::new();
-    for r in smart.iter() {
-        let r: Row<'_> = r;
-        let key = (r.i64("node_id"), r.str("disk"));
-        let (p, re) = (
-            r.opt_i64("pending").unwrap_or(0),
-            r.opt_i64("reallocated").unwrap_or(0),
-        );
-        let e = warn.entry(key).or_insert((p, re, 0));
-        if p > e.0 || re > e.1 || p > 0 {
-            e.2 = 1;
-        }
-        e.0 = p;
-        e.1 = re;
+impl Outcome {
+    /// Whether the dead-man switch hears "fine" (its ping) rather than "failed" (`/fail`), after
+    /// the host delivered `sent` of [`Self::notices`]: every due notice went out and every rule
+    /// could look.
+    pub fn healthy(&self, sent: usize) -> bool {
+        sent == self.notices.len() && self.problems.is_empty()
     }
-    // nodes serving an expired certificate: their hourly `tls_expired` event (AZINITREVIEW gap 8)
-    let expired: Vec<i64> = db
-        .query(
-            "select distinct node_id from node_events where kind = 'tls_expired' and at > ?",
-            args![now - 2 * 3600],
-        )
-        .await?
-        .iter()
-        .map(|r: Row<'_>| r.i64("node_id"))
-        .collect();
-    Ok(blocks
-        .iter()
-        .map(|b| BlockHealth {
-            block_id: b.id,
-            name: b.name.clone(),
-            k: b.k,
-            m: b.m,
-            nodes: nodes
-                .iter()
-                .filter(|n| n.block_id == b.id)
-                .map(|n| {
-                    let st = statuses.iter().find(|s| s.node_id == n.id);
-                    NodeHealth {
-                        node_id: n.id,
-                        name: n.name.clone(),
-                        heartbeat_age: st.and_then(|s| s.reported_at).map(|t| now - t),
-                        ready: st.map(|s| s.ready).unwrap_or(false),
-                        missing_pieces: st.and_then(|s| s.missing_pieces).unwrap_or(0),
-                        failed_disks: st
-                            .and_then(|s| s.failed_disks.clone())
-                            .map(|f| f.split(',').filter(|x| !x.is_empty()).count() as u32)
-                            .unwrap_or(0),
-                        smart_warning_disks: warn
-                            .iter()
-                            .filter(|((nid, _), v)| *nid == n.id && v.2 > 0)
-                            .count() as u32,
-                        cert_expired: expired.contains(&n.id),
-                    }
-                })
-                .collect(),
-        })
-        .collect())
 }
 
-/// A certificate pages this long before it ends (RCONTROL17 RC7): two weeks to renew it.
-pub const CERT_PAGE_SECS: i64 = 14 * 86_400;
-/// A block without the next epoch's sealed secret pages this long before that epoch starts.
-pub const EPOCH_PAGE_SECS: i64 = 3 * 86_400;
-/// A node's Turso token pages this long before it ends (the upkeep renews 10 days ahead).
-pub const NODE_TOKEN_PAGE_SECS: i64 = 5 * 86_400;
-/// The token server's error events of this last stretch page.
-pub const SERVER_ERRORS_SECS: i64 = 3600;
+/// Resolved pages this recent count for the dedup windows (the longest is a week) and the hourly
+/// notice count.
+const PAGES_LOOKBACK_SECS: i64 = 8 * 86_400;
+/// Expired mutes are deleted this long after they ended (AzCtl shows the recent ones).
+const MUTES_KEPT_SECS: i64 = 7 * 86_400;
 
-/// The control plane's clocks (RCONTROL17 RC7): what runs out unless someone or something
-/// renews it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ControlClocks {
-    /// Per block with a certificate: `(block name, its not_after)`. A block without one (plain
-    /// HTTP, process mode) is not listed and pages nothing.
-    pub certs: Vec<(String, i64)>,
-    /// Per block: `(block name, the epoch numbers it has sealed secrets for)`.
-    pub sealed: Vec<(String, Vec<u32>)>,
-    /// Per node whose token end is known: `(node name, block name, when its newest token ends)`.
-    pub node_tokens: Vec<(String, String, i64)>,
-    /// The token server's error events (node 0) of the last [`SERVER_ERRORS_SECS`].
-    pub server_errors: i64,
-}
-
-/// The pages the control plane's clocks call for at `now` (RCONTROL17 RC7): a certificate
-/// within [`CERT_PAGE_SECS`] of its end, a block without the current epoch's sealed secret or,
-/// within [`EPOCH_PAGE_SECS`] of the next epoch, without the next one's (credentials stop
-/// verifying), a node token within [`NODE_TOKEN_PAGE_SECS`] of its end, and any error of the
-/// token server in the last hour.
-pub fn control_pages(c: &ControlClocks, now: i64) -> Vec<Page> {
-    let page = |key: String, block: &str, message: String| Page {
-        key,
-        block: block.to_string(),
-        severity: Severity::Page,
-        message,
-    };
-    let days = |secs: i64| secs.max(0) / 86_400;
-    let mut out = Vec::new();
-    for (block, not_after) in &c.certs {
-        let left = not_after.saturating_sub(now);
-        if left >= CERT_PAGE_SECS {
-            continue;
-        }
-        let message = if left <= 0 {
-            format!("Block {block}'s TLS certificate has expired: HTTPS clients refuse it (`azctl cert renew`)")
-        } else {
-            format!(
-                "Block {block}'s TLS certificate ends in {} day(s) (`azctl cert renew`)",
-                days(left)
-            )
-        };
-        out.push(page(format!("cert:{block}:expiring"), block, message));
-    }
-    let current = crate::creds::epoch_of(now);
-    let next = current.saturating_add(1);
-    let (_, current_end) = crate::creds::epoch_window(current);
-    for (block, epochs) in &c.sealed {
-        let missing = if !epochs.contains(&current) {
-            Some(current)
-        } else if !epochs.contains(&next) && current_end.saturating_sub(now) < EPOCH_PAGE_SECS {
-            Some(next)
-        } else {
-            None
-        };
-        if let Some(epoch) = missing {
-            let message = format!(
-                "Block {block} has no sealed block secret for epoch {epoch}: credentials of that epoch will not verify (the token server's upkeep seals them hourly; `azctl block secret-rotate {block}`)"
-            );
-            out.push(page(format!("secrets:{block}:ending"), block, message));
-        }
-    }
-    for (node, block, ends) in &c.node_tokens {
-        let left = ends.saturating_sub(now);
-        if left >= NODE_TOKEN_PAGE_SECS {
-            continue;
-        }
-        let message = format!(
-            "Node {node}'s Turso token ends in {} day(s): then it serves from its cache and refuses writes a day later (`azctl node token renew`)",
-            days(left)
-        );
-        out.push(page(format!("token:{node}:ending"), block, message));
-    }
-    if c.server_errors > 0 {
-        let message = format!(
-            "The token server recorded {} error(s) in the last hour (node_events of node 0)",
-            c.server_errors
-        );
-        out.push(page("token-server:errors".into(), "", message));
-    }
-    out
-}
+/// The events the rules read, the newest per node and kind of the last day. The index
+/// `node_events_kind_at` keeps the rows Turso reads to these kinds.
+const EVENTS_SQL: &str = "select node_id, kind, max(at) as at from node_events where kind in ('tls_expired', 'piece_lost', 'events_dropped') and at > ? group by node_id, kind";
+/// The newest boot of every node.
+const BOOTS_SQL: &str = "select b.node_id as node_id, b.boot_id as boot_id, b.started_at as started_at, b.updated_at as updated_at, b.phase as phase, b.release as release, b.upgrade as upgrade, b.clock_ok as clock_ok, b.dropped as dropped from node_boot b join (select node_id, max(updated_at) as u from node_boot group by node_id) m on m.node_id = b.node_id and m.u = b.updated_at";
+/// Per node, the newest boot of the window that rolled its own release back: init writes
+/// `rollback:<its own release>` when that release crash-looped.
+const CRASHES_SQL: &str = "select node_id, max(updated_at) as at from node_boot where updated_at > ? and upgrade = 'rollback:' || release group by node_id";
+/// The pages the alerts look at: the open ones and the recently resolved ones.
+const PAGES_SQL: &str = "select * from pages where resolved_at is null or resolved_at > ?";
 
 /// The rows of `sql`, none when the table or a column does not exist yet (an older database).
+/// The run goes on, but the rules that read those rows are blind, so `missing` gets SQLite's
+/// message (it names the table or column) for the run's problems.
 async fn rows_or_none<H: HttpPost>(
     db: &Client<H>,
     sql: &str,
     args: Vec<crate::hrana::Value>,
-) -> Result<crate::hrana::Rows, HranaError> {
+    missing: &mut Vec<String>,
+) -> Result<Rows, HranaError> {
     match db.query(sql, args).await {
         Ok(r) => Ok(r),
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => Ok(Default::default()),
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => {
+            missing.push(format!("{msg}: the rules that read it see nothing (`azctl schema apply`)"));
+            Ok(Default::default())
+        }
         Err(e) => Err(e),
     }
 }
 
-/// The control plane's clocks from the control tables (RCONTROL17 RC7).
-pub async fn control_clocks<H: HttpPost>(
+/// Runs `stmts`; a table or column an older database lacks is a problem to report, not a failed
+/// run.
+async fn execute_or_note<H: HttpPost>(
     db: &Client<H>,
-    now: i64,
-) -> Result<ControlClocks, HranaError> {
-    let mut c = ControlClocks::default();
-    let sql = "select b.name as block, t.not_after as not_after from tls_certs t join blocks b on b.id = t.block_id";
-    for r in rows_or_none(db, sql, vec![]).await?.iter() {
-        c.certs.push((r.str("block"), r.i64("not_after")));
+    stmts: &[Stmt],
+    what: &str,
+    problems: &mut Vec<String>,
+) -> Result<(), HranaError> {
+    if stmts.is_empty() {
+        return Ok(());
     }
-    let sql = "select b.name as block, s.epoch as epoch from blocks b left join block_secrets s on s.block_id = b.id and s.not_after > ? order by b.id";
-    for r in rows_or_none(db, sql, args![now]).await?.iter() {
-        let block = r.str("block");
-        let epoch = r
-            .opt_i64("epoch")
-            .map(|w| crate::creds::word_epoch(w as u32));
-        match c.sealed.iter_mut().find(|(b, _)| *b == block) {
-            Some((_, epochs)) => epochs.extend(epoch),
-            None => c.sealed.push((block, epoch.into_iter().collect())),
+    match db.execute_many(stmts).await {
+        Ok(_) => Ok(()),
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => {
+            problems.push(format!("{what}: {msg} (`azctl schema apply`)"));
+            Ok(())
         }
+        Err(e) => Err(e),
     }
+}
+
+// ---- the alerts' view of the control tables -----------------------------------------------------
+
+/// The rows one watcher run reads ([`read_tables`]), each set possibly empty (a table or a column
+/// an older database lacks reads as no rows).
+#[derive(Debug, Clone, Default)]
+pub struct Tables {
+    /// `select * from blocks`.
+    pub blocks: Rows,
+    /// `select * from nodes`.
+    pub nodes: Rows,
+    /// `select * from node_status`, with the `conditions` column once the schema has it.
+    pub status: Rows,
+    /// `disk_health` rows of the last three hours: `node_id, disk, pending, reallocated`.
+    pub smart: Rows,
+    /// The newest event per node and kind of the last day, for the kinds the rules read:
+    /// `node_id, kind, at`.
+    pub events: Rows,
+    /// The newest `node_boot` row of every node.
+    pub boots: Rows,
+    /// Per node, the newest boot of the last day that rolled its own release back: `node_id, at`.
+    pub crashes: Rows,
+    /// `block_id, not_after` of every block's certificate.
+    pub certs: Rows,
+    /// `block_id, epoch` of every unexpired sealed block secret (a block without one: a null epoch).
+    pub sealed: Rows,
+    /// `id, token_until, delivered`: per node, its own report of its token and the newest one
+    /// sealed for it.
+    pub tokens: Rows,
+    /// `n`: the token server's error events of the last hour.
+    pub errors: Rows,
+    /// `service, reported_at, token_until` of the control plane's services.
+    pub service: Rows,
+    /// The reads that found a table or column missing; [`run_once`] reports them as problems.
+    pub missing: Vec<String>,
+}
+
+/// What the block health and the status page need.
+async fn read_health_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables, HranaError> {
+    let mut missing = Vec::new();
+    let events = rows_or_none(
+        db,
+        EVENTS_SQL,
+        args![now - alerts::EVENT_WINDOW_SECS],
+        &mut missing,
+    )
+    .await?;
+    Ok(Tables {
+        blocks: db.query("select * from blocks order by id", vec![]).await?,
+        nodes: db
+            .query("select * from nodes order by block_id, slot", vec![])
+            .await?,
+        status: db.query("select * from node_status", vec![]).await?,
+        // SMART warnings: pending or reallocated sectors growing over the last hourly samples
+        smart: db
+            .query(
+                "select node_id, disk, pending, reallocated from disk_health where at > ? order by at",
+                args![now - 3 * 3600],
+            )
+            .await?,
+        events,
+        missing,
+        ..Default::default()
+    })
+}
+
+/// Everything the rules read at `now`.
+pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables, HranaError> {
+    let mut t = read_health_tables(db, now).await?;
+    let m = &mut t.missing;
+    t.boots = rows_or_none(db, BOOTS_SQL, vec![], m).await?;
+    t.crashes = rows_or_none(db, CRASHES_SQL, args![now - alerts::EVENT_WINDOW_SECS], m).await?;
+    t.certs = rows_or_none(db, "select block_id, not_after from tls_certs", vec![], m).await?;
+    let sql = "select b.id as block_id, s.epoch as epoch from blocks b left join block_secrets s on s.block_id = b.id and s.not_after > ? order by b.id";
+    t.sealed = rows_or_none(db, sql, args![now], m).await?;
     // the node's own report of its token (node_status.token_until), else the newest delivered
-    let sql = "select n.id as id, n.name as node, b.name as block, s.token_until as token_until, (select max(t.not_after) from node_tokens t where t.node_id = n.id) as delivered from nodes n join blocks b on b.id = n.block_id left join node_status s on s.node_id = n.id";
-    let found = match rows_or_none(db, sql, vec![]).await? {
+    let sql = "select n.id as id, s.token_until as token_until, (select max(t.not_after) from node_tokens t where t.node_id = n.id) as delivered from nodes n left join node_status s on s.node_id = n.id";
+    t.tokens = match rows_or_none(db, sql, vec![], m).await? {
         r if r.cols.is_empty() => {
-            let older = "select n.id as id, n.name as node, b.name as block, (select max(t.not_after) from node_tokens t where t.node_id = n.id) as delivered from nodes n join blocks b on b.id = n.block_id";
-            rows_or_none(db, older, vec![]).await?
+            let older = "select n.id as id, (select max(t.not_after) from node_tokens t where t.node_id = n.id) as delivered from nodes n";
+            rows_or_none(db, older, vec![], m).await?
         }
         r => r,
     };
-    for r in found.iter() {
-        if let Some(ends) = r.opt_i64("token_until").or_else(|| r.opt_i64("delivered")) {
-            c.node_tokens.push((r.str("node"), r.str("block"), ends));
-        }
-    }
     let sql =
         "select count(*) as n from node_events where node_id = 0 and level = 'error' and at > ?";
-    let errors = rows_or_none(db, sql, args![now - SERVER_ERRORS_SECS]).await?;
-    c.server_errors = errors.first().map(|r| r.i64("n")).unwrap_or(0);
-    Ok(c)
+    t.errors = rows_or_none(db, sql, args![now - alerts::SERVER_ERRORS_SECS], m).await?;
+    let sql = "select service, reported_at, token_until from service_status";
+    t.service = rows_or_none(db, sql, vec![], m).await?;
+    Ok(t)
+}
+
+/// The facts of `t` at `now`; `watcher_token_until` is when the watcher's own Turso token ends.
+pub fn facts_from(
+    t: &Tables,
+    now: i64,
+    down_secs: i64,
+    watcher_token_until: Option<i64>,
+) -> alerts::Facts {
+    let blocks: Vec<Block> = t.blocks.iter().map(row_block).collect();
+    let nodes: Vec<Node> = t.nodes.iter().map(row_node).collect();
+    // a disk warns when its pending or reallocated sectors grew over the samples, or any are
+    // pending
+    let mut warn: HashMap<(i64, String), (i64, i64, bool)> = HashMap::new();
+    for r in t.smart.iter() {
+        let (p, re) = (
+            r.opt_i64("pending").unwrap_or(0),
+            r.opt_i64("reallocated").unwrap_or(0),
+        );
+        let e = warn
+            .entry((r.i64("node_id"), r.str("disk")))
+            .or_insert((p, re, false));
+        if p > e.0 || re > e.1 || p > 0 {
+            e.2 = true;
+        }
+        e.0 = p;
+        e.1 = re;
+    }
+    let event_at = |node: i64, kind: &str| {
+        t.events
+            .iter()
+            .filter(|r| r.i64("node_id") == node && r.str("kind") == kind)
+            .filter_map(|r| r.opt_i64("at"))
+            .max()
+    };
+    let newest_boot = |node: i64| {
+        t.boots
+            .iter()
+            .filter(|r| r.i64("node_id") == node)
+            .map(|r| alerts::BootFacts {
+                boot_id: r.str("boot_id"),
+                started_at: r.i64("started_at"),
+                updated_at: r.i64("updated_at"),
+                phase: r.str("phase"),
+                release: r.str("release"),
+                upgrade: r.opt_str("upgrade"),
+                clock_ok: r.bool("clock_ok"),
+                dropped: r.i64("dropped"),
+            })
+            // two rows of one update time: the boot that started last
+            .max_by_key(|b| (b.updated_at, b.started_at))
+    };
+    let crash_at = |node: i64| {
+        t.crashes
+            .iter()
+            .filter(|r| r.i64("node_id") == node)
+            .filter_map(|r| r.opt_i64("at"))
+            .max()
+    };
+    let token_until = |node: i64| {
+        t.tokens
+            .iter()
+            .find(|r| r.i64("id") == node)
+            .and_then(|r| r.opt_i64("token_until").or_else(|| r.opt_i64("delivered")))
+    };
+    let node_facts: Vec<alerts::NodeFacts> = nodes
+        .iter()
+        .map(|n| {
+            let raw = t.status.iter().find(|r| r.i64("node_id") == n.id);
+            let st = raw.map(row_status);
+            alerts::NodeFacts {
+                id: n.id,
+                block_id: n.block_id,
+                name: n.name.clone(),
+                created_at: n.created_at,
+                reported_at: st.as_ref().and_then(|s| s.reported_at),
+                ready: st.as_ref().is_some_and(|s| s.ready),
+                missing_pieces: st.as_ref().and_then(|s| s.missing_pieces).unwrap_or(0),
+                failed_disks: st
+                    .as_ref()
+                    .and_then(|s| s.failed_disks.as_deref())
+                    .map(|f| f.split(',').filter(|x| !x.trim().is_empty()).count() as u32)
+                    .unwrap_or(0),
+                smart_warning_disks: warn
+                    .iter()
+                    .filter(|((nid, _), v)| *nid == n.id && v.2)
+                    .count() as u32,
+                conditions: raw
+                    .and_then(|r| r.opt_str("conditions"))
+                    .map(|c| alerts::NodeConditions::parse(&c))
+                    .unwrap_or_default(),
+                token_until: token_until(n.id),
+                boot: newest_boot(n.id),
+                crash_rollback_at: crash_at(n.id),
+                tls_expired_at: event_at(n.id, "tls_expired"),
+                piece_lost_at: event_at(n.id, "piece_lost"),
+                events_dropped_at: event_at(n.id, "events_dropped"),
+                ..Default::default()
+            }
+        })
+        .collect();
+    let block_facts = blocks
+        .iter()
+        .map(|b| {
+            let p = crate::control::placement(b, &nodes);
+            // a slot without a known datacenter makes no claim either way
+            let known = !p.per_datacenter.contains_key("unknown");
+            alerts::BlockFacts {
+                id: b.id,
+                name: b.name.clone(),
+                k: b.k,
+                m: b.m,
+                cert_not_after: t
+                    .certs
+                    .iter()
+                    .filter(|r| r.i64("block_id") == b.id)
+                    .filter_map(|r| r.opt_i64("not_after"))
+                    .max(),
+                sealed_epochs: t
+                    .sealed
+                    .iter()
+                    .filter(|r| r.i64("block_id") == b.id)
+                    .filter_map(|r| r.opt_i64("epoch"))
+                    .filter_map(|w| u32::try_from(w).ok())
+                    .map(crate::creds::word_epoch)
+                    .collect(),
+                survives_dc_loss: known.then_some(p.survives_datacenter_loss),
+            }
+        })
+        .collect();
+    let token_server = t
+        .service
+        .iter()
+        .find(|r| r.str("service") == SERVICE_TOKEN_SERVER);
+    alerts::Facts {
+        now,
+        down_secs,
+        blocks: block_facts,
+        nodes: node_facts,
+        service: alerts::ServiceFacts {
+            server_errors: t.errors.first().map(|r| r.i64("n")).unwrap_or(0),
+            token_server_tick_at: token_server.and_then(|r| r.opt_i64("reported_at")),
+            token_server_token_until: token_server.and_then(|r| r.opt_i64("token_until")),
+            watcher_token_until,
+        },
+    }
+}
+
+/// The token server's `service_status` row.
+pub const SERVICE_TOKEN_SERVER: &str = "token-server";
+/// The watcher's own `service_status` row (AzCtl shows when it last ran).
+pub const SERVICE_WATCHER: &str = "watcher";
+
+/// The `service_status` row of `service` at `now`, with when its Turso token ends.
+pub fn service_stmt(service: &str, now: i64, token_until: Option<i64>) -> Stmt {
+    Stmt::new(
+        "insert or replace into service_status(service, reported_at, token_until) values(?,?,?)",
+        args![service, now, token_until],
+    )
+}
+
+/// The watcher's marks (`alert_marks`: `key, tag, value, at`).
+pub fn marks_from(rows: &Rows) -> Vec<Mark> {
+    rows.iter()
+        .map(|r| Mark {
+            key: r.str("key"),
+            tag: r.str("tag"),
+            value: r.i64("value"),
+            at: r.i64("at"),
+        })
+        .collect()
+}
+
+/// The statements that turn the marks `before` into `after`.
+fn mark_stmts(before: &[Mark], after: &[Mark]) -> Vec<Stmt> {
+    let mut stmts: Vec<Stmt> = after
+        .iter()
+        .filter(|m| !before.contains(m))
+        .map(|m| {
+            Stmt::new(
+                "insert or replace into alert_marks(key, tag, value, at) values(?,?,?,?)",
+                args![m.key.clone(), m.tag.clone(), m.value, m.at],
+            )
+        })
+        .collect();
+    stmts.extend(
+        before
+            .iter()
+            .filter(|m| !after.iter().any(|a| a.key == m.key))
+            .map(|m| Stmt::new("delete from alert_marks where key = ?", args![m.key.clone()])),
+    );
+    stmts
+}
+
+/// The `pages` rows as the alerts see them; a row from before the alerts (no `class`) has none.
+pub fn page_rows(rows: &Rows) -> Vec<PageRow> {
+    rows.iter()
+        .map(|r| PageRow {
+            id: r.i64("id"),
+            key: r.str("kind"),
+            class: r
+                .opt_str("class")
+                .and_then(|c| alerts::Class::from_id(&c)),
+            node: r.opt_i64("node_id"),
+            // block 0 is the control plane's
+            block: r.opt_i64("block_id").filter(|b| *b != 0),
+            opened_at: r.i64("sent_at"),
+            delivered_at: r.opt_i64("delivered_at"),
+            resolved_at: r.opt_i64("resolved_at"),
+            resolved_sent_at: r.opt_i64("resolved_sent_at"),
+            clear_since: r.opt_i64("clear_since"),
+        })
+        .collect()
+}
+
+/// The page row `alert` opens at `now` (its id comes back).
+pub fn open_stmt(alert: &Alert, now: i64) -> Stmt {
+    Stmt::new(
+        "insert into pages(block_id, kind, message, sent_at, class, node_id, severity) values(?,?,?,?,?,?,?) returning id",
+        args![
+            alert.block.unwrap_or(0),
+            alert.key(),
+            alert.text(),
+            now,
+            alert.class.id(),
+            alert.node,
+            alert.severity().as_str()
+        ],
+    )
+}
+
+/// The mutes (`alert_mutes`: `class, node_id, block_id, until`); a class this watcher does not
+/// know is skipped.
+pub fn mutes_from(rows: &Rows) -> Vec<Mute> {
+    rows.iter()
+        .filter_map(|r| {
+            Some(Mute {
+                class: alerts::Class::from_id(&r.str("class"))?,
+                node: r.opt_i64("node_id"),
+                block: r.opt_i64("block_id"),
+                until: r.i64("until"),
+            })
+        })
+        .collect()
+}
+
+/// A mute of `class` (about `node` / `block` when given) until `until`, replacing one of the same
+/// subject; `until <= now` lifts it.
+pub fn mute_stmts(
+    class: alerts::Class,
+    node: Option<i64>,
+    block: Option<i64>,
+    until: i64,
+    now: i64,
+) -> Vec<Stmt> {
+    let mut v = vec![Stmt::new(
+        "delete from alert_mutes where class = ? and node_id is ? and block_id is ?",
+        args![class.id(), node, block],
+    )];
+    if until > now {
+        v.push(Stmt::new(
+            "insert into alert_mutes(class, node_id, block_id, until, created_at) values(?,?,?,?,?)",
+            args![class.id(), node, block, until, now],
+        ));
+    }
+    v
+}
+
+/// A test page: the watcher sends it on its next run through every channel, the real path.
+pub fn test_stmt(now: i64) -> Stmt {
+    open_stmt(&Alert::plain(alerts::Class::Test), now)
+}
+
+/// The block health view from the control tables (the status page, `azctl status`).
+pub async fn health<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Vec<BlockHealth>, HranaError> {
+    let t = read_health_tables(db, now).await?;
+    Ok(facts_from(&t, now, HEARTBEAT_DOWN_SECS, None).health())
 }
 
 /// `status.json` for the status page: per block, can it serve and is it degraded; per node, up or down.
@@ -294,75 +507,130 @@ pub fn status_json(health: &[BlockHealth], now: i64, down_secs: i64) -> Value {
     })
 }
 
-/// One watcher run: evaluate, open new pages, resolve ended ones, return what to deliver.
+/// One watcher run: read the facts, evaluate the rules, open, clear and resolve pages, and return
+/// the notices that are due. A page is recorded even when nothing is sent (a dry run, a mute).
 pub async fn run_once<H: HttpPost>(
     db: &Client<H>,
     now: i64,
     down_secs: Option<i64>,
 ) -> Result<Outcome, HranaError> {
     let down_secs = down_secs.unwrap_or(HEARTBEAT_DOWN_SECS);
-    let health = health(db, now).await?;
-    let mut wanted: Vec<Page> = paging::pages_with(&health, down_secs);
-    // and the control plane's clocks (RCONTROL17 RC7)
-    wanted.extend(control_pages(&control_clocks(db, now).await?, now));
-    let open_rows = db
-        .query(
-            "select id, block_id, kind, message from pages where resolved_at is null",
-            vec![],
-        )
-        .await?;
-    let open: Vec<(i64, i64, String)> = open_rows
-        .iter()
-        .map(|r: Row<'_>| (r.i64("id"), r.i64("block_id"), r.str("kind")))
-        .collect();
-    let block_id = |name: &str| {
-        health
-            .iter()
-            .find(|b| b.name == name)
-            .map(|b| b.block_id)
-            .unwrap_or(0)
-    };
     let mut out = Outcome::default();
+    let tables = read_tables(db, now).await?;
+    out.problems.extend(tables.missing.iter().cloned());
+    let own_token = db.token().as_deref().and_then(crate::hrana::jwt_exp);
+    let mut facts = facts_from(&tables, now, down_secs, own_token);
+    let sql = "select key, tag, value, at from alert_marks";
+    let marks = marks_from(&rows_or_none(db, sql, vec![], &mut out.problems).await?);
+    let new_marks = alerts::advance_marks(&mut facts, &marks);
+    let wanted = alerts::evaluate(&facts);
+    let mut rows = page_rows(&db.query(PAGES_SQL, args![now - PAGES_LOOKBACK_SECS]).await?);
+    let was_open: Vec<i64> = rows
+        .iter()
+        .filter(|r| r.resolved_at.is_none())
+        .map(|r| r.id)
+        .collect();
     let mut stmts = Vec::new();
-    for p in &wanted {
-        let bid = block_id(&p.block);
-        if open.iter().any(|(_, b, k)| *b == bid && *k == p.key) {
-            out.open.push(p.key.clone());
-            continue;
-        }
-        // one row per (block, kind): the insert's rowid comes back as the page id
-        let r = db
-            .query(
-                "insert into pages(block_id, kind, message, sent_at) values(?,?,?,?) returning id",
-                args![bid, p.key.clone(), p.message.clone(), now],
-            )
-            .await?;
-        let id = r.first().map(|r| r.i64("id")).unwrap_or(0);
-        out.opened.push((id, p.clone()));
-    }
-    for (id, bid, kind) in &open {
-        let still = wanted
-            .iter()
-            .any(|p| block_id(&p.block) == *bid && p.key == *kind);
-        if !still {
-            stmts.push(Stmt::new(
-                "update pages set resolved_at = ? where id = ?",
-                args![now, *id],
-            ));
-            out.resolved.push((*id, kind.clone()));
+    for step in alerts::reconcile(&rows, &wanted, now) {
+        match step {
+            Step::Open(a) => {
+                let r = db.execute_many(&[open_stmt(&a, now)]).await?;
+                let id = r
+                    .first()
+                    .and_then(|r| r.first())
+                    .map(|r| r.i64("id"))
+                    .unwrap_or(0);
+                rows.push(PageRow {
+                    id,
+                    key: a.key(),
+                    class: Some(a.class),
+                    node: a.node,
+                    block: a.block,
+                    opened_at: now,
+                    ..Default::default()
+                });
+                out.opened.push(a);
+            }
+            Step::Clearing { id, since } => {
+                stmts.push(Stmt::new(
+                    "update pages set clear_since = ? where id = ?",
+                    args![since, id],
+                ));
+                if let Some(r) = rows.iter_mut().find(|r| r.id == id) {
+                    r.clear_since = since;
+                }
+            }
+            Step::Resolve { id } => {
+                stmts.push(Stmt::new(
+                    "update pages set resolved_at = ?, clear_since = null where id = ?",
+                    args![now, id],
+                ));
+                if let Some(r) = rows.iter_mut().find(|r| r.id == id) {
+                    r.resolved_at = Some(now);
+                    out.resolved.push(r.key.clone());
+                }
+            }
         }
     }
     if !stmts.is_empty() {
         db.execute_many(&stmts).await?;
     }
-    out.status = status_json(&health, now, down_secs);
+    out.open = rows
+        .iter()
+        .filter(|r| r.resolved_at.is_none() && was_open.contains(&r.id))
+        .filter_map(|r| {
+            Some(Alert {
+                class: r.class?,
+                node: r.node,
+                block: r.block,
+            })
+        })
+        .collect();
+    let sql = "select class, node_id, block_id, until from alert_mutes where until > ?";
+    let mutes = mutes_from(&rows_or_none(db, sql, args![now], &mut out.problems).await?);
+    let last_more = marks
+        .iter()
+        .find(|m| m.key == alerts::MORE_MARK)
+        .map(|m| m.at);
+    let due = alerts::due_notices(&rows, &mutes, now, last_more);
+    out.notices = due.notices;
+    out.held = due.held;
+    // the watcher's memory and its own row: a failure here costs two rules and a line in AzCtl,
+    // not the run
+    let mut upkeep = mark_stmts(&marks, &new_marks);
+    upkeep.push(Stmt::new(
+        "delete from alert_mutes where until < ?",
+        args![now - MUTES_KEPT_SECS],
+    ));
+    upkeep.push(service_stmt(SERVICE_WATCHER, now, own_token));
+    execute_or_note(db, &upkeep, "watcher upkeep", &mut out.problems).await?;
+    out.status = status_json(&facts.health(), now, down_secs);
     Ok(out)
 }
 
-pub async fn mark_delivered<H: HttpPost>(db: &Client<H>, ids: &[i64]) -> Result<(), HranaError> {
-    let stmts: Vec<Stmt> = ids
+/// Records that `sent` went out at `now`: an opening sets `delivered_at`, an all-clear
+/// `resolved_sent_at`, the rate limit's summary its mark.
+pub async fn mark_sent<H: HttpPost>(
+    db: &Client<H>,
+    sent: &[Notice],
+    now: i64,
+) -> Result<(), HranaError> {
+    let stmts: Vec<Stmt> = sent
         .iter()
-        .map(|id| Stmt::new("update pages set delivered = 1 where id = ?", args![*id]))
+        .map(|n| match (n.page, n.resolved) {
+            (Some(id), false) => Stmt::new(
+                "update pages set delivered = 1, delivered_at = ? where id = ?",
+                args![now, id],
+            ),
+            (Some(id), true) => Stmt::new(
+                "update pages set resolved_sent_at = ? where id = ?",
+                args![now, id],
+            ),
+            (None, _) => Stmt::new(
+                "insert or replace into alert_marks(key, tag, value, at) values(?, '', 0, ?)",
+                args![alerts::MORE_MARK, now],
+            ),
+        })
         .collect();
     if stmts.is_empty() {
         return Ok(());
@@ -370,102 +638,6 @@ pub async fn mark_delivered<H: HttpPost>(db: &Client<H>, ids: &[i64]) -> Result<
     db.execute_many(&stmts).await.map(|_| ())
 }
 
-/// The Discord webhook body for a page or an all-clear (D55: one URL, no bot).
-pub fn discord_body(page: &Page, cleared: bool) -> Value {
-    let text = if cleared {
-        format!("✅ cleared: {}", page.message)
-    } else {
-        format!("🚨 {}", page.message)
-    };
-    json!({"content": text, "username": "azlin watcher"})
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::creds::{epoch_of, epoch_window};
-
-    const NOW: i64 = 1_791_590_400;
-    const DAY: i64 = 86_400;
-
-    fn keys(pages: &[Page]) -> Vec<String> {
-        pages.iter().map(|p| p.key.clone()).collect()
-    }
-
-    #[test]
-    fn a_certificate_pages_two_weeks_before_it_ends_and_a_block_without_one_never() {
-        let c = ControlClocks {
-            certs: vec![("b1".into(), NOW + 10 * DAY), ("b2".into(), NOW + 30 * DAY)],
-            ..Default::default()
-        };
-        let pages = control_pages(&c, NOW);
-        assert_eq!(keys(&pages), vec!["cert:b1:expiring".to_string()]);
-        assert_eq!(pages[0].block, "b1");
-        assert_eq!(pages[0].severity, Severity::Page);
-        let ended = ControlClocks {
-            certs: vec![("b1".into(), NOW - DAY)],
-            ..Default::default()
-        };
-        assert_eq!(
-            keys(&control_pages(&ended, NOW)),
-            vec!["cert:b1:expiring".to_string()]
-        );
-        assert!(control_pages(&ControlClocks::default(), NOW).is_empty());
-    }
-
-    #[test]
-    fn a_block_pages_when_the_current_epoch_or_soon_the_next_has_no_sealed_secret() {
-        let current = epoch_of(NOW);
-        let (_, end) = epoch_window(current);
-        let both = ControlClocks {
-            sealed: vec![("b1".into(), vec![current, current + 1])],
-            ..Default::default()
-        };
-        assert!(control_pages(&both, NOW).is_empty());
-        let only_now = ControlClocks {
-            sealed: vec![("b1".into(), vec![current])],
-            ..Default::default()
-        };
-        assert!(
-            control_pages(&only_now, end - 4 * DAY).is_empty(),
-            "early yet"
-        );
-        let late = control_pages(&only_now, end - 2 * DAY);
-        assert_eq!(keys(&late), vec!["secrets:b1:ending".to_string()]);
-        let none = ControlClocks {
-            sealed: vec![("b1".into(), vec![])],
-            ..Default::default()
-        };
-        assert_eq!(
-            keys(&control_pages(&none, NOW)),
-            vec!["secrets:b1:ending".to_string()]
-        );
-    }
-
-    #[test]
-    fn a_node_token_pages_five_days_before_it_ends_on_its_blocks_page() {
-        let c = ControlClocks {
-            node_tokens: vec![
-                ("n1".into(), "b1".into(), NOW + 3 * DAY),
-                ("n2".into(), "b1".into(), NOW + 20 * DAY),
-            ],
-            ..Default::default()
-        };
-        let pages = control_pages(&c, NOW);
-        assert_eq!(keys(&pages), vec!["token:n1:ending".to_string()]);
-        assert_eq!(pages[0].block, "b1");
-    }
-
-    #[test]
-    fn the_token_servers_errors_page_and_none_page_nothing() {
-        let c = ControlClocks {
-            server_errors: 2,
-            ..Default::default()
-        };
-        assert_eq!(
-            keys(&control_pages(&c, NOW)),
-            vec!["token-server:errors".to_string()]
-        );
-        assert!(control_pages(&ControlClocks::default(), NOW).is_empty());
-    }
-}
+#[path = "tests/watcher_rows_tests.rs"]
+mod rows_tests;

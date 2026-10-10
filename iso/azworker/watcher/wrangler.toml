@@ -1,5 +1,10 @@
-# `wrangler deploy` from iso/azworker/watcher. Secrets: CONTROL_URL, CONTROL_TOKEN (a read-write JWT:
-# the watcher records its pages), DISCORD_WEBHOOK, HEALTHCHECKS_PING.
+# `wrangler deploy` from iso/azworker/watcher, after `azctl schema apply` (the pages' alert columns).
+# Secrets, all installed by `azctl secrets push watcher --env <env>` from <env>/watcher.yaml of the
+# secrets repo, never as [vars] (azctl's tests check it): CONTROL_URL, CONTROL_TOKEN (a read-write JWT:
+# the watcher records its pages), DISCORD_WEBHOOK, ALERT_WEBHOOK (a plain JSON webhook, the second
+# channel), ALERT_MAIL_FROM and ALERT_MAIL_TO (e-mail, with the [[send_email]] binding below),
+# ALERT_SECOND (`fallback`: the second channels only when Discord did not take a notice; `always`),
+# HEALTHCHECKS_PING.
 name = "azlin-watcher"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-09-01"
@@ -18,6 +23,12 @@ DOWN_SECS = "120"
 
 [triggers]
 crons = ["*/5 * * * *"]
+
+# E-mail as the second channel: Cloudflare Email Routing on the zone, the destination address
+# verified there, then per environment:
+# [[env.live.send_email]]
+# name = "ALERT_MAIL"
+# destination_address = "<the verified address>"
 
 [env.trial]
 name = "azlin-watcher-trial"

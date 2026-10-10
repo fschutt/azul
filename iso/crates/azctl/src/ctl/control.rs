@@ -58,6 +58,14 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("nodes", "datacenter", "text"),
     // RCONTROL17 RC7: the node reports when its Turso token ends; the watcher pages before
     ("node_status", "token_until", "integer"),
+    // the alerts: what the node reports about itself, and the pages' delivery and clear times
+    ("node_status", "conditions", "text"),
+    ("pages", "class", "text"),
+    ("pages", "node_id", "integer"),
+    ("pages", "severity", "text"),
+    ("pages", "delivered_at", "integer"),
+    ("pages", "resolved_sent_at", "integer"),
+    ("pages", "clear_since", "integer"),
 ];
 
 /// How long a rotation waits after the activation before it signs every row once more (AZLINSEC17

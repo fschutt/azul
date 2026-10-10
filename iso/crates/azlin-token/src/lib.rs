@@ -775,6 +775,24 @@ impl<H: HttpPost> Service<H> {
         }
         problems.extend(self.upkeep(now).await);
         self.record(&problems, now).await;
+        // the token server's own heartbeat: the watcher alerts when the upkeep stops and before
+        // this server's Turso token ends
+        let token_until = self
+            .db
+            .token()
+            .as_deref()
+            .and_then(azlin_proto::hrana::jwt_exp);
+        let stmts = [
+            azlin_proto::hrana::Stmt::new(schema_table("service_status"), vec![]),
+            azlin_proto::watcher::service_stmt(
+                azlin_proto::watcher::SERVICE_TOKEN_SERVER,
+                now,
+                token_until,
+            ),
+        ];
+        if let Err(e) = self.db.execute_many(&stmts).await {
+            log_err(&format!("service_status not written: {e}"));
+        }
     }
 
     /// The rate limit per client IP (S1) and `scope`, each its own window: 20 per 10 minutes. The

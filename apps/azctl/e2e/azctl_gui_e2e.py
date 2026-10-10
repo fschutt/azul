@@ -501,6 +501,29 @@ def coverage(app, fake_log, out):
             " knobs, buckets, cold archive and pool shown; the new actions plan first")
 
 
+def alerts(app, fake_log, out):
+    """Step 7c, the Alerts page: the open alerts in the notices' words with what to do, the
+    mutes, the history; "Send a test alert", "Mute 2 h" and "Unmute" run their azctl command at
+    once (none deletes anything)."""
+    page(app, "alerts", "LOADED alerts")
+    must_show(app, "Open alerts", "Azlin critical: block 1 cannot serve. Open AzCtl.",
+              "What to do:", "Mutes", "Delivery", "Resolved (7 days)", "time-sync:n2")
+    app.screenshot(os.path.join(out, "16f-alerts.png"))
+    done_after(app, "alerts test", lambda: app.click(selector=P + "alert-test"))
+    if not called(fake_log, "alerts", "test"):
+        raise Failure("Send a test alert did not run `alerts test`")
+    done_after(app, "alerts mute", lambda: app.click(selector=P + "alert-mute-block-down-b1"))
+    if not called(fake_log, "alerts", "mute", "block-down", "--for", "2h", "--block", "1"):
+        raise Failure("Mute 2 h did not run `alerts mute block-down --for 2h --block 1`: %s"
+                      % calls(fake_log)[-2:])
+    done_after(app, "alerts unmute",
+               lambda: app.click(selector=P + "alert-unmute-node-down-node-3"))
+    if not called(fake_log, "alerts", "unmute", "node-down", "--node", "3"):
+        raise Failure("Unmute did not run `alerts unmute node-down --node 3`: %s"
+                      % calls(fake_log)[-2:])
+    app.log("alerts: open alerts, mutes and history shown; test, mute and unmute ran at once")
+
+
 def fake_body(args, logs, out):
     binary = find_app(args.bin)
     data_dir = os.path.join(logs, "data")
@@ -782,6 +805,7 @@ def fake_body(args, logs, out):
 
         # ---- 7. dark ----
         coverage(app, fake_log, out)
+        alerts(app, fake_log, out)
         page(app, "overview")
         app.must("set_mode", mode="dark")
         app.must("wait_settled")
@@ -828,6 +852,8 @@ def real_body(args, logs, out):
             ("keys", ["LOADED secrets-status", "LOADED cert-status"]),
             ("customers", ["LOADED reports"]),
             ("releases", ["LOADED rollout"]),
+            # the watcher's pages in the dev database (`azctl schema apply` made the alert columns)
+            ("alerts", ["LOADED alerts"]),
             ("finance", ["LOADED finance-summary"]),
             ("settings", ["LOADED dev-status", "LOADED node-config"]),
         ]:

@@ -1,0 +1,414 @@
+//! Fixture Turso rows through the watcher's readers into the facts, and on into the alerts.
+
+use super::*;
+use crate::alerts::{Alert, Class, Mark, NodeConditions};
+use crate::creds::epoch_of;
+use crate::hrana::Value;
+
+const NOW: i64 = 1_791_590_400;
+const HOUR: i64 = 3600;
+const DAY: i64 = 86_400;
+
+fn rows(cols: &[&str], data: Vec<Vec<Value>>) -> Rows {
+    Rows {
+        cols: cols.iter().map(|c| c.to_string()).collect(),
+        rows: data,
+        ..Default::default()
+    }
+}
+
+fn block_row(id: i64, name: &str) -> Vec<Value> {
+    args![id, name, format!("https://{name}.example"), "pk", 2i64, 1i64, NOW - 90 * DAY]
+}
+
+fn node_row(id: i64, block: i64, slot: i64, dc: Option<&str>) -> Vec<Value> {
+    args![
+        id,
+        block,
+        slot,
+        format!("secret-host-{id}.example.com"),
+        "203.0.113.9:7000",
+        dc,
+        NOW - 30 * DAY
+    ]
+}
+
+/// The status row of a node that reports: `failed` disks, `missing` pieces, its `conditions`.
+fn status_row(id: i64, failed: &str, missing: i64, conditions: Option<&str>) -> Vec<Value> {
+    args![id, NOW - 10, true, missing, failed, NOW + 20 * DAY, conditions]
+}
+
+/// The newest boot of a node: `phase`, `upgrade`, `release`.
+fn boot_row(id: i64, phase: &str, upgrade: Option<&str>, release: &str) -> Vec<Value> {
+    args![
+        id,
+        format!("boot-canary-{id}"),
+        NOW - HOUR,
+        NOW - 30,
+        phase,
+        release,
+        upgrade,
+        true,
+        0i64
+    ]
+}
+
+/// Two blocks of 2+1: block 1 spread over three datacenters, block 2 all in one; node 2 with two
+/// failed disks, node 3 serving a stale DNS answer for an hour, node 4 stuck in an update, node 5
+/// after a crash-loop rollback, node 6 whose certificate expired; a token server with errors.
+fn fixture() -> Tables {
+    let cur = epoch_of(NOW) as i64;
+    Tables {
+        blocks: rows(
+            &["id", "name", "endpoint", "box_pubkey", "k", "m", "created_at"],
+            vec![block_row(1, "bucket-canary-1"), block_row(2, "bucket-canary-2")],
+        ),
+        nodes: rows(
+            &[
+                "id",
+                "block_id",
+                "slot",
+                "name",
+                "cluster_addr",
+                "datacenter",
+                "created_at",
+            ],
+            vec![
+                node_row(1, 1, 0, Some("FSN1-DC1")),
+                node_row(2, 1, 1, Some("FSN1-DC2")),
+                node_row(3, 1, 2, Some("NBG1-DC3")),
+                node_row(4, 2, 0, Some("FSN1-DC14")),
+                node_row(5, 2, 1, Some("FSN1-DC14")),
+                node_row(6, 2, 2, Some("FSN1-DC14")),
+            ],
+        ),
+        status: rows(
+            &[
+                "node_id",
+                "reported_at",
+                "ready",
+                "missing_pieces",
+                "failed_disks",
+                "token_until",
+                "conditions",
+            ],
+            vec![
+                status_row(1, "", 0, None),
+                status_row(2, "sdb,sdc", 0, Some("{}")),
+                status_row(
+                    3,
+                    "",
+                    0,
+                    Some(&format!(r#"{{"dns_stale_since":{}}}"#, NOW - HOUR)),
+                ),
+                status_row(4, "", 0, Some("not json")),
+                status_row(5, "", 0, None),
+                status_row(6, "", 0, None),
+            ],
+        ),
+        smart: rows(&["node_id", "disk", "pending", "reallocated"], vec![]),
+        events: rows(
+            &["node_id", "kind", "at"],
+            vec![args![6i64, "tls_expired", NOW - 600]],
+        ),
+        boots: rows(
+            &[
+                "node_id",
+                "boot_id",
+                "started_at",
+                "updated_at",
+                "phase",
+                "release",
+                "upgrade",
+                "clock_ok",
+                "dropped",
+            ],
+            vec![
+                boot_row(1, "serving", None, "v1.0.0-canary"),
+                boot_row(4, "s3d-started", Some("pending:v2.0.0-canary"), "v2.0.0-canary"),
+                boot_row(5, "serving", Some("rollback:v2.0.0-canary"), "v1.0.0-canary"),
+            ],
+        ),
+        crashes: rows(&["node_id", "at"], vec![args![5i64, NOW - 2 * HOUR]]),
+        certs: rows(
+            &["block_id", "not_after"],
+            vec![args![1i64, NOW + 60 * DAY], args![2i64, NOW + 60 * DAY]],
+        ),
+        sealed: rows(
+            &["block_id", "epoch"],
+            vec![
+                args![1i64, cur],
+                args![1i64, cur + 1],
+                args![2i64, cur],
+                args![2i64, cur + 1],
+            ],
+        ),
+        tokens: rows(
+            &["id", "token_until", "delivered"],
+            vec![args![1i64, NOW + 20 * DAY, None::<i64>]],
+        ),
+        errors: rows(&["n"], vec![args![2i64]]),
+        service: rows(
+            &["service", "reported_at", "token_until"],
+            vec![args!["token-server", NOW - 600, NOW + 60 * DAY]],
+        ),
+        missing: vec![],
+    }
+}
+
+#[test]
+fn fixture_turso_rows_become_the_facts_the_rules_read() {
+    let f = facts_from(&fixture(), NOW, 120, Some(NOW + 3 * DAY));
+    assert_eq!(f.now, NOW);
+    assert_eq!(f.blocks.len(), 2);
+    assert_eq!(f.nodes.len(), 6);
+    assert_eq!(f.blocks[0].survives_dc_loss, Some(true));
+    assert_eq!(f.blocks[1].survives_dc_loss, Some(false));
+    assert_eq!(f.blocks[0].cert_not_after, Some(NOW + 60 * DAY));
+    assert_eq!(f.blocks[0].sealed_epochs.len(), 2);
+    let n = |id: i64| f.nodes.iter().find(|n| n.id == id).cloned().unwrap_or_default();
+    assert_eq!(n(2).failed_disks, 2);
+    assert_eq!(n(3).conditions.dns_stale_since, Some(NOW - HOUR));
+    assert_eq!(n(2).conditions, NodeConditions::default());
+    assert_eq!(n(4).conditions, NodeConditions::default(), "not json");
+    assert_eq!(n(1).reported_at, Some(NOW - 10));
+    assert_eq!(n(1).token_until, Some(NOW + 20 * DAY));
+    assert_eq!(
+        n(4).boot.as_ref().and_then(|b| b.upgrade.clone()),
+        Some("pending:v2.0.0-canary".to_string())
+    );
+    assert_eq!(n(4).boot.as_ref().map(|b| b.phase.as_str()), Some("s3d-started"));
+    assert_eq!(n(2).boot, None, "no boot row");
+    assert_eq!(n(5).crash_rollback_at, Some(NOW - 2 * HOUR));
+    assert_eq!(n(6).tls_expired_at, Some(NOW - 600));
+    assert_eq!(f.service.server_errors, 2);
+    assert_eq!(f.service.token_server_tick_at, Some(NOW - 600));
+    assert_eq!(f.service.token_server_token_until, Some(NOW + 60 * DAY));
+    assert_eq!(f.service.watcher_token_until, Some(NOW + 3 * DAY));
+    let mut keys: Vec<String> = alerts::evaluate(&f).iter().map(Alert::key).collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec![
+            "cert-expired:b2",
+            "crash-loop-rollback:n5",
+            "dc-loss:b2",
+            "disk-failed:n2",
+            "dns-stale:n3",
+            "token-server-errors",
+            "upgrade-stuck:n4",
+            "watcher-token-ending",
+        ]
+    );
+}
+
+#[test]
+fn a_datacenter_unknown_for_one_node_makes_no_claim_either_way() {
+    let mut t = fixture();
+    t.nodes = rows(
+        &["id", "block_id", "slot", "name", "datacenter", "created_at"],
+        vec![
+            args![1i64, 1i64, 0i64, "n1", "FSN1-DC1", NOW - DAY],
+            args![2i64, 1i64, 1i64, "n2", None::<String>, NOW - DAY],
+            args![3i64, 1i64, 2i64, "n3", "FSN1-DC1", NOW - DAY],
+        ],
+    );
+    let f = facts_from(&t, NOW, 120, None);
+    assert_eq!(f.blocks[0].survives_dc_loss, None);
+}
+
+#[test]
+fn the_newest_boot_of_a_node_is_the_one_that_started_last_when_two_share_their_update_time() {
+    let mut t = fixture();
+    let mut older = boot_row(1, "stopping", Some("handover:v2"), "v1");
+    let newer = boot_row(1, "serving", None, "v2");
+    if let Some(v) = older.get_mut(2) {
+        *v = Value::Integer(NOW - 2 * DAY);
+    }
+    t.boots.rows = vec![newer, older];
+    let f = facts_from(&t, NOW, 120, None);
+    let b = f.nodes.iter().find(|n| n.id == 1).and_then(|n| n.boot.clone());
+    assert_eq!(b.map(|b| b.phase), Some("serving".to_string()));
+}
+
+#[test]
+fn a_page_row_reads_its_alert_columns_and_an_old_row_reads_without_them() {
+    let cols = [
+        "id",
+        "block_id",
+        "kind",
+        "message",
+        "sent_at",
+        "resolved_at",
+        "delivered",
+        "class",
+        "node_id",
+        "delivered_at",
+        "resolved_sent_at",
+        "clear_since",
+    ];
+    let r = rows(
+        &cols,
+        vec![
+            args![
+                1i64,
+                2i64,
+                "node-down:n7",
+                "Azlin warning: node 7 (block 2) stopped reporting. Open AzCtl.",
+                NOW - 600,
+                None::<i64>,
+                1i64,
+                "node-down",
+                7i64,
+                NOW - 590,
+                None::<i64>,
+                NOW - 60
+            ],
+            args![
+                2i64,
+                1i64,
+                "block:b1:down",
+                "Block b1 can't serve",
+                NOW - DAY,
+                None::<i64>,
+                1i64,
+                None::<String>,
+                None::<i64>,
+                None::<i64>,
+                None::<i64>,
+                None::<i64>
+            ],
+        ],
+    );
+    let pages = page_rows(&r);
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0].class, Some(Class::NodeDown));
+    assert_eq!(pages[0].key, "node-down:n7");
+    assert_eq!(pages[0].node, Some(7));
+    assert_eq!(pages[0].block, Some(2));
+    assert_eq!(pages[0].opened_at, NOW - 600);
+    assert_eq!(pages[0].delivered_at, Some(NOW - 590));
+    assert_eq!(pages[0].clear_since, Some(NOW - 60));
+    assert_eq!(pages[1].class, None, "a page from before the alerts");
+    assert_eq!(pages[1].key, "block:b1:down");
+    // a database before the alert columns
+    let old = rows(
+        &["id", "block_id", "kind", "message", "sent_at", "resolved_at", "delivered"],
+        vec![args![3i64, 1i64, "token:n1:ending", "x", NOW - DAY, None::<i64>, 0i64]],
+    );
+    let pages = page_rows(&old);
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].class, None);
+    assert_eq!(pages[0].id, 3);
+}
+
+#[test]
+fn mutes_and_marks_read_back_and_an_unknown_class_is_skipped() {
+    let m = rows(
+        &["class", "node_id", "block_id", "until"],
+        vec![
+            args!["node-down", 7i64, None::<i64>, NOW + HOUR],
+            args!["dc-loss", None::<i64>, 2i64, NOW + DAY],
+            args!["a-class-of-a-newer-watcher", None::<i64>, None::<i64>, NOW + DAY],
+        ],
+    );
+    let mutes = mutes_from(&m);
+    assert_eq!(mutes.len(), 2);
+    assert_eq!(mutes[0].class, Class::NodeDown);
+    assert_eq!(mutes[0].node, Some(7));
+    assert_eq!(mutes[0].block, None);
+    assert_eq!(mutes[1].block, Some(2));
+    assert_eq!(mutes[1].until, NOW + DAY);
+    let k = rows(
+        &["key", "tag", "value", "at"],
+        vec![args!["dropped:n3", "boot-1", 9i64, NOW - 60]],
+    );
+    assert_eq!(
+        marks_from(&k),
+        vec![Mark {
+            key: "dropped:n3".into(),
+            tag: "boot-1".into(),
+            value: 9,
+            at: NOW - 60
+        }]
+    );
+}
+
+/// A database that lacks the tables `missing`: a statement naming one fails as SQLite says it,
+/// every other statement answers no rows.
+#[derive(Clone)]
+struct Lacking {
+    missing: Vec<&'static str>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl HttpPost for Lacking {
+    fn post_json<'a>(
+        &'a self,
+        _url: &'a str,
+        _bearer: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+    > {
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+        let results: Vec<serde_json::Value> = v["requests"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|r| {
+                let sql = r["stmt"]["sql"].as_str().unwrap_or("");
+                let lacks = self.missing.iter().find(|t| {
+                    sql.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .any(|w| w == **t)
+                });
+                match lacks {
+                    Some(t) => json!({"type": "error", "error": {"message": format!("no such table: {t}")}}),
+                    None => json!({"type": "ok", "response": {"type": "execute", "result": {"cols": [], "rows": []}}}),
+                }
+            })
+            .collect();
+        let out = serde_json::to_vec(&json!({ "results": results })).unwrap_or_default();
+        Box::pin(async move { Ok((200, out)) })
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn a_table_the_database_lacks_is_a_problem_of_the_run_and_the_dead_man_switch_hears_failed() {
+    let db = Client::new(
+        Lacking { missing: vec!["node_boot", "alert_marks", "service_status"] },
+        "http://turso.invalid",
+        None,
+    );
+    let out = crate::hrana::ready(run_once(&db, NOW, None)).expect("a missing table does not stop the run");
+    for t in ["node_boot", "alert_marks", "service_status"] {
+        assert!(
+            out.problems.iter().any(|p| p.contains(t)),
+            "the rules that read {t} are blind, so the run says so: {:?}",
+            out.problems
+        );
+    }
+    assert!(out.notices.is_empty());
+    assert!(!out.healthy(0), "every notice went out, but a rule could not look");
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn a_database_with_every_table_has_no_problem_and_a_run_that_sent_everything_is_healthy() {
+    let db = Client::new(Lacking { missing: vec![] }, "http://turso.invalid", None);
+    let out = crate::hrana::ready(run_once(&db, NOW, None)).expect("run");
+    assert!(out.problems.is_empty(), "{:?}", out.problems);
+    assert!(out.healthy(0));
+}
+
+#[test]
+fn a_run_that_could_not_deliver_a_due_notice_is_not_healthy() {
+    let out = Outcome {
+        notices: vec![Notice::opening(Some(1), &Alert::plain(Class::Test))],
+        ..Default::default()
+    };
+    assert!(!out.healthy(0));
+    assert!(out.healthy(1));
+}

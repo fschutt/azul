@@ -146,9 +146,27 @@ create table if not exists cold_bundles (        -- D58: daily bundles of cold p
   created_at integer not null, uploaded_at integer);
 create table if not exists cold_bundle_bodies ( -- staging until the upload is confirmed (then deleted)
   object_key text primary key, body blob not null, index_json blob not null);
-create table if not exists pages (               -- the watcher's pages (§7.8): one open page per block and kind
+create table if not exists pages (               -- the watcher's pages (§7.8): one open page per alert key
   id integer primary key, block_id integer not null, kind text not null, message text not null,
-  sent_at integer not null, resolved_at integer, delivered integer not null default 0);
+  sent_at integer not null, resolved_at integer, delivered integer not null default 0,
+  class text,                                    -- the alert class (azlin_proto::alerts); null on pages from before
+  node_id integer,                               -- the node it is about; null for a block's or the control plane's
+  severity text,                                 -- critical | warning | notice
+  delivered_at integer,                          -- when a channel took its notice; null while it waits
+  resolved_sent_at integer,                      -- when its all-clear went out
+  clear_since integer);                          -- since when its condition is gone (it resolves after the class's clear time)
+create table if not exists alert_mutes (         -- `azctl alerts mute`: the class's pages open but notify nobody until `until`
+  id integer primary key, class text not null,
+  node_id integer, block_id integer,             -- one node's or block's pages only; null: every one
+  until integer not null, created_at integer not null);
+create table if not exists alert_marks (         -- the watcher's memory between runs: counters it compares
+  key text primary key,                          -- dropped:n<node> | repair:n<node> | more
+  tag text not null default '',                  -- the boot a dropped-lines count belongs to
+  value integer not null, at integer not null);  -- the count, and when it last moved as the rule cares
+create table if not exists service_status (      -- the control plane's own heartbeat: the token server's upkeep, the watcher's run
+  service text primary key,                      -- token-server | watcher
+  reported_at integer not null,
+  token_until integer);                          -- when its Turso token ends
 create table if not exists authority_requests (   -- law enforcement / court orders (D50)
   id integer primary key, received_at integer not null, authority text not null,
   legal_basis text not null, scope text not null,         -- what was asked for (drive / link / object ids)
@@ -171,7 +189,8 @@ create table if not exists node_status (       -- the heartbeat, every 30 s
   applied_index integer, missing_pieces integer, repair_bytes_left integer, repair_rate integer,
   repair_eta integer, last_scrub_at integer, disk_used integer, disk_total integer,
   started_at integer, ready integer, reported_at integer, failed_disks text,
-  token_until integer);                 -- RCONTROL17 RC7: when the node's Turso token in use ends
+  token_until integer,                  -- when the node's Turso token in use ends
+  conditions text);                     -- JSON (azlin_proto::alerts::NodeConditions): since when its DNS, firewall, clock and control copy are off
 create table if not exists node_config (       -- changes that need no reboot (§7.7 rule 8), read on each poll
   key text primary key, value text not null,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
@@ -285,6 +304,7 @@ create index if not exists access_keys_bucket on access_keys(bucket);          -
 create index if not exists link_blocks_bucket on link_blocks(bucket);          -- every node's poll
 create index if not exists restore_requests_queue on restore_requests(status, requested_at);  -- leaders, every 3 s
 create index if not exists disk_health_at on disk_health(at);                  -- the watcher
+create index if not exists node_events_kind_at on node_events(kind, at);       -- the watcher's alert rules
 create index if not exists drives_lockdown_due on drives(lockdown_pending_until) where lockdown_pending_until is not null;  -- the tick
 create index if not exists drives_ban_due on drives(ban_until) where ban_until is not null;  -- the tick
 create index if not exists drive_tokens_drive on drive_tokens(drive);          -- lockdowns, reuse, MACs

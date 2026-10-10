@@ -1,14 +1,22 @@
-//! The watcher as a Cloudflare Worker (§7.8, D55): `azlin_proto::watcher` on a cron trigger, pages to
-//! Discord, a ping to healthchecks.io, and `status.json` for the status page.
+//! The watcher as a Cloudflare Worker: `azlin_proto::watcher` on a cron trigger. Each
+//! run sends the due notices to Discord and to the second channels (a plain webhook, e-mail
+//! through Cloudflare's `send_email` binding `ALERT_MAIL`), pings healthchecks.io (the dead-man
+//! switch) and logs what went wrong. `GET /status.json` serves the status page's data.
+//!
+//! The URLs, the mail addresses and the tokens are Worker secrets (`azctl secrets push watcher`),
+//! never `[vars]`: a webhook URL is a capability, and the ping URL could keep the dead-man switch
+//! quiet. The Workers runtime hands secrets and vars over alike, so azctl's tests check that
+//! wrangler.toml names none of them.
 
 use std::future::Future;
 use std::pin::Pin;
 
+use azlin_proto::alerts::{self, Notice, SecondMode};
 use azlin_proto::hrana::{Client, HttpPost};
 use azlin_proto::watcher;
 use worker::{
-    event, Context, Env, Fetch, Headers, Method, Request, RequestInit, Response, Result,
-    ScheduleContext, ScheduledEvent,
+    console_error, console_log, event, Context, Env, Fetch, Headers, Method, Request, RequestInit,
+    Response, Result, ScheduleContext, ScheduledEvent, SendEmailBuilder,
 };
 
 struct WorkerHttp;
@@ -46,63 +54,186 @@ impl HttpPost for WorkerHttp {
     }
 }
 
-fn var(env: &Env, name: &str) -> Option<String> {
+/// A non-empty secret.
+fn secret(env: &Env, name: &str) -> Option<String> {
     env.secret(name)
         .ok()
-        .map(|s| s.to_string())
-        .or_else(|| env.var(name).ok().map(|v| v.to_string()))
+        .map(|s| s.to_string().trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
-fn db(env: &Env) -> Result<Client<WorkerHttp>> {
-    let url = var(env, "CONTROL_URL")
-        .ok_or_else(|| worker::Error::RustError("CONTROL_URL missing".into()))?;
-    Ok(Client::new(WorkerHttp, &url, var(env, "CONTROL_TOKEN")))
+/// A plain setting of `[vars]` (`DOWN_SECS`).
+fn setting(env: &Env, name: &str) -> Option<String> {
+    env.var(name).ok().map(|v| v.to_string())
+}
+
+fn db(env: &Env) -> std::result::Result<Client<WorkerHttp>, String> {
+    let url = secret(env, "CONTROL_URL").ok_or("the CONTROL_URL secret is missing")?;
+    Ok(Client::new(WorkerHttp, &url, secret(env, "CONTROL_TOKEN")))
 }
 
 fn now() -> i64 {
     (js_sys::Date::now() / 1000.0) as i64
 }
 
-async fn post_json(url: &str, body: &serde_json::Value) -> std::result::Result<u16, String> {
-    let (status, _) = WorkerHttp
-        .post_json(url, None, serde_json::to_vec(body).unwrap_or_default())
-        .await?;
-    Ok(status)
+/// POSTs `body` to `url`: whether a 2xx came back. A failure is logged without the URL.
+async fn post(what: &str, url: &str, body: &serde_json::Value) -> bool {
+    let bytes = serde_json::to_vec(body).unwrap_or_default();
+    match WorkerHttp.post_json(url, None, bytes).await {
+        Ok((status, _)) if (200..300).contains(&status) => true,
+        Ok((status, _)) => {
+            console_error!("watcher: {what} answered HTTP {status}; the notice is tried again next run");
+            false
+        }
+        Err(_) => {
+            console_error!("watcher: {what} did not answer; the notice is tried again next run");
+            false
+        }
+    }
+}
+
+/// Where this Worker sends notices.
+struct Channels {
+    /// `DISCORD_WEBHOOK`.
+    discord: Option<String>,
+    /// `ALERT_WEBHOOK`: a plain JSON webhook.
+    webhook: Option<String>,
+    /// `ALERT_MAIL_FROM` and `ALERT_MAIL_TO`, sent through the `ALERT_MAIL` binding.
+    mail: Option<(String, String)>,
+    /// `ALERT_SECOND`: when the webhook and the mail get a notice.
+    second: SecondMode,
+}
+
+impl Channels {
+    fn of(env: &Env) -> Channels {
+        let mail = match (secret(env, "ALERT_MAIL_FROM"), secret(env, "ALERT_MAIL_TO")) {
+            (Some(from), Some(to)) => Some((from, to)),
+            _ => None,
+        };
+        Channels {
+            discord: secret(env, "DISCORD_WEBHOOK"),
+            webhook: secret(env, "ALERT_WEBHOOK"),
+            mail,
+            second: SecondMode::parse(secret(env, "ALERT_SECOND").as_deref()),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.discord.is_none() && self.webhook.is_none() && self.mail.is_none()
+    }
+
+    /// Sends `n`; whether any channel took it.
+    async fn send(&self, env: &Env, n: &Notice) -> bool {
+        let discord = match &self.discord {
+            Some(url) => Some(post("discord", url, &alerts::discord_body(n)).await),
+            None => None,
+        };
+        let mut took = discord == Some(true);
+        if !self.second.wants(discord) {
+            return took;
+        }
+        if let Some(url) = &self.webhook {
+            took |= post("the alert webhook", url, &alerts::webhook_body(n)).await;
+        }
+        if let Some((from, to)) = &self.mail {
+            took |= send_mail(env, from, to, n).await;
+        }
+        took
+    }
+}
+
+/// `n` as an e-mail through Cloudflare's `send_email` binding (Email Routing; the address must be
+/// verified there).
+async fn send_mail(env: &Env, from: &str, to: &str, n: &Notice) -> bool {
+    let Ok(mail) = env.send_email("ALERT_MAIL") else {
+        console_error!("watcher: ALERT_MAIL_TO is set but wrangler.toml has no [[send_email]] ALERT_MAIL binding");
+        return false;
+    };
+    let (subject, body) = alerts::mail(n);
+    let message = SendEmailBuilder::builder(from, to, &subject).text(&body).build();
+    match mail.send_with_builder(&message).await {
+        Ok(_) => true,
+        Err(_) => {
+            console_error!("watcher: the alert e-mail was refused; the notice is tried again next run");
+            false
+        }
+    }
+}
+
+/// One run: the rules, the notices, what went out. `Ok(true)` when every due notice went out and
+/// every rule could look.
+async fn run(env: &Env) -> std::result::Result<bool, String> {
+    let db = db(env)?;
+    let down_secs = setting(env, "DOWN_SECS").and_then(|v| v.parse().ok());
+    let out = watcher::run_once(&db, now(), down_secs)
+        .await
+        .map_err(|e| format!("run: {e}"))?;
+    for p in &out.problems {
+        console_error!("watcher: {p}");
+    }
+    let channels = Channels::of(env);
+    if channels.is_empty() && !out.notices.is_empty() {
+        console_error!(
+            "watcher: no alert channel is set (DISCORD_WEBHOOK, ALERT_WEBHOOK, ALERT_MAIL_TO): {} notice(s) wait",
+            out.notices.len()
+        );
+    }
+    let mut sent = Vec::new();
+    if !channels.is_empty() {
+        for n in &out.notices {
+            if channels.send(env, n).await {
+                sent.push(n.clone());
+            }
+        }
+    }
+    console_log!(
+        "watcher: {} opened, {} resolved, {} of {} notice(s) sent, {} held",
+        out.opened.len(),
+        out.resolved.len(),
+        sent.len(),
+        out.notices.len(),
+        out.held
+    );
+    // a notice that went out but is not marked goes out once more next run: told twice beats
+    // not told
+    watcher::mark_sent(&db, &sent, now())
+        .await
+        .map_err(|e| format!("marking what was sent: {e}"))?;
+    Ok(out.healthy(sent.len()))
+}
+
+/// The dead-man switch: healthchecks.io notifies through its own channels when the pings stop
+/// (the cron, the Worker or Turso is gone) or a run reports `/fail` (no channel took a notice, or
+/// a table the rules read is missing).
+async fn ping(env: &Env, ok: bool) {
+    let Some(url) = secret(env, "HEALTHCHECKS_PING") else {
+        return;
+    };
+    let url = if ok {
+        url
+    } else {
+        format!("{}/fail", url.trim_end_matches('/'))
+    };
+    let sent = match Request::new(&url, Method::Get) {
+        Ok(req) => Fetch::Request(req).send().await.map(|_| ()),
+        Err(e) => Err(e),
+    };
+    if sent.is_err() {
+        console_error!("watcher: the healthchecks.io ping did not go out");
+    }
 }
 
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     console_error_panic_hook::set_once();
-    let Ok(db) = db(&env) else { return };
-    let down_secs = var(&env, "DOWN_SECS").and_then(|v| v.parse().ok());
-    let Ok(out) = watcher::run_once(&db, now(), down_secs).await else {
-        return;
+    let ok = match run(&env).await {
+        Ok(all_sent) => all_sent,
+        Err(e) => {
+            console_error!("watcher: {e}");
+            false
+        }
     };
-    let webhook = var(&env, "DISCORD_WEBHOOK");
-    let mut delivered = Vec::new();
-    if let Some(url) = &webhook {
-        for (id, page) in &out.opened {
-            if post_json(url, &watcher::discord_body(page, false))
-                .await
-                .is_ok()
-            {
-                delivered.push(*id);
-            }
-        }
-        for (id, key) in &out.resolved {
-            let body = serde_json::json!({"content": format!("✅ cleared: {key}"), "username": "azlin watcher"});
-            if post_json(url, &body).await.is_ok() {
-                delivered.push(*id);
-            }
-        }
-    }
-    let _ = watcher::mark_delivered(&db, &delivered).await;
-    // the dead-man's switch: healthchecks.io pages through the same Discord channel when this stops
-    if let Some(ping) = var(&env, "HEALTHCHECKS_PING") {
-        if let Ok(req) = Request::new(&ping, Method::Get) {
-            let _ = Fetch::Request(req).send().await;
-        }
-    }
+    ping(&env, ok).await;
 }
 
 #[event(fetch)]
@@ -112,8 +243,8 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if path != "/status.json" && path != "/" {
         return Response::error("not found", 404);
     }
-    let db = db(&env)?;
-    let down_secs = var(&env, "DOWN_SECS")
+    let db = db(&env).map_err(worker::Error::RustError)?;
+    let down_secs = setting(&env, "DOWN_SECS")
         .and_then(|v| v.parse().ok())
         .unwrap_or(azlin_proto::paging::HEARTBEAT_DOWN_SECS);
     let health = watcher::health(&db, now())

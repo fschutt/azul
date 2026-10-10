@@ -456,7 +456,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .await;
             suite
                 .run(
-                    "the daily report lists the node, the watcher sends no page",
+                    "the daily report lists the node, the watcher sends no critical page",
                     || async {
                         let ops = ops.as_ref().map_err(|e| e.to_string())?;
                         let report = super::super::ops::report_text(
@@ -466,12 +466,16 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             report.contains("NODES DOWN NOW") && report.contains(&victim),
                             "report does not list the node".into(),
                         )?;
+                        // one node down: the block serves; the node's own warning comes only
+                        // after ten minutes of silence (alerts::NODE_DOWN_SECS)
                         let w = ops.watch_once(true).await.map_err(|e| e.to_string())?;
-                        expect(
-                            w.opened.is_empty() && w.open.is_empty(),
-                            format!("pages: {:?} {:?}", w.opened, w.open),
-                        )?;
-                        Ok("listed in the report; no page".into())
+                        let critical = w
+                            .opened
+                            .iter()
+                            .chain(&w.open)
+                            .any(|a| a.severity() == azlin_proto::alerts::Severity::Critical);
+                        expect(!critical, format!("pages: {:?} {:?}", w.opened, w.open))?;
+                        Ok("listed in the report; no critical page".into())
                     },
                 )
                 .await;

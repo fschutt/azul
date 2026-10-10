@@ -779,6 +779,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut queue = EventQueue::default();
     let mut failing_since: Option<i64> = None;
     let mut token_column_warned = false;
+    let mut conditions_column_warned = false;
     let mut last_role = "";
     loop {
         tokio::time::sleep(interval).await;
@@ -900,6 +901,15 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                     }
                 }
             }
+            // what the node knows about itself, for the watcher's alerts; a database without the
+            // column keeps the heartbeat above whole
+            let set = conditions_stmt(node.node_id as i64, &node_conditions(&node));
+            if let Err(e) = client.execute_many(&[set]).await {
+                if !conditions_column_warned {
+                    log::warn!(target: "azlin::heartbeat", "node_status.conditions not written: {e} (`azctl schema apply`)");
+                    conditions_column_warned = true;
+                }
+            }
         }
         let budget = 60usize.saturating_sub(events_this_minute.1 as usize);
         let batch = queue.batch(budget);
@@ -931,6 +941,30 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 }
             }
         }
+    }
+}
+
+/// What the node knows about itself for the watcher's alerts (`node_status.conditions`): its own
+/// statement, so a database without the column keeps the heartbeat whole.
+pub fn conditions_stmt(node_id: i64, c: &azlin_proto::alerts::NodeConditions) -> Stmt {
+    Stmt::new(
+        "update node_status set conditions = ?1 where node_id = ?2",
+        args![c.to_json(), node_id],
+    )
+}
+
+/// What `node` knows about itself now: its resolver, init's firewall and clock, the age of its
+/// copy of the control tables (the test fault that ages the copy counts too).
+fn node_conditions(node: &Node) -> azlin_proto::alerts::NodeConditions {
+    let (firewall_failed_since, time_sync_failed_since) = super::netops::init_conditions();
+    let fetched = node.control.get().snap.fetched_at;
+    let extra = node.control.extra_age.load(Ordering::Relaxed);
+    azlin_proto::alerts::NodeConditions {
+        dns_stale_since: node.dns.oldest_stale_since(),
+        dns_fallback_since: node.dns.fallback_since(),
+        firewall_failed_since,
+        time_sync_failed_since,
+        control_at: (fetched > 0).then(|| fetched.saturating_sub(extra)),
     }
 }
 
@@ -1098,6 +1132,30 @@ fn iroh_id(node: &Node) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_conditions_go_into_a_column_the_control_schema_has() {
+        let c = azlin_proto::alerts::NodeConditions {
+            dns_stale_since: Some(5),
+            ..Default::default()
+        };
+        let s = conditions_stmt(7, &c);
+        assert_eq!(
+            s.sql,
+            "update node_status set conditions = ?1 where node_id = ?2"
+        );
+        assert_eq!(
+            s.args,
+            args![r#"{"dns_stale_since":5}"#, 7i64],
+            "the JSON, then the node"
+        );
+        let cols = azlin_proto::hrana::schema_columns(include_str!(
+            "../../../../schema/control.sql"
+        ));
+        assert!(cols
+            .iter()
+            .any(|(t, c, _)| t == "node_status" && c == "conditions"));
+    }
 
     fn ev(kind: &str, msg: &str) -> crate::util::logging::Event {
         crate::util::logging::Event {

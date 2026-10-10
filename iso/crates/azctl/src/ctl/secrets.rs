@@ -191,7 +191,7 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
         std::fs::write(&rec, format!("{existing}{pubkey}\n"))?;
     }
     if !repo.join("README.md").exists() {
-        std::fs::write(repo.join("README.md"), "# azlin secrets\n\nage-encrypted YAML per environment (`trial/`, `live/`), edited with `azctl secrets edit`.\nRecipients: `.age-recipients`. Files: hetzner.yaml, cloudflare.yaml, token-server.yaml, discord.yaml, release.yaml.\n")?;
+        std::fs::write(repo.join("README.md"), "# azlin secrets\n\nage-encrypted YAML per environment (`trial/`, `live/`), edited with `azctl secrets edit`.\nRecipients: `.age-recipients`. Files: hetzner.yaml, cloudflare.yaml, token-server.yaml, watcher.yaml, discord.yaml, release.yaml.\n")?;
     }
     for (sub, name, template) in TEMPLATES {
         let p = repo.join(sub).join(format!("{name}.age"));
@@ -205,11 +205,12 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
 }
 
 /// The files `secrets init` makes for an environment, empty: `(environment, file, YAML)`.
-pub const TEMPLATES: [(&str, &str, &str); 5] = [
+pub const TEMPLATES: [(&str, &str, &str); 6] = [
     ("trial", "hetzner.yaml", "robot_user: \"\"\nrobot_password: \"\"\ncloud_token: \"\"\ndns_token: \"\"\nfailover_zone_id: \"\"   # D36: the failover domain's zone at Hetzner DNS\n"),
     ("trial", "cloudflare.yaml", "token: \"\"\naccount_id: \"\"\nzone_id: \"\"\n"),
     ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\nwebhook_secret: \"\"   # the payment provider's endpoint secret (x-provider-signature)\ncash_key: \"\"   # cash by post: the activation codes' MAC key (CONTRACT cash v1)\ncash_mail_to: ''   # cash by post: the operator's postal address, JSON in single quotes: {\"name\": .., \"lines\": [..]}, no hash sign\nturso_api_token: \"\"   # node tokens: a Turso Platform API token (the group, db:mint-token)\nturso_org: \"\"\nturso_database: \"\"\n"),
     ("trial", "discord.yaml", "webhook: \"\"\n"),
+    ("trial", "watcher.yaml", "control_url: \"\"\ncontrol_token: \"\"   # azctl jwt --rw --expires 90d\ndiscord_webhook: \"\"\nalert_webhook: \"\"   # the second channel: a plain JSON webhook (ntfy, a Matrix hook, a mail relay)\nalert_second: \"fallback\"   # fallback: the second channels only when Discord did not take a notice; always\nalert_mail_from: \"\"\nalert_mail_to: \"\"   # e-mail through Cloudflare's send_email binding ALERT_MAIL (wrangler.toml)\nhealthchecks_ping: \"\"   # the dead-man switch; give healthchecks.io an e-mail integration too\n"),
     ("trial", "release.yaml", "r2_access_key: \"\"\nr2_secret_key: \"\"\nr2_endpoint: \"\"\nsigning_key: \"\"   # the CI key's copy for `release sign --offline` (D60)\n"),
 ];
 
@@ -467,6 +468,48 @@ pub const TOKEN_SERVER_SECRETS: &[(&str, &str)] = &[
     ("turso_database", "TURSO_DATABASE"),
 ];
 
+/// The watcher Worker's secrets: `(key in <env>/watcher.yaml, Worker secret)`. Every one is a
+/// secret, the addresses too: a webhook URL or a ping URL is a capability.
+pub const WATCHER_SECRETS: &[(&str, &str)] = &[
+    ("control_url", "CONTROL_URL"),
+    ("control_token", "CONTROL_TOKEN"),
+    ("discord_webhook", "DISCORD_WEBHOOK"),
+    ("alert_webhook", "ALERT_WEBHOOK"),
+    ("alert_second", "ALERT_SECOND"),
+    ("alert_mail_from", "ALERT_MAIL_FROM"),
+    ("alert_mail_to", "ALERT_MAIL_TO"),
+    ("healthchecks_ping", "HEALTHCHECKS_PING"),
+];
+
+/// What `secrets push <name>` installs: the secrets repo file, its keys and their Worker secrets,
+/// and the Worker's folder under `iso/azworker/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PushTarget {
+    /// The secrets repo file without `.yaml`, under `<env>/`.
+    pub file: &'static str,
+    /// Each key of the file and the Worker secret it becomes.
+    pub secrets: &'static [(&'static str, &'static str)],
+    /// The Worker's folder under `iso/azworker/`, where `wrangler secret put` runs.
+    pub worker: &'static str,
+}
+
+/// The push target `name` (`token-server`, `watcher`).
+pub fn push_target(name: &str) -> Option<PushTarget> {
+    match name.trim() {
+        "token-server" => Some(PushTarget {
+            file: "token-server",
+            secrets: TOKEN_SERVER_SECRETS,
+            worker: "token",
+        }),
+        "watcher" => Some(PushTarget {
+            file: super::alerts::WATCHER_FILE,
+            secrets: WATCHER_SECRETS,
+            worker: "watcher",
+        }),
+        _ => None,
+    }
+}
+
 /// Turso's Platform API for node tokens (§4.9): `<env>/token-server.turso_api_token`,
 /// `turso_org` and `turso_database`, all three or none.
 pub fn turso_platform_from(
@@ -494,16 +537,39 @@ pub fn turso_platform(cfg: &CtlConfig, env: &str) -> Option<azlin_token::upkeep:
 }
 
 pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::Result<()> {
+    let target = push_target("token-server")
+        .ok_or_else(|| anyhow::anyhow!("no push target token-server"))?;
+    push(cfg, env, target, dry_run)
+}
+
+/// `azctl secrets push <target> --env <env>`: each secret of `target` from `<env>/<file>.yaml`
+/// through `wrangler secret put`, the value on stdin. The watcher's Discord webhook may still sit
+/// in the older `<env>/discord.yaml` (`webhook`).
+pub fn push(cfg: &CtlConfig, env: &str, target: PushTarget, dry_run: bool) -> anyhow::Result<()> {
     let repo = repo(cfg, true)?;
-    let plain = String::from_utf8_lossy(&decrypt(&std::fs::read(file_path(
-        &repo,
-        &format!("{env}/token-server.yaml"),
-    ))?)?)
-    .to_string();
-    let workers = token_worker_dir(&super::build::iso_dir()?);
-    for &(key, var) in TOKEN_SERVER_SECRETS {
-        let Some(v) = yaml_get(&plain, key).filter(|v| !v.is_empty()) else {
-            say!("{var}: not set in {env}/token-server.yaml (skipped)");
+    let read = |file: &str| -> anyhow::Result<String> {
+        let data = std::fs::read(file_path(&repo, &format!("{env}/{file}.yaml")))
+            .map_err(|e| anyhow::anyhow!("{env}/{file}.yaml.age: {e}"))?;
+        Ok(String::from_utf8_lossy(&decrypt(&data)?).to_string())
+    };
+    let plain = read(target.file)?;
+    let older_discord = if target.file == super::alerts::WATCHER_FILE {
+        read("discord")
+            .ok()
+            .and_then(|d| yaml_get(&d, "webhook"))
+            .filter(|v| !v.is_empty())
+    } else {
+        None
+    };
+    let workers = worker_dir(&super::build::iso_dir()?, target.worker);
+    for &(key, var) in target.secrets {
+        let value = yaml_get(&plain, key).filter(|v| !v.is_empty()).or_else(|| {
+            (var == "DISCORD_WEBHOOK")
+                .then(|| older_discord.clone())
+                .flatten()
+        });
+        let Some(v) = value else {
+            say!("{var}: not set in {env}/{}.yaml (skipped)", target.file);
             continue;
         };
         if dry_run {
@@ -530,10 +596,15 @@ pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::R
     Ok(())
 }
 
-/// The token server Worker's folder under `iso/`: `wrangler secret put` runs there, next to its
-/// `wrangler.toml`.
+/// A Worker's folder under `iso/` (`token`, `watcher`): `wrangler secret put` runs there, next
+/// to its `wrangler.toml`.
+fn worker_dir(iso: &Path, worker: &str) -> PathBuf {
+    iso.join("azworker").join(worker)
+}
+
+#[cfg(test)]
 fn token_worker_dir(iso: &Path) -> PathBuf {
-    iso.join("azworker").join("token")
+    worker_dir(iso, "token")
 }
 
 /// `secrets list`: the files of the secrets repo and when each last changed (its git history).
@@ -1578,6 +1649,57 @@ mod tests {
                 assert_eq!(vars, top, "{worker}: the vars of [env.{name}]");
             }
         }
+    }
+
+    #[test]
+    fn the_watcher_secrets_come_from_watcher_yaml_and_no_worker_has_a_secret_among_its_vars() {
+        let vars: Vec<&str> = WATCHER_SECRETS.iter().map(|(_, v)| *v).collect();
+        for v in [
+            "CONTROL_URL",
+            "CONTROL_TOKEN",
+            "DISCORD_WEBHOOK",
+            "ALERT_WEBHOOK",
+            "ALERT_SECOND",
+            "ALERT_MAIL_FROM",
+            "ALERT_MAIL_TO",
+            "HEALTHCHECKS_PING",
+        ] {
+            assert!(vars.contains(&v), "{v}: {vars:?}");
+        }
+        let template = TEMPLATES
+            .iter()
+            .find(|(_, f, _)| *f == "watcher.yaml")
+            .map(|(_, _, t)| *t)
+            .unwrap_or_default();
+        for (key, _) in WATCHER_SECRETS {
+            assert!(
+                template.contains(&format!("{key}:")),
+                "watcher.yaml names {key}: {template}"
+            );
+        }
+        // the Workers runtime hands vars and secrets over alike: a secret in [vars] would be
+        // plain text in wrangler.toml and the dashboard
+        for (worker, secrets) in [("watcher", WATCHER_SECRETS), ("token", TOKEN_SERVER_SECRETS)] {
+            let (top, envs) = worker_vars(worker);
+            for set in std::iter::once(&top).chain(envs.iter().map(|(_, v)| v)) {
+                for (_, var) in secrets {
+                    assert!(!set.contains(*var), "{worker}: {var} is a [vars] entry");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn secrets_push_knows_both_workers_and_pushes_from_their_folders() {
+        let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        for (name, worker, file) in [("token-server", "token", "token-server"), ("watcher", "watcher", "watcher")] {
+            let t = push_target(name).expect(name);
+            assert_eq!((t.worker, t.file), (worker, file));
+            let dir = iso.join("azworker").join(t.worker);
+            assert!(dir.join("wrangler.toml").is_file(), "{}", dir.display());
+        }
+        assert_eq!(push_target("token-server").map(|t| t.secrets), Some(TOKEN_SERVER_SECRETS));
+        assert!(push_target("meet").is_none());
     }
 
     #[test]

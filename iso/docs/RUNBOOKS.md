@@ -9,7 +9,8 @@ the API calls instead of making them. The full argument list of every command is
 
 ```sh
 azctl status                  # blocks, nodes, health, repair, capacity, releases, open pages
-azctl report [--discord]      # the daily report: uptime, errors by kind, repairs, worsening disks, capacity date, signups, reports, expiries, pending releases
+azctl alerts list             # the watcher's open alerts with what to do, the mutes, the week's resolved ones
+azctl report [--discord]      # the daily report: uptime, errors by kind, repairs, worsening disks, capacity date, signups, reports, expiries, pending releases; --discord only says it is ready
 azctl logs --since 24h [--level warn] [--node n2] [--raw]
 azctl disks                   # SMART, worst first
 azctl repair b1               # progress and ETA per node
@@ -17,8 +18,36 @@ azctl capacity                # fill against the 40 / 50 / 85 % thresholds and t
 azctl trace n2-1234           # one request id in the node's events and live ring
 ```
 
-The watcher Worker pages to Discord only when a block has lost redundancy *and* a second problem appears,
-or a block cannot serve (D29). `azctl watch --dry-run` runs the same rules from your laptop.
+## Alerts
+
+The watcher Worker evaluates the alert rules every 5 minutes (`azctl alerts rules` lists them) and
+sends a short notice to Discord and to a second channel: `Azlin warning: node 3 (block 1) stopped
+reporting. Open AzCtl.` A notice names only the node or block id and the problem; everything else
+is in AzCtl's Alerts page (`azctl alerts list`), read with your own credentials. A block that
+cannot serve, or has lost redundancy and a second problem appeared, is critical; one node down is
+a warning after 10 minutes.
+
+```sh
+azctl secrets set live/watcher.discord_webhook ...   # the first channel
+azctl secrets set live/watcher.alert_webhook ...     # the second: a plain JSON webhook (ntfy, a Matrix hook, a mail relay)
+azctl secrets set live/watcher.alert_second always   # every notice on both (default fallback: the second only when Discord did not take it)
+azctl secrets set live/watcher.healthchecks_ping ... # the dead-man switch
+azctl secrets set live/watcher.control_token ...     # azctl jwt --env live --rw --expires 90d
+azctl secrets push watcher --env live                # installs them as Worker secrets (never [vars])
+azctl alerts test                                    # the Worker sends a test notice on its next run
+azctl alerts mute node-down --for 2h --node 7        # maintenance: the page opens, nobody is told
+azctl alerts unmute node-down --node 7
+azctl watch --dry-run                                # the same rules from your laptop, nothing sent
+```
+
+E-mail as the second channel: Cloudflare Email Routing on the zone, the address verified there, a
+`[[env.live.send_email]]` binding `ALERT_MAIL` in `azworker/watcher/wrangler.toml`, and
+`watcher.alert_mail_from` / `watcher.alert_mail_to`. Give healthchecks.io an e-mail integration
+too: it notifies when the pings stop (the cron, the Worker or Turso is gone) or a run pinged
+`/fail` (no channel took a due notice, or a table or column the rules read is missing), and a
+Discord outage must not silence both. Run `azctl schema apply` before deploying a watcher that
+knows new columns; until then its runs ping `/fail`, and `azctl --env <env> watch --dry-run`
+prints which table or column is missing.
 
 ## Secrets (D26)
 
@@ -27,14 +56,15 @@ azctl secrets init                             # age identity in the keychain + 
 azctl secrets set trial/hetzner.robot_user ... # Robot: robot_user, robot_password; Cloud: cloud_token
 azctl secrets set trial/cloudflare.token ...   # DNS and load balancer; zone_id
 azctl secrets set trial/release.r2_endpoint ...        # optional R2 mirror: r2_endpoint, r2_access_key, r2_secret_key
-azctl secrets set trial/discord.webhook ...    # paging
-azctl secrets set trial/healthchecks.ping ...  # the dead-man's switch
+azctl secrets set trial/watcher.discord_webhook ...  # alerts (see Alerts above)
+azctl secrets set trial/watcher.healthchecks_ping ...  # the dead-man's switch
 azctl secrets set trial/token-server.webhook_secret ...  # the payment provider's endpoint secret: the
                                                # token server refuses (401) every webhook without it
 azctl secrets set trial/token-server.turso_api_token ...  # node tokens: a Turso Platform API token
                                                # (the trial group, db:mint-token); turso_org, turso_database
 azctl secrets list | get <name> | edit <file> | rotate <name> | add-recipient <age-pubkey>
 azctl secrets push token-server --env trial    # installs the Worker's secrets with wrangler
+azctl secrets push watcher --env trial         # the watcher Worker's (watcher.yaml)
 ```
 
 **The token Worker in production (RCONTROL17).**
@@ -45,16 +75,18 @@ azctl secrets push token-server --env trial    # installs the Worker's secrets w
   checkout. Keep Workers Logs / Logpush off for the token Worker (D37: stored request logs would
   join a checkout's poll and the first refresh by IP and time); `wrangler tail --env live`
   shows them live. Failures of the periodic work also become error events of node 0, which the
-  watcher pages on (`token-server:errors`).
+  watcher alerts on (`token-server-errors`); the tick's own row in `service_status` lets it alert
+  when the upkeep stops (`token-server-stalled`) and before the server's Turso token ends.
 - **Seal targets:** the token server and `azctl` seal secrets only to block and node rows a
   master signed, or to the keychain's block key (RC1, RC2). "nothing sealed for block(s) [..]: no
   master signed their rows" in the log or a page means a `blocks` / `nodes` row was changed in
   Turso, or not signed yet: `azctl secrets status`, then `azctl secrets anchor --all` (signs the
   rows a held generation signed); never sign a row you did not write.
-- **The watcher's control pages** (RC7): `cert:<block>:expiring` (14 days left: `azctl cert
-  renew`), `secrets:<block>:ending` (the next epoch has no sealed secret: `azctl block
-  secret-rotate <block>`), `token:<node>:ending` (5 days left: `azctl node token renew`),
-  `token-server:errors` (`wrangler tail`).
+- **The watcher's control-plane alerts** (RC7): `cert-expiring:b<id>` (14 days left: `azctl cert
+  renew`), `secrets-ending:b<id>` (the next epoch has no sealed secret: `azctl block
+  secret-rotate <block>`), `node-token-ending:n<id>` (5 days left: `azctl node token renew`),
+  `token-server-errors` (`wrangler tail`), `watcher-token-ending` and
+  `token-server-token-ending` (14 days left: a new `azctl jwt`, then `secrets push`).
 
 ## Signed rows (AZLINSEC17): the order of an upgrade
 
@@ -435,4 +467,5 @@ azctl voucher issue --tier 1TB --months 12 --count 10 --pdf vouchers.pdf
 | Cloudflare down (D36) | names stop resolving once caches expire; clients use their cached node IPs; the watcher stops (healthchecks.io pages); the token server Worker is down, credentials last 6-12 h | nothing immediate; `azctl token` natively on a VM if it lasts longer |
 | Hetzner suspends the account | buckets unavailable until access returns; B2 standby keeps metadata | the geo-redundancy add-on (D56) is the answer, not a runbook |
 | A release is wrong | `azctl rollout halt`; `azctl rollback v1` | then fix forward with a higher version |
-| A page in Discord | a block has lost redundancy and a second problem appeared, or cannot serve | `azctl status b1`, `azctl repair b1`, then the dead-server runbook |
+| An alert in Discord or the second channel | the notice names the node or block id and the problem | AzCtl's Alerts page or `azctl alerts list`: what to do is next to each; a block that cannot serve: `azctl status b1`, `azctl repair b1`, then the dead-server runbook |
+| No alert for a while, healthchecks.io says the watcher is down | the cron, the Worker, its Turso token or Turso is gone, or no channel takes notices | `npx wrangler tail --env live` in `iso/azworker/watcher`; `azctl watch --dry-run` shows what it would send |

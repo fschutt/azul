@@ -18,6 +18,7 @@ use super::firewall::{self, Firewall, Kernel};
 
 /// The extras' status for s3d (`{"firewall": {...}, "vswitch": {...}}`), defined with its reader.
 pub use crate::s3d::netops::STATUS_FILE;
+use crate::s3d::netops::TIME_KEY;
 
 /// The extras of this boot.
 pub struct NetExtras {
@@ -155,6 +156,7 @@ impl NetExtras {
         json!({
             "firewall": self.firewall.status_json(),
             "vswitch": self.vlan.status_json(),
+            TIME_KEY: super::sntp::time_status(super::sntp::failing_since()),
         })
     }
 

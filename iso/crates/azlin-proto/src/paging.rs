@@ -1,4 +1,4 @@
-//! The paging rules of §7.8 (D29, D55), shared by the watcher Worker and `ctl`.
+//! The block paging rules, shared by the watcher Worker and `ctl`.
 //!
 //! The system tolerates one failure per block on its own; only a *second* risk pages anyone:
 //! - a block with one failure: no page (it heals itself or waits for the daily report);
@@ -9,10 +9,14 @@
 //! - a block that can't serve (`failures > m`): a page.
 //!
 //! Each page has a stable key, so the watcher sends it once and clears it when the condition ends.
+//! A page is one of the block classes of [`crate::alerts`], and its message that table's text.
 
 use serde::{Deserialize, Serialize};
 
-/// A heartbeat older than this means the node is down (§7.9: the watcher may reset after 15 min).
+pub use crate::alerts::Severity;
+use crate::alerts::{Alert, Class};
+
+/// A heartbeat older than this means the node is down (an opt-in reset waits 15 min, not this).
 pub const HEARTBEAT_DOWN_SECS: i64 = 120;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -55,19 +59,26 @@ pub struct BlockHealth {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Page {
-    /// Stable identity of the condition (`block:b1:down`, `block:b1:second-fault`).
+    /// Stable identity of the condition, the alert's key (`block-down:b1`).
     pub key: String,
+    /// The block's name, for the status page and the daily report (never in the message).
     pub block: String,
     pub severity: Severity,
+    /// The notice of the alerts' text table: the block id and the class in plain words.
     pub message: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum Severity {
-    /// Something to look at this week (daily report, highlighted).
-    Warning,
-    /// The only kind that pages (Discord).
-    Page,
+impl Page {
+    /// The page of block alert `class` of `block`.
+    pub fn of(class: Class, block: &BlockHealth) -> Page {
+        let alert = Alert::of_block(class, block.block_id);
+        Page {
+            key: alert.key(),
+            block: block.name.clone(),
+            severity: alert.severity(),
+            message: alert.text(),
+        }
+    }
 }
 
 /// What a block's state means right now.
@@ -105,38 +116,8 @@ pub fn assess_with(block: &BlockHealth, down_secs: i64) -> BlockVerdict {
         .sum();
     let secondary_problems = (if repairing { smart_on_peers } else { 0 })
         + failed_disks.saturating_sub(failures.min(failed_disks));
-    let m = block.m.max(1);
-    let can_serve = failures <= m;
-    let lost_margin = failures >= m;
-    let page = if !can_serve {
-        Some(Page {
-            key: format!("block:{}:down", block.name),
-            block: block.name.clone(),
-            severity: Severity::Page,
-            message: format!(
-                "Block {} can't serve: {} of {} nodes down ({})",
-                block.name,
-                down.len(),
-                block.nodes.len(),
-                down.iter()
-                    .map(|n| n.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        })
-    } else if failures >= 2 || (lost_margin && secondary_problems > 0) {
-        Some(Page {
-            key: format!("block:{}:second-fault", block.name),
-            block: block.name.clone(),
-            severity: Severity::Page,
-            message: format!(
-                "Block {} has lost redundancy and a second problem appeared: {} failure(s), {} secondary problem(s)",
-                block.name, failures, secondary_problems
-            ),
-        })
-    } else {
-        None
-    };
+    let can_serve = failures <= block.m.max(1);
+    let page = block_class(failures, secondary_problems, block.m).map(|c| Page::of(c, block));
     BlockVerdict {
         block: block.name.clone(),
         failures,
@@ -147,28 +128,28 @@ pub fn assess_with(block: &BlockHealth, down_secs: i64) -> BlockVerdict {
     }
 }
 
+/// The block class `failures` and `secondary_problems` call for in a block of parity `m`:
+/// none for a single failure, [`Class::BlockDown`] once more nodes failed than the parity covers,
+/// [`Class::BlockSecondFault`] once the margin is lost and a second problem appeared.
+pub fn block_class(failures: u32, secondary_problems: u32, m: u32) -> Option<Class> {
+    let m = m.max(1);
+    if failures > m {
+        Some(Class::BlockDown)
+    } else if failures >= 2 || (failures >= m && secondary_problems > 0) {
+        Some(Class::BlockSecondFault)
+    } else {
+        None
+    }
+}
+
 /// A block whose nodes serve an expired TLS certificate: clients refuse every handshake with them,
-/// so it pages whatever else the block does (`block:<b>:cert-expired`).
+/// so it pages whatever else the block does (`cert-expired:b<id>`).
 pub fn cert_page(block: &BlockHealth) -> Option<Page> {
-    let expired: Vec<&str> = block
+    block
         .nodes
         .iter()
-        .filter(|n| n.cert_expired)
-        .map(|n| n.name.as_str())
-        .collect();
-    if expired.is_empty() {
-        return None;
-    }
-    Some(Page {
-        key: format!("block:{}:cert-expired", block.name),
-        block: block.name.clone(),
-        severity: Severity::Page,
-        message: format!(
-            "Block {}: {} serve an expired TLS certificate and clients refuse it: `azctl cert renew` (and `cert renew --failover`)",
-            block.name,
-            expired.join(", ")
-        ),
-    })
+        .any(|n| n.cert_expired)
+        .then(|| Page::of(Class::CertExpired, block))
 }
 
 /// Pages for every block, in block order.
@@ -225,16 +206,21 @@ mod tests {
         let two = assess(&block(2, 1, &[true, true, false]));
         assert_eq!(
             two.page.as_ref().map(|p| p.key.as_str()),
-            Some("block:b1:down")
+            Some("block-down:b1")
         );
         assert!(!two.can_serve);
+        assert_eq!(
+            two.page.as_ref().map(|p| p.message.as_str()),
+            Some("Azlin critical: block 1 cannot serve. Open AzCtl."),
+            "no node names"
+        );
         // one node down plus SMART pending sectors on a peer during repair: a page
         let mut b = block(2, 1, &[true, false, false]);
         b.nodes[1].missing_pieces = 10;
         b.nodes[2].smart_warning_disks = 1;
         assert_eq!(
             assess(&b).page.as_ref().map(|p| p.key.as_str()),
-            Some("block:b1:second-fault")
+            Some("block-second-fault:b1")
         );
         assert_eq!(pages(&[b]).len(), 1, "exactly one page");
     }
@@ -246,13 +232,14 @@ mod tests {
         b.nodes[1].cert_expired = true;
         let p = pages(&[b.clone()]);
         assert_eq!(p.len(), 1, "{p:?}");
-        assert_eq!(p[0].key, "block:b1:cert-expired");
-        assert_eq!(p[0].severity, Severity::Page);
-        assert!(
-            p[0].message.contains("n2") && p[0].message.contains("cert renew"),
-            "{}",
-            p[0].message
+        assert_eq!(p[0].key, "cert-expired:b1");
+        assert_eq!(p[0].severity, Severity::Critical);
+        // the notice names the block's id and nothing of the node (AzCtl shows which one)
+        assert_eq!(
+            p[0].message,
+            "Azlin critical: block 1's TLS certificate has expired and clients refuse it. Open AzCtl."
         );
+        assert!(!p[0].message.contains("n2"), "{}", p[0].message);
         // the block down as well: both pages, each its own key
         b.nodes[0] = node(1, true);
         b.nodes[2] = node(3, true);
@@ -260,8 +247,8 @@ mod tests {
         assert_eq!(
             keys,
             vec![
-                "block:b1:down".to_string(),
-                "block:b1:cert-expired".to_string()
+                "block-down:b1".to_string(),
+                "cert-expired:b1".to_string()
             ]
         );
     }
@@ -280,14 +267,14 @@ mod tests {
         let two = assess(&block(4, 2, &[true, true, false, false, false, false]));
         assert_eq!(
             two.page.as_ref().map(|p| p.key.as_str()),
-            Some("block:b1:second-fault")
+            Some("block-second-fault:b1")
         );
         assert!(two.can_serve);
         let three = assess(&block(4, 2, &[true, true, true, false, false, false]));
         assert!(!three.can_serve);
         assert_eq!(
             three.page.as_ref().map(|p| p.key.as_str()),
-            Some("block:b1:down")
+            Some("block-down:b1")
         );
     }
 }

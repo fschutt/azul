@@ -41,7 +41,8 @@ Commands:
   payments     Chargebacks, SEPA returns and refunds (§18.10): accept a loss, stop a mandate; never a drive
   authority    Requests from police, prosecutors and courts (§18.10): record, see what we hold, respond
   trace        Find a request id (`<node>-<seq>`) in the node's events and live ring
-  watch        The watcher, natively: evaluate the paging rules once (or every --interval seconds)
+  watch        The watcher, natively: evaluate the alert rules once (or every --interval seconds) and send the due notices through this machine's channels
+  alerts       The watcher's alerts: the open ones with what to do, a test alert, mutes, the rule table
   secrets      The secrets repo (D26): age-encrypted YAML per environment, your identity in the keychain
   hetzner      Hetzner's view next to ours
   lb           The Cloudflare load balancer and DNS (`lb sync` makes Cloudflare match Turso)
@@ -2028,7 +2029,7 @@ Options:
 
 ### `azctl watch`
 
-The watcher, natively: evaluate the paging rules once (or every --interval seconds)
+The watcher, natively: evaluate the alert rules once (or every --interval seconds) and send the due notices through this machine's channels
 
 ```
 azctl watch [OPTIONS]
@@ -2040,6 +2041,111 @@ Options:
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
   -h, --help                 Print help
+```
+
+### `azctl alerts`
+
+The watcher's alerts: the open ones with what to do, a test alert, mutes, the rule table
+
+```
+azctl alerts [OPTIONS] <COMMAND>
+
+Commands:
+  list    The open alerts with what to do, the mutes, and the resolved ones of the last days
+  test    A test alert: the watcher sends it on its next run through every channel it has
+  mute    Mute a class: its pages open and show in AzCtl, nobody is told until the mute ends
+  unmute  Lift a mute; an open page of the class is told on the watcher's next run
+  rules   Every alert class: its severity, when it opens, its notice and what to do
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl alerts list`
+
+The open alerts with what to do, the mutes, and the resolved ones of the last days
+
+```
+azctl alerts list [OPTIONS]
+
+Options:
+      --days <DAYS>  [default: 7]
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help         Print help
+```
+
+#### `azctl alerts test`
+
+A test alert: the watcher sends it on its next run through every channel it has
+
+```
+azctl alerts test [OPTIONS]
+
+Options:
+      --direct     Also send it now from this machine, through the channels it knows
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl alerts mute`
+
+Mute a class: its pages open and show in AzCtl, nobody is told until the mute ends
+
+```
+azctl alerts mute [OPTIONS] <CLASS>
+
+Arguments:
+  <CLASS>  
+
+Options:
+      --for <DURATION>  How long: 30m, 2h, 1d (at most 30 days) [default: 2h]
+      --node <NODE>     Only this node's pages
+      --block <BLOCK>   Only this block's pages
+      --env <ENV>       Environment: trial | live (dev commands use their own `dev` environment)
+      --json            One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes             Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help            Print help
+```
+
+#### `azctl alerts unmute`
+
+Lift a mute; an open page of the class is told on the watcher's next run
+
+```
+azctl alerts unmute [OPTIONS] <CLASS>
+
+Arguments:
+  <CLASS>  
+
+Options:
+      --node <NODE>    
+      --block <BLOCK>  
+      --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
+      --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes            Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help           Print help
+```
+
+#### `azctl alerts rules`
+
+Every alert class: its severity, when it opens, its notice and what to do
+
+```
+azctl alerts rules [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
 ```
 
 ### `azctl secrets`
@@ -2055,7 +2161,7 @@ Commands:
   get            A value: `trial/cloudflare.token`
   set            
   list           
-  push           Install the token server's secrets into the Worker (`push token-server --env live`)
+  push           Install a Worker's secrets from the secrets repo: `push token-server` or `push watcher`
   rotate         A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2); provider keys rotate at the provider
   anchor         The keychain's token-master generation as the nodes' trust anchor (node.toml `master_keys`, through each node's admin token); they drop their pinned trust (§4.9)
   status         The presence and age of every secret ctl rotates or renews (never a value)
@@ -2148,7 +2254,7 @@ Options:
 
 #### `azctl secrets push`
 
-Install the token server's secrets into the Worker (`push token-server --env live`)
+Install a Worker's secrets from the secrets repo: `push token-server` or `push watcher`
 
 ```
 azctl secrets push [OPTIONS] <WHAT>
