@@ -6,8 +6,13 @@
 //!   name really does not exist any more - forget it" (`azctl dns forget`): the nodes it names drop
 //!   the name's stale answer from their resolver's cache and `dns-cache.json` ([`DnsForget`]);
 //!
+//! - `vswitch_addr:<node id>` = `<IPv4>`: the node's address on the vSwitch (`azctl vswitch set`),
+//!   written once its VLAN is up; a node dials a peer's cluster port there when both have one
+//!   ([`cluster_target`]);
+//!
 //! and the pure rules both sides share: which zones a node calls its own (an NXDOMAIN there keeps
-//! the stale answer, [`own_zones`]).
+//! the stale answer, [`own_zones`]), which addresses its firewall opens the cluster port to
+//! ([`peers_of`]).
 
 use std::collections::BTreeMap;
 
@@ -142,7 +147,8 @@ pub const MAX_PEERS: usize = 256;
 
 /// The addresses the node `me`'s firewall opens the cluster port to (`/run/azlin/firewall/peers.json`):
 /// every other node of the block, its public IPv4 (`ipv4`, else the host of
-/// `cluster_addr` when that is an IPv4 address); sorted, no repeats, at most [`MAX_PEERS`].
+/// `cluster_addr` when that is an IPv4 address) and its vSwitch address; sorted, no repeats, at
+/// most [`MAX_PEERS`].
 pub fn peers_of(snap: &ControlSnapshot, me: i64) -> Vec<String> {
     let mut out: Vec<std::net::Ipv4Addr> = Vec::new();
     for n in snap.nodes.iter().filter(|n| n.id != me) {
@@ -162,6 +168,50 @@ pub fn peers_of(snap: &ControlSnapshot, me: i64) -> Vec<String> {
     out.dedup();
     out.truncate(MAX_PEERS);
     out.iter().map(|ip| ip.to_string()).collect()
+}
+
+/// The `node_config` key prefix of a node's vSwitch address: `vswitch_addr:<node id>`.
+pub const VSWITCH_ADDR_PREFIX: &str = "vswitch_addr:";
+
+/// The `node_config` key of node `id`'s vSwitch address.
+pub fn vswitch_key(id: i64) -> String {
+    format!("{VSWITCH_ADDR_PREFIX}{id}")
+}
+
+/// Node `id`'s vSwitch address from the `node_config` rows (none: no row, an emptied one, or one
+/// that is no private IPv4 address).
+pub fn private_addr(config: &BTreeMap<String, String>, id: i64) -> Option<std::net::Ipv4Addr> {
+    let _ = (config, id);
+    None
+}
+
+/// Where to dial a peer's cluster port: its vSwitch address (with `cluster_addr`'s port) when
+/// both this node (`mine`, only once its VLAN is up) and the peer (`theirs`) have one, else its
+/// `cluster_addr` as before.
+pub fn cluster_target(
+    cluster_addr: &str,
+    mine: Option<std::net::Ipv4Addr>,
+    theirs: Option<std::net::Ipv4Addr>,
+) -> String {
+    let _ = (mine, theirs);
+    cluster_addr.to_string()
+}
+
+/// Every `host:port` a node's cluster port answers at: its `cluster_addr` and, with a vSwitch
+/// address, that one on the same port (the pins take the node's key at both).
+pub fn cluster_addrs(snap: &ControlSnapshot, node: &crate::control::Node) -> Vec<String> {
+    let _ = snap;
+    vec![node.cluster_addr.clone()]
+}
+
+/// The most VLAN ids Robot hands out for a vSwitch: 4000 to 4091.
+pub const HETZNER_VLAN_IDS: std::ops::RangeInclusive<u16> = 4000..=4091;
+
+/// A `[vswitch]` section a node can bring up: a VLAN id 1-4094, a private IPv4 address with a
+/// prefix of 8 to 30 bits, an MTU of 576 to 9000. The address and its prefix.
+pub fn validate_vswitch(v: &crate::node_toml::Vswitch) -> Result<(std::net::Ipv4Addr, u8), String> {
+    let _ = v;
+    Err("not built".into())
 }
 
 /// The most zones [`own_zones`] names.
@@ -323,6 +373,68 @@ mod tests {
             vec!["203.0.113.2".to_string(), "203.0.113.3".to_string()],
             "not itself, sorted, no name"
         );
+    }
+
+    #[test]
+    fn the_cluster_port_is_dialed_on_the_vswitch_when_both_nodes_have_an_address_there() {
+        let mut cfg = config(&[
+            ("vswitch_addr:1", "10.42.0.11"),
+            ("vswitch_addr:2", "10.42.0.12"),
+            ("vswitch_addr:3", ""),
+            ("vswitch_addr:4", "203.0.113.4"),
+            ("vswitch_addr:5", "not an address"),
+        ]);
+        let ip = |s: &str| s.parse::<std::net::Ipv4Addr>().unwrap();
+        assert_eq!(private_addr(&cfg, 1), Some(ip("10.42.0.11")));
+        assert_eq!(private_addr(&cfg, 3), None, "an emptied row: off");
+        assert_eq!(private_addr(&cfg, 4), None, "a public address is no vSwitch address");
+        assert_eq!(private_addr(&cfg, 5), None);
+        assert_eq!(private_addr(&cfg, 9), None);
+        assert_eq!(vswitch_key(2), "vswitch_addr:2");
+        let peer = "203.0.113.12:7000";
+        assert_eq!(
+            cluster_target(peer, Some(ip("10.42.0.11")), Some(ip("10.42.0.12"))),
+            "10.42.0.12:7000"
+        );
+        assert_eq!(cluster_target(peer, None, Some(ip("10.42.0.12"))), peer, "this node has none");
+        assert_eq!(cluster_target(peer, Some(ip("10.42.0.11")), None), peer, "the peer has none");
+        assert_eq!(cluster_target("[2001:db8::2]:7001", Some(ip("10.0.0.1")), Some(ip("10.0.0.2"))), "10.0.0.2:7001");
+        assert_eq!(cluster_target("n2.internal", Some(ip("10.0.0.1")), Some(ip("10.0.0.2"))), "10.0.0.2:7000", "no port: the default");
+        // the pins: the node's key at both addresses; the firewall: both addresses of every other node
+        let mut snap = ControlSnapshot::default();
+        let mut a = node(1, "https://n1.s3.azlin.io");
+        a.ipv4 = Some("203.0.113.11".into());
+        let mut b = node(2, "https://n2.s3.azlin.io");
+        b.ipv4 = Some("203.0.113.12".into());
+        snap.nodes = vec![a, b.clone()];
+        cfg.remove("vswitch_addr:4");
+        snap.node_config = cfg;
+        assert_eq!(cluster_addrs(&snap, &b), vec!["203.0.113.2:7000".to_string(), "10.42.0.12:7000".to_string()]);
+        assert_eq!(peers_of(&snap, 1), vec!["10.42.0.12".to_string(), "203.0.113.12".to_string()]);
+    }
+
+    #[test]
+    fn a_vswitch_section_needs_a_vlan_id_a_private_address_with_a_prefix_and_a_sane_mtu() {
+        use crate::node_toml::Vswitch;
+        let v = |vlan_id: u16, address: &str, mtu: u16| Vswitch {
+            vlan_id,
+            address: address.into(),
+            mtu,
+            iface: None,
+        };
+        assert_eq!(
+            validate_vswitch(&v(4000, "10.42.0.11/24", 1400)),
+            Ok(("10.42.0.11".parse().unwrap(), 24))
+        );
+        assert!(validate_vswitch(&v(0, "10.42.0.11/24", 1400)).is_err(), "VLAN 0 is untagged");
+        assert!(validate_vswitch(&v(4095, "10.42.0.11/24", 1400)).is_err());
+        assert!(validate_vswitch(&v(4000, "10.42.0.11", 1400)).is_err(), "a prefix is needed");
+        assert!(validate_vswitch(&v(4000, "203.0.113.5/24", 1400)).is_err(), "not private");
+        assert!(validate_vswitch(&v(4000, "10.42.0.0/24", 1400)).is_err(), "the network itself");
+        assert!(validate_vswitch(&v(4000, "10.42.0.255/24", 1400)).is_err(), "the broadcast address");
+        assert!(validate_vswitch(&v(4000, "10.42.0.11/31", 1400)).is_err());
+        assert!(validate_vswitch(&v(4000, "10.42.0.11/24", 100)).is_err());
+        assert!(validate_vswitch(&v(100, "192.168.7.2/16", 9000)).is_ok(), "not Hetzner's range, still a VLAN");
     }
 
     #[test]

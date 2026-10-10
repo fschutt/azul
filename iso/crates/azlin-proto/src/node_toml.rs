@@ -304,6 +304,13 @@ pub fn set_key(text: &str, key: &str, value: toml::Value) -> Result<String, Stri
     Ok(out)
 }
 
+/// `text` (a node.toml) without its top-level `key`; every other key kept, and the result must
+/// still parse as a [`NodeToml`] (`[vswitch]` removed at runtime).
+pub fn remove_key(text: &str, key: &str) -> Result<String, String> {
+    let _ = key;
+    Ok(text.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,6 +465,16 @@ mod tests {
         assert_eq!(back.vswitch, n.vswitch);
         let v: Vswitch = toml::from_str("vlan_id = 4001\naddress = \"10.42.0.1/24\"\n").unwrap();
         assert_eq!(v.mtu, 1400, "Hetzner's vSwitch MTU unless set");
+    }
+
+    #[test]
+    fn remove_key_drops_one_section_and_keeps_every_other_key() {
+        let text = "future_knob = 3\nnode_id = 3\nseed = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ncontrol_token = \"eyJ\"\n\n[vswitch]\nvlan_id = 4000\naddress = \"10.42.0.13/24\"\n";
+        let out = remove_key(text, "vswitch").unwrap();
+        assert!(!out.contains("vswitch") && !out.contains("vlan_id"), "{out}");
+        assert!(out.contains("future_knob"), "unknown keys stay: {out}");
+        assert!(remove_key("not = [toml", "x").is_err());
+        assert!(remove_key(text, "node_id").is_err(), "the result must still be a node.toml");
     }
 
     #[test]
