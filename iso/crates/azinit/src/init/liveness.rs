@@ -1,9 +1,10 @@
-//! Is s3d alive (AZINITREVIEW gap 9)? The watchdog thread only shows that init runs; a hung s3d
-//! (alive, but its admin port answers nothing) served nothing and nobody noticed. Every
-//! [`PROBE_EVERY_SECS`] init asks s3d's admin port for `/health`: any HTTP answer is alive (503
-//! "not ready" included). No answer for [`HUNG_AFTER_SECS`]: s3d is killed, the supervisor starts
-//! it again. A killed s3d that is still there after [`KILL_GRACE_SECS`] (stuck in the kernel): the
-//! hardware watchdog is no longer kicked and resets the machine.
+//! Checks that s3d is alive, not just running. The hardware watchdog only proves that init runs,
+//! and s3d can hang while its process is still there. Every [`PROBE_EVERY_SECS`] init asks s3d's
+//! admin port for `/health`. Any HTTP answer counts as alive, even a 503 "not ready".
+//!
+//! With no answer for [`HUNG_AFTER_SECS`], init kills s3d and the supervisor starts it again. If
+//! the killed s3d is still there after [`KILL_GRACE_SECS`], it is stuck in the kernel. Then init
+//! stops kicking the hardware watchdog, and the watchdog resets the machine.
 
 /// How often the admin port is asked.
 pub const PROBE_EVERY_SECS: u64 = 30;
@@ -17,6 +18,7 @@ pub const KILL_GRACE_SECS: u64 = 120;
 /// What one probe means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
+    /// s3d answered, or it is still within its grace time.
     Fine,
     /// Kill s3d: the supervisor restarts it.
     Kill,
@@ -24,23 +26,28 @@ pub enum Verdict {
     StopKicking,
 }
 
-/// The probe's memory: when s3d last answered, when init killed it.
+/// What the probe remembers between two probes.
 #[derive(Debug, Default, Clone)]
 pub struct Liveness {
+    /// When s3d last answered, in [`mono`] seconds. None until it first answers. [`Liveness::step`]
+    /// measures a hang from here.
     last_ok: Option<u64>,
+    /// When init asked for the kill, in [`mono`] seconds. None when no kill is pending. While it is
+    /// set, [`Liveness::step`] waits for the supervisor to replace s3d instead of killing again.
     killed_at: Option<u64>,
 }
 
 impl Liveness {
-    /// One probe at `now` (monotonic seconds): `started` when the running s3d started (none: no
-    /// s3d), `answered` whether its admin port answered HTTP.
+    /// Judges one probe. `now` and `started` are [`mono`] seconds. `started` is when the running
+    /// s3d started, None when none runs. `answered` says whether its admin port gave any HTTP
+    /// answer.
     pub fn step(&mut self, now: u64, started: Option<u64>, answered: bool) -> Verdict {
         let Some(started) = started else {
             self.last_ok = None;
             self.killed_at = None;
             return Verdict::Fine;
         };
-        // a new s3d since the kill: the kill took, start counting afresh
+        // s3d started after the kill, so the kill worked. Start counting again for the new one.
         if self.killed_at.is_some_and(|k| started > k) {
             self.killed_at = None;
             self.last_ok = None;
@@ -68,7 +75,8 @@ impl Liveness {
     }
 }
 
-/// Seconds since init started (monotonic), the clock of [`Liveness`] and the crash window.
+/// Seconds on a monotonic clock that starts at the first call. [`Liveness`] and the supervisor's
+/// crash counter use it.
 pub fn mono() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START
@@ -77,10 +85,11 @@ pub fn mono() -> u64 {
         .as_secs()
 }
 
-/// The probe thread: every [`PROBE_EVERY_SECS`] asks s3d's admin port; on [`Verdict::Kill`] tells
-/// the main loop ([`Request::KillHung`]), on [`Verdict::StopKicking`] holds the watchdog (`hold`),
-/// and lets go again once s3d answers. `started`: [`mono`] + 1 of the running s3d's start, 0 for
-/// none (the supervisor keeps it).
+/// Starts the probe thread. Every [`PROBE_EVERY_SECS`] it asks s3d's admin port and acts on the
+/// verdict. On [`Verdict::Kill`] it asks the main loop to kill s3d ([`Request::KillHung`]). On
+/// [`Verdict::StopKicking`] it sets `hold`, which stops the watchdog kicks, and it clears `hold`
+/// again once s3d answers. The supervisor writes `started`: the running s3d's start in [`mono`]
+/// seconds plus 1, or 0 when none runs.
 ///
 /// [`Request::KillHung`]: super::power::Request::KillHung
 pub fn thread(
@@ -108,7 +117,7 @@ pub fn thread(
                     Verdict::Kill => {
                         crate::initwarn!("liveness: s3d's admin port answered nothing for {HUNG_AFTER_SECS} s: killing it");
                         if tx.send(super::power::Request::KillHung).is_err() {
-                            // the main loop is gone: init is shutting down
+                            // The main loop is gone: init is shutting down.
                             return;
                         }
                     }
@@ -144,7 +153,7 @@ mod tests {
         assert_eq!(l.step(60, Some(0), false), Verdict::Fine);
         assert_eq!(l.step(119, Some(0), false), Verdict::Fine);
         assert_eq!(l.step(120, Some(0), false), Verdict::Kill);
-        // the kill takes: the supervisor started a new one at 125, which gets its grace
+        // The kill worked: the supervisor started a new s3d at 125, and it gets its own grace.
         assert_eq!(l.step(150, Some(125), false), Verdict::Fine);
         assert_eq!(l.step(214, Some(125), false), Verdict::Fine);
         assert_eq!(l.step(215, Some(125), false), Verdict::Kill);
@@ -169,7 +178,7 @@ mod tests {
         );
         assert_eq!(l.step(209, Some(0), false), Verdict::Fine);
         assert_eq!(l.step(210, Some(0), false), Verdict::StopKicking);
-        // it went after all and the next one answers: the watchdog is kicked again
+        // The killed s3d went away after all and the new one answers: the kicks start again.
         assert_eq!(l.step(240, Some(230), true), Verdict::Fine);
     }
 
