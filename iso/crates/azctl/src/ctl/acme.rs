@@ -147,6 +147,20 @@ impl Dns for CloudflareDns<'_> {
     }
 }
 
+/// The record name of `fqdn` relative to `zone` (`_acme-challenge.example.com` in `example.com` is
+/// `_acme-challenge`, the apex `@`); none when `fqdn` is not in `zone`.
+pub fn relative_name(fqdn: &str, zone: &str) -> Option<String> {
+    let _ = (fqdn, zone);
+    None
+}
+
+/// A TXT record at Hetzner DNS (`POST /records`): the name relative to the zone, the value as it
+/// is (Hetzner quotes TXT values itself), a minute's TTL.
+pub fn hetzner_txt_record(zone_id: &str, name: &str, value: &str) -> Value {
+    let _ = (zone_id, name, value);
+    json!({})
+}
+
 /// The ACME account key: ECDSA P-256, kept in the keychain as `<env>/acme-account` (PKCS#8,
 /// base64).
 pub struct AccountKey {
@@ -1106,6 +1120,41 @@ mod tests {
             !log.iter().any(|l| l.contains("finalize")),
             "no CSR for a failed order: {log:?}"
         );
+    }
+
+    #[test]
+    fn a_txt_record_at_hetzner_dns_is_named_relative_to_its_zone() {
+        assert_eq!(
+            relative_name(
+                "_acme-challenge.azlin-dns-failover.com",
+                "azlin-dns-failover.com"
+            )
+            .as_deref(),
+            Some("_acme-challenge")
+        );
+        assert_eq!(
+            relative_name("_acme-challenge.trial.Example.com.", "example.com").as_deref(),
+            Some("_acme-challenge.trial")
+        );
+        assert_eq!(
+            relative_name("example.com", "example.com").as_deref(),
+            Some("@")
+        );
+        assert_eq!(
+            relative_name("_acme-challenge.other.com", "example.com"),
+            None
+        );
+        assert_eq!(
+            relative_name("_acme-challenge.notexample.com", "example.com"),
+            None,
+            "a suffix of the name is no zone"
+        );
+        let body = hetzner_txt_record("fz1", "_acme-challenge", "abc");
+        assert_eq!(body["zone_id"], "fz1");
+        assert_eq!(body["type"], "TXT");
+        assert_eq!(body["name"], "_acme-challenge");
+        assert_eq!(body["value"], "abc");
+        assert_eq!(body["ttl"], 60);
     }
 
     #[test]

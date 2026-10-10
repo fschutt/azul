@@ -15,7 +15,7 @@
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use azlin_proto::control::TlsCert;
+use azlin_proto::control::{TlsCert, TlsDomainCert};
 use azlin_proto::keys::BoxKey;
 use azlin_proto::node_toml::Tls as TlsConfig;
 use rustls::client::danger::ServerCertVerifier;
@@ -271,6 +271,23 @@ impl BlockCert {
         }
     }
 
+    /// A poll's `tls_domain_certs` row (D36: the failover domain's certificate): like [`install`],
+    /// served to a handshake whose SNI is in `row.domain`; the block's certificate serves every
+    /// other name.
+    ///
+    /// [`install`]: BlockCert::install
+    pub fn install_domain(
+        &self,
+        row: &TlsDomainCert,
+        block_key: &BoxKey,
+        names: &[String],
+        roots: &RootCertStore,
+        now: i64,
+    ) -> Result<bool, String> {
+        let _ = (row, block_key, names, roots, now);
+        Ok(false)
+    }
+
     /// The certificate served now.
     pub fn loaded(&self) -> Option<Loaded> {
         self.current
@@ -483,6 +500,74 @@ mod tests {
             azlin_proto::hex(&azlin_proto::sha256(&second.der))
         );
         assert_eq!(certs.status(now())["loaded"], true);
+    }
+
+    #[tokio::test]
+    async fn a_handshake_for_the_failover_domain_gets_its_certificate_and_every_other_the_block_s()
+    {
+        let ca = ca("azlin test CA");
+        let roots = roots_of(&ca);
+        let block_key = BoxKey::generate();
+        let block = leaf(&ca, &["*.s3.test", "s3.test"], later());
+        let failover = leaf(&ca, &["*.failover.test", "failover.test"], later());
+        let certs = BlockCert::new();
+        let cfg = server_config(certs.clone());
+        let ok = certs.install(
+            &row(&block_key, &block),
+            &block_key,
+            &names(),
+            &roots,
+            now(),
+        );
+        assert_eq!(ok, Ok(true));
+        let base = row(&block_key, &failover);
+        let domain_row = TlsDomainCert {
+            block_id: 1,
+            domain: "failover.test".into(),
+            cert_pem: base.cert_pem,
+            key_sealed: base.key_sealed,
+            not_after: base.not_after,
+        };
+        let ok = certs.install_domain(
+            &domain_row,
+            &block_key,
+            &["n1.failover.test".to_string()],
+            &roots,
+            now(),
+        );
+        assert_eq!(ok, Ok(true));
+        assert_eq!(
+            handshake(cfg.clone(), &ca, "n1.failover.test").await,
+            failover.der,
+            "SNI in the failover domain: its certificate"
+        );
+        assert_eq!(handshake(cfg.clone(), &ca, "n1.s3.test").await, block.der);
+        assert_eq!(handshake(cfg.clone(), &ca, "b1.s3.test").await, block.der);
+        assert_eq!(
+            certs.status(now())["domains"]["failover.test"]["loaded"],
+            true
+        );
+        // a failover certificate that does not cover the node's name there is refused
+        let wrong = leaf(&ca, &["*.elsewhere.test"], later());
+        let base = row(&block_key, &wrong);
+        let wrong_row = TlsDomainCert {
+            cert_pem: base.cert_pem,
+            key_sealed: base.key_sealed,
+            ..domain_row.clone()
+        };
+        let refused = certs.install_domain(
+            &wrong_row,
+            &block_key,
+            &["n1.failover.test".to_string()],
+            &roots,
+            now(),
+        );
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(
+            handshake(cfg.clone(), &ca, "n1.failover.test").await,
+            failover.der,
+            "the one served so far stays"
+        );
     }
 
     #[tokio::test]

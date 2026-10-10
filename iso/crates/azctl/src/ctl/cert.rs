@@ -49,6 +49,21 @@ pub fn seal_rows(
         .collect()
 }
 
+const INSERT_DOMAIN: &str = "insert or replace into tls_domain_certs(block_id, domain, cert_pem, key_sealed, not_after) values(?,?,?,?,?)";
+
+/// One `tls_domain_certs` row per block for an extra domain's certificate (D36: the failover
+/// domain's, picked by SNI on the nodes), the key sealed to each block like [`seal_rows`].
+pub fn seal_domain_rows(
+    blocks: &[Block],
+    domain: &str,
+    chain_pem: &str,
+    key_pem: &str,
+    not_after: i64,
+) -> anyhow::Result<Vec<Stmt>> {
+    let _ = (blocks, domain, chain_pem, key_pem, not_after, INSERT_DOMAIN);
+    Ok(Vec::new())
+}
+
 /// What `cert status` shows for one block.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct CertState {
@@ -497,6 +512,40 @@ mod tests {
         assert!(
             k1.unseal_b64(&other).is_err(),
             "block 1 cannot open block 2's key"
+        );
+    }
+
+    #[test]
+    fn the_failover_domain_s_certificate_goes_to_every_block_under_its_domain() {
+        let (k1, k2) = (BoxKey::generate(), BoxKey::generate());
+        let blocks = vec![block(1, &k1), block(2, &k2)];
+        let key_pem = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
+        let stmts = seal_domain_rows(
+            &blocks,
+            "azlin-dns-failover.com",
+            "CHAIN",
+            key_pem,
+            1_798_588_800,
+        )
+        .unwrap();
+        assert_eq!(stmts.len(), 2);
+        for (stmt, key) in stmts.iter().zip([&k1, &k2]) {
+            assert!(stmt.sql.contains("tls_domain_certs"), "{}", stmt.sql);
+            assert_eq!(text(&stmt.args[1]), "azlin-dns-failover.com");
+            assert_eq!(text(&stmt.args[2]), "CHAIN");
+            assert_eq!(
+                key.unseal_b64(&text(&stmt.args[3])).unwrap(),
+                key_pem.as_bytes()
+            );
+        }
+        assert_eq!(
+            cert_names("azlin-dns-failover.com"),
+            vec![
+                "*.azlin-dns-failover.com".to_string(),
+                "azlin-dns-failover.com".to_string()
+            ],
+            "the node names n<ID>.<failover domain>; no block names there (b<N> is a Cloudflare \
+             load balancer)"
         );
     }
 

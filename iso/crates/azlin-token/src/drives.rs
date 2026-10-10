@@ -1480,6 +1480,157 @@ mod tests {
         assert!(revoked(&seen), "an older token revokes the family");
     }
 
+    fn node_of(id: i64, ipv4: &str) -> Node {
+        Node {
+            id,
+            block_id: 1,
+            slot: (id - 1) as u32,
+            name: format!("n{id}"),
+            sign_pubkey: azlin_proto::b64(&[id as u8; 32]),
+            box_pubkey: String::new(),
+            cluster_addr: format!("10.0.0.{id}:7000"),
+            public_url: format!("https://n{id}.s3.example"),
+            desired_release: None,
+            created_at: 0,
+            ipv4: Some(ipv4.to_string()),
+            ipv6: None,
+            site: None,
+            target: None,
+        }
+    }
+
+    /// A `nodes` row, signed by the test master when `signed`.
+    fn node_row(n: &Node, signed: bool) -> Row {
+        let master = MasterKey::new(0, [7; 32]);
+        let sig = signed.then(|| master.sign_row(&rowsig::node_msg(n, 1)));
+        vec![
+            ("id", json!(n.id)),
+            ("block_id", json!(n.block_id)),
+            ("slot", json!(n.slot)),
+            ("name", json!(n.name)),
+            ("sign_pubkey", json!(n.sign_pubkey)),
+            ("box_pubkey", json!(n.box_pubkey)),
+            ("cluster_addr", json!(n.cluster_addr)),
+            ("public_url", json!(n.public_url)),
+            ("desired_release", json!(null)),
+            ("created_at", json!(n.created_at)),
+            ("ipv4", json!(n.ipv4)),
+            ("ipv6", json!(null)),
+            ("site", json!(null)),
+            ("target", json!(null)),
+            ("version", json!(1)),
+            ("sig", json!(sig)),
+        ]
+    }
+
+    fn status_row(id: i64, ready: bool) -> Row {
+        vec![
+            ("node_id", json!(id)),
+            ("release", json!("v1")),
+            ("ready", json!(ready as i64)),
+            ("reported_at", json!(1_791_255_600)),
+        ]
+    }
+
+    /// The `node_config` row of the failover domain, signed when `signed`.
+    fn failover_row(domain: &str, signed: bool) -> Row {
+        let master = MasterKey::new(0, [7; 32]);
+        let sig = signed.then(|| {
+            master.sign_row(&rowsig::config_msg(
+                azlin_proto::control::FAILOVER_DOMAIN_KEY,
+                domain,
+                5,
+            ))
+        });
+        vec![
+            ("value", json!(domain)),
+            ("version", json!(5)),
+            ("sig", json!(sig)),
+        ]
+    }
+
+    fn list(answers: Vec<(&'static str, Vec<Row>)>) -> (Vec<J>, Vec<String>) {
+        let (svc, _) = scripted(answers);
+        match ready(node_list(&svc, 1, false)) {
+            Ok(l) => l,
+            Err(e) => panic!("node list: {}", e.status),
+        }
+    }
+
+    #[test]
+    fn with_the_failover_domain_on_every_node_has_its_url_there_and_the_failover_list_ends_with_them(
+    ) {
+        let (n1, n2) = (node_of(1, "203.0.113.10"), node_of(2, "203.0.113.11"));
+        let nodes = vec![node_row(&n1, false), node_row(&n2, false)];
+        let statuses = vec![status_row(1, true), status_row(2, true)];
+        let (list_on, failover) = list(vec![
+            ("from nodes where block_id", nodes.clone()),
+            ("from node_status", statuses.clone()),
+            (
+                "from node_config where key",
+                vec![failover_row("azlin-dns-failover.com", false)],
+            ),
+        ]);
+        assert_eq!(
+            list_on[0]["failover_url"], "https://n1.azlin-dns-failover.com",
+            "{list_on:?}"
+        );
+        assert_eq!(
+            list_on[1]["failover_url"],
+            "https://n2.azlin-dns-failover.com"
+        );
+        assert_eq!(
+            failover,
+            vec![
+                "https://n1.s3.example".to_string(),
+                "https://n2.s3.example".to_string(),
+                "https://n1.azlin-dns-failover.com".to_string(),
+                "https://n2.azlin-dns-failover.com".to_string(),
+            ],
+            "the primary names first, the failover domain's after them"
+        );
+        // off (no row, or an empty value): no failover_url, the list as before
+        for config in [vec![], vec![failover_row("", false)]] {
+            let (list_off, failover) = list(vec![
+                ("from nodes where block_id", nodes.clone()),
+                ("from node_status", statuses.clone()),
+                ("from node_config where key", config),
+            ]);
+            assert!(list_off[0].get("failover_url").is_none(), "{list_off:?}");
+            assert_eq!(failover.len(), 2, "{failover:?}");
+        }
+    }
+
+    #[test]
+    fn a_failover_domain_no_master_signed_sends_no_client_anywhere_once_generations_exist() {
+        let (n1, n2) = (node_of(1, "203.0.113.10"), node_of(2, "203.0.113.11"));
+        let gens: Row = vec![("gen", json!(0))];
+        let base = |config: Row| {
+            vec![
+                ("from master_generations", vec![gens.clone()]),
+                (
+                    "from nodes where block_id",
+                    vec![node_row(&n1, true), node_row(&n2, true)],
+                ),
+                (
+                    "from node_status",
+                    vec![status_row(1, true), status_row(2, true)],
+                ),
+                ("from node_config where key", vec![config]),
+            ]
+        };
+        let (planted, failover) = list(base(failover_row("evil.example", false)));
+        assert_eq!(planted.len(), 2, "the signed nodes are listed");
+        assert!(planted[0].get("failover_url").is_none(), "{planted:?}");
+        assert_eq!(failover.len(), 2);
+        let (signed, failover) = list(base(failover_row("azlin-dns-failover.com", true)));
+        assert_eq!(
+            signed[0]["failover_url"],
+            "https://n1.azlin-dns-failover.com"
+        );
+        assert_eq!(failover.len(), 4);
+    }
+
     #[test]
     fn a_recovery_lockdown_request_counts_once() {
         let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
