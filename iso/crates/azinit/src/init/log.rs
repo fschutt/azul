@@ -83,7 +83,7 @@ pub fn clean(msg: &str) -> String {
         cut -= 1;
     }
     let short = msg.get(..cut).unwrap_or("");
-    let mut s = super::scrub::scrub(short.trim_end_matches(&['\r', '\n'][..]), &keep, &tag);
+    let mut s = super::scrub::scrub(short.trim_end_matches(['\r', '\n'].as_slice()), &keep, &tag);
     if cut < msg.len() {
         s.push_str(" [cut]");
     }

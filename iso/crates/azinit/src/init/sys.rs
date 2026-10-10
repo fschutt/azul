@@ -259,8 +259,13 @@ impl Drop for IoctlSock {
 
 pub fn ifreq(name: &str) -> libc::ifreq {
     let mut req: libc::ifreq = unsafe { std::mem::zeroed() };
-    for (i, b) in name.bytes().take(libc::IFNAMSIZ - 1).enumerate() {
-        req.ifr_name[i] = b as libc::c_char;
+    // the last byte stays 0: the name is NUL-terminated
+    for (dst, b) in req
+        .ifr_name
+        .iter_mut()
+        .zip(name.bytes().take(libc::IFNAMSIZ - 1))
+    {
+        *dst = b as libc::c_char;
     }
     req
 }

@@ -2,6 +2,19 @@
 //! (and what `azctl dev up` starts as plain processes).
 
 #![deny(unsafe_code)]
+// PID 1 enters here (REVIEW-INIT-2026-10.md I1): no panic paths
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -10,7 +23,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "linux")]
     if std::process::id() == 1 || args.get(1).map(String::as_str) == Some("init") {
-        azinit::init::main(&args[1.min(args.len())..]);
+        azinit::init::main(args.get(1..).unwrap_or_default());
         return;
     }
     let rest = args.get(2..).map(<[String]>::to_vec).unwrap_or_default();

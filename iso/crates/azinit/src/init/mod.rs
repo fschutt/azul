@@ -3,7 +3,22 @@
 //! hardware watchdog, then `s3d` under supervision until a power button, a signal or a kexec request.
 //!
 //! It never panics: the binary is built with `panic = "abort"`, so every step here returns a `Result`
-//! that is logged and retried or skipped. With nothing to run it still reaps and answers the button.
+//! that is logged and retried or skipped, and the lints below keep panic paths out (a panic that
+//! still happens re-executes init, `panic.rs`). With nothing to run it still reaps and answers the
+//! button.
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 pub mod config;
 pub mod disks;
