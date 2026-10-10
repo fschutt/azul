@@ -3467,13 +3467,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     )
                     .await?;
                     // the vouchers' one showing: the codes are what the command is for
-                    out::emit(&json!({"codes": r.codes, "pdf": r.pdf}), |_| {
+                    let doc = json!({"codes": r.codes, "pdf": r.pdf, "warnings": r.warnings});
+                    out::emit(&doc, |_| {
                         let mut t = format!("{} voucher(s) issued (shown once):\n", r.codes.len());
                         for c in &r.codes {
                             t.push_str(&format!("  {c}\n"));
                         }
                         if let Some(p) = &r.pdf {
                             t.push_str(&format!("PDF: {p}\n"));
+                        }
+                        for w in &r.warnings {
+                            t.push_str(&format!("warning: {w}\n"));
                         }
                         t
                     })?;
