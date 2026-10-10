@@ -62,3 +62,27 @@ name = "time_and_vouchers"
 path = "fuzz_targets/time_and_vouchers.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "rowsig"
+path = "fuzz_targets/rowsig.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "generations"
+path = "fuzz_targets/generations.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "claim"
+path = "fuzz_targets/claim.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "control_text"
+path = "fuzz_targets/control_text.rs"
+test = false
+doc = false
