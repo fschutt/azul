@@ -9,10 +9,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::alerts;
 use crate::args;
 use crate::control::rows::{row_block, row_node, row_status};
 use crate::control::{Block, Node, NodeStatus};
-use crate::hrana::{Client, HranaError, HttpPost, Row, Stmt};
+use crate::hrana::{Client, HranaError, HttpPost, Row, Rows, Stmt};
 use crate::paging::{self, BlockHealth, NodeHealth, Page, Severity, HEARTBEAT_DOWN_SECS};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -379,6 +380,78 @@ pub fn discord_body(page: &Page, cleared: bool) -> Value {
     };
     json!({"content": text, "username": "azlin watcher"})
 }
+
+// ---- the alerts' view of the control tables -----------------------------------------------------
+
+/// The rows one watcher run reads ([`read_tables`]), each set possibly empty (a table or a column
+/// an older database lacks reads as no rows).
+#[derive(Debug, Clone, Default)]
+pub struct Tables {
+    /// `select * from blocks`.
+    pub blocks: Rows,
+    /// `select * from nodes`.
+    pub nodes: Rows,
+    /// `select * from node_status`, with the `conditions` column once the schema has it.
+    pub status: Rows,
+    /// `disk_health` rows of the last three hours: `node_id, disk, pending, reallocated`.
+    pub smart: Rows,
+    /// The newest event per node and kind of the last day, for the kinds the rules read:
+    /// `node_id, kind, at`.
+    pub events: Rows,
+    /// The newest `node_boot` row of every node.
+    pub boots: Rows,
+    /// Per node, the newest boot of the last day that rolled its own release back: `node_id, at`.
+    pub crashes: Rows,
+    /// `block_id, not_after` of every block's certificate.
+    pub certs: Rows,
+    /// `block_id, epoch` of every unexpired sealed block secret (a block without one: a null epoch).
+    pub sealed: Rows,
+    /// `id, token_until, delivered`: per node, its own report of its token and the newest one
+    /// sealed for it.
+    pub tokens: Rows,
+    /// `n`: the token server's error events of the last hour.
+    pub errors: Rows,
+    /// `service, reported_at, token_until` of the control plane's services.
+    pub service: Rows,
+}
+
+/// The facts of `t` at `now`; `watcher_token_until` is when the watcher's own Turso token ends.
+pub fn facts_from(
+    t: &Tables,
+    now: i64,
+    down_secs: i64,
+    watcher_token_until: Option<i64>,
+) -> alerts::Facts {
+    let _ = (t, watcher_token_until);
+    alerts::Facts {
+        now,
+        down_secs,
+        ..Default::default()
+    }
+}
+
+/// The watcher's marks (`alert_marks`: `key, tag, value, at`).
+pub fn marks_from(rows: &Rows) -> Vec<alerts::Mark> {
+    let _ = rows;
+    Vec::new()
+}
+
+/// The `pages` rows as the alerts see them; a row from before the alerts (no `class`) has none.
+pub fn page_rows(rows: &Rows) -> Vec<alerts::PageRow> {
+    let _ = rows;
+    Vec::new()
+}
+
+/// The mutes (`alert_mutes`: `class, node_id, block_id, until`); a class this watcher does not
+/// know is skipped.
+pub fn mutes_from(rows: &Rows) -> Vec<alerts::Mute> {
+    let _ = rows;
+    Vec::new()
+}
+
+#[cfg(test)]
+#[path = "tests/watcher_rows_tests.rs"]
+mod rows_tests;
 
 #[cfg(test)]
 mod tests {

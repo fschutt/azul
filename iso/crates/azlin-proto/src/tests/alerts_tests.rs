@@ -1,0 +1,992 @@
+//! The alert rules on fixture facts, the dedup, mute and rate-limit planning, and the text table.
+
+use super::*;
+use crate::creds::{epoch_of, epoch_window};
+
+const NOW: i64 = 1_791_590_400;
+
+/// Strings of the fixtures that must never reach a notice: node and block names, boot ids,
+/// releases, addresses, tokens.
+const CANARIES: [&str; 6] = [
+    "secret-host",
+    "bucket-canary",
+    "boot-canary",
+    "v1.0.0-canary",
+    "203.0.113.9",
+    "tok_canary",
+];
+
+fn node(id: i64, block: i64) -> NodeFacts {
+    NodeFacts {
+        id,
+        block_id: block,
+        name: format!("secret-host-{id}.example.com"),
+        created_at: NOW - 30 * DAY,
+        reported_at: Some(NOW - 10),
+        ready: true,
+        token_until: Some(NOW + 20 * DAY),
+        boot: Some(BootFacts {
+            boot_id: format!("boot-canary-{id}"),
+            started_at: NOW - DAY,
+            updated_at: NOW - 30,
+            phase: "serving".into(),
+            release: "v1.0.0-canary".into(),
+            upgrade: Some("promoted:v1.0.0-canary".into()),
+            clock_ok: true,
+            dropped: 0,
+        }),
+        ..Default::default()
+    }
+}
+
+fn block(id: i64, k: u32, m: u32) -> BlockFacts {
+    let cur = epoch_of(NOW);
+    BlockFacts {
+        id,
+        name: format!("bucket-canary-{id}"),
+        k,
+        m,
+        cert_not_after: Some(NOW + 60 * DAY),
+        sealed_epochs: vec![cur, cur + 1],
+        survives_dc_loss: Some(true),
+    }
+}
+
+/// One healthy block `1` of `k`+`m` with nodes 1..=k+m, and a healthy control plane.
+fn healthy(k: u32, m: u32) -> Facts {
+    Facts {
+        now: NOW,
+        down_secs: 120,
+        blocks: vec![block(1, k, m)],
+        nodes: (1..=(k + m) as i64).map(|i| node(i, 1)).collect(),
+        service: ServiceFacts {
+            server_errors: 0,
+            token_server_tick_at: Some(NOW - 600),
+            token_server_token_until: Some(NOW + 60 * DAY),
+            watcher_token_until: Some(NOW + 60 * DAY),
+        },
+    }
+}
+
+/// `f` `secs` later, every node and the token server still reporting as before and every token
+/// and certificate renewed as often (only the sealed epochs stay as they are).
+fn later(f: &Facts, secs: i64) -> Facts {
+    let shift = |t: Option<i64>| t.map(|t| t + secs);
+    let mut g = f.clone();
+    g.now += secs;
+    for n in g.nodes.iter_mut() {
+        n.reported_at = shift(n.reported_at);
+        n.token_until = shift(n.token_until);
+        if let Some(b) = n.boot.as_mut() {
+            b.updated_at += secs;
+        }
+    }
+    for b in g.blocks.iter_mut() {
+        b.cert_not_after = shift(b.cert_not_after);
+    }
+    let s = &mut g.service;
+    s.token_server_tick_at = shift(s.token_server_tick_at);
+    s.token_server_token_until = shift(s.token_server_token_until);
+    s.watcher_token_until = shift(s.watcher_token_until);
+    g
+}
+
+fn keys(f: &Facts) -> Vec<String> {
+    let mut k: Vec<String> = evaluate(f).iter().map(Alert::key).collect();
+    k.sort();
+    k
+}
+
+fn strings(v: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+    v.sort();
+    v
+}
+
+fn row(id: i64, a: &Alert, opened: i64) -> PageRow {
+    PageRow {
+        id,
+        key: a.key(),
+        class: Some(a.class),
+        node: a.node,
+        block: a.block,
+        opened_at: opened,
+        ..Default::default()
+    }
+}
+
+// ---- the text table ----------------------------------------------------------------------------
+
+#[test]
+fn every_class_has_one_entry_in_the_text_table_in_the_enums_order() {
+    assert_eq!(RULES.len(), Class::ALL.len());
+    for (i, c) in Class::ALL.iter().enumerate() {
+        assert_eq!(RULES[i].class, *c, "entry {i}");
+        assert_eq!(c.rule().class, *c);
+        assert_eq!(*c as usize, i);
+        assert_eq!(Class::from_id(c.id()), Some(*c));
+    }
+    let mut ids: Vec<&str> = RULES.iter().map(|r| r.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), RULES.len(), "ids are unique");
+    assert_eq!(Class::from_id("no-such-class"), None);
+}
+
+#[test]
+fn the_texts_are_plain_ascii_with_no_other_placeholder_than_the_ids() {
+    for r in RULES.iter() {
+        for (what, t) in [
+            ("title", r.title),
+            ("cleared", r.cleared),
+            ("todo", r.todo),
+            ("when", r.when),
+        ] {
+            assert!(t.is_ascii(), "{} {what}: {t}", r.id);
+            let rest = t.replace("{node}", "").replace("{block}", "");
+            assert!(
+                !rest.contains('{') && !rest.contains('}'),
+                "{} {what}: {t}",
+                r.id
+            );
+        }
+        assert!(!r.title.is_empty() && !r.todo.is_empty(), "{}", r.id);
+        // a page that resolves says so; an event, a test or a summary ends without a notice
+        assert_eq!(r.cleared.is_empty(), r.event, "{}", r.id);
+        match r.subject {
+            SubjectKind::Node => assert!(r.title.contains("{node}"), "{}", r.id),
+            SubjectKind::Block => assert!(
+                r.title.contains("{block}") && !r.title.contains("{node}"),
+                "{}",
+                r.id
+            ),
+            SubjectKind::None => assert!(!r.title.contains('{'), "{}", r.id),
+        }
+    }
+}
+
+#[test]
+fn a_notice_is_the_table_text_with_only_the_ids_put_in() {
+    for c in Class::ALL {
+        let r = c.rule();
+        let title = r.title.replace("{node}", "7").replace("{block}", "2");
+        assert_eq!(
+            render(c, Some(7), Some(2), false),
+            format!("Azlin {}: {title}. Open AzCtl.", r.severity.as_str())
+        );
+        if !r.cleared.is_empty() {
+            let cleared = r.cleared.replace("{node}", "7").replace("{block}", "2");
+            assert_eq!(
+                render(c, Some(7), Some(2), true),
+                format!("Azlin resolved: {cleared}.")
+            );
+        }
+    }
+    assert_eq!(
+        render(Class::NodeDown, Some(7), Some(2), false),
+        "Azlin warning: node 7 (block 2) stopped reporting. Open AzCtl."
+    );
+    assert_eq!(
+        Alert::of_node(Class::NodeDown, 7, 2).key(),
+        "node-down:n7"
+    );
+    assert_eq!(Alert::of_block(Class::BlockDown, 2).key(), "block-down:b2");
+    assert_eq!(
+        Alert::plain(Class::TokenServerErrors).key(),
+        "token-server-errors"
+    );
+}
+
+/// Every rule fires: two blocks and a control plane with something wrong everywhere.
+fn everything_wrong() -> Facts {
+    let mut f = healthy(2, 1);
+    // block 1: nodes 1 and 2 silent for half an hour, node 3 with every node-side problem
+    f.nodes[0].reported_at = Some(NOW - 1800);
+    f.nodes[1].reported_at = Some(NOW - 1800);
+    f.blocks[0].cert_not_after = Some(NOW + 3 * DAY);
+    let n3 = &mut f.nodes[2];
+    n3.conditions = NodeConditions {
+        dns_stale_since: Some(NOW - HOUR),
+        dns_fallback_since: Some(NOW - HOUR),
+        firewall_failed_since: Some(NOW - HOUR),
+        time_sync_failed_since: Some(NOW - 2 * HOUR),
+        control_at: Some(NOW - 2 * HOUR),
+    };
+    n3.failed_disks = 1;
+    n3.missing_pieces = 5;
+    n3.repair_progress_at = Some(NOW - 3 * HOUR);
+    n3.token_until = Some(NOW + DAY);
+    n3.piece_lost_at = Some(NOW - HOUR);
+    n3.events_dropped_at = Some(NOW - 60);
+    if let Some(b) = n3.boot.as_mut() {
+        b.upgrade = Some("rollback:v2.0.0-canary".into());
+    }
+    // block 2: an update that hangs, a crash loop, a boot that stopped half way, an expired
+    // certificate, every node in one datacenter, no sealed secret
+    let mut b2 = block(2, 2, 1);
+    b2.cert_not_after = Some(NOW - DAY);
+    b2.survives_dc_loss = Some(false);
+    b2.sealed_epochs = Vec::new();
+    f.blocks.push(b2);
+    let mut n4 = node(4, 2);
+    if let Some(b) = n4.boot.as_mut() {
+        b.upgrade = Some("pending:v2.0.0-canary".into());
+        b.phase = "s3d-started".into();
+        b.started_at = NOW - HOUR;
+    }
+    let mut n5 = node(5, 2);
+    n5.crash_rollback_at = Some(NOW - HOUR);
+    let mut n6 = node(6, 2);
+    if let Some(b) = n6.boot.as_mut() {
+        b.upgrade = None;
+        b.phase = "net".into();
+        b.started_at = NOW - HOUR;
+    }
+    f.nodes.extend([n4, n5, n6]);
+    f.service = ServiceFacts {
+        server_errors: 3,
+        token_server_tick_at: Some(NOW - 5 * HOUR),
+        token_server_token_until: Some(NOW + 3 * DAY),
+        watcher_token_until: Some(NOW + 3 * DAY),
+    };
+    f
+}
+
+#[test]
+fn every_rule_fires_on_its_fixture_and_covered_alerts_stay_quiet() {
+    assert_eq!(
+        keys(&everything_wrong()),
+        strings(&[
+            "block-down:b1",
+            "cert-expiring:b1",
+            "chunks-lost:n3",
+            "control-stale:n3",
+            "disk-failed:n3",
+            "dns-fallback:n3",
+            "dns-stale:n3",
+            "firewall:n3",
+            "logs-dropped:n3",
+            "node-token-ending:n3",
+            "repair-stuck:n3",
+            "time-sync:n3",
+            "upgrade-rolled-back:n3",
+            "upgrade-stuck:n4",
+            "crash-loop-rollback:n5",
+            "boot-stuck:n6",
+            "cert-expired:b2",
+            "dc-loss:b2",
+            "secrets-ending:b2",
+            "token-server-errors",
+            "token-server-stalled",
+            "token-server-token-ending",
+            "watcher-token-ending",
+        ])
+    );
+}
+
+#[test]
+fn no_name_address_release_or_boot_id_of_the_fixture_reaches_a_notice() {
+    let f = everything_wrong();
+    let alerts = evaluate(&f);
+    assert!(alerts.len() >= 20, "{alerts:?}");
+    for a in &alerts {
+        for resolved in [false, true] {
+            let n = Notice {
+                page: Some(1),
+                key: a.key(),
+                class: a.class,
+                node: a.node,
+                block: a.block,
+                resolved,
+                text: render(a.class, a.node, a.block, resolved),
+            };
+            let all = format!(
+                "{} {} {} {:?}",
+                n.text,
+                discord_body(&n),
+                webhook_body(&n),
+                mail(&n)
+            );
+            for c in CANARIES {
+                assert!(!all.contains(c), "{c} in {all}");
+            }
+        }
+    }
+    // what a run sends is exactly the table's text with the ids
+    let rows: Vec<PageRow> = alerts
+        .iter()
+        .enumerate()
+        .map(|(i, a)| row(i as i64 + 1, a, NOW))
+        .collect();
+    let due = due_notices(&rows, &[], NOW, None);
+    assert!(!due.notices.is_empty());
+    for n in &due.notices {
+        assert_eq!(n.text, render(n.class, n.node, n.block, n.resolved));
+        assert!(n.text.starts_with("Azlin "), "{}", n.text);
+    }
+}
+
+// ---- the rules -----------------------------------------------------------------------------------
+
+#[test]
+fn a_healthy_fleet_has_no_alert() {
+    assert!(keys(&healthy(2, 1)).is_empty());
+    assert!(keys(&healthy(4, 2)).is_empty());
+}
+
+#[test]
+fn one_node_down_is_a_warning_after_ten_minutes_and_never_a_critical_page() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].reported_at = Some(NOW - 5 * MIN);
+    assert!(keys(&f).is_empty(), "five minutes: a reboot explains it");
+    f.nodes[1].reported_at = Some(NOW - 11 * MIN);
+    let alerts = evaluate(&f);
+    assert_eq!(alerts, vec![Alert::of_node(Class::NodeDown, 2, 1)]);
+    assert_eq!(alerts[0].severity(), Severity::Warning);
+}
+
+#[test]
+fn two_nodes_down_in_a_two_plus_one_block_page_the_block_and_cover_the_nodes() {
+    let mut f = healthy(2, 1);
+    f.nodes[0].reported_at = Some(NOW - HOUR);
+    f.nodes[1].reported_at = Some(NOW - HOUR);
+    assert_eq!(keys(&f), strings(&["block-down:b1"]));
+    let mut g = healthy(4, 2);
+    g.nodes[0].reported_at = Some(NOW - 5 * MIN);
+    g.nodes[1].reported_at = Some(NOW - 5 * MIN);
+    assert_eq!(keys(&g), strings(&["block-second-fault:b1"]));
+}
+
+#[test]
+fn a_node_that_never_reported_is_down_only_an_hour_after_it_was_registered() {
+    let mut f = healthy(2, 1);
+    f.nodes[2].reported_at = None;
+    f.nodes[2].created_at = NOW - 10 * MIN;
+    // the block rules count it down at once (one failure: nothing), node-down waits
+    assert!(keys(&f).is_empty());
+    f.nodes[2].created_at = NOW - 2 * HOUR;
+    assert_eq!(keys(&f), strings(&["node-down:n3"]));
+}
+
+#[test]
+fn an_update_that_does_not_serve_after_fifteen_minutes_is_stuck_and_covers_the_silence() {
+    let mut f = healthy(2, 1);
+    if let Some(b) = f.nodes[0].boot.as_mut() {
+        b.upgrade = Some("pending:v2".into());
+        b.phase = "s3d-started".into();
+        b.started_at = NOW - 10 * MIN;
+    }
+    assert!(keys(&f).is_empty(), "ten minutes: still coming up");
+    if let Some(b) = f.nodes[0].boot.as_mut() {
+        b.started_at = NOW - 16 * MIN;
+    }
+    f.nodes[0].reported_at = Some(NOW - 16 * MIN);
+    assert_eq!(keys(&f), strings(&["upgrade-stuck:n1"]));
+    assert_eq!(
+        Alert::of_node(Class::UpgradeStuck, 1, 1).severity(),
+        Severity::Critical
+    );
+    // serving: the pending promotion is no problem
+    if let Some(b) = f.nodes[0].boot.as_mut() {
+        b.phase = "serving".into();
+    }
+    f.nodes[0].reported_at = Some(NOW - 10);
+    assert!(keys(&f).is_empty());
+}
+
+#[test]
+fn a_hand_over_to_an_update_without_a_newer_boot_is_stuck_after_fifteen_minutes() {
+    let mut f = healthy(2, 1);
+    if let Some(b) = f.nodes[1].boot.as_mut() {
+        b.upgrade = Some("handover:v2".into());
+        b.phase = "stopping".into();
+        b.updated_at = NOW - 10 * MIN;
+    }
+    f.nodes[1].reported_at = Some(NOW - 10 * MIN);
+    assert!(keys(&f).is_empty());
+    if let Some(b) = f.nodes[1].boot.as_mut() {
+        b.updated_at = NOW - 20 * MIN;
+    }
+    f.nodes[1].reported_at = Some(NOW - 20 * MIN);
+    assert_eq!(keys(&f), strings(&["upgrade-stuck:n2"]));
+}
+
+#[test]
+fn a_rollback_to_the_old_release_warns_and_a_crash_loop_rollback_pages_instead() {
+    let mut f = healthy(2, 1);
+    if let Some(b) = f.nodes[0].boot.as_mut() {
+        b.upgrade = Some("rollback:v2".into());
+    }
+    let alerts = evaluate(&f);
+    assert_eq!(alerts, vec![Alert::of_node(Class::UpgradeRolledBack, 1, 1)]);
+    // the boot before crash-looped on v2 and rolled back: one incident, one critical page
+    f.nodes[0].crash_rollback_at = Some(NOW - HOUR);
+    assert_eq!(keys(&f), strings(&["crash-loop-rollback:n1"]));
+    // the rollback of its own release is the crash loop's boot itself, not an update's
+    let mut g = healthy(2, 1);
+    if let Some(b) = g.nodes[0].boot.as_mut() {
+        b.upgrade = Some(format!("rollback:{}", b.release));
+    }
+    assert!(keys(&g).is_empty(), "its crash_rollback_at says it");
+}
+
+#[test]
+fn a_crash_loop_rollback_is_an_event_of_one_day() {
+    let mut f = healthy(2, 1);
+    f.nodes[2].crash_rollback_at = Some(NOW - 23 * HOUR);
+    assert_eq!(keys(&f), strings(&["crash-loop-rollback:n3"]));
+    f.nodes[2].crash_rollback_at = Some(NOW - 25 * HOUR);
+    assert!(keys(&f).is_empty());
+}
+
+#[test]
+fn a_boot_that_stops_half_way_is_stuck_after_fifteen_minutes() {
+    let mut f = healthy(2, 1);
+    if let Some(b) = f.nodes[2].boot.as_mut() {
+        b.upgrade = None;
+        b.phase = "disks".into();
+        b.started_at = NOW - 14 * MIN;
+    }
+    assert!(keys(&f).is_empty());
+    if let Some(b) = f.nodes[2].boot.as_mut() {
+        b.started_at = NOW - 16 * MIN;
+    }
+    f.nodes[2].reported_at = Some(NOW - 16 * MIN);
+    assert_eq!(keys(&f), strings(&["boot-stuck:n3"]));
+}
+
+#[test]
+fn time_sync_fails_after_an_hour_or_when_the_boot_never_set_the_clock_or_the_clock_runs_ahead() {
+    let mut f = healthy(2, 1);
+    f.nodes[0].conditions.time_sync_failed_since = Some(NOW - 30 * MIN);
+    assert!(keys(&f).is_empty(), "one periodic attempt failed");
+    f.nodes[0].conditions.time_sync_failed_since = Some(NOW - 61 * MIN);
+    assert_eq!(keys(&f), strings(&["time-sync:n1"]));
+    let mut g = healthy(2, 1);
+    if let Some(b) = g.nodes[1].boot.as_mut() {
+        b.clock_ok = false;
+        b.started_at = NOW - 20 * MIN;
+    }
+    assert_eq!(keys(&g), strings(&["time-sync:n2"]));
+    let mut h = healthy(2, 1);
+    h.nodes[2].reported_at = Some(NOW + 5 * MIN);
+    assert_eq!(keys(&h), strings(&["time-sync:n3"]));
+    h.nodes[2].reported_at = Some(NOW + 30);
+    assert!(keys(&h).is_empty(), "half a minute ahead is in tolerance");
+}
+
+#[test]
+fn the_firewall_and_dns_conditions_count_from_their_thresholds() {
+    let mut f = healthy(2, 1);
+    f.nodes[0].conditions.firewall_failed_since = Some(NOW - 5 * MIN);
+    f.nodes[1].conditions.dns_fallback_since = Some(NOW - 20 * MIN);
+    f.nodes[2].conditions.dns_stale_since = Some(NOW - 10 * MIN);
+    assert!(keys(&f).is_empty());
+    f.nodes[0].conditions.firewall_failed_since = Some(NOW - 11 * MIN);
+    f.nodes[1].conditions.dns_fallback_since = Some(NOW - 31 * MIN);
+    f.nodes[2].conditions.dns_stale_since = Some(NOW - 16 * MIN);
+    assert_eq!(
+        keys(&f),
+        strings(&["firewall:n1", "dns-fallback:n2", "dns-stale:n3"])
+    );
+    assert_eq!(
+        Alert::of_node(Class::DnsFallback, 2, 1).severity(),
+        Severity::Notice
+    );
+}
+
+#[test]
+fn a_silent_nodes_last_conditions_do_not_alert_only_its_silence_does() {
+    let mut f = healthy(2, 1);
+    let n = &mut f.nodes[0];
+    n.reported_at = Some(NOW - HOUR);
+    n.conditions.control_at = Some(NOW - 2 * HOUR);
+    n.conditions.dns_stale_since = Some(NOW - 2 * HOUR);
+    n.conditions.firewall_failed_since = Some(NOW - 2 * HOUR);
+    assert_eq!(keys(&f), strings(&["node-down:n1"]));
+}
+
+#[test]
+fn a_certificate_warns_two_weeks_ahead_and_pages_once_it_ended() {
+    let mut f = healthy(2, 1);
+    f.blocks[0].cert_not_after = Some(NOW + 30 * DAY);
+    assert!(keys(&f).is_empty());
+    f.blocks[0].cert_not_after = Some(NOW + 10 * DAY);
+    assert_eq!(keys(&f), strings(&["cert-expiring:b1"]));
+    f.blocks[0].cert_not_after = Some(NOW - 1);
+    assert_eq!(keys(&f), strings(&["cert-expired:b1"]));
+    // a node that serves an expired one pages its block, whatever tls_certs says
+    let mut g = healthy(2, 1);
+    g.nodes[1].tls_expired_at = Some(NOW - HOUR);
+    assert_eq!(keys(&g), strings(&["cert-expired:b1"]));
+    g.nodes[1].tls_expired_at = Some(NOW - 3 * HOUR);
+    assert!(keys(&g).is_empty());
+    // a block without a certificate (plain HTTP) has nothing to renew
+    let mut h = healthy(2, 1);
+    h.blocks[0].cert_not_after = None;
+    assert!(keys(&h).is_empty());
+}
+
+#[test]
+fn a_block_without_the_current_or_soon_the_next_sealed_secret_pages() {
+    let cur = epoch_of(NOW);
+    let (_, end) = epoch_window(cur);
+    let mut f = healthy(2, 1);
+    f.blocks[0].sealed_epochs = vec![cur];
+    let early = later(&f, end - 4 * DAY - NOW);
+    assert!(keys(&early).is_empty(), "early yet");
+    let late = later(&f, end - 2 * DAY - NOW);
+    assert_eq!(keys(&late), strings(&["secrets-ending:b1"]));
+    f.blocks[0].sealed_epochs = Vec::new();
+    assert_eq!(keys(&f), strings(&["secrets-ending:b1"]));
+}
+
+#[test]
+fn a_block_that_would_not_survive_a_datacenter_loss_warns_and_an_unknown_one_does_not() {
+    let mut f = healthy(2, 1);
+    f.blocks[0].survives_dc_loss = Some(false);
+    assert_eq!(keys(&f), strings(&["dc-loss:b1"]));
+    f.blocks[0].survives_dc_loss = None;
+    assert!(keys(&f).is_empty());
+}
+
+#[test]
+fn repair_without_progress_for_two_hours_lost_chunks_and_failed_disks_alert() {
+    let mut f = healthy(2, 1);
+    f.nodes[0].missing_pieces = 10;
+    f.nodes[0].repair_progress_at = Some(NOW - HOUR);
+    assert!(keys(&f).is_empty());
+    f.nodes[0].repair_progress_at = Some(NOW - 3 * HOUR);
+    assert_eq!(keys(&f), strings(&["repair-stuck:n1"]));
+    let mut g = healthy(2, 1);
+    g.nodes[1].piece_lost_at = Some(NOW - 20 * HOUR);
+    g.nodes[2].failed_disks = 1;
+    assert_eq!(keys(&g), strings(&["chunks-lost:n2", "disk-failed:n3"]));
+    g.nodes[1].piece_lost_at = Some(NOW - 25 * HOUR);
+    assert_eq!(keys(&g), strings(&["disk-failed:n3"]));
+}
+
+#[test]
+fn a_stale_copy_of_the_control_tables_alerts_after_thirty_minutes() {
+    let mut f = healthy(2, 1);
+    f.nodes[0].conditions.control_at = Some(NOW - 20 * MIN);
+    assert!(keys(&f).is_empty());
+    f.nodes[0].conditions.control_at = Some(NOW - 31 * MIN);
+    assert_eq!(keys(&f), strings(&["control-stale:n1"]));
+}
+
+#[test]
+fn the_token_server_and_the_tokens_alert_before_they_end() {
+    let mut f = healthy(2, 1);
+    f.service.server_errors = 1;
+    assert_eq!(keys(&f), strings(&["token-server-errors"]));
+    let mut g = healthy(2, 1);
+    g.service.token_server_tick_at = Some(NOW - 2 * HOUR);
+    assert!(keys(&g).is_empty(), "two missed ticks");
+    g.service.token_server_tick_at = Some(NOW - 4 * HOUR);
+    assert_eq!(keys(&g), strings(&["token-server-stalled"]));
+    g.service.token_server_tick_at = None;
+    assert!(keys(&g).is_empty(), "a token server that never reported");
+    let mut h = healthy(2, 1);
+    h.service.token_server_token_until = Some(NOW + 10 * DAY);
+    h.service.watcher_token_until = Some(NOW + 10 * DAY);
+    h.nodes[0].token_until = Some(NOW + 3 * DAY);
+    h.nodes[1].token_until = Some(NOW + 20 * DAY);
+    h.nodes[2].token_until = None;
+    assert_eq!(
+        keys(&h),
+        strings(&[
+            "node-token-ending:n1",
+            "token-server-token-ending",
+            "watcher-token-ending"
+        ])
+    );
+}
+
+#[test]
+fn dropped_log_lines_count_from_the_second_look_for_an_hour() {
+    let mut f = healthy(2, 1);
+    if let Some(b) = f.nodes[0].boot.as_mut() {
+        b.dropped = 4;
+    }
+    let marks = advance_marks(&mut f, &[]);
+    assert_eq!(
+        f.nodes[0].logs_dropped_at, None,
+        "the first look only remembers"
+    );
+    assert!(keys(&f).is_empty());
+    let mut g = later(&f, 5 * MIN);
+    if let Some(b) = g.nodes[0].boot.as_mut() {
+        b.dropped = 9;
+    }
+    let marks = advance_marks(&mut g, &marks);
+    assert_eq!(g.nodes[0].logs_dropped_at, Some(NOW + 5 * MIN));
+    assert_eq!(keys(&g), strings(&["logs-dropped:n1"]));
+    let mut h = later(&g, HOUR + 1);
+    let marks = advance_marks(&mut h, &marks);
+    assert!(keys(&h).is_empty(), "an hour without a new drop");
+    let mut next = later(&h, MIN);
+    if let Some(b) = next.nodes[0].boot.as_mut() {
+        b.boot_id = "boot-next".into();
+        b.dropped = 1;
+    }
+    advance_marks(&mut next, &marks);
+    assert_eq!(next.nodes[0].logs_dropped_at, Some(next.now), "a new boot");
+    // the node's own dropped events count too
+    let mut e = healthy(2, 1);
+    e.nodes[1].events_dropped_at = Some(NOW - 10 * MIN);
+    assert_eq!(keys(&e), strings(&["logs-dropped:n2"]));
+}
+
+#[test]
+fn repair_progress_is_when_the_missing_pieces_last_went_down() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].missing_pieces = 10;
+    let m1 = advance_marks(&mut f, &[]);
+    assert_eq!(f.nodes[1].repair_progress_at, Some(NOW));
+    let mut g = later(&f, 3 * HOUR);
+    let m2 = advance_marks(&mut g, &m1);
+    assert_eq!(
+        g.nodes[1].repair_progress_at,
+        Some(NOW),
+        "not one piece repaired"
+    );
+    assert_eq!(keys(&g), strings(&["repair-stuck:n2"]));
+    let mut h = g.clone();
+    h.nodes[1].missing_pieces = 9;
+    advance_marks(&mut h, &m2);
+    assert_eq!(h.nodes[1].repair_progress_at, Some(NOW + 3 * HOUR));
+    assert!(keys(&h).is_empty());
+    let mut done = h.clone();
+    done.nodes[1].missing_pieces = 0;
+    let m3 = advance_marks(&mut done, &m2);
+    assert!(
+        m3.iter().all(|m| !m.key.starts_with(REPAIR_MARK)),
+        "{m3:?}"
+    );
+    let more = Mark {
+        key: MORE_MARK.into(),
+        tag: String::new(),
+        value: 0,
+        at: NOW,
+    };
+    assert!(
+        advance_marks(&mut done, &[more.clone()]).contains(&more),
+        "other marks pass through"
+    );
+}
+
+#[test]
+fn a_nodes_conditions_read_back_and_a_broken_or_huge_text_counts_as_none() {
+    let c = NodeConditions {
+        dns_stale_since: Some(10),
+        control_at: Some(20),
+        ..Default::default()
+    };
+    let text = c.to_json();
+    assert_eq!(text, r#"{"dns_stale_since":10,"control_at":20}"#);
+    assert_eq!(NodeConditions::parse(&text), c);
+    assert_eq!(NodeConditions::parse(""), NodeConditions::default());
+    assert_eq!(NodeConditions::parse("not json"), NodeConditions::default());
+    let huge = format!(
+        r#"{{"dns_stale_since":1,"pad":"{}"}}"#,
+        "x".repeat(NodeConditions::MAX_BYTES)
+    );
+    assert_eq!(NodeConditions::parse(&huge), NodeConditions::default());
+    assert_eq!(
+        NodeConditions::parse(r#"{"firewall_failed_since":5,"newer_field":true}"#)
+            .firewall_failed_since,
+        Some(5),
+        "a newer node's fields are ignored"
+    );
+}
+
+#[test]
+fn a_condition_keeps_its_start_while_it_lasts() {
+    assert_eq!(since(None, true, 100), Some(100));
+    assert_eq!(since(Some(50), true, 100), Some(50));
+    assert_eq!(since(Some(50), false, 100), None);
+    assert_eq!(since(None, false, 100), None);
+}
+
+// ---- pages: open, clear, resolve -------------------------------------------------------------------
+
+#[test]
+fn an_alert_opens_one_page_and_the_next_run_opens_none() {
+    let a = Alert::of_node(Class::NodeDown, 3, 1);
+    assert_eq!(reconcile(&[], &[a], NOW), vec![Step::Open(a)]);
+    assert!(reconcile(&[row(1, &a, NOW)], &[a], NOW + 300).is_empty());
+}
+
+#[test]
+fn a_page_resolves_once_its_condition_was_gone_for_the_clear_time_and_a_return_cancels_that() {
+    let a = Alert::of_node(Class::NodeDown, 3, 1);
+    let open = row(1, &a, NOW);
+    assert_eq!(
+        reconcile(&[open.clone()], &[], NOW + 60),
+        vec![Step::Clearing {
+            id: 1,
+            since: Some(NOW + 60)
+        }]
+    );
+    let clearing = PageRow {
+        clear_since: Some(NOW + 60),
+        ..open
+    };
+    assert!(
+        reconcile(&[clearing.clone()], &[], NOW + 200).is_empty(),
+        "gone for 140 s of the 5 minutes"
+    );
+    assert_eq!(
+        reconcile(&[clearing.clone()], &[], NOW + 60 + 5 * MIN),
+        vec![Step::Resolve { id: 1 }]
+    );
+    assert_eq!(
+        reconcile(&[clearing], &[a], NOW + 200),
+        vec![Step::Clearing { id: 1, since: None }]
+    );
+}
+
+#[test]
+fn a_class_without_a_clear_time_resolves_at_once_and_a_resolved_row_is_not_open() {
+    let a = Alert::of_block(Class::CertExpiring, 1);
+    assert_eq!(
+        reconcile(&[row(4, &a, NOW)], &[], NOW + 60),
+        vec![Step::Resolve { id: 4 }]
+    );
+    let done = PageRow {
+        resolved_at: Some(NOW),
+        ..row(4, &a, NOW - 600)
+    };
+    assert_eq!(reconcile(&[done], &[a], NOW + 60), vec![Step::Open(a)]);
+}
+
+#[test]
+fn a_page_from_before_the_alerts_resolves() {
+    let old = PageRow {
+        id: 9,
+        key: "block:b1:down".into(),
+        class: None,
+        opened_at: NOW - DAY,
+        ..Default::default()
+    };
+    assert_eq!(reconcile(&[old], &[], NOW), vec![Step::Resolve { id: 9 }]);
+}
+
+#[test]
+fn a_test_page_stays_open_until_its_notice_went_out() {
+    let a = Alert::plain(Class::Test);
+    let waiting = row(5, &a, NOW);
+    assert!(reconcile(&[waiting.clone()], &[], NOW + 60).is_empty());
+    let sent = PageRow {
+        delivered_at: Some(NOW + 30),
+        ..waiting.clone()
+    };
+    assert_eq!(
+        reconcile(&[sent], &[], NOW + 60),
+        vec![Step::Resolve { id: 5 }]
+    );
+    assert_eq!(
+        reconcile(&[waiting], &[], NOW + TEST_EXPIRES_SECS + 1),
+        vec![Step::Resolve { id: 5 }]
+    );
+}
+
+// ---- notices: dedup, mutes, the rate limit ------------------------------------------------------------
+
+#[test]
+fn an_open_page_is_noticed_on_every_run_until_a_channel_took_it() {
+    let a = Alert::of_node(Class::NodeDown, 3, 1);
+    let open = row(1, &a, NOW);
+    let due = due_notices(&[open.clone()], &[], NOW, None);
+    assert_eq!(due.notices, vec![Notice::opening(Some(1), &a)]);
+    assert_eq!(due.held, 0);
+    assert_eq!(
+        due_notices(&[open.clone()], &[], NOW + 300, None).notices.len(),
+        1,
+        "the next run tries again"
+    );
+    let sent = PageRow {
+        delivered_at: Some(NOW),
+        ..open
+    };
+    assert!(due_notices(&[sent], &[], NOW + 300, None).notices.is_empty());
+}
+
+#[test]
+fn a_page_that_reopens_within_its_dedup_window_is_noticed_when_the_window_is_over() {
+    let a = Alert::of_node(Class::NodeDown, 3, 1);
+    let before = PageRow {
+        delivered_at: Some(NOW - 600),
+        resolved_at: Some(NOW - 300),
+        resolved_sent_at: Some(NOW - 300),
+        ..row(1, &a, NOW - 900)
+    };
+    let again = row(2, &a, NOW);
+    let due = due_notices(&[before.clone(), again.clone()], &[], NOW, None);
+    assert!(due.notices.is_empty(), "{:?}", due.notices);
+    assert_eq!(due.held, 0, "waiting for the window is not the rate limit");
+    let after = due_notices(&[before, again], &[], NOW - 600 + HOUR, None);
+    assert_eq!(after.notices.len(), 1);
+    assert_eq!(after.notices[0].page, Some(2));
+}
+
+#[test]
+fn an_all_clear_goes_out_only_after_the_opening_did_and_an_event_ends_without_one() {
+    let a = Alert::of_node(Class::NodeDown, 3, 1);
+    let quiet = PageRow {
+        resolved_at: Some(NOW),
+        ..row(1, &a, NOW - 900)
+    };
+    assert!(due_notices(&[quiet], &[], NOW, None).notices.is_empty());
+    let told = PageRow {
+        delivered_at: Some(NOW - 800),
+        resolved_at: Some(NOW),
+        ..row(1, &a, NOW - 900)
+    };
+    let due = due_notices(&[told], &[], NOW, None);
+    assert_eq!(due.notices.len(), 1);
+    assert!(due.notices[0].resolved);
+    assert_eq!(
+        due.notices[0].text,
+        "Azlin resolved: node 3 (block 1) reports again."
+    );
+    let e = Alert::of_node(Class::ChunksLost, 3, 1);
+    let ended = PageRow {
+        delivered_at: Some(NOW - DAY),
+        resolved_at: Some(NOW),
+        ..row(2, &e, NOW - DAY)
+    };
+    assert!(due_notices(&[ended], &[], NOW, None).notices.is_empty());
+    let ancient = PageRow {
+        delivered_at: Some(NOW - 3 * DAY),
+        resolved_at: Some(NOW - 2 * DAY),
+        ..row(3, &a, NOW - 3 * DAY)
+    };
+    assert!(
+        due_notices(&[ancient], &[], NOW, None).notices.is_empty(),
+        "no stale all-clears"
+    );
+}
+
+#[test]
+fn a_muted_page_opens_but_sends_nothing_until_the_mute_ends() {
+    let a = Alert::of_node(Class::NodeDown, 3, 1);
+    let open = row(1, &a, NOW);
+    let all = Mute {
+        class: Class::NodeDown,
+        node: None,
+        block: None,
+        until: NOW + HOUR,
+    };
+    assert!(due_notices(&[open.clone()], &[all.clone()], NOW, None)
+        .notices
+        .is_empty());
+    assert_eq!(
+        due_notices(&[open.clone()], &[all], NOW + HOUR, None)
+            .notices
+            .len(),
+        1
+    );
+    let other_node = Mute {
+        class: Class::NodeDown,
+        node: Some(4),
+        block: None,
+        until: NOW + HOUR,
+    };
+    assert_eq!(
+        due_notices(&[open.clone()], &[other_node], NOW, None)
+            .notices
+            .len(),
+        1
+    );
+    let this_node = Mute {
+        class: Class::NodeDown,
+        node: Some(3),
+        block: None,
+        until: NOW + HOUR,
+    };
+    assert!(due_notices(&[open.clone()], &[this_node], NOW, None)
+        .notices
+        .is_empty());
+    let other_class = Mute {
+        class: Class::DiskFailed,
+        node: None,
+        block: None,
+        until: NOW + HOUR,
+    };
+    assert_eq!(
+        due_notices(&[open], &[other_class], NOW, None).notices.len(),
+        1
+    );
+}
+
+#[test]
+fn ten_notices_go_out_per_run_and_thirty_per_hour_and_one_summary_says_more_wait() {
+    let rows: Vec<PageRow> = (1..=15)
+        .map(|n| row(n, &Alert::of_node(Class::DiskFailed, n, 1), NOW))
+        .collect();
+    let due = due_notices(&rows, &[], NOW, None);
+    let sent = due.notices.iter().filter(|n| n.class != Class::More).count();
+    assert_eq!(sent, MAX_NOTICES_PER_RUN);
+    assert_eq!(due.held, 5);
+    let more: Vec<&Notice> = due
+        .notices
+        .iter()
+        .filter(|n| n.class == Class::More)
+        .collect();
+    assert_eq!(more.len(), 1);
+    assert_eq!(more[0].page, None);
+    assert_eq!(
+        more[0].text,
+        "Azlin notice: more alerts are waiting than the rate limit lets through. Open AzCtl."
+    );
+    // 25 went out within the hour: 5 more may, and the summary went out ten minutes ago
+    let mut busy: Vec<PageRow> = (100..125)
+        .map(|n| PageRow {
+            delivered_at: Some(NOW - 600),
+            ..row(n, &Alert::of_node(Class::DiskFailed, n, 2), NOW - 900)
+        })
+        .collect();
+    busy.extend(rows);
+    let due = due_notices(&busy, &[], NOW, Some(NOW - 600));
+    assert_eq!(due.notices.len(), 5, "{:?}", due.notices);
+    assert_eq!(due.held, 10);
+    assert!(due.notices.iter().all(|n| n.class != Class::More));
+}
+
+#[test]
+fn critical_notices_go_out_first() {
+    let rows = vec![
+        row(1, &Alert::of_node(Class::LogsDropped, 1, 1), NOW - 60),
+        row(2, &Alert::of_node(Class::DiskFailed, 2, 1), NOW - 50),
+        row(3, &Alert::of_block(Class::BlockDown, 1), NOW),
+    ];
+    let order: Vec<Option<i64>> = due_notices(&rows, &[], NOW, None)
+        .notices
+        .iter()
+        .map(|n| n.page)
+        .collect();
+    assert_eq!(order, vec![Some(3), Some(2), Some(1)]);
+}
+
+#[test]
+fn the_bodies_carry_the_text_and_the_ids_and_mention_nobody() {
+    let n = Notice::opening(Some(1), &Alert::of_node(Class::Firewall, 3, 1));
+    assert_eq!(
+        n.text,
+        "Azlin warning: node 3 (block 1) failed to apply its firewall. Open AzCtl."
+    );
+    let d = discord_body(&n);
+    assert_eq!(d["content"], n.text.as_str());
+    assert_eq!(d["allowed_mentions"]["parse"], json!([]));
+    let w = webhook_body(&n);
+    assert_eq!(w["class"], "firewall");
+    assert_eq!(w["severity"], "warning");
+    assert_eq!(w["state"], "open");
+    assert_eq!(w["node"], 3);
+    assert_eq!(w["key"], "firewall:n3");
+    let (subject, body) = mail(&n);
+    assert_eq!(subject, n.text);
+    assert!(body.contains("azctl firewall status"), "{body}");
+}

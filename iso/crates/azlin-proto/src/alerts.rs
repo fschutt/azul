@@ -1,0 +1,1030 @@
+//! Alerts: the watcher's rules over the control tables, and the notices it sends about them.
+//!
+//! A notice says that something needs a look and where: a node or block id, the class of problem
+//! in plain words, and "open AzCtl". Its text comes from [`RULES`], one fixed English entry per
+//! [`Class`]. Only the ids go into it, never a name, an address, an error string of the system or
+//! anything a customer stored. The details stay in Turso, where AzCtl reads them with the
+//! operator's own credentials.
+//!
+//! Every watcher run takes the same steps, written here as pure functions so the Worker,
+//! `azctl watch` and the tests share them. The control tables become [`Facts`]. [`advance_marks`]
+//! compares two counters with the last run's. [`evaluate`] lists the [`Alert`]s that hold now.
+//! [`reconcile`] opens, clears and resolves the page rows. [`due_notices`] picks what to send
+//! after the mutes, the dedup windows and the rate limit.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::paging::{BlockHealth, NodeHealth};
+
+/// How soon someone should look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    /// Data or service is at risk now: look at once.
+    Critical,
+    /// Something is broken or will break soon: look today.
+    Warning,
+    /// Worth knowing; nothing breaks yet.
+    Notice,
+}
+
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Critical => "critical",
+            Severity::Warning => "warning",
+            Severity::Notice => "notice",
+        }
+    }
+}
+
+/// What an alert of a class is about, and so what its key names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubjectKind {
+    Node,
+    Block,
+    /// The control plane as a whole (the token server, the watcher).
+    None,
+}
+
+/// Every kind of problem the watcher notices. [`RULES`] holds one entry per class, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Class {
+    BlockDown,
+    BlockSecondFault,
+    NodeDown,
+    UpgradeStuck,
+    UpgradeRolledBack,
+    CrashLoopRollback,
+    BootStuck,
+    TimeSync,
+    Firewall,
+    DnsFallback,
+    DnsStale,
+    CertExpiring,
+    CertExpired,
+    DcLoss,
+    RepairStuck,
+    ChunksLost,
+    DiskFailed,
+    ControlStale,
+    TokenServerErrors,
+    TokenServerStalled,
+    NodeTokenEnding,
+    TokenServerTokenEnding,
+    WatcherTokenEnding,
+    SecretsEnding,
+    LogsDropped,
+    Test,
+    More,
+    DailyReport,
+}
+
+impl Class {
+    /// Every class, in the order of [`RULES`].
+    pub const ALL: [Class; 28] = [
+        Class::BlockDown,
+        Class::BlockSecondFault,
+        Class::NodeDown,
+        Class::UpgradeStuck,
+        Class::UpgradeRolledBack,
+        Class::CrashLoopRollback,
+        Class::BootStuck,
+        Class::TimeSync,
+        Class::Firewall,
+        Class::DnsFallback,
+        Class::DnsStale,
+        Class::CertExpiring,
+        Class::CertExpired,
+        Class::DcLoss,
+        Class::RepairStuck,
+        Class::ChunksLost,
+        Class::DiskFailed,
+        Class::ControlStale,
+        Class::TokenServerErrors,
+        Class::TokenServerStalled,
+        Class::NodeTokenEnding,
+        Class::TokenServerTokenEnding,
+        Class::WatcherTokenEnding,
+        Class::SecretsEnding,
+        Class::LogsDropped,
+        Class::Test,
+        Class::More,
+        Class::DailyReport,
+    ];
+
+    /// The class's entry in the text table.
+    pub fn rule(self) -> &'static Rule {
+        // RULES lists every class in the enum's order (a test checks it), so the first lookup
+        // hits; the search and the fallback only keep this total
+        RULES
+            .get(self as usize)
+            .filter(|r| r.class == self)
+            .or_else(|| RULES.iter().find(|r| r.class == self))
+            .unwrap_or(&FALLBACK)
+    }
+
+    /// The class's name in keys, mutes and the CLI (`node-down`).
+    pub fn id(self) -> &'static str {
+        self.rule().id
+    }
+
+    /// The class named `id`.
+    pub fn from_id(id: &str) -> Option<Class> {
+        let id = id.trim();
+        RULES.iter().find(|r| r.id == id).map(|r| r.class)
+    }
+}
+
+/// One class's entry in the text table: the only words a notice is made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rule {
+    pub class: Class,
+    /// The class's name in keys, mutes and the CLI.
+    pub id: &'static str,
+    pub severity: Severity,
+    /// What the alert is about; it decides the key's suffix (`:n<node>`, `:b<block>`, none).
+    pub subject: SubjectKind,
+    /// The notice when the page opens. `{node}` and `{block}` stand for the ids, nothing else is
+    /// ever put in.
+    pub title: &'static str,
+    /// The notice when the page resolves; empty for a class that ends without one (an event, a
+    /// test, a summary).
+    pub cleared: &'static str,
+    /// What the operator does about it, shown in AzCtl and by `azctl alerts list`.
+    pub todo: &'static str,
+    /// When the page opens, in words (`azctl alerts rules`); the numbers are the constants below.
+    pub when: &'static str,
+    /// The shortest time between two notices of the same key, across resolutions, so a flapping
+    /// condition does not notify on every swing.
+    pub dedup_secs: i64,
+    /// How long the condition must be gone before the page resolves (0: at once).
+    pub clear_secs: i64,
+    /// The class is an event: it holds for a window after the evidence and then closes quietly.
+    pub event: bool,
+}
+
+/// A node without a heartbeat this long is down for `node-down`. The block rules count a node
+/// down much sooner ([`crate::paging::HEARTBEAT_DOWN_SECS`]); a single node only notifies once a
+/// reboot or an upgrade could not explain the silence.
+pub const NODE_DOWN_SECS: i64 = 600;
+/// A registered node that never reported is down only after this long (it may still be booting
+/// for the first time).
+pub const NEVER_REPORTED_SECS: i64 = 3600;
+/// A boot that is not serving this long after it started is stuck; also how long a hand-over may
+/// wait for the next boot.
+pub const BOOT_STUCK_SECS: i64 = 900;
+/// A crash-loop rollback or a lost chunk stays open this long.
+pub const EVENT_WINDOW_SECS: i64 = 86_400;
+/// The node's SNTP sync must fail this long (two periodic attempts) before it notifies.
+pub const TIME_SYNC_SECS: i64 = 3600;
+/// A heartbeat stamped this far in the future means the node's clock is ahead.
+pub const CLOCK_AHEAD_SECS: i64 = 120;
+pub const FIREWALL_SECS: i64 = 600;
+pub const DNS_FALLBACK_SECS: i64 = 1800;
+pub const DNS_STALE_SECS: i64 = 900;
+/// A certificate notifies this long before it ends: two weeks to renew it.
+pub const CERT_WARN_SECS: i64 = 14 * 86_400;
+/// A node's `tls_expired` event counts this long (the node reports it hourly).
+pub const TLS_EXPIRED_WINDOW_SECS: i64 = 2 * 3600;
+/// A block without the next epoch's sealed secret notifies this long before that epoch starts.
+pub const EPOCH_WARN_SECS: i64 = 3 * 86_400;
+pub const REPAIR_STUCK_SECS: i64 = 2 * 3600;
+/// A node's copy of the control tables this old is stale; the node refuses writes after a day.
+pub const CONTROL_STALE_SECS: i64 = 1800;
+/// The token server's error events of this last stretch notify.
+pub const SERVER_ERRORS_SECS: i64 = 3600;
+/// The token server ticks hourly; three missed ticks notify.
+pub const TOKEN_SERVER_STALLED_SECS: i64 = 3 * 3600;
+/// A node's Turso token notifies this long before it ends (the upkeep renews 10 days ahead).
+pub const NODE_TOKEN_WARN_SECS: i64 = 5 * 86_400;
+/// The token server's and the watcher's own Turso tokens notify this long before they end.
+pub const SERVICE_TOKEN_WARN_SECS: i64 = 14 * 86_400;
+/// Dropped log lines or events count this long.
+pub const LOGS_DROPPED_WINDOW_SECS: i64 = 3600;
+/// At most this many notices go out in one run ...
+pub const MAX_NOTICES_PER_RUN: usize = 10;
+/// ... and this many in an hour; what is over waits, and one [`Class::More`] notice per hour says so.
+pub const MAX_NOTICES_PER_HOUR: usize = 30;
+/// Resolved pages this old are not announced any more (a run that failed for a day does not send
+/// a burst of stale all-clears).
+pub const RESOLVED_NOTICE_SECS: i64 = 86_400;
+/// A test page nobody could be told about closes after this long.
+pub const TEST_EXPIRES_SECS: i64 = 86_400;
+
+const MIN: i64 = 60;
+const HOUR: i64 = 3600;
+const DAY: i64 = 86_400;
+
+/// The text table: one entry per [`Class`], in the enum's order.
+pub static RULES: [Rule; 28] = [
+    Rule {
+        class: Class::BlockDown,
+        id: "block-down",
+        severity: Severity::Critical,
+        subject: SubjectKind::Block,
+        title: "block {block} cannot serve",
+        cleared: "block {block} serves again",
+        todo: "The Overview page shows which of its nodes are down. Look at each one's last boot (`azctl node logs <node> --boot`) and reset a hung server (`azctl node reset`). The block serves again as soon as enough of its nodes report.",
+        when: "more of the block's nodes are down (no heartbeat for 2 minutes, or not ready) than its parity covers",
+        dedup_secs: 30 * MIN,
+        clear_secs: 5 * MIN,
+        event: false,
+    },
+    Rule {
+        class: Class::BlockSecondFault,
+        id: "block-second-fault",
+        severity: Severity::Critical,
+        subject: SubjectKind::Block,
+        title: "block {block} has lost its redundancy and a second problem appeared",
+        cleared: "block {block} is back within its redundancy",
+        todo: "The block still serves, but one more failure stops it. The Overview and Disks pages show what failed. Bring the down node back or move the data off the failing disk first (`azctl node replace`, `azctl disk evacuate`).",
+        when: "the block has lost its redundancy margin and a second problem appeared: another node down, a failed disk, or SMART warnings on a peer during a repair",
+        dedup_secs: 30 * MIN,
+        clear_secs: 5 * MIN,
+        event: false,
+    },
+    Rule {
+        class: Class::NodeDown,
+        id: "node-down",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) stopped reporting",
+        cleared: "node {node} (block {block}) reports again",
+        todo: "Look at the node's last boot (`azctl node logs {node} --boot`). If the server hangs, reset it (`azctl node reset`); if it is gone, replace it (`azctl node replace`).",
+        when: "the node sent no heartbeat for 10 minutes (one that never reported: registered over an hour ago); not while its block cannot serve or its boot is stuck",
+        dedup_secs: HOUR,
+        clear_secs: 5 * MIN,
+        event: false,
+    },
+    Rule {
+        class: Class::UpgradeStuck,
+        id: "upgrade-stuck",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) did not come up after the last update",
+        cleared: "node {node} (block {block}) serves after the update",
+        todo: "Halt the rollout (`azctl rollout halt`) and read the boot's lines (`azctl node logs {node} --boot`). If the new release is at fault, roll back (`azctl rollback <version>`).",
+        when: "the newest boot is an update and does not serve 15 minutes after it started, or the node handed over to an update 15 minutes ago and no newer boot came",
+        dedup_secs: HOUR,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::UpgradeRolledBack,
+        id: "upgrade-rolled-back",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) went back to its previous release after the last update",
+        cleared: "node {node} (block {block}) booted without a rollback",
+        todo: "The node runs its previous release again. Halt the rollout (`azctl rollout halt`) and read why the new release did not come up (`azctl node logs {node} --boot`).",
+        when: "the newest boot reports a rollback of another release: the update did not come up and the old slot booted",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::CrashLoopRollback,
+        id: "crash-loop-rollback",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) kept crashing and rolled its release back",
+        cleared: "",
+        todo: "The storage daemon failed to start five times in ten minutes and init went back to the other slot. Halt the rollout (`azctl rollout halt`) and read the crashed boot's lines (`azctl node logs {node} --boot`).",
+        when: "a boot of the last 24 hours rolled its own release back",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
+        class: Class::BootStuck,
+        id: "boot-stuck",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) did not finish booting",
+        cleared: "node {node} (block {block}) finished booting",
+        todo: "Read how far the boot got and its last warning (`azctl node logs {node} --boot`); a missing disk or a network without an address shows there.",
+        when: "the newest boot (not an update) does not serve 15 minutes after it started",
+        dedup_secs: HOUR,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::TimeSync,
+        id: "time-sync",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) cannot reach a time server, its clock is not synchronized",
+        cleared: "node {node} (block {block}) has a synchronized clock again",
+        todo: "Check that the node reaches its time servers (node.toml `ntp`, `azctl firewall status`). A wrong clock makes signatures, credentials and certificates fail.",
+        when: "the node reports its time sync failing for an hour, or its newest boot never set the clock 15 minutes after it started, or its heartbeat is stamped more than 2 minutes in the future",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 15 * MIN,
+        event: false,
+    },
+    Rule {
+        class: Class::Firewall,
+        id: "firewall",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) failed to apply its firewall",
+        cleared: "node {node} (block {block}) has its firewall up",
+        todo: "The node serves without its firewall: the cluster port is still behind mutual TLS and the admin port behind its token. See why (`azctl firewall status`) and apply it again (`azctl firewall sync`).",
+        when: "the node reports its firewall failed for 10 minutes",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 5 * MIN,
+        event: false,
+    },
+    Rule {
+        class: Class::DnsFallback,
+        id: "dns-fallback",
+        severity: Severity::Notice,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) resolves names through the fallback resolvers only",
+        cleared: "node {node} (block {block}) resolves names through its own resolvers again",
+        todo: "The node's own resolvers do not answer and the fallback resolvers do. Check the resolvers in node.toml (`dns`) and the node's network (`azctl dns check`).",
+        when: "only the fallback resolvers answer the node, for 30 minutes",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 15 * MIN,
+        event: false,
+    },
+    Rule {
+        class: Class::DnsStale,
+        id: "dns-stale",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) serves stale DNS answers because no resolver answers",
+        cleared: "node {node} (block {block}) has fresh DNS answers again",
+        todo: "No resolver answers the node, so it keeps using its last good answers. See which names (`azctl dns stale`) and check the node's network (`azctl dns check`).",
+        when: "the node serves a name from a stale answer, for 15 minutes",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 15 * MIN,
+        event: false,
+    },
+    Rule {
+        class: Class::CertExpiring,
+        id: "cert-expiring",
+        severity: Severity::Warning,
+        subject: SubjectKind::Block,
+        title: "block {block}'s TLS certificate ends within 14 days",
+        cleared: "block {block}'s TLS certificate was renewed",
+        todo: "Renew it (`azctl cert renew`); `azctl cert schedule` shows when renewals run.",
+        when: "the block's TLS certificate ends within 14 days",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::CertExpired,
+        id: "cert-expired",
+        severity: Severity::Critical,
+        subject: SubjectKind::Block,
+        title: "block {block}'s TLS certificate has expired and clients refuse it",
+        cleared: "block {block}'s TLS certificate is valid again",
+        todo: "Clients refuse every HTTPS connection to the block. Renew it now (`azctl cert renew`, and `azctl cert renew --failover` for the failover domain).",
+        when: "the block's certificate has ended, or one of its nodes reported serving an expired one in the last 2 hours",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::DcLoss,
+        id: "dc-loss",
+        severity: Severity::Warning,
+        subject: SubjectKind::Block,
+        title: "block {block} would not survive the loss of one datacenter",
+        cleared: "block {block} survives the loss of any one datacenter",
+        todo: "See where the block's pieces are (`azctl block placement`) and move a node to another datacenter (`azctl node move`).",
+        when: "every node's datacenter is known and losing one datacenter would leave the block unreadable or without a Raft majority",
+        dedup_secs: 7 * DAY,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::RepairStuck,
+        id: "repair-stuck",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) has a repair that made no progress for 2 hours",
+        cleared: "node {node} (block {block}) makes repair progress again",
+        todo: "See the repair's progress (`azctl repair <block>`) and the node's warnings (`azctl logs --node {node} --level warn`). A peer that is down holds the repair until it is back.",
+        when: "the node has missing pieces and not one was repaired for 2 hours",
+        dedup_secs: 12 * HOUR,
+        clear_secs: 15 * MIN,
+        event: false,
+    },
+    Rule {
+        class: Class::ChunksLost,
+        id: "chunks-lost",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) reported lost chunks",
+        cleared: "",
+        todo: "Data was lost: a chunk had fewer pieces left than it needs. Read the node's errors (`azctl logs --node {node} --level error`) and follow the data-loss runbook.",
+        when: "the node reported a lost piece in the last 24 hours",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
+        class: Class::DiskFailed,
+        id: "disk-failed",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) has a failed disk",
+        cleared: "node {node} (block {block}) has no failed disk any more",
+        todo: "See the disk (`azctl disk status`), move its data off (`azctl disk evacuate`) and ask for a replacement disk.",
+        when: "the node reports a failed disk",
+        dedup_secs: DAY,
+        clear_secs: 15 * MIN,
+        event: false,
+    },
+    Rule {
+        class: Class::ControlStale,
+        id: "control-stale",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) cannot refresh its copy of the control database",
+        cleared: "node {node} (block {block}) refreshed its copy of the control database",
+        todo: "The node serves from its last copy and refuses writes once it is a day old. Read its warnings (`azctl logs --node {node} --level warn`); a refused signed row or an expired token shows there.",
+        when: "the node's copy of the control tables is older than 30 minutes",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 5 * MIN,
+        event: false,
+    },
+    Rule {
+        class: Class::TokenServerErrors,
+        id: "token-server-errors",
+        severity: Severity::Warning,
+        subject: SubjectKind::None,
+        title: "the token server reports errors",
+        cleared: "the token server reported no errors for an hour",
+        todo: "Read the token server's errors on the Logs page (node 0, level error).",
+        when: "the token server recorded an error in the last hour",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::TokenServerStalled,
+        id: "token-server-stalled",
+        severity: Severity::Warning,
+        subject: SubjectKind::None,
+        title: "the token server's hourly upkeep stopped",
+        cleared: "the token server's hourly upkeep runs again",
+        todo: "Without it block secrets and node tokens are not renewed. Check the token Worker's cron trigger at Cloudflare and its log (`npx wrangler tail`).",
+        when: "the token server's hourly upkeep has not run for 3 hours (once it has reported at all)",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::NodeTokenEnding,
+        id: "node-token-ending",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) has a database token that ends within 5 days",
+        cleared: "node {node} (block {block}) has a renewed database token",
+        todo: "The token server renews node tokens 10 days ahead and did not renew this one. Renew it by hand (`azctl node token renew`) and read the token server's errors.",
+        when: "the node's Turso token ends within 5 days",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::TokenServerTokenEnding,
+        id: "token-server-token-ending",
+        severity: Severity::Warning,
+        subject: SubjectKind::None,
+        title: "the token server's database token ends within 14 days",
+        cleared: "the token server's database token was renewed",
+        todo: "Make a new one (`azctl jwt --rw --expires 90d`), put it into the secrets repo (`token-server.control_token`) and install it (`azctl secrets push token-server`).",
+        when: "the token server's own Turso token ends within 14 days",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::WatcherTokenEnding,
+        id: "watcher-token-ending",
+        severity: Severity::Warning,
+        subject: SubjectKind::None,
+        title: "the watcher's database token ends within 14 days",
+        cleared: "the watcher's database token was renewed",
+        todo: "Make a new one (`azctl jwt --rw --expires 90d`), put it into the secrets repo (`watcher.control_token`) and install it (`azctl secrets push watcher`).",
+        when: "the watcher's own Turso token ends within 14 days",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::SecretsEnding,
+        id: "secrets-ending",
+        severity: Severity::Critical,
+        subject: SubjectKind::Block,
+        title: "block {block} is missing the sealed block secret for the current or the next period",
+        cleared: "block {block} has its sealed block secrets",
+        todo: "Credentials of that period will not verify. Seal it now (`azctl block secret-rotate <block>`) and check the token server's upkeep.",
+        when: "the block has no sealed secret for the current epoch, or none for the next one within 3 days of it",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::LogsDropped,
+        id: "logs-dropped",
+        severity: Severity::Notice,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) dropped log lines",
+        cleared: "node {node} (block {block}) ships all its log lines again",
+        todo: "Some log lines did not reach Turso; the node's local ring may still hold them (`azctl node logs {node}`). Frequent drops mean the node logs too much or Turso refuses its writes.",
+        when: "the node's boot counted dropped log lines, or the node reported dropped events, in the last hour",
+        dedup_secs: DAY,
+        clear_secs: HOUR,
+        event: false,
+    },
+    Rule {
+        class: Class::Test,
+        id: "test",
+        severity: Severity::Notice,
+        subject: SubjectKind::None,
+        title: "this is a test alert",
+        cleared: "",
+        todo: "Nothing to do: it checks that alerts reach you.",
+        when: "`azctl alerts test` or the test button in AzCtl",
+        dedup_secs: 0,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
+        class: Class::More,
+        id: "more",
+        severity: Severity::Notice,
+        subject: SubjectKind::None,
+        title: "more alerts are waiting than the rate limit lets through",
+        cleared: "",
+        todo: "AzCtl's Alerts page lists every open alert.",
+        when: "more notices are due than 10 per run or 30 per hour",
+        dedup_secs: HOUR,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
+        class: Class::DailyReport,
+        id: "daily-report",
+        severity: Severity::Notice,
+        subject: SubjectKind::None,
+        title: "the daily report is ready",
+        cleared: "",
+        todo: "Read it with `azctl report`.",
+        when: "`azctl report --discord`",
+        dedup_secs: 0,
+        clear_secs: 0,
+        event: true,
+    },
+];
+
+/// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
+/// the table), but it keeps the lookup free of panics.
+static FALLBACK: Rule = Rule {
+    class: Class::More,
+    id: "unknown",
+    severity: Severity::Warning,
+    subject: SubjectKind::None,
+    title: "an alert of an unknown class is open",
+    cleared: "",
+    todo: "AzCtl's Alerts page lists every open alert.",
+    when: "",
+    dedup_secs: HOUR,
+    clear_secs: 0,
+    event: true,
+};
+
+/// One problem that holds now: its class and what it is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Alert {
+    pub class: Class,
+    /// The node it is about (node classes).
+    pub node: Option<i64>,
+    /// The block it is about, or the block of its node.
+    pub block: Option<i64>,
+}
+
+impl Alert {
+    pub fn of_node(class: Class, node: i64, block: i64) -> Alert {
+        Alert {
+            class,
+            node: Some(node),
+            block: Some(block),
+        }
+    }
+
+    pub fn of_block(class: Class, block: i64) -> Alert {
+        Alert {
+            class,
+            node: None,
+            block: Some(block),
+        }
+    }
+
+    pub fn plain(class: Class) -> Alert {
+        Alert {
+            class,
+            node: None,
+            block: None,
+        }
+    }
+
+    /// The page's stable identity: one open page per key (`node-down:n7`, `block-down:b2`,
+    /// `token-server-errors`).
+    pub fn key(&self) -> String {
+        key_of(self.class, self.node, self.block)
+    }
+
+    pub fn severity(&self) -> Severity {
+        self.class.rule().severity
+    }
+
+    /// The notice of the page opening.
+    pub fn text(&self) -> String {
+        render(self.class, self.node, self.block, false)
+    }
+}
+
+/// The key of a page of `class` about `node` / `block` ([`Alert::key`]).
+pub fn key_of(class: Class, node: Option<i64>, block: Option<i64>) -> String {
+    let r = class.rule();
+    match r.subject {
+        SubjectKind::Node => format!("{}:n{}", r.id, node.unwrap_or(0)),
+        SubjectKind::Block => format!("{}:b{}", r.id, block.unwrap_or(0)),
+        SubjectKind::None => r.id.to_string(),
+    }
+}
+
+/// The notice of `class` about `node` / `block`: the table's text with the ids put in, and
+/// nothing else. `resolved` gives the all-clear.
+pub fn render(class: Class, node: Option<i64>, block: Option<i64>, resolved: bool) -> String {
+    let _ = (class, node, block, resolved);
+    String::new()
+}
+
+/// What to do about `class`, from the table, with the ids put in.
+pub fn todo(class: Class, node: Option<i64>, block: Option<i64>) -> String {
+    fill(class.rule().todo, node, block)
+}
+
+fn fill(text: &str, node: Option<i64>, block: Option<i64>) -> String {
+    let id = |v: Option<i64>| v.map(|i| i.to_string()).unwrap_or_else(|| "unknown".into());
+    text.replace("{node}", &id(node)).replace("{block}", &id(block))
+}
+
+/// What a node reports about itself besides the heartbeat (`node_status.conditions`, JSON): when
+/// each condition began, absent while it does not hold. The s3d heartbeat writes it; the watcher
+/// reads it with [`NodeConditions::parse`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeConditions {
+    /// Since when the node serves at least one name from a stale DNS answer (the oldest one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_stale_since: Option<i64>,
+    /// Since when only a fallback resolver tier answers the node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_fallback_since: Option<i64>,
+    /// Since when init's firewall state is `failed` (as s3d first saw it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firewall_failed_since: Option<i64>,
+    /// Since when init's SNTP sync fails (at boot or in the periodic sync).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_sync_failed_since: Option<i64>,
+    /// When the node last read the control tables from Turso (its copy's age is `now` minus it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_at: Option<i64>,
+}
+
+impl NodeConditions {
+    /// The longest `conditions` text read; a longer one (a broken or hostile row) counts as none.
+    pub const MAX_BYTES: usize = 2048;
+
+    /// The conditions in `text`; none when it is empty, too long or not the JSON object.
+    pub fn parse(text: &str) -> NodeConditions {
+        let _ = text;
+        NodeConditions::default()
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+/// Since when a condition holds: `prev` while it goes on, `now` when it starts, none once it
+/// ends. The node keeps its conditions' starts with it.
+pub fn since(prev: Option<i64>, active: bool, now: i64) -> Option<i64> {
+    let _ = (prev, active, now);
+    None
+}
+
+/// What one watcher run knows, read from the control tables at `now`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Facts {
+    pub now: i64,
+    /// Seconds without a heartbeat that count a node as down for the block rules.
+    pub down_secs: i64,
+    pub blocks: Vec<BlockFacts>,
+    pub nodes: Vec<NodeFacts>,
+    pub service: ServiceFacts,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlockFacts {
+    pub id: i64,
+    /// The block's name, for the status page and the block verdicts; never put into a notice.
+    pub name: String,
+    pub k: u32,
+    pub m: u32,
+    /// When the block's TLS certificate ends; none for a block without one (plain HTTP).
+    pub cert_not_after: Option<i64>,
+    /// The epochs the block has a sealed, unexpired block secret for.
+    pub sealed_epochs: Vec<u32>,
+    /// Whether losing any one datacenter leaves the block whole; none while a node's datacenter
+    /// is unknown (no claim either way, so no alert).
+    pub survives_dc_loss: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NodeFacts {
+    pub id: i64,
+    pub block_id: i64,
+    /// The node's name, for the status page; never put into a notice.
+    pub name: String,
+    /// When the node was registered: a node that never reported counts as down only an hour
+    /// after it.
+    pub created_at: i64,
+    /// The heartbeat's time, by the node's clock; none if it never sent one.
+    pub reported_at: Option<i64>,
+    pub ready: bool,
+    pub missing_pieces: i64,
+    pub failed_disks: u32,
+    /// Disks with SMART pending or reallocated sectors growing (the block's second-fault rule).
+    pub smart_warning_disks: u32,
+    pub conditions: NodeConditions,
+    /// When the node's Turso token ends (its own report, else the newest one sealed for it).
+    pub token_until: Option<i64>,
+    /// The node's newest boot.
+    pub boot: Option<BootFacts>,
+    /// The newest boot of the last day that rolled its own release back (a crash loop).
+    pub crash_rollback_at: Option<i64>,
+    /// The node's newest `tls_expired` event.
+    pub tls_expired_at: Option<i64>,
+    /// The node's newest `piece_lost` event.
+    pub piece_lost_at: Option<i64>,
+    /// The node's newest `events_dropped` event.
+    pub events_dropped_at: Option<i64>,
+    /// When the boot's dropped log lines last grew ([`advance_marks`]).
+    pub logs_dropped_at: Option<i64>,
+    /// When the node's missing pieces last went down, or first appeared ([`advance_marks`]).
+    pub repair_progress_at: Option<i64>,
+}
+
+impl NodeFacts {
+    /// Seconds since the heartbeat; none if the node never sent one.
+    pub fn heartbeat_age(&self, now: i64) -> Option<i64> {
+        self.reported_at.map(|t| now.saturating_sub(t))
+    }
+}
+
+/// A `node_boot` row: how far a boot got.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BootFacts {
+    pub boot_id: String,
+    pub started_at: i64,
+    pub updated_at: i64,
+    /// `kernel` | `net` | `time` | `disks` | `s3d-started` | `serving` | `stopping`.
+    pub phase: String,
+    pub release: String,
+    /// None, or `pending:<v>`, `handover:<v>`, `rollback:<v>`, `promoted:<v>`.
+    pub upgrade: Option<String>,
+    /// Whether this boot set its clock (or runs without SNTP).
+    pub clock_ok: bool,
+    /// The log lines this boot dropped so far.
+    pub dropped: i64,
+}
+
+/// The control plane's own state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServiceFacts {
+    /// The token server's error events of the last [`SERVER_ERRORS_SECS`].
+    pub server_errors: i64,
+    /// When the token server's hourly upkeep last ran (its `service_status` row).
+    pub token_server_tick_at: Option<i64>,
+    /// When the token server's Turso token ends.
+    pub token_server_token_until: Option<i64>,
+    /// When the watcher's own Turso token ends.
+    pub watcher_token_until: Option<i64>,
+}
+
+impl Facts {
+    /// Every block's health for the block rules and the status page.
+    pub fn health(&self) -> Vec<BlockHealth> {
+        let now = self.now;
+        self.blocks
+            .iter()
+            .map(|b| BlockHealth {
+                block_id: b.id,
+                name: b.name.clone(),
+                k: b.k,
+                m: b.m,
+                nodes: self
+                    .nodes
+                    .iter()
+                    .filter(|n| n.block_id == b.id)
+                    .map(|n| NodeHealth {
+                        node_id: n.id,
+                        name: n.name.clone(),
+                        heartbeat_age: n.heartbeat_age(now),
+                        ready: n.ready,
+                        missing_pieces: n.missing_pieces,
+                        failed_disks: n.failed_disks,
+                        smart_warning_disks: n.smart_warning_disks,
+                        cert_expired: n
+                            .tls_expired_at
+                            .is_some_and(|t| now.saturating_sub(t) < TLS_EXPIRED_WINDOW_SECS),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+}
+
+/// A counter the watcher remembers between runs (`alert_marks`): what it was and when it last
+/// moved the way a rule cares about.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Mark {
+    /// `dropped:n<node>`, `repair:n<node>`, `more`.
+    pub key: String,
+    /// The boot the dropped-lines count belongs to (a new boot starts at zero).
+    pub tag: String,
+    pub value: i64,
+    pub at: i64,
+}
+
+/// The key prefix of a node's dropped-lines mark.
+pub const DROPPED_MARK: &str = "dropped:n";
+/// The key prefix of a node's missing-pieces mark.
+pub const REPAIR_MARK: &str = "repair:n";
+/// The key of the mark that remembers the last [`Class::More`] notice.
+pub const MORE_MARK: &str = "more";
+
+/// The marks after this run, and the times they give `facts`' nodes (`logs_dropped_at`,
+/// `repair_progress_at`). Marks of other keys pass through.
+pub fn advance_marks(facts: &mut Facts, marks: &[Mark]) -> Vec<Mark> {
+    let _ = facts;
+    marks.to_vec()
+}
+
+/// Every alert that holds in `facts`, one covering another where a single incident would
+/// otherwise notify twice.
+pub fn evaluate(facts: &Facts) -> Vec<Alert> {
+    let _ = facts;
+    Vec::new()
+}
+
+/// A `pages` row as [`reconcile`] and [`due_notices`] see it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageRow {
+    pub id: i64,
+    /// The page's key (`kind`); a page from before the alerts holds its old key here.
+    pub key: String,
+    /// None for a page from before the alerts: it resolves without a notice.
+    pub class: Option<Class>,
+    pub node: Option<i64>,
+    pub block: Option<i64>,
+    pub opened_at: i64,
+    /// When its notice went out; none while it waits (a failed delivery, a mute, the rate limit).
+    pub delivered_at: Option<i64>,
+    pub resolved_at: Option<i64>,
+    /// When its all-clear went out.
+    pub resolved_sent_at: Option<i64>,
+    /// Since when its condition is gone; it resolves once that lasts the class's clear time.
+    pub clear_since: Option<i64>,
+}
+
+/// A change [`reconcile`] makes to the page rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// A new page for an alert without an open one.
+    Open(Alert),
+    /// The condition of page `id` went away (`Some`: since when) or came back (`None`).
+    Clearing { id: i64, since: Option<i64> },
+    Resolve { id: i64 },
+}
+
+/// The changes that bring the open pages in line with `wanted` at `now`. `rows` holds the open
+/// pages (and may hold resolved ones, which are left alone).
+pub fn reconcile(rows: &[PageRow], wanted: &[Alert], now: i64) -> Vec<Step> {
+    let _ = (rows, wanted, now);
+    Vec::new()
+}
+
+/// A mute: pages of `class` (about `node` / `block` when given) open but send nothing until
+/// `until`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mute {
+    pub class: Class,
+    pub node: Option<i64>,
+    pub block: Option<i64>,
+    pub until: i64,
+}
+
+impl Mute {
+    /// Whether this mute silences a page of `class` about `node` / `block` at `now`.
+    pub fn covers(&self, class: Class, node: Option<i64>, block: Option<i64>, now: i64) -> bool {
+        let _ = (class, node, block, now);
+        false
+    }
+}
+
+/// One message to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// The page it is about; none for the rate limit's summary.
+    pub page: Option<i64>,
+    pub key: String,
+    pub class: Class,
+    pub node: Option<i64>,
+    pub block: Option<i64>,
+    /// The all-clear of a resolved page.
+    pub resolved: bool,
+    /// The message, from [`render`].
+    pub text: String,
+}
+
+impl Notice {
+    /// The notice of `alert` opening, for page `page`.
+    pub fn opening(page: Option<i64>, alert: &Alert) -> Notice {
+        Notice {
+            page,
+            key: alert.key(),
+            class: alert.class,
+            node: alert.node,
+            block: alert.block,
+            resolved: false,
+            text: alert.text(),
+        }
+    }
+
+    pub fn severity(&self) -> Severity {
+        self.class.rule().severity
+    }
+}
+
+/// What a run sends: the notices within the rate limit, and how many wait for a later run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Due {
+    pub notices: Vec<Notice>,
+    pub held: usize,
+}
+
+/// The notices due at `now` for `rows` (the open pages and the ones resolved within the last week,
+/// for the dedup windows and the hourly count), after `mutes`, the dedup windows and the rate
+/// limit. `last_more_at` is when the last [`Class::More`] notice went out.
+pub fn due_notices(rows: &[PageRow], mutes: &[Mute], now: i64, last_more_at: Option<i64>) -> Due {
+    let _ = (rows, mutes, now, last_more_at);
+    Due::default()
+}
+
+/// The Discord webhook body of `n`: its text, mentioning nobody.
+pub fn discord_body(n: &Notice) -> Value {
+    json!({"content": n.text, "username": "Azlin", "allowed_mentions": {"parse": []}})
+}
+
+/// The plain webhook body of `n` (ntfy, a Matrix hook, a mail relay): the text and the same
+/// fields as ids and table words.
+pub fn webhook_body(n: &Notice) -> Value {
+    json!({
+        "text": n.text,
+        "class": n.class.id(),
+        "severity": n.severity().as_str(),
+        "state": if n.resolved { "resolved" } else { "open" },
+        "node": n.node,
+        "block": n.block,
+        "key": n.key,
+    })
+}
+
+/// The e-mail of `n`: the subject is the notice, the body adds what to do from the table.
+pub fn mail(n: &Notice) -> (String, String) {
+    let body = if n.resolved {
+        format!("{}\n", n.text)
+    } else {
+        format!(
+            "{}\n\nWhat to do: {}\n",
+            n.text,
+            todo(n.class, n.node, n.block)
+        )
+    };
+    (n.text.clone(), body)
+}
+
+#[cfg(test)]
+#[path = "tests/alerts_tests.rs"]
+mod tests;
