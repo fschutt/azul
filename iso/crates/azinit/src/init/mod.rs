@@ -406,7 +406,7 @@ pub fn main(args: &[String]) {
         let (resolvers, leases) =
             net::configure(node.map(|n| n.net.as_slice()).unwrap_or(&[]), &dns);
         let addresses = own_addresses(node, &leases, &resolvers);
-        net::renewal_thread(leases);
+        net::renewal_thread(leases, dns.clone());
         addresses
     } else {
         if !dns.is_empty() {
@@ -414,7 +414,7 @@ pub fn main(args: &[String]) {
             net::write_resolv_conf(&dns);
         }
         // the metadata path's leases renew too (DNSNODE17, gap 9)
-        net::renewal_thread(cfg.leases.clone());
+        net::renewal_thread(cfg.leases.clone(), dns.clone());
         own_addresses(node, &cfg.leases, &cfg.resolvers)
     };
     log::keep_addresses(&addresses);
