@@ -117,6 +117,21 @@ pub fn now() -> i64 {
         .unwrap_or(0)
 }
 
+/// Microseconds since the kernel started (`CLOCK_BOOTTIME`, the clock of the kernel's own lines).
+pub fn boottime_us() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let r = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
+    if r != 0 {
+        return 0;
+    }
+    (ts.tv_sec.max(0) as u64)
+        .saturating_mul(1_000_000)
+        .saturating_add((ts.tv_nsec.max(0) as u64) / 1000)
+}
+
 /// Reaps every exited child without blocking; returns the (pid, status) pairs.
 pub fn reap() -> Vec<(i32, i32)> {
     let mut out = Vec::new();
