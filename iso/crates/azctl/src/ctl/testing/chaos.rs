@@ -2304,6 +2304,27 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     Ok(format!("{} nodes", added.len()))
                 })
                 .await;
+            // RC4: an object with its type and metadata, and a client that follows the bucket's
+            // row (overwrites and deletes on whichever block the row names) during the move
+            let meta_key = "chaos/moved-meta.txt";
+            let meta_put = cx.target.client.put_object(
+                (cx.target.now)(),
+                meta_key,
+                b"with metadata".to_vec(),
+                "text/plain",
+                vec![("x-amz-meta-azl1".into(), "v1".into())],
+            );
+            let meta_ok = send(&cx.target.http, meta_put)
+                .await
+                .map(|r| r.0 == 200)
+                .unwrap_or(false);
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let follower = follow_bucket(
+                cx.target.http.clone(),
+                cx.target.bucket.clone(),
+                "chaos/follow/".into(),
+                stop.clone(),
+            );
             suite
                 .run(
                     "bucket move --to b2 (copy), then --finish while writes continue",
@@ -2325,6 +2346,63 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             tokio::time::sleep(cx.hold(4)).await;
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let followed = follower.await.unwrap_or_default();
+            suite
+                .run(
+                    "a client that followed the row: its last acknowledged write or delete of each key is what b2 holds (nothing overwritten by the copy, no delete undone)",
+                    || async {
+                        let d = dev::load_dev().map_err(|e| e.to_string())?;
+                        let b2 = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
+                        let creds =
+                            dev::dev_creds_on_block(&d, b2.id, &cx.target.bucket, "d_moved")
+                                .map_err(|e| e.to_string())?;
+                        let c = S3Client::new(&b2.endpoint, &cx.target.bucket, &creds);
+                        let mut bad = Vec::new();
+                        for (key, want) in &followed {
+                            let r = send(&cx.target.http, c.get_object((cx.target.now)(), key, None, vec![]))
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let fine = match want {
+                                Some(h) => r.0 == 200 && blake3::hash(&r.2).as_bytes() == h,
+                                None => r.0 == 404,
+                            };
+                            if !fine {
+                                bad.push(format!("{key}: {} (wanted {})", r.0, if want.is_some() { "the last write" } else { "deleted" }));
+                            }
+                        }
+                        expect(bad.is_empty(), format!("{bad:?} (a delete the old block took after the switch is RS3D17's: moved-away copies take operator deletes only)"))?;
+                        Ok(format!("{} keys", followed.len()))
+                    },
+                )
+                .await;
+            suite
+                .run(
+                    "the moved object keeps its content type and metadata",
+                    || async {
+                        expect(meta_ok, "the object with metadata was not written".into())?;
+                        let d = dev::load_dev().map_err(|e| e.to_string())?;
+                        let b2 = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
+                        let creds =
+                            dev::dev_creds_on_block(&d, b2.id, &cx.target.bucket, "d_moved")
+                                .map_err(|e| e.to_string())?;
+                        let c = S3Client::new(&b2.endpoint, &cx.target.bucket, &creds);
+                        let r = send(
+                            &cx.target.http,
+                            c.get_object((cx.target.now)(), meta_key, None, vec![]),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        let ct = super::header(&r.1, "content-type").unwrap_or("");
+                        let m = super::header(&r.1, "x-amz-meta-azl1").unwrap_or("");
+                        expect(
+                            r.0 == 200 && ct.starts_with("text/plain") && m == "v1",
+                            format!("{} content-type {ct:?} meta {m:?}", r.0),
+                        )?;
+                        Ok("text/plain, azl1=v1".into())
+                    },
+                )
+                .await;
             let ledger = load.stop().await;
             suite
                 .run(
@@ -4085,4 +4163,59 @@ async fn audit_all(dev: &DevView, timeout: Duration) -> Result<Vec<(String, u64)
         }
     }
     Ok(out)
+}
+
+/// A client that follows the bucket's row (RC4): every 150 ms it overwrites or deletes one of 16 keys
+/// under `prefix` on the block the row names at that moment. Returns the last acknowledged state of
+/// each key (`None`: deleted) once `stop` is set.
+fn follow_bucket(
+    http: reqwest::Client,
+    bucket: String,
+    prefix: String,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) -> tokio::task::JoinHandle<std::collections::BTreeMap<String, Option<[u8; 32]>>> {
+    tokio::spawn(async move {
+        let mut state = std::collections::BTreeMap::new();
+        let Ok(dj) = dev::load_dev() else {
+            return state;
+        };
+        let ctl = dev::dev_ctl(&dj);
+        let mut i = 0u64;
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            i += 1;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let key = format!("{prefix}k{:02}", i % 16);
+            let row = ctl
+                .buckets(None)
+                .await
+                .ok()
+                .and_then(|bs| bs.into_iter().find(|b| b.name == bucket));
+            let blocks = ctl.blocks().await.unwrap_or_default();
+            let Some(block) = row.and_then(|r| blocks.into_iter().find(|b| b.id == r.block_id))
+            else {
+                continue;
+            };
+            let Ok(creds) = dev::dev_creds_on_block(&dj, block.id, &bucket, "d_follow") else {
+                continue;
+            };
+            let c = S3Client::new(&block.endpoint, &bucket, &creds);
+            let now = azinit::util::now();
+            if i % 5 == 0 {
+                if let Ok(r) = send(&http, c.delete_object(now, &key)).await {
+                    if r.0 == 204 || r.0 == 200 {
+                        state.insert(key, None);
+                    }
+                }
+            } else {
+                let body = format!("{key} {i}").into_bytes();
+                let h = *blake3::hash(&body).as_bytes();
+                if let Ok(r) = send(&http, c.put_object(now, &key, body, "", vec![])).await {
+                    if r.0 == 200 {
+                        state.insert(key, Some(h));
+                    }
+                }
+            }
+        }
+        state
+    })
 }
