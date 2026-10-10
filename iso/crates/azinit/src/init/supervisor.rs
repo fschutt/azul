@@ -68,6 +68,29 @@ fn drop_privileges(uid: u32) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A release whose s3d fails this many starts ...
+pub const CRASH_LOOP_STARTS: usize = 5;
+/// ... within this many seconds crash-loops: init rolls back to the other slot (`upgrade`).
+pub const CRASH_LOOP_WINDOW_SECS: u64 = 600;
+
+/// The times (monotonic seconds) of s3d's last failed starts, at most [`CRASH_LOOP_STARTS`].
+#[derive(Debug, Default, Clone)]
+pub struct CrashWindow {
+    failures: std::collections::VecDeque<u64>,
+}
+
+impl CrashWindow {
+    pub fn record(&mut self, at: u64) {
+        let _ = at;
+    }
+
+    /// The failures within [`CRASH_LOOP_WINDOW_SECS`] before `now`.
+    pub fn count(&self, now: u64) -> usize {
+        let _ = now;
+        0
+    }
+}
+
 pub struct Supervisor {
     exe: String,
     args: Vec<String>,
@@ -110,7 +133,8 @@ impl Supervisor {
         }
     }
 
-    pub fn start(&mut self) {
+    /// Whether it spawned; a failed spawn counts as a failure ([`Supervisor::restart_at`] retries).
+    pub fn start(&mut self) -> bool {
         let mut cmd = Command::new(&self.exe);
         cmd.args(&self.args)
             .env_clear()
@@ -128,12 +152,21 @@ impl Supervisor {
                 initlog!("s3d started (pid {})", c.id());
                 self.child = Some(c);
                 self.last_start = Instant::now();
+                true
             }
             Err(e) => {
                 initwarn!("s3d: spawn: {e}");
                 self.failures += 1;
+                false
             }
         }
+    }
+
+    /// When the next start is due: `scheduled` as it is, or - with no s3d running and none
+    /// scheduled (a spawn that failed) - after the backoff from `now`.
+    pub fn restart_at(&self, scheduled: Option<Instant>, now: Instant) -> Option<Instant> {
+        let _ = now;
+        scheduled
     }
 
     /// Called on SIGCHLD: a dead s3d is restarted after a backoff (1 s, 2 s, ... 60 s; reset after 10
@@ -190,5 +223,50 @@ impl Supervisor {
         initwarn!("s3d did not stop in {} s; killing", grace.as_secs());
         let _ = c.kill();
         let _ = c.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_spawn_is_tried_again_after_the_backoff() {
+        let mut s = Supervisor::new("/run/azlin/node.toml", &[]);
+        s.exe = "/nonexistent/azinit".into();
+        assert!(!s.start(), "no such binary");
+        assert!(s.child.is_none());
+        let now = Instant::now();
+        assert_eq!(
+            s.restart_at(None, now),
+            Some(now + s.backoff()),
+            "nothing runs and nothing is scheduled: try again"
+        );
+        let later = now + Duration::from_secs(5);
+        assert_eq!(
+            s.restart_at(Some(later), now),
+            Some(later),
+            "already scheduled"
+        );
+    }
+
+    #[test]
+    fn five_failed_starts_within_ten_minutes_are_a_crash_loop() {
+        let mut w = CrashWindow::default();
+        for t in [0, 60, 120, 180] {
+            w.record(t);
+        }
+        assert_eq!(w.count(200), 4);
+        w.record(240);
+        assert_eq!(w.count(250), CRASH_LOOP_STARTS);
+        assert_eq!(
+            w.count(60 + CRASH_LOOP_WINDOW_SECS + 1),
+            3,
+            "older failures fall out of the window"
+        );
+        for t in 300..400 {
+            w.record(t);
+        }
+        assert!(w.failures.len() <= CRASH_LOOP_STARTS, "bounded");
     }
 }

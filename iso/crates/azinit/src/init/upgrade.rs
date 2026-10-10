@@ -125,6 +125,34 @@ const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
 #[cfg(not(target_arch = "aarch64"))]
 const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
 
+/// What a crash-looping release does (AZINITREVIEW gap 9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rollback {
+    /// Nothing to roll back to, or a rollback already happened lately: stay, and say why.
+    Stay(String),
+    /// The release came by kexec and is not promoted: the cold-boot default is still the old
+    /// slot, a reboot is the rollback.
+    Reboot,
+    /// The release was promoted: make `slot` the default again, then reboot.
+    SwitchTo(String),
+}
+
+/// A rollback is not repeated within this long (no ping-pong between two bad slots).
+pub const ROLLBACK_QUIET_SECS: u64 = 86_400;
+
+/// The rollback for a crash-looping s3d on slot `cur`: `pending` is the slot the ESP's `pending`
+/// file names (a kexec'd release before its promotion), `other_bootable` whether the other slot
+/// holds a kernel, `last_rollback_age` the seconds since the last rollback (none: never).
+pub fn rollback_decision(
+    pending: Option<&str>,
+    cur: &str,
+    other_bootable: bool,
+    last_rollback_age: Option<u64>,
+) -> Rollback {
+    let _ = (pending, cur, other_bootable, last_rollback_age);
+    Rollback::Stay("not built yet".into())
+}
+
 pub fn record_failure(why: &str) {
     let _ = std::fs::write(Path::new(NEXT_DIR).join("failed"), why);
     let _ = std::fs::remove_file(Path::new(NEXT_DIR).join("ready"));
@@ -227,4 +255,41 @@ fn promote(esp: &Path, slot: &str) -> Result<(), String> {
     sys::sync();
     let _ = remount(false);
     r.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crash_looping_release_before_its_promotion_reboots_into_the_old_default() {
+        assert_eq!(
+            rollback_decision(Some("b"), "b", true, None),
+            Rollback::Reboot
+        );
+    }
+
+    #[test]
+    fn a_crash_looping_promoted_release_makes_the_other_slot_the_default_again() {
+        assert_eq!(
+            rollback_decision(None, "b", true, None),
+            Rollback::SwitchTo("a".into())
+        );
+        assert_eq!(
+            rollback_decision(None, "a", true, Some(ROLLBACK_QUIET_SECS + 1)),
+            Rollback::SwitchTo("b".into())
+        );
+    }
+
+    #[test]
+    fn no_rollback_without_a_kernel_in_the_other_slot_or_right_after_one() {
+        assert!(matches!(
+            rollback_decision(None, "b", false, None),
+            Rollback::Stay(_)
+        ));
+        let Rollback::Stay(why) = rollback_decision(Some("b"), "b", true, Some(3600)) else {
+            panic!("a second rollback within a day");
+        };
+        assert!(why.contains("rolled back"), "{why}");
+    }
 }

@@ -7,6 +7,7 @@
 
 pub mod config;
 pub mod disks;
+pub mod liveness;
 pub mod log;
 pub mod net;
 pub mod power;
@@ -226,6 +227,7 @@ pub fn main(_args: &[String]) {
             .unwrap_or(Duration::from_secs(5));
         match rx.recv_timeout(timeout.max(Duration::from_millis(100))) {
             Ok(Request::Power(p)) => break p,
+            Ok(Request::KillHung) => {}
             Ok(Request::Child) | Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(version) = upgrade::pending_handoff() {
                     match upgrade::stage_and_load(&version) {

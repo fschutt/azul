@@ -836,7 +836,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     if client.is_none() {
         log::warn!(target: "azlin::control", "no control URL: serving from the cache only");
     }
-    let poll = Duration::from_secs(cfg.dev.poll_interval_secs.unwrap_or(10));
+    let poll = poll_interval(cfg.dev.poll_interval_secs);
     let max_age = cfg.dev.cache_max_age_secs.unwrap_or(24 * 3600) as i64;
     // the token-master trust (§4.9): node.toml's anchors, else the pinned file on the first disk
     let anchors = trust_anchors(&cfg.master_keys);
@@ -1021,6 +1021,11 @@ pub fn self_url(
         ),
         _ => (public_url.to_string(), None),
     }
+}
+
+/// How often a node polls Turso: `[dev] poll_interval_secs`, else 30 s (PLAN §4.6).
+pub fn poll_interval(knob: Option<u64>) -> Duration {
+    Duration::from_secs(knob.unwrap_or(10))
 }
 
 /// node.toml's `master_keys` (§4.9); an entry that does not parse is logged and skipped.
@@ -1526,6 +1531,12 @@ mod tests {
         assert!(paused(Some(t + 86_400)), "the 24 h after a lockdown");
         assert!(!paused(Some(t)), "over");
         assert!(!paused(None), "no lockdown");
+    }
+
+    #[test]
+    fn a_node_polls_turso_every_30_seconds_unless_the_dev_knob_says_otherwise() {
+        assert_eq!(poll_interval(None), Duration::from_secs(30));
+        assert_eq!(poll_interval(Some(2)), Duration::from_secs(2));
     }
 
     #[test]
