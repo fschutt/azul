@@ -377,7 +377,7 @@ Nodes poll `link_blocks` and refuse the listed links and objects.
 `azctl reports add` keeps a reported link's key (its `#k=...` / `#m=...&k=...` fragment) sealed
 to this keychain's moderation key (`<env>/moderation-key`, made on first use), never in the
 clear; `azctl reports show <id>` opens it here (RCONTROL17 RC14). A second operator machine
-needs the same key: `azctl secrets get` it from the first, `keychain` it on the second.
+needs the same keychain entry `<env>/moderation-key`, copied from the first.
 
 ## A hacked user (§18.6, §18.7)
 
