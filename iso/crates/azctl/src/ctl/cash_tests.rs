@@ -1,0 +1,174 @@
+//! `azctl payments cash`'s documents and rules, in memory (no Turso, no network).
+
+use super::*;
+
+const T: i64 = 1_791_255_600;
+const KEY: &[u8] = b"cash-key-for-tests";
+
+fn checkout_id() -> String {
+    azlin_proto::random_id("ck_")
+}
+
+fn facts(id: &str, status: &str) -> CheckoutFacts {
+    CheckoutFacts {
+        id: id.to_string(),
+        status: status.to_string(),
+        method: tcash::METHOD.into(),
+        tier: "100GB".into(),
+        months: 12,
+        amount_cents: 1188,
+        created_at: azlin_proto::time::day_start(T),
+        vat_country: Some("DE".into()),
+    }
+}
+
+fn code(id: &str, amount: u32) -> String {
+    tcash::activation_code(KEY, id, amount, "EUR").expect("a code")
+}
+
+#[test]
+fn a_code_that_reads_is_shown_with_its_checkout_and_can_be_activated() {
+    let id = checkout_id();
+    let d = cash_doc(
+        &code(&id, 1188),
+        Some(KEY),
+        Some(facts(&id, tcash::AWAITING)),
+        T,
+    );
+    assert!(d.reads, "{d:?}");
+    assert_eq!(d.checkout_id.as_deref(), Some(id.as_str()));
+    assert_eq!(d.amount_cents, Some(1188));
+    assert_eq!(d.currency.as_deref(), Some("EUR"));
+    assert_eq!(d.mac, "ok");
+    assert_eq!(d.amount_matches, Some(true));
+    assert_eq!(d.status.as_deref(), Some(tcash::AWAITING));
+    let expires = azlin_proto::time::day_start(T) + tcash::EXPIRES_SECS;
+    let want = azlin_proto::time::rfc3339(expires);
+    assert_eq!(d.expires_at.as_deref(), Some(want.as_str()));
+    assert!(d.can_activate, "{d:?}");
+    assert!(d.problems.is_empty(), "{d:?}");
+    // typed by hand, it is the same code
+    let typed = code(&id, 1188).to_ascii_lowercase().replace('-', " ");
+    let d2 = cash_doc(&typed, Some(KEY), Some(facts(&id, tcash::AWAITING)), T);
+    assert_eq!(d2.checkout_id, d.checkout_id);
+    assert!(d2.can_activate);
+}
+
+#[test]
+fn a_typo_a_wrong_mac_an_unknown_checkout_or_another_amount_is_named() {
+    let id = checkout_id();
+    let good = code(&id, 1188);
+    // a block left out
+    let short = &good[..good.len() - 5];
+    let d = cash_doc(short, Some(KEY), None, T);
+    assert!(!d.reads && !d.can_activate, "{d:?}");
+    assert!(d.error.is_some(), "{d:?}");
+    // another server's key: the code reads but its MAC is wrong
+    let d = cash_doc(
+        &good,
+        Some(b"another key"),
+        Some(facts(&id, tcash::AWAITING)),
+        T,
+    );
+    assert!(d.reads, "{d:?}");
+    assert_eq!(d.mac, "wrong");
+    assert!(!d.can_activate && !d.problems.is_empty(), "{d:?}");
+    // no such checkout
+    let d = cash_doc(&good, Some(KEY), None, T);
+    assert!(!d.can_activate, "{d:?}");
+    assert!(d.problems.iter().any(|p| p.contains("checkout")), "{d:?}");
+    // a code for another amount than the checkout's price
+    let other = code(&id, 500);
+    let d = cash_doc(&other, Some(KEY), Some(facts(&id, tcash::AWAITING)), T);
+    assert_eq!(d.amount_matches, Some(false));
+    assert!(!d.can_activate, "{d:?}");
+    // approved already, rejected, or past its 60 days
+    for (status, at) in [
+        ("approved", T),
+        (tcash::REJECTED, T),
+        (tcash::AWAITING, T + 61 * 86_400),
+    ] {
+        let d = cash_doc(&good, Some(KEY), Some(facts(&id, status)), at);
+        assert!(!d.can_activate, "{status}: {d:?}");
+        assert!(!d.problems.is_empty(), "{status}: {d:?}");
+    }
+    let late = cash_doc(
+        &good,
+        Some(KEY),
+        Some(facts(&id, tcash::AWAITING)),
+        T + 61 * 86_400,
+    );
+    assert_eq!(late.status.as_deref(), Some(tcash::EXPIRED));
+}
+
+#[test]
+fn without_the_cash_key_the_mac_is_unchecked_and_nothing_is_activated() {
+    let id = checkout_id();
+    let d = cash_doc(&code(&id, 1188), None, Some(facts(&id, tcash::AWAITING)), T);
+    assert!(d.reads, "{d:?}");
+    assert_eq!(d.mac, "unchecked");
+    assert!(!d.can_activate, "{d:?}");
+    assert!(d.problems.iter().any(|p| p.contains("key")), "{d:?}");
+}
+
+#[test]
+fn less_cash_than_the_price_is_activated_only_when_accepted() {
+    let id = checkout_id();
+    let d = cash_doc(
+        &code(&id, 1188),
+        Some(KEY),
+        Some(facts(&id, tcash::AWAITING)),
+        T,
+    );
+    assert_eq!(activation_refusal(&d, 1188, false), None);
+    assert_eq!(activation_refusal(&d, 2000, false), None, "more is fine");
+    assert!(activation_refusal(&d, 1000, false).is_some());
+    assert_eq!(activation_refusal(&d, 1000, true), None, "--accept-short");
+    assert!(activation_refusal(&d, 0, true).is_some(), "nothing arrived");
+    assert!(activation_refusal(&d, -5, true).is_some());
+    let wrong = cash_doc(
+        &code(&id, 1188),
+        Some(b"x"),
+        Some(facts(&id, tcash::AWAITING)),
+        T,
+    );
+    assert!(
+        activation_refusal(&wrong, 1188, true).is_some(),
+        "a code that does not check out"
+    );
+}
+
+#[test]
+fn the_paid_event_is_the_provider_s_and_says_what_arrived() {
+    let id = checkout_id();
+    let e = paid_event(&id, 1000, T, "n1");
+    assert_eq!(e["event"], "paid");
+    assert_eq!(e["checkout_id"], id.as_str());
+    assert_eq!(e["amount_cents"], 1000);
+    assert_eq!(e["created_at"], T);
+    assert_eq!(e["provider_ref"], tcash::METHOD);
+    assert_eq!(e["method"], tcash::METHOD);
+    let event_id = e["event_id"].as_str().unwrap_or("");
+    assert!(
+        event_id.starts_with("cash-") && event_id.ends_with("n1"),
+        "{e}"
+    );
+    assert_ne!(e["event_id"], paid_event(&id, 1000, T, "n2")["event_id"]);
+    // the token server takes it signed with the webhook secret
+    let body = e.to_string();
+    let sig = azlin_token::payments::webhook_signature("whsec", body.as_bytes());
+    let taken =
+        azlin_token::payments::webhook_signature_ok(Some("whsec"), body.as_bytes(), Some(&sig));
+    assert!(taken);
+    assert_eq!(azlin_token::payments::webhook_event_time(&e), Some(T));
+}
+
+#[test]
+fn a_rejection_reason_is_plain_and_short() {
+    let ok = reason_ok("  the envelope held EUR 5, not EUR 11.88  ");
+    assert_eq!(ok.as_deref(), Ok("the envelope held EUR 5, not EUR 11.88"));
+    assert!(reason_ok("   ").is_err());
+    assert!(reason_ok(&"x".repeat(301)).is_err());
+    assert!(reason_ok(&"x".repeat(300)).is_ok());
+    assert!(reason_ok("line one\nline two").is_err());
+}
