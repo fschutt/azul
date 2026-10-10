@@ -509,7 +509,12 @@ pub fn push_token_server(cfg: &CtlConfig, env: &str, dry_run: bool) -> anyhow::R
             .current_dir(&workers)
             .stdin(std::process::Stdio::piped())
             .spawn()?;
-        c.stdin.take().expect("stdin").write_all(v.as_bytes())?;
+        // the child was spawned with a piped stdin, so it has one; the value goes through it
+        let Some(mut stdin) = c.stdin.take() else {
+            anyhow::bail!("wrangler secret put {var}: no stdin to send the value through");
+        };
+        stdin.write_all(v.as_bytes())?;
+        drop(stdin);
         anyhow::ensure!(c.wait()?.success(), "wrangler secret put {var} failed");
         say!("{var}: installed");
     }

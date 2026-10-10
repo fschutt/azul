@@ -219,13 +219,14 @@ mod file {
         std::env::var("AZLIN_KEYCHAIN_PASSPHRASE").map_err(|_| "no OS keychain available: set AZLIN_KEYCHAIN_PASSPHRASE to use the encrypted file instead".to_string())
     }
 
-    fn key(pass: &str, salt: &[u8]) -> [u8; 32] {
+    fn key(pass: &str, salt: &[u8]) -> Result<[u8; 32], String> {
         let mut out = [0u8; 32];
-        let params = argon2::Params::new(64 * 1024, 3, 1, Some(32)).expect("params");
+        let params = argon2::Params::new(64 * 1024, 3, 1, Some(32))
+            .map_err(|e| format!("argon2 parameters: {e}"))?;
         argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
             .hash_password_into(pass.as_bytes(), salt, &mut out)
-            .expect("argon2");
-        out
+            .map_err(|e| format!("argon2: {e}"))?;
+        Ok(out)
     }
 
     fn load() -> Result<(Vec<u8>, BTreeMap<String, String>), String> {
@@ -239,7 +240,7 @@ mod file {
         }
         let (salt, rest) = raw.split_at(16);
         let (nonce, ct) = rest.split_at(24);
-        let cipher = XSalsa20Poly1305::new((&key(&passphrase()?, salt)).into());
+        let cipher = XSalsa20Poly1305::new((&key(&passphrase()?, salt)?).into());
         let pt = cipher
             .decrypt(nonce.into(), ct)
             .map_err(|_| "wrong passphrase for the keychain file".to_string())?;
@@ -250,7 +251,7 @@ mod file {
     }
 
     fn save(salt: &[u8], map: &BTreeMap<String, String>) -> Result<(), String> {
-        let cipher = XSalsa20Poly1305::new((&key(&passphrase()?, salt)).into());
+        let cipher = XSalsa20Poly1305::new((&key(&passphrase()?, salt)?).into());
         let nonce = azlin_proto::random_vec(24);
         let ct = cipher
             .encrypt(

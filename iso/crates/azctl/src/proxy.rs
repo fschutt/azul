@@ -91,7 +91,7 @@ async fn pipe(state: Arc<State>, port: u16, target: String, mut client: TcpStrea
     let rule = state
         .rules
         .read()
-        .expect("lock")
+        .unwrap_or_else(|p| p.into_inner())
         .get(&port)
         .cloned()
         .unwrap_or_default();
@@ -133,7 +133,7 @@ async fn shape<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin
         let live = state
             .rules
             .read()
-            .expect("lock")
+            .unwrap_or_else(|p| p.into_inner())
             .get(&port)
             .cloned()
             .unwrap_or_default();
@@ -187,27 +187,27 @@ async fn admin_server(state: Arc<State>, addr: std::net::SocketAddr) {
                         .map(|b| b.to_bytes())
                         .unwrap_or_default();
                     let (status, out) = match (method.as_str(), path.as_str()) {
-                        ("GET", "/status") => (StatusCode::OK, serde_json::json!({"routes": state.routes, "rules": *state.rules.read().expect("lock")}).to_string()),
+                        ("GET", "/status") => (StatusCode::OK, serde_json::json!({"routes": state.routes, "rules": *state.rules.read().unwrap_or_else(|p| p.into_inner())}).to_string()),
                         ("POST", "/clear") => {
-                            state.rules.write().expect("lock").clear();
+                            state.rules.write().unwrap_or_else(|p| p.into_inner()).clear();
                             (StatusCode::OK, "ok".into())
                         }
                         ("POST", p) if p.starts_with("/rule/") => match (p[6..].parse::<u16>(), serde_json::from_slice::<Rule>(&body)) {
                             (Ok(port), Ok(rule)) => {
-                                state.rules.write().expect("lock").insert(port, rule);
+                                state.rules.write().unwrap_or_else(|p| p.into_inner()).insert(port, rule);
                                 (StatusCode::OK, "ok".into())
                             }
                             _ => (StatusCode::BAD_REQUEST, "bad rule".into()),
                         },
                         _ => (StatusCode::NOT_FOUND, "not found".into()),
                     };
-                    Ok::<_, std::convert::Infallible>(
-                        Response::builder()
-                            .status(status)
-                            .header("content-type", "application/json")
-                            .body(Full::new(Bytes::from(out)))
-                            .expect("response"),
-                    )
+                    let mut r = Response::new(Full::new(Bytes::from(out)));
+                    *r.status_mut() = status;
+                    r.headers_mut().insert(
+                        hyper::header::CONTENT_TYPE,
+                        hyper::header::HeaderValue::from_static("application/json"),
+                    );
+                    Ok::<_, std::convert::Infallible>(r)
                 }
             });
             let _ = hyper::server::conn::http1::Builder::new()

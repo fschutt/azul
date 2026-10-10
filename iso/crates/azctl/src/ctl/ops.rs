@@ -713,7 +713,10 @@ impl Ops {
         }
         let mut out = Vec::new();
         for ((nid, disk), s) in series {
-            let (first, last) = (s.first().expect("non-empty"), s.last().expect("non-empty"));
+            // a series holds at least the row that made it
+            let (Some(first), Some(last)) = (s.first(), s.last()) else {
+                continue;
+            };
             if last.0 > first.0 || last.1 > first.1 || !last.2 || last.0 > 0 {
                 out.push(WorseningDisk {
                     node: name_of(&nodes, nid),

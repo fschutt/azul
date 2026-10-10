@@ -3571,10 +3571,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             }
             let secs = azlin_proto::time::parse_duration_secs(&expires)
                 .ok_or_else(|| anyhow::anyhow!("bad duration"))?;
-            println!(
-                "{}",
-                control::mint_jwt(&seed, &access, azinit::util::now() + secs, sub.as_deref())
-            );
+            let exp = azinit::util::now() + secs;
+            let jwt = control::mint_jwt(&seed, &access, exp, sub.as_deref())?;
+            println!("{jwt}");
         }
         Cmd::Status { block } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;

@@ -231,13 +231,23 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
                             azinit::util::now(),
                         )
                         .await;
-                    let mut b = Response::builder().status(resp.status);
+                    // built field by field: nothing here can fail (a header the service made
+                    // that HTTP cannot carry is logged and left out)
+                    let mut r = Response::new(Full::new(Bytes::from(resp.body)));
+                    *r.status_mut() = hyper::StatusCode::from_u16(resp.status)
+                        .unwrap_or(hyper::StatusCode::INTERNAL_SERVER_ERROR);
                     for (k, v) in &resp.headers {
-                        b = b.header(k, v);
+                        match (
+                            hyper::header::HeaderName::from_bytes(k.as_bytes()),
+                            hyper::header::HeaderValue::from_str(v),
+                        ) {
+                            (Ok(name), Ok(value)) => {
+                                r.headers_mut().append(name, value);
+                            }
+                            _ => log::warn!("token server: header {k} left out (not valid HTTP)"),
+                        }
                     }
-                    Ok::<_, std::convert::Infallible>(
-                        b.body(Full::new(Bytes::from(resp.body))).expect("response"),
-                    )
+                    Ok::<_, std::convert::Infallible>(r)
                 }
             });
             let _ = hyper::server::conn::http1::Builder::new()
