@@ -138,6 +138,33 @@ pub const PINS_FILE: &str = "master-trust.json";
 /// `control-cache.json`.
 pub const STICKY_FILE: &str = "control-sticky.json";
 
+/// The generation rows this node trusted (RCONTROL17 RC4), next to [`PINS_FILE`].
+pub const REMEMBERED_FILE: &str = "master-generations.json";
+
+fn load_remembered(p: &Path) -> Vec<GenerationRow> {
+    let Ok(bytes) = std::fs::read(p) else {
+        return Vec::new();
+    };
+    match serde_json::from_slice::<Vec<GenerationRow>>(&bytes) {
+        Ok(rows) => rows,
+        Err(e) => {
+            log::error!(target: "azlin::master_trust", "{}: {e}; the generations Turso lists count alone", p.display());
+            Vec::new()
+        }
+    }
+}
+
+fn save_remembered(p: &Path, rows: &[GenerationRow]) {
+    let tmp = p.with_extension("json.tmp");
+    let res = serde_json::to_vec_pretty(rows)
+        .map_err(std::io::Error::other)
+        .and_then(|b| std::fs::write(&tmp, b))
+        .and_then(|_| std::fs::rename(&tmp, p));
+    if let Err(e) = res {
+        log::error!(target: "azlin::master_trust", "{}: {e}", p.display());
+    }
+}
+
 /// The bucket prefix of the test hooks' own CreateBucket rows (s3-tests): no generation signs
 /// them.
 pub const TEST_BUCKET_PREFIX: &str = "s3t-";
@@ -224,6 +251,9 @@ pub struct Control {
     trust_cfg: RwLock<TrustConfig>,
     /// Refusals logged already (each once, not on every poll).
     logged: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The generation rows this node trusted (RCONTROL17 RC4): evaluated with Turso's on every
+    /// poll, so deleting a newer row never undoes a rotation; [`REMEMBERED_FILE`] next to the pins.
+    remembered: RwLock<Vec<GenerationRow>>,
     /// What the node remembers of signed rows between polls ([`STICKY_FILE`]).
     sticky: RwLock<Sticky>,
     sticky_path: Option<PathBuf>,
@@ -278,6 +308,7 @@ impl Control {
             last_forced: tokio::sync::Mutex::new(None),
             trust_cfg: RwLock::new(TrustConfig::default()),
             logged: std::sync::Mutex::new(Default::default()),
+            remembered: RwLock::new(Vec::new()),
             sticky: RwLock::new(sticky),
             sticky_path,
             removed: std::sync::atomic::AtomicBool::new(false),
@@ -318,6 +349,10 @@ impl Control {
     /// The node's trust in the token-master generations: node.toml's anchors, the pinned file, the
     /// overlap (§4.9).
     pub fn with_trust(self, anchors: Vec<Pin>, pins_path: Option<PathBuf>, overlap: i64) -> Self {
+        if let Some(p) = &pins_path {
+            let rows = load_remembered(&p.with_file_name(REMEMBERED_FILE));
+            *self.remembered.write().unwrap_or_else(|e| e.into_inner()) = rows;
+        }
         let allow_tofu = self.trust_cfg.read().expect("lock").allow_tofu;
         *self.trust_cfg.write().expect("lock") = TrustConfig {
             anchors,
@@ -492,7 +527,22 @@ impl Control {
             (Some(p), true) => load_pins(p),
             _ => Vec::new(),
         };
-        let trust = master::evaluate_with(&cfg.anchors, &pins, gens, cfg.allow_tofu);
+        // RC4 (RCONTROL17): Turso's rows plus every row this node trusted before
+        let remembered = self
+            .remembered
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let merged = master::merge_remembered(&remembered, gens);
+        let trust = master::evaluate_with(&cfg.anchors, &pins, &merged, cfg.allow_tofu);
+        // what to remember from now on: the rows this evaluation trusted, anchored or not
+        let keep = trust.rows_to_remember(&merged);
+        if !keep.is_empty() && keep != remembered {
+            if let Some(p) = &cfg.pins_path {
+                save_remembered(&p.with_file_name(REMEMBERED_FILE), &keep);
+            }
+            *self.remembered.write().unwrap_or_else(|e| e.into_inner()) = keep;
+        }
         (trust, cfg, pins)
     }
 
@@ -549,7 +599,7 @@ impl Control {
             b.ban_until = None;
         }
         let my_node = snap.node(self.node_id).cloned();
-        let block_key = snap.block_key_sealed.as_deref().and_then(|s| {
+        let unsealed_key = snap.block_key_sealed.as_deref().and_then(|s| {
             match self.box_secret.unseal_b64(s) {
                 Ok(b) if b.len() == 32 => Some(BoxKey::from_bytes(b.try_into().expect("32"))),
                 Ok(_) => {
@@ -562,6 +612,18 @@ impl Control {
                 }
             }
         });
+        // RCONTROL17 RC1 (the node half): the key must be the signed block's (`blocks.box_pubkey`);
+        // a key a Turso writer sealed to this node's public box key is refused
+        let block_key = match (unsealed_key, snap.block.as_ref()) {
+            (Some(k), Some(b)) if k.public_b64() != b.box_pubkey => {
+                self.log_once(format!(
+                    "block key refused: its public half is not the signed blocks.box_pubkey of block {}",
+                    b.id
+                ));
+                None
+            }
+            (k, _) => k,
+        };
         let mut epoch_secrets = Vec::new();
         let mut access_keys = HashMap::new();
         if let Some(bk) = &block_key {
@@ -716,6 +778,8 @@ impl Control {
             .await?;
         // the extra domains' certificates (D36: the failover domain's), asked on their own: a
         // database before the table keeps the poll whole, and what the last poll saw
+        // RC25: each row's signature and version go with it (verify_snapshot judges them)
+        let mut sigs_tls: Vec<(String, rowsig::RowSig)> = Vec::new();
         let domain_certs = match c
             .query(
                 "select * from tls_domain_certs where block_id = ?",
@@ -725,17 +789,29 @@ impl Control {
         {
             Ok(rows) => rows
                 .iter()
-                .map(|r| TlsDomainCert {
-                    block_id: r.i64("block_id"),
-                    domain: r.str("domain"),
-                    cert_pem: r.str("cert_pem"),
-                    key_sealed: r.str("key_sealed"),
-                    not_after: r.i64("not_after"),
+                .map(|r| {
+                    let d = TlsDomainCert {
+                        block_id: r.i64("block_id"),
+                        domain: r.str("domain"),
+                        cert_pem: r.str("cert_pem"),
+                        key_sealed: r.str("key_sealed"),
+                        not_after: r.i64("not_after"),
+                    };
+                    let key = rowsig::tls_domain_cert_key(d.block_id, &d.domain);
+                    sigs_tls.push((key, rows::row_sig(r)));
+                    d
                 })
                 .collect(),
             Err(e) => {
                 log::debug!("control: tls_domain_certs: {e}");
-                self.get().snap.tls_domain_certs.clone()
+                let last = self.get();
+                for d in &last.snap.tls_domain_certs {
+                    let key = rowsig::tls_domain_cert_key(d.block_id, &d.domain);
+                    if let Some(sig) = last.snap.sigs.get(&key) {
+                        sigs_tls.push((key, sig.clone()));
+                    }
+                }
+                last.snap.tls_domain_certs.clone()
             }
         };
         // the generations once more, read after the rows: a row re-signed by a new generation right
@@ -824,6 +900,9 @@ impl Control {
             })
             .collect();
         snap.link_blocks = results[7].iter().map(rows::row_link_block).collect();
+        if let Some(r) = results[8].first() {
+            sigs_tls.push((rowsig::tls_cert_key(r.i64("block_id")), rows::row_sig(r)));
+        }
         snap.tls_cert = results[8].first().map(|r| TlsCert {
             block_id: r.i64("block_id"),
             cert_pem: r.str("cert_pem"),
@@ -831,6 +910,7 @@ impl Control {
             not_after: r.i64("not_after"),
         });
         snap.tls_domain_certs = domain_certs;
+        snap.sigs.extend(sigs_tls);
         snap.node_config = results[9]
             .iter()
             .map(|r| (r.str("key"), r.str("value")))

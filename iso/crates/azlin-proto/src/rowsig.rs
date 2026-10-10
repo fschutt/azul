@@ -212,6 +212,28 @@ pub fn tls_cert_msg(
         .bytes()
 }
 
+/// A `tls_domain_certs` row at `version` (D36's failover domain, RC25): as [`tls_cert_msg`], with the
+/// domain under the signature, so one domain's row cannot stand in for another's.
+pub fn tls_domain_cert_msg(
+    block_id: i64,
+    domain: &str,
+    cert_pem: &str,
+    key_sealed: &str,
+    not_after: i64,
+    version: i64,
+) -> Vec<u8> {
+    let chain = crate::hex(&crate::sha256(cert_pem.as_bytes()));
+    let key = crate::hex(&crate::sha256(key_sealed.as_bytes()));
+    Msg::new("tls_domain_certs")
+        .int(block_id)
+        .text(domain)
+        .int(version)
+        .text(&chain)
+        .text(&key)
+        .int(not_after)
+        .bytes()
+}
+
 /// A block's certificate row signed at `version` (`max(now, the stored version + 1)`, as for
 /// nodes): what `azctl cert issue | renew | import` writes (RC25).
 pub fn tls_cert_upsert(
@@ -256,6 +278,9 @@ pub fn link_block_key(id: i64) -> String {
 }
 pub fn tls_cert_key(block_id: i64) -> String {
     format!("tls_certs:{block_id}")
+}
+pub fn tls_domain_cert_key(block_id: i64, domain: &str) -> String {
+    format!("tls_domain_certs:{block_id}:{domain}")
 }
 
 /// A row's signature and version as stored (`sig`, `version`; `version` is 0 where the table has
@@ -387,6 +412,30 @@ pub fn verify_snapshot(
             snap.moving_in.push(name);
         } else {
             snap.buckets.retain(|b| b.name != name);
+        }
+    }
+    // RC25 (RCONTROL17): a certificate counts only signed and not older than the newest taken
+    if let Some(c) = snap.tls_cert.take() {
+        let key = tls_cert_key(c.block_id);
+        let v = j.version(&key);
+        let msg = tls_cert_msg(c.block_id, &c.cert_pem, &c.key_sealed, c.not_after, v);
+        if j.grant(&key, &msg, true, &format!("tls_certs {}", c.block_id)) {
+            snap.tls_cert = Some(c);
+        }
+    }
+    for d in std::mem::take(&mut snap.tls_domain_certs) {
+        let key = tls_domain_cert_key(d.block_id, &d.domain);
+        let v = j.version(&key);
+        let msg = tls_domain_cert_msg(
+            d.block_id,
+            &d.domain,
+            &d.cert_pem,
+            &d.key_sealed,
+            d.not_after,
+            v,
+        );
+        if j.grant(&key, &msg, true, &format!("tls_domain_certs {}", d.domain)) {
+            snap.tls_domain_certs.push(d);
         }
     }
     j.revocations(&mut snap.revocations);

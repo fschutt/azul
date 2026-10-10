@@ -595,6 +595,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut events_this_minute = (0i64, 0u32);
     let mut queue = EventQueue::default();
     let mut failing_since: Option<i64> = None;
+    let mut token_column_warned = false;
     let mut last_role = "";
     loop {
         tokio::time::sleep(interval).await;
@@ -701,6 +702,20 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             }
         } else {
             failing_since = None;
+            // RCONTROL17 RC7: the token's end, in a statement of its own (a database before the
+            // column keeps the heartbeat above whole)
+            if let Some(until) = token_until(client.token().as_deref()) {
+                let set = Stmt::new(
+                    "update node_status set token_until = ?1 where node_id = ?2",
+                    args![until, node.node_id as i64],
+                );
+                if let Err(e) = client.execute_many(&[set]).await {
+                    if !token_column_warned {
+                        log::warn!(target: "azlin::heartbeat", "node_status.token_until not written: {e} (`azctl schema apply`)");
+                        token_column_warned = true;
+                    }
+                }
+            }
         }
         let budget = 60usize.saturating_sub(events_this_minute.1 as usize);
         let batch = queue.batch(budget);
@@ -736,6 +751,11 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             }
         }
     }
+}
+
+/// When the node's Turso token ends (its `exp`), for `node_status.token_until` (RCONTROL17 RC7).
+pub fn token_until(token: Option<&str>) -> Option<i64> {
+    azlin_proto::hrana::jwt_exp(token?)
 }
 
 /// How many events wait for Turso at most (RC18); past it the oldest go, counted.
