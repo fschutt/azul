@@ -1,8 +1,8 @@
 //! The vSwitch VLAN (node.toml `[vswitch]`, opt-in): `vlan<id>` on the uplink with the node's
 //! private address and the vSwitch's MTU, made over rtnetlink ([`super::nl`]). Without
-//! `[vswitch]` nothing happens and the node is addressed as before (its public IP). A failure is
-//! logged, shown in the status and retried every [`RETRY_SECS`]; it never stops the boot, and the
-//! cluster traffic stays on the public addresses meanwhile.
+//! `[vswitch]` nothing happens, and the node is reached on its public IP. A failure is logged,
+//! shown in the status and retried every [`RETRY_SECS`]. It never stops the boot, and the cluster
+//! traffic stays on the public addresses meanwhile.
 
 use std::net::Ipv4Addr;
 
@@ -155,7 +155,7 @@ pub struct Vlan {
 }
 
 impl Vlan {
-    /// The VLAN of `vswitch` brought up (none: nothing to do).
+    /// Brings up the VLAN of `vswitch` (None: nothing to do).
     pub fn boot(vswitch: Option<&Vswitch>, node: Option<&NodeToml>) -> Vlan {
         Vlan::boot_with(vswitch, node, &super::net::interfaces(), &mut Kernel, super::liveness::mono())
     }
@@ -185,7 +185,7 @@ impl Vlan {
         self.seq
     }
 
-    /// The plan made and the link up with its address; the reason kept when it fails.
+    /// Makes the plan and brings the link up with its address. Keeps the reason when it fails.
     fn bring_up(&mut self, interfaces: &[String], links: &mut dyn Links, now: u64) {
         self.tried_at = Some(now);
         let Some(cfg) = self.config.clone() else {
@@ -229,7 +229,7 @@ impl Vlan {
         }
     }
 
-    /// The link of the current plan removed (best effort: a link that is not there is fine).
+    /// Removes the link of the current plan (best effort: a link that is not there is fine).
     fn take_down(&mut self, links: &mut dyn Links) {
         if let Some(p) = self.plan.take() {
             if links.exists(&p.name) {
@@ -244,8 +244,8 @@ impl Vlan {
         self.error = None;
     }
 
-    /// node.toml's `[vswitch]` changed (`azctl vswitch set`): the old VLAN removed, the new one
-    /// brought up.
+    /// node.toml's `[vswitch]` changed (`azctl vswitch set`): removes the old VLAN and brings up
+    /// the new one.
     pub fn reconfigure(
         &mut self,
         vswitch: Option<&Vswitch>,
@@ -267,7 +267,7 @@ impl Vlan {
         }
     }
 
-    /// A failed bring-up tried again every [`RETRY_SECS`].
+    /// Tries a failed bring-up again every [`RETRY_SECS`].
     pub fn tick(&mut self, now: u64) {
         self.tick_with(&super::net::interfaces(), &mut Kernel, now);
     }
