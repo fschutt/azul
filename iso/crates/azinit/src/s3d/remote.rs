@@ -182,3 +182,25 @@ pub async fn reconcile_loop(node: std::sync::Arc<Node>) {
         tokio::time::sleep(std::time::Duration::from_secs(86_400)).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reconcile_never_deletes_a_chunk_a_write_may_still_commit() {
+        let now = 1_800_000_000;
+        let old = azlin_proto::time::rfc3339(now - 8 * 86_400);
+        let fresh = azlin_proto::time::rfc3339(now - 60);
+        // a chunk object without a row, uploaded a minute ago: the PUT that wrote it may not have
+        // committed yet (a big single PUT uploads every chunk before its Raft entry)
+        assert!(!is_orphan(&fresh, now, false));
+        // without a row for longer than an upload may take: garbage
+        assert!(is_orphan(&old, now, false));
+        // a referenced chunk never goes
+        assert!(!is_orphan(&old, now, true));
+        // a date that does not parse: kept
+        assert!(!is_orphan("yesterday", now, false));
+        assert!(!is_orphan("", now, false));
+    }
+}
