@@ -23,7 +23,7 @@ pub fn request(day: Day) -> String {
     let codes: String = country::EU
         .iter()
         .filter_map(|code| Country::parse(code))
-        .map(|c| country::oss_code(c))
+        .map(country::oss_code)
         .map(|code| format!("<urn1:isoCode>{code}</urn1:isoCode>"))
         .collect();
     format!(
