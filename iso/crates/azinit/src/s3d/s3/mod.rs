@@ -323,6 +323,20 @@ fn check_read_conditions(
     Ok(())
 }
 
+/// The bytes a GET answers for `range` of an object of `size`: `(start, end exclusive, partial)`, or
+/// `None` when the range cannot be satisfied (416).
+pub(crate) fn read_range(range: Option<&Range>, size: u64) -> Option<(u64, u64, bool)> {
+    match range {
+        Some(r) => r.check(size).ok().map(|rg| (rg.start, rg.end, true)),
+        None => Some((0, size, false)),
+    }
+}
+
+/// `Content-Range` of a partial answer `[start, end)` of an object of `size`.
+pub(crate) fn content_range(start: u64, end: u64, size: u64) -> String {
+    format!("bytes {start}-{}/{size}", end - 1)
+}
+
 fn user_meta(m: &Option<Metadata>) -> Vec<(String, String)> {
     m.as_ref()
         .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
@@ -555,21 +569,16 @@ impl S3 for AzlinS3 {
                 &input.if_modified_since,
                 &input.if_unmodified_since,
             )?;
-            let (start, end, status) = match &input.range {
-                Some(r) => {
-                    let rg = r.check(meta.size).map_err(|_| {
-                        let mut e = errors::plain(
-                            S3ErrorCode::InvalidRange,
-                            "The requested range is not satisfiable",
-                            &cx.rid,
-                        );
-                        e.set_status_code(http::StatusCode::RANGE_NOT_SATISFIABLE);
-                        e
-                    })?;
-                    (rg.start, rg.end, Some(http::StatusCode::PARTIAL_CONTENT))
-                }
-                None => (0, meta.size, None),
+            let Some((start, end, partial)) = read_range(input.range.as_ref(), meta.size) else {
+                let mut e = errors::plain(
+                    S3ErrorCode::InvalidRange,
+                    "The requested range is not satisfiable",
+                    &cx.rid,
+                );
+                e.set_status_code(http::StatusCode::RANGE_NOT_SATISFIABLE);
+                return Err(e);
             };
+            let status = partial.then_some(http::StatusCode::PARTIAL_CONTENT);
             let len = end - start;
             let body = if len == 0 {
                 StreamingBlob::from_bytes(Bytes::new())
@@ -590,8 +599,8 @@ impl S3 for AzlinS3 {
                 content_encoding: meta.content_encoding.clone(),
                 ..Default::default()
             };
-            if status.is_some() {
-                out.content_range = Some(format!("bytes {start}-{}/{}", end - 1, meta.size));
+            if partial {
+                out.content_range = Some(content_range(start, end, meta.size));
             }
             let mut resp = S3Response::new(out);
             resp.status = status;

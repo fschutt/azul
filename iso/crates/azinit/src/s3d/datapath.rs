@@ -8,7 +8,7 @@ use azlin_proto::raft::{ChunkRef, Locator, CHUNK_SIZE};
 use bytes::{Bytes, BytesMut};
 use futures::stream::{FuturesUnordered, StreamExt};
 
-use super::ec;
+use super::ec::{self, Layout};
 use super::store::StoreError;
 use super::{Node, NodeError};
 
@@ -136,6 +136,20 @@ async fn fetch_slot(
     (slot, fetch_piece(node, chunk, slot).await)
 }
 
+/// The slots to read a chunk from: my own slot, then the other slots holding data pieces, then
+/// parity.
+pub fn read_order(chunk: &ChunkRef, layout: Layout, my: usize) -> Result<Vec<usize>, NodeError> {
+    let n = layout.n();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&slot| {
+        let piece = chunk.piece_for_slot(slot);
+        let data_first = if layout.is_data_piece(piece) { 0 } else { 1 };
+        let local_first = if slot == my { 0 } else { 1 };
+        (data_first, local_first, slot)
+    });
+    Ok(order)
+}
+
 /// Reads one chunk's bytes: data pieces first (local piece first), parity when one is missing (§4.3).
 /// A piece that is corrupt or missing is queued for repair.
 pub async fn read_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeError> {
@@ -145,14 +159,7 @@ pub async fn read_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeErro
     let layout = node.layout();
     let n = layout.n();
     let my = node.my_slot() as usize;
-    // Order: my own slot, then the other slots holding data pieces, then parity.
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by_key(|&slot| {
-        let piece = chunk.piece_for_slot(slot);
-        let data_first = if layout.is_data_piece(piece) { 0 } else { 1 };
-        let local_first = if slot == my { 0 } else { 1 };
-        (data_first, local_first, slot)
-    });
+    let order = read_order(chunk, layout, my)?;
     let mut have: Vec<(usize, Vec<u8>)> = Vec::with_capacity(layout.k);
     let mut failed: Vec<(usize, NodeError)> = Vec::new();
     let mut it = order.into_iter();
@@ -425,6 +432,24 @@ mod tests {
             rot: 0,
             pieces: vec![],
         }
+    }
+
+    #[test]
+    fn a_chunk_whose_piece_list_does_not_match_the_layout_is_an_integrity_error_not_a_panic() {
+        let layout = Layout::new(2, 1);
+        let mut c = chunk(10);
+        c.pieces = vec![None, None];
+        assert!(matches!(
+            read_order(&c, layout, 0),
+            Err(NodeError::Integrity)
+        ));
+        c.pieces = vec![];
+        assert!(matches!(
+            read_order(&c, layout, 0),
+            Err(NodeError::Integrity)
+        ));
+        c.pieces = vec![None, None, None];
+        assert_eq!(read_order(&c, layout, 1).map(|o| o.len()).ok(), Some(3));
     }
 
     #[test]

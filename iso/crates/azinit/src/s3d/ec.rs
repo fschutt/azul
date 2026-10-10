@@ -178,6 +178,17 @@ mod tests {
     }
 
     #[test]
+    fn rebuilding_a_piece_the_layout_does_not_have_is_an_error_not_a_panic() {
+        let layout = Layout::new(2, 1);
+        let d = data(1000);
+        let pieces = encode(layout, &d).unwrap();
+        let have: Vec<(usize, Vec<u8>)> = pieces.iter().cloned().enumerate().take(2).collect();
+        assert!(rebuild_piece(layout, d.len(), &have, 3).is_err());
+        assert!(rebuild_piece(layout, d.len(), &have, usize::MAX).is_err());
+        assert_eq!(rebuild_piece(layout, d.len(), &have, 2).unwrap(), pieces[2]);
+    }
+
+    #[test]
     fn four_plus_two_any_four() {
         let layout = Layout::new(4, 2);
         let d = data(100_001);

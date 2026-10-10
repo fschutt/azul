@@ -69,3 +69,18 @@ fn a_presigned_link_is_told_by_the_query_s3s_decodes_however_its_names_are_encod
     );
     assert!(!auth::is_presigned(None));
 }
+
+#[test]
+fn a_range_of_an_empty_object_is_not_satisfiable_and_no_range_arithmetic_wraps() {
+    let suffix = |length| Range::Suffix { length };
+    let from = |first, last| Range::Int { first, last };
+    assert_eq!(read_range(Some(&suffix(5)), 0), None, "bytes=-5 of 0 bytes");
+    assert_eq!(read_range(Some(&from(0, None)), 0), None, "bytes=0- of 0 bytes");
+    assert_eq!(read_range(None, 0), Some((0, 0, false)), "no range: the empty body");
+    assert_eq!(read_range(Some(&suffix(5)), 3), Some((0, 3, true)));
+    assert_eq!(read_range(Some(&from(2, Some(99))), 10), Some((2, 10, true)));
+    assert_eq!(read_range(Some(&from(10, None)), 10), None);
+    assert_eq!(content_range(2, 10, 10), "bytes 2-9/10");
+    // never called for an empty range, and still no `0 - 1`
+    assert_eq!(content_range(0, 0, 0), "bytes */0");
+}
