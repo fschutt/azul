@@ -1,10 +1,14 @@
-//! `azinit`: the image binary. PID 1 runs `init` (§4.8); `azinit s3d ...` is the S3 server it supervises,
-//! and `azinit logship` its log shipper. `azctl dev up --processes` starts `azinit s3d` as plain host
-//! processes; `azctl dev up` without it boots the real image (this binary as PID 1) in qemu VMs
-//! (iso/crates/azctl/src/ctl/dev.rs, `up` / `spawn_vm`).
+//! `azinit`: the image binary.
+//! 
+//! - PID 1 runs `init`
+//! - `azinit s3d ...` is the S3 server it supervises
+//! - azinit logship` its log shipper
+//! - `azctl dev up --processes` starts `azinit s3d` as plain host processes for local testing
+//! - `azctl dev up` without it boots the real qemu VM images (wtih this binary as PID 1)
+//!   - see iso/crates/azctl/src/ctl/dev.rs, functions `up` and `spawn_vm`
 
 #![deny(unsafe_code)]
-// PID 1 enters here: no panic paths
+// PID 1 enters here: no panic paths allowed
 #![cfg_attr(
     not(test),
     deny(
