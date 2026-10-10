@@ -933,6 +933,17 @@ pub fn recovery_key_msg(id: &str, drive: &str, pubkey: &str, label: &str) -> Vec
         .bytes()
 }
 
+/// What a drive's `ban_mac` covers (CONTRACT ban v1): the drive, the reason it shows, the end of
+/// its grace. A writer can neither ban a drive (its bucket would be marked deleted at the end) nor
+/// change a ban's text or end.
+pub fn ban_msg(drive: &str, reason: &str, until: i64) -> Vec<u8> {
+    Msg::new("drives.ban")
+        .text(drive)
+        .text(reason)
+        .int(until)
+        .bytes()
+}
+
 /// The key a master MACs the token server's rows with (never the master itself).
 fn mac_key(master: &MasterKey) -> [u8; 32] {
     blake3::derive_key("azlin token row mac v1", &master.key)
@@ -1077,6 +1088,8 @@ pub struct Remaced {
     pub families: usize,
     /// Recovery keys whose MAC verified, MAC'd again.
     pub recovery_keys: usize,
+    /// Drive bans whose MAC verified, MAC'd again (CONTRACT ban v1).
+    pub bans: usize,
     /// Rows without a MAC that got their first one (`adopt`: the rows from before the MACs).
     pub adopted: usize,
     /// Rows left as they were: a MAC no held master verifies, or none and nothing adopted. The

@@ -11,6 +11,7 @@
     clippy::large_enum_variant
 )]
 
+pub mod ban;
 pub mod blind;
 pub mod cash;
 pub mod drives;

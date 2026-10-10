@@ -1,0 +1,245 @@
+//! A drive banned with a grace period (CONTRACT ban v1): reads with read-only credentials until
+//! the grace ends, nothing after; the status names it; no new member, key or restore; a ban a
+//! database writer planted is no ban.
+
+use super::*;
+use azlin_proto::creds::{self, Perms, Principal};
+use azlin_proto::rowsig;
+use serde_json::{json, Value as J};
+
+use crate::drives::pending_tests::{body_of, call, rows, writes, T};
+use crate::tests::{post, ready, scripted, scripted_sent, Row};
+
+const REASON: &str = "repeated uploads of films reported as infringing";
+const GRACE: i64 = 48 * 3600;
+
+fn master() -> MasterKey {
+    MasterKey::new(0, [7; 32])
+}
+
+/// Drive `d_x` (as `rows` has it) banned until `until`, its ban MAC'd (`true`) or planted.
+fn banned_drive(until: i64, mac_ok: bool) -> Row {
+    let mac = if mac_ok {
+        rowsig::row_mac(&master(), &rowsig::ban_msg("d_x", REASON, until))
+    } else {
+        format!("g0:{}", "00".repeat(32))
+    };
+    vec![
+        ("id", json!("d_x")),
+        ("bucket", json!("d-x")),
+        ("block_id", json!(1)),
+        ("tier", json!("100GB")),
+        ("quota_bytes", json!(1)),
+        ("status", json!("active")),
+        ("period_until", json!(T + 30 * 86_400)),
+        ("lockdown_pending_until", json!(null)),
+        ("ban_reason", json!(REASON)),
+        ("ban_until", json!(until)),
+        ("ban_mac", json!(mac)),
+    ]
+}
+
+fn answers(member: &str, until: i64, mac_ok: bool) -> Vec<(&'static str, Vec<Row>)> {
+    let mut a = rows(member, false);
+    a.insert(0, ("from drives d", vec![banned_drive(until, mac_ok)]));
+    a
+}
+
+/// What a refresh's credentials allow, read the way a node reads them.
+fn principal_of(credentials: &J, now: i64) -> Principal {
+    let akid = credentials["access_key_id"].as_str().unwrap_or("");
+    let token = credentials["session_token"].as_str().unwrap_or("");
+    let (block, word, _) = creds::parse_access_key_id(akid).expect("an access key id");
+    let secret = creds::derive_block_secret(&master().key, block, word);
+    creds::verify(&secret, akid, token, now).expect("credentials a node takes")
+}
+
+#[test]
+fn a_banned_drive_reads_until_its_grace_ends_with_read_only_credentials_that_end_with_it() {
+    let until = T + GRACE;
+    let (svc, _) = scripted(answers("owner", until, true));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert_eq!(body["status"], "banned", "{body}");
+    assert_eq!(body["ban_reason"], REASON, "{body}");
+    let want = azlin_proto::time::rfc3339(until);
+    assert_eq!(body["ban_until"], want.as_str(), "{body}");
+    assert_eq!(body["read_only"], true, "{body}");
+    let p = principal_of(&body["credentials"], T);
+    assert_eq!(p.perms, Perms::Ro, "no writes");
+    assert!(
+        p.expires_at <= T + CRED_SECS,
+        "an hour at most: {}",
+        p.expires_at
+    );
+    // near the end of the grace: they end with it
+    let late = until - 600;
+    let (svc, _) = scripted(answers("owner", until, true));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), late));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    let p = principal_of(&body["credentials"], late);
+    assert!(p.expires_at <= until, "{} past {until}", p.expires_at);
+}
+
+#[test]
+fn once_the_grace_is_over_a_banned_drive_gets_no_credentials() {
+    let until = T - 60;
+    let (svc, seen) = scripted(answers("owner", until, true));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    let body = body_of(&r);
+    assert_eq!(r.status, 403, "{body}");
+    assert_eq!(body["error"], "drive_banned", "{body}");
+    assert_eq!(body["status"], "banned", "{body}");
+    assert_eq!(body["ban_reason"], REASON, "{body}");
+    assert!(body["ban_until"].is_string(), "{body}");
+    assert!(body.get("credentials").is_none(), "{body}");
+    let written = writes(&seen);
+    assert!(written.is_empty(), "the token is not rotated: {written:#?}");
+}
+
+#[test]
+fn the_drive_s_status_names_the_ban() {
+    let until = T + GRACE;
+    let (svc, _) = scripted(answers("owner", until, true));
+    let r = ready(svc.handle(call("GET", "/v1/drives/d_x", ""), T));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert_eq!(body["status"], "banned", "{body}");
+    assert_eq!(body["ban_reason"], REASON, "{body}");
+    let want = azlin_proto::time::rfc3339(until);
+    assert_eq!(body["ban_until"], want.as_str(), "{body}");
+}
+
+#[test]
+fn a_banned_drive_takes_no_new_member_key_or_restore() {
+    let until = T + GRACE;
+    let routes: [(&str, &str, J); 3] = [
+        ("POST", "/v1/drives/d_x/members", json!({"member": "m_new"})),
+        ("POST", "/v1/drives/d_x/keys", json!({"perms": "rw"})),
+        (
+            "POST",
+            "/v1/drives/d_x/restore",
+            json!({"prefix": "", "as_of": T - 3600}),
+        ),
+    ];
+    for (method, path, body) in routes {
+        let (svc, seen) = scripted(answers("owner", until, true));
+        let r = ready(svc.handle(call(method, path, &body.to_string()), T));
+        let answer = body_of(&r);
+        assert_eq!(r.status, 403, "{path}: {answer}");
+        assert_eq!(answer["error"], "drive_banned", "{path}: {answer}");
+        assert!(writes(&seen).is_empty(), "{path}");
+    }
+}
+
+#[test]
+fn a_ban_a_database_writer_planted_is_no_ban() {
+    let (svc, _) = scripted(answers("owner", T + GRACE, false));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert_ne!(body["status"], "banned", "{body}");
+    assert_eq!(principal_of(&body["credentials"], T).perms, Perms::Rw);
+}
+
+/// A drive whose grace ended, as the tick's query answers it.
+fn due(until: i64, mac_ok: bool) -> Row {
+    let mut d = banned_drive(until, mac_ok);
+    d.retain(|(c, _)| ["id", "bucket", "ban_reason", "ban_until", "ban_mac"].contains(c));
+    d
+}
+
+#[test]
+fn the_end_of_the_grace_marks_the_bucket_deleted_for_the_cancelled_drives_rule() {
+    let until = T - 60;
+    let mut a = rows("owner", false);
+    a.insert(0, ("from drives d join buckets", vec![due(until, true)]));
+    let (svc, seen, sent) = scripted_sent(a);
+    let done = ready(lock_bans(&svc, T));
+    assert!(done.is_ok(), "{:?}", done.err().map(|e| e.status));
+    let sent = sent.lock().unwrap().clone();
+    let update = sent
+        .iter()
+        .find(|s| {
+            let sql = s["sql"].as_str().unwrap_or("");
+            sql.starts_with("update buckets set")
+        })
+        .cloned()
+        .expect("the bucket is marked deleted");
+    // update_bucket's arguments: block, quota, read_only, canary, retention, lockdown, deleted_at
+    assert_eq!(
+        update["args"][6]["value"],
+        until.to_string(),
+        "deleted at the grace's end: {update}"
+    );
+    let seen = seen.lock().unwrap().clone();
+    let cut = seen.iter().any(|s| s.contains("insert into revocations"));
+    assert!(cut, "every credential cut: {seen:#?}");
+    let logged = seen.iter().any(|s| s.contains("ban_locked"));
+    assert!(logged, "the drive's log says so: {seen:#?}");
+    // a ban a writer planted marks nothing
+    let mut a = rows("owner", false);
+    a.insert(0, ("from drives d join buckets", vec![due(until, false)]));
+    let (svc, seen) = scripted(a);
+    let done = ready(lock_bans(&svc, T));
+    assert!(done.is_ok());
+    let seen = seen.lock().unwrap().clone();
+    let marked = seen.iter().any(|s| s.starts_with("update buckets set"));
+    assert!(!marked, "{seen:#?}");
+}
+
+#[test]
+fn the_dev_ban_hook_exists_only_on_a_dev_server() {
+    let body = json!({"reason": REASON, "grace_secs": 3600}).to_string();
+    let (svc, seen) = scripted(rows("owner", false));
+    let r = ready(svc.handle(post("/v1/drives/d_x/ban", &body), T));
+    assert_eq!(r.status, 404, "{}", body_of(&r));
+    assert!(writes(&seen).is_empty());
+    let (svc, seen) = scripted(rows("owner", false));
+    svc.cfg.lock().unwrap().dev = true;
+    let r = ready(svc.handle(post("/v1/drives/d_x/ban", &body), T));
+    let answer = body_of(&r);
+    assert_eq!(r.status, 200, "{answer}");
+    let want = azlin_proto::time::rfc3339(T + 3600);
+    assert_eq!(answer["ban_until"], want.as_str(), "{answer}");
+    let banned = writes(&seen).iter().any(|s| s.contains("ban_mac"));
+    assert!(banned, "{:#?}", writes(&seen));
+    let r = ready(svc.handle(post("/v1/drives/d_x/unban", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+}
+
+#[test]
+fn a_ban_reason_is_plain_one_line_and_short() {
+    assert_eq!(reason_ok("  spam  ").as_deref(), Ok("spam"));
+    assert!(reason_ok("").is_err());
+    assert!(reason_ok(&"x".repeat(REASON_MAX_CHARS + 1)).is_err());
+    assert!(reason_ok("a\nb").is_err());
+}
+
+#[test]
+fn a_rotation_macs_the_drives_bans_again() {
+    let next = MasterKey::new(1, [8; 32]);
+    let held = [next.clone(), master()];
+    let mut planted = due(T + GRACE, false);
+    planted[0] = ("id", json!("d_y"));
+    let found = vec![due(T + GRACE, true), planted];
+    let (svc, _, sent) = scripted_sent(vec![("from drives where ban_until", found)]);
+    let done = ready(rowsig::remac_token_rows(&svc.db, &held, &next, false));
+    let done = done.expect("MAC'd again");
+    assert_eq!(done.bans, 1, "{done:?}");
+    assert_eq!(done.left, 1, "the planted one stays as it was: {done:?}");
+    let sent = sent.lock().unwrap().clone();
+    let update = sent
+        .iter()
+        .find(|s| {
+            let sql = s["sql"].as_str().unwrap_or("");
+            sql.starts_with("update drives set ban_mac")
+        })
+        .cloned()
+        .expect("the ban is MAC'd by the new generation");
+    let mac = update["args"][0]["value"].as_str().unwrap_or("");
+    let msg = rowsig::ban_msg("d_x", REASON, T + GRACE);
+    assert!(rowsig::mac_ok(&[next], &msg, Some(mac)), "{update}");
+}
