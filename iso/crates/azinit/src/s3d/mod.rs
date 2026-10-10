@@ -953,10 +953,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(s3_serve_iroh(node.clone()));
     tokio::spawn(status::serve(node.clone(), admin_listener));
 
-    // membership: every node of the block is a voter (§4.4)
-    if let Err(e) = raft.initialize(members_of(&control)).await {
-        log::warn!("raft initialize: {e}");
-    }
+    // membership: every node of the block is a voter (§4.4); a node with an empty log forms a new
+    // block only with a pristine majority, else the running block's leader adds it (RC3)
+    tokio::spawn(bootstrap_loop(node.clone()));
 
     // background work
     tokio::spawn(membership_loop(node.clone()));
@@ -1031,6 +1030,74 @@ fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
             )
         })
         .collect()
+}
+
+/// RC3: a node whose Raft log is empty (a new block, a replacement, a wiped meta disk) asks its peers
+/// before it initializes: only when every peer that answers is pristine and a majority answered
+/// does it form the block; when one runs it already, the leader adds this node and its log fills.
+async fn bootstrap_loop(node: Arc<Node>) {
+    let mut said: Option<raft::Bootstrap> = None;
+    loop {
+        match node.raft.is_initialized().await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => {
+                crate::event!(log::Level::Error, "bootstrap", "raft state unreadable: {e}");
+                return;
+            }
+        }
+        let members = members_of(&node.control);
+        let me_in = members.contains_key(&node.node_id);
+        let peers: Vec<u64> = members
+            .keys()
+            .copied()
+            .filter(|id| *id != node.node_id)
+            .collect();
+        let pings = futures::future::join_all(peers.iter().map(|p| node.cluster.ping(*p))).await;
+        let answers: Vec<Option<raft::PeerRaft>> = pings
+            .into_iter()
+            .map(|r| {
+                r.ok().map(|p| raft::PeerRaft {
+                    term: p.term,
+                    applied: p.applied,
+                    has_leader: p.leader.is_some(),
+                })
+            })
+            .collect();
+        let decision = raft::bootstrap_decision(members.len(), me_in, &answers);
+        match decision {
+            raft::Bootstrap::Initialize => match node.raft.initialize(members.clone()).await {
+                Ok(()) => {
+                    let ids: Vec<u64> = members.keys().copied().collect();
+                    crate::event!(
+                        log::Level::Warn,
+                        "bootstrap",
+                        "formed the block's Raft group with {ids:?} ({} of {} answered, all without a log)",
+                        1 + answers.iter().flatten().count(),
+                        members.len()
+                    );
+                    return;
+                }
+                Err(e) => crate::event!(log::Level::Error, "bootstrap", "raft initialize: {e}"),
+            },
+            raft::Bootstrap::Join if said != Some(decision) => crate::event!(
+                log::Level::Warn,
+                "bootstrap",
+                "node {} has no Raft log and the block runs: waiting for its leader to add this node",
+                node.node_id
+            ),
+            raft::Bootstrap::Wait if said != Some(decision) => crate::event!(
+                log::Level::Warn,
+                "bootstrap",
+                "node {} has no Raft log: waiting for a majority of the block's {} nodes to answer",
+                node.node_id,
+                members.len()
+            ),
+            _ => {}
+        }
+        said = Some(decision);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 
 /// The leader keeps the Raft membership equal to the block's `nodes` rows (§7.4: `node replace` puts

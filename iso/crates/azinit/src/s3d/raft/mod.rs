@@ -39,6 +39,55 @@ pub struct RaftNode {
     pub raft: Raft<TypeConfig>,
 }
 
+/// What a node whose Raft log is empty does at start (RC3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bootstrap {
+    /// Every peer that answered has no log either and a majority of the block answered: this is a
+    /// new block, form it (every founding node writes the same membership at log id 0).
+    Initialize,
+    /// A peer already runs the block: wait until its leader adds this node (`membership_loop`).
+    /// Initializing here would write a second history at log id 0 and start an election.
+    Join,
+    /// Too few answers to tell.
+    Wait,
+}
+
+/// A peer's Raft state from `/rpc/ping`, for [`bootstrap_decision`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerRaft {
+    pub term: u64,
+    pub applied: u64,
+    pub has_leader: bool,
+}
+
+impl PeerRaft {
+    /// No vote, no log, no leader: a node that never was in a running block.
+    pub fn pristine(&self) -> bool {
+        self.term == 0 && self.applied == 0 && !self.has_leader
+    }
+}
+
+/// `members`: the block's node rows (this node among them when `me_in_members`); `answers`: one
+/// entry per other member, `None` when it did not answer. This node itself has an empty log.
+pub fn bootstrap_decision(
+    members: usize,
+    me_in_members: bool,
+    answers: &[Option<PeerRaft>],
+) -> Bootstrap {
+    if !me_in_members {
+        return Bootstrap::Join;
+    }
+    if answers.iter().flatten().any(|p| !p.pristine()) {
+        return Bootstrap::Join;
+    }
+    let answered = 1 + answers.iter().flatten().count();
+    if answered.saturating_mul(2) > members {
+        Bootstrap::Initialize
+    } else {
+        Bootstrap::Wait
+    }
+}
+
 impl RaftNode {
     /// Election timeout 1.5-3 s, heartbeat 500 ms (§4.4). Tests may shorten them.
     pub fn config(fast: bool) -> Config {
@@ -75,7 +124,13 @@ impl RaftNode {
         Ok(Arc::new(RaftNode { raft }))
     }
 
-    /// Initializes a fresh cluster with these voters (no-op if already initialized).
+    /// Whether this node has a vote or a log (openraft's `is_initialized`).
+    pub async fn is_initialized(&self) -> Result<bool, String> {
+        self.raft.is_initialized().await.map_err(|e| e.to_string())
+    }
+
+    /// Initializes a fresh cluster with these voters (no-op if already initialized). Only after
+    /// [`bootstrap_decision`] said so (RC3).
     pub async fn initialize(&self, members: BTreeMap<u64, BasicNode>) -> Result<(), String> {
         match self.raft.is_initialized().await {
             Ok(true) => Ok(()),
