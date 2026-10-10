@@ -962,6 +962,62 @@ impl Ctl {
     }
 }
 
+/// `azctl node-config` without arguments: the runtime knobs every node reads on its poll.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ConfigListDoc {
+    pub knobs: Vec<Knob>,
+}
+
+/// One `node_config` row; a sealed value (`*secret*`, `*sealed*`) shows only its size.
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct Knob {
+    pub key: String,
+    pub value: Option<String>,
+    pub sealed_bytes: Option<usize>,
+    pub version: i64,
+    /// A generation signed it (an unsigned row is refused by the nodes, AZLINSEC17 fix 5).
+    pub signed: bool,
+}
+
+/// The knobs of `select key, value, version, sig is not null as signed from node_config`.
+pub fn config_list(rows: &azlin_proto::hrana::Rows) -> ConfigListDoc {
+    ConfigListDoc {
+        knobs: rows
+            .iter()
+            .map(|r| {
+                let key = r.str("key");
+                let value = r.str("value");
+                let sealed = key.contains("secret") || key.contains("sealed");
+                Knob {
+                    sealed_bytes: sealed.then_some(value.len()),
+                    value: (!sealed).then_some(value),
+                    version: r.i64("version"),
+                    signed: r.i64("signed") != 0,
+                    key,
+                }
+            })
+            .collect(),
+    }
+}
+
+pub fn config_list_text(d: &ConfigListDoc) -> String {
+    let mut out = format!("{} runtime knob(s)\n", d.knobs.len());
+    for k in &d.knobs {
+        let value = match (&k.value, k.sealed_bytes) {
+            (Some(v), _) => v.clone(),
+            (None, Some(n)) => format!("sealed ({n} bytes)"),
+            (None, None) => String::new(),
+        };
+        out.push_str(&format!(
+            "  {:<32} {value}  (version {}{})\n",
+            k.key,
+            k.version,
+            if k.signed { "" } else { ", UNSIGNED: refused" }
+        ));
+    }
+    out
+}
+
 /// The warning of a done change whose `rollout_log` row Turso refused ([`Ctl::log_done`]).
 pub fn log_warning(action: &str, error: &str) -> String {
     format!("done, but its rollout_log row ({action}) was not written: {error}")

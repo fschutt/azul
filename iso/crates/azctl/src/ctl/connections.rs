@@ -24,6 +24,29 @@ pub struct ConnectionsDoc {
     pub lb: Lb,
     /// The open S3 connections over every node that reported its count.
     pub s3_connections: Option<i64>,
+    /// The drive pool (D37): drives made ahead of any purchase, per tier; a tier at 0 cannot
+    /// take a paid signup until the token server's upkeep makes more.
+    pub pool: Vec<PoolTier>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PoolTier {
+    pub tier: String,
+    pub slots: i64,
+    /// The oldest slot's day (unix seconds; slots retire after 7 days).
+    pub oldest_at: Option<i64>,
+}
+
+/// The tiers of `select tier, count(*) as slots, min(day) as oldest from drive_pool group by
+/// tier` (`day`: unix days).
+pub fn pool_of(rows: &azlin_proto::hrana::Rows) -> Vec<PoolTier> {
+    rows.iter()
+        .map(|r| PoolTier {
+            tier: r.str("tier"),
+            slots: r.i64("slots"),
+            oldest_at: r.opt_i64("oldest").map(|d| d.saturating_mul(86_400)),
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -197,6 +220,15 @@ pub async fn report(ops: &Ops) -> anyhow::Result<ConnectionsDoc> {
         }
     };
     let counts: Vec<Option<i64>> = nodes.iter().map(|n| n.s3_connections).collect();
+    // a database from before the pool shows none
+    let pool = ctl
+        .client
+        .query(
+            "select tier, count(*) as slots, min(day) as oldest from drive_pool group by tier order by tier",
+            vec![],
+        )
+        .await
+        .unwrap_or_default();
     Ok(ConnectionsDoc {
         control_url: ctl.url.clone(),
         drives,
@@ -205,6 +237,7 @@ pub async fn report(ops: &Ops) -> anyhow::Result<ConnectionsDoc> {
         s3_connections: sum_reported(&counts),
         nodes,
         lb,
+        pool: pool_of(&pool),
     })
 }
 
@@ -288,5 +321,15 @@ pub fn text(d: &ConnectionsDoc) -> String {
         "open S3 connections over the nodes: {}\n",
         opt(d.s3_connections)
     ));
+    for p in &d.pool {
+        out.push_str(&format!(
+            "drive pool {}: {} ready{}\n",
+            p.tier,
+            p.slots,
+            p.oldest_at
+                .map(|t| format!(", the oldest made {}", azlin_proto::time::ymd(t)))
+                .unwrap_or_default()
+        ));
+    }
     out
 }

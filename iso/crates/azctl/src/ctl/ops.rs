@@ -911,10 +911,22 @@ impl Ops {
                 t,
             ));
         }
+        // a database from before the cold archive shows none
+        let cold_rows = self
+            .ctl
+            .client
+            .query(
+                "select block_id, count(*) as bundles, sum(bytes) as bytes, sum(case when uploaded_at is null then 1 else 0 end) as pending, max(uploaded_at) as last_upload from cold_bundles group by block_id",
+                vec![],
+            )
+            .await
+            .unwrap_or_default();
+        let names: Vec<(i64, String)> = blocks.iter().map(|b| (b.id, b.name.clone())).collect();
         Ok(CapacityDoc {
             thresholds: thresholds(),
             suggestions: capacity_suggestions(&out),
             blocks: out,
+            cold: cold_of(&cold_rows, &names),
         })
     }
 
@@ -2029,6 +2041,41 @@ pub struct CapacityDoc {
     pub thresholds: Thresholds,
     pub blocks: Vec<CapacityBlock>,
     pub suggestions: Vec<Suggestion>,
+    /// The cold archive per block (D58): bundles sent, their bytes, uploads still pending.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cold: Vec<ColdBlock>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ColdBlock {
+    pub block: String,
+    pub bundles: i64,
+    pub bytes: i64,
+    /// Bundles made and not uploaded yet (their bodies wait in `cold_bundle_bodies`).
+    pub pending: i64,
+    pub last_upload_at: Option<i64>,
+}
+
+/// The cold archive of `select block_id, count(*) as bundles, sum(bytes) as bytes, sum(case when
+/// uploaded_at is null then 1 else 0 end) as pending, max(uploaded_at) as last_upload from
+/// cold_bundles group by block_id`, with the blocks' names.
+pub fn cold_of(rows: &azlin_proto::hrana::Rows, blocks: &[(i64, String)]) -> Vec<ColdBlock> {
+    rows.iter()
+        .map(|r| {
+            let id = r.i64("block_id");
+            ColdBlock {
+                block: blocks
+                    .iter()
+                    .find(|(b, _)| *b == id)
+                    .map(|(_, n)| n.clone())
+                    .unwrap_or_else(|| format!("block {id}")),
+                bundles: r.i64("bundles"),
+                bytes: r.i64("bytes"),
+                pending: r.i64("pending"),
+                last_upload_at: r.opt_i64("last_upload"),
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -2209,6 +2256,18 @@ pub fn capacity_text(doc: &CapacityDoc) -> String {
             "  -> {}: `azctl {} --dry-run`\n",
             s.message,
             s.command.join(" ")
+        ));
+    }
+    for c in &doc.cold {
+        out.push_str(&format!(
+            "cold archive {}: {} bundle(s), {}, {} waiting for their upload{}\n",
+            c.block,
+            c.bundles,
+            azinit::util::human_bytes(c.bytes.max(0) as u64),
+            c.pending,
+            c.last_upload_at
+                .map(|t| format!(", the last uploaded {}", rfc3339(t)))
+                .unwrap_or_default()
         ));
     }
     out

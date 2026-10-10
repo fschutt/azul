@@ -370,6 +370,8 @@ pub struct StatusDoc {
     /// The failover domain's certificate (D36), when its zone is configured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failover: Option<DomainStatus>,
+    /// The daily renewal job of this computer (`cert schedule`); none without a HOME.
+    pub schedule: Option<ScheduleState>,
 }
 
 /// One extra domain's certificate in `cert status`.
@@ -395,11 +397,15 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str, ctl: &Ctl) -> anyhow::Result
         }
         None => None,
     };
+    let schedule = std::env::var("HOME")
+        .ok()
+        .map(|home| schedule_state(&home, env, cfg!(target_os = "macos"), Path::exists));
     Ok(StatusDoc {
         names: cert_names(&domain),
         domain,
         blocks: states(&blocks, &rows, now()),
         failover,
+        schedule,
     })
 }
 
@@ -420,6 +426,13 @@ pub fn status_text(d: &StatusDoc) -> String {
             f.names.join(", ")
         ));
         block_lines(&mut out, &f.blocks, "`azctl cert issue --failover`");
+    }
+    if let Some(s) = &d.schedule {
+        if s.installed {
+            out.push_str(&format!("daily renewal: installed ({})\n", s.file));
+        } else {
+            out.push_str("daily renewal: not installed (`azctl cert schedule`)\n");
+        }
     }
     out
 }
@@ -819,6 +832,42 @@ pub struct ScheduleFiles {
     pub systemd_timer: (String, String),
 }
 
+/// The launchd label of `env`'s renewal job (its plist is `<label>.plist`).
+fn schedule_label(env: &str) -> String {
+    format!("io.azlin.cert-renew.{env}")
+}
+
+/// The systemd timer of `env`'s renewal job.
+fn schedule_timer(env: &str) -> String {
+    format!("azlin-cert-renew-{env}.timer")
+}
+
+/// Whether `cert schedule`'s daily renewal job is installed: its file where `cert schedule`
+/// writes it (`~/Library/LaunchAgents` on macOS, `~/.config/systemd/user` elsewhere).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ScheduleState {
+    pub installed: bool,
+    pub file: String,
+}
+
+/// [`ScheduleState`] for `env` under `home`; `exists` looks at the file.
+pub fn schedule_state(
+    home: &str,
+    env: &str,
+    mac: bool,
+    exists: impl Fn(&Path) -> bool,
+) -> ScheduleState {
+    let file = if mac {
+        format!("{home}/Library/LaunchAgents/{}.plist", schedule_label(env))
+    } else {
+        format!("{home}/.config/systemd/user/{}", schedule_timer(env))
+    };
+    ScheduleState {
+        installed: exists(Path::new(&file)),
+        file,
+    }
+}
+
 /// The scheduled renewal for `env`, running the azctl at `azctl`, its output in `log_dir`.
 pub fn schedule_files(azctl: &str, env: &str, log_dir: &str) -> anyhow::Result<ScheduleFiles> {
     anyhow::ensure!(
@@ -836,7 +885,7 @@ pub fn schedule_files(azctl: &str, env: &str, log_dir: &str) -> anyhow::Result<S
     };
     let main = format!("{} cert renew --env {env} --yes", sh(azctl));
     let failover = format!("{} cert renew --failover --env {env} --yes", sh(azctl));
-    let label = format!("io.azlin.cert-renew.{env}");
+    let label = schedule_label(env);
     let log = format!(
         "{}/azlin-cert-renew-{env}.log",
         log_dir.trim_end_matches('/')
@@ -886,7 +935,7 @@ pub fn schedule_files(azctl: &str, env: &str, log_dir: &str) -> anyhow::Result<S
     Ok(ScheduleFiles {
         launchd: (format!("{label}.plist"), plist),
         systemd_service: (format!("azlin-cert-renew-{env}.service"), service),
-        systemd_timer: (format!("azlin-cert-renew-{env}.timer"), timer),
+        systemd_timer: (schedule_timer(env), timer),
     })
 }
 

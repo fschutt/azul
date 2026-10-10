@@ -42,12 +42,57 @@ fn time_text(t: Option<i64>) -> String {
 #[derive(Debug, Clone, Serialize)]
 pub struct DriveDoc {
     pub drive: DriveRow,
+    /// A paid drive's pick-ups (CASHBAN17), none for a drive without a claim ticket.
+    pub claims: Option<ClaimState>,
+    /// How many recovery keys can lock the drive down (never a key).
+    pub recovery_keys: RecoveryKeys,
     pub lockdown_log: Vec<LockdownRow>,
     pub members: Vec<MemberRow>,
     pub revocations: Vec<RevocationRow>,
     pub revoked_token_families: Vec<TokenFamilyRow>,
     pub restores: Vec<RestoreRow>,
     pub events: Vec<EventRow>,
+}
+
+/// A paid drive's pick-ups: each computer that opens the signup claims a token family of its own
+/// (CASHBAN17), at most `max`, until `until`; the ticket's hash never shows.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ClaimState {
+    pub used: i64,
+    pub max: i64,
+    pub until: Option<i64>,
+}
+
+/// A drive's recovery keys (§18.7, D51): how many there are, whether the key from before
+/// (`drives.recovery_pubkey`) still counts, the newest one's day. Never a key.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+pub struct RecoveryKeys {
+    pub count: i64,
+    pub legacy: bool,
+    pub newest_created_at: Option<i64>,
+}
+
+/// [`ClaimState`] of `select claims, until from drive_claims where drive = ?`.
+pub fn claims_of(rows: &azlin_proto::hrana::Rows) -> Option<ClaimState> {
+    rows.first().map(|r| ClaimState {
+        used: r.i64("claims"),
+        max: azlin_token::pool::CLAIMS_MAX,
+        until: r.opt_i64("until"),
+    })
+}
+
+/// [`RecoveryKeys`] of `select count(*) as n, max(created_at) as newest from recovery_keys ...`.
+pub fn recovery_of(rows: &azlin_proto::hrana::Rows, legacy: bool) -> RecoveryKeys {
+    rows.first()
+        .map(|r| RecoveryKeys {
+            count: r.i64("n"),
+            legacy,
+            newest_created_at: r.opt_i64("newest"),
+        })
+        .unwrap_or(RecoveryKeys {
+            legacy,
+            ..RecoveryKeys::default()
+        })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -184,6 +229,24 @@ pub async fn drive_doc(ctl: &Ctl, id: &str) -> anyhow::Result<DriveDoc> {
         )
         .await
         .unwrap_or_default();
+    // an older database without these tables shows none of them
+    let claims = ctl
+        .client
+        .query(
+            "select claims, until from drive_claims where drive = ?",
+            args![id],
+        )
+        .await
+        .unwrap_or_default();
+    let recovery = ctl
+        .client
+        .query(
+            "select count(*) as n, max(created_at) as newest from recovery_keys where drive = ?",
+            args![id],
+        )
+        .await
+        .unwrap_or_default();
+    let legacy = opt_str(d, "recovery_pubkey").is_some_and(|k| !k.is_empty());
     let like = format!("%{bucket}%");
     let events = ctl
         .rows(
@@ -193,6 +256,8 @@ pub async fn drive_doc(ctl: &Ctl, id: &str) -> anyhow::Result<DriveDoc> {
         .await?;
     Ok(DriveDoc {
         drive,
+        claims: claims_of(&claims),
+        recovery_keys: recovery_of(&recovery, legacy),
         lockdown_log: log
             .iter()
             .map(|r| LockdownRow {

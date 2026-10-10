@@ -151,6 +151,8 @@ Cloudflare's DNS-only balancer keeps none).
 - `lb.source`: `dev-lb` | `cloudflare` | `none`; `connections`, `backends` and `healthy` are null
   when the source keeps no count (`note` says why).
 - `s3_connections`: the sum over the reachable nodes (null when none reported one).
+- `pool`: `[{"tier","slots","oldest_at"}]`: the drive pool's ready drives per tier (D37); a tier at
+  0 takes no paid signup until the token server's upkeep makes more.
 
 ### `capacity`
 
@@ -169,6 +171,8 @@ Cloudflare's DNS-only balancer keeps none).
 - `level`: `ok` | `warn` (40 %) | `order` (50 %) | `stop_placing` (85 %); `flag` is the text's words.
 - `suggestions`: what to do, each with the azctl arguments that do it (the GUI runs them with
   `--dry-run` first): `block order` at `order`, `overflow up` at `stop_placing`.
+- `cold` (absent when nothing was archived): `[{"block","bundles","bytes","pending",
+  "last_upload_at"}]`, the cold archive per block (D58); `pending` bundles wait for their upload.
 
 ### `logs [--since 24h] [--node <n>] [--level warn|error] [--raw]`
 
@@ -396,6 +400,10 @@ device token), and the opt-in client error counts.
 
 - `ban_reason`, `ban_until`: a ban (CONTRACT ban v1, `drives ban`); the log names `ban`,
   `ban_locked`, `unban`, `objects_deleted` with the operator (`ctl:<login>`).
+- `claims`: a paid drive's pick-ups `{"used","max","until"}` (CASHBAN17), null without a claim
+  ticket; never the ticket's hash.
+- `recovery_keys`: `{"count","legacy":bool,"newest_created_at"}`: how many keys can lock the drive
+  down, whether the key from before (`drives.recovery_pubkey`) counts; never a key.
 
 ### `link list`
 
@@ -487,6 +495,9 @@ The age and presence of everything azctl can rotate or must renew - never a valu
 - `issuer_keys`: the tiers and years Turso holds public issuer keys for; `issuer_year_complete` says
   whether every tier has one for the current UTC year.
 - `repo` / `repo_files`: the secrets repo (null and `repo_error` when none is configured, as in dev).
+- `node_tokens`: `[{"node","in_use_until","next_until","days_left"}]`: when each node's Turso token
+  ends (its heartbeat's `token_until`) and the renewal sealed for it (`node_tokens`); `days_left`
+  of the one in use.
 
 ### `secrets list`
 
@@ -758,6 +769,22 @@ node's log, then `sqld`, `lb`, `token` and `proxy` (with `--node` only that node
 ```
 
 A failed drill is a finding (exit 1).
+
+### `node-config` (no arguments)
+
+```json
+{"contract":1,"command":"node-config","env":"dev","at":1759900000,
+ "knobs":[{"key":"delete_rate_per_10s","value":"2000","sealed_bytes":null,"version":1759800000,"signed":true},
+   {"key":"remote_s3:4:secret_sealed","value":null,"sealed_bytes":64,"version":1759800001,"signed":true}]}
+```
+
+A key holding `secret` or `sealed` shows only its size. `signed` false: the nodes refuse the row.
+
+### `cert status`
+
+`{"domain","names","blocks":[{"block","not_before","not_after","days_left","due"}],"failover":{...}
+(D36, when configured),"schedule":{"installed":bool,"file":path} (the daily renewal job of this
+computer, `cert schedule`; null without a HOME)}`.
 
 ### `site list` / `site create` / `site set` / `site prefer`
 

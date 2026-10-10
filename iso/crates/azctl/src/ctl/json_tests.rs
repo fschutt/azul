@@ -419,6 +419,7 @@ fn the_capacity_document_keeps_its_shape() {
         thresholds: ops::thresholds(),
         suggestions: ops::capacity_suggestions(&blocks),
         blocks,
+        cold: Vec::new(),
     };
     assert_eq!(
         shape(&serde_json::to_value(&doc).unwrap()),

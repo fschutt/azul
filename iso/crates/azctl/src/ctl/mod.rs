@@ -178,8 +178,12 @@ pub enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Set a runtime knob nodes read on each poll (§7.7 rule 8), e.g. `delete_rate_per_10s 2000`.
-    NodeConfig { key: String, value: String },
+    /// Set a runtime knob nodes read on each poll (§7.7 rule 8), e.g. `delete_rate_per_10s 2000`;
+    /// without arguments, list them (a sealed value shows only its size).
+    NodeConfig {
+        key: Option<String>,
+        value: Option<String>,
+    },
     /// Fleet overview: blocks, nodes, health, repair, capacity, releases (`status b1` for one block).
     Status { block: Option<String> },
     /// Events from Turso; `--node` adds the live ring; `--since 30d` reads the rollups (`--raw` the archives).
@@ -4326,6 +4330,26 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::NodeConfig { key, value } => {
             let e = env_of(&cfg, &env);
+            let (key, value) = match (key, value) {
+                (Some(k), Some(v)) => (k, v),
+                (None, None) => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    let rows = ctl
+                        .client
+                        .query(
+                            "select key, value, version, sig is not null as signed from node_config order by key",
+                            vec![],
+                        )
+                        .await?;
+                    let d = control::config_list(&rows);
+                    out::emit(&d, control::config_list_text)?;
+                    return Ok(0);
+                }
+                _ => {
+                    let why = "node-config takes a key and its value, or nothing (the list)";
+                    return Err(out::err(out::USAGE, why));
+                }
+            };
             // every node reads it on its next poll
             live_guard(&e, yes)?;
             let ctl = ctl_for(&cfg, &e)?;

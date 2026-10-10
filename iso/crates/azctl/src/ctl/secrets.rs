@@ -618,6 +618,49 @@ pub struct StatusDoc {
     pub issuer_year_complete: bool,
     pub access_keys: AccessKeys,
     pub repo_files: Vec<RepoFile>,
+    /// Every node's Turso token: when the one in use ends, and the renewal sealed for it (§4.9).
+    pub node_tokens: Vec<NodeTokenState>,
+}
+
+/// A node's Turso token (§4.9 "Node Turso tokens"): the end of the one it uses (its heartbeat's
+/// `token_until`, RCONTROL17 RC7) and of the newest renewal sealed for it in `node_tokens`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct NodeTokenState {
+    pub node: String,
+    pub in_use_until: Option<i64>,
+    pub next_until: Option<i64>,
+    /// Whole days left of the token in use (else of the sealed one).
+    pub days_left: Option<i64>,
+}
+
+/// [`NodeTokenState`] of every node: `sealed` is `select node_id, max(not_after) as not_after
+/// from node_tokens group by node_id`, `status` is `select node_id, token_until from node_status`.
+pub fn node_tokens_of(
+    nodes: &[(i64, String)],
+    sealed: &azlin_proto::hrana::Rows,
+    status: &azlin_proto::hrana::Rows,
+    now: i64,
+) -> Vec<NodeTokenState> {
+    let find = |rows: &azlin_proto::hrana::Rows, id: i64, col: &str| {
+        rows.iter()
+            .find(|r| r.i64("node_id") == id)
+            .and_then(|r| r.opt_i64(col))
+    };
+    nodes
+        .iter()
+        .map(|(id, name)| {
+            let in_use_until = find(status, *id, "token_until");
+            let next_until = find(sealed, *id, "not_after");
+            NodeTokenState {
+                node: name.clone(),
+                days_left: in_use_until
+                    .or(next_until)
+                    .map(|end| end.saturating_sub(now).div_euclid(86_400)),
+                in_use_until,
+                next_until,
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -737,6 +780,22 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
         .first()
         .and_then(|r| num(r, "at"));
     let nodes = ctl.nodes(None).await?;
+    // a database from before the columns shows no ends
+    let sealed = ctl
+        .client
+        .query(
+            "select node_id, max(not_after) as not_after from node_tokens group by node_id",
+            vec![],
+        )
+        .await
+        .unwrap_or_default();
+    let in_use = ctl
+        .client
+        .query("select node_id, token_until from node_status", vec![])
+        .await
+        .unwrap_or_default();
+    let ids: Vec<(i64, String)> = nodes.iter().map(|n| (n.id, n.name.clone())).collect();
+    let node_tokens = node_tokens_of(&ids, &sealed, &in_use, t);
     let node_admin_tokens = nodes
         .iter()
         .map(|n| NodeToken {
@@ -852,6 +911,7 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
             present: super::control::jwt_seed(env).is_some(),
         },
         node_admin_tokens,
+        node_tokens,
         node_trust,
         block_secrets,
         issuer_year_complete: issuer_year_complete(&pairs, &tiers, year),

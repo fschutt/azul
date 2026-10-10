@@ -807,7 +807,7 @@ fn a_block_whose_secrets_were_not_sealed_says_so_and_how_to_seal_them() {
 #[test]
 fn every_mutating_command_asks_once_more_in_live() {
     for (start, len) in [
-        ("Cmd::NodeConfig { key, value } =>", 300),
+        ("Cmd::NodeConfig { key, value } =>", 1600),
         ("DiskCmd::Rebalance { node, dry_run } =>", 200),
         ("KeyCmd::Revoke { id } =>", 200),
         ("BucketCmd::Set {", 400),
