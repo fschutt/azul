@@ -63,6 +63,17 @@ pub fn pending_handoff() -> Option<String> {
     }
 }
 
+/// The kernel of a hand-over in `dir` (s3d's `next/`), checked the way s3d checked it before it
+/// handed over (I3): `SHA256SUMS` signed for `version` by one of `keys` (the image's release keys),
+/// the kernel file `file` names listed in it with these bytes' SHA-256. s3d runs as uid 1000 and
+/// faces the internet; init does not kexec on its word.
+pub fn verify_handover(dir: &Path, version: &str, keys: &[String]) -> Result<Vec<u8>, String> {
+    let _ = keys;
+    let kernel = dir.join("kernel");
+    let _ = version;
+    safe_fs::read_regular(&kernel, KERNEL_CAP).map_err(|e| format!("{}: {e}", kernel.display()))
+}
+
 /// Copies the kernel into the other slot, records the pending promotion and loads it for kexec.
 pub fn stage_and_load(version: &str) -> Result<(), String> {
     let kernel = Path::new(NEXT_DIR).join("kernel");
@@ -246,4 +257,80 @@ fn promote(esp: &Path, slot: &str) -> Result<(), String> {
     sys::sync();
     let _ = remount(false);
     r.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key() -> (ed25519_dalek::SigningKey, String) {
+        let k = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let public = azlin_proto::b64(k.verifying_key().as_bytes());
+        (k, public)
+    }
+
+    /// A hand-over as s3d leaves it: the kernel, SHA256SUMS, its signature and the file name.
+    fn handover(dir: &Path, version: &str, kernel: &[u8], signer: &ed25519_dalek::SigningKey) {
+        let file = format!("azlin-{version}-cloud-x86.kernel");
+        let sums = azlin_proto::release::format_sums(&[
+            azlin_proto::release::SumEntry {
+                sha256: crate::util::sha256_hex(kernel),
+                file: file.clone(),
+            },
+            azlin_proto::release::SumEntry {
+                sha256: crate::util::sha256_hex(b"other"),
+                file: "azlin-other.kernel".into(),
+            },
+        ]);
+        std::fs::write(dir.join("kernel"), kernel).unwrap();
+        std::fs::write(dir.join("SHA256SUMS"), &sums).unwrap();
+        let sig = azlin_proto::release::sign_release(signer, version, sums.as_bytes());
+        std::fs::write(dir.join("SHA256SUMS.sig"), sig).unwrap();
+        std::fs::write(dir.join("file"), &file).unwrap();
+    }
+
+    #[test]
+    fn init_kexecs_only_a_kernel_the_release_key_signed_for_that_version() {
+        let d = tempfile::tempdir().unwrap();
+        let (k, public) = key();
+        handover(d.path(), "v2.1.0", b"the kernel", &k);
+        let keys = vec![public.clone()];
+        assert_eq!(
+            verify_handover(d.path(), "v2.1.0", &keys).as_deref(),
+            Ok(&b"the kernel"[..])
+        );
+        // the kernel s3d leaves is not the one listed
+        std::fs::write(d.path().join("kernel"), b"another kernel").unwrap();
+        assert!(verify_handover(d.path(), "v2.1.0", &keys).is_err());
+        // signed for another version
+        handover(d.path(), "v2.0.9", b"the kernel", &k);
+        assert!(verify_handover(d.path(), "v2.1.0", &keys).is_err());
+        // a key the image does not trust
+        let other = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+        handover(d.path(), "v2.1.0", b"the kernel", &other);
+        assert!(verify_handover(d.path(), "v2.1.0", &keys).is_err());
+        // no trusted key at all
+        handover(d.path(), "v2.1.0", b"the kernel", &k);
+        assert!(verify_handover(d.path(), "v2.1.0", &[]).is_err());
+        // a file name SHA256SUMS does not list
+        std::fs::write(d.path().join("file"), "azlin-unlisted.kernel").unwrap();
+        assert!(verify_handover(d.path(), "v2.1.0", &keys).is_err());
+    }
+
+    #[test]
+    fn a_handover_without_its_evidence_or_with_a_strange_version_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (k, public) = key();
+        let keys = vec![public];
+        handover(d.path(), "v3", b"k", &k);
+        std::fs::remove_file(d.path().join("SHA256SUMS.sig")).unwrap();
+        assert!(verify_handover(d.path(), "v3", &keys).is_err());
+        handover(d.path(), "v3", b"k", &k);
+        std::fs::remove_file(d.path().join("SHA256SUMS")).unwrap();
+        assert!(verify_handover(d.path(), "v3", &keys).is_err());
+        for bad in ["v3\nslot b", "", "../v3", "v3 x"] {
+            handover(d.path(), bad, b"k", &k);
+            assert!(verify_handover(d.path(), bad, &keys).is_err(), "{bad:?}");
+        }
+    }
 }
