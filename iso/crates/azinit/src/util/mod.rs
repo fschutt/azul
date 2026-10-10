@@ -2,6 +2,7 @@
 
 pub mod http;
 pub mod logging;
+pub mod safe_fs;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
