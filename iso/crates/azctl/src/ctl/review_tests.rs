@@ -472,3 +472,43 @@ fn the_keychain_file_is_replaced_whole_through_the_private_writer() {
         "no `security ... -w <secret>` (H7)"
     );
 }
+
+// ---- H4: an issued certificate is never lost to a Turso blip ----------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn a_certificate_turso_did_not_take_is_kept_private_and_named_for_cert_import() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (c, k) =
+        super::cert::keep_issued(dir.path(), "s3.example", 1_791_255_600, "CHAIN", "KEY").unwrap();
+    assert_eq!(std::fs::read_to_string(&c).unwrap(), "CHAIN");
+    assert_eq!(std::fs::read_to_string(&k).unwrap(), "KEY");
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&k), 0o600, "the private key");
+    assert!(
+        c.to_string_lossy().contains("s3.example-2026-10-06"),
+        "{}",
+        c.display()
+    );
+    assert_eq!(
+        super::cert::import_command(&c, &k),
+        format!(
+            "azctl cert import --cert {} --key {} --yes",
+            c.display(),
+            k.display()
+        )
+    );
+}
+
+#[test]
+fn every_certificate_row_set_is_written_in_one_transaction() {
+    let src: String = include_str!("cert.rs")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        !src.contains("execute_many(&stmts)"),
+        "independent statements leave some blocks on the old certificate"
+    );
+}
