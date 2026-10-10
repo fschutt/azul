@@ -239,10 +239,14 @@ What the app must know besides the format:
 - **A banned drive** (CONTRACT ban v1): a refresh answering `"status": "banned"` names
   `ban_reason` and `ban_until`: show "due to <ban_reason>, your account has been banned, but you
   have <hours until ban_until> hours to migrate your stuff". Its credentials read only and last an
-  hour at most (never past `ban_until`): refresh when `expires_at` nears, as always. Writes fail
-  at the nodes (403 AccessDenied, "read-only credentials"); members, keys and restores answer 403
+  hour at most (never past `ban_until`): refresh when `expires_at` nears, as always. Writes and
+  presigned links fail at the nodes at once (403 AccessDenied, `x-azlin-error: drive_banned`):
+  stop uploads and shares, keep downloading; members, keys and restores answer 403
   `drive_banned`. After `ban_until` the refresh answers 403 `drive_banned` (no credentials): show
   the reason; the drive is gone 30 days later unless the operator lifts the ban.
+- **The quota counts stored bytes** (D28): `HeadBucket` on the drive's bucket answers
+  `x-azlin-used-bytes` (what the node counts: each object's size as uploaded, after compression and
+  encryption) and `x-azlin-quota-bytes`. Show these; a sum of plaintext sizes is not the quota.
 - **Several recovery keys** (D51): the kit's code and a passkey's PRF output each give one.
   `POST /v1/drives/{id}/recovery_keys {"recovery_pubkey", "label"}` adds one (201 `{"key_id",
   "label", "recovery_pubkey", "created_at", "verified"}`), `GET` lists them, `DELETE
