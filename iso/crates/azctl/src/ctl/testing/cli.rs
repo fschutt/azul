@@ -1423,7 +1423,10 @@ async fn keys_and_tokens(s: &mut Suite, dev: &DevView) {
     // a long-lived key a Turso writer planted with a made-up signature (AZLINSEC17 F35): the nodes
     // refuse it, and the rotation must not sign it for them
     let ctl = dev::dev_ctl(&dev.dev);
-    let planted = format!("AZKFORGED{}", azlin_proto::random_id("").to_ascii_uppercase());
+    let planted = format!(
+        "AZKFORGED{}",
+        azlin_proto::random_id("").to_ascii_uppercase()
+    );
     let plant = "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?, ?, 'c2VhbGVk', 'rw', ?, ?, 'forged')";
     let t = azinit::util::now();
     let row = azlin_proto::args![planted.clone(), dev.dev.test_bucket.clone(), t, t + 86_400];

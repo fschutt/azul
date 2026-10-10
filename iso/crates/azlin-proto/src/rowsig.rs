@@ -704,6 +704,9 @@ pub struct Resigned {
     pub revoked_keys: usize,
     pub link_blocks: usize,
     pub restores: usize,
+    /// Long-lived keys (`access_keys.sig`, AZLINSEC17 F35; signed by `azctl`, not by
+    /// [`resign_all`]).
+    pub access_keys: usize,
     /// Rows neither signed by a held generation nor adopted: left as they are, refused by the
     /// nodes (AZLINSEC17 F33; not in `total`).
     pub left: usize,
@@ -721,6 +724,7 @@ impl Resigned {
             + self.revoked_keys
             + self.link_blocks
             + self.restores
+            + self.access_keys
     }
 }
 

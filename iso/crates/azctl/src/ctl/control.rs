@@ -349,31 +349,55 @@ impl Ctl {
         Ok(epochs.iter().map(|e| *e as i64).collect())
     }
 
-    /// `update access_keys set sig = ?` for every active long-lived key, signed by `master`.
-    pub async fn access_key_signatures(&self, master: &MasterKey) -> anyhow::Result<Vec<Stmt>> {
+    /// `update access_keys set sig = ?` by `master` for every active long-lived key one of `held`
+    /// signed, and an unsigned one only when `adopt` (AZLINSEC17 F35: a key a Turso writer planted
+    /// with a made-up signature stays refused). Also how many it left.
+    pub async fn access_key_signatures(
+        &self,
+        held: &[MasterKey],
+        master: &MasterKey,
+        adopt: bool,
+    ) -> anyhow::Result<(Vec<Stmt>, usize)> {
         let rows = self
             .client
             .query(
-                "select id, bucket, secret_sealed, perms, created_at, expires_at from access_keys where revoked_at is null and expires_at > ?",
+                "select id, bucket, secret_sealed, perms, created_at, expires_at, sig from access_keys where revoked_at is null and expires_at > ?",
                 args![now()],
             )
             .await?;
-        let mut out = Vec::new();
+        let (mut out, mut left) = (Vec::new(), 0);
         for r in rows.iter() {
             let (id, bucket) = (r.str("id"), r.str("bucket"));
             let (sealed, perms) = (r.str("secret_sealed"), r.str("perms"));
-            let sig = master.sign_access_key(&AccessKeyFields {
+            let fields = AccessKeyFields {
                 id: &id,
                 bucket: &bucket,
                 perms: &perms,
                 created_at: r.i64("created_at"),
                 expires_at: r.i64("expires_at"),
                 secret_sealed: &sealed,
-            });
+            };
+            let msg = azlin_proto::master::access_key_message(&fields);
+            let old = r.opt_str("sig");
+            if !rowsig::resign_ok(held, &msg, old.as_deref(), adopt) {
+                left += 1;
+                continue;
+            }
+            let sig = master.sign_access_key(&fields);
             let sql = "update access_keys set sig = ? where id = ?";
             out.push(Stmt::new(sql, args![sig, id]));
         }
-        Ok(out)
+        Ok((out, left))
+    }
+
+    /// Whether this signing adopts the rows from before the signatures and MACs (AZLINSEC17 F25,
+    /// F33): the root (`first`), dev, `AZLIN_ADOPT_ROWS=1`, or no keychain note of an earlier
+    /// adoption. Also whether this is dev.
+    fn adoption(&self, first: bool) -> (bool, bool) {
+        let marker = secret_name(&self.env, ROWS_ADOPTED);
+        let dev = super::dev::is_dev(&self.env);
+        let forced = std::env::var("AZLIN_ADOPT_ROWS").is_ok_and(|v| v == "1");
+        (first || dev || forced || keychain::get(&marker).is_none(), dev)
     }
 
     /// Generations (§4.9): the first `ctl` with them publishes `master` as the root - the current
@@ -386,12 +410,12 @@ impl Ctl {
             for b in self.blocks().await? {
                 self.seal_block_secrets(&b, master, true).await?;
             }
-            let keys = self.access_key_signatures(master).await?;
+            let held = std::slice::from_ref(master);
+            let (keys, _) = self.access_key_signatures(held, master, true).await?;
             let signed = keys.len();
             self.client.execute_many(&keys).await?;
             // every other row the nodes trust too (AZLINSEC17 fix 5), before the root makes them
             // look for signatures
-            let held = std::slice::from_ref(master);
             let rows = self.sign_rows(held, master, true).await?;
             let root = GenerationRow::root(master, now());
             self.client
@@ -437,7 +461,10 @@ impl Ctl {
         for b in blocks {
             stmts.extend(self.seal_statements(b, next, epochs, true)?);
         }
-        let keys = self.access_key_signatures(next).await?;
+        let mut held = vec![next.clone(), prev.clone()];
+        held.extend(self.token_masters().unwrap_or_default());
+        let (adopt, _) = self.adoption(false);
+        let (keys, _) = self.access_key_signatures(&held, next, adopt).await?;
         let resigned = keys.len();
         stmts.extend(keys);
         let row = GenerationRow::vouched(prev, next, activated_at);
@@ -447,8 +474,6 @@ impl Ctl {
         // signatures count for the overlap, so this need not be in the transaction (nodes judge
         // rows by the generations they read after the rows)
         // and the token server's rows MAC'd again (AZLINSEC17 F25): it holds both meanwhile
-        let mut held = vec![next.clone(), prev.clone()];
-        held.extend(self.token_masters().unwrap_or_default());
         let rows = self.sign_rows(&held, next, false).await?;
         say!("{} rows re-signed by generation {}", rows.total(), next.gen);
         let n = rows.token_rows.families + rows.token_rows.recovery_keys;
@@ -699,11 +724,17 @@ impl Ctl {
         first: bool,
     ) -> anyhow::Result<rowsig::Resigned> {
         let marker = secret_name(&self.env, ROWS_ADOPTED);
-        let dev = super::dev::is_dev(&self.env);
-        let forced = std::env::var("AZLIN_ADOPT_ROWS").is_ok_and(|v| v == "1");
-        let adopt = first || dev || forced || keychain::get(&marker).is_none();
+        let (adopt, dev) = self.adoption(first);
         let mut out = rowsig::resign_all(&self.client, held, master, now(), adopt).await?;
         out.token_rows = rowsig::remac_token_rows(&self.client, held, master, adopt).await?;
+        // the long-lived keys too (AZLINSEC17 F35): an anchor, a rollout or a rotation's second
+        // pass takes a key the token server made with the previous generation
+        let (keys, keys_left) = self.access_key_signatures(held, master, adopt).await?;
+        for chunk in keys.chunks(100) {
+            self.client.execute_many(chunk).await?;
+        }
+        out.access_keys = keys.len();
+        out.left += keys_left;
         if adopt && !dev {
             if let Err(e) = keychain::set(&marker, &now().to_string()) {
                 say!("the keychain did not take {marker} ({e}): the next signing adopts again");
