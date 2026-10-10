@@ -6,7 +6,9 @@ use azlin_proto::{keys, rowsig};
 use ed25519_dalek::SigningKey;
 use serde_json::{json, Value as J};
 
-use crate::drives::pending_tests::{body_of, call, rows, writes, PENDING, T};
+use crate::drives::pending_tests::{
+    body_of, bucket_read_only, call, rows, rows_of, writes, PENDING, T,
+};
 use crate::tests::{post, ready, scripted, scripted_sent, Row};
 use crate::Request;
 
@@ -25,6 +27,11 @@ fn master() -> MasterKey {
 /// Drive `d_x` as `rows` has it, with `legacy` as its key from before (`drives.recovery_pubkey`),
 /// MAC'd as the server does.
 fn drive_with(legacy: Option<&SigningKey>, pending: bool) -> Row {
+    drive_of(legacy, pending, "active")
+}
+
+/// [`drive_with`] in `status` (`read_only`: unpaid past its grace).
+fn drive_of(legacy: Option<&SigningKey>, pending: bool, status: &str) -> Row {
     let pk = legacy.map(public);
     let mac = pk
         .as_deref()
@@ -40,7 +47,7 @@ fn drive_with(legacy: Option<&SigningKey>, pending: bool) -> Row {
         ("block_id", json!(1)),
         ("tier", json!("100GB")),
         ("quota_bytes", json!(1)),
-        ("status", json!("active")),
+        ("status", json!(status)),
         ("period_until", json!(T + 30 * 86_400)),
         ("lockdown_pending_until", until),
         ("recovery_pubkey", json!(pk)),
@@ -86,6 +93,17 @@ fn lockdown_body(k: &SigningKey, key_id: Option<&str>) -> String {
     b.to_string()
 }
 
+const NONCE: &str = "nonce-fedcba9876543210";
+
+/// `body` with a signature by `k` over `<what>:<nonce>`: what changing the recovery keys and
+/// calling a recovery-key lockdown off take (F12, option 1 + C).
+fn signed(k: &SigningKey, what: &str, mut body: J) -> String {
+    let sig = keys::ed::sign_b64(k, format!("{what}:{NONCE}").as_bytes());
+    body["nonce"] = json!(NONCE);
+    body["signature"] = json!(sig);
+    body.to_string()
+}
+
 fn the_insert(sent: &[J], table: &str) -> Option<J> {
     let prefix = format!("insert into {table}");
     sent.iter()
@@ -97,7 +115,9 @@ fn the_insert(sent: &[J], table: &str) -> Option<J> {
 fn a_drive_takes_a_second_recovery_key_with_its_own_id_and_label() {
     let (kit, passkey) = (key(1), key(2));
     let (svc, _, sent) = scripted_sent(answers("owner", false, Some(&kit), vec![]));
-    let body = json!({"recovery_pubkey": public(&passkey), "label": "passkey"}).to_string();
+    let what = format!("recovery-add:d_x:{}", public(&passkey));
+    let fields = json!({"recovery_pubkey": public(&passkey), "label": "passkey"});
+    let body = signed(&kit, &what, fields);
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/recovery_keys", &body), T));
     let answer = body_of(&r);
     assert_eq!(r.status, 201, "{answer}");
@@ -133,11 +153,42 @@ fn a_drive_takes_a_second_recovery_key_with_its_own_id_and_label() {
 fn a_key_the_drive_has_already_is_not_added_twice() {
     let kit = key(1);
     let (svc, seen) = scripted(answers("owner", false, Some(&kit), vec![]));
-    let body = json!({"recovery_pubkey": public(&kit), "label": "again"}).to_string();
+    let what = format!("recovery-add:d_x:{}", public(&kit));
+    let body = signed(
+        &kit,
+        &what,
+        json!({"recovery_pubkey": public(&kit), "label": "again"}),
+    );
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/recovery_keys", &body), T));
     assert_eq!(r.status, 409, "{}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "recovery_key_exists");
+    assert!(writes(&seen).is_empty(), "no nonce spent on it either");
+}
+
+#[test]
+fn adding_a_recovery_key_takes_a_current_key_s_signature_once_the_drive_has_one() {
+    let (kit, passkey, stranger) = (key(1), key(2), key(3));
+    let what = format!("recovery-add:d_x:{}", public(&passkey));
+    let fields = || json!({"recovery_pubkey": public(&passkey), "label": "passkey"});
+    let path = "/v1/drives/d_x/recovery_keys";
+    // the device's token alone: a stolen device adds no key of its own (F12, C)
+    let (svc, seen) = scripted(answers("owner", false, Some(&kit), vec![]));
+    let r = ready(svc.handle(call("POST", path, &fields().to_string()), T));
+    assert_eq!(r.status, 403, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "recovery_key_required");
     assert!(writes(&seen).is_empty());
+    // signed by a key the drive does not have, or over the replacement's words
+    let replace = format!("recovery:d_x:{}", public(&passkey));
+    for (k, w) in [(&stranger, what.as_str()), (&kit, replace.as_str())] {
+        let (svc, seen) = scripted(answers("owner", false, Some(&kit), vec![]));
+        let r = ready(svc.handle(call("POST", path, &signed(k, w, fields())), T));
+        assert_eq!(r.status, 401, "{w}: {}", body_of(&r));
+        assert!(writes(&seen).is_empty(), "{w}");
+    }
+    // a drive without any key takes its first one on the token alone
+    let (svc, _) = scripted(answers("owner", false, None, vec![]));
+    let r = ready(svc.handle(call("POST", path, &fields().to_string()), T));
+    assert_eq!(r.status, 201, "{}", body_of(&r));
 }
 
 #[test]
@@ -201,25 +252,38 @@ fn the_drive_s_recovery_keys_are_listed_with_their_ids_and_labels() {
 }
 
 #[test]
-fn removing_a_recovery_key_needs_the_drive_token_and_never_takes_the_last() {
-    let (kit, passkey) = (key(1), key(2));
+fn removing_a_recovery_key_takes_the_drive_token_and_a_current_key_and_never_the_last() {
+    let (kit, passkey, stranger) = (key(1), key(2), key(3));
     let two = || {
         let table = vec![key_row("rk_passkey", &passkey, "passkey")];
         answers("owner", false, Some(&kit), table)
     };
-    // without the drive token: nothing
-    let (svc, seen) = scripted(two());
     let path = "/v1/drives/d_x/recovery_keys/rk_passkey";
+    let remove = |k: &SigningKey, key_id: &str| {
+        signed(k, &format!("recovery-remove:d_x:{key_id}"), json!({}))
+    };
+    // without the drive token: nothing, signed or not
+    let (svc, seen) = scripted(two());
     let req = Request {
         method: "DELETE".into(),
-        ..post(path, "")
+        ..post(path, &remove(&kit, "rk_passkey"))
     };
     let r = ready(svc.handle(req, T));
     assert_eq!(r.status, 401, "{}", body_of(&r));
     assert!(writes(&seen).is_empty());
-    // with it: gone, while another is left
+    // the token alone, or a key the drive does not have: nothing (F12, C)
     let (svc, seen) = scripted(two());
-    let r = ready(svc.handle(call("DELETE", path, ""), T));
+    let r = ready(svc.handle(call("DELETE", path, "{}"), T));
+    assert_eq!(r.status, 403, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "recovery_key_required");
+    assert!(writes(&seen).is_empty());
+    let (svc, seen) = scripted(two());
+    let r = ready(svc.handle(call("DELETE", path, &remove(&stranger, "rk_passkey")), T));
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    assert!(writes(&seen).is_empty());
+    // both: gone, while another is left (a key may sign its own removal)
+    let (svc, seen) = scripted(two());
+    let r = ready(svc.handle(call("DELETE", path, &remove(&passkey, "rk_passkey")), T));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(body_of(&r)["removed"], "rk_passkey");
     let gone = writes(&seen)
@@ -229,13 +293,13 @@ fn removing_a_recovery_key_needs_the_drive_token_and_never_takes_the_last() {
     // the key from before goes the same way
     let (svc, seen) = scripted(two());
     let legacy = "/v1/drives/d_x/recovery_keys/rk_legacy";
-    let r = ready(svc.handle(call("DELETE", legacy, ""), T));
+    let r = ready(svc.handle(call("DELETE", legacy, &remove(&passkey, "rk_legacy")), T));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     let gone = writes(&seen)
         .iter()
         .any(|s| s.contains("recovery_pubkey = null"));
     assert!(gone, "{:#?}", writes(&seen));
-    // the last one stays, whichever it is
+    // the last one stays, whichever it is, and spends no nonce
     let only_legacy = answers("owner", false, Some(&kit), vec![]);
     let only_table = answers(
         "owner",
@@ -243,19 +307,21 @@ fn removing_a_recovery_key_needs_the_drive_token_and_never_takes_the_last() {
         None,
         vec![key_row("rk_passkey", &passkey, "passkey")],
     );
-    for (a, p) in [(only_legacy, legacy), (only_table, path)] {
+    let cases = [
+        (only_legacy, legacy, remove(&kit, "rk_legacy")),
+        (only_table, path, remove(&passkey, "rk_passkey")),
+    ];
+    for (a, p, body) in cases {
         let (svc, seen) = scripted(a);
-        let r = ready(svc.handle(call("DELETE", p, ""), T));
+        let r = ready(svc.handle(call("DELETE", p, &body), T));
         assert_eq!(r.status, 409, "{p}: {}", body_of(&r));
         assert_eq!(body_of(&r)["error"], "last_recovery_key");
         assert!(writes(&seen).is_empty(), "{p}: {:#?}", writes(&seen));
     }
     // and one it never had
     let (svc, _) = scripted(two());
-    let r = ready(svc.handle(
-        call("DELETE", "/v1/drives/d_x/recovery_keys/rk_nope", ""),
-        T,
-    ));
+    let nope = "/v1/drives/d_x/recovery_keys/rk_nope";
+    let r = ready(svc.handle(call("DELETE", nope, &remove(&kit, "rk_nope")), T));
     assert_eq!(r.status, 404, "{}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "no_such_key");
 }
@@ -265,7 +331,8 @@ fn the_recovery_route_replaces_every_key_of_the_drive_with_the_one_given() {
     let (kit, passkey, new_kit) = (key(1), key(2), key(4));
     let table = vec![key_row("rk_passkey", &passkey, "passkey")];
     let (svc, seen) = scripted(answers("owner", false, Some(&kit), table));
-    let body = json!({"recovery_pubkey": public(&new_kit)}).to_string();
+    let what = format!("recovery:d_x:{}", public(&new_kit));
+    let body = signed(&kit, &what, json!({"recovery_pubkey": public(&new_kit)}));
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/recovery", &body), T));
     let answer = body_of(&r);
     assert_eq!(r.status, 200, "{answer}");
@@ -280,6 +347,105 @@ fn the_recovery_route_replaces_every_key_of_the_drive_with_the_one_given() {
         has("recovery_pubkey = null"),
         "the key from before goes too"
     );
+}
+
+#[test]
+fn replacing_the_recovery_key_takes_the_current_key_s_signature() {
+    let (kit, stranger, new_kit) = (key(1), key(3), key(4));
+    let path = "/v1/drives/d_x/recovery";
+    let what = format!("recovery:d_x:{}", public(&new_kit));
+    let fields = || json!({"recovery_pubkey": public(&new_kit)});
+    // a stolen device's token alone replaces nothing (F12, C)
+    let (svc, seen) = scripted(answers("owner", false, Some(&kit), vec![]));
+    let r = ready(svc.handle(call("POST", path, &fields().to_string()), T));
+    assert_eq!(r.status, 403, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "recovery_key_required");
+    assert!(writes(&seen).is_empty());
+    // nor a signature of another key, or one over another new key
+    let other = format!("recovery:d_x:{}", public(&stranger));
+    for (k, w) in [(&stranger, what.as_str()), (&kit, other.as_str())] {
+        let (svc, seen) = scripted(answers("owner", false, Some(&kit), vec![]));
+        let r = ready(svc.handle(call("POST", path, &signed(k, w, fields())), T));
+        assert_eq!(r.status, 401, "{w}: {}", body_of(&r));
+        assert!(writes(&seen).is_empty(), "{w}");
+    }
+    // the same request twice: its nonce counted once
+    let used: Row = vec![("used", json!(1))];
+    let mut a = answers("owner", false, Some(&kit), vec![]);
+    a.push(("from recovery_nonces", vec![used]));
+    let (svc, _) = scripted(a);
+    let r = ready(svc.handle(call("POST", path, &signed(&kit, &what, fields())), T));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "nonce_used");
+    // a drive without one takes its first on the token alone
+    let (svc, _) = scripted(answers("owner", false, None, vec![]));
+    let r = ready(svc.handle(call("POST", path, &fields().to_string()), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+}
+
+#[test]
+fn cancelling_a_recovery_lockdown_takes_the_recovery_key_s_signature_not_a_device() {
+    // F12 (option 1): the recovery key wins; a stolen device cannot call the owner's recovery off
+    let (kit, passkey, stranger) = (key(1), key(2), key(3));
+    let pending = || {
+        let table = vec![key_row("rk_passkey", &passkey, "passkey")];
+        answers("owner", true, Some(&kit), table)
+    };
+    let path = "/v1/drives/d_x/lockdown/cancel";
+    let cancel = |k: &SigningKey, what: &str| signed(k, what, json!({}));
+    // a device's token, without the key
+    let (svc, seen) = scripted(pending());
+    let r = ready(svc.handle(call("POST", path, "{}"), T));
+    assert_eq!(r.status, 403, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "recovery_key_required");
+    assert!(writes(&seen).is_empty());
+    // a key the drive does not have, or the lockdown's own words
+    for (k, w) in [(&stranger, "lockdown-cancel:d_x"), (&kit, "lockdown:d_x")] {
+        let (svc, seen) = scripted(pending());
+        let r = ready(svc.handle(post(path, &cancel(k, w)), T));
+        assert_eq!(r.status, 401, "{w}: {}", body_of(&r));
+        assert!(writes(&seen).is_empty(), "{w}");
+    }
+    // any of the drive's keys, without a token: called off
+    let (svc, seen) = scripted(pending());
+    let r = ready(svc.handle(post(path, &cancel(&passkey, "lockdown-cancel:d_x")), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["cancelled"], true);
+    let written = writes(&seen);
+    let has = |needle: &str| written.iter().any(|s| s.contains(needle));
+    assert!(has("lockdown_pending_until = null"), "{written:#?}");
+    assert!(has("member = 'recovery-pending'"), "{written:#?}");
+    // nothing pending: nothing to call off
+    let (svc, _) = scripted(answers("owner", false, Some(&kit), vec![]));
+    let r = ready(svc.handle(post(path, &cancel(&kit, "lockdown-cancel:d_x")), T));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "no_pending_lockdown");
+    // the same request again
+    let used: Row = vec![("used", json!(1))];
+    let mut a = pending();
+    a.push(("from recovery_nonces", vec![used]));
+    let (svc, _) = scripted(a);
+    let r = ready(svc.handle(post(path, &cancel(&kit, "lockdown-cancel:d_x")), T));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "nonce_used");
+}
+
+#[test]
+fn a_cancelled_recovery_lockdown_leaves_an_unpaid_drive_read_only() {
+    let kit = key(1);
+    let path = "/v1/drives/d_x/lockdown/cancel";
+    for (status, read_only) in [("read_only", true), ("active", false)] {
+        let mut a = rows_of("owner", true, status);
+        a.insert(
+            0,
+            ("from drives d", vec![drive_of(Some(&kit), true, status)]),
+        );
+        let (svc, _, sent) = scripted_sent(a);
+        let body = signed(&kit, "lockdown-cancel:d_x", json!({}));
+        let r = ready(svc.handle(post(path, &body), T));
+        assert_eq!(r.status, 200, "{status}: {}", body_of(&r));
+        assert_eq!(bucket_read_only(&sent), Some(read_only), "{status}");
+    }
 }
 
 #[test]

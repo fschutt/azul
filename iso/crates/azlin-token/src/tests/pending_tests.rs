@@ -137,7 +137,7 @@ fn the_owner_still_refreshes_while_a_recovery_lockdown_is_pending() {
 }
 
 /// The `read_only` the last bucket update sent (`update_bucket`'s third argument).
-fn bucket_read_only(sent: &std::sync::Mutex<Vec<J>>) -> Option<bool> {
+pub(crate) fn bucket_read_only(sent: &std::sync::Mutex<Vec<J>>) -> Option<bool> {
     let sent = sent.lock().unwrap();
     let update = sent.iter().rev().find(|s| {
         let sql = s["sql"].as_str().unwrap_or("");
@@ -256,23 +256,6 @@ fn a_voucher_redeemed_while_a_recovery_lockdown_is_pending_leaves_the_drive_froz
 }
 
 #[test]
-fn a_cancelled_recovery_lockdown_leaves_an_unpaid_drive_read_only() {
-    let (svc, _, sent) = scripted_sent(rows_of("owner", true, "read_only"));
-    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/lockdown/cancel", "{}"), T));
-    assert_eq!(r.status, 200, "{}", body_of(&r));
-    assert_eq!(
-        bucket_read_only(&sent),
-        Some(true),
-        "unpaid: still read-only"
-    );
-    // a paid one takes writes again
-    let (svc, _, sent) = scripted_sent(rows("owner", true));
-    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/lockdown/cancel", "{}"), T));
-    assert_eq!(r.status, 200, "{}", body_of(&r));
-    assert_eq!(bucket_read_only(&sent), Some(false));
-}
-
-#[test]
 fn a_recovery_lockdown_handed_over_on_an_unpaid_drive_leaves_it_read_only() {
     let due: Row = vec![
         ("id", json!("d_x")),
@@ -292,14 +275,43 @@ fn a_recovery_lockdown_handed_over_on_an_unpaid_drive_leaves_it_read_only() {
 }
 
 #[test]
-fn an_owner_s_lockdown_ends_a_pending_recovery_lockdown_and_its_freeze() {
+fn a_device_lockdown_leaves_a_pending_recovery_lockdown_its_family_and_its_freeze_alone() {
+    // F12 (option 1): the recovery key wins - a thief's device lockdown cannot end the owner's
+    // pending recovery
     let (svc, seen, sent) = scripted_sent(rows("owner", true));
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/lockdown", "{}"), T));
-    assert_eq!(r.status, 200, "{}", body_of(&r));
-    assert_eq!(bucket_read_only(&sent), Some(false), "paid: writable again");
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert!(
+        body["lockdown_pending_until"].is_string(),
+        "the new family sees it pending: {body}"
+    );
+    assert_eq!(bucket_read_only(&sent), Some(true), "still frozen");
     let seen = seen.lock().unwrap();
+    let revoke = seen
+        .iter()
+        .find(|s| s.contains("revoked_reason"))
+        .expect("the other families are revoked");
+    assert!(
+        revoke.contains("member != 'recovery-pending'"),
+        "but not the pending one: {revoke}"
+    );
     let ended = seen
         .iter()
         .any(|s| s.contains("lockdown_pending_until = null"));
-    assert!(ended, "{seen:#?}");
+    assert!(!ended, "{seen:#?}");
+}
+
+#[test]
+fn every_device_sees_a_pending_recovery_lockdown_in_its_refresh() {
+    let (svc, _) = scripted(rows("owner", true));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert!(body["lockdown_pending_until"].is_string(), "{body}");
+    let (svc, _) = scripted(rows("owner", false));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert!(body["lockdown_pending_until"].is_null(), "{body}");
 }
