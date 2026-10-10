@@ -3254,7 +3254,7 @@ fn local_apps(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
             "start the local environment first",
             ids::LOCAL_PAGE_EVERYWHERE,
         ));
-        if apps.is_some_and(|a| a.uses_local || a.backup.is_some()) {
+        if apps.is_some_and(|a| a.names_local || a.backup.is_some()) {
             buttons.push(button("Back to default", ids::LOCAL_PAGE_DEFAULT, app, Act::PlanUseDefault));
         }
         buttons.push(unable("Open AzDrive", "start the local environment first", ids::OPEN_AZDRIVE));
