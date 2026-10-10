@@ -443,14 +443,20 @@ pub fn payments_accept(id: &str, note: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// An unknown kind, a missing period.
 pub fn finance_filed(kind: &str, period: &str, reference: &str) -> Result<ActionRequest, String> {
-    let _ = (kind, period, reference);
-    Err("not built yet".to_string())
+    let kind = kind.trim();
+    if !["ustva", "oss", "zm", "ust_annual"].contains(&kind) {
+        return Err(format!("{kind:?} is no return: ustva, oss, zm or ust_annual"));
+    }
+    let period = required(period, "the period")?;
+    let mut args = words(&["finance", "filed", kind, period]);
+    optional(&mut args, "--reference", reference);
+    Ok(ActionRequest::new(ActionKind::FinanceFiled, args))
 }
 
 /// `finance post`: the payment events the token server has not posted yet.
 #[must_use]
 pub fn finance_post() -> ActionRequest {
-    ActionRequest::new(ActionKind::FinancePost, Vec::new())
+    ActionRequest::new(ActionKind::FinancePost, words(&["finance", "post"]))
 }
 
 /// `payments stop-mandate <id>`: no more period tokens for the event's mandate.
