@@ -730,11 +730,25 @@ impl<H: HttpPost> Service<H> {
     fn rate_limited(&self, scope: &str, ip: Option<&str>, now: i64) -> bool {
         let Some(ip) = ip else { return false };
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let e = st.rate.entry(format!("{scope}:{ip}")).or_insert((now, 0));
+        // windows that are over are forgotten, and at most RATE_MAP_MAX addresses are kept, the
+        // oldest window dropped first (RCONTROL17 RC10)
+        st.rate.retain(|_, (start, _)| now - *start <= 600);
+        let key = format!("{scope}:{ip}");
+        if !st.rate.contains_key(&key) && st.rate.len() >= RATE_MAP_MAX {
+            let oldest = st
+                .rate
+                .iter()
+                .min_by_key(|(_, (start, _))| *start)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest {
+                st.rate.remove(&k);
+            }
+        }
+        let e = st.rate.entry(key).or_insert((now, 0));
         if now - e.0 > 600 {
             *e = (now, 0);
         }
-        e.1 += 1;
+        e.1 = e.1.saturating_add(1);
         e.1 > 20
     }
 
