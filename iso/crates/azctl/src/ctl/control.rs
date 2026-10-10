@@ -990,7 +990,10 @@ mod schema_tests {
             let found = cols
                 .iter()
                 .any(|(t, c, _)| t.as_str() == *table && c.as_str() == *col);
-            assert!(found, "{table}.{col} is in MIGRATIONS but not in control.sql");
+            assert!(
+                found,
+                "{table}.{col} is in MIGRATIONS but not in control.sql"
+            );
         }
         let has = |t: &str, c: &str| cols.iter().any(|(a, b, _)| a == t && b == c);
         assert!(has("buckets", "retention_days") && has("public_links", "revoked_at"));
