@@ -1,27 +1,27 @@
-//! The log scrubber (REVIEW-INIT-2026-10.md, "The scrubber"): every line init stores or ships (the
-//! kernel's, init's, s3d's) passes through [`scrub`] first, so no secret, no customer object key and
-//! no customer IP address reaches the durable ring, the console or Turso (PLAN §18.2: "No IP logs
-//! beyond RAM").
+//! The log scrubber. Every line init stores or ships (the kernel's, init's, s3d's) goes through
+//! [`scrub`] first. Logs leave the node, so no secret, no customer object key and no customer IP
+//! address may reach the durable ring, the console or Turso. Customer IP addresses stay in RAM.
 //!
-//! What it does, in this order:
-//! - the value of a key whose name contains token, secret, password, passwd, seed, signature,
-//!   credential, authorization, cookie, api_key, apikey, session or private_key (`k=v`, `k: v`,
-//!   `"k":"v"`; `Authorization: Bearer x` as a whole) becomes `<redacted>`; the value of a key named
-//!   key, object_key or prefix becomes `<key>`;
-//! - `Bearer <x>` / `Basic <x>` become `Bearer <redacted>`;
-//! - JWTs (`eyJ...`) become `<jwt>`;
-//! - `base64:<x>` (node.toml seeds) becomes `base64:<redacted>`;
-//! - a run of 40 or more hex digits keeps its first 8 (`3fa9c1d2...`): release hashes stay
-//!   recognisable, a hex secret does not survive; a run of 20 or more base64 characters with upper
-//!   case and lower case letters and a digit or `+/=_-` becomes `<b64>`;
-//! - the object key after a drive bucket (`d-<id>/<key>`) becomes `<key>`;
-//! - e-mail addresses become `<email>`;
-//! - an IP address that is not loopback, private, link-local, unspecified, multicast or a
-//!   documentation address, and that `keep_ip` does not keep (the node's own, the block's nodes),
-//!   becomes `ip:<6 hex>` from `tag` (a keyed hash: one client's lines still correlate within a
-//!   boot); a port after it stays.
+//! What it replaces, in this order:
+//! - The value of a key whose name contains token, secret, password, passwd, seed, signature,
+//!   credential, authorization, cookie, api_key, apikey, session or private_key becomes
+//!   `<redacted>`. That covers `k=v`, `k: v` and `"k":"v"`, and `Authorization: Bearer x` as a
+//!   whole. The value of a key named key, object_key or prefix becomes `<key>`.
+//! - `Bearer <x>` and `Basic <x>` become `Bearer <redacted>` and `Basic <redacted>`.
+//! - JWTs (`eyJ...`) become `<jwt>`.
+//! - `base64:<x>` (node.toml seeds) becomes `base64:<redacted>`.
+//! - A run of 40 or more hex digits keeps only its first 8 (`3fa9c1d2...`), so release hashes stay
+//!   recognisable but a hex secret does not survive. A run of 20 or more base64 characters with
+//!   upper and lower case letters and a digit or one of `+/_-` becomes `<b64>`.
+//! - The object key after a drive bucket (`d-<id>/<key>`) becomes `<key>`.
+//! - E-mail addresses become `<email>`.
+//! - A public IP address that `keep_ip` does not keep (the node's own, the block's nodes) becomes
+//!   `ip:<6 hex>` from `tag`. The tag is a keyed hash, so one client's lines still belong together
+//!   within a boot. Loopback, private, link-local, unspecified, multicast and documentation
+//!   addresses stay, and so does a port after an address.
 //!
-//! Pure and std-only: the fuzz target `iso/fuzz/fuzz_targets/init_scrub.rs` includes this file.
+//! The file is pure and uses only std, because the fuzz target
+//! `iso/fuzz/fuzz_targets/init_scrub.rs` includes it.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -140,7 +140,6 @@ fn apply(s: &str, edits: &[(usize, usize, String)]) -> String {
     out
 }
 
-/// Spaces at `j` skipped.
 fn skip_spaces(b: &[u8], mut j: usize) -> usize {
     while at(b, j) == b' ' {
         j += 1;
@@ -148,7 +147,6 @@ fn skip_spaces(b: &[u8], mut j: usize) -> usize {
     j
 }
 
-/// The end of the value starting at `j`.
 fn value_end(b: &[u8], mut j: usize) -> usize {
     while j < b.len() && !is_value_end(at(b, j)) {
         j += 1;
@@ -291,7 +289,8 @@ fn base64_prefixed(s: &str) -> String {
     apply(s, &edits)
 }
 
-/// 40+ hex digits keep 8; 20+ base64 characters of both cases and a digit or `+/_-` go.
+/// 40+ hex digits keep their first 8. 20+ base64 characters with both cases and a digit or one of
+/// `+/_-` go; each case must be at least an eighth of the run, so ordinary words stay.
 fn long_runs(s: &str) -> String {
     let b = s.as_bytes();
     let n = b.len();
@@ -342,7 +341,7 @@ fn long_runs(s: &str) -> String {
             && upper * 8 >= len
             && lower * 8 >= len
         {
-            // the padding goes with it
+            // The padding goes with it.
             let mut end = j;
             while at(b, end) == b'=' {
                 end += 1;
@@ -507,7 +506,7 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     fn tag(b: &[u8]) -> String {
-        // a stand-in for the keyed hash: stable, short
+        // A stand-in for the keyed hash: stable and short.
         let mut h: u32 = 2166136261;
         for x in b {
             h = (h ^ *x as u32).wrapping_mul(16777619);
@@ -581,7 +580,7 @@ mod tests {
             s("using base64:QUJDREVGR0g= here"),
             "using base64:<redacted> here"
         );
-        // prose that only mentions a secret's name stays
+        // Prose that only mentions a secret's name stays.
         for keep in [
             "the control token ends in 6 days",
             "node token renew",
