@@ -724,6 +724,48 @@ fn iroh_id(node: &Node) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn ev(kind: &str, msg: &str) -> crate::util::logging::Event {
+        crate::util::logging::Event {
+            at: 100,
+            level: log::Level::Warn,
+            kind: kind.into(),
+            message: msg.into(),
+        }
+    }
+
+    #[test]
+    fn events_wait_for_turso_folded_and_bounded_and_say_what_they_dropped() {
+        // RC18: the heartbeat took the events and lost them when Turso did not answer
+        let mut q = EventQueue::default();
+        for _ in 0..3 {
+            q.push(ev("repair", "same"));
+        }
+        assert_eq!(q.len(), 1, "repeats fold");
+        assert_eq!(q.batch(10)[0].count, 3);
+        for i in 0..EVENT_QUEUE_MAX + 5 {
+            q.push(ev("x", &format!("m{i}")));
+        }
+        assert_eq!(q.len(), EVENT_QUEUE_MAX, "bounded");
+        let b = q.batch(10);
+        assert_eq!(b.len(), 11, "ten, and one that says how many were dropped");
+        assert_eq!(b[10].kind, "events_dropped");
+        assert!(b[10].message.contains("6"), "{}", b[10].message);
+        // Turso did not answer: everything stays for the next heartbeat
+        assert!(!q.failed());
+        assert_eq!(q.len(), EVENT_QUEUE_MAX);
+        q.sent(10);
+        assert_eq!(q.len(), EVENT_QUEUE_MAX - 10);
+        assert_eq!(
+            q.batch(1).len(),
+            1,
+            "the dropped count went out with the batch"
+        );
+        // a batch Turso refuses three times is dropped (counted), not retried for ever
+        assert!(!q.failed() && !q.failed());
+        assert!(q.failed(), "the third failure drops the head batch");
+        assert!(q.batch(100).iter().any(|e| e.kind == "events_dropped"));
+    }
+
     #[test]
     fn the_open_s3_connections_count_up_and_down_with_the_connections() {
         let s = Stats::default();
