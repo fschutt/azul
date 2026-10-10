@@ -23,6 +23,8 @@ default = []
 host = []
 # test hooks (/admin/fault), short intervals, the simulation's state-machine access
 dev = ["host"]
+# the S3 front without a node (s3d::s3::stub) for iso/fuzz; no extra dependencies
+fuzzing = []
 
 [dependencies]
 azlin-proto = { workspace = true }

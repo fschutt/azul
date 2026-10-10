@@ -69,6 +69,11 @@ pub fn from_node(e: NodeError, alt: &[String], request_id: &str) -> S3Error {
         NodeError::PieceMissing | NodeError::PieceCorrupt => {
             azlin(AzlinError::Integrity, "piece unavailable", alt, request_id)
         }
+        NodeError::BodyTimeout => plain(
+            S3ErrorCode::RequestTimeout,
+            "the request body sent nothing for too long",
+            request_id,
+        ),
     }
 }
 

@@ -1,14 +1,36 @@
 //! The S3 API (§6) on top of the data path and the Raft metadata. Only what §6 lists; everything else
 //! is `NotImplemented` through s3s's defaults.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 pub mod auth;
 pub mod errors;
+pub mod limits;
+#[cfg(test)]
+mod front_tests;
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod stub;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use azlin_proto::errors::AzlinError;
-use azlin_proto::raft::{ObjectMeta, RaftRequest, RaftResponse, MAX_OBJECT_SIZE, MAX_PARTS};
+use azlin_proto::raft::{
+    ChunkRef, ObjectMeta, RaftRequest, RaftResponse, MAX_OBJECT_SIZE, MAX_PARTS,
+};
+use azlin_proto::rpc::UploadMeta;
 use bytes::Bytes;
 use futures::StreamExt;
 use s3s::dto::*;
@@ -37,6 +59,31 @@ pub fn usage_headers(used: u64, quota: i64) -> Vec<(&'static str, String)> {
         ("x-azlin-used-bytes", used.to_string()),
         ("x-azlin-quota-bytes", quota.max(0).to_string()),
     ]
+}
+
+/// What s3s enforces in front of [`AzlinS3`] (body and form caps, signature rules): one place, so the
+/// listeners, the front tests and the fuzz target run the same front.
+pub fn s3_config() -> s3s::config::S3Config {
+    let mut c = s3s::config::S3Config::default();
+    // no presigned POST (§6): a signed browser form is refused before access, and an anonymous one -
+    // parsed before the access check refuses it - keeps a few small fields and no file
+    c.allow_post_signature = false;
+    c.post_object_max_file_size = 0;
+    c.form_max_field_size = 8 * 1024;
+    c.form_max_fields_size = 64 * 1024;
+    c.form_max_parts = 16;
+    // XML bodies (DeleteObjects, CompleteMultipartUpload) are held whole while s3s parses them: 1,000
+    // keys of 1 KiB or 10,000 parts with checksums fit in 4 MiB
+    c.xml_max_body_size = 4 << 20;
+    // a signed aws-chunked chunk is buffered whole until its signature is checked (SDKs send 64 KiB)
+    c.aws_chunked_stream_max_chunk_size = 16 << 20;
+    // what s3s's defaults already are, stated so a new s3s cannot loosen them
+    c.put_object_max_size = Some(5 << 30);
+    c.enable_sig_v2 = false;
+    c.presigned_url_max_skew_time_secs = 900;
+    c.presigned_url_max_expires_secs = 7 * 86_400;
+    c.unsigned_amz_header_allowlist = Vec::new();
+    c
 }
 
 impl AzlinS3 {
@@ -109,7 +156,8 @@ impl AzlinS3 {
         let inner = body
             .map(|b| b.boxed())
             .unwrap_or_else(|| futures::stream::empty().boxed());
-        inner.map(|r| r.map_err(|e| NodeError::Body(e.to_string())))
+        let mapped = inner.map(|r| r.map_err(body_error));
+        idle_limited(mapped, std::time::Duration::from_secs(BODY_IDLE_SECS))
     }
 
     /// Reads and discards up to `cap` bytes of a request body (an early refusal of a PUT).
@@ -133,7 +181,7 @@ impl AzlinS3 {
             return Ok(());
         }
         let (used, _) = self.node.usage(bucket);
-        if used + incoming > b.quota_bytes as u64 {
+        if over_quota(used, incoming, b.quota_bytes) {
             return Err(self.azlin(cx, AzlinError::QuotaExceeded, "drive is full"));
         }
         Ok(())
@@ -180,6 +228,77 @@ impl AzlinS3 {
         }
     }
 
+    /// One of the node's body-carrying slots ([`limits::writes`]), waiting up to
+    /// [`WRITE_WAIT_SECS`] for one; then `SlowDown`.
+    async fn write_slot(&self, cx: &Ctx) -> S3Result<tokio::sync::OwnedSemaphorePermit> {
+        let wait = std::time::Duration::from_secs(WRITE_WAIT_SECS);
+        match tokio::time::timeout(wait, limits::writes().clone().acquire_owned()).await {
+            Ok(Ok(permit)) => Ok(permit),
+            _ => Err(self.azlin(
+                cx,
+                AzlinError::Unavailable,
+                "too many uploads at once on this node",
+            )),
+        }
+    }
+
+    /// The body's digests against what the client sent ([`digest_mismatch`]); a mismatch aborts
+    /// the written chunks (they become garbage, D30).
+    async fn check_digests(
+        &self,
+        cx: &Ctx,
+        headers: &http::HeaderMap,
+        content_md5: Option<&str>,
+        chunks: &[ChunkRef],
+        md5: &str,
+        sha: &str,
+    ) -> S3Result<()> {
+        let sha_header = headers
+            .get("x-amz-content-sha256")
+            .and_then(|v| v.to_str().ok());
+        if let Some((code, msg)) = digest_mismatch(sha_header, content_md5, md5, sha) {
+            datapath::abort_chunks(&self.node, chunks, Default::default()).await;
+            return Err(errors::plain(code, msg, &cx.rid));
+        }
+        Ok(())
+    }
+
+    /// `AccessDenied` unless a listing of `prefix` stays inside the caller's prefix.
+    fn prefix_in_scope(&self, cx: &Ctx, prefix: &str) -> S3Result<()> {
+        if auth::prefix_in_scope(cx.caller.prefix(), prefix) {
+            return Ok(());
+        }
+        Err(errors::plain(
+            S3ErrorCode::AccessDenied,
+            auth::OUTSIDE_PREFIX,
+            &cx.rid,
+        ))
+    }
+
+    /// The upload `upload_id` of `bucket` if it was made for `key`, else `NoSuchUpload` (an upload
+    /// id names one key, as on AWS).
+    async fn upload_of(
+        &self,
+        cx: &Ctx,
+        bucket: &str,
+        upload_id: &str,
+        key: &str,
+    ) -> S3Result<UploadMeta> {
+        let up = self
+            .node
+            .upload_get(bucket, upload_id)
+            .await
+            .map_err(|e| self.node_err(cx, e))?;
+        match up {
+            Some(up) if auth::upload_for_key(&up.key, key) => Ok(up),
+            _ => Err(errors::plain(
+                S3ErrorCode::NoSuchUpload,
+                "no such upload",
+                &cx.rid,
+            )),
+        }
+    }
+
     async fn head_meta(&self, cx: &Ctx, bucket: &str, key: &str) -> S3Result<ObjectMeta> {
         let m = self
             .node
@@ -207,6 +326,63 @@ fn ts(unix: i64) -> Timestamp {
 fn unix_of(t: &Timestamp) -> i64 {
     let odt: time::OffsetDateTime = t.clone().into();
     odt.unix_timestamp()
+}
+
+/// A conditional write's `If-Match` as the state machine takes it: the ETag, or `*`.
+fn if_match_value(cond: Option<&ETagCondition>) -> Option<String> {
+    cond.map(|c| {
+        c.as_etag()
+            .map(|e| e.value().to_string())
+            .unwrap_or_else(|| "*".into())
+    })
+}
+
+/// Whether a conditional write says `If-None-Match: *`.
+fn none_match_any(cond: Option<&ETagCondition>) -> bool {
+    cond.is_some_and(|c| c.is_any())
+}
+
+/// Whether a listing asked for `encoding-type=url`.
+fn wants_url_encoding(t: &Option<EncodingType>) -> bool {
+    t.as_ref().is_some_and(|e| e.as_str() == "url")
+}
+
+/// A key or prefix in a listing, URL-encoded when the client asked for it.
+fn list_key(s: &str, url_encode: bool) -> String {
+    if url_encode {
+        azlin_proto::sigv4::uri_encode(s, false)
+    } else {
+        s.to_string()
+    }
+}
+
+/// A listing page's `Contents` and `CommonPrefixes` (ListObjects and ListObjectsV2 alike).
+fn list_body(
+    page: &azlin_proto::raft::ListPage,
+    url_encode: bool,
+) -> (Vec<Object>, Vec<CommonPrefix>) {
+    let contents = page
+        .entries
+        .iter()
+        .map(|e| Object {
+            key: Some(list_key(&e.key, url_encode)),
+            size: Some(e.size as i64),
+            e_tag: Some(etag_header(&e.etag)),
+            last_modified: Some(ts(e.last_modified)),
+            storage_class: Some(ObjectStorageClass::from_static(
+                ObjectStorageClass::STANDARD,
+            )),
+            ..Default::default()
+        })
+        .collect();
+    let common = page
+        .common_prefixes
+        .iter()
+        .map(|p| CommonPrefix {
+            prefix: Some(list_key(p, url_encode)),
+        })
+        .collect();
+    (contents, common)
 }
 
 fn cond_matches(cond: &ETagCondition, etag: &str) -> bool {
@@ -256,6 +432,144 @@ fn check_read_conditions(
     Ok(())
 }
 
+/// How long a PUT or UploadPart waits for one of the node's write slots before `SlowDown`.
+pub const WRITE_WAIT_SECS: u64 = 30;
+
+/// A request body that sends nothing for this long ends its request with `RequestTimeout`.
+pub const BODY_IDLE_SECS: u64 = 60;
+
+/// `s`, ended by a [`NodeError::BodyTimeout`] when no item arrives for `idle`.
+pub(crate) fn idle_limited<S>(
+    s: S,
+    idle: std::time::Duration,
+) -> futures::stream::BoxStream<'static, Result<Bytes, NodeError>>
+where
+    S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin + Send + 'static,
+{
+    futures::stream::unfold(Some(s), move |state| async move {
+        let mut s = state?;
+        match tokio::time::timeout(idle, s.next()).await {
+            Ok(Some(item)) => Some((item, Some(s))),
+            Ok(None) => None,
+            // the error ends the stream: nothing more is read from this body
+            Err(_) => Some((Err(NodeError::BodyTimeout), None)),
+        }
+    })
+    .boxed()
+}
+
+/// What a body's digests answer against what the client sent, if they disagree: `x-amz-content-sha256`
+/// (when it is a hash; the signature check streams it too) and `Content-MD5` (base64 of 16 bytes;
+/// anything else is AWS's `InvalidDigest`).
+pub fn digest_mismatch(
+    content_sha256: Option<&str>,
+    content_md5: Option<&str>,
+    md5_hex: &str,
+    sha_hex: &str,
+) -> Option<(S3ErrorCode, &'static str)> {
+    if let Some(expected) = content_sha256 {
+        if expected.len() == 64 && !expected.eq_ignore_ascii_case(sha_hex) {
+            let code = S3ErrorCode::from_bytes(b"XAmzContentSHA256Mismatch")
+                .unwrap_or(S3ErrorCode::BadDigest);
+            return Some((code, "x-amz-content-sha256 does not match the body"));
+        }
+    }
+    if let Some(expected) = content_md5 {
+        let Some(want) = azlin_proto::b64_decode(expected.trim()).filter(|v| v.len() == 16) else {
+            return Some((S3ErrorCode::InvalidDigest, "Content-MD5 is not a base64 MD5"));
+        };
+        if !azlin_proto::hex(&want).eq_ignore_ascii_case(md5_hex) {
+            return Some((S3ErrorCode::BadDigest, "Content-MD5 does not match the body"));
+        }
+    }
+    None
+}
+
+/// Whether `incoming` more bytes take a drive that stores `used` past its `quota` (0 or less: none).
+pub fn over_quota(used: u64, incoming: u64, quota: i64) -> bool {
+    quota > 0 && used.saturating_add(incoming) > quota.unsigned_abs()
+}
+
+/// What a request body's read error is to the data path: s3s's size limit is `TooLarge`
+/// (`EntityTooLarge`), anything else a broken body.
+pub fn body_error(e: Box<dyn std::error::Error + Send + Sync>) -> NodeError {
+    if e.is::<s3s::BodySizeLimitExceeded>() {
+        return NodeError::TooLarge;
+    }
+    NodeError::Body(e.to_string())
+}
+
+/// User metadata (`x-amz-meta-*` names and values) a request may set, as on AWS.
+pub const MAX_USER_META_BYTES: usize = 2048;
+
+/// Whether user metadata is over [`MAX_USER_META_BYTES`] (names and values, in UTF-8 bytes).
+pub fn meta_too_large(m: &Option<Metadata>) -> bool {
+    let Some(m) = m else {
+        return false;
+    };
+    let bytes = m
+        .iter()
+        .fold(0usize, |sum, (k, v)| sum.saturating_add(k.len()).saturating_add(v.len()));
+    bytes > MAX_USER_META_BYTES
+}
+
+/// At most this many keys in one DeleteObjects (AWS's limit).
+pub const MAX_DELETE_KEYS: usize = 1000;
+
+/// Whether a DeleteObjects of `n` keys is taken (each key is a raft proposal).
+pub fn delete_batch_ok(n: usize) -> bool {
+    n <= MAX_DELETE_KEYS
+}
+
+/// Whether a CompleteMultipartUpload naming `n` parts is taken (the list is one raft entry, matched
+/// part by part in every node's apply).
+pub fn complete_list_ok(n: usize) -> bool {
+    n > 0 && n <= MAX_PARTS as usize
+}
+
+/// Whether the object `parts` would stitch from upload `up` is over [`MAX_OBJECT_SIZE`] (5 TB): 10,000
+/// parts of 5 GiB could make 50 TB. Parts not uploaded count nothing (the state machine refuses
+/// them).
+pub fn complete_too_large(up: &UploadMeta, parts: &[(u32, String)]) -> bool {
+    let sizes: std::collections::BTreeMap<u32, u64> =
+        up.parts.iter().map(|p| (p.number, p.size)).collect();
+    let total = parts
+        .iter()
+        .filter_map(|(n, _)| sizes.get(n))
+        .fold(0u64, |sum, size| sum.saturating_add(*size));
+    total > MAX_OBJECT_SIZE
+}
+
+/// The bytes a GET answers for `range` of an object of `size`: `(start, end exclusive, partial)`, or
+/// `None` when the range cannot be satisfied (416).
+pub fn read_range(range: Option<&Range>, size: u64) -> Option<(u64, u64, bool)> {
+    match range {
+        // an empty answer is no partial content: a range of a 0-byte object is unsatisfiable
+        Some(r) => r
+            .check(size)
+            .ok()
+            .filter(|rg| rg.start < rg.end)
+            .map(|rg| (rg.start, rg.end, true)),
+        None => Some((0, size, false)),
+    }
+}
+
+/// `Content-Range` of a partial answer `[start, end)` of an object of `size`.
+pub fn content_range(start: u64, end: u64, size: u64) -> String {
+    match end.checked_sub(1) {
+        Some(last) if start < end => format!("bytes {start}-{last}/{size}"),
+        _ => format!("bytes */{size}"),
+    }
+}
+
+fn meta_error(rid: &str) -> S3Error {
+    errors::plain(
+        S3ErrorCode::MetadataTooLarge,
+        "user metadata is limited to 2 KB",
+        rid,
+    )
+}
+
 fn user_meta(m: &Option<Metadata>) -> Vec<(String, String)> {
     m.as_ref()
         .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
@@ -279,6 +593,24 @@ fn decode_token(t: &str) -> Option<String> {
 
 #[async_trait::async_trait]
 impl S3 for AzlinS3 {
+    /// No browser form uploads (§6 "presigned POST: no"). s3s's default would run `put_object` for
+    /// them, past the write checks of the access hook; `s3_config` already refuses signed forms.
+    async fn post_object(
+        &self,
+        req: S3Request<PostObjectInput>,
+    ) -> S3Result<S3Response<PostObjectOutput>> {
+        let rid = req
+            .extensions
+            .get::<RequestId>()
+            .map(|r| r.0.clone())
+            .unwrap_or_else(|| self.node.next_request_id());
+        Err(errors::plain(
+            S3ErrorCode::NotImplemented,
+            "browser form uploads are not supported",
+            &rid,
+        ))
+    }
+
     /// Test hooks only (s3-tests, §16.5): a bucket row on this block, then a control refresh.
     async fn create_bucket(
         &self,
@@ -361,44 +693,36 @@ impl S3 for AzlinS3 {
                     "object too large (max 5 TB)",
                 ));
             }
+            if meta_too_large(&input.metadata) {
+                Self::drain(input.body, 16 << 20).await;
+                return Err(meta_error(&cx.rid));
+            }
             if let Err(e) = self.quota_precheck(&cx, &input.bucket, declared) {
                 // answer after the client has sent (a bounded part of) its body: closing the socket
                 // early makes most clients report a connection error instead of the XML
                 Self::drain(input.body, 16 << 20).await;
                 return Err(e);
             }
+            let _write = match self.write_slot(&cx).await {
+                Ok(w) => w,
+                Err(e) => {
+                    Self::drain(input.body, 16 << 20).await;
+                    return Err(e);
+                }
+            };
             let body = Self::body_stream(input.body);
             let (chunks, md5, sha, size) = datapath::write_body(&self.node, body, MAX_OBJECT_SIZE)
                 .await
                 .map_err(|e| self.node_err(&cx, e))?;
-            if let Some(expected) = req
-                .headers
-                .get("x-amz-content-sha256")
-                .and_then(|v| v.to_str().ok())
-            {
-                if expected.len() == 64 && !expected.eq_ignore_ascii_case(&sha) {
-                    datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
-                    return Err(errors::plain(
-                        S3ErrorCode::from_bytes(b"XAmzContentSHA256Mismatch")
-                            .unwrap_or(S3ErrorCode::BadDigest),
-                        "x-amz-content-sha256 does not match the body",
-                        &cx.rid,
-                    ));
-                }
-            }
-            if let Some(expected) = &input.content_md5 {
-                let want = azlin_proto::b64_decode(expected)
-                    .map(|v| azlin_proto::hex(&v))
-                    .unwrap_or_default();
-                if want != md5 {
-                    datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
-                    return Err(errors::plain(
-                        S3ErrorCode::BadDigest,
-                        "Content-MD5 does not match the body",
-                        &cx.rid,
-                    ));
-                }
-            }
+            self.check_digests(
+                &cx,
+                &req.headers,
+                input.content_md5.as_deref(),
+                &chunks,
+                &md5,
+                &sha,
+            )
+            .await?;
             let meta = ObjectMeta {
                 version: 0,
                 size,
@@ -419,16 +743,8 @@ impl S3 for AzlinS3 {
                         bucket: input.bucket.clone(),
                         key: input.key.clone(),
                         meta,
-                        if_match: input.if_match.as_ref().map(|c| {
-                            c.as_etag()
-                                .map(|e| e.value().to_string())
-                                .unwrap_or_else(|| "*".into())
-                        }),
-                        if_none_match_any: input
-                            .if_none_match
-                            .as_ref()
-                            .map(|c| c.is_any())
-                            .unwrap_or(false),
+                        if_match: if_match_value(input.if_match.as_ref()),
+                        if_none_match_any: none_match_any(input.if_none_match.as_ref()),
                         quota_bytes: 0,
                     },
                 )
@@ -459,6 +775,8 @@ impl S3 for AzlinS3 {
         req: S3Request<GetObjectInput>,
     ) -> S3Result<S3Response<GetObjectOutput>> {
         let cx = self.ctx(&req, "GetObject")?;
+        // the key's request slot stays taken until the body is sent
+        let slot = req.extensions.get::<limits::KeySlot>().cloned();
         let r = async {
             let input = req.input;
             let meta = self.head_meta(&cx, &input.bucket, &input.key).await?;
@@ -470,27 +788,22 @@ impl S3 for AzlinS3 {
                 &input.if_modified_since,
                 &input.if_unmodified_since,
             )?;
-            let (start, end, status) = match &input.range {
-                Some(r) => {
-                    let rg = r.check(meta.size).map_err(|_| {
-                        let mut e = errors::plain(
-                            S3ErrorCode::InvalidRange,
-                            "The requested range is not satisfiable",
-                            &cx.rid,
-                        );
-                        e.set_status_code(http::StatusCode::RANGE_NOT_SATISFIABLE);
-                        e
-                    })?;
-                    (rg.start, rg.end, Some(http::StatusCode::PARTIAL_CONTENT))
-                }
-                None => (0, meta.size, None),
+            let Some((start, end, partial)) = read_range(input.range.as_ref(), meta.size) else {
+                let mut e = errors::plain(
+                    S3ErrorCode::InvalidRange,
+                    "The requested range is not satisfiable",
+                    &cx.rid,
+                );
+                e.set_status_code(http::StatusCode::RANGE_NOT_SATISFIABLE);
+                return Err(e);
             };
-            let len = end - start;
+            let status = partial.then_some(http::StatusCode::PARTIAL_CONTENT);
+            let len = end.saturating_sub(start);
             let body = if len == 0 {
                 StreamingBlob::from_bytes(Bytes::new())
             } else {
                 let rx = datapath::read_stream(self.node.clone(), meta.chunks.clone(), start, end);
-                StreamingBlob::wrap(RecvStream(rx))
+                StreamingBlob::wrap(RecvStream(rx, slot))
             };
             let mut out = GetObjectOutput {
                 body: Some(body),
@@ -505,8 +818,8 @@ impl S3 for AzlinS3 {
                 content_encoding: meta.content_encoding.clone(),
                 ..Default::default()
             };
-            if status.is_some() {
-                out.content_range = Some(format!("bytes {start}-{}/{}", end - 1, meta.size));
+            if partial {
+                out.content_range = Some(content_range(start, end, meta.size));
             }
             let mut resp = S3Response::new(out);
             resp.status = status;
@@ -563,11 +876,7 @@ impl S3 for AzlinS3 {
                         bucket: input.bucket,
                         key: input.key,
                         at: now(),
-                        if_match: input.if_match.as_ref().map(|c| {
-                            c.as_etag()
-                                .map(|e| e.value().to_string())
-                                .unwrap_or_else(|| "*".into())
-                        }),
+                        if_match: if_match_value(input.if_match.as_ref()),
                     },
                 )
                 .await?;
@@ -596,10 +905,26 @@ impl S3 for AzlinS3 {
         let cx = self.ctx(&req, "DeleteObjects")?;
         let r = async {
             let input = req.input;
+            if !delete_batch_ok(input.delete.objects.len()) {
+                return Err(errors::plain(
+                    S3ErrorCode::MalformedXML,
+                    "at most 1000 keys per DeleteObjects",
+                    &cx.rid,
+                ));
+            }
             let quiet = input.delete.quiet.unwrap_or(false);
             let mut deleted = Vec::new();
             let mut errs = Vec::new();
             for o in input.delete.objects {
+                if !auth::key_in_scope(cx.caller.prefix(), &o.key) {
+                    errs.push(Error {
+                        code: Some("AccessDenied".into()),
+                        key: Some(o.key),
+                        message: Some(auth::OUTSIDE_PREFIX.into()),
+                        version_id: None,
+                    });
+                    continue;
+                }
                 match self
                     .propose(
                         &cx,
@@ -668,6 +993,29 @@ impl S3 for AzlinS3 {
                     &cx.rid,
                 ));
             }
+            let st = self.node.control.get();
+            match auth::copy_source_refusal(
+                cx.caller.prefix(),
+                &st.snap.link_blocks,
+                &src_bucket,
+                &src_key,
+            ) {
+                None => {}
+                Some(auth::SourceRefusal::OutsidePrefix) => {
+                    return Err(errors::plain(
+                        S3ErrorCode::AccessDenied,
+                        auth::OUTSIDE_PREFIX,
+                        &cx.rid,
+                    ))
+                }
+                Some(auth::SourceRefusal::LinkBlocked) => {
+                    return Err(self.azlin(
+                        &cx,
+                        AzlinError::LinkBlocked,
+                        "the copy source was disabled after a report",
+                    ))
+                }
+            }
             let src = self.head_meta(&cx, &src_bucket, &src_key).await?;
             if let Some(c) = &input.copy_source_if_match {
                 if !cond_matches(c, &src.etag) {
@@ -695,6 +1043,9 @@ impl S3 for AzlinS3 {
                 .as_ref()
                 .map(|d| d.as_str() == "REPLACE")
                 .unwrap_or(false);
+            if replace && meta_too_large(&input.metadata) {
+                return Err(meta_error(&cx.rid));
+            }
             let meta = ObjectMeta {
                 version: 0,
                 size: src.size,
@@ -735,16 +1086,8 @@ impl S3 for AzlinS3 {
                         bucket: input.bucket,
                         key: input.key,
                         meta,
-                        if_match: input.if_match.as_ref().map(|c| {
-                            c.as_etag()
-                                .map(|e| e.value().to_string())
-                                .unwrap_or_else(|| "*".into())
-                        }),
-                        if_none_match_any: input
-                            .if_none_match
-                            .as_ref()
-                            .map(|c| c.is_any())
-                            .unwrap_or(false),
+                        if_match: if_match_value(input.if_match.as_ref()),
+                        if_none_match_any: none_match_any(input.if_none_match.as_ref()),
                         quota_bytes: 0,
                     },
                 )
@@ -772,6 +1115,7 @@ impl S3 for AzlinS3 {
             let input = req.input;
             let max_keys = input.max_keys.unwrap_or(1000).clamp(0, 1000);
             let prefix = input.prefix.clone().unwrap_or_default();
+            self.prefix_in_scope(&cx, &prefix)?;
             let start_after = match &input.continuation_token {
                 Some(t) => Some(decode_token(t).ok_or_else(|| {
                     errors::plain(
@@ -796,40 +1140,10 @@ impl S3 for AzlinS3 {
                     .await
                     .map_err(|e| self.node_err(&cx, e))?
             };
-            let url_encode = input
-                .encoding_type
-                .as_ref()
-                .map(|e| e.as_str() == "url")
-                .unwrap_or(false);
-            let enc = |s: &str| {
-                if url_encode {
-                    azlin_proto::sigv4::uri_encode(s, false)
-                } else {
-                    s.to_string()
-                }
-            };
+            let url_encode = wants_url_encoding(&input.encoding_type);
+            let enc = |s: &str| list_key(s, url_encode);
             let key_count = (page.entries.len() + page.common_prefixes.len()) as i32;
-            let contents: Vec<Object> = page
-                .entries
-                .iter()
-                .map(|e| Object {
-                    key: Some(enc(&e.key)),
-                    size: Some(e.size as i64),
-                    e_tag: Some(etag_header(&e.etag)),
-                    last_modified: Some(ts(e.last_modified)),
-                    storage_class: Some(ObjectStorageClass::from_static(
-                        ObjectStorageClass::STANDARD,
-                    )),
-                    ..Default::default()
-                })
-                .collect();
-            let common: Vec<CommonPrefix> = page
-                .common_prefixes
-                .iter()
-                .map(|p| CommonPrefix {
-                    prefix: Some(enc(p)),
-                })
-                .collect();
+            let (contents, common) = list_body(&page, url_encode);
             Ok(S3Response::new(ListObjectsV2Output {
                 name: Some(input.bucket),
                 prefix: Some(enc(&prefix)),
@@ -861,6 +1175,7 @@ impl S3 for AzlinS3 {
             let input = req.input;
             let max_keys = input.max_keys.unwrap_or(1000).clamp(0, 1000);
             let prefix = input.prefix.clone().unwrap_or_default();
+            self.prefix_in_scope(&cx, &prefix)?;
             let page = if max_keys == 0 {
                 azlin_proto::raft::ListPage::default()
             } else {
@@ -875,39 +1190,9 @@ impl S3 for AzlinS3 {
                     .await
                     .map_err(|e| self.node_err(&cx, e))?
             };
-            let url_encode = input
-                .encoding_type
-                .as_ref()
-                .map(|e| e.as_str() == "url")
-                .unwrap_or(false);
-            let enc = |s: &str| {
-                if url_encode {
-                    azlin_proto::sigv4::uri_encode(s, false)
-                } else {
-                    s.to_string()
-                }
-            };
-            let contents: Vec<Object> = page
-                .entries
-                .iter()
-                .map(|e| Object {
-                    key: Some(enc(&e.key)),
-                    size: Some(e.size as i64),
-                    e_tag: Some(etag_header(&e.etag)),
-                    last_modified: Some(ts(e.last_modified)),
-                    storage_class: Some(ObjectStorageClass::from_static(
-                        ObjectStorageClass::STANDARD,
-                    )),
-                    ..Default::default()
-                })
-                .collect();
-            let common: Vec<CommonPrefix> = page
-                .common_prefixes
-                .iter()
-                .map(|p| CommonPrefix {
-                    prefix: Some(enc(p)),
-                })
-                .collect();
+            let url_encode = wants_url_encoding(&input.encoding_type);
+            let enc = |s: &str| list_key(s, url_encode);
+            let (contents, common) = list_body(&page, url_encode);
             Ok(S3Response::new(ListObjectsOutput {
                 name: Some(input.bucket),
                 prefix: Some(enc(&prefix)),
@@ -983,6 +1268,9 @@ impl S3 for AzlinS3 {
         let cx = self.ctx(&req, "CreateMultipartUpload")?;
         let r = async {
             let input = req.input;
+            if meta_too_large(&input.metadata) {
+                return Err(meta_error(&cx.rid));
+            }
             let upload_id = azlin_proto::random_id("u_");
             let r = self
                 .propose(
@@ -1026,26 +1314,39 @@ impl S3 for AzlinS3 {
                 ));
             }
             let declared = input.content_length.unwrap_or(0).max(0) as u64;
-            self.quota_precheck(&cx, &input.bucket, declared)?;
+            let early = match self
+                .upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
+                .await
+            {
+                Ok(_) => self.quota_precheck(&cx, &input.bucket, declared),
+                Err(e) => Err(e),
+            };
+            let early = match early {
+                Ok(()) => self.write_slot(&cx).await.map(Some),
+                Err(e) => Err(e),
+            };
+            let _write = match early {
+                Ok(w) => w,
+                Err(e) => {
+                    // as PutObject: answer after a bounded part of the body, so the client reads
+                    // the XML
+                    Self::drain(input.body, 16 << 20).await;
+                    return Err(e);
+                }
+            };
             let body = Self::body_stream(input.body);
             let (chunks, md5, sha, size) = datapath::write_body(&self.node, body, MAX_OBJECT_SIZE)
                 .await
                 .map_err(|e| self.node_err(&cx, e))?;
-            if let Some(expected) = req
-                .headers
-                .get("x-amz-content-sha256")
-                .and_then(|v| v.to_str().ok())
-            {
-                if expected.len() == 64 && !expected.eq_ignore_ascii_case(&sha) {
-                    datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
-                    return Err(errors::plain(
-                        S3ErrorCode::from_bytes(b"XAmzContentSHA256Mismatch")
-                            .unwrap_or(S3ErrorCode::BadDigest),
-                        "x-amz-content-sha256 does not match the body",
-                        &cx.rid,
-                    ));
-                }
-            }
+            self.check_digests(
+                &cx,
+                &req.headers,
+                input.content_md5.as_deref(),
+                &chunks,
+                &md5,
+                &sha,
+            )
+            .await?;
             let part = azlin_proto::raft::PartMeta {
                 number: input.part_number as u32,
                 size,
@@ -1090,6 +1391,9 @@ impl S3 for AzlinS3 {
         let cx = self.ctx(&req, "CompleteMultipartUpload")?;
         let r = async {
             let input = req.input;
+            let up = self
+                .upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
+                .await?;
             let parts: Vec<(u32, String)> = input
                 .multipart_upload
                 .and_then(|m| m.parts)
@@ -1109,6 +1413,20 @@ impl S3 for AzlinS3 {
                     &cx.rid,
                 ));
             }
+            if !complete_list_ok(parts.len()) {
+                return Err(errors::plain(
+                    S3ErrorCode::MalformedXML,
+                    "at most 10000 parts per upload",
+                    &cx.rid,
+                ));
+            }
+            if complete_too_large(&up, &parts) {
+                return Err(self.azlin(
+                    &cx,
+                    AzlinError::ObjectTooLarge,
+                    "object too large (max 5 TB)",
+                ));
+            }
             let r = self
                 .propose(
                     &cx,
@@ -1118,16 +1436,8 @@ impl S3 for AzlinS3 {
                         upload_id: input.upload_id,
                         parts,
                         at: now(),
-                        if_match: input.if_match.as_ref().map(|c| {
-                            c.as_etag()
-                                .map(|e| e.value().to_string())
-                                .unwrap_or_else(|| "*".into())
-                        }),
-                        if_none_match_any: input
-                            .if_none_match
-                            .as_ref()
-                            .map(|c| c.is_any())
-                            .unwrap_or(false),
+                        if_match: if_match_value(input.if_match.as_ref()),
+                        if_none_match_any: none_match_any(input.if_none_match.as_ref()),
                         quota_bytes: 0,
                     },
                 )
@@ -1158,6 +1468,8 @@ impl S3 for AzlinS3 {
         let cx = self.ctx(&req, "AbortMultipartUpload")?;
         let r = async {
             let input = req.input;
+            self.upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
+                .await?;
             match self
                 .propose(
                     &cx,
@@ -1194,17 +1506,8 @@ impl S3 for AzlinS3 {
         let r = async {
             let input = req.input;
             let up = self
-                .node
-                .upload_get(&input.bucket, &input.upload_id)
-                .await
-                .map_err(|e| self.node_err(&cx, e))?;
-            let Some(up) = up else {
-                return Err(errors::plain(
-                    S3ErrorCode::NoSuchUpload,
-                    "no such upload",
-                    &cx.rid,
-                ));
-            };
+                .upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
+                .await?;
             let marker = input.part_number_marker.unwrap_or(0);
             let max = input.max_parts.unwrap_or(1000).clamp(0, 1000) as usize;
             let mut parts: Vec<Part> = up
@@ -1247,6 +1550,7 @@ impl S3 for AzlinS3 {
         let r = async {
             let input = req.input;
             let prefix = input.prefix.clone().unwrap_or_default();
+            self.prefix_in_scope(&cx, &prefix)?;
             let max = input.max_uploads.unwrap_or(1000).clamp(0, 1000) as usize;
             let rows = self.node.uploads_list(&input.bucket, &prefix, max + 1);
             let truncated = rows.len() > max;
@@ -1275,7 +1579,10 @@ impl S3 for AzlinS3 {
 }
 
 /// An object body: the data path's channel as a `Stream` (`Send + Sync`, as s3s wants).
-struct RecvStream(tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>>);
+struct RecvStream(
+    tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>>,
+    #[allow(dead_code)] Option<limits::KeySlot>,
+);
 
 impl futures::Stream for RecvStream {
     type Item = Result<Bytes, NodeError>;

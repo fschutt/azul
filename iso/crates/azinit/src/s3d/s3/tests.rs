@@ -1,0 +1,267 @@
+//! The S3 front's rules that need no node: the s3s configuration, the access helpers, the handlers'
+//! pure parts. The front as a whole (s3s + the configuration) is in `front_tests.rs`.
+
+use super::*;
+
+#[test]
+fn a_browser_form_upload_is_a_write_and_the_front_takes_none() {
+    // s3s runs PostObject through put_object: it must count as a write wherever writes are refused
+    assert!(auth::is_write("PostObject"));
+    let c = s3_config();
+    assert!(
+        !c.allow_post_signature,
+        "presigned POST is not in §6: a signed form is refused before access"
+    );
+    // an anonymous form is parsed before the access check: its fields and file stay tiny
+    assert_eq!(
+        c.post_object_max_file_size, 0,
+        "an anonymous form's file is never buffered"
+    );
+    assert!(
+        c.form_max_fields_size <= 64 * 1024,
+        "{}",
+        c.form_max_fields_size
+    );
+    assert!(
+        c.form_max_field_size <= 8 * 1024,
+        "{}",
+        c.form_max_field_size
+    );
+    assert!(c.form_max_parts <= 16, "{}", c.form_max_parts);
+}
+
+#[test]
+fn a_prefix_scoped_credential_names_no_key_and_lists_nothing_outside_its_prefix() {
+    let p = Some("photos/");
+    assert!(auth::key_in_scope(p, "photos/a.jpg"));
+    assert!(!auth::key_in_scope(p, "docs/a.pdf"));
+    assert!(
+        !auth::key_in_scope(p, "photos"),
+        "the prefix without its slash is outside"
+    );
+    assert!(auth::key_in_scope(None, "anything"));
+    assert!(auth::prefix_in_scope(p, "photos/"));
+    assert!(auth::prefix_in_scope(p, "photos/2024/"));
+    assert!(!auth::prefix_in_scope(p, ""), "the whole bucket");
+    assert!(
+        !auth::prefix_in_scope(p, "pho"),
+        "a shorter prefix lists the neighbours' names"
+    );
+    assert!(!auth::prefix_in_scope(p, "docs/"));
+    assert!(auth::prefix_in_scope(None, ""));
+}
+
+#[test]
+fn an_upload_id_names_one_key_and_another_key_finds_no_such_upload() {
+    assert!(auth::upload_for_key("photos/a.mov", "photos/a.mov"));
+    assert!(!auth::upload_for_key("docs/b.mov", "photos/a.mov"));
+}
+
+#[test]
+fn a_presigned_link_is_told_by_the_query_s3s_decodes_however_its_names_are_encoded() {
+    let q = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-%53ignature=ab12";
+    assert!(auth::is_presigned(Some(q)), "s3s decodes the name");
+    assert!(auth::is_presigned(Some("X%2DAmz%2DSignature=ab")));
+    assert!(auth::is_presigned(Some("Signature=ab&AWSAccessKeyId=x")), "SigV2 query auth");
+    assert!(
+        !auth::is_presigned(Some("list-type=2&prefix=X-Amz-Signature")),
+        "a value is not a name"
+    );
+    assert!(!auth::is_presigned(None));
+}
+
+#[test]
+fn a_range_of_an_empty_object_is_not_satisfiable_and_no_range_arithmetic_wraps() {
+    let suffix = |length| Range::Suffix { length };
+    let from = |first, last| Range::Int { first, last };
+    assert_eq!(read_range(Some(&suffix(5)), 0), None, "bytes=-5 of 0 bytes");
+    assert_eq!(read_range(Some(&from(0, None)), 0), None, "bytes=0- of 0 bytes");
+    assert_eq!(read_range(None, 0), Some((0, 0, false)), "no range: the empty body");
+    assert_eq!(read_range(Some(&suffix(5)), 3), Some((0, 3, true)));
+    assert_eq!(read_range(Some(&from(2, Some(99))), 10), Some((2, 10, true)));
+    assert_eq!(read_range(Some(&from(10, None)), 10), None);
+    assert_eq!(content_range(2, 10, 10), "bytes 2-9/10");
+    // never called for an empty range, and still no `0 - 1`
+    assert_eq!(content_range(0, 0, 0), "bytes */0");
+}
+
+#[test]
+fn the_front_holds_request_bodies_to_what_one_node_can_afford() {
+    let c = s3_config();
+    assert!(c.xml_max_body_size <= 4 << 20, "{}", c.xml_max_body_size);
+    assert!(
+        c.aws_chunked_stream_max_chunk_size <= 16 << 20,
+        "a signed aws-chunked chunk is buffered whole: {}",
+        c.aws_chunked_stream_max_chunk_size
+    );
+    assert_eq!(c.put_object_max_size, Some(5 << 30), "a PUT or a part: 5 GiB");
+    assert!(!c.enable_sig_v2);
+    assert_eq!(c.presigned_url_max_skew_time_secs, 900);
+    assert_eq!(c.presigned_url_max_expires_secs, 7 * 86_400);
+    assert!(c.unsigned_amz_header_allowlist.is_empty(), "every x-amz-* header is signed");
+}
+
+#[test]
+fn a_delete_of_more_than_1000_keys_or_a_completion_of_more_than_10000_parts_is_malformed() {
+    assert!(delete_batch_ok(1000));
+    assert!(!delete_batch_ok(1001));
+    assert!(complete_list_ok(MAX_PARTS as usize));
+    assert!(!complete_list_ok(MAX_PARTS as usize + 1));
+    assert!(!complete_list_ok(0));
+}
+
+#[tokio::test]
+async fn a_body_that_sends_nothing_for_the_idle_time_ends_with_a_timeout() {
+    use std::time::Duration;
+    let silent = futures::stream::pending::<Result<Bytes, NodeError>>();
+    let mut s = idle_limited(silent, Duration::from_millis(50));
+    let first = tokio::time::timeout(Duration::from_secs(5), s.next()).await;
+    assert!(
+        matches!(first, Ok(Some(Err(NodeError::BodyTimeout)))),
+        "{first:?}"
+    );
+    // a body that keeps sending is never cut
+    let steady =
+        futures::stream::iter((0..3).map(|_| Ok::<Bytes, NodeError>(Bytes::from_static(b"a"))));
+    let got: Vec<_> = idle_limited(steady, Duration::from_millis(50))
+        .collect()
+        .await;
+    assert_eq!(got.len(), 3);
+}
+
+#[test]
+fn a_copy_never_serves_a_reported_object_again_under_a_new_key() {
+    let block = azlin_proto::control::LinkBlock {
+        id: 1,
+        bucket: "drive-a".into(),
+        link_id: None,
+        object_key: Some("data/ab/reported".into()),
+        reason: "report".into(),
+        report_id: Some(7),
+        created_at: 1_791_255_600,
+        lifted_at: None,
+    };
+    let blocks = vec![block.clone()];
+    let refusal = |granted, key| auth::copy_source_refusal(granted, &blocks, "drive-a", key);
+    assert_eq!(
+        refusal(None, "data/ab/reported"),
+        Some(auth::SourceRefusal::LinkBlocked)
+    );
+    assert_eq!(refusal(None, "data/ab/other"), None);
+    assert_eq!(
+        refusal(Some("photos/"), "data/ab/other"),
+        Some(auth::SourceRefusal::OutsidePrefix)
+    );
+    // a lifted block, or one of another bucket, refuses nothing
+    let lifted = vec![azlin_proto::control::LinkBlock {
+        lifted_at: Some(1_791_300_000),
+        ..block.clone()
+    }];
+    assert_eq!(
+        auth::copy_source_refusal(None, &lifted, "drive-a", "data/ab/reported"),
+        None
+    );
+    assert_eq!(
+        auth::copy_source_refusal(None, &blocks, "drive-b", "data/ab/reported"),
+        None
+    );
+}
+
+#[test]
+fn an_unverified_key_of_an_unknown_generation_forces_at_most_one_control_poll_per_window() {
+    let last = std::sync::atomic::AtomicI64::new(0);
+    let t = 1_791_255_600;
+    assert!(auth::take_poll_turn(&last, t, 10));
+    assert!(!auth::take_poll_turn(&last, t, 10), "the same second");
+    assert!(!auth::take_poll_turn(&last, t + 9, 10));
+    assert!(auth::take_poll_turn(&last, t + 10, 10), "the next window");
+    assert!(!auth::take_poll_turn(&last, t + 3, 10), "a clock step back polls nothing");
+}
+
+#[test]
+fn a_body_s_digests_are_checked_the_same_for_a_put_and_a_part() {
+    // md5 and sha256 of "hello"
+    let md5 = "5d41402abc4b2a76b9719d911017c592";
+    let sha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    let md5_b64 = "XUFAKrxLKna5cZ2REBfFkg==";
+    let code = |sha_h: Option<&str>, md5_h: Option<&str>| {
+        digest_mismatch(sha_h, md5_h, md5, sha).map(|(c, _)| c.as_str().to_string())
+    };
+    assert_eq!(code(None, None), None);
+    assert_eq!(code(Some(sha), Some(md5_b64)), None);
+    assert_eq!(code(Some(&sha.to_uppercase()), None), None, "hex in any case");
+    assert_eq!(code(Some("UNSIGNED-PAYLOAD"), None), None, "not a hash");
+    assert_eq!(
+        code(Some(&"0".repeat(64)), None).as_deref(),
+        Some("XAmzContentSHA256Mismatch")
+    );
+    assert_eq!(
+        code(None, Some("AAAAAAAAAAAAAAAAAAAAAA==")).as_deref(),
+        Some("BadDigest"),
+        "a well-formed MD5 of other bytes"
+    );
+    assert_eq!(
+        code(None, Some("not base64!")).as_deref(),
+        Some("InvalidDigest"),
+        "a malformed Content-MD5 is AWS's InvalidDigest"
+    );
+    assert_eq!(
+        code(None, Some("aGVsbG8=")).as_deref(),
+        Some("InvalidDigest"),
+        "base64, but not 16 bytes"
+    );
+}
+
+#[test]
+fn a_multipart_object_is_held_to_5_tb_like_any_other() {
+    let part = |number, size| azlin_proto::raft::PartMeta {
+        number,
+        size,
+        etag: format!("e{number}"),
+        chunks: Vec::new(),
+        at: 0,
+    };
+    let five_gib = 5u64 << 30;
+    let up = UploadMeta {
+        key: "big.bin".into(),
+        content_type: None,
+        user_meta: Vec::new(),
+        created_at: 0,
+        parts: (1..=MAX_PARTS).map(|n| part(n, five_gib)).collect(),
+    };
+    let named = |n: u32| -> Vec<(u32, String)> { (1..=n).map(|i| (i, format!("e{i}"))).collect() };
+    assert!(!complete_too_large(&up, &named(1000)), "1,000 x 5 GiB = 5,000 GiB");
+    assert!(complete_too_large(&up, &named(1025)), "past 5 TiB");
+    assert!(complete_too_large(&up, &named(MAX_PARTS)), "50 TB");
+    // a part that was never uploaded adds nothing
+    let missing = vec![(MAX_PARTS + 7, "x".to_string())];
+    assert!(!complete_too_large(&up, &missing));
+}
+
+#[test]
+fn user_metadata_over_2_kib_is_refused_as_aws_does() {
+    let m = |k: &str, v: String| -> Option<Metadata> { Some([(k.to_string(), v)].into_iter().collect()) };
+    assert!(!meta_too_large(&None));
+    assert!(!meta_too_large(&m("note", "x".repeat(2000))));
+    assert!(
+        meta_too_large(&m("note", "x".repeat(2045))),
+        "name and value over 2048 bytes"
+    );
+}
+
+#[test]
+fn a_body_over_the_size_limit_is_entity_too_large_not_an_incomplete_body() {
+    let e: Box<dyn std::error::Error + Send + Sync> =
+        Box::new(s3s::BodySizeLimitExceeded { size: 10, limit: 5 });
+    assert!(matches!(body_error(e), NodeError::TooLarge));
+    let e: Box<dyn std::error::Error + Send + Sync> = "connection reset".into();
+    assert!(matches!(body_error(e), NodeError::Body(_)));
+}
+
+#[test]
+fn a_quota_check_never_overflows() {
+    assert!(over_quota(u64::MAX - 1, 10, 100));
+    assert!(over_quota(95, 10, 100));
+    assert!(!over_quota(10, 10, 100));
+    assert!(!over_quota(u64::MAX, u64::MAX, 0), "0: no quota");
+}
