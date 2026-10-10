@@ -80,7 +80,13 @@ kernel, checks the SHA-256, drains for 60 s, writes the kernel and the version t
 touches `ready`. `init` copies the kernel into the other ESP slot, records the pending promotion, loads it
 with `kexec_file_load` and kexecs (about five seconds, no firmware boot). After ten healthy minutes init
 makes the new slot the cold-boot default in `limine.conf`; a panic or hang before that resets into the old
-slot and init logs the rollback. `rollout start` waits for `node_status.release` and the soak before the
+slot and init logs the rollback; an s3d that fails five starts within ten minutes rolls back too (a reboot
+into the old default, or the other slot made the default again once promoted; at most once a day).
+Every release file is fetched from its URL first (the node's resolver, its 7-day stale answers
+included), then, when the URL is the node's own block, from each of the block's nodes by IP with the
+URL's host as the TLS name, then from the mirror `azctl node-config release_mirror <base URL>` names
+(the same paths below it, e.g. a public R2 bucket); each is checked against the signed `SHA256SUMS`, at
+most 512 MiB. `rollout start` waits for `node_status.release` and the soak before the
 next node; a node that does not come back stops the rollout (`rollout-stopped` in `rollout_log`).
 
 Mixed versions in one block are expected during a rollout (§7.7 rule 1): every persistent format carries a

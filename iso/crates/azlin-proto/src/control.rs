@@ -155,6 +155,79 @@ pub struct TlsCert {
     pub not_after: i64,
 }
 
+/// A certificate for an extra domain of a block (`tls_domain_certs`, D36: the failover domain's),
+/// served to a handshake whose SNI is in `domain`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TlsDomainCert {
+    pub block_id: i64,
+    /// The domain (`azlin-dns-failover.com`): it covers `*.<domain>` and `<domain>`.
+    pub domain: String,
+    pub cert_pem: String,
+    pub key_sealed: String,
+    pub not_after: i64,
+}
+
+impl TlsDomainCert {
+    /// The same certificate as a `tls_certs` row (what the node checks and unseals).
+    pub fn as_cert(&self) -> TlsCert {
+        TlsCert {
+            block_id: self.block_id,
+            cert_pem: self.cert_pem.clone(),
+            key_sealed: self.key_sealed.clone(),
+            not_after: self.not_after,
+        }
+    }
+}
+
+/// The `node_config` key of the failover domain (D36, §7.12): its value is the domain on which
+/// every node is `n<ID>.<domain>` too (empty: off). Set by `azctl failover enable`.
+pub const FAILOVER_DOMAIN_KEY: &str = "failover_domain";
+
+/// Whether `d` can be a DNS domain: two or more labels of letters, digits and hyphens.
+pub fn valid_domain(d: &str) -> bool {
+    let labels: Vec<&str> = d.split('.').collect();
+    d.len() <= 253
+        && labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+/// A node's URL on the failover domain: its public URL's scheme and port, the host
+/// `<node name>.<domain>` (`https://n1.s3.azlin.io` -> `https://n1.azlin-dns-failover.com`). None
+/// for a node addressed by IP or a domain that cannot be one.
+pub fn failover_url(public_url: &str, node_name: &str, domain: &str) -> Option<String> {
+    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    if !valid_domain(&domain) || !valid_domain(&format!("{node_name}.{domain}")) {
+        return None;
+    }
+    let (scheme, rest) = public_url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    if authority.starts_with('[') {
+        return None; // an IPv6 address
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h, Some(p)),
+        _ => (authority, None),
+    };
+    if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!(
+        "{scheme}://{}.{domain}{port}",
+        node_name.to_ascii_lowercase()
+    ))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Release {
     pub version: String,
@@ -406,6 +479,10 @@ pub struct ControlSnapshot {
     pub access_keys: Vec<AccessKey>,
     pub link_blocks: Vec<LinkBlock>,
     pub tls_cert: Option<TlsCert>,
+    /// The block's certificates for extra domains (D36: the failover domain); none in a cache from
+    /// before, or a database without the table.
+    #[serde(default)]
+    pub tls_domain_certs: Vec<TlsDomainCert>,
     pub node_config: std::collections::BTreeMap<String, String>,
     /// Buckets moved away from this block (`bucket move`, §7.10) whose old copy is still here: reads
     /// and lists keep working for the 7 days, writes answer `PermanentRedirect`.
@@ -637,6 +714,47 @@ pub const CAPACITY_STOP_PLACING: f64 = 0.85;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_node_s_failover_url_keeps_its_scheme_and_port_on_the_failover_domain() {
+        assert_eq!(
+            failover_url("https://n1.s3.azlin.io", "n1", "azlin-dns-failover.com").as_deref(),
+            Some("https://n1.azlin-dns-failover.com")
+        );
+        assert_eq!(
+            failover_url(
+                "https://n2.s3-trial.azlin.io:8443/",
+                "n2",
+                "Failover.Example"
+            )
+            .as_deref(),
+            Some("https://n2.failover.example:8443")
+        );
+        assert_eq!(
+            failover_url("http://127.0.0.1:9001", "n1", "failover.example"),
+            None,
+            "a node addressed by IP has no name to move"
+        );
+        assert_eq!(
+            failover_url("https://n1.s3.azlin.io", "n1", "not a domain"),
+            None
+        );
+        assert_eq!(failover_url("https://n1.s3.azlin.io", "n1", ""), None);
+        assert!(valid_domain("azlin-dns-failover.com"));
+        assert!(!valid_domain("com"), "one label");
+        assert!(!valid_domain("-x.com") && !valid_domain("x..com") && !valid_domain("x.com/"));
+    }
+
+    #[test]
+    fn a_control_cache_from_before_the_failover_certificates_still_loads() {
+        let old = serde_json::json!({
+            "fetched_at": 1, "block": null, "nodes": [], "block_key_sealed": null,
+            "block_secrets": [], "buckets": [], "revocations": [], "access_keys": [],
+            "link_blocks": [], "tls_cert": null, "node_config": {}
+        });
+        let snap: ControlSnapshot = serde_json::from_value(old).unwrap();
+        assert!(snap.tls_domain_certs.is_empty());
+    }
 
     fn node(id: i64, slot: u32) -> Node {
         Node {

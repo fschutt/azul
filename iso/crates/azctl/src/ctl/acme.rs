@@ -1,7 +1,8 @@
 //! ACME (RFC 8555) for the block certificate (D13, §7.1): one wildcard certificate per environment
 //! (`*.s3-trial.azlin.io` and `s3-trial.azlin.io`), validated with DNS-01 at Cloudflare and issued by
-//! Let's Encrypt. `azctl cert issue` seals it into `tls_certs` for every block (§4.7); the nodes swap
-//! it in at their next poll.
+//! Let's Encrypt; the failover domain's (D36) the same way with DNS-01 at Hetzner DNS
+//! ([`HetznerDns`]). `azctl cert issue` seals it into `tls_certs` for every block (§4.7; the
+//! failover domain's into `tls_domain_certs`); the nodes swap it in at their next poll.
 //!
 //! Hand-rolled on what the workspace already has, no ACME crate: the account key is ECDSA P-256
 //! (aws-lc-rs, ES256 JWS with the raw `r || s` signature, RFC 7518 §3.4), the certificate key and
@@ -142,6 +143,61 @@ impl Dns for CloudflareDns<'_> {
         let path = format!("/zones/{}/dns_records/{id}", self.zone);
         self.api
             .call(Provider::Cloudflare, "DELETE", &path, None)
+            .await?;
+        Ok(())
+    }
+}
+
+/// The record name of `fqdn` relative to `zone` (`_acme-challenge.example.com` in `example.com` is
+/// `_acme-challenge`, the apex `@`); none when `fqdn` is not in `zone`.
+pub fn relative_name(fqdn: &str, zone: &str) -> Option<String> {
+    let fqdn = fqdn.trim_end_matches('.').to_ascii_lowercase();
+    let zone = zone.trim_end_matches('.').to_ascii_lowercase();
+    if zone.is_empty() {
+        return None;
+    }
+    if fqdn == zone {
+        return Some("@".into());
+    }
+    let label = fqdn.strip_suffix(&format!(".{zone}"))?;
+    (!label.is_empty()).then(|| label.to_string())
+}
+
+/// A TXT record at Hetzner DNS (`POST /records`): the name relative to the zone, the value as it
+/// is (Hetzner quotes TXT values itself), a minute's TTL.
+pub fn hetzner_txt_record(zone_id: &str, name: &str, value: &str) -> Value {
+    json!({"zone_id": zone_id, "type": "TXT", "name": name, "value": value, "ttl": 60})
+}
+
+/// TXT records at Hetzner DNS (`/records`; the `hetzner.dns_token` needs the zone): DNS-01 for the
+/// failover domain's certificate (D36), whose zone lives there.
+pub struct HetznerDns<'a> {
+    pub api: &'a Api,
+    pub zone_id: String,
+    /// The zone's domain: record names are relative to it.
+    pub zone_name: String,
+}
+
+#[async_trait::async_trait]
+impl Dns for HetznerDns<'_> {
+    async fn add_txt(&self, name: &str, value: &str) -> anyhow::Result<String> {
+        let relative = relative_name(name, &self.zone_name)
+            .ok_or_else(|| anyhow::anyhow!("{name} is not in the zone {}", self.zone_name))?;
+        let body = hetzner_txt_record(&self.zone_id, &relative, value);
+        let r = self
+            .api
+            .call(Provider::HetznerDns, "POST", "/records", Some(body))
+            .await?;
+        r["record"]["id"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| anyhow::anyhow!("Hetzner DNS: no record id in {r}"))
+    }
+
+    async fn remove_txt(&self, id: &str) -> anyhow::Result<()> {
+        let path = format!("/records/{id}");
+        self.api
+            .call(Provider::HetznerDns, "DELETE", &path, None)
             .await?;
         Ok(())
     }
@@ -1106,6 +1162,41 @@ mod tests {
             !log.iter().any(|l| l.contains("finalize")),
             "no CSR for a failed order: {log:?}"
         );
+    }
+
+    #[test]
+    fn a_txt_record_at_hetzner_dns_is_named_relative_to_its_zone() {
+        assert_eq!(
+            relative_name(
+                "_acme-challenge.azlin-dns-failover.com",
+                "azlin-dns-failover.com"
+            )
+            .as_deref(),
+            Some("_acme-challenge")
+        );
+        assert_eq!(
+            relative_name("_acme-challenge.trial.Example.com.", "example.com").as_deref(),
+            Some("_acme-challenge.trial")
+        );
+        assert_eq!(
+            relative_name("example.com", "example.com").as_deref(),
+            Some("@")
+        );
+        assert_eq!(
+            relative_name("_acme-challenge.other.com", "example.com"),
+            None
+        );
+        assert_eq!(
+            relative_name("_acme-challenge.notexample.com", "example.com"),
+            None,
+            "a suffix of the name is no zone"
+        );
+        let body = hetzner_txt_record("fz1", "_acme-challenge", "abc");
+        assert_eq!(body["zone_id"], "fz1");
+        assert_eq!(body["type"], "TXT");
+        assert_eq!(body["name"], "_acme-challenge");
+        assert_eq!(body["value"], "abc");
+        assert_eq!(body["ttl"], 60);
     }
 
     #[test]

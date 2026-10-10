@@ -108,8 +108,11 @@ pub struct Node {
     marking: Mutex<HashSet<[u8; 16]>>,
     delete_window: Mutex<(i64, std::collections::HashMap<String, u32>)>,
     pub s3_addr: SocketAddr,
-    /// Outgoing HTTP (the ops-bucket archive through our own S3 port, webhooks).
+    /// Outgoing HTTP (the ops-bucket archive through our own S3 port, webhooks), resolving
+    /// through [`Node::dns`].
     pub http: reqwest::Client,
+    /// The node's resolver (PLAN §4.8 "DNS"): every name s3d dials, iroh's too.
+    pub dns: crate::util::dns::NodeResolver,
     /// The block's certificate the S3 port serves with node.toml `[tls] enabled` (D13).
     pub tls: Arc<tls::BlockCert>,
     /// The highest release this node ran, and a downgrade the operator allowed (F17).
@@ -162,6 +165,22 @@ impl Node {
             .as_ref()
             .map(|n| n.public_url.clone())
             .unwrap_or_else(|| format!("http://{}", self.s3_addr))
+    }
+
+    /// The URL and the client for a request to this node's own S3 port ([`self_url`]): the
+    /// loopback, the public host as the TLS name.
+    pub fn self_target(&self) -> (String, reqwest::Client) {
+        let ip = if self.s3_addr.ip().is_unspecified() {
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        } else {
+            self.s3_addr.ip()
+        };
+        let local = SocketAddr::new(ip, self.s3_addr.port());
+        let (url, pin) = self_url(&self.public_url(), self.cfg.tls.enabled, local);
+        let pins: Vec<(String, SocketAddr)> = pin.into_iter().collect();
+        let http =
+            crate::util::http::build_client_pinned(Duration::from_secs(60), Some(&self.dns), &pins);
+        (url, http)
     }
 
     /// Other nodes of the block, for `x-azlin-alt-endpoints` (§7.11 layer 2).
@@ -919,13 +938,21 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     } else {
         CONTROL_URL.map(String::from)
     };
-    let client = control_url
-        .as_deref()
-        .map(|u| crate::util::http::control_client(u, Some(cfg.control_token.clone())));
+    // the node's resolver (PLAN §4.8 "DNS"): node.toml `dns`, then Quad9 and Cloudflare over
+    // DoT/DoH and UDP; the last good answers on the first disk, served for 7 days in an outage
+    let dns = crate::util::dns::NodeResolver::for_node(
+        &cfg.dns,
+        &cfg.dns_fallback,
+        dirs.first().map(|d| d.join(crate::util::dns::CACHE_FILE)),
+        cfg.dev.dns_min_ttl_secs,
+    );
+    let client = control_url.as_deref().map(|u| {
+        crate::util::http::control_client_with(u, Some(cfg.control_token.clone()), Some(&dns))
+    });
     if client.is_none() {
         log::warn!(target: "azlin::control", "no control URL: serving from the cache only");
     }
-    let poll = Duration::from_secs(cfg.dev.poll_interval_secs.unwrap_or(10));
+    let poll = poll_interval(cfg.dev.poll_interval_secs);
     let max_age = cfg.dev.cache_max_age_secs.unwrap_or(24 * 3600) as i64;
     // the token-master trust (§4.9): node.toml's anchors, else the pinned file on the first disk
     let anchors = trust_anchors(&cfg.master_keys);
@@ -1050,7 +1077,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         marking: Mutex::new(HashSet::new()),
         delete_window: Mutex::new((0, Default::default())),
         s3_addr,
-        http: crate::util::http::build_client(std::time::Duration::from_secs(60)),
+        http: crate::util::http::build_client_with(std::time::Duration::from_secs(60), Some(&dns)),
+        dns,
         tls: tls::BlockCert::new(),
         floor: Mutex::new(floor),
         floor_path,
@@ -1098,6 +1126,32 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         tokio::spawn(node_token::token_loop(node.clone()));
     }
     Ok(node)
+}
+
+/// Where this node sends requests to its own S3 port (the ops-bucket archive, the cold export's
+/// stand-in): `(url to sign for, (TLS name, address to dial))`. With TLS the URL keeps the public
+/// host (the certificate's name, the SNI) on the local port and the name is pinned to `local`; without
+/// it the URL is `local` itself. No DNS lookup and no trip out and back in (AZINITREVIEW gap 5).
+pub fn self_url(
+    public_url: &str,
+    tls: bool,
+    local: SocketAddr,
+) -> (String, Option<(String, SocketAddr)>) {
+    if !tls {
+        return (format!("http://{local}"), None);
+    }
+    match crate::util::http::host_of(public_url) {
+        Some(host) if host.parse::<std::net::IpAddr>().is_err() => (
+            format!("https://{host}:{}", local.port()),
+            Some((host, local)),
+        ),
+        _ => (public_url.to_string(), None),
+    }
+}
+
+/// How often a node polls Turso: `[dev] poll_interval_secs`, else 30 s (PLAN §4.6).
+pub fn poll_interval(knob: Option<u64>) -> Duration {
+    Duration::from_secs(knob.unwrap_or(30))
 }
 
 /// node.toml's `master_keys` (§4.9); an entry that does not parse is logged and skipped.
@@ -1390,6 +1444,15 @@ fn iroh_builder(cfg: &azlin_proto::node_toml::Iroh) -> Result<iroh::endpoint::Bu
         // no address lookup and no relays until named: what a local block wants
         iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
     };
+    // the fixed UDP port (node.toml `[iroh] port`, 7001): the firewall opens it and the refresh
+    // names `<ipv4>:<port>`, so a client dials the node directly
+    let port = cfg.udp_port();
+    b = b
+        .bind_addr(std::net::SocketAddrV4::new(
+            std::net::Ipv4Addr::UNSPECIFIED,
+            port,
+        ))
+        .map_err(|e| format!("iroh UDP port {port}: {e}"))?;
     if !cfg.relays.is_empty() {
         let urls = cfg
             .relays
@@ -1416,6 +1479,7 @@ async fn s3_serve_iroh(node: Arc<Node>) {
         }
     };
     let ep = match builder
+        .dns_resolver(node.dns.for_iroh())
         .secret_key(sk)
         .alpns(vec![IROH_ALPN.to_vec()])
         .bind()
@@ -1581,6 +1645,7 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Po
 async fn tls_loop(node: Arc<Node>) {
     let roots = tls::roots(&node.cfg.tls.extra_roots);
     let mut warned_day = -1;
+    let mut warned_hour = -1;
     let mut said_missing = false;
     loop {
         let st = node.control.get();
@@ -1609,13 +1674,65 @@ async fn tls_loop(node: Arc<Node>) {
             }
             _ => {}
         }
-        if let Some(l) = node.tls.loaded() {
-            let day = t.div_euclid(86_400);
-            if l.not_after - t < tls::EXPIRY_WARN_SECS && day != warned_day {
-                warned_day = day;
-                let days = (l.not_after - t).div_euclid(86_400);
-                log::warn!(target: "azlin::tls", "the block certificate expires in {days} days: `azctl cert renew`");
+        // the extra domains' certificates (D36: the failover domain's), for n<ID>.<domain>
+        if let Some(block_key) = &st.block_key {
+            // the name `lb sync` and the refresh use there: the nodes row's (`n<ID>`)
+            let label = st
+                .my_node
+                .as_ref()
+                .map(|n| n.name.clone())
+                .unwrap_or_else(|| node.name.clone());
+            let rows: Vec<_> = st
+                .snap
+                .tls_domain_certs
+                .iter()
+                .take(tls::MAX_DOMAINS)
+                .collect();
+            for row in &rows {
+                let names = vec![format!("{label}.{}", row.domain.to_ascii_lowercase())];
+                match node.tls.install_domain(row, block_key, &names, &roots, t) {
+                    Ok(true) => {
+                        let until = azlin_proto::time::rfc3339(row.not_after);
+                        log::warn!(target: "azlin::tls", "serving the {} certificate for {} until {until}", row.domain, names.join(", "));
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        log::error!(target: "azlin::tls", "the {} certificate in tls_domain_certs is refused: {e}", row.domain)
+                    }
+                }
             }
+            let keep: Vec<String> = rows.iter().map(|r| r.domain.clone()).collect();
+            node.tls.keep_domains(&keep);
+        }
+        // a month ahead a warning a day; expired and still served an error an hour, the
+        // `tls_expired` event the watcher pages on (AZINITREVIEW gap 8)
+        let mut served: Vec<(String, i64)> = Vec::new();
+        if let Some(l) = node.tls.loaded() {
+            served.push(("the block certificate".into(), l.not_after));
+        }
+        for (domain, l) in node.tls.loaded_domains() {
+            served.push((format!("the {domain} certificate"), l.not_after));
+        }
+        let (day, hour) = (t.div_euclid(86_400), t.div_euclid(3600));
+        let (mut said_expired, mut said_soon) = (false, false);
+        for (what, not_after) in &served {
+            match tls::expiry_notice(*not_after, t) {
+                tls::ExpiryNotice::Expired { days } if hour != warned_hour => {
+                    said_expired = true;
+                    log::error!(target: "azlin::tls_expired", "serving {what}, which expired {days} day(s) ago: clients refuse every handshake; `azctl cert renew`");
+                }
+                tls::ExpiryNotice::Soon { days } if day != warned_day => {
+                    said_soon = true;
+                    log::warn!(target: "azlin::tls", "{what} expires in {days} days: `azctl cert renew`");
+                }
+                _ => {}
+            }
+        }
+        if said_expired {
+            warned_hour = hour;
+        }
+        if said_soon {
+            warned_day = day;
         }
         tokio::time::sleep(node.control.poll_interval).await;
     }
@@ -1738,6 +1855,39 @@ mod tests {
         assert!(paused(Some(t + 86_400)), "the 24 h after a lockdown");
         assert!(!paused(Some(t)), "over");
         assert!(!paused(None), "no lockdown");
+    }
+
+    #[test]
+    fn a_node_polls_turso_every_30_seconds_unless_the_dev_knob_says_otherwise() {
+        assert_eq!(poll_interval(None), Duration::from_secs(30));
+        assert_eq!(poll_interval(Some(2)), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_node_calls_its_own_s3_port_at_the_loopback_with_its_public_name_as_the_tls_name() {
+        let local: SocketAddr = "127.0.0.1:9000".parse().unwrap();
+        assert_eq!(
+            self_url("https://n1.s3.example", true, local),
+            (
+                "https://n1.s3.example:9000".to_string(),
+                Some(("n1.s3.example".to_string(), local))
+            ),
+            "TLS: the certificate's name on the local port, pinned to the loopback"
+        );
+        assert_eq!(
+            self_url("https://n1.s3.example:443/", true, local).0,
+            "https://n1.s3.example:9000"
+        );
+        assert_eq!(
+            self_url("http://127.0.0.1:9001", false, local),
+            ("http://127.0.0.1:9000".to_string(), None),
+            "plain HTTP: the local listener itself (a VM's public port is the host's)"
+        );
+        assert_eq!(
+            self_url("https://203.0.113.10", true, local),
+            ("https://203.0.113.10".to_string(), None),
+            "an address has no name to pin: the public URL as it is"
+        );
     }
 
     #[test]

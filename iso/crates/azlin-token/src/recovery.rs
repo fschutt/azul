@@ -23,12 +23,6 @@ pub const MAX_KEYS: usize = 10;
 /// A label's longest, in characters.
 pub const LABEL_MAX_CHARS: usize = 64;
 
-/// The table (also in schema/control.sql; made here for a database `schema apply` has not
-/// reached).
-const KEYS_TABLE: &str = "create table if not exists recovery_keys(id text primary key, \
-    drive text not null, pubkey text not null, label text not null default '', \
-    created_at integer not null, mac text)";
-
 /// One recovery key of a drive.
 #[derive(Debug, Clone)]
 pub struct RecoveryKey {
@@ -190,7 +184,10 @@ fn insert(master: &MasterKey, k: &RecoveryKey) -> Stmt {
 /// `recovery_pubkey`, already [`pubkey_of`]'s form), MAC'd by `master`.
 pub(crate) fn first_key(master: &MasterKey, drive: &str, pubkey: String, now: i64) -> [Stmt; 2] {
     let key = new_key(drive, pubkey, KIT_LABEL.to_string(), now);
-    [Stmt::new(KEYS_TABLE, vec![]), insert(master, &key)]
+    [
+        Stmt::new(crate::schema_table("recovery_keys"), vec![]),
+        insert(master, &key),
+    ]
 }
 
 /// The drive and the member of a call that changes or lists the keys: the strict token check for
@@ -216,7 +213,7 @@ async fn owner_call<H: HttpPost>(
 /// "recovery_pubkey", "created_at", "verified"}]}`.
 pub async fn list<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
     let drive = owner_call(svc, id, req, now, false).await?;
-    let held = svc.config().masters();
+    let held = svc.verifying_masters(now).await?;
     let have = keys_of(svc, &drive).await?;
     let listed: Vec<J> = have.iter().map(|k| k.json(&held)).collect();
     Ok(Response::json(200, json!({ "keys": listed })))
@@ -244,13 +241,19 @@ pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
         return Err(Response::error(409, "too_many_recovery_keys", why));
     }
     let what = format!("recovery-add:{}:{}", drive.id, given_key(&body));
-    key_consent(svc, &drive, &have, &body, &what).await?;
+    key_consent(svc, &drive, &have, &body, &what, now).await?;
     let master = svc.current_master().await?;
     let mut key = new_key(id, pubkey, label, now);
-    let stmts = [Stmt::new(KEYS_TABLE, vec![]), insert(&master, &key)];
+    let stmts = [
+        Stmt::new(crate::schema_table("recovery_keys"), vec![]),
+        insert(&master, &key),
+    ];
     svc.db.execute_many(&stmts).await.map_err(db_err)?;
     key.mac = Some(rowsig::row_mac(&master, &key.msg()));
-    Ok(Response::json(201, key.json(&svc.config().masters())))
+    Ok(Response::json(
+        201,
+        key.json(&svc.verifying_masters(now).await?),
+    ))
 }
 
 /// `DELETE /v1/drives/{id}/recovery_keys/{key_id} {"nonce", "signature", "key_id"?}` (a grant,
@@ -279,7 +282,7 @@ pub async fn remove<H: HttpPost>(
         return Err(last());
     }
     let what = format!("recovery-remove:{}:{key_id}", drive.id);
-    key_consent(svc, &drive, &have, &req.json(), &what).await?;
+    key_consent(svc, &drive, &have, &req.json(), &what, now).await?;
     let removed = if target.legacy {
         let sql = "update drives set recovery_pubkey = null, recovery_mac = null where id = ? and recovery_pubkey is not null and exists(select 1 from recovery_keys k where k.drive = ?)";
         svc.db.execute(sql, args![id, id]).await
@@ -317,12 +320,12 @@ pub async fn set_only<H: HttpPost>(
     let label = label_of(&body, KIT_LABEL)?;
     let have = keys_of(svc, &drive).await?;
     let what = format!("recovery:{}:{}", drive.id, given_key(&body));
-    key_consent(svc, &drive, &have, &body, &what).await?;
+    key_consent(svc, &drive, &have, &body, &what, now).await?;
     let master = svc.current_master().await?;
     let key = new_key(&drive.id, pubkey, label, now);
     let only = "update drives set recovery_pubkey = null, recovery_mac = null where id = ?";
     let stmts = [
-        Stmt::new(KEYS_TABLE, vec![]),
+        Stmt::new(crate::schema_table("recovery_keys"), vec![]),
         Stmt::new(
             "delete from recovery_keys where drive = ?",
             args![drive.id.as_str()],
@@ -343,8 +346,9 @@ pub async fn lockdown_signer<H: HttpPost>(
     svc: &Service<H>,
     drive: &Drive,
     body: &J,
+    now: i64,
 ) -> Result<RecoveryKey, Response> {
-    find_signer(svc, drive, body, &format!("lockdown:{}", drive.id)).await
+    find_signer(svc, drive, body, &format!("lockdown:{}", drive.id), now).await
 }
 
 /// The drive's key that signed `<what>:<nonce>` (`{"nonce", "signature", "key_id"?}` of `body`):
@@ -356,6 +360,7 @@ pub async fn find_signer<H: HttpPost>(
     drive: &Drive,
     body: &J,
     what: &str,
+    now: i64,
 ) -> Result<RecoveryKey, Response> {
     let have = keys_of(svc, drive).await?;
     if have.is_empty() {
@@ -372,7 +377,8 @@ pub async fn find_signer<H: HttpPost>(
         .filter(|k| wanted.is_none_or(|w| w == k.id))
         .find(signed)
         .ok_or_else(|| Response::error(401, "unauthorized", "bad recovery signature"))?;
-    if !signer.verified(&svc.config().masters()) {
+    // MAC'd by a generation that is not retired (RCONTROL17 RC3)
+    if !signer.verified(&svc.verifying_masters(now).await?) {
         return Err(drives::unverified("recovery key", signer.mac.is_none()));
     }
     Ok(signer)
@@ -386,12 +392,13 @@ pub async fn signed_by<H: HttpPost>(
     drive: &Drive,
     body: &J,
     what: &str,
+    now: i64,
 ) -> Result<RecoveryKey, Response> {
     if body.get("signature").is_none() {
         let why = "this takes a signature by one of the drive's recovery keys";
         return Err(Response::error(403, "recovery_key_required", why));
     }
-    let signer = find_signer(svc, drive, body, what).await?;
+    let signer = find_signer(svc, drive, body, what, now).await?;
     let nonce = body.get("nonce").and_then(|n| n.as_str()).unwrap_or("");
     drives::recovery_nonce_once(svc, &drive.id, nonce).await?;
     Ok(signer)
@@ -407,11 +414,12 @@ async fn key_consent<H: HttpPost>(
     have: &[RecoveryKey],
     body: &J,
     what: &str,
+    now: i64,
 ) -> Result<(), Response> {
     if have.is_empty() {
         return Ok(());
     }
-    signed_by(svc, drive, body, what).await.map(|_| ())
+    signed_by(svc, drive, body, what, now).await.map(|_| ())
 }
 
 /// The `recovery_pubkey` of a request as sent: what its signature covers.
@@ -520,9 +528,12 @@ pub async fn lookup<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> A
     if found.iter().any(|k| k.mac.is_none()) {
         return Err(drives::unverified("recovery key", true));
     }
+    // keys MAC'd by a generation that is not retired (RCONTROL17 RC3); the challenge above is
+    // this server's own and stored nowhere, so any held master makes it
+    let verifying = svc.verifying_masters(now).await?;
     let mut named: Vec<(String, String)> = found
         .into_iter()
-        .filter(|k| k.verified(&held))
+        .filter(|k| k.verified(&verifying))
         .map(|k| (k.drive, k.id))
         .collect();
     named.sort();

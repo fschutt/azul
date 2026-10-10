@@ -12,6 +12,7 @@
 //! A failed verification is an error event; the node backs off and the release stays where it was.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -116,7 +117,7 @@ async fn gate(node: &Node) -> Result<(), String> {
 
 /// `SHA256SUMS` and the kernel are read up to these sizes (RC21: the URLs come from Turso).
 pub const SUMS_MAX: usize = 1024 * 1024;
-pub const KERNEL_MAX: usize = 512 * 1024 * 1024;
+pub const KERNEL_MAX: usize = MAX_RELEASE_FILE_BYTES;
 
 /// What a node tells its peers in `ping.ready` (RC20): ready, and not preparing an upgrade.
 pub fn ping_ready(ready: bool, preparing: bool) -> bool {
@@ -128,9 +129,98 @@ pub fn jitter(random: [u8; 8]) -> Duration {
     Duration::from_millis(u64::from_le_bytes(random) % 5001)
 }
 
+/// One place a release file is fetched from: a URL, and the address its host is pinned to (the
+/// TLS name stays the URL's host).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub url: String,
+    pub pin: Option<(String, SocketAddr)>,
+}
+
+/// Where a release file at `url` is fetched from, in order (AZINITREVIEW gap 5): the URL (the node's
+/// resolver, serve-stale included); when its host is this block's (`block_host`), each of the
+/// block's nodes by IP with the URL's host as the TLS name; the release mirror (node config
+/// `release_mirror`, the same paths). Every file is checked against the signed `SHA256SUMS`, so a
+/// source cannot change what is installed.
+pub fn release_sources(
+    url: &str,
+    block_host: Option<&str>,
+    node_ips: &[IpAddr],
+    mirror: Option<&str>,
+) -> Vec<Source> {
+    let mut out = vec![Source {
+        url: url.to_string(),
+        pin: None,
+    }];
+    let host = crate::util::http::host_of(url);
+    if let (Some(host), Some(block_host)) = (host, block_host) {
+        if host.parse::<IpAddr>().is_err() && host.eq_ignore_ascii_case(block_host) {
+            for ip in node_ips {
+                out.push(Source {
+                    url: url.to_string(),
+                    pin: Some((host.clone(), SocketAddr::new(*ip, 0))),
+                });
+            }
+        }
+    }
+    if let Some(m) = mirror.and_then(|m| crate::util::http::rebase(url, m)) {
+        if m != url {
+            out.push(Source { url: m, pin: None });
+        }
+    }
+    out
+}
+
+/// The largest release file a node downloads (a kernel with its initramfs is about 60 MiB).
+const MAX_RELEASE_FILE_BYTES: usize = 512 * 1024 * 1024;
+
+/// A release file from the first of [`release_sources`] that serves it.
 async fn fetch(node: &Node, url: &str, cap: usize) -> Result<Vec<u8>, String> {
-    let r = node
-        .http
+    let (block_host, ips, mirror) = {
+        let st = node.control.get();
+        let ips: Vec<IpAddr> = st
+            .snap
+            .nodes
+            .iter()
+            .filter_map(|n| n.ipv4.as_deref()?.parse::<IpAddr>().ok())
+            .collect();
+        (
+            st.block()
+                .and_then(|b| crate::util::http::host_of(&b.endpoint)),
+            ips,
+            st.config("release_mirror").map(String::from),
+        )
+    };
+    let mut errors = Vec::new();
+    for src in release_sources(url, block_host.as_deref(), &ips, mirror.as_deref()) {
+        let http = match &src.pin {
+            None => node.http.clone(),
+            Some(pin) => crate::util::http::build_client_pinned(
+                Duration::from_secs(60),
+                Some(&node.dns),
+                std::slice::from_ref(pin),
+            ),
+        };
+        match get_capped(&http, &src.url, cap).await {
+            Ok(bytes) => {
+                if !errors.is_empty() {
+                    let from = match &src.pin {
+                        Some((host, addr)) => format!("{host} at {}", addr.ip()),
+                        None => src.url.clone(),
+                    };
+                    log::warn!(target: "azlin::upgrade", "{url}: fetched from {from} after: {}", errors.join("; "));
+                }
+                return Ok(bytes);
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+    Err(errors.join("; "))
+}
+
+/// GET `url`, at most `cap` bytes ([`SUMS_MAX`], [`KERNEL_MAX`]).
+async fn get_capped(http: &reqwest::Client, url: &str, cap: usize) -> Result<Vec<u8>, String> {
+    let mut r = http
         .get(url)
         .send()
         .await
@@ -138,10 +228,18 @@ async fn fetch(node: &Node, url: &str, cap: usize) -> Result<Vec<u8>, String> {
     if !r.status().is_success() {
         return Err(format!("{url}: {}", r.status()));
     }
-    super::cluster::read_capped(r, cap)
-        .await
-        .map(|b| b.to_vec())
-        .map_err(|e| format!("{url}: {e}"))
+    let too_big = || format!("{url}: larger than {cap} bytes");
+    if r.content_length().is_some_and(|n| n > cap as u64) {
+        return Err(too_big());
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = r.chunk().await.map_err(|e| format!("{url}: {e}"))? {
+        if out.len().saturating_add(chunk.len()) > cap {
+            return Err(too_big());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }
 
 /// Fetches and verifies the release; downloads this target's kernel when running from the image.
@@ -385,5 +483,62 @@ mod tests {
             SUMS_MAX <= 1024 * 1024 && KERNEL_MAX <= 512 * 1024 * 1024,
             "RC21"
         );
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    const URL: &str = "https://b1.s3.example/azlin-releases/v2/SHA256SUMS";
+
+    #[test]
+    fn a_release_file_comes_from_its_url_then_the_block_s_nodes_by_ip_then_the_mirror() {
+        let s = release_sources(
+            URL,
+            Some("b1.s3.example"),
+            &[ip("203.0.113.10"), ip("203.0.113.11")],
+            Some("https://mirror.example"),
+        );
+        assert_eq!(
+            s,
+            vec![
+                Source {
+                    url: URL.into(),
+                    pin: None
+                },
+                Source {
+                    url: URL.into(),
+                    pin: Some(("b1.s3.example".into(), "203.0.113.10:0".parse().unwrap()))
+                },
+                Source {
+                    url: URL.into(),
+                    pin: Some(("b1.s3.example".into(), "203.0.113.11:0".parse().unwrap()))
+                },
+                Source {
+                    url: "https://mirror.example/azlin-releases/v2/SHA256SUMS".into(),
+                    pin: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn another_block_s_release_url_gets_no_ip_fallback_and_no_mirror_none() {
+        let s = release_sources(URL, Some("b2.s3.example"), &[ip("203.0.113.20")], None);
+        assert_eq!(
+            s,
+            vec![Source {
+                url: URL.into(),
+                pin: None
+            }],
+            "this block's nodes do not serve another block's bucket"
+        );
+    }
+
+    #[test]
+    fn a_release_url_by_address_is_not_pinned_again() {
+        let url = "http://127.0.0.1:9001/azlin-releases/v2/SHA256SUMS";
+        let s = release_sources(url, Some("127.0.0.1"), &[ip("127.0.0.1")], None);
+        assert_eq!(s.len(), 1, "{s:?}");
     }
 }

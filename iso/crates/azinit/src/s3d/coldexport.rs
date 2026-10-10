@@ -84,7 +84,9 @@ pub fn bundle_cursor(prev: i64, last_whole: Option<i64>, held: Option<i64>) -> i
     c.max(prev)
 }
 
-fn target(node: &Node) -> Option<(String, String, S3Client)> {
+/// The export target: `(endpoint recorded, bucket, client, HTTP client)`; the stand-in is this
+/// node's own S3 port, dialled at the loopback (AZINITREVIEW gap 5).
+fn target(node: &Node) -> Option<(String, String, S3Client, reqwest::Client)> {
     let st = node.control.get();
     let block = st.block()?;
     let endpoint = st.config("cold_export_endpoint").map(String::from);
@@ -110,6 +112,7 @@ fn target(node: &Node) -> Option<(String, String, S3Client)> {
                     ak,
                     &String::from_utf8_lossy(&secret),
                 ),
+                node.http.clone(),
             ))
         }
         _ => {
@@ -126,10 +129,12 @@ fn target(node: &Node) -> Option<(String, String, S3Client)> {
             )
             .with_gen(es.gen());
             let c = creds::issue(&es.secret, &p);
+            let (url, http) = node.self_target();
             Some((
                 node.public_url(),
                 bucket.clone(),
-                S3Client::new(&node.public_url(), &bucket, &c),
+                S3Client::new(&url, &bucket, &c),
+                http,
             ))
         }
     }
@@ -137,14 +142,14 @@ fn target(node: &Node) -> Option<(String, String, S3Client)> {
 
 /// Uploads a bundle and its index; `Err` when either is not stored.
 async fn upload(
-    node: &Node,
+    http: &reqwest::Client,
     s3: &S3Client,
     key: &str,
     body: Vec<u8>,
     index: Vec<u8>,
 ) -> Result<(), String> {
     let put = s3.put_object(now(), key, body, "application/octet-stream", vec![]);
-    let (st1, _, b1) = crate::util::http::send_signed(&node.http, put).await?;
+    let (st1, _, b1) = crate::util::http::send_signed(http, put).await?;
     if st1 != 200 {
         return Err(format!(
             "{key}: {st1} {}",
@@ -156,7 +161,7 @@ async fn upload(
     }
     let idx_key = format!("{key}.index.json");
     let put = s3.put_object(now(), &idx_key, index, "application/json", vec![]);
-    let (st2, _, b2) = crate::util::http::send_signed(&node.http, put).await?;
+    let (st2, _, b2) = crate::util::http::send_signed(http, put).await?;
     if st2 != 200 {
         return Err(format!(
             "{idx_key}: {st2} {}",
@@ -170,7 +175,12 @@ async fn upload(
 }
 
 /// Bundles staged in Turso by a release before RC7, uploaded one row at a time and then dropped.
-async fn drain_staged(node: &Node, s3: &S3Client, out: &mut Outcome) -> Result<(), String> {
+async fn drain_staged(
+    node: &Node,
+    s3: &S3Client,
+    http: &reqwest::Client,
+    out: &mut Outcome,
+) -> Result<(), String> {
     let client = node.control.client().ok_or("no control plane")?;
     let keys = match client
         .query(
@@ -195,7 +205,7 @@ async fn drain_staged(node: &Node, s3: &S3Client, out: &mut Outcome) -> Result<(
             .await
             .map_err(|e| e.to_string())?;
         let Some(r) = rows.first() else { continue };
-        match upload(node, s3, &key, r.blob("body"), r.blob("index_json")).await {
+        match upload(http, s3, &key, r.blob("body"), r.blob("index_json")).await {
             Ok(()) => {
                 let done = vec![
                     Stmt::new(
@@ -253,7 +263,7 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
     if long.is_empty() {
         return Ok(out);
     }
-    let (endpoint, target_bucket, s3) =
+    let (endpoint, target_bucket, s3, http) =
         target(node).ok_or("no export target and no epoch secret")?;
     drain_staged(node, &s3, &mut out).await?;
     let cursor = client
@@ -325,6 +335,7 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
                         flush(
                             node,
                             &s3,
+                            &http,
                             &block,
                             &day,
                             t,
@@ -374,6 +385,7 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
     flush(
         node,
         &s3,
+        &http,
         &block,
         &day,
         t,
@@ -409,6 +421,7 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
 async fn flush(
     node: &Node,
     s3: &S3Client,
+    http: &reqwest::Client,
     block: &azlin_proto::control::Block,
     day: &str,
     pass_start: i64,
@@ -431,7 +444,7 @@ async fn flush(
     *seq += 1;
     let idx_json = serde_json::to_vec(&full.index).map_err(|e| e.to_string())?;
     let (pieces, bytes) = (full.index.len(), full.body.len());
-    upload(node, s3, &key, full.body, idx_json).await?;
+    upload(http, s3, &key, full.body, idx_json).await?;
     let cursor = bundle_cursor(*done_cursor, full.last_whole, held);
     let row = Stmt::new(
         "insert or replace into cold_bundles(block_id, day, object_key, target, bytes, pieces, exported_until, created_at, uploaded_at) values(?,?,?,?,?,?,?,?,?)",

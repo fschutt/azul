@@ -142,7 +142,8 @@ pub fn seal_to_b64(pubkey_b64: &str, plaintext: &[u8]) -> Result<String, KeyErro
     seal_to(pubkey_b64, plaintext).map(|v| b64(&v))
 }
 
-fn bytes32(s: &str) -> Result<[u8; 32], KeyError> {
+/// 32 bytes of standard base64 (padding optional, surrounding white space ignored): every key.
+pub(crate) fn bytes32(s: &str) -> Result<[u8; 32], KeyError> {
     let v = b64_decode(s.trim()).ok_or(KeyError::Encoding)?;
     v.try_into().map_err(|v: Vec<u8>| KeyError::Length(v.len()))
 }
@@ -171,8 +172,18 @@ pub mod ed {
     }
 
     /// PKCS#8 v1 DER of an Ed25519 private key (RFC 8410): a fixed prefix plus the 32-byte seed.
+    /// The PKCS#8 v1 prefix of an Ed25519 private key (RFC 8410): `302e020100300506032b657004220420`.
+    const PKCS8_PREFIX: [u8; 16] = [
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+        0x20,
+    ];
+    /// The SubjectPublicKeyInfo prefix of an Ed25519 public key: `302a300506032b6570032100`.
+    const SPKI_PREFIX: [u8; 12] = [
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+
     pub fn pkcs8_der(key: &ed25519_dalek::SigningKey) -> Vec<u8> {
-        let mut v = crate::hex_decode("302e020100300506032b657004220420").expect("const");
+        let mut v = PKCS8_PREFIX.to_vec();
         v.extend_from_slice(key.as_bytes());
         v
     }
@@ -183,7 +194,7 @@ pub mod ed {
 
     /// SubjectPublicKeyInfo DER of an Ed25519 public key.
     pub fn spki_der(key: &ed25519_dalek::VerifyingKey) -> Vec<u8> {
-        let mut v = crate::hex_decode("302a300506032b6570032100").expect("const");
+        let mut v = SPKI_PREFIX.to_vec();
         v.extend_from_slice(key.as_bytes());
         v
     }
@@ -194,10 +205,11 @@ pub mod ed {
 
     pub fn pem(label: &str, der: &[u8]) -> String {
         let body = b64(der);
-        let lines: Vec<&str> = body
+        // base64 is ASCII, so the lossy form is the text itself
+        let lines: Vec<String> = body
             .as_bytes()
             .chunks(64)
-            .map(|c| std::str::from_utf8(c).expect("ascii"))
+            .map(|c| String::from_utf8_lossy(c).into_owned())
             .collect();
         format!(
             "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",

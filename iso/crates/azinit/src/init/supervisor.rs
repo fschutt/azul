@@ -68,12 +68,44 @@ fn drop_privileges(uid: u32) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A release whose s3d fails this many starts ...
+pub const CRASH_LOOP_STARTS: usize = 5;
+/// ... within this many seconds crash-loops: init rolls back to the other slot (`upgrade`).
+pub const CRASH_LOOP_WINDOW_SECS: u64 = 600;
+
+/// The times (monotonic seconds) of s3d's last failed starts, at most [`CRASH_LOOP_STARTS`].
+#[derive(Debug, Default, Clone)]
+pub struct CrashWindow {
+    failures: std::collections::VecDeque<u64>,
+}
+
+impl CrashWindow {
+    pub fn record(&mut self, at: u64) {
+        self.failures.push_back(at);
+        while self.failures.len() > CRASH_LOOP_STARTS {
+            self.failures.pop_front();
+        }
+    }
+
+    /// The failures within [`CRASH_LOOP_WINDOW_SECS`] before `now`.
+    pub fn count(&self, now: u64) -> usize {
+        self.failures
+            .iter()
+            .filter(|t| now.saturating_sub(**t) <= CRASH_LOOP_WINDOW_SECS)
+            .count()
+    }
+}
+
 pub struct Supervisor {
     exe: String,
     args: Vec<String>,
     pub child: Option<Child>,
     failures: u32,
     last_start: Instant,
+    /// The failed starts of the last ten minutes (a crash loop rolls the release back).
+    pub crashes: CrashWindow,
+    /// [`super::liveness::mono`] + 1 of the running s3d's start, 0 for none (the liveness probe's).
+    pub started: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Supervisor {
@@ -107,10 +139,13 @@ impl Supervisor {
             child: None,
             failures: 0,
             last_start: Instant::now(),
+            crashes: CrashWindow::default(),
+            started: Default::default(),
         }
     }
 
-    pub fn start(&mut self) {
+    /// Whether it spawned; a failed spawn counts as a failure ([`Supervisor::restart_at`] retries).
+    pub fn start(&mut self) -> bool {
         let mut cmd = Command::new(&self.exe);
         cmd.args(&self.args)
             .env_clear()
@@ -128,11 +163,35 @@ impl Supervisor {
                 initlog!("s3d started (pid {})", c.id());
                 self.child = Some(c);
                 self.last_start = Instant::now();
+                self.started.store(
+                    super::liveness::mono().saturating_add(1),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                true
             }
             Err(e) => {
                 initwarn!("s3d: spawn: {e}");
                 self.failures += 1;
+                self.crashes.record(super::liveness::mono());
+                false
             }
+        }
+    }
+
+    /// When the next start is due: `scheduled` as it is, or - with no s3d running and none
+    /// scheduled (a spawn that failed) - after the backoff from `now`.
+    pub fn restart_at(&self, scheduled: Option<Instant>, now: Instant) -> Option<Instant> {
+        match (scheduled, &self.child) {
+            (Some(at), _) => Some(at),
+            (None, None) => Some(now + self.backoff()),
+            (None, Some(_)) => None,
+        }
+    }
+
+    /// The liveness probe found s3d hung: SIGKILL; the reaper sees the exit and restarts it.
+    pub fn kill_hung(&mut self) {
+        if let Some(c) = self.child.as_ref() {
+            super::sys::kill(c.id() as i32, libc::SIGKILL);
         }
     }
 
@@ -146,10 +205,12 @@ impl Supervisor {
             return false;
         }
         self.child = None;
+        self.started.store(0, std::sync::atomic::Ordering::Relaxed);
         if self.last_start.elapsed() > Duration::from_secs(600) {
             self.failures = 0;
         }
         self.failures += 1;
+        self.crashes.record(super::liveness::mono());
         let code = if libc::WIFEXITED(status) {
             format!("exit {}", libc::WEXITSTATUS(status))
         } else {
@@ -190,5 +251,50 @@ impl Supervisor {
         initwarn!("s3d did not stop in {} s; killing", grace.as_secs());
         let _ = c.kill();
         let _ = c.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_spawn_is_tried_again_after_the_backoff() {
+        let mut s = Supervisor::new("/run/azlin/node.toml", &[]);
+        s.exe = "/nonexistent/azinit".into();
+        assert!(!s.start(), "no such binary");
+        assert!(s.child.is_none());
+        let now = Instant::now();
+        assert_eq!(
+            s.restart_at(None, now),
+            Some(now + s.backoff()),
+            "nothing runs and nothing is scheduled: try again"
+        );
+        let later = now + Duration::from_secs(5);
+        assert_eq!(
+            s.restart_at(Some(later), now),
+            Some(later),
+            "already scheduled"
+        );
+    }
+
+    #[test]
+    fn five_failed_starts_within_ten_minutes_are_a_crash_loop() {
+        let mut w = CrashWindow::default();
+        for t in [0, 60, 120, 180] {
+            w.record(t);
+        }
+        assert_eq!(w.count(200), 4);
+        w.record(240);
+        assert_eq!(w.count(250), CRASH_LOOP_STARTS);
+        assert_eq!(
+            w.count(60 + CRASH_LOOP_WINDOW_SECS + 1),
+            3,
+            "older failures fall out of the window"
+        );
+        for t in 300..400 {
+            w.record(t);
+        }
+        assert!(w.failures.len() <= CRASH_LOOP_STARTS, "bounded");
     }
 }

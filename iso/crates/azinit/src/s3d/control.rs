@@ -714,6 +714,30 @@ impl Control {
                 ),
             ])
             .await?;
+        // the extra domains' certificates (D36: the failover domain's), asked on their own: a
+        // database before the table keeps the poll whole, and what the last poll saw
+        let domain_certs = match c
+            .query(
+                "select * from tls_domain_certs where block_id = ?",
+                args![block_id],
+            )
+            .await
+        {
+            Ok(rows) => rows
+                .iter()
+                .map(|r| TlsDomainCert {
+                    block_id: r.i64("block_id"),
+                    domain: r.str("domain"),
+                    cert_pem: r.str("cert_pem"),
+                    key_sealed: r.str("key_sealed"),
+                    not_after: r.i64("not_after"),
+                })
+                .collect(),
+            Err(e) => {
+                log::debug!("control: tls_domain_certs: {e}");
+                self.get().snap.tls_domain_certs.clone()
+            }
+        };
         // the generations once more, read after the rows: a row re-signed by a new generation right
         // after its activation is never judged by a list from before that activation
         let again = c
@@ -806,6 +830,7 @@ impl Control {
             key_sealed: r.str("key_sealed"),
             not_after: r.i64("not_after"),
         });
+        snap.tls_domain_certs = domain_certs;
         snap.node_config = results[9]
             .iter()
             .map(|r| (r.str("key"), r.str("value")))

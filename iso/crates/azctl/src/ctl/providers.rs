@@ -791,9 +791,101 @@ pub fn pool_origins(
         .collect()
 }
 
+/// The failover domain's name (D36, §7.12): `envs.<env>.failover_domain`, else
+/// [`DEFAULT_FAILOVER_DOMAIN`].
+pub fn failover_domain(cfg: &CtlConfig, env: &str) -> String {
+    cfg.envs
+        .get(env)
+        .and_then(|e| e.failover_domain.clone())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| DEFAULT_FAILOVER_DOMAIN.into())
+}
+
+/// The failover domain the plan names (§7.12).
+pub const DEFAULT_FAILOVER_DOMAIN: &str = "azlin-dns-failover.com";
+
+/// The failover domain's zone at Hetzner DNS: `hetzner.failover_zone_id`; a secrets repo from
+/// before has it as `cloudflare.failover_zone_id` (the old template's place), still read, with a
+/// warning. None: the failover domain is not configured.
+pub fn failover_zone(cfg: &CtlConfig, env: &str) -> Option<String> {
+    if let Some(z) =
+        secrets::provider(cfg, env, "hetzner", "failover_zone_id").filter(|z| !z.is_empty())
+    {
+        return Some(z);
+    }
+    let old =
+        secrets::provider(cfg, env, "cloudflare", "failover_zone_id").filter(|z| !z.is_empty())?;
+    say!(
+        "warning: {env}/cloudflare.failover_zone_id is read for now; move it: `azctl secrets set \
+         {env}/hetzner.failover_zone_id {old}`"
+    );
+    Some(old)
+}
+
+/// Whether the nodes answer on IPv6. No: s3d binds IPv4 only (`0.0.0.0`, s3d/mod.rs) and the Robot
+/// firewall is IPv4 (firewall.rs). Until they do, `lb sync` publishes no AAAA record for a node - a
+/// client that prefers IPv6 would dial an address nothing listens on - and removes one left from
+/// before. Future work: bind `[::]` too, open the firewall for IPv6, then flip this.
+pub const NODES_LISTEN_ON_IPV6: bool = false;
+
+/// The node records `lb sync` wants: `(name, type) -> address`, an A record per node with an IPv4
+/// and, once [`NODES_LISTEN_ON_IPV6`], an AAAA per node with an IPv6.
+pub fn node_records(
+    nodes: &[azlin_proto::control::Node],
+    domain: &str,
+) -> BTreeMap<(String, String), String> {
+    node_records_with(nodes, domain, NODES_LISTEN_ON_IPV6)
+}
+
+/// [`node_records`] with the IPv6 switch given.
+pub fn node_records_with(
+    nodes: &[azlin_proto::control::Node],
+    domain: &str,
+    ipv6: bool,
+) -> BTreeMap<(String, String), String> {
+    let mut out = BTreeMap::new();
+    for n in nodes {
+        let name = format!("{}.{domain}", n.name);
+        if let Some(ip) = &n.ipv4 {
+            out.insert((name.clone(), "A".to_string()), ip.clone());
+        }
+        if let Some(ip6) = n.ipv6.as_ref().filter(|_| ipv6) {
+            out.insert((name, "AAAA".to_string()), ip6.clone());
+        }
+    }
+    out
+}
+
+/// Whether `name` is a node's record name in `domain`: `n<digits>.<domain>`.
+fn is_node_name(name: &str, domain: &str) -> bool {
+    name.strip_suffix(&format!(".{domain}"))
+        .and_then(|label| label.strip_prefix('n'))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The node records in `existing` (Cloudflare's `dns_records`) that `wanted` no longer names:
+/// `(record id, "<type> <name>")`. Only A and AAAA records of node names (`n<ID>.<domain>`).
+pub fn stale_node_records(
+    existing: &[Value],
+    wanted: &BTreeMap<(String, String), String>,
+    domain: &str,
+) -> Vec<(String, String)> {
+    existing
+        .iter()
+        .filter_map(|r| {
+            let name = r["name"].as_str()?;
+            let typ = r["type"].as_str()?;
+            let id = r["id"].as_str()?;
+            let ours = matches!(typ, "A" | "AAAA") && is_node_name(name, domain);
+            let wanted = wanted.contains_key(&(name.to_string(), typ.to_string()));
+            (ours && !wanted).then(|| (id.to_string(), format!("{typ} {name}")))
+        })
+        .collect()
+}
+
 /// `azctl lb sync`: Cloudflare matches Turso. One pool per block (origins = the block's nodes, health
-/// check `/health` every 60 s), one DNS-only load balancer `b<N>.s3.<zone>` per block (TTL 30), one A/AAAA
-/// record `n<ID>.s3.<zone>` per node (TTL 1 day), and the same node records on the failover domain at
+/// check `/health` every 60 s), one DNS-only load balancer `b<N>.s3.<zone>` per block (TTL 30), one A
+/// record `n<ID>.s3.<zone>` per node (TTL 1 day; no AAAA, [`NODES_LISTEN_ON_IPV6`]), and the same node records on the failover domain at
 /// Hetzner DNS when `failover_zone_id` is set. Decommissioned nodes and blocks are removed.
 pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> {
     let zone = secrets::provider(&api.cfg, &api.env, "cloudflare", "zone_id")
@@ -864,9 +956,9 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         .await?;
     let existing_lbs: Vec<Value> = lbs["result"].as_array().cloned().unwrap_or_default();
     let mut wanted_pools = Vec::new();
-    let mut wanted_records: BTreeMap<String, (String, String)> = BTreeMap::new(); // name -> (type, content)
+    // (name, type) -> address: an A record per node (no AAAA while nodes listen on IPv4 only)
+    let wanted_records = node_records(&nodes, &domain);
     for b in &blocks {
-        let bnodes: Vec<_> = nodes.iter().filter(|n| n.block_id == b.id).collect();
         let origins = pool_origins(b, &nodes, &domain);
         let pool_name = format!("azlin-{}-{}", api.env, b.name);
         wanted_pools.push(pool_name.clone());
@@ -904,16 +996,8 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
                 }
             }
         }
-        for n in &bnodes {
-            if let Some(ip) = &n.ipv4 {
-                wanted_records.insert(format!("{}.{domain}", n.name), ("A".into(), ip.clone()));
-            }
-            if let Some(ip6) = &n.ipv6 {
-                wanted_records.insert(format!("{}.{domain}", n.name), ("AAAA".into(), ip6.clone()));
-            }
-        }
     }
-    for (name, (typ, content)) in &wanted_records {
+    for ((name, typ), content) in &wanted_records {
         match existing_records
             .iter()
             .find(|r| r["name"] == *name && r["type"] == *typ)
@@ -929,30 +1013,17 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
             }
         }
     }
-    // decommissioned: records and pools of nodes/blocks that no longer exist
-    for r in existing_records.iter().filter(|r| {
-        r["name"]
-            .as_str()
-            .map(|n| {
-                n.ends_with(&format!(".{domain}"))
-                    && n.starts_with('n')
-                    && !wanted_records.contains_key(n)
-            })
-            .unwrap_or(false)
-    }) {
-        let name = r["name"].as_str().unwrap_or("").to_string();
+    // decommissioned nodes' records, and AAAA records from before NODES_LISTEN_ON_IPV6
+    for (id, what) in stale_node_records(&existing_records, &wanted_records, &domain) {
         if confirm(
-            &format!("delete DNS record {name} (node no longer in Turso)?"),
+            &format!("delete DNS record {what} (no node in Turso wants it)?"),
             yes,
         )? {
-            plan.deletes.push(format!("record {name}"));
+            plan.deletes.push(format!("record {what}"));
             api.call(
                 Provider::Cloudflare,
                 "DELETE",
-                &format!(
-                    "/zones/{zone}/dns_records/{}",
-                    r["id"].as_str().unwrap_or("")
-                ),
+                &format!("/zones/{zone}/dns_records/{id}"),
                 None,
             )
             .await?;
@@ -986,43 +1057,9 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         }
     }
     // the failover domain at Hetzner DNS (§7.12): node records only, skipped until configured
-    if let Some(fz) = secrets::provider(&api.cfg, &api.env, "hetzner", "failover_zone_id")
-        .filter(|z| !z.is_empty())
-    {
-        let fdomain = api
-            .cfg
-            .envs
-            .get(&api.env)
-            .and_then(|e| e.failover_domain.clone())
-            .unwrap_or_else(|| "azlin-dns-failover.com".into());
-        let existing = api
-            .call(
-                Provider::HetznerDns,
-                "GET",
-                &format!("/records?zone_id={fz}"),
-                None,
-            )
-            .await?;
-        let existing: Vec<Value> = existing["records"].as_array().cloned().unwrap_or_default();
-        for (name, (typ, content)) in &wanted_records {
-            let short = name.trim_end_matches(&format!(".{domain}")).to_string();
-            match existing
-                .iter()
-                .find(|r| r["name"] == short && r["type"] == *typ)
-            {
-                Some(r) if r["value"] != *content => {
-                    plan.updates
-                        .push(format!("failover {typ} {short}.{fdomain}"));
-                    api.call(Provider::HetznerDns, "PUT", &format!("/records/{}", r["id"].as_str().unwrap_or("")), Some(json!({"zone_id": fz, "type": typ, "name": short, "value": content, "ttl": 86400}))).await?;
-                }
-                Some(_) => {}
-                None => {
-                    plan.creates
-                        .push(format!("failover {typ} {short}.{fdomain}"));
-                    api.call(Provider::HetznerDns, "POST", "/records", Some(json!({"zone_id": fz, "type": typ, "name": short, "value": content, "ttl": 86400}))).await?;
-                }
-            }
-        }
+    if let Some(fz) = failover_zone(&api.cfg, &api.env) {
+        let fdomain = failover_domain(&api.cfg, &api.env);
+        sync_failover_records(api, &fz, &fdomain, &domain, &wanted_records, &mut plan).await?;
     } else {
         say!(
             "failover domain: not configured ({}/hetzner.failover_zone_id empty); skipped (§7.12)",
@@ -1030,6 +1067,82 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         );
     }
     Ok(plan)
+}
+
+/// The failover zone's records at Hetzner DNS (`GET /records?zone_id=`).
+async fn failover_existing(api: &Api, zone_id: &str) -> anyhow::Result<Vec<Value>> {
+    let existing = api
+        .call(
+            Provider::HetznerDns,
+            "GET",
+            &format!("/records?zone_id={zone_id}"),
+            None,
+        )
+        .await?;
+    Ok(existing["records"].as_array().cloned().unwrap_or_default())
+}
+
+/// A node record's name in the failover zone: `n1.<domain>` is `n1` there.
+fn failover_short(name: &str, domain: &str) -> String {
+    name.trim_end_matches(&format!(".{domain}")).to_string()
+}
+
+/// How many of `wanted` (node records in `domain`, [`node_records`]) the failover zone has with
+/// the same address (`dns failover status`).
+pub async fn failover_records_present(
+    api: &Api,
+    zone_id: &str,
+    domain: &str,
+    wanted: &BTreeMap<(String, String), String>,
+) -> anyhow::Result<usize> {
+    let existing = failover_existing(api, zone_id).await?;
+    Ok(wanted
+        .iter()
+        .filter(|((name, typ), content)| {
+            let short = failover_short(name, domain);
+            existing
+                .iter()
+                .any(|r| r["name"] == short && r["type"] == **typ && r["value"] == **content)
+        })
+        .count())
+}
+
+/// The node records on the failover domain at Hetzner DNS (§7.12): each of `wanted` (names in
+/// `domain`) as `n<ID>` in the zone `zone_id` of `fdomain`, TTL 1 day; changes go into `plan`.
+pub async fn sync_failover_records(
+    api: &Api,
+    zone_id: &str,
+    fdomain: &str,
+    domain: &str,
+    wanted: &BTreeMap<(String, String), String>,
+    plan: &mut LbPlan,
+) -> anyhow::Result<()> {
+    let existing = failover_existing(api, zone_id).await?;
+    for ((name, typ), content) in wanted {
+        let short = failover_short(name, domain);
+        let body =
+            json!({"zone_id": zone_id, "type": typ, "name": short, "value": content, "ttl": 86400});
+        match existing
+            .iter()
+            .find(|r| r["name"] == short && r["type"] == *typ)
+        {
+            Some(r) if r["value"] != *content => {
+                plan.updates
+                    .push(format!("failover {typ} {short}.{fdomain}"));
+                let path = format!("/records/{}", r["id"].as_str().unwrap_or(""));
+                api.call(Provider::HetznerDns, "PUT", &path, Some(body))
+                    .await?;
+            }
+            Some(_) => {}
+            None => {
+                plan.creates
+                    .push(format!("failover {typ} {short}.{fdomain}"));
+                api.call(Provider::HetznerDns, "POST", "/records", Some(body))
+                    .await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `azctl dns rdns`: PTR records for every node IP (Robot for dedicated servers; Cloud servers carry
@@ -1187,6 +1300,88 @@ mod tests {
     use super::*;
 
     const MOCK: &str = "http://127.0.0.1:8099";
+
+    fn node(id: i64, ipv4: Option<&str>, ipv6: Option<&str>) -> azlin_proto::control::Node {
+        azlin_proto::control::Node {
+            id,
+            block_id: 1,
+            slot: id as u32,
+            name: format!("n{id}"),
+            sign_pubkey: String::new(),
+            box_pubkey: String::new(),
+            cluster_addr: String::new(),
+            public_url: format!("https://n{id}.s3.example"),
+            desired_release: None,
+            created_at: 0,
+            ipv4: ipv4.map(String::from),
+            ipv6: ipv6.map(String::from),
+            site: None,
+            target: None,
+            datacenter: None,
+        }
+    }
+
+    fn key(name: &str, typ: &str) -> (String, String) {
+        (name.to_string(), typ.to_string())
+    }
+
+    #[test]
+    fn a_dual_stack_node_keeps_its_a_record_and_gets_no_aaaa_while_nodes_listen_on_ipv4_only() {
+        let nodes = [
+            node(1, Some("203.0.113.10"), Some("2001:db8::10")),
+            node(2, Some("203.0.113.11"), None),
+            node(3, None, Some("2001:db8::12")),
+        ];
+        let r = node_records(&nodes, "s3.example");
+        assert_eq!(
+            r.get(&key("n1.s3.example", "A")).map(String::as_str),
+            Some("203.0.113.10"),
+            "the AAAA entry must not replace the A entry"
+        );
+        assert_eq!(
+            r.get(&key("n2.s3.example", "A")).map(String::as_str),
+            Some("203.0.113.11")
+        );
+        assert!(!NODES_LISTEN_ON_IPV6);
+        assert!(r.keys().all(|(_, t)| t == "A"), "no AAAA: {r:?}");
+        assert_eq!(r.len(), 2, "an IPv6-only node gets no record: {r:?}");
+    }
+
+    #[test]
+    fn records_are_keyed_by_name_and_type_so_both_families_fit_once_nodes_listen_on_ipv6() {
+        let r = node_records_with(
+            &[node(1, Some("203.0.113.10"), Some("2001:db8::10"))],
+            "s3.example",
+            true,
+        );
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert_eq!(
+            r.get(&key("n1.s3.example", "A")).map(String::as_str),
+            Some("203.0.113.10")
+        );
+        assert_eq!(
+            r.get(&key("n1.s3.example", "AAAA")).map(String::as_str),
+            Some("2001:db8::10")
+        );
+    }
+
+    #[test]
+    fn lb_sync_removes_a_left_over_aaaa_and_a_decommissioned_node_s_records_only() {
+        let wanted = node_records(&[node(1, Some("203.0.113.10"), None)], "s3.example");
+        let existing = vec![
+            json!({"id": "r1", "name": "n1.s3.example", "type": "A", "content": "203.0.113.10"}),
+            json!({"id": "r2", "name": "n1.s3.example", "type": "AAAA", "content": "2001:db8::10"}),
+            json!({"id": "r3", "name": "n9.s3.example", "type": "A", "content": "203.0.113.99"}),
+            json!({"id": "r4", "name": "b1.s3.example", "type": "A", "content": "203.0.113.10"}),
+            json!({"id": "r5", "name": "n1.s3.example", "type": "TXT", "content": "x"}),
+            json!({"id": "r6", "name": "n1.other.example", "type": "A", "content": "203.0.113.1"}),
+        ];
+        let stale: Vec<String> = stale_node_records(&existing, &wanted, "s3.example")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(stale, vec!["r2".to_string(), "r3".to_string()]);
+    }
 
     #[test]
     fn a_named_stand_in_server_takes_the_calls_even_in_the_dev_environment() {
