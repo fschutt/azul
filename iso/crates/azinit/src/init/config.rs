@@ -188,11 +188,15 @@ pub fn metadata() -> Option<(Source, String)> {
     fetch_metadata(addr, Duration::from_secs(20)).map(|body| (Source::Metadata, body))
 }
 
-/// `GET <METADATA_PATH>` from `addr`: the body of a 200 answer that is not blank.
+/// The largest user_data init takes (a node.toml is a few KiB).
+const METADATA_CAP: usize = 1 << 20;
+
+/// `GET <METADATA_PATH>` from `addr`: the body of a 200 answer that is not blank, read within
+/// `total` and at most [`METADATA_CAP`] (REVIEW-INIT I15).
 pub fn fetch_metadata(addr: std::net::SocketAddr, total: Duration) -> Option<String> {
-    let _ = total;
-    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).ok()?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+    let deadline = std::time::Instant::now() + total;
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5).min(total)).ok()?;
+    s.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
     s.write_all(
         format!(
             "GET {METADATA_PATH} HTTP/1.0\r\nHost: 169.254.169.254\r\nConnection: close\r\n\r\n"
@@ -201,13 +205,27 @@ pub fn fetch_metadata(addr: std::net::SocketAddr, total: Duration) -> Option<Str
     )
     .ok()?;
     let mut buf = Vec::new();
-    s.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
-    let (head, body) = text.split_once("\r\n\r\n")?;
-    if !head.starts_with("HTTP/1.") || !head.contains(" 200 ") {
-        return None;
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        s.set_read_timeout(Some(left)).ok()?;
+        match s.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(chunk.get(..n)?);
+                if buf.len() > METADATA_CAP {
+                    return None;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
     }
-    (!body.trim().is_empty()).then(|| body.to_string())
+    let body = String::from_utf8_lossy(super::parse::http_ok_body(&buf)?).to_string();
+    (!body.trim().is_empty()).then_some(body)
 }
 
 #[cfg(test)]
