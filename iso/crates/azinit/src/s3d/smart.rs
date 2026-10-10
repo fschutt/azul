@@ -1,72 +1,21 @@
 //! Reads a disk's SMART data with an ATA PASS-THROUGH (16) command over `SG_IO`, because the image
-//! has no smartctl. Linux only. The `unsafe` here is only the ioctl and its `#[repr(C)]` header. On
-//! anything that is not a SATA disk (virtio in VMs) it returns None, which the caller treats as
-//! "no data".
-
-#![allow(unsafe_code)]
+//! has no smartctl. Linux only. The ioctl itself is in `util::sys_raw`. On anything that is not a
+//! SATA disk (virtio in VMs) it returns None, which the caller treats as "no data".
 
 use std::fs::File;
-use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use super::repair::Smart;
+use rustix::fs::OFlags;
 
-const SG_IO: libc::c_ulong = 0x2285;
-const SG_DXFER_FROM_DEV: libc::c_int = -3;
+use super::repair::Smart;
+use crate::util::safe_fs::open_flags;
+use crate::util::sys_raw;
+
 const ATA_PASS_THROUGH_16: u8 = 0x85;
 const ATA_SMART: u8 = 0xB0;
 const SMART_READ_DATA: u8 = 0xD0;
 const SMART_RETURN_STATUS: u8 = 0xDA;
-
-/// Linux's `sg_io_hdr_t` from `<scsi/sg.h>` (see `man 4 sg`). The fields must keep this order and
-/// these types. [`ata_smart`] fills in the request and reads back `host_status`.
-#[repr(C)]
-struct SgIoHdr {
-    /// Always `'S'`.
-    interface_id: libc::c_int,
-    /// `SG_DXFER_FROM_DEV` when data comes back, else none (-1).
-    dxfer_direction: libc::c_int,
-    /// The command's length (16).
-    cmd_len: u8,
-    /// The sense buffer's size.
-    mx_sb_len: u8,
-    /// 0: `dxferp` is one buffer, not a list.
-    iovec_count: u16,
-    /// The data buffer's size.
-    dxfer_len: u32,
-    /// The data buffer.
-    dxferp: *mut libc::c_void,
-    /// The command.
-    cmdp: *mut u8,
-    /// The sense buffer.
-    sbp: *mut u8,
-    /// In milliseconds.
-    timeout: u32,
-    /// Unused here (0).
-    flags: u32,
-    /// Unused here (0).
-    pack_id: libc::c_int,
-    /// Unused here.
-    usr_ptr: *mut libc::c_void,
-    /// The SCSI status (out).
-    status: u8,
-    /// Out, unused here.
-    masked_status: u8,
-    /// Out, unused here.
-    msg_status: u8,
-    /// How much sense data the kernel wrote (out).
-    sb_len_wr: u8,
-    /// Non-zero when the host adapter failed the command (out).
-    host_status: u16,
-    /// Out, unused here.
-    driver_status: u16,
-    /// Out, unused here.
-    resid: libc::c_int,
-    /// Out, unused here.
-    duration: u32,
-    /// Out, unused here.
-    info: u32,
-}
 
 /// Issues one SMART command; `data` receives 512 bytes for READ DATA. Returns the sense buffer.
 fn ata_smart(dev: &File, feature: u8, data: Option<&mut [u8; 512]>) -> Option<[u8; 32]> {
@@ -87,41 +36,11 @@ fn ata_smart(dev: &File, feature: u8, data: Option<&mut [u8; 512]>) -> Option<[u
     cdb[12] = 0xC2;
     cdb[14] = ATA_SMART;
     let mut sense = [0u8; 32];
-    let (ptr, len) = match data {
-        Some(d) => (d.as_mut_ptr() as *mut libc::c_void, 512u32),
-        None => (std::ptr::null_mut(), 0),
-    };
-    let mut hdr = SgIoHdr {
-        interface_id: b'S' as libc::c_int,
-        dxfer_direction: if has_data { SG_DXFER_FROM_DEV } else { -1 },
-        cmd_len: 16,
-        mx_sb_len: 32,
-        iovec_count: 0,
-        dxfer_len: len,
-        dxferp: ptr,
-        cmdp: cdb.as_mut_ptr(),
-        sbp: sense.as_mut_ptr(),
-        timeout: 5000,
-        flags: 0,
-        pack_id: 0,
-        usr_ptr: std::ptr::null_mut(),
-        status: 0,
-        masked_status: 0,
-        msg_status: 0,
-        sb_len_wr: 0,
-        host_status: 0,
-        driver_status: 0,
-        resid: 0,
-        duration: 0,
-        info: 0,
-    };
-    // SAFETY: `hdr` and every buffer it points to live for the duration of the call; the kernel only
-    // writes within `dxfer_len` and `mx_sb_len`.
-    let rc = unsafe { libc::ioctl(dev.as_raw_fd(), SG_IO as _, &mut hdr as *mut SgIoHdr) };
-    if rc != 0 || hdr.host_status != 0 {
-        return None;
+    // The command went through when the ioctl returned 0 and the host adapter reports no error.
+    match sys_raw::sg_io(dev, &cdb, data, &mut sense, 5000) {
+        Ok((0, 0)) => Some(sense),
+        _ => None,
     }
-    Some(sense)
 }
 
 /// The raw value of SMART attribute `id`. The table holds 30 entries of 12 bytes from offset 2,
@@ -142,7 +61,7 @@ fn attr_raw(data: &[u8; 512], id: u8) -> Option<i64> {
 pub fn read_device(path: &Path) -> Option<Smart> {
     let dev = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(open_flags(OFlags::NONBLOCK))
         .open(path)
         .ok()?;
     let mut data = [0u8; 512];
@@ -200,5 +119,3 @@ pub fn device_for_mount(dir: &Path) -> Option<std::path::PathBuf> {
 pub fn read_for_mount(dir: &Path) -> Option<Smart> {
     read_device(&device_for_mount(dir)?)
 }
-
-use std::os::unix::fs::OpenOptionsExt;

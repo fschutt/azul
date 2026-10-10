@@ -11,12 +11,14 @@
 //! or hardware protection), it runs `kernel.poweroff_cmd`, which init points at `/init poweroff`
 //! ([`request_poweroff`]).
 
-#![allow(unsafe_code)]
-
 use std::io::Read;
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+
+use rustix::fs::OFlags;
+use rustix::pipe::PipeFlags;
+use rustix::process::Signal;
+use rustix::system::RebootCommand;
 
 use super::sys::Power;
 use crate::{initlog, initwarn};
@@ -32,89 +34,65 @@ pub enum Request {
 }
 
 /// What signal `sig` asks of init (none: nothing).
-pub fn request_of(sig: libc::c_int) -> Option<Request> {
-    match sig {
-        libc::SIGCHLD => Some(Request::Child),
-        libc::SIGINT | libc::SIGUSR1 => Some(Request::Power(Power::Reboot)),
-        libc::SIGUSR2 => Some(Request::Power(Power::Kexec)),
-        libc::SIGTERM | libc::SIGPWR => Some(Request::Power(Power::Off)),
+pub fn request_of(sig: i32) -> Option<Request> {
+    let is = |s: Signal| sig == s.as_raw();
+    if is(Signal::CHILD) {
+        Some(Request::Child)
+    } else if is(Signal::INT) || is(Signal::USR1) {
+        Some(Request::Power(Power::Reboot))
+    } else if is(Signal::USR2) {
+        Some(Request::Power(Power::Kexec))
+    } else if is(Signal::TERM) || is(Signal::POWER) {
+        Some(Request::Power(Power::Off))
+    } else {
         // SIGHUP (a console hangup) and anything else: nothing to do, PID 1 reloads nothing
-        _ => None,
+        None
     }
 }
 
 /// The signals init installs a handler for. SIGHUP is here only so that it gets logged.
-const SIGNALS: [libc::c_int; 7] = [
-    libc::SIGTERM,
-    libc::SIGPWR,
-    libc::SIGINT,
-    libc::SIGUSR1,
-    libc::SIGUSR2,
-    libc::SIGCHLD,
-    libc::SIGHUP,
+const SIGNALS: [i32; 7] = [
+    Signal::TERM.as_raw(),
+    Signal::POWER.as_raw(),
+    Signal::INT.as_raw(),
+    Signal::USR1.as_raw(),
+    Signal::USR2.as_raw(),
+    Signal::CHILD.as_raw(),
+    Signal::HUP.as_raw(),
 ];
-
-/// The write end of the self-pipe, -1 before it exists. The signal handler only loads it, which is
-/// async-signal-safe.
-static PIPE_W: AtomicI32 = AtomicI32::new(-1);
-
-/// The signal handler. A handler may only call async-signal-safe functions, so it just writes the
-/// signal number into the self-pipe, and the reader thread does the rest.
-extern "C" fn on_signal(sig: libc::c_int) {
-    let fd = PIPE_W.load(Ordering::Relaxed);
-    if fd >= 0 {
-        let b = sig as u8;
-        // write(2) is async-signal-safe. A full pipe drops the byte. For SIGCHLD that is fine,
-        // because the main loop reaps every 5 s anyway.
-        unsafe {
-            libc::write(fd, &b as *const u8 as *const libc::c_void, 1);
-        }
-    }
-}
 
 /// Installs the signal handlers and starts a thread that turns each signal into a `Request` on
 /// `tx`.
 pub fn install_signals(tx: Sender<Request>) {
-    let mut fds = [-1 as libc::c_int; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        initwarn!(
-            "signals: pipe2: {}: SIGTERM, SIGPWR and SIGINT are not handled",
-            super::sys::errno()
-        );
-        return;
-    }
-    let [read_fd, write_fd] = fds;
+    let (read_end, write_end) = match rustix::pipe::pipe_with(PipeFlags::CLOEXEC) {
+        Ok(ends) => ends,
+        Err(e) => {
+            initwarn!("signals: pipe2: {e}: SIGTERM, SIGPWR and SIGINT are not handled");
+            return;
+        }
+    };
     // Only the write end is non-blocking: the handler must never block, while the reader thread
     // may wait in read.
-    if unsafe { libc::fcntl(write_fd, libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
-        initwarn!("signals: O_NONBLOCK: {}", super::sys::errno());
+    if let Err(e) = rustix::fs::fcntl_setfl(&write_end, OFlags::NONBLOCK) {
+        initwarn!("signals: O_NONBLOCK: {e}");
     }
-    PIPE_W.store(write_fd, Ordering::Relaxed);
-    let mut sa: libc::sigaction = unsafe { std::mem::zeroed() };
-    sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
-    sa.sa_flags = libc::SA_RESTART;
-    unsafe {
-        libc::sigemptyset(&mut sa.sa_mask);
-    }
-    for sig in SIGNALS {
-        if unsafe { libc::sigaction(sig, &sa, std::ptr::null_mut()) } != 0 {
-            initwarn!("signals: sigaction({sig}): {}", super::sys::errno());
+    match crate::util::sys_raw::forward_signals(write_end, &SIGNALS) {
+        Ok(failed) => {
+            for (sig, e) in failed {
+                initwarn!("signals: sigaction({sig}): {e}");
+            }
         }
+        Err(e) => initwarn!("signals: {e}"),
     }
     // With CAD off, ctrl-alt-del sends SIGINT to init instead of rebooting at once, so init can
     // shut down in order (see `man 2 reboot`).
-    if unsafe { libc::reboot(libc::LINUX_REBOOT_CMD_CAD_OFF) } != 0 {
-        initwarn!(
-            "signals: ctrl-alt-del stays an immediate reboot: {}",
-            super::sys::errno()
-        );
+    if let Err(e) = rustix::system::reboot(RebootCommand::CadOff) {
+        initwarn!("signals: ctrl-alt-del stays an immediate reboot: {e}");
     }
     let spawned = std::thread::Builder::new()
         .name("signals".into())
         .spawn(move || {
-            use std::os::unix::io::FromRawFd;
-            // This thread owns read_fd from here on; nothing else uses it.
-            let mut f = unsafe { std::fs::File::from_raw_fd(read_fd) };
+            let mut f = std::fs::File::from(read_end);
             let mut buf = [0u8; 64];
             let mut failing = false;
             loop {
@@ -122,7 +100,7 @@ pub fn install_signals(tx: Sender<Request>) {
                     Ok(n) if n > 0 => {
                         failing = false;
                         for &b in buf.get(..n).unwrap_or(&[]) {
-                            let sig = b as libc::c_int;
+                            let sig = i32::from(b);
                             let Some(req) = request_of(sig) else {
                                 initlog!("signal {sig}: nothing to do (PID 1 reloads nothing)");
                                 continue;
@@ -153,7 +131,7 @@ pub fn install_signals(tx: Sender<Request>) {
 /// `azinit poweroff`, run by the kernel's `poweroff_cmd` or by hand. It sends SIGPWR, which asks
 /// PID 1 for an orderly power-off.
 pub fn request_poweroff() -> i32 {
-    match super::sys::kill(1, libc::SIGPWR) {
+    match super::sys::kill(1, Signal::POWER) {
         Ok(()) => 0,
         Err(_) => 1,
     }
@@ -246,48 +224,57 @@ mod tests {
 
     #[test]
     fn sigpwr_and_sigterm_power_off_and_an_unknown_signal_asks_for_nothing() {
-        assert_eq!(request_of(libc::SIGPWR), Some(Request::Power(Power::Off)));
-        assert_eq!(request_of(libc::SIGTERM), Some(Request::Power(Power::Off)));
         assert_eq!(
-            request_of(libc::SIGINT),
+            request_of(Signal::POWER.as_raw()),
+            Some(Request::Power(Power::Off))
+        );
+        assert_eq!(
+            request_of(Signal::TERM.as_raw()),
+            Some(Request::Power(Power::Off))
+        );
+        assert_eq!(
+            request_of(Signal::INT.as_raw()),
             Some(Request::Power(Power::Reboot))
         );
         assert_eq!(
-            request_of(libc::SIGUSR1),
+            request_of(Signal::USR1.as_raw()),
             Some(Request::Power(Power::Reboot))
         );
         assert_eq!(
-            request_of(libc::SIGUSR2),
+            request_of(Signal::USR2.as_raw()),
             Some(Request::Power(Power::Kexec))
         );
-        assert_eq!(request_of(libc::SIGCHLD), Some(Request::Child));
+        assert_eq!(request_of(Signal::CHILD.as_raw()), Some(Request::Child));
         assert_eq!(request_of(0), None);
         assert_eq!(request_of(99), None);
-        assert_eq!(request_of(libc::SIGWINCH), None);
+        assert_eq!(request_of(Signal::WINCH.as_raw()), None);
     }
 
     #[test]
     fn sighup_asks_pid_1_for_nothing_and_sigterm_powers_off() {
         assert_eq!(
-            request_of(libc::SIGHUP),
+            request_of(Signal::HUP.as_raw()),
             None,
             "a hangup must not power the node off"
         );
-        assert_eq!(request_of(libc::SIGTERM), Some(Request::Power(Power::Off)));
         assert_eq!(
-            request_of(libc::SIGINT),
+            request_of(Signal::TERM.as_raw()),
+            Some(Request::Power(Power::Off))
+        );
+        assert_eq!(
+            request_of(Signal::INT.as_raw()),
             Some(Request::Power(Power::Reboot))
         );
         assert_eq!(
-            request_of(libc::SIGUSR1),
+            request_of(Signal::USR1.as_raw()),
             Some(Request::Power(Power::Reboot))
         );
         assert_eq!(
-            request_of(libc::SIGUSR2),
+            request_of(Signal::USR2.as_raw()),
             Some(Request::Power(Power::Kexec))
         );
-        assert_eq!(request_of(libc::SIGCHLD), Some(Request::Child));
-        assert_eq!(request_of(libc::SIGPIPE), None);
+        assert_eq!(request_of(Signal::CHILD.as_raw()), Some(Request::Child));
+        assert_eq!(request_of(Signal::PIPE.as_raw()), None);
     }
 
     #[test]

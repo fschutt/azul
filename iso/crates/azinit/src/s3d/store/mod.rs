@@ -476,7 +476,6 @@ impl Store {
 /// sets `AZLIN_DISK_TOTAL`: its "disks" are directories on the developer's own filesystem, so the
 /// directory's size is what it uses.
 #[cfg(unix)]
-#[allow(unsafe_code)]
 pub fn fs_usage(path: &Path) -> (u64, u64) {
     if let Some(total) = std::env::var("AZLIN_DISK_TOTAL")
         .ok()
@@ -489,19 +488,16 @@ pub fn fs_usage(path: &Path) -> (u64, u64) {
     let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return (0, 0);
     };
-    // SAFETY: `c` is a NUL-terminated path, `st` a writable statvfs the call fills in.
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        log::warn!(
-            "statvfs {}: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        );
-        return (dir_size(path), 0);
-    }
-    let unit = st.f_frsize as u64;
-    let total = st.f_blocks as u64 * unit;
-    let free = st.f_bfree as u64 * unit;
+    let st = match rustix::fs::statvfs(c.as_c_str()) {
+        Ok(st) => st,
+        Err(e) => {
+            log::warn!("statvfs {}: {}", path.display(), std::io::Error::from(e));
+            return (dir_size(path), 0);
+        }
+    };
+    let unit = st.f_frsize;
+    let total = st.f_blocks * unit;
+    let free = st.f_bfree * unit;
     (total.saturating_sub(free), total)
 }
 

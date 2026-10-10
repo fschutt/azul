@@ -18,7 +18,10 @@ use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{Mutex, OnceLock, RwLock};
 
+use rustix::fs::OFlags;
+
 use super::ring::{self, Level, Source};
+use crate::util::safe_fs::open_flags;
 
 /// Where init's lines go besides the ring.
 struct Out {
@@ -103,7 +106,7 @@ pub fn clean(msg: &str) -> String {
 pub fn open_console(path: &std::path::Path) -> Option<std::fs::File> {
     let f = OpenOptions::new()
         .write(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .custom_flags(open_flags(OFlags::NONBLOCK | OFlags::NOCTTY))
         .open(path)
         .ok()?;
     // A pipe or a file is not a terminal (ENOTTY) and has no flow control to turn off.
@@ -152,7 +155,7 @@ fn to_console(o: &mut Out, line: &str) {
 pub fn open() {
     let kmsg = OpenOptions::new()
         .write(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(open_flags(OFlags::NONBLOCK))
         .open("/dev/kmsg")
         .ok();
     let console = open_console(std::path::Path::new("/dev/console"));
@@ -319,7 +322,7 @@ pub fn start_kmsg_reader() {
                     }
                     // EPIPE: the kernel overwrote records before we read them. The next read goes
                     // on with the oldest record left.
-                    Err(e) if e.raw_os_error() == Some(libc::EPIPE) => {
+                    Err(e) if e.raw_os_error() == Some(rustix::io::Errno::PIPE.raw_os_error()) => {
                         overwritten += 1;
                         if overwritten.is_power_of_two() {
                             warn(&format!(
@@ -383,7 +386,7 @@ mod tests {
             use std::os::unix::fs::OpenOptionsExt;
             std::fs::OpenOptions::new()
                 .read(true)
-                .custom_flags(libc::O_NONBLOCK)
+                .custom_flags(open_flags(OFlags::NONBLOCK))
                 .open(&fifo)
                 .unwrap()
         };

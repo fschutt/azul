@@ -9,6 +9,8 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
+use rustix::mount::MountFlags;
+
 use super::disks;
 
 pub const FW_CFG: &str = "/sys/firmware/qemu_fw_cfg/by_name/opt/azlin/node.toml/raw";
@@ -59,7 +61,7 @@ pub fn local() -> Option<(Source, String)> {
                     &src,
                     ESP_MOUNT,
                     "vfat",
-                    libc::MS_RDONLY | libc::MS_NOATIME,
+                    MountFlags::RDONLY | MountFlags::NOATIME,
                     "",
                 )
             });
@@ -136,7 +138,7 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
         }
         let (src, to) = (dev.clone(), at.clone());
         let mounted = super::sys::run_bounded("mount-esp", Duration::from_secs(30), move || {
-            super::sys::mount(&src, &to, "vfat", libc::MS_NOATIME, "")
+            super::sys::mount(&src, &to, "vfat", MountFlags::NOATIME, "")
         });
         if !matches!(mounted, Some(Ok(()))) {
             crate::initwarn!("mount {dev} at {at}: {mounted:?}; its node.toml is not changed");

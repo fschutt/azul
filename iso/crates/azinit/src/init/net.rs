@@ -1,17 +1,16 @@
-//! Brings up the network with nothing but libc: interfaces up, DHCP (a small client over a UDP
-//! socket), static addresses with on-link gateways (Hetzner's point-to-point /32 setup), IPv6,
+//! Brings up the network with nothing but system calls: interfaces up, DHCP (a small client over a
+//! UDP socket), static addresses with on-link gateways (Hetzner's point-to-point /32 setup), IPv6,
 //! routes through `ioctl`, and `/etc/resolv.conf`. The image has no `ip` tool and no DHCP daemon.
-
-#![allow(unsafe_code, clippy::unnecessary_cast)]
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
 
 use azlin_proto::node_toml::Net;
+use rustix::io::Errno;
 
 use super::parse;
-use super::sys::{self, IoctlSock};
+use crate::util::sys_raw::{self, Ifreq, IfreqOp, Inet4Ioctl, Inet6Ioctl};
 use crate::{initlog, initwarn};
 
 pub use super::parse::Lease;
@@ -28,14 +27,11 @@ pub fn interfaces() -> Vec<String> {
 }
 
 pub fn link_up(iface: &str) -> io::Result<()> {
-    let s = IoctlSock::new(libc::AF_INET)?;
-    let mut req = sys::ifreq(iface);
-    s.call(libc::SIOCGIFFLAGS as _, &mut req)?;
-    // ifr_ifru is a C union; SIOCGIFFLAGS just filled its flags member.
-    unsafe {
-        req.ifr_ifru.ifru_flags |= (libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short;
-    }
-    s.call(libc::SIOCSIFFLAGS as _, &mut req)
+    let s = Inet4Ioctl::open()?;
+    let mut req = Ifreq::new(iface);
+    s.ifreq(IfreqOp::GetFlags, &mut req)?;
+    req.set_flags(req.flags() | sys_raw::IFF_UP | sys_raw::IFF_RUNNING);
+    s.ifreq(IfreqOp::SetFlags, &mut req)
 }
 
 /// The interface's MAC address, for DHCP. When it cannot be read, QEMU's default MAC stands in.
@@ -54,82 +50,56 @@ pub fn mac(iface: &str) -> [u8; 6] {
 }
 
 pub fn set_addr4(iface: &str, addr: Ipv4Addr, prefix: u8) -> io::Result<()> {
-    let s = IoctlSock::new(libc::AF_INET)?;
-    let mut req = sys::ifreq(iface);
-    req.ifr_ifru.ifru_addr = sys::sockaddr_in(addr);
-    s.call(libc::SIOCSIFADDR as _, &mut req)?;
+    let s = Inet4Ioctl::open()?;
+    let mut req = Ifreq::new(iface);
+    req.set_addr4(addr);
+    s.ifreq(IfreqOp::SetAddr, &mut req)?;
     let mask = if prefix == 0 {
         0
     } else {
         u32::MAX << (32 - prefix.min(32))
     };
-    let mut req = sys::ifreq(iface);
-    req.ifr_ifru.ifru_netmask = sys::sockaddr_in(Ipv4Addr::from(mask));
-    s.call(libc::SIOCSIFNETMASK as _, &mut req)
-}
-
-/// A `struct rtentry` for SIOCADDRT. `rt_dev` points into `iface`, which must outlive the ioctl.
-fn rtentry(
-    dst: Ipv4Addr,
-    mask: Ipv4Addr,
-    gw: Option<Ipv4Addr>,
-    iface: Option<&std::ffi::CString>,
-    flags: u16,
-) -> libc::rtentry {
-    let mut rt: libc::rtentry = unsafe { std::mem::zeroed() };
-    rt.rt_dst = sys::sockaddr_in(dst);
-    rt.rt_genmask = sys::sockaddr_in(mask);
-    rt.rt_gateway = sys::sockaddr_in(gw.unwrap_or(Ipv4Addr::UNSPECIFIED));
-    rt.rt_flags = flags;
-    if let Some(i) = iface {
-        rt.rt_dev = i.as_ptr() as *mut libc::c_char;
-    }
-    rt
+    let mut req = Ifreq::new(iface);
+    req.set_addr4(Ipv4Addr::from(mask));
+    s.ifreq(IfreqOp::SetNetmask, &mut req)
 }
 
 /// Adds the default route via `gw`. With `onlink` it first adds a host route to the gateway through
 /// the interface, because the gateway lies outside the node's /32. A route that exists is fine.
 pub fn default_route4(iface: &str, gw: Ipv4Addr, onlink: bool) -> io::Result<()> {
-    let s = IoctlSock::new(libc::AF_INET)?;
+    let s = Inet4Ioctl::open()?;
     let dev = std::ffi::CString::new(iface)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "iface"))?;
     if onlink {
-        let mut host = rtentry(
+        let host = s.add_route(
             gw,
             Ipv4Addr::BROADCAST,
             None,
-            Some(&dev),
-            (libc::RTF_UP | libc::RTF_HOST) as u16,
+            &dev,
+            sys_raw::RTF_UP | sys_raw::RTF_HOST,
         );
-        match s.call(libc::SIOCADDRT as _, &mut host) {
+        match host {
             Ok(()) => {}
-            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {}
+            Err(e) if exists(&e) => {}
             Err(e) => return Err(e),
         }
     }
-    let mut def = rtentry(
+    let def = s.add_route(
         Ipv4Addr::UNSPECIFIED,
         Ipv4Addr::UNSPECIFIED,
         Some(gw),
-        Some(&dev),
-        (libc::RTF_UP | libc::RTF_GATEWAY) as u16,
+        &dev,
+        sys_raw::RTF_UP | sys_raw::RTF_GATEWAY,
     );
-    match s.call(libc::SIOCADDRT as _, &mut def) {
-        Err(e) if e.raw_os_error() == Some(libc::EEXIST) => Ok(()),
+    match def {
+        Err(e) if exists(&e) => Ok(()),
         r => r,
     }
 }
 
-/// The kernel's `struct in6_ifreq` (include/uapi/linux/ipv6.h), for SIOCSIFADDR on an AF_INET6
-/// socket.
-#[repr(C)]
-struct In6Ifreq {
-    /// The address to add.
-    addr: libc::in6_addr,
-    /// Its prefix length.
-    prefixlen: u32,
-    /// The interface's index ([`ifindex`]).
-    ifindex: libc::c_int,
+/// EEXIST: the route is there already, which is what the caller wanted.
+fn exists(e: &io::Error) -> bool {
+    Errno::from_io_error(e) == Some(Errno::EXIST)
 }
 
 fn ifindex(iface: &str) -> io::Result<i32> {
@@ -140,91 +110,18 @@ fn ifindex(iface: &str) -> io::Result<i32> {
 }
 
 pub fn set_addr6(iface: &str, addr: Ipv6Addr, prefix: u8) -> io::Result<()> {
-    let s = IoctlSock::new(libc::AF_INET6)?;
-    let mut req = In6Ifreq {
-        addr: libc::in6_addr {
-            s6_addr: addr.octets(),
-        },
-        prefixlen: prefix as u32,
-        ifindex: ifindex(iface)?,
-    };
-    s.call(libc::SIOCSIFADDR as _, &mut req)
+    let s = Inet6Ioctl::open()?;
+    s.add_addr(addr, prefix, ifindex(iface)?)
 }
 
-/// The kernel's `struct in6_rtmsg` (include/uapi/linux/ipv6_route.h), field for field. libc has the
-/// type but its fields are private, so it cannot be built; the test below holds the two together.
-#[repr(C)]
-struct In6Rtmsg {
-    /// The destination prefix; all zero for the default route.
-    dst: libc::in6_addr,
-    /// The source prefix; all zero.
-    src: libc::in6_addr,
-    /// The next hop.
-    gateway: libc::in6_addr,
-    /// `rtmsg_type`: unused by the ioctl path (0).
-    kind: u32,
-    /// The destination prefix length; 0 for the default route.
-    dst_len: u16,
-    /// The source prefix length; 0.
-    src_len: u16,
-    /// The route's metric; 1024 is the kernel's default for IPv6.
-    metric: u32,
-    /// Unused here (0).
-    info: libc::c_ulong,
-    /// The `RTF_*` flags.
-    flags: u32,
-    /// The interface's index ([`ifindex`]).
-    ifindex: libc::c_int,
-}
-
-/// Adds the IPv6 default route via `gw` (on Hetzner usually the link-local `fe80::1`).
+/// Adds the IPv6 default route via `gw` (on Hetzner usually the link-local `fe80::1`), with
+/// metric 1024, the kernel's default for IPv6.
 pub fn default_route6(iface: &str, gw: Ipv6Addr) -> io::Result<()> {
-    let s = IoctlSock::new(libc::AF_INET6)?;
-    let zero = libc::in6_addr { s6_addr: [0; 16] };
-    let mut rt = In6Rtmsg {
-        dst: zero,
-        src: zero,
-        gateway: libc::in6_addr {
-            s6_addr: gw.octets(),
-        },
-        kind: 0,
-        dst_len: 0,
-        src_len: 0,
-        metric: 1024,
-        info: 0,
-        flags: (libc::RTF_UP | libc::RTF_GATEWAY) as u32,
-        ifindex: ifindex(iface)?,
-    };
-    match s.call(libc::SIOCADDRT as _, &mut rt) {
-        Err(e) if e.raw_os_error() == Some(libc::EEXIST) => Ok(()),
+    let s = Inet6Ioctl::open()?;
+    let flags = u32::from(sys_raw::RTF_UP | sys_raw::RTF_GATEWAY);
+    match s.add_default_route(gw, 1024, flags, ifindex(iface)?) {
+        Err(e) if exists(&e) => Ok(()),
         r => r,
-    }
-}
-
-#[cfg(test)]
-mod route6_tests {
-    use super::*;
-
-    /// The request SIOCADDRT reads on an AF_INET6 socket is the kernel's `struct in6_rtmsg`
-    /// (include/uapi/linux/ipv6_route.h; libc's `in6_rtmsg`): dst, src, gateway, type, dst_len,
-    /// src_len, metric, info, flags, ifindex. Any other layout makes the kernel read the prefix
-    /// length, the flags and the interface from the wrong bytes, and the route is refused.
-    #[test]
-    fn the_ipv6_route_request_has_the_kernels_layout() {
-        assert_eq!(
-            std::mem::size_of::<In6Rtmsg>(),
-            std::mem::size_of::<libc::in6_rtmsg>()
-        );
-        #[cfg(target_pointer_width = "64")]
-        {
-            assert_eq!(std::mem::size_of::<In6Rtmsg>(), 80);
-            assert_eq!(std::mem::offset_of!(In6Rtmsg, dst_len), 52);
-            assert_eq!(std::mem::offset_of!(In6Rtmsg, src_len), 54);
-            assert_eq!(std::mem::offset_of!(In6Rtmsg, metric), 56);
-            assert_eq!(std::mem::offset_of!(In6Rtmsg, info), 64);
-            assert_eq!(std::mem::offset_of!(In6Rtmsg, flags), 72);
-            assert_eq!(std::mem::offset_of!(In6Rtmsg, ifindex), 76);
-        }
     }
 }
 
@@ -234,22 +131,10 @@ mod route6_tests {
 /// Binds `sock` to `iface` (SO_BINDTODEVICE), so the broadcast goes out on that interface and only
 /// its replies come back, even before it has an address.
 fn bind_to_device(sock: &UdpSocket, iface: &str) -> io::Result<()> {
-    use std::os::unix::io::AsRawFd;
+    use std::os::fd::AsFd;
     let name = std::ffi::CString::new(iface)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "iface"))?;
-    let r = unsafe {
-        libc::setsockopt(
-            sock.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_BINDTODEVICE,
-            name.as_ptr() as *const libc::c_void,
-            iface.len() as libc::socklen_t,
-        )
-    };
-    if r != 0 {
-        return Err(sys::errno());
-    }
-    Ok(())
+    sys_raw::bind_to_device(sock.as_fd(), &name)
 }
 
 /// Where a DHCP exchange sends and receives (a UDP socket on port 68; a fake in the tests).
@@ -540,7 +425,7 @@ mod dhcp_tests {
         fn send(&mut self, pkt: &[u8]) -> io::Result<()> {
             if self.fail_sends > 0 {
                 self.fail_sends -= 1;
-                return Err(io::Error::from_raw_os_error(libc::ENETDOWN));
+                return Err(Errno::NETDOWN.into());
             }
             self.sent.push(pkt.to_vec());
             let kind = pkt.get(242).copied().unwrap_or(0);

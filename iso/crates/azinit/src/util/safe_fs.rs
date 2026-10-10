@@ -10,6 +10,13 @@
 use std::io::{self, Read, Write};
 use std::path::Path;
 
+/// `flags` as the `i32` that `OpenOptionsExt::custom_flags` takes. The open flags are bit masks
+/// below bit 31, so the cast keeps every bit.
+#[cfg(unix)]
+pub fn open_flags(flags: rustix::fs::OFlags) -> i32 {
+    flags.bits() as i32
+}
+
 fn refused(path: &Path, why: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -25,8 +32,9 @@ pub fn open_regular(path: &Path) -> io::Result<std::fs::File> {
     o.read(true);
     #[cfg(unix)]
     {
+        use rustix::fs::OFlags;
         use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        o.custom_flags(open_flags(OFlags::NOFOLLOW | OFlags::NONBLOCK));
     }
     let f = o.open(path)?;
     if !f.metadata()?.file_type().is_file() {
@@ -76,7 +84,8 @@ pub fn create_new_file_mode(path: &Path, mode: u32) -> io::Result<std::fs::File>
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        o.mode(mode).custom_flags(libc::O_NOFOLLOW);
+        o.mode(mode)
+            .custom_flags(open_flags(rustix::fs::OFlags::NOFOLLOW));
     }
     #[cfg(not(unix))]
     let _ = mode;

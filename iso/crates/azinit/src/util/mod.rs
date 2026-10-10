@@ -1,11 +1,14 @@
 //! Small helpers shared by init, s3d and azctl: the clock, logging, DNS, the HTTP transport for
-//! Turso's Hrana API, safe file access in directories another user owns, and hashing.
+//! Turso's Hrana API, safe file access in directories another user owns, hashing, and the few
+//! kernel calls rustix has no wrapper for (Linux only).
 
 pub mod dns;
 pub mod http;
 pub mod logging;
 pub mod logrec;
 pub mod safe_fs;
+#[cfg(target_os = "linux")]
+pub mod sys_raw;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
