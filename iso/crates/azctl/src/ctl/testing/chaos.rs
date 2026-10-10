@@ -2125,6 +2125,22 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     })
                     .await;
                 tokio::time::sleep(cx.hold(6)).await;
+                // RC28: nothing the node still references was on the pulled disk (a piece the
+                // evacuation could not read was marked missing and rebuilt from the peers)
+                suite
+                    .run(
+                        "after the pull every node holds every piece of its slot (slot audit)",
+                        || async {
+                            let (ok, vals) =
+                                invariants::wait_repaired(dev, Duration::from_secs(180)).await;
+                            expect(ok, format!("missing pieces: {vals:?}"))?;
+                            let absent = audit_all(dev, Duration::from_secs(180)).await?;
+                            let bad: Vec<_> = absent.iter().filter(|(_, a)| *a > 0).collect();
+                            expect(bad.is_empty(), format!("absent pieces: {bad:?}"))?;
+                            Ok(format!("{absent:?}"))
+                        },
+                    )
+                    .await;
             }
             finish(
                 cx,
