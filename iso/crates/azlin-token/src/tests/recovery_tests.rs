@@ -1,0 +1,338 @@
+//! A drive's recovery keys (§18.7, D51): several per drive, each with its own id and label; a
+//! lockdown signed by any of them works; the last one is never removed.
+
+use azlin_proto::master::MasterKey;
+use azlin_proto::{keys, rowsig};
+use ed25519_dalek::SigningKey;
+use serde_json::{json, Value as J};
+
+use crate::drives::pending_tests::{body_of, call, rows, writes, PENDING, T};
+use crate::tests::{post, ready, scripted, scripted_sent, Row};
+use crate::Request;
+
+fn key(n: u8) -> SigningKey {
+    SigningKey::from_bytes(&[n; 32])
+}
+
+fn public(k: &SigningKey) -> String {
+    azlin_proto::b64(k.verifying_key().as_bytes())
+}
+
+fn master() -> MasterKey {
+    MasterKey::new(0, [7; 32])
+}
+
+/// Drive `d_x` as `rows` has it, with `legacy` as its key from before (`drives.recovery_pubkey`),
+/// MAC'd as the server does.
+fn drive_with(legacy: Option<&SigningKey>, pending: bool) -> Row {
+    let pk = legacy.map(public);
+    let mac = pk
+        .as_deref()
+        .map(|p| rowsig::row_mac(&master(), &rowsig::recovery_msg("d_x", Some(p))));
+    let until = if pending {
+        json!(T + 86_400)
+    } else {
+        json!(null)
+    };
+    vec![
+        ("id", json!("d_x")),
+        ("bucket", json!("d-x")),
+        ("block_id", json!(1)),
+        ("tier", json!("100GB")),
+        ("quota_bytes", json!(1)),
+        ("status", json!("active")),
+        ("period_until", json!(T + 30 * 86_400)),
+        ("lockdown_pending_until", until),
+        ("recovery_pubkey", json!(pk)),
+        ("recovery_mac", json!(mac)),
+    ]
+}
+
+/// A `recovery_keys` row of `d_x`, MAC'd as the server does.
+fn key_row(id: &str, k: &SigningKey, label: &str) -> Row {
+    let pk = public(k);
+    let mac = rowsig::row_mac(&master(), &rowsig::recovery_key_msg(id, "d_x", &pk, label));
+    vec![
+        ("id", json!(id)),
+        ("drive", json!("d_x")),
+        ("pubkey", json!(pk)),
+        ("label", json!(label)),
+        ("created_at", json!(T - 86_400)),
+        ("mac", json!(mac)),
+    ]
+}
+
+/// `member`'s family on drive `d_x`, the drive's key from before `legacy` and `more` in the table.
+fn answers(
+    member: &str,
+    pending: bool,
+    legacy: Option<&SigningKey>,
+    more: Vec<Row>,
+) -> Vec<(&'static str, Vec<Row>)> {
+    let mut a = rows(member, pending);
+    a.insert(0, ("from drives d", vec![drive_with(legacy, pending)]));
+    a.push(("from recovery_keys where drive", more));
+    a
+}
+
+/// A recovery-key lockdown request signed by `k`, naming `key_id` when given.
+fn lockdown_body(k: &SigningKey, key_id: Option<&str>) -> String {
+    let nonce = "nonce-0123456789abcdef";
+    let sig = keys::ed::sign_b64(k, format!("lockdown:d_x:{nonce}").as_bytes());
+    let mut b = json!({"nonce": nonce, "signature": sig});
+    if let Some(id) = key_id {
+        b["key_id"] = json!(id);
+    }
+    b.to_string()
+}
+
+fn the_insert(sent: &[J], table: &str) -> Option<J> {
+    let prefix = format!("insert into {table}");
+    sent.iter()
+        .find(|s| s["sql"].as_str().unwrap_or("").starts_with(&prefix))
+        .cloned()
+}
+
+#[test]
+fn a_drive_takes_a_second_recovery_key_with_its_own_id_and_label() {
+    let (kit, passkey) = (key(1), key(2));
+    let (svc, _, sent) = scripted_sent(answers("owner", false, Some(&kit), vec![]));
+    let body = json!({"recovery_pubkey": public(&passkey), "label": "passkey"}).to_string();
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/recovery_keys", &body), T));
+    let answer = body_of(&r);
+    assert_eq!(r.status, 201, "{answer}");
+    let id = answer["key_id"].as_str().unwrap_or("").to_string();
+    assert!(id.starts_with("rk_") && id != "rk_legacy", "{answer}");
+    assert_eq!(answer["label"], "passkey", "{answer}");
+    assert_eq!(answer["recovery_pubkey"], public(&passkey), "{answer}");
+    // stored with a token master's MAC over the id, the drive, the key and the label
+    let sent = sent.lock().unwrap().clone();
+    let insert = the_insert(&sent, "recovery_keys").expect("the key is stored");
+    let arg = |i: usize| {
+        insert["args"][i]["value"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
+    let stored = (arg(0), arg(1), arg(2), arg(3));
+    let want = (
+        id.clone(),
+        "d_x".to_string(),
+        public(&passkey),
+        "passkey".to_string(),
+    );
+    assert_eq!(stored, want, "{insert}");
+    let msg = rowsig::recovery_key_msg(&id, "d_x", &public(&passkey), "passkey");
+    assert!(
+        rowsig::mac_ok(&[master()], &msg, Some(arg(5).as_str())),
+        "{insert}"
+    );
+}
+
+#[test]
+fn a_key_the_drive_has_already_is_not_added_twice() {
+    let kit = key(1);
+    let (svc, seen) = scripted(answers("owner", false, Some(&kit), vec![]));
+    let body = json!({"recovery_pubkey": public(&kit), "label": "again"}).to_string();
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/recovery_keys", &body), T));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "recovery_key_exists");
+    assert!(writes(&seen).is_empty());
+}
+
+#[test]
+fn a_lockdown_signed_by_any_of_the_drive_s_recovery_keys_is_pending() {
+    let (kit, passkey, stranger) = (key(1), key(2), key(3));
+    let cases: [(&SigningKey, Option<&str>, u16); 6] = [
+        (&passkey, None, 202),
+        (&kit, None, 202),
+        (&passkey, Some("rk_passkey"), 202),
+        (&kit, Some("rk_legacy"), 202),
+        // it names the kit's key but the passkey's signed it
+        (&passkey, Some("rk_legacy"), 401),
+        (&stranger, None, 401),
+    ];
+    for (signer, key_id, status) in cases {
+        let table = vec![key_row("rk_passkey", &passkey, "passkey")];
+        let (svc, seen) = scripted(answers("owner", false, Some(&kit), table));
+        let body = lockdown_body(signer, key_id);
+        let r = ready(svc.handle(post("/v1/drives/d_x/lockdown", &body), T));
+        assert_eq!(r.status, status, "{key_id:?}: {}", body_of(&r));
+        let pending = writes(&seen)
+            .iter()
+            .any(|s| s.contains("insert into drive_tokens"));
+        assert_eq!(pending, status == 202, "a pending family only when signed");
+    }
+}
+
+#[test]
+fn a_recovery_key_a_database_writer_planted_locks_nothing_down() {
+    let planted = key(6);
+    let mut row = key_row("rk_planted", &planted, "x");
+    row.retain(|(c, _)| *c != "mac");
+    let mut unverified = row.clone();
+    row.push(("mac", json!(format!("g0:{}", "00".repeat(32)))));
+    unverified.push(("mac", json!(null)));
+    for (row, status) in [(row, 401), (unverified, 503)] {
+        let (svc, seen) = scripted(answers("owner", false, None, vec![row]));
+        let body = lockdown_body(&planted, None);
+        let r = ready(svc.handle(post("/v1/drives/d_x/lockdown", &body), T));
+        assert_eq!(r.status, status, "{}", body_of(&r));
+        assert!(writes(&seen).is_empty(), "{:#?}", writes(&seen));
+    }
+}
+
+#[test]
+fn the_drive_s_recovery_keys_are_listed_with_their_ids_and_labels() {
+    let (kit, passkey) = (key(1), key(2));
+    let table = vec![key_row("rk_passkey", &passkey, "passkey")];
+    let (svc, _) = scripted(answers("owner", false, Some(&kit), table));
+    let r = ready(svc.handle(call("GET", "/v1/drives/d_x/recovery_keys", ""), T));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    let listed = body["keys"].as_array().cloned().unwrap_or_default();
+    let ids: Vec<&str> = listed.iter().filter_map(|k| k["key_id"].as_str()).collect();
+    assert_eq!(ids, ["rk_legacy", "rk_passkey"], "{body}");
+    assert_eq!(listed[0]["recovery_pubkey"], public(&kit), "{body}");
+    assert_eq!(listed[1]["label"], "passkey", "{body}");
+    assert_eq!(listed[1]["recovery_pubkey"], public(&passkey), "{body}");
+    assert_eq!(listed[1]["verified"], true, "{body}");
+    assert!(listed.iter().all(|k| k.get("mac").is_none()), "{body}");
+}
+
+#[test]
+fn removing_a_recovery_key_needs_the_drive_token_and_never_takes_the_last() {
+    let (kit, passkey) = (key(1), key(2));
+    let two = || {
+        let table = vec![key_row("rk_passkey", &passkey, "passkey")];
+        answers("owner", false, Some(&kit), table)
+    };
+    // without the drive token: nothing
+    let (svc, seen) = scripted(two());
+    let path = "/v1/drives/d_x/recovery_keys/rk_passkey";
+    let req = Request {
+        method: "DELETE".into(),
+        ..post(path, "")
+    };
+    let r = ready(svc.handle(req, T));
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    assert!(writes(&seen).is_empty());
+    // with it: gone, while another is left
+    let (svc, seen) = scripted(two());
+    let r = ready(svc.handle(call("DELETE", path, ""), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["removed"], "rk_passkey");
+    let gone = writes(&seen)
+        .iter()
+        .any(|s| s.starts_with("delete from recovery_keys"));
+    assert!(gone, "{:#?}", writes(&seen));
+    // the key from before goes the same way
+    let (svc, seen) = scripted(two());
+    let legacy = "/v1/drives/d_x/recovery_keys/rk_legacy";
+    let r = ready(svc.handle(call("DELETE", legacy, ""), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let gone = writes(&seen)
+        .iter()
+        .any(|s| s.contains("recovery_pubkey = null"));
+    assert!(gone, "{:#?}", writes(&seen));
+    // the last one stays, whichever it is
+    let only_legacy = answers("owner", false, Some(&kit), vec![]);
+    let only_table = answers(
+        "owner",
+        false,
+        None,
+        vec![key_row("rk_passkey", &passkey, "passkey")],
+    );
+    for (a, p) in [(only_legacy, legacy), (only_table, path)] {
+        let (svc, seen) = scripted(a);
+        let r = ready(svc.handle(call("DELETE", p, ""), T));
+        assert_eq!(r.status, 409, "{p}: {}", body_of(&r));
+        assert_eq!(body_of(&r)["error"], "last_recovery_key");
+        assert!(writes(&seen).is_empty(), "{p}: {:#?}", writes(&seen));
+    }
+    // and one it never had
+    let (svc, _) = scripted(two());
+    let r = ready(svc.handle(
+        call("DELETE", "/v1/drives/d_x/recovery_keys/rk_nope", ""),
+        T,
+    ));
+    assert_eq!(r.status, 404, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "no_such_key");
+}
+
+#[test]
+fn the_recovery_route_replaces_every_key_of_the_drive_with_the_one_given() {
+    let (kit, passkey, new_kit) = (key(1), key(2), key(4));
+    let table = vec![key_row("rk_passkey", &passkey, "passkey")];
+    let (svc, seen) = scripted(answers("owner", false, Some(&kit), table));
+    let body = json!({"recovery_pubkey": public(&new_kit)}).to_string();
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/recovery", &body), T));
+    let answer = body_of(&r);
+    assert_eq!(r.status, 200, "{answer}");
+    assert_eq!(answer["ok"], true, "{answer}");
+    let id = answer["key_id"].as_str().unwrap_or("");
+    assert!(id.starts_with("rk_") && id != "rk_legacy", "{answer}");
+    let written = writes(&seen);
+    let has = |needle: &str| written.iter().any(|s| s.contains(needle));
+    assert!(has("delete from recovery_keys where drive"), "{written:#?}");
+    assert!(has("insert into recovery_keys"), "{written:#?}");
+    assert!(
+        has("recovery_pubkey = null"),
+        "the key from before goes too"
+    );
+}
+
+#[test]
+fn a_family_whose_recovery_lockdown_is_pending_neither_sees_nor_changes_the_recovery_keys() {
+    let other = public(&key(5));
+    let routes: [(&str, &str, J); 3] = [
+        ("GET", "/v1/drives/d_x/recovery_keys", json!({})),
+        (
+            "POST",
+            "/v1/drives/d_x/recovery_keys",
+            json!({"recovery_pubkey": other}),
+        ),
+        (
+            "DELETE",
+            "/v1/drives/d_x/recovery_keys/rk_passkey",
+            json!({}),
+        ),
+    ];
+    for (method, path, body) in routes {
+        let table = vec![key_row("rk_passkey", &key(2), "passkey")];
+        let (svc, seen) = scripted(answers(PENDING, true, Some(&key(1)), table));
+        let r = ready(svc.handle(call(method, path, &body.to_string()), T));
+        let answer = body_of(&r);
+        assert_eq!(r.status, 403, "{method} {path}: {answer}");
+        assert_eq!(answer["error"], "lockdown_pending", "{method} {path}");
+        assert!(writes(&seen).is_empty(), "{method} {path}");
+    }
+}
+
+#[test]
+fn a_rotation_macs_the_drives_further_recovery_keys_again() {
+    let next = MasterKey::new(1, [8; 32]);
+    let held = [next.clone(), master()];
+    let mut planted = key_row("rk_planted", &key(6), "x");
+    planted.retain(|(c, _)| *c != "mac");
+    planted.push(("mac", json!(format!("g0:{}", "00".repeat(32)))));
+    let table = vec![key_row("rk_passkey", &key(2), "passkey"), planted];
+    let (svc, _, sent) = scripted_sent(vec![("from recovery_keys", table)]);
+    let done = ready(rowsig::remac_token_rows(&svc.db, &held, &next, false));
+    let done = done.expect("MAC'd again");
+    assert_eq!(done.recovery_keys, 1, "{done:?}");
+    assert_eq!(done.left, 1, "the planted one stays as it was: {done:?}");
+    let sent = sent.lock().unwrap().clone();
+    let update = sent
+        .iter()
+        .find(|s| {
+            let sql = s["sql"].as_str().unwrap_or("");
+            sql.starts_with("update recovery_keys set mac")
+        })
+        .cloned()
+        .expect("the key is MAC'd by the new generation");
+    let mac = update["args"][0]["value"].as_str().unwrap_or("");
+    let msg = rowsig::recovery_key_msg("rk_passkey", "d_x", &public(&key(2)), "passkey");
+    assert!(mac.starts_with("g1:"), "{update}");
+    assert!(rowsig::mac_ok(&[next], &msg, Some(mac)), "{update}");
+}

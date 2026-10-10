@@ -4,19 +4,19 @@
 use super::*;
 use crate::tests::{ready, scripted, scripted_sent, Row};
 
-const T: i64 = 1_791_255_600;
-const TOKEN: &str = "dt_f_p.0.pending-token";
-const PENDING: &str = "recovery-pending";
+pub(crate) const T: i64 = 1_791_255_600;
+pub(crate) const TOKEN: &str = "dt_f_p.0.pending-token";
+pub(crate) const PENDING: &str = "recovery-pending";
 
 /// Drive `d_x`, paid for a month, its recovery-key lockdown pending for another day when
 /// `pending`, with family `f_p` of `member` at its first token [`TOKEN`] (MAC'd as the server
 /// does), a block and its bucket.
-fn rows(member: &str, pending: bool) -> Vec<(&'static str, Vec<Row>)> {
+pub(crate) fn rows(member: &str, pending: bool) -> Vec<(&'static str, Vec<Row>)> {
     rows_of(member, pending, "active")
 }
 
 /// [`rows`] with the drive's `status` (`read_only`: unpaid past its grace).
-fn rows_of(member: &str, pending: bool, status: &str) -> Vec<(&'static str, Vec<Row>)> {
+pub(crate) fn rows_of(member: &str, pending: bool, status: &str) -> Vec<(&'static str, Vec<Row>)> {
     let master = MasterKey::new(0, [7; 32]);
     let f = FamilyRow {
         family: "f_p".into(),
@@ -80,7 +80,7 @@ fn rows_of(member: &str, pending: bool, status: &str) -> Vec<(&'static str, Vec<
 }
 
 /// A call with the family's token.
-fn call(method: &str, path: &str, body: &str) -> Request {
+pub(crate) fn call(method: &str, path: &str, body: &str) -> Request {
     Request {
         method: method.into(),
         path: path.into(),
@@ -91,12 +91,12 @@ fn call(method: &str, path: &str, body: &str) -> Request {
     }
 }
 
-fn body_of(r: &Response) -> J {
+pub(crate) fn body_of(r: &Response) -> J {
     serde_json::from_slice(&r.body).unwrap_or_default()
 }
 
 /// The statements that changed something.
-fn writes(seen: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
+pub(crate) fn writes(seen: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
     let seen = seen.lock().unwrap();
     let changes = |s: &&String| {
         let s = s.trim_start().to_ascii_lowercase();

@@ -1442,4 +1442,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "tests/pending_tests.rs"]
-mod pending_tests;
+pub(crate) mod pending_tests;

@@ -922,6 +922,17 @@ pub fn recovery_msg(drive: &str, recovery_pubkey: Option<&str>) -> Vec<u8> {
         .bytes()
 }
 
+/// What a `recovery_keys` row's MAC covers (D51, several keys per drive): the key's id, its drive,
+/// the key and its label - a writer can neither move a key to another drive nor relabel one.
+pub fn recovery_key_msg(id: &str, drive: &str, pubkey: &str, label: &str) -> Vec<u8> {
+    Msg::new("recovery_keys")
+        .text(id)
+        .text(drive)
+        .text(pubkey)
+        .text(label)
+        .bytes()
+}
+
 /// The key a master MACs the token server's rows with (never the master itself).
 fn mac_key(master: &MasterKey) -> [u8; 32] {
     blake3::derive_key("azlin token row mac v1", &master.key)

@@ -182,6 +182,16 @@ create table if not exists drive_tokens (      -- refresh-token families (§4.9)
   mac text);                                               -- AZLINSEC17 F25: a token master's MAC of the row
 create table if not exists recovery_nonces (   -- AZLINSEC17 F14: a recovery lockdown's nonce counts once; no time (D37)
   drive text not null, nonce_hash text not null, primary key (drive, nonce_hash));
+create table if not exists recovery_keys (     -- §18.7, D51: a drive's recovery keys (the kit, a passkey, ...); any one locks it down
+  id text primary key,                                     -- rk_<random>; a key from before, in drives.recovery_pubkey, is listed as rk_legacy
+  drive text not null references drives(id),
+  pubkey text not null,                                    -- Ed25519, standard base64 with padding (the lookup compares it so)
+  label text not null default '',                          -- the owner's name for it, up to 64 characters
+  created_at integer not null,                             -- a day start (D37)
+  mac text);                                               -- a token master's MAC of (id, drive, pubkey, label): rowsig::recovery_key_msg
+create index if not exists recovery_keys_drive on recovery_keys(drive);
+create index if not exists recovery_keys_pubkey on recovery_keys(pubkey);   -- POST /v1/recovery/lookup
+create index if not exists drives_recovery_pubkey on drives(recovery_pubkey);
 create table if not exists drive_members (
   drive text not null references drives(id), member text not null, role text not null default 'member',
   added_at integer not null, removed_at integer, primary key (drive, member));
