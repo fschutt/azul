@@ -115,7 +115,7 @@ impl Supervisor {
         cmd.args(&self.args)
             .env_clear()
             .env("PATH", "/")
-            .env("HOME", "/run/azlin")
+            .env("HOME", super::S3D_HOME)
             .env("AZLIN_LOG", "info")
             .stdin(Stdio::null())
             .stdout(Stdio::inherit())

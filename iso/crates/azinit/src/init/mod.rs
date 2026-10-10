@@ -30,6 +30,56 @@ use crate::{initlog, initwarn};
 
 pub const RUN_DIR: &str = "/run/azlin";
 pub const NODE_TOML: &str = "/run/azlin/node.toml";
+/// s3d's HOME: its own directory, since `/run/azlin` itself is root's.
+pub const S3D_HOME: &str = "/run/azlin/home";
+
+/// The directories under `/run/azlin` that s3d writes, each its own (uid 1000, 0700); `/run/azlin`
+/// itself stays root's (0755), so s3d cannot replace node.toml, the ESP mount points or the log
+/// ring with a symlink, and init reads what s3d leaves only through `util::safe_fs` (I4).
+pub const S3D_DIRS: [&str; 4] = [
+    crate::s3d::upgrade::NEXT_DIR,
+    crate::s3d::disks::REQUEST_DIR,
+    crate::s3d::admin::CONFIG_DIR,
+    S3D_HOME,
+];
+
+/// `path` as a directory owned by `uid` with `mode`; an existing one is checked to be a directory
+/// (not a symlink) first.
+pub fn make_dir(path: &str, uid: u32, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path)?;
+    if !std::fs::symlink_metadata(path)?.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{path}: not a directory"),
+        ));
+    }
+    sys::chown(path, uid, uid)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+fn prepare_run_dirs() {
+    if let Err(e) = make_dir(RUN_DIR, 0, 0o755) {
+        initwarn!("{RUN_DIR}: {e}");
+    }
+    for d in S3D_DIRS {
+        if let Err(e) = make_dir(d, supervisor::S3D_UID, 0o700) {
+            initwarn!("{d}: {e}");
+        }
+    }
+}
+
+/// `/run/azlin/node.toml` for s3d: written atomically (0600, root's directory), then s3d's, 0400.
+fn install_node_toml(text: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    crate::util::safe_fs::write_atomic_mode(
+        std::path::Path::new(NODE_TOML),
+        text.as_bytes(),
+        0o600,
+    )?;
+    sys::chown(NODE_TOML, supervisor::S3D_UID, supervisor::S3D_UID)?;
+    std::fs::set_permissions(NODE_TOML, std::fs::Permissions::from_mode(0o400))
+}
 
 fn early_mounts() {
     let _ = std::fs::create_dir_all("/proc");
@@ -93,6 +143,9 @@ fn sysctls() {
         // console gets emerg..warning (init logs at warning), the ring keeps everything
         ("kernel.printk", "5 4 1 7"),
         ("fs.file-max", "1048576"),
+        // root never follows a symlink or a hard link s3d planted in its own directories (I4)
+        ("fs.protected_symlinks", "1"),
+        ("fs.protected_hardlinks", "1"),
     ] {
         if let Err(e) = sys::sysctl(k, v) {
             initwarn!("sysctl {k}: {e}");
@@ -142,7 +195,7 @@ pub fn main(_args: &[String]) {
     );
     let _ = sys::set_hostname("azlin");
     sysctls();
-    let _ = std::fs::create_dir_all(RUN_DIR);
+    prepare_run_dirs();
 
     let (tx, rx) = mpsc::channel::<Request>();
     power::install_signals(tx.clone());
@@ -178,31 +231,14 @@ pub fn main(_args: &[String]) {
     if data_dirs.is_empty() {
         initwarn!("no azlin-data* filesystem found; s3d will run without disks");
     }
-    let _ = std::fs::create_dir_all(crate::s3d::disks::REQUEST_DIR);
-    let _ = sys::chown(
-        crate::s3d::disks::REQUEST_DIR,
-        supervisor::S3D_UID,
-        supervisor::S3D_UID,
-    );
-    // s3d's node.toml changes (the admin token, the token-master anchors, §4.8)
-    let _ = std::fs::create_dir_all(crate::s3d::admin::CONFIG_DIR);
-    let _ = sys::chown(
-        crate::s3d::admin::CONFIG_DIR,
-        supervisor::S3D_UID,
-        supervisor::S3D_UID,
-    );
     let stop_wd = Arc::new(AtomicBool::new(false));
     let wd = watchdog::start(stop_wd.clone());
 
     let mut sup = None;
     if node.is_some() {
-        let _ = std::fs::write(NODE_TOML, &text);
-        let _ = sys::chown(NODE_TOML, supervisor::S3D_UID, supervisor::S3D_UID);
-        let _ = std::fs::set_permissions(
-            NODE_TOML,
-            std::os::unix::fs::PermissionsExt::from_mode(0o400),
-        );
-        let _ = sys::chown(RUN_DIR, supervisor::S3D_UID, supervisor::S3D_UID);
+        if let Err(e) = install_node_toml(&text) {
+            initwarn!("{NODE_TOML}: {e}: s3d cannot read its configuration");
+        }
         let mut s = supervisor::Supervisor::new(NODE_TOML, &data_dirs);
         s.start();
         sup = Some(s);

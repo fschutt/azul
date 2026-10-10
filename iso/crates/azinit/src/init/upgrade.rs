@@ -13,16 +13,17 @@ use std::time::Duration;
 
 use super::config::ESP_MOUNT;
 use super::sys;
+use crate::s3d::upgrade::{cmdline_value, NEXT_DIR};
+use crate::util::safe_fs;
 use crate::{initlog, initwarn};
 
-pub const NEXT_DIR: &str = "/run/azlin/next";
 const KEXEC_FILE_NO_INITRAMFS: libc::c_ulong = 0x4;
-
-pub fn cmdline_value(key: &str) -> Option<String> {
-    let text = std::fs::read_to_string("/proc/cmdline").ok()?;
-    text.split_whitespace()
-        .find_map(|kv| kv.strip_prefix(&format!("{key}=")).map(String::from))
-}
+/// The largest kernel init stages (the images are under 16 MiB, kernel/README).
+const KERNEL_CAP: u64 = 64 << 20;
+/// `ready` and `version` hold a version string.
+const SMALL_CAP: u64 = 256;
+/// The health answer init reads from s3d's admin port.
+const HEALTH_CAP: u64 = 4096;
 
 fn current_slot() -> String {
     cmdline_value("azlin.slot").unwrap_or_else(|| "a".into())
@@ -47,33 +48,37 @@ pub(crate) fn remount(rw: bool) -> std::io::Result<()> {
     sys::mount("", ESP_MOUNT, "", flags, "")
 }
 
-/// A handed-over release is waiting in `/run/azlin/next/ready`.
+/// A handed-over release is waiting in `/run/azlin/next/ready` (s3d's directory: read through
+/// `safe_fs`; anything but a small regular file there is refused and answered as a failure).
 pub fn pending_handoff() -> Option<String> {
-    std::fs::read_to_string(Path::new(NEXT_DIR).join("ready"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("new");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    let ready = Path::new(NEXT_DIR).join("ready");
+    match safe_fs::read_regular_string(&ready, SMALL_CAP) {
+        Ok(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            initwarn!("upgrade: {}: {e}; refused", ready.display());
+            record_failure(&format!("{}: {e}", ready.display()));
+            None
+        }
+    }
 }
 
 /// Copies the kernel into the other slot, records the pending promotion and loads it for kexec.
 pub fn stage_and_load(version: &str) -> Result<(), String> {
     let kernel = Path::new(NEXT_DIR).join("kernel");
-    let bytes = std::fs::read(&kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    // read once, bounded: what is verified, staged and loaded are these bytes, whatever s3d does
+    // to its file afterwards
+    let bytes = safe_fs::read_regular(&kernel, KERNEL_CAP)
+        .map_err(|e| format!("{}: {e}", kernel.display()))?;
     let cur = current_slot();
     let next = other_slot(&cur);
     if let Some(esp) = esp() {
         remount(true).map_err(|e| format!("remount rw: {e}"))?;
         let slot_dir = esp.join(format!("slot-{next}"));
         let r = std::fs::create_dir_all(&slot_dir)
-            .and_then(|_| write_atomic(&slot_dir.join("kernel"), &bytes))
+            .and_then(|_| safe_fs::write_atomic(&slot_dir.join("kernel"), &bytes))
             .and_then(|_| {
-                write_atomic(
+                safe_fs::write_atomic(
                     &esp.join("pending"),
                     format!("{next}\n{version}\n").as_bytes(),
                 )
@@ -96,7 +101,11 @@ pub fn stage_and_load(version: &str) -> Result<(), String> {
         .to_string()
         + &format!(" azlin.slot={next}");
     let c = std::ffi::CString::new(cmdline.clone()).map_err(|e| e.to_string())?;
-    let f = std::fs::File::open(&kernel).map_err(|e| e.to_string())?;
+    // kexec_file_load reads a file: the bytes above, in a file of root's
+    let staged = Path::new(super::RUN_DIR).join("kexec-kernel");
+    safe_fs::write_atomic_mode(&staged, &bytes, 0o600)
+        .map_err(|e| format!("{}: {e}", staged.display()))?;
+    let f = safe_fs::open_regular(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
     use std::os::unix::io::AsRawFd;
     let rc = unsafe {
         libc::syscall(
@@ -125,9 +134,19 @@ const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
 #[cfg(not(target_arch = "aarch64"))]
 const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
 
+/// Tells s3d the hand-over failed (`next/failed`, written without following anything s3d planted)
+/// and takes `ready` away, so the loop does not try again until s3d hands over anew.
 pub fn record_failure(why: &str) {
-    let _ = std::fs::write(Path::new(NEXT_DIR).join("failed"), why);
-    let _ = std::fs::remove_file(Path::new(NEXT_DIR).join("ready"));
+    let failed = Path::new(NEXT_DIR).join("failed");
+    if let Err(e) = safe_fs::create_new(&failed, why.as_bytes()) {
+        initwarn!("upgrade: {}: {e}", failed.display());
+    }
+    let ready = Path::new(NEXT_DIR).join("ready");
+    match std::fs::remove_file(&ready) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => initwarn!("upgrade: {}: {e}", ready.display()),
+    }
 }
 
 fn health_ok(admin_port: u16) -> bool {
@@ -148,9 +167,9 @@ fn health_ok(admin_port: u16) -> bool {
         return false;
     }
     let mut buf = Vec::new();
-    let _ = s.read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 200")
-        || String::from_utf8_lossy(&buf).starts_with("HTTP/1.0 200")
+    // a short or cut answer is judged by what arrived (a timeout after the status line is fine)
+    let _ = (&mut s).take(HEALTH_CAP).read_to_end(&mut buf);
+    buf.starts_with(b"HTTP/1.1 200") || buf.starts_with(b"HTTP/1.0 200")
 }
 
 /// After boot: promote the slot we booted from once it has served healthily for the soak time, or
@@ -222,8 +241,8 @@ fn promote(esp: &Path, slot: &str) -> Result<(), String> {
         .join("\n")
         + "\n";
     remount(true).map_err(|e| format!("remount rw: {e}"))?;
-    let r =
-        write_atomic(&conf, new.as_bytes()).and_then(|_| std::fs::remove_file(esp.join("pending")));
+    let r = safe_fs::write_atomic(&conf, new.as_bytes())
+        .and_then(|_| std::fs::remove_file(esp.join("pending")));
     sys::sync();
     let _ = remount(false);
     r.map_err(|e| e.to_string())

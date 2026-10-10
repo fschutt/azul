@@ -60,6 +60,7 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
     if !pending {
         return;
     }
+    sweep_non_regular(dir);
     let refuse = match source {
         Some(Source::Esp) => None,
         Some(Source::FwCfg) => Some("node.toml comes from QEMU's fw_cfg: change it on the host"),
@@ -95,11 +96,18 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
     targets.push(std::path::PathBuf::from(super::NODE_TOML));
     let n = crate::s3d::admin::answer_requests(dir, &targets, None);
     let uid = super::supervisor::S3D_UID;
-    let _ = super::sys::chown(super::NODE_TOML, uid, uid);
-    let _ = std::fs::set_permissions(
-        super::NODE_TOML,
-        std::os::unix::fs::PermissionsExt::from_mode(0o400),
-    );
+    // /run/azlin is root's (I4): node.toml there is the file answer_requests just wrote
+    if let Err(e) = super::sys::chown(super::NODE_TOML, uid, uid).and_then(|()| {
+        std::fs::set_permissions(
+            super::NODE_TOML,
+            std::os::unix::fs::PermissionsExt::from_mode(0o400),
+        )
+    }) {
+        crate::initwarn!(
+            "{}: {e}: s3d may not read the changed node.toml",
+            super::NODE_TOML
+        );
+    }
     super::sys::sync();
     for at in side {
         let _ = super::sys::umount(&at);
@@ -109,6 +117,34 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
         "node.toml: {n} change(s) from s3d, {} file(s)",
         targets.len()
     );
+}
+
+/// Removes every entry of s3d's `dir` that is not a regular file (a symlink, a FIFO, a device, a
+/// directory) before init reads or answers anything there (I4). s3d could still swap an entry
+/// after this sweep: `answer_requests` itself must read and write through `util::safe_fs` (the
+/// review's O1).
+fn sweep_non_regular(dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let path = e.path();
+        let regular = std::fs::symlink_metadata(&path)
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false);
+        if regular {
+            continue;
+        }
+        let removed = if path.is_dir() && !path.is_symlink() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        match removed {
+            Ok(()) => crate::initwarn!("{}: not a regular file; removed", path.display()),
+            Err(err) => crate::initwarn!("{}: not a regular file: {err}", path.display()),
+        }
+    }
 }
 
 /// Hetzner Cloud: `user_data` from the metadata service (plain HTTP, link-local).
