@@ -57,7 +57,14 @@ pub fn find(id: &str) -> Option<Tier> {
 /// `GET /v1/tiers`: the ladder, the methods (`cash` only where the server takes cash by post,
 /// CONTRACT cash v1), the retention add-ons, the legal texts.
 pub fn ladder(cash: bool) -> Value {
-    let mut methods = vec!["sepa", "bank_transfer", "prepaid", "voucher", "app_store", "card"];
+    let mut methods = vec![
+        "sepa",
+        "bank_transfer",
+        "prepaid",
+        "voucher",
+        "app_store",
+        "card",
+    ];
     if cash {
         methods.push(crate::cash::METHOD);
     }
