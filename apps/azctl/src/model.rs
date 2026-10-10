@@ -116,6 +116,8 @@ pub enum Body {
     Vswitch(crate::netops::VswitchDoc),
     /// `dns stale`: the names each node serves from a stale answer.
     DnsStale(crate::netops::StaleDoc),
+    /// `alerts list`: the watcher's open alerts, mutes and history.
+    Alerts(crate::alerts::AlertsDoc),
     /// A command AzCtl shows as it came (a document of a command it has no page for).
     Other(Value),
 }
@@ -1909,6 +1911,7 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "firewall status" => Body::Firewall(read(v)?),
         "vswitch status" => Body::Vswitch(read(v)?),
         "dns stale" => Body::DnsStale(read(v)?),
+        "alerts list" => Body::Alerts(read(v)?),
         c if crate::finance::handles(c) => {
             Body::Finance(Box::new(crate::finance::read_body(c, v)?))
         }

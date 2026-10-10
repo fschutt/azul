@@ -22,6 +22,8 @@ pub enum Page {
     Keys,
     Customers,
     Releases,
+    /// The watcher's alerts: what it found and what to do, the mutes, a test alert.
+    Alerts,
     /// The local test environment: start and stop it, its processes and logs, its access keys,
     /// test drives, the apps on this computer pointed at it.
     Local,
@@ -33,7 +35,7 @@ pub enum Page {
 
 impl Page {
     /// Every page, in the sidebar's order.
-    pub const ALL: [Page; 13] = [
+    pub const ALL: [Page; 14] = [
         Page::Overview,
         Page::Connections,
         Page::Capacity,
@@ -44,6 +46,7 @@ impl Page {
         Page::Keys,
         Page::Customers,
         Page::Releases,
+        Page::Alerts,
         Page::Local,
         Page::Finance,
         Page::Settings,
@@ -63,6 +66,7 @@ impl Page {
             Page::Keys => "keys",
             Page::Customers => "customers",
             Page::Releases => "releases",
+            Page::Alerts => "alerts",
             Page::Local => "local",
             Page::Finance => "finance",
             Page::Settings => "settings",
@@ -83,6 +87,7 @@ impl Page {
             Page::Keys => "Keys & secrets",
             Page::Customers => "Customers",
             Page::Releases => "Releases",
+            Page::Alerts => "Alerts",
             Page::Local => "Local environment",
             Page::Finance => "Finance",
             Page::Settings => "Settings",
@@ -103,6 +108,7 @@ impl Page {
             Page::Keys => "vpn_key",
             Page::Customers => "support_agent",
             Page::Releases => "rocket_launch",
+            Page::Alerts => "notifications_active",
             Page::Local => "computer",
             Page::Finance => "account_balance",
             Page::Settings => "settings",
@@ -190,6 +196,7 @@ impl Page {
                 _ => vec![Fetch::new("reports", &["reports"])],
             },
             Page::Releases => vec![Fetch::new("rollout", &["rollout", "status"])],
+            Page::Alerts => vec![Fetch::new("alerts", &["alerts", "list"])],
             Page::Local => vec![
                 Fetch::new(QUICK_KEY, &QUICK),
                 keys_fetch(f),

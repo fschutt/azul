@@ -65,6 +65,7 @@
 //! copy button; never the value).
 
 pub mod actions;
+pub mod alerts;
 pub mod args;
 pub mod cover;
 pub mod finance;
@@ -117,7 +118,7 @@ use crate::{
 // ==== The app's facts ====
 
 /// The screens `--screen` opens: the pages' names.
-pub const SCREENS: [&str; 13] = [
+pub const SCREENS: [&str; 14] = [
     "overview",
     "connections",
     "capacity",
@@ -128,6 +129,7 @@ pub const SCREENS: [&str; 13] = [
     "keys",
     "customers",
     "releases",
+    "alerts",
     "local",
     "finance",
     "settings",
@@ -580,6 +582,20 @@ pub enum Act {
     PlanVswitch(bool),
     /// `dns forget <name> --node <node>`, planned: the confirm asks in the operator's words.
     PlanForget { name: String, node: String },
+    /// `alerts test`: the watcher sends a test alert on its next run (Alerts).
+    AlertTest,
+    /// `alerts mute <class> --for 2h` for the alert's node or block (Alerts).
+    AlertMute {
+        class: String,
+        node: Option<i64>,
+        block: Option<i64>,
+    },
+    /// `alerts unmute <class>` for the mute's node or block (Alerts).
+    AlertUnmute {
+        class: String,
+        node: Option<i64>,
+        block: Option<i64>,
+    },
 }
 
 /// The app and an act (a button's or a row's data).
@@ -1110,6 +1126,29 @@ fn submit(
         page: Page::Local,
         label: label.to_string(),
         long,
+        with_env: true,
+    };
+    let _ = start_job(app, s, info, spec);
+}
+
+/// A short command of `page` that needs no confirm (it deletes nothing): it runs at once, its
+/// outcome on its page, which is fetched again after it.
+fn submit_on(
+    app: &RefAny,
+    s: &mut AzCtl,
+    info: &mut CallbackInfo,
+    args: Vec<String>,
+    label: &str,
+    page: Page,
+) {
+    let spec = JobSpec {
+        purpose: Purpose::Submit {
+            label: label.to_string(),
+        },
+        args,
+        page,
+        label: label.to_string(),
+        long: false,
         with_env: true,
     };
     let _ = start_job(app, s, info, spec);
@@ -1717,6 +1756,23 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanForget { name, node } => {
             plan(app, s, info, netops::forget_request(&name, &node));
         }
+        Act::AlertTest => submit_on(app, s, info, alerts::test_args(), "alerts test", Page::Alerts),
+        Act::AlertMute { class, node, block } => submit_on(
+            app,
+            s,
+            info,
+            alerts::mute_args(&class, node, block),
+            "alerts mute",
+            Page::Alerts,
+        ),
+        Act::AlertUnmute { class, node, block } => submit_on(
+            app,
+            s,
+            info,
+            alerts::unmute_args(&class, node, block),
+            "alerts unmute",
+            Page::Alerts,
+        ),
         Act::PlanRollback => {
             let request = actions::rollback(
                 s.forms.get(Field::RollbackVersion),

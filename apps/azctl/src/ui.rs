@@ -571,8 +571,9 @@ pub fn progress_panel(job: &Job, app: &RefAny) -> Dom {
 
 // ==== The sidebar ====
 
-/// A row's count: the open pages on Overview, on Customers the overdue authority requests (an
-/// alert) or else the open reports; `true` = alert.
+/// A row's count: the open pages on Overview, the open alerts on Alerts (an alert when one is
+/// critical), on Customers the overdue authority requests (an alert) or else the open reports;
+/// `true` = alert.
 fn nav_badge(s: &AzCtl, page: Page) -> Option<(String, bool)> {
     // a stopped local environment is no error: the light says it
     let failed = page.fetches(&s.filters).iter().any(|f| {
@@ -589,6 +590,10 @@ fn nav_badge(s: &AzCtl, page: Page) -> Option<(String, bool)> {
             Some(Body::Status(st)) if !st.open_pages.is_empty() => {
                 Some((st.open_pages.len().to_string(), true))
             }
+            _ => None,
+        },
+        Page::Alerts => match s.doc("alerts").map(|d| &d.body) {
+            Some(Body::Alerts(d)) => crate::alerts::nav_count(d),
             _ => None,
         },
         Page::Customers => {

@@ -129,6 +129,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         Page::Keys => keys(s, app),
         Page::Customers => customers(s, app),
         Page::Releases => releases(s, app),
+        Page::Alerts => crate::alerts::view(s, app),
         Page::Local => local_page(s, app),
         Page::Finance => crate::finance::view(s, app),
         Page::Settings => settings(s, app),

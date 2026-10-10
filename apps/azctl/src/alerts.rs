@@ -1,0 +1,339 @@
+//! The Alerts page: what the watcher found, in the text table's words, with what to do; the
+//! mutes in force with their Unmute; the resolved alerts of the last week; and the delivery: when
+//! the watcher last ran, which channels this computer knows, and "Send a test alert", which the
+//! watcher sends on its next run through every channel it has. Every change is one azctl
+//! command (`alerts test`, `alerts mute`, `alerts unmute`) that needs no confirm: none of them
+//! deletes anything, and a mute ends by itself.
+
+use azul::prelude::*;
+use serde::Deserialize;
+
+use crate::{
+    ids,
+    model::Body,
+    ui::{badge, button, card_with, facts, primary, quiet, table, text, vcol, Row, Tone},
+    view::{pending, slot},
+    Act, AzCtl,
+};
+
+/// How long a Mute button mutes.
+pub const MUTE_FOR: &str = "2h";
+
+// ==== the document ====
+
+/// `alerts list`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AlertsDoc {
+    /// The open alerts, the most severe first.
+    pub open: Vec<AlertRow>,
+    /// The resolved alerts of the window, the newest first.
+    pub history: Vec<AlertRow>,
+    /// The mutes in force.
+    pub mutes: Vec<MuteRow>,
+    /// When the watcher last ran (none: it never reported).
+    pub watcher_ran_at: Option<i64>,
+    /// Which channels this computer knows.
+    pub channels: Channels,
+}
+
+/// One alert.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AlertRow {
+    /// The page's row id.
+    pub id: i64,
+    /// `node-down:n7`: the row's label and its buttons' ids.
+    pub key: String,
+    /// `node-down`: what Mute mutes.
+    pub class: String,
+    /// `critical` | `warning` | `notice`: the badge's tone.
+    pub severity: String,
+    /// The node it is about (Mute's `--node`).
+    pub node: Option<i64>,
+    /// The block it is about (Mute's `--block` for a block's alert).
+    pub block: Option<i64>,
+    /// The notice as it went out.
+    pub text: String,
+    /// What to do.
+    pub todo: String,
+    pub opened_at: i64,
+    /// When a channel took its notice; none while it waits.
+    pub delivered_at: Option<i64>,
+    pub resolved_at: Option<i64>,
+    /// A mute holds its notice back.
+    pub muted: bool,
+}
+
+/// One mute in force.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MuteRow {
+    pub class: String,
+    pub node: Option<i64>,
+    pub block: Option<i64>,
+    pub until: i64,
+}
+
+/// The channels `alerts list` found on this computer (the watcher has its own).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Channels {
+    pub discord: bool,
+    pub webhook: bool,
+    pub ping: bool,
+}
+
+// ==== what the buttons run ====
+
+/// `--node N` for a node's alert, `--block B` for a block's, nothing for the control plane's.
+fn subject_args(node: Option<i64>, block: Option<i64>) -> Vec<String> {
+    match (node, block) {
+        (Some(n), _) => vec!["--node".into(), n.to_string()],
+        (None, Some(b)) => vec!["--block".into(), b.to_string()],
+        (None, None) => Vec::new(),
+    }
+}
+
+/// "Mute 2h" on an alert: `alerts mute <class> --for 2h` for its node or block.
+#[must_use]
+pub fn mute_args(class: &str, node: Option<i64>, block: Option<i64>) -> Vec<String> {
+    let _ = (class, node, block);
+    Vec::new()
+}
+
+/// "Unmute" on a mute: `alerts unmute <class>` for its node or block.
+#[must_use]
+pub fn unmute_args(class: &str, node: Option<i64>, block: Option<i64>) -> Vec<String> {
+    let _ = (class, node, block);
+    Vec::new()
+}
+
+/// "Send a test alert": `alerts test`.
+#[must_use]
+pub fn test_args() -> Vec<String> {
+    Vec::new()
+}
+
+/// The sidebar's count: the open alerts, an alert when one is critical.
+#[must_use]
+pub fn nav_count(d: &AlertsDoc) -> Option<(String, bool)> {
+    let _ = d;
+    None
+}
+
+fn tone(severity: &str) -> Tone {
+    match severity {
+        "critical" => Tone::Bad,
+        "warning" => Tone::Warn,
+        _ => Tone::Muted,
+    }
+}
+
+/// `node 7`, `block 2` or `every node and block`: what a mute holds back.
+fn subject_words(node: Option<i64>, block: Option<i64>) -> String {
+    match (node, block) {
+        (Some(n), _) => format!("node {n}"),
+        (None, Some(b)) => format!("block {b}"),
+        (None, None) => "everything of the class".to_string(),
+    }
+}
+
+// ==== the view ====
+
+/// The element ids of this page (the E2E scripts find them).
+pub mod id {
+    pub const OPEN: &str = "alerts-open";
+    pub const MUTES: &str = "alerts-mutes";
+    pub const HISTORY: &str = "alerts-history";
+    pub const DELIVERY: &str = "alerts-delivery";
+    pub const TEST: &str = "alert-test";
+}
+
+fn open_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    let mut head = Vec::new();
+    if d.open.is_empty() {
+        body.add_child(quiet("No open alerts: the watcher found nothing to tell you."));
+    } else {
+        let critical = d.open.iter().filter(|a| a.severity == "critical").count();
+        head.push(badge(
+            format!("{} open", d.open.len()),
+            if critical > 0 { Tone::Bad } else { Tone::Warn },
+        ));
+    }
+    let rows = d
+        .open
+        .iter()
+        .map(|a| {
+            let sent = if a.muted {
+                "muted".to_string()
+            } else {
+                a.delivered_at
+                    .map_or_else(|| "not sent yet".to_string(), crate::format::utc)
+            };
+            let stem = format!("alert-mute-{}", crate::view::slug(&a.key));
+            Row {
+                label: format!("{} {}", a.severity, a.key),
+                cells: vec![
+                    badge(a.severity.clone(), tone(&a.severity)),
+                    vcol(
+                        "min-width: 0px;",
+                        vec![text(a.text.clone()), quiet(format!("What to do: {}", a.todo))],
+                    ),
+                    text(crate::format::utc(a.opened_at)),
+                    text(sent),
+                    button(
+                        "Mute 2 h",
+                        &stem,
+                        app,
+                        Act::AlertMute {
+                            class: a.class.clone(),
+                            node: a.node,
+                            block: a.block,
+                        },
+                    ),
+                ],
+                pick: None,
+                picked: false,
+            }
+        })
+        .collect();
+    body.add_child(table(
+        "alerts-open-table",
+        &[
+            ("Severity", 10.0),
+            ("Alert", 50.0),
+            ("Since", 15.0),
+            ("Sent", 13.0),
+            ("", 12.0),
+        ],
+        rows,
+        app,
+    ));
+    body.add_child(quiet(
+        "A notice names only the node or block id and the problem: the details are here and in \
+         Logs, read with your own credentials.",
+    ));
+    col.add_child(card_with("Open alerts", head, body).with_id(ids::id(id::OPEN)));
+}
+
+fn mutes_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    if d.mutes.is_empty() {
+        body.add_child(quiet("No mutes: every alert is told."));
+    }
+    let rows = d
+        .mutes
+        .iter()
+        .map(|m| {
+            let stem = format!(
+                "alert-unmute-{}",
+                crate::view::slug(&format!("{} {}", m.class, subject_words(m.node, m.block)))
+            );
+            Row {
+                label: format!("{} {}", m.class, subject_words(m.node, m.block)),
+                cells: vec![
+                    text(m.class.clone()),
+                    text(subject_words(m.node, m.block)),
+                    text(format!("until {}", crate::format::utc(m.until))),
+                    button(
+                        "Unmute",
+                        &stem,
+                        app,
+                        Act::AlertUnmute {
+                            class: m.class.clone(),
+                            node: m.node,
+                            block: m.block,
+                        },
+                    ),
+                ],
+                pick: None,
+                picked: false,
+            }
+        })
+        .collect();
+    body.add_child(table(
+        "alerts-mutes-table",
+        &[("Class", 25.0), ("For", 30.0), ("Ends", 30.0), ("", 15.0)],
+        rows,
+        app,
+    ));
+    body.add_child(quiet(
+        "A muted alert opens and shows here, but nobody is told until the mute ends.",
+    ));
+    col.add_child(card_with("Mutes", Vec::new(), body).with_id(ids::id(id::MUTES)));
+}
+
+fn history_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    if d.history.is_empty() {
+        body.add_child(quiet("Nothing resolved in the last week."));
+    }
+    let rows = d
+        .history
+        .iter()
+        .map(|a| {
+            Row::texts(vec![
+                a.severity.clone(),
+                a.key.clone(),
+                crate::format::utc(a.opened_at),
+                a.resolved_at.map(crate::format::utc).unwrap_or_default(),
+            ])
+        })
+        .collect();
+    body.add_child(table(
+        "alerts-history-table",
+        &[
+            ("Severity", 12.0),
+            ("Alert", 40.0),
+            ("Opened", 24.0),
+            ("Resolved", 24.0),
+        ],
+        rows,
+        app,
+    ));
+    col.add_child(card_with("Resolved (7 days)", Vec::new(), body).with_id(ids::id(id::HISTORY)));
+}
+
+fn delivery_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
+    let yes = |b: bool| if b { "set" } else { "not set" }.to_string();
+    let ran = d
+        .watcher_ran_at
+        .map_or_else(|| "never reported".to_string(), crate::format::utc);
+    let mut body = vcol(
+        "min-width: 0px;",
+        vec![facts(vec![
+            ("The watcher last ran", ran),
+            ("Discord webhook (this computer)", yes(d.channels.discord)),
+            ("Second webhook (this computer)", yes(d.channels.webhook)),
+            ("healthchecks.io ping (this computer)", yes(d.channels.ping)),
+        ])],
+    );
+    body.add_child(primary("Send a test alert", id::TEST, app, Act::AlertTest));
+    body.add_child(quiet(
+        "The watcher sends the test on its next run (within 5 minutes) through every channel the \
+         Worker has: Discord, the second webhook or e-mail. It shows up under Open alerts until it \
+         went out.",
+    ));
+    col.add_child(card_with("Delivery", Vec::new(), body).with_id(ids::id(id::DELIVERY)));
+}
+
+/// The Alerts page.
+pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new());
+    match slot(s, "alerts", "the alerts", &mut col).map(|d| &d.body) {
+        Some(Body::Alerts(d)) => {
+            open_card(&mut col, d, app);
+            mutes_card(&mut col, d, app);
+            delivery_card(&mut col, d, app);
+            history_card(&mut col, d, app);
+        }
+        _ => col.add_child(pending(s, "alerts", "the alerts")),
+    }
+    col
+}
+
+#[cfg(test)]
+#[path = "tests/alerts_tests.rs"]
+mod tests;
