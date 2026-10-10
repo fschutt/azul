@@ -91,6 +91,10 @@ fn the_rotation_gives_the_token_server_the_new_master_before_anything_trusts_it(
     let activate = at("transaction").expect("an activation step");
     assert!(push < activate, "the token server first: {:?}", plan.steps);
     assert!(at("root").is_some(), "the transition publishes the root");
+    // a token-server write that began before the activation carries the old generation: every row
+    // is signed once more after it, while the old generation still works
+    let again = at("sign every row again").expect("a second signing pass");
+    assert!(activate < again, "after the activation: {:?}", plan.steps);
     let dev = secrets::rotation_plan(&secrets::RotationFacts {
         env: "dev",
         dev: true,
