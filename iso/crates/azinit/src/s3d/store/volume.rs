@@ -37,8 +37,9 @@ fn open_file(path: &Path, write: bool) -> io::Result<File> {
     }
     #[cfg(unix)]
     {
+        use rustix::fs::OFlags;
         use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW);
+        o.custom_flags(crate::util::safe_fs::open_flags(OFlags::NOFOLLOW));
     }
     o.open(path)
 }
