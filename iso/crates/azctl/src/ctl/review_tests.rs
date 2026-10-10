@@ -512,3 +512,28 @@ fn every_certificate_row_set_is_written_in_one_transaction() {
         "independent statements leave some blocks on the old certificate"
     );
 }
+
+// ---- H5: issued vouchers are never lost before their one showing ------------------------------------
+
+#[test]
+fn vouchers_go_into_turso_together_and_their_pdf_is_made_before_and_written_after() {
+    let src: String = include_str!("voucher.rs")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let issue = &src[src.find("pub async fn issue(").unwrap()..];
+    assert!(
+        !issue.contains("execute_many(&stmts)"),
+        "the inserts are one transaction"
+    );
+    let render = issue.find("render_pdf(").expect("the PDF is rendered");
+    let insert = issue.find("transaction(&stmts)").expect("one transaction");
+    assert!(
+        render < insert,
+        "a PDF that cannot be made stops before any voucher exists"
+    );
+    assert!(
+        issue.contains("warnings.push"),
+        "a PDF that cannot be written is a warning beside the codes"
+    );
+}
