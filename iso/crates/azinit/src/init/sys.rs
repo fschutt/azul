@@ -9,7 +9,7 @@ use std::io;
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
 use rustix::mount::{MountFlags, UnmountFlags};
-use rustix::process::{Gid, Pid, Signal, Uid, WaitOptions};
+use rustix::process::{Gid, Pid, Signal, Uid, WaitOptions, WaitStatus};
 use rustix::system::RebootCommand;
 use rustix::termios::{InputModes, OptionalActions};
 use rustix::time::{ClockId, DynamicClockId, Timespec};
@@ -118,13 +118,12 @@ pub fn boottime_us() -> u64 {
         .saturating_add((ts.tv_nsec.max(0) as u64) / 1000)
 }
 
-/// Reaps every exited child without blocking; returns the (pid, status) pairs. The status is the
-/// raw wait status, as `waitpid(2)` writes it.
-pub fn reap() -> Vec<(i32, i32)> {
+/// Reaps every exited child without blocking; returns the (pid, status) pairs.
+pub fn reap() -> Vec<(i32, WaitStatus)> {
     let mut out = Vec::new();
     // Ok(None) means no child has exited yet; an error (ECHILD: no children) ends it too.
     while let Ok(Some((pid, status))) = rustix::process::waitpid(None, WaitOptions::NOHANG) {
-        out.push((pid.as_raw_nonzero().get(), status.as_raw()));
+        out.push((pid.as_raw_nonzero().get(), status));
     }
     out
 }
