@@ -195,6 +195,13 @@ async fn current_domain(ctl: &Ctl, domain: &str) -> anyhow::Result<Vec<(i64, Str
         .collect())
 }
 
+/// Every block's certificate for the extra domain `domain` (`tls_domain_certs`) at `now`.
+pub async fn domain_states(ctl: &Ctl, domain: &str) -> anyhow::Result<Vec<CertState>> {
+    let blocks = ctl.blocks().await?;
+    let rows = current_domain(ctl, domain).await?;
+    Ok(states(&blocks, &rows, now()))
+}
+
 /// `cert status`.
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusDoc {

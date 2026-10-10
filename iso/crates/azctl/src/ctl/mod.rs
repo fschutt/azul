@@ -484,6 +484,29 @@ pub enum DnsCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// The failover domain (D36, §7.12): `enable`, `disable`, `status`.
+    Failover {
+        #[command(subcommand)]
+        cmd: FailoverCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FailoverCmd {
+    /// The node records at Hetzner DNS, the failover certificate, then the signed node_config row:
+    /// every credential refresh names n<ID>.<failover domain> too.
+    Enable {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The node_config row emptied: refreshes stop naming the failover domain (records and
+    /// certificates stay).
+    Disable {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The zone, the token, the row, the records and every block's failover certificate.
+    Status,
 }
 
 #[derive(Subcommand, Debug)]
@@ -3092,6 +3115,37 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         })
                     })?;
                 }
+                DnsCmd::Failover { cmd } => match cmd {
+                    FailoverCmd::Status => {
+                        let st = failover::status(&cfg, &e, &ctl, true).await?;
+                        out::emit(&st, failover::status_text)?;
+                        return Ok(finding(!st.on || st.certs.iter().all(|c| !c.due)));
+                    }
+                    FailoverCmd::Enable { dry_run } => {
+                        live_guard_unless(dry_run, &e, yes)?;
+                        let a = failover::enable(&cfg, &e, &ctl, dry_run).await?;
+                        out::emit(&a, |a| {
+                            action_text(a, |a| {
+                                format!(
+                                    "the failover domain {} is on\n",
+                                    a.result["domain"].as_str().unwrap_or("?")
+                                )
+                            })
+                        })?;
+                    }
+                    FailoverCmd::Disable { dry_run } => {
+                        live_guard_unless(dry_run, &e, yes)?;
+                        let a = failover::disable(&cfg, &e, &ctl, dry_run).await?;
+                        out::emit(&a, |a| {
+                            action_text(a, |a| {
+                                format!(
+                                    "the failover domain {} is off\n",
+                                    a.result["domain"].as_str().unwrap_or("?")
+                                )
+                            })
+                        })?;
+                    }
+                },
             }
         }
         Cmd::Firewall {

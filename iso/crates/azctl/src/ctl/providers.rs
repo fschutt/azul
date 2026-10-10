@@ -1059,34 +1059,7 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
     // the failover domain at Hetzner DNS (§7.12): node records only, skipped until configured
     if let Some(fz) = failover_zone(&api.cfg, &api.env) {
         let fdomain = failover_domain(&api.cfg, &api.env);
-        let existing = api
-            .call(
-                Provider::HetznerDns,
-                "GET",
-                &format!("/records?zone_id={fz}"),
-                None,
-            )
-            .await?;
-        let existing: Vec<Value> = existing["records"].as_array().cloned().unwrap_or_default();
-        for ((name, typ), content) in &wanted_records {
-            let short = name.trim_end_matches(&format!(".{domain}")).to_string();
-            match existing
-                .iter()
-                .find(|r| r["name"] == short && r["type"] == *typ)
-            {
-                Some(r) if r["value"] != *content => {
-                    plan.updates
-                        .push(format!("failover {typ} {short}.{fdomain}"));
-                    api.call(Provider::HetznerDns, "PUT", &format!("/records/{}", r["id"].as_str().unwrap_or("")), Some(json!({"zone_id": fz, "type": typ, "name": short, "value": content, "ttl": 86400}))).await?;
-                }
-                Some(_) => {}
-                None => {
-                    plan.creates
-                        .push(format!("failover {typ} {short}.{fdomain}"));
-                    api.call(Provider::HetznerDns, "POST", "/records", Some(json!({"zone_id": fz, "type": typ, "name": short, "value": content, "ttl": 86400}))).await?;
-                }
-            }
-        }
+        sync_failover_records(api, &fz, &fdomain, &domain, &wanted_records, &mut plan).await?;
     } else {
         say!(
             "failover domain: not configured ({}/hetzner.failover_zone_id empty); skipped (§7.12)",
@@ -1094,6 +1067,82 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         );
     }
     Ok(plan)
+}
+
+/// The failover zone's records at Hetzner DNS (`GET /records?zone_id=`).
+async fn failover_existing(api: &Api, zone_id: &str) -> anyhow::Result<Vec<Value>> {
+    let existing = api
+        .call(
+            Provider::HetznerDns,
+            "GET",
+            &format!("/records?zone_id={zone_id}"),
+            None,
+        )
+        .await?;
+    Ok(existing["records"].as_array().cloned().unwrap_or_default())
+}
+
+/// A node record's name in the failover zone: `n1.<domain>` is `n1` there.
+fn failover_short(name: &str, domain: &str) -> String {
+    name.trim_end_matches(&format!(".{domain}")).to_string()
+}
+
+/// How many of `wanted` (node records in `domain`, [`node_records`]) the failover zone has with
+/// the same address (`dns failover status`).
+pub async fn failover_records_present(
+    api: &Api,
+    zone_id: &str,
+    domain: &str,
+    wanted: &BTreeMap<(String, String), String>,
+) -> anyhow::Result<usize> {
+    let existing = failover_existing(api, zone_id).await?;
+    Ok(wanted
+        .iter()
+        .filter(|((name, typ), content)| {
+            let short = failover_short(name, domain);
+            existing
+                .iter()
+                .any(|r| r["name"] == short && r["type"] == **typ && r["value"] == **content)
+        })
+        .count())
+}
+
+/// The node records on the failover domain at Hetzner DNS (§7.12): each of `wanted` (names in
+/// `domain`) as `n<ID>` in the zone `zone_id` of `fdomain`, TTL 1 day; changes go into `plan`.
+pub async fn sync_failover_records(
+    api: &Api,
+    zone_id: &str,
+    fdomain: &str,
+    domain: &str,
+    wanted: &BTreeMap<(String, String), String>,
+    plan: &mut LbPlan,
+) -> anyhow::Result<()> {
+    let existing = failover_existing(api, zone_id).await?;
+    for ((name, typ), content) in wanted {
+        let short = failover_short(name, domain);
+        let body =
+            json!({"zone_id": zone_id, "type": typ, "name": short, "value": content, "ttl": 86400});
+        match existing
+            .iter()
+            .find(|r| r["name"] == short && r["type"] == *typ)
+        {
+            Some(r) if r["value"] != *content => {
+                plan.updates
+                    .push(format!("failover {typ} {short}.{fdomain}"));
+                let path = format!("/records/{}", r["id"].as_str().unwrap_or(""));
+                api.call(Provider::HetznerDns, "PUT", &path, Some(body))
+                    .await?;
+            }
+            Some(_) => {}
+            None => {
+                plan.creates
+                    .push(format!("failover {typ} {short}.{fdomain}"));
+                api.call(Provider::HetznerDns, "POST", "/records", Some(body))
+                    .await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `azctl dns rdns`: PTR records for every node IP (Robot for dedicated servers; Cloud servers carry
