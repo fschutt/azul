@@ -812,20 +812,24 @@ pub fn node_records_with(
     domain: &str,
     ipv6: bool,
 ) -> BTreeMap<(String, String), String> {
-    let _ = ipv6;
-    let mut by_name: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut out = BTreeMap::new();
     for n in nodes {
+        let name = format!("{}.{domain}", n.name);
         if let Some(ip) = &n.ipv4 {
-            by_name.insert(format!("{}.{domain}", n.name), ("A".into(), ip.clone()));
+            out.insert((name.clone(), "A".to_string()), ip.clone());
         }
-        if let Some(ip6) = &n.ipv6 {
-            by_name.insert(format!("{}.{domain}", n.name), ("AAAA".into(), ip6.clone()));
+        if let Some(ip6) = n.ipv6.as_ref().filter(|_| ipv6) {
+            out.insert((name, "AAAA".to_string()), ip6.clone());
         }
     }
-    by_name
-        .into_iter()
-        .map(|(name, (typ, content))| ((name, typ), content))
-        .collect()
+    out
+}
+
+/// Whether `name` is a node's record name in `domain`: `n<digits>.<domain>`.
+fn is_node_name(name: &str, domain: &str) -> bool {
+    name.strip_suffix(&format!(".{domain}"))
+        .and_then(|label| label.strip_prefix('n'))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The node records in `existing` (Cloudflare's `dns_records`) that `wanted` no longer names:
@@ -835,13 +839,22 @@ pub fn stale_node_records(
     wanted: &BTreeMap<(String, String), String>,
     domain: &str,
 ) -> Vec<(String, String)> {
-    let _ = (existing, wanted, domain);
-    Vec::new()
+    existing
+        .iter()
+        .filter_map(|r| {
+            let name = r["name"].as_str()?;
+            let typ = r["type"].as_str()?;
+            let id = r["id"].as_str()?;
+            let ours = matches!(typ, "A" | "AAAA") && is_node_name(name, domain);
+            let wanted = wanted.contains_key(&(name.to_string(), typ.to_string()));
+            (ours && !wanted).then(|| (id.to_string(), format!("{typ} {name}")))
+        })
+        .collect()
 }
 
 /// `azctl lb sync`: Cloudflare matches Turso. One pool per block (origins = the block's nodes, health
-/// check `/health` every 60 s), one DNS-only load balancer `b<N>.s3.<zone>` per block (TTL 30), one A/AAAA
-/// record `n<ID>.s3.<zone>` per node (TTL 1 day), and the same node records on the failover domain at
+/// check `/health` every 60 s), one DNS-only load balancer `b<N>.s3.<zone>` per block (TTL 30), one A
+/// record `n<ID>.s3.<zone>` per node (TTL 1 day; no AAAA, [`NODES_LISTEN_ON_IPV6`]), and the same node records on the failover domain at
 /// Hetzner DNS when `failover_zone_id` is set. Decommissioned nodes and blocks are removed.
 pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> {
     let zone = secrets::provider(&api.cfg, &api.env, "cloudflare", "zone_id")
@@ -912,9 +925,9 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         .await?;
     let existing_lbs: Vec<Value> = lbs["result"].as_array().cloned().unwrap_or_default();
     let mut wanted_pools = Vec::new();
-    let mut wanted_records: BTreeMap<String, (String, String)> = BTreeMap::new(); // name -> (type, content)
+    // (name, type) -> address: an A record per node (no AAAA while nodes listen on IPv4 only)
+    let wanted_records = node_records(&nodes, &domain);
     for b in &blocks {
-        let bnodes: Vec<_> = nodes.iter().filter(|n| n.block_id == b.id).collect();
         let origins = pool_origins(b, &nodes, &domain);
         let pool_name = format!("azlin-{}-{}", api.env, b.name);
         wanted_pools.push(pool_name.clone());
@@ -952,16 +965,8 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
                 }
             }
         }
-        for n in &bnodes {
-            if let Some(ip) = &n.ipv4 {
-                wanted_records.insert(format!("{}.{domain}", n.name), ("A".into(), ip.clone()));
-            }
-            if let Some(ip6) = &n.ipv6 {
-                wanted_records.insert(format!("{}.{domain}", n.name), ("AAAA".into(), ip6.clone()));
-            }
-        }
     }
-    for (name, (typ, content)) in &wanted_records {
+    for ((name, typ), content) in &wanted_records {
         match existing_records
             .iter()
             .find(|r| r["name"] == *name && r["type"] == *typ)
@@ -977,30 +982,17 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
             }
         }
     }
-    // decommissioned: records and pools of nodes/blocks that no longer exist
-    for r in existing_records.iter().filter(|r| {
-        r["name"]
-            .as_str()
-            .map(|n| {
-                n.ends_with(&format!(".{domain}"))
-                    && n.starts_with('n')
-                    && !wanted_records.contains_key(n)
-            })
-            .unwrap_or(false)
-    }) {
-        let name = r["name"].as_str().unwrap_or("").to_string();
+    // decommissioned nodes' records, and AAAA records from before NODES_LISTEN_ON_IPV6
+    for (id, what) in stale_node_records(&existing_records, &wanted_records, &domain) {
         if confirm(
-            &format!("delete DNS record {name} (node no longer in Turso)?"),
+            &format!("delete DNS record {what} (no node in Turso wants it)?"),
             yes,
         )? {
-            plan.deletes.push(format!("record {name}"));
+            plan.deletes.push(format!("record {what}"));
             api.call(
                 Provider::Cloudflare,
                 "DELETE",
-                &format!(
-                    "/zones/{zone}/dns_records/{}",
-                    r["id"].as_str().unwrap_or("")
-                ),
+                &format!("/zones/{zone}/dns_records/{id}"),
                 None,
             )
             .await?;
@@ -1052,7 +1044,7 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
             )
             .await?;
         let existing: Vec<Value> = existing["records"].as_array().cloned().unwrap_or_default();
-        for (name, (typ, content)) in &wanted_records {
+        for ((name, typ), content) in &wanted_records {
             let short = name.trim_end_matches(&format!(".{domain}")).to_string();
             match existing
                 .iter()
