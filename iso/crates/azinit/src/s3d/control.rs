@@ -291,10 +291,11 @@ impl Control {
 
     /// What a poll found of this node's own row; a change is an `azlin::membership` event.
     pub fn note_registration(&self, found: bool) {
-        let was = self
+        let now_removed = !found;
+        let was_removed = self
             .removed
-            .swap(!found, std::sync::atomic::Ordering::Relaxed);
-        if was == found {
+            .swap(now_removed, std::sync::atomic::Ordering::Relaxed);
+        if was_removed == now_removed {
             return;
         }
         if found {
