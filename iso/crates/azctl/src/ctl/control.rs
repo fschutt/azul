@@ -54,6 +54,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("drives", "ban_until", "integer"),
     ("drives", "ban_mac", "text"),
     ("buckets", "ban_until", "integer"),
+    // RCONTROL17 RC7: the node reports when its Turso token ends; the watcher pages before
+    ("node_status", "token_until", "integer"),
 ];
 
 /// How long a rotation waits after the activation before it signs every row once more (AZLINSEC17

@@ -160,7 +160,8 @@ create table if not exists node_status (       -- the heartbeat, every 30 s
   node_id integer primary key, release text, role text, term integer,
   applied_index integer, missing_pieces integer, repair_bytes_left integer, repair_rate integer,
   repair_eta integer, last_scrub_at integer, disk_used integer, disk_total integer,
-  started_at integer, ready integer, reported_at integer, failed_disks text);
+  started_at integer, ready integer, reported_at integer, failed_disks text,
+  token_until integer);                 -- RCONTROL17 RC7: when the node's Turso token in use ends
 create table if not exists node_config (       -- changes that need no reboot (§7.7 rule 8), read on each poll
   key text primary key, value text not null,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)

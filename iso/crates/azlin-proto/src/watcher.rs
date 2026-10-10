@@ -13,7 +13,7 @@ use crate::args;
 use crate::control::rows::{row_block, row_node, row_status};
 use crate::control::{Block, Node, NodeStatus};
 use crate::hrana::{Client, HranaError, HttpPost, Row, Stmt};
-use crate::paging::{self, BlockHealth, NodeHealth, Page, HEARTBEAT_DOWN_SECS};
+use crate::paging::{self, BlockHealth, NodeHealth, Page, Severity, HEARTBEAT_DOWN_SECS};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Outcome {
@@ -132,8 +132,121 @@ pub struct ControlClocks {
 /// verifying), a node token within [`NODE_TOKEN_PAGE_SECS`] of its end, and any error of the
 /// token server in the last hour.
 pub fn control_pages(c: &ControlClocks, now: i64) -> Vec<Page> {
-    let _ = (c, now);
-    Vec::new()
+    let page = |key: String, block: &str, message: String| Page {
+        key,
+        block: block.to_string(),
+        severity: Severity::Page,
+        message,
+    };
+    let days = |secs: i64| secs.max(0) / 86_400;
+    let mut out = Vec::new();
+    for (block, not_after) in &c.certs {
+        let left = not_after.saturating_sub(now);
+        if left >= CERT_PAGE_SECS {
+            continue;
+        }
+        let message = if left <= 0 {
+            format!("Block {block}'s TLS certificate has expired: HTTPS clients refuse it (`azctl cert renew`)")
+        } else {
+            format!(
+                "Block {block}'s TLS certificate ends in {} day(s) (`azctl cert renew`)",
+                days(left)
+            )
+        };
+        out.push(page(format!("cert:{block}:expiring"), block, message));
+    }
+    let current = crate::creds::epoch_of(now);
+    let next = current.saturating_add(1);
+    let (_, current_end) = crate::creds::epoch_window(current);
+    for (block, epochs) in &c.sealed {
+        let missing = if !epochs.contains(&current) {
+            Some(current)
+        } else if !epochs.contains(&next) && current_end.saturating_sub(now) < EPOCH_PAGE_SECS {
+            Some(next)
+        } else {
+            None
+        };
+        if let Some(epoch) = missing {
+            let message = format!(
+                "Block {block} has no sealed block secret for epoch {epoch}: credentials of that epoch will not verify (the token server's upkeep seals them hourly; `azctl block secret-rotate {block}`)"
+            );
+            out.push(page(format!("secrets:{block}:ending"), block, message));
+        }
+    }
+    for (node, block, ends) in &c.node_tokens {
+        let left = ends.saturating_sub(now);
+        if left >= NODE_TOKEN_PAGE_SECS {
+            continue;
+        }
+        let message = format!(
+            "Node {node}'s Turso token ends in {} day(s): then it serves from its cache and refuses writes a day later (`azctl node token renew`)",
+            days(left)
+        );
+        out.push(page(format!("token:{node}:ending"), block, message));
+    }
+    if c.server_errors > 0 {
+        let message = format!(
+            "The token server recorded {} error(s) in the last hour (node_events of node 0)",
+            c.server_errors
+        );
+        out.push(page("token-server:errors".into(), "", message));
+    }
+    out
+}
+
+/// The rows of `sql`, none when the table or a column does not exist yet (an older database).
+async fn rows_or_none<H: HttpPost>(
+    db: &Client<H>,
+    sql: &str,
+    args: Vec<crate::hrana::Value>,
+) -> Result<crate::hrana::Rows, HranaError> {
+    match db.query(sql, args).await {
+        Ok(r) => Ok(r),
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => Ok(Default::default()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The control plane's clocks from the control tables (RCONTROL17 RC7).
+pub async fn control_clocks<H: HttpPost>(
+    db: &Client<H>,
+    now: i64,
+) -> Result<ControlClocks, HranaError> {
+    let mut c = ControlClocks::default();
+    let sql = "select b.name as block, t.not_after as not_after from tls_certs t join blocks b on b.id = t.block_id";
+    for r in rows_or_none(db, sql, vec![]).await?.iter() {
+        c.certs.push((r.str("block"), r.i64("not_after")));
+    }
+    let sql = "select b.name as block, s.epoch as epoch from blocks b left join block_secrets s on s.block_id = b.id and s.not_after > ? order by b.id";
+    for r in rows_or_none(db, sql, args![now]).await?.iter() {
+        let block = r.str("block");
+        let epoch = r
+            .opt_i64("epoch")
+            .map(|w| crate::creds::word_epoch(w as u32));
+        match c.sealed.iter_mut().find(|(b, _)| *b == block) {
+            Some((_, epochs)) => epochs.extend(epoch),
+            None => c.sealed.push((block, epoch.into_iter().collect())),
+        }
+    }
+    // the node's own report of its token (node_status.token_until), else the newest delivered
+    let sql = "select n.id as id, n.name as node, b.name as block, s.token_until as token_until, (select max(t.not_after) from node_tokens t where t.node_id = n.id) as delivered from nodes n join blocks b on b.id = n.block_id left join node_status s on s.node_id = n.id";
+    let found = match rows_or_none(db, sql, vec![]).await? {
+        r if r.cols.is_empty() => {
+            let older = "select n.id as id, n.name as node, b.name as block, (select max(t.not_after) from node_tokens t where t.node_id = n.id) as delivered from nodes n join blocks b on b.id = n.block_id";
+            rows_or_none(db, older, vec![]).await?
+        }
+        r => r,
+    };
+    for r in found.iter() {
+        if let Some(ends) = r.opt_i64("token_until").or_else(|| r.opt_i64("delivered")) {
+            c.node_tokens.push((r.str("node"), r.str("block"), ends));
+        }
+    }
+    let sql =
+        "select count(*) as n from node_events where node_id = 0 and level = 'error' and at > ?";
+    let errors = rows_or_none(db, sql, args![now - SERVER_ERRORS_SECS]).await?;
+    c.server_errors = errors.first().map(|r| r.i64("n")).unwrap_or(0);
+    Ok(c)
 }
 
 /// `status.json` for the status page: per block, can it serve and is it degraded; per node, up or down.
@@ -177,7 +290,9 @@ pub async fn run_once<H: HttpPost>(
 ) -> Result<Outcome, HranaError> {
     let down_secs = down_secs.unwrap_or(HEARTBEAT_DOWN_SECS);
     let health = health(db, now).await?;
-    let wanted: Vec<Page> = paging::pages_with(&health, down_secs);
+    let mut wanted: Vec<Page> = paging::pages_with(&health, down_secs);
+    // and the control plane's clocks (RCONTROL17 RC7)
+    wanted.extend(control_pages(&control_clocks(db, now).await?, now));
     let open_rows = db
         .query(
             "select id, block_id, kind, message from pages where resolved_at is null",
