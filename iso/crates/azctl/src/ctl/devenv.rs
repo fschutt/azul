@@ -494,9 +494,7 @@ pub async fn drive_create(
         return Ok(a);
     }
     say!("signing up a test drive at {}", d.token_url);
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()?;
+    let http = super::http::client(Duration::from_secs(30))?;
     let reply = http
         .post(format!("{}/v1/drives", d.token_url))
         .json(&json!({ "tier": tier, "name": name }))

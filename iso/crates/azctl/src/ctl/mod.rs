@@ -27,6 +27,7 @@ pub mod drives;
 pub mod finance;
 pub mod firewall;
 pub mod fleet;
+pub mod http;
 pub mod incident;
 pub mod inputs;
 pub mod keychain;
@@ -1681,6 +1682,15 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     };
     out::set_command(&command_path(&matches));
     let cli = Cli::from_arg_matches(&matches)?;
+    // the one HTTP client of this run: a TLS backend that cannot start is an error here, not a
+    // panic in a command later
+    if let Err(e) = http::init() {
+        if out::json() {
+            out::print_error(&e);
+            return Ok(1);
+        }
+        return Err(e);
+    }
     out::set_json(cli.json);
     if let Some(e) = &cli.env {
         out::set_env(e);

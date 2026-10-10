@@ -109,13 +109,13 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
 }
 
 async fn health_pass(state: &State) {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .expect("client");
+    let client = crate::ctl::http::shared();
     let mut healthy = HashSet::new();
     for (i, b) in state.backends.iter().enumerate() {
-        if let Ok(r) = client.get(format!("http://{b}/health")).send().await {
+        let probe = client
+            .get(format!("http://{b}/health"))
+            .timeout(Duration::from_secs(2));
+        if let Ok(r) = probe.send().await {
             if r.status().is_success() {
                 healthy.insert(i);
             }

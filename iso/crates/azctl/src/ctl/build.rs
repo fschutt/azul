@@ -144,9 +144,7 @@ fn sha256_file(p: &Path) -> anyhow::Result<String> {
 pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> {
     let dir = cache_dir();
     std::fs::create_dir_all(&dir)?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(1800))
-        .build()?;
+    let client = super::http::client(std::time::Duration::from_secs(1800))?;
     let wanted = |name: &str| {
         only.map(|o| o.split(',').any(|x| x.trim() == name))
             .unwrap_or(true)
@@ -287,7 +285,7 @@ pub async fn sync_cache_bucket(dir: &Path) -> anyhow::Result<()> {
         super::keychain::get("build/cache-secret-key").ok_or(std::env::VarError::NotPresent)
     })?;
     let s3 = azlin_proto::s3req::S3Client::with_static_keys(&endpoint, &bucket, &akid, &secret);
-    let http = reqwest::Client::new();
+    let http = super::http::client(std::time::Duration::from_secs(1800))?;
     for i in INPUTS {
         let p = dir.join(i.file);
         if !p.exists() {

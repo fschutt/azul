@@ -19,7 +19,7 @@ pub mod s3tests;
 pub mod sim;
 pub mod warp;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use azlin_proto::s3req::{S3Client, SignedRequest};
 use serde::Serialize;
@@ -151,12 +151,9 @@ pub fn header<'a>(h: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+/// The process's HTTP client ([`crate::ctl::http::shared`]).
 pub fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .pool_max_idle_per_host(16)
-        .build()
-        .expect("client")
+    super::http::shared()
 }
 
 /// What a suite runs against.

@@ -275,13 +275,11 @@ pub fn azinit_exe() -> anyhow::Result<PathBuf> {
 }
 
 pub async fn wait_http(url: &str, timeout: Duration) -> bool {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .expect("client");
+    let client = super::http::shared();
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        if let Ok(r) = client.get(url).send().await {
+        let probe = client.get(url).timeout(Duration::from_secs(2));
+        if let Ok(r) = probe.send().await {
             if r.status().is_success() {
                 return true;
             }
@@ -707,9 +705,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         );
     }
     // the load balancer must see every node healthy before anyone uses the endpoint
-    let lb_client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()?;
+    let lb_client = super::http::client(Duration::from_secs(2))?;
     let mut lb_healthy = false;
     for _ in 0..60 {
         if let Ok(r) = lb_client
@@ -1199,9 +1195,7 @@ pub fn status_doc(
 /// `dev status`: the environment's processes and what each node's admin endpoint says.
 pub async fn status() -> anyhow::Result<DevStatusDoc> {
     let dev = load_dev()?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()?;
+    let client = super::http::client(Duration::from_secs(3))?;
     let (mut nodes, services) = processes(&dev);
     for (nd, n) in dev.nodes.iter().zip(nodes.iter_mut()) {
         let status = client

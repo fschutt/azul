@@ -604,7 +604,7 @@ pub async fn wait_health_at(
     pin: Option<(String, SocketAddr)>,
     secs: u64,
 ) -> anyhow::Result<()> {
-    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10));
+    let mut builder = super::http::builder(std::time::Duration::from_secs(10));
     if let Some((host, addr)) = &pin {
         builder = builder.resolve(host, *addr);
     }
