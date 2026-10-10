@@ -303,12 +303,18 @@ pub enum Cmd {
     },
     /// Find a request id (`<node>-<seq>`) in the node's events and live ring.
     Trace { request_id: String },
-    /// The watcher, natively: evaluate the paging rules once (or every --interval seconds).
+    /// The watcher, natively: evaluate the alert rules once (or every --interval seconds) and send
+    /// the due notices through this machine's channels.
     Watch {
         #[arg(long)]
         dry_run: bool,
         #[arg(long)]
         interval: Option<u64>,
+    },
+    /// The watcher's alerts: the open ones with what to do, a test alert, mutes, the rule table.
+    Alerts {
+        #[command(subcommand)]
+        cmd: AlertsCmd,
     },
     /// The secrets repo (D26): age-encrypted YAML per environment, your identity in the keychain.
     Secrets {
@@ -426,6 +432,44 @@ pub enum Cmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum AlertsCmd {
+    /// The open alerts with what to do, the mutes, and the resolved ones of the last days.
+    List {
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+    },
+    /// A test alert: the watcher sends it on its next run through every channel it has.
+    Test {
+        /// Also send it now from this machine, through the channels it knows.
+        #[arg(long)]
+        direct: bool,
+    },
+    /// Mute a class: its pages open and show in AzCtl, nobody is told until the mute ends.
+    Mute {
+        class: String,
+        /// How long: 30m, 2h, 1d (at most 30 days).
+        #[arg(long = "for", value_name = "DURATION", default_value = "2h")]
+        duration: String,
+        /// Only this node's pages.
+        #[arg(long, conflicts_with = "block")]
+        node: Option<i64>,
+        /// Only this block's pages.
+        #[arg(long)]
+        block: Option<i64>,
+    },
+    /// Lift a mute; an open page of the class is told on the watcher's next run.
+    Unmute {
+        class: String,
+        #[arg(long, conflicts_with = "block")]
+        node: Option<i64>,
+        #[arg(long)]
+        block: Option<i64>,
+    },
+    /// Every alert class: its severity, when it opens, its notice and what to do.
+    Rules,
+}
+
+#[derive(Subcommand, Debug)]
 pub enum SecretsCmd {
     /// Your age identity (keychain + printed backup) and the repo layout; `--local` without a remote.
     Init {
@@ -446,7 +490,7 @@ pub enum SecretsCmd {
         value: String,
     },
     List,
-    /// Install the token server's secrets into the Worker (`push token-server --env live`).
+    /// Install a Worker's secrets from the secrets repo: `push token-server` or `push watcher`.
     Push {
         what: String,
         #[arg(long)]
@@ -3270,9 +3314,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&d, secrets::status_text)?;
                 }
                 SecretsCmd::Push { what, dry_run } => {
-                    anyhow::ensure!(what == "token-server", "only `push token-server` exists");
+                    let Some(target) = secrets::push_target(&what) else {
+                        let why = format!("`secrets push` knows token-server and watcher, not {what}");
+                        return Err(out::err(out::USAGE, why));
+                    };
                     live_guard_unless(dry_run, &e, yes)?;
-                    secrets::push_token_server(&cfg, &e, dry_run)?;
+                    secrets::push(&cfg, &e, target, dry_run)?;
                 }
                 SecretsCmd::Rotate {
                     name,
@@ -4601,6 +4648,41 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let ctl = ctl_for(&cfg, &e)?;
             let d = audit::audit(&ctl, days, action.as_deref()).await?;
             out::emit(&d, audit::audit_text)?;
+        }
+        Cmd::Alerts { cmd } => {
+            let e = env_of(&cfg, &env);
+            match cmd {
+                AlertsCmd::Rules => {
+                    let rows = alerts::rules();
+                    out::emit(&rows, |r| alerts::rules_text(r))?;
+                }
+                AlertsCmd::List { days } => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    let d = alerts::list(&ctl, &cfg, &e, days).await?;
+                    out::emit(&d, alerts::alerts_text)?;
+                }
+                AlertsCmd::Test { direct } => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    let http = testing::http_client();
+                    let a = alerts::test(&ctl, &cfg, &e, &http, direct).await?;
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
+                AlertsCmd::Mute {
+                    class,
+                    duration,
+                    node,
+                    block,
+                } => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    let a = alerts::mute(&ctl, &class, &duration, node, block).await?;
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
+                AlertsCmd::Unmute { class, node, block } => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    let a = alerts::unmute(&ctl, &class, node, block).await?;
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
+            }
         }
         Cmd::Trace { request_id } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;

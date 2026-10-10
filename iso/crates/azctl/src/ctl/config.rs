@@ -184,7 +184,9 @@ pub struct EnvConfig {
     /// Where the token server runs (for `ctl` calls and tests).
     #[serde(default)]
     pub token_server: Option<String>,
-    /// Discord webhook for pages and the daily report lives in the keychain (`<env>/discord-webhook`).
+    /// The healthchecks.io ping URL of configs written before it moved into the keychain
+    /// (`<env>/healthchecks-ping`); read last (`alerts::PING_SOURCES`). The alert webhooks live in
+    /// the keychain and the secrets repo only.
     #[serde(default)]
     pub healthchecks_ping: Option<String>,
     /// The nodes' admin port (9100 in production, §7.1).
@@ -496,16 +498,20 @@ pub async fn init_interactive(
             "Secrets repo (git URL or path, D60)",
             cfg.secrets.repo.as_deref(),
         )?);
-        let discord = prompt_secret("Discord webhook URL for pages (empty to skip)")?;
-        if !discord.is_empty() {
-            keychain::set(&secret_name(&env, "discord-webhook"), &discord)
-                .map_err(|m| anyhow::anyhow!(m))?;
+        // URLs that are capabilities: into the keychain, never the config file
+        for (question, name) in [
+            ("Discord webhook URL for alerts (empty to skip)", "discord-webhook"),
+            (
+                "Second alert channel, a plain JSON webhook URL (empty to skip)",
+                "alert-webhook",
+            ),
+            ("healthchecks.io ping URL (empty to skip)", "healthchecks-ping"),
+        ] {
+            let value = prompt_secret(question)?;
+            if !value.is_empty() {
+                keychain::set(&secret_name(&env, name), &value).map_err(|m| anyhow::anyhow!(m))?;
+            }
         }
-        let hc = prompt(
-            "healthchecks.io ping URL (empty to skip)",
-            e.healthchecks_ping.as_deref(),
-        )?;
-        e.healthchecks_ping = some(&hc);
     }
     cfg.envs.insert(env.clone(), e);
     cfg.env = env.clone();

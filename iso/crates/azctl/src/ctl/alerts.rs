@@ -5,10 +5,16 @@
 //! the file `azctl secrets push watcher` installs into the Worker). Every message is a notice of
 //! `azlin_proto::alerts`: the text table's words and ids, nothing else.
 
-use azlin_proto::alerts::{self, Class, Mute, Notice, PageRow, SecondMode};
+use azlin_proto::alerts::{self, Alert, Class, Mute, Notice, PageRow, SecondMode};
+use azlin_proto::args;
+use azlin_proto::hrana::{HranaError, Rows, Value as HValue};
+use azlin_proto::watcher;
 use serde::Serialize;
+use serde_json::json;
 
 use super::config::{secret_name, CtlConfig};
+use super::control::Ctl;
+use super::out::{self, Action};
 use super::{keychain, secrets};
 
 /// The secrets repo file of the watcher Worker's secrets (`<env>/watcher.yaml`).
@@ -212,18 +218,116 @@ pub fn alerts_doc(
     channels: ChannelsDoc,
     now: i64,
 ) -> AlertsDoc {
-    let _ = (pages, mutes, now);
+    let row = |p: &PageRow, class: Class| AlertRow {
+        id: p.id,
+        key: p.key.clone(),
+        class: class.id().to_string(),
+        severity: class.rule().severity.as_str().to_string(),
+        node: p.node,
+        block: p.block,
+        text: alerts::render(class, p.node, p.block, false),
+        todo: alerts::todo(class, p.node, p.block),
+        opened_at: p.opened_at,
+        delivered_at: p.delivered_at,
+        resolved_at: p.resolved_at,
+        muted: p.resolved_at.is_none()
+            && mutes.iter().any(|m| m.covers(class, p.node, p.block, now)),
+    };
+    let mut open: Vec<(alerts::Severity, AlertRow)> = Vec::new();
+    let mut history: Vec<AlertRow> = Vec::new();
+    for p in pages {
+        let Some(class) = p.class else { continue };
+        match p.resolved_at {
+            None => open.push((class.rule().severity, row(p, class))),
+            Some(_) => history.push(row(p, class)),
+        }
+    }
+    open.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.opened_at.cmp(&b.1.opened_at)));
+    history.sort_by(|a, b| b.resolved_at.cmp(&a.resolved_at));
+    history.truncate(HISTORY_ROWS);
     AlertsDoc {
+        open: open.into_iter().map(|(_, r)| r).collect(),
+        history,
+        mutes: mutes
+            .iter()
+            .filter(|m| m.until > now)
+            .map(|m| MuteRow {
+                class: m.class.id().to_string(),
+                node: m.node,
+                block: m.block,
+                until: m.until,
+            })
+            .collect(),
         watcher_ran_at,
         channels,
-        ..Default::default()
+    }
+}
+
+/// `node 7`, `block 2`, or nothing: what a mute is about.
+fn subject_text(node: Option<i64>, block: Option<i64>) -> String {
+    match (node, block) {
+        (Some(n), _) => format!(" (node {n})"),
+        (None, Some(b)) => format!(" (block {b})"),
+        (None, None) => String::new(),
     }
 }
 
 /// The text of `alerts list`.
 pub fn alerts_text(d: &AlertsDoc) -> String {
-    let _ = d;
-    String::new()
+    let at = azlin_proto::time::rfc3339;
+    let mut out = String::new();
+    if d.open.is_empty() {
+        out.push_str("No open alerts.\n");
+    } else {
+        out.push_str(&format!("Open alerts ({})\n", d.open.len()));
+    }
+    for r in &d.open {
+        let sent = match (r.delivered_at, r.muted) {
+            (_, true) => "muted".to_string(),
+            (Some(t), false) => format!("sent {}", at(t)),
+            (None, false) => "not sent yet".to_string(),
+        };
+        out.push_str(&format!(
+            "  {:<8} {:<28} since {}  {sent}\n    {}\n    What to do: {}\n",
+            r.severity,
+            r.key,
+            at(r.opened_at),
+            r.text,
+            r.todo
+        ));
+    }
+    if !d.mutes.is_empty() {
+        out.push_str("\nMutes\n");
+        for m in &d.mutes {
+            out.push_str(&format!(
+                "  {}{} muted until {}\n",
+                m.class,
+                subject_text(m.node, m.block),
+                at(m.until)
+            ));
+        }
+    }
+    out.push_str(&format!("\nResolved ({})\n", d.history.len()));
+    for r in &d.history {
+        out.push_str(&format!(
+            "  {:<28} {} .. {}\n",
+            r.key,
+            at(r.opened_at),
+            r.resolved_at.map(at).unwrap_or_default()
+        ));
+    }
+    let ran = d
+        .watcher_ran_at
+        .map(at)
+        .unwrap_or_else(|| "never (no service_status row)".to_string());
+    let yes = |b: bool| if b { "yes" } else { "no" };
+    out.push_str(&format!(
+        "\nThe watcher last ran: {ran}\nOn this machine: Discord {}, second webhook {}, healthchecks ping {}\n",
+        yes(d.channels.discord),
+        yes(d.channels.webhook),
+        yes(d.channels.ping)
+    ));
+    out
 }
 
 /// One class of the rule table (`azctl alerts rules`).
@@ -244,24 +348,203 @@ pub struct RuleRow {
 
 /// The rule table, every class in order.
 pub fn rules() -> Vec<RuleRow> {
-    Vec::new()
+    alerts::RULES
+        .iter()
+        .map(|r| RuleRow {
+            class: r.id.to_string(),
+            severity: r.severity.as_str().to_string(),
+            subject: match r.subject {
+                alerts::SubjectKind::Node => "node",
+                alerts::SubjectKind::Block => "block",
+                alerts::SubjectKind::None => "control plane",
+            }
+            .to_string(),
+            when: r.when.to_string(),
+            notice: r.title.to_string(),
+            todo: r.todo.to_string(),
+            dedup_secs: r.dedup_secs,
+            clear_secs: r.clear_secs,
+            event: r.event,
+        })
+        .collect()
 }
 
 pub fn rules_text(rows: &[RuleRow]) -> String {
-    let _ = rows;
-    String::new()
+    let mut out = String::new();
+    for r in rows {
+        out.push_str(&format!(
+            "{:<26} {:<8} {}\n    when: {}\n    notice: {}\n",
+            r.class, r.severity, r.subject, r.when, r.notice
+        ));
+    }
+    out
 }
 
 /// When a mute of `duration` (`2h`, `30m`, `1d`) set at `now` ends; at most [`MAX_MUTE_SECS`].
 pub fn mute_until(duration: &str, now: i64) -> Result<i64, String> {
-    let _ = (duration, now);
-    Err(String::new())
+    let d = duration.trim();
+    // a few digits and a unit: longer input would only overflow the parser's multiplication
+    let secs = (d.len() <= 6)
+        .then(|| azlin_proto::time::parse_duration_secs(d))
+        .flatten()
+        .ok_or_else(|| format!("`{d}` is no duration (2h, 30m, 1d)"))?;
+    if secs <= 0 {
+        return Err("a mute needs a duration; `azctl alerts unmute` lifts one".to_string());
+    }
+    if secs > MAX_MUTE_SECS {
+        return Err(format!(
+            "a mute lasts at most {} days",
+            MAX_MUTE_SECS / 86_400
+        ));
+    }
+    Ok(now.saturating_add(secs))
 }
 
 /// The class named `id`, or why not (with the classes there are).
 pub fn parse_class(id: &str) -> Result<Class, String> {
-    let _ = id;
-    Err(String::new())
+    match Class::from_id(id) {
+        Some(c) if !matches!(c, Class::More | Class::DailyReport) => Ok(c),
+        _ => {
+            let known: Vec<&str> = Class::ALL
+                .iter()
+                .filter(|c| !matches!(c, Class::More | Class::DailyReport))
+                .map(|c| c.id())
+                .collect();
+            Err(format!(
+                "no alert class `{}`; the classes: {}",
+                id.trim(),
+                known.join(", ")
+            ))
+        }
+    }
+}
+
+// ---- the commands, against Turso ----------------------------------------------------------------
+
+/// The rows of `sql`; none while the table does not exist yet (`azctl schema apply` makes it).
+async fn rows_or_none(ctl: &Ctl, sql: &str, args: Vec<HValue>) -> anyhow::Result<Rows> {
+    match ctl.client.query(sql, args).await {
+        Ok(r) => Ok(r),
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => Ok(Rows::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// A Turso error, with the way out when the alert tables or columns are missing.
+fn schema_hint(e: HranaError) -> anyhow::Error {
+    match e {
+        HranaError::Stmt(msg, _) if msg.contains("no such") || msg.contains("no column") => {
+            out::err(
+                out::NOT_CONFIGURED,
+                format!("{msg}: the alert tables are missing (`azctl schema apply`)"),
+            )
+        }
+        e => e.into(),
+    }
+}
+
+/// `azctl alerts list [--days N]`.
+pub async fn list(ctl: &Ctl, cfg: &CtlConfig, env: &str, days: u32) -> anyhow::Result<AlertsDoc> {
+    let now = azinit::util::now();
+    let since = now - i64::from(days.max(1)) * 86_400;
+    let sql = "select * from pages where resolved_at is null or resolved_at > ? order by sent_at";
+    let pages = watcher::page_rows(&ctl.client.query(sql, args![since]).await?);
+    let sql = "select class, node_id, block_id, until from alert_mutes where until > ?";
+    let mutes = watcher::mutes_from(&rows_or_none(ctl, sql, args![now]).await?);
+    let sql = "select reported_at from service_status where service = ?";
+    let ran = rows_or_none(ctl, sql, args![watcher::SERVICE_WATCHER])
+        .await?
+        .first()
+        .and_then(|r| r.opt_i64("reported_at"));
+    let ch = Channels::for_env(cfg, env);
+    let channels = ChannelsDoc {
+        discord: ch.discord.is_some(),
+        webhook: ch.webhook.is_some(),
+        ping: ch.ping.is_some(),
+    };
+    Ok(alerts_doc(&pages, &mutes, ran, channels, now))
+}
+
+/// `azctl alerts test [--direct]`: a test page the watcher sends on its next run through every
+/// channel it has (the real path); `direct` also sends it now from this machine.
+pub async fn test(
+    ctl: &Ctl,
+    cfg: &CtlConfig,
+    env: &str,
+    http: &reqwest::Client,
+    direct: bool,
+) -> anyhow::Result<Action> {
+    let now = azinit::util::now();
+    let r = ctl
+        .client
+        .execute_many(&[watcher::test_stmt(now)])
+        .await
+        .map_err(schema_hint)?;
+    let page = r.first().and_then(|r| r.first()).map(|r| r.i64("id"));
+    let mut a = Action::new(
+        "alerts test",
+        false,
+        "test alert recorded: the watcher sends it on its next run (within 5 minutes); `azctl alerts list` shows when it went out",
+    );
+    let mut sent_here = None;
+    if direct {
+        let ch = Channels::for_env(cfg, env);
+        if ch.is_empty() {
+            a.warnings
+                .push(format!("no alert channel on this machine for env {env}"));
+        } else {
+            let n = Notice::opening(None, &Alert::plain(Class::Test));
+            sent_here = Some(send(http, &ch, &n).await);
+        }
+    }
+    a.finish(json!({ "page": page, "sent_from_here": sent_here }));
+    Ok(a)
+}
+
+/// `azctl alerts mute <class> [--for 2h] [--node N | --block B]`.
+pub async fn mute(
+    ctl: &Ctl,
+    class: &str,
+    duration: &str,
+    node: Option<i64>,
+    block: Option<i64>,
+) -> anyhow::Result<Action> {
+    let class = parse_class(class).map_err(|e| out::err(out::USAGE, e))?;
+    let now = azinit::util::now();
+    let until = mute_until(duration, now).map_err(|e| out::err(out::USAGE, e))?;
+    ctl.client
+        .execute_many(&watcher::mute_stmts(class, node, block, until, now))
+        .await
+        .map_err(schema_hint)?;
+    let summary = format!(
+        "{}{} muted until {}: its pages open, nobody is told",
+        class.id(),
+        subject_text(node, block),
+        azlin_proto::time::rfc3339(until)
+    );
+    let mut a = Action::new("alerts mute", false, summary);
+    a.finish(json!({ "class": class.id(), "node": node, "block": block, "until": until }));
+    Ok(a)
+}
+
+/// `azctl alerts unmute <class> [--node N | --block B]`: an open page of the class is told on the
+/// watcher's next run.
+pub async fn unmute(
+    ctl: &Ctl,
+    class: &str,
+    node: Option<i64>,
+    block: Option<i64>,
+) -> anyhow::Result<Action> {
+    let class = parse_class(class).map_err(|e| out::err(out::USAGE, e))?;
+    let now = azinit::util::now();
+    ctl.client
+        .execute_many(&watcher::mute_stmts(class, node, block, now, now))
+        .await
+        .map_err(schema_hint)?;
+    let summary = format!("{}{} unmuted", class.id(), subject_text(node, block));
+    let mut a = Action::new("alerts unmute", false, summary);
+    a.finish(json!({ "class": class.id(), "node": node, "block": block }));
+    Ok(a)
 }
 
 #[cfg(test)]
