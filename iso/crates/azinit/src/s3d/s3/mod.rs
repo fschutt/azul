@@ -18,6 +18,8 @@ pub mod errors;
 pub mod limits;
 #[cfg(test)]
 mod front_tests;
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod stub;
 #[cfg(test)]
 mod tests;
 
@@ -402,7 +404,7 @@ where
 /// What a body's digests answer against what the client sent, if they disagree: `x-amz-content-sha256`
 /// (when it is a hash; the signature check streams it too) and `Content-MD5` (base64 of 16 bytes;
 /// anything else is AWS's `InvalidDigest`).
-pub(crate) fn digest_mismatch(
+pub fn digest_mismatch(
     content_sha256: Option<&str>,
     content_md5: Option<&str>,
     md5_hex: &str,
@@ -427,13 +429,13 @@ pub(crate) fn digest_mismatch(
 }
 
 /// Whether `incoming` more bytes take a drive that stores `used` past its `quota` (0 or less: none).
-pub(crate) fn over_quota(used: u64, incoming: u64, quota: i64) -> bool {
+pub fn over_quota(used: u64, incoming: u64, quota: i64) -> bool {
     quota > 0 && used.saturating_add(incoming) > quota.unsigned_abs()
 }
 
 /// What a request body's read error is to the data path: s3s's size limit is `TooLarge`
 /// (`EntityTooLarge`), anything else a broken body.
-pub(crate) fn body_error(e: Box<dyn std::error::Error + Send + Sync>) -> NodeError {
+pub fn body_error(e: Box<dyn std::error::Error + Send + Sync>) -> NodeError {
     if e.is::<s3s::BodySizeLimitExceeded>() {
         return NodeError::TooLarge;
     }
@@ -444,7 +446,7 @@ pub(crate) fn body_error(e: Box<dyn std::error::Error + Send + Sync>) -> NodeErr
 pub const MAX_USER_META_BYTES: usize = 2048;
 
 /// Whether user metadata is over [`MAX_USER_META_BYTES`] (names and values, in UTF-8 bytes).
-pub(crate) fn meta_too_large(m: &Option<Metadata>) -> bool {
+pub fn meta_too_large(m: &Option<Metadata>) -> bool {
     let Some(m) = m else {
         return false;
     };
@@ -458,20 +460,20 @@ pub(crate) fn meta_too_large(m: &Option<Metadata>) -> bool {
 pub const MAX_DELETE_KEYS: usize = 1000;
 
 /// Whether a DeleteObjects of `n` keys is taken (each key is a raft proposal).
-pub(crate) fn delete_batch_ok(n: usize) -> bool {
+pub fn delete_batch_ok(n: usize) -> bool {
     n <= MAX_DELETE_KEYS
 }
 
 /// Whether a CompleteMultipartUpload naming `n` parts is taken (the list is one raft entry, matched
 /// part by part in every node's apply).
-pub(crate) fn complete_list_ok(n: usize) -> bool {
+pub fn complete_list_ok(n: usize) -> bool {
     n > 0 && n <= MAX_PARTS as usize
 }
 
 /// Whether the object `parts` would stitch from upload `up` is over [`MAX_OBJECT_SIZE`] (5 TB): 10,000
 /// parts of 5 GiB could make 50 TB. Parts not uploaded count nothing (the state machine refuses
 /// them).
-pub(crate) fn complete_too_large(up: &UploadMeta, parts: &[(u32, String)]) -> bool {
+pub fn complete_too_large(up: &UploadMeta, parts: &[(u32, String)]) -> bool {
     let sizes: std::collections::BTreeMap<u32, u64> =
         up.parts.iter().map(|p| (p.number, p.size)).collect();
     let total = parts
@@ -483,7 +485,7 @@ pub(crate) fn complete_too_large(up: &UploadMeta, parts: &[(u32, String)]) -> bo
 
 /// The bytes a GET answers for `range` of an object of `size`: `(start, end exclusive, partial)`, or
 /// `None` when the range cannot be satisfied (416).
-pub(crate) fn read_range(range: Option<&Range>, size: u64) -> Option<(u64, u64, bool)> {
+pub fn read_range(range: Option<&Range>, size: u64) -> Option<(u64, u64, bool)> {
     match range {
         // an empty answer is no partial content: a range of a 0-byte object is unsatisfiable
         Some(r) => r
@@ -496,7 +498,7 @@ pub(crate) fn read_range(range: Option<&Range>, size: u64) -> Option<(u64, u64, 
 }
 
 /// `Content-Range` of a partial answer `[start, end)` of an object of `size`.
-pub(crate) fn content_range(start: u64, end: u64, size: u64) -> String {
+pub fn content_range(start: u64, end: u64, size: u64) -> String {
     match end.checked_sub(1) {
         Some(last) if start < end => format!("bytes {start}-{last}/{size}"),
         _ => format!("bytes */{size}"),
