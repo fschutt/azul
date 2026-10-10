@@ -34,6 +34,13 @@ in a log), and the script checks that
        and the light comes back to running; no shell command shows anywhere;
     7. a long command (`speed`) shows its progress and Cancel kills it; `logs --follow` streams
        its lines (each new event in its place in the Logs table's order) and Stop ends it;
+    7b. the coverage views (iso/docs/REVIEW-AZCTL-2026-10.md "Coverage"): the Overview's placement
+       per datacenter with b1's warning (two of its three pieces in one datacenter), the Logs
+       page's operator actions and n1's own log and boots (Follow reads it again), the Vouchers
+       and Bans tabs and the cash checkouts waiting, the certificates of both domains and the
+       nodes' Turso tokens (the renewal job planned, Cancel installs nothing), the failover
+       domain's state and its switch (`dns failover enable --yes` only after Confirm), the
+       runtime knobs (a sealed one by its size), the buckets, the cold archive, the drive pool;
     8. a screenshot after each step, the dark mode at the end.
 
 --real: no fake. AzCtl drives the real azctl (--azctl, else AZCTL_BIN, else the repository's
@@ -417,6 +424,83 @@ def local_environment(app, fake_log, out):
     app.log("local: torn down with its data, created again")
 
 
+def coverage(app, fake_log, out):
+    """Step 7b, the coverage views (iso/docs/REVIEW-AZCTL-2026-10.md "Coverage"): every table an
+    operator needs has its view, and the new actions plan first."""
+    # Overview: the placement per datacenter, and the warning for b1 (two of its three pieces in
+    # FSN1-DC8, a 2+1 block can lose one)
+    page(app, "overview", "LOADED status")
+    app.until("the placement", lambda: count(app, "LOADED placement", "overview") > 0)
+    must_show(app, "Placement per datacenter", "NBG1-DC3")
+    must_show(app, "b1 cannot survive the loss of FSN1-DC8: 2 of its 3 pieces are there, it can lose 1")
+    app.screenshot(os.path.join(out, "16a-placement.png"))
+    # Logs: the operator's actions, then n1's own log and its boots; Follow fetches it again
+    page(app, "logs", "LOADED logs")
+    app.until("the audit trail", lambda: count(app, "LOADED audit", "logs") > 0)
+    must_show(app, "Operator actions (30 days)", "lb-sync", "1 creates, 0 updates, 0 deletes")
+    replace_text(app, "logs-node", "n1")
+    app.click(selector=P + "node-log-show")
+    app.until("n1's log", lambda: count(app, "LOADED node-logs", "logs") > 0)
+    app.until("n1's boots", lambda: count(app, "LOADED node-boots", "logs") > 0)
+    must_show(app, "n1's own log and boots", "slow fsync 812 ms on azlin-data1", "handover:0.9.3")
+    app.screenshot(os.path.join(out, "16b-node-log.png"))
+    before = len(called(fake_log, "node", "logs", "n1"))
+    app.click(selector=P + "node-log-follow")
+    app.until("a followed node log is read again",
+              lambda: len(called(fake_log, "node", "logs", "n1")) > before + 1)
+    app.click(selector=P + "node-log-follow")
+    app.log("node log: n1's lines and boots shown, Follow reads it again")
+    # Customers: vouchers (hashes only), bans with the grace's end, cash checkouts waiting
+    page(app, "customers")
+    app.click_within(P + "customers-tab", "Vouchers")
+    app.until("the vouchers", lambda: count(app, "LOADED vouchers", "customers") > 0)
+    must_show(app, "reseller:shop", "2 issued, 1 redeemed, 0 voided")
+    app.click_within(P + "customers-tab", "Bans")
+    app.until("the bans", lambda: count(app, "LOADED bans", "customers") > 0)
+    must_show(app, "Banned drives", "spam links", "grace: 28 h left")
+    app.click_within(P + "customers-tab", "Cash by post")
+    app.until("the cash checkouts", lambda: count(app, "LOADED cash-list", "customers") > 0)
+    must_show(app, "Waiting for their money", "ck_cash1")
+    app.screenshot(os.path.join(out, "16c-cash-waiting.png"))
+    # Keys & secrets: the certificates of both domains, the nodes' Turso tokens; the renewal
+    # job is planned and Cancel installs nothing
+    page(app, "keys", "LOADED secrets-status")
+    app.until("the certificates", lambda: count(app, "LOADED cert-status", "keys") > 0)
+    must_show(app, "Certificates", "azlin-dns-failover.com (failover)", "The nodes' Turso tokens",
+              "1 ending within 7 days")
+    window = next_plan_window(app, "cert schedule",
+                              lambda: app.click(selector=P + "cert-schedule"))
+    app.click_exact("Cancel", window=window)
+    app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "cert schedule")
+    if called(fake_log, "cert", "schedule", "--yes"):
+        raise Failure("Cancel still ran `cert schedule --yes`")
+    # Network: the failover domain's state; the switch is planned, and runs after Confirm
+    page(app, "network")
+    app.until("the failover domain", lambda: count(app, "LOADED failover", "network") > 0)
+    must_show(app, "Failover domain (D36)", "2 of 3: run lb sync")
+    window = next_plan_window(app, "dns failover enable",
+                              lambda: app.click(selector=P + "failover-enable"))
+    app.screenshot(os.path.join(out, "16d-plan-failover.png"))
+    if called(fake_log, "dns", "failover", "enable", "--yes"):
+        raise Failure("`dns failover enable --yes` ran before the Confirm")
+    done_after(app, "dns failover enable", lambda: app.click_exact("Confirm", window=window))
+    if not called(fake_log, "dns", "failover", "enable", "--yes"):
+        raise Failure("Confirm did not run `dns failover enable --yes`")
+    # Settings: the runtime knobs, a sealed one by its size only
+    page(app, "settings", "LOADED config")
+    app.until("the knobs", lambda: count(app, "LOADED node-config", "settings") > 0)
+    must_show(app, "Node config (read on every poll)", "sealed (64 bytes)")
+    # Capacity: the buckets and the cold archive; Connections: the drive pool
+    page(app, "capacity", "LOADED capacity")
+    app.until("the buckets", lambda: count(app, "LOADED buckets", "capacity") > 0)
+    must_show(app, "Buckets", "Cold archive (D58)", "d-devtest")
+    page(app, "connections", "LOADED connections")
+    must_show(app, "Drive pool", "1 tier(s) empty: paid signups wait")
+    app.screenshot(os.path.join(out, "16e-pool.png"))
+    app.log("coverage: placement, audit, node log, vouchers, bans, cash, certificates, failover,"
+            " knobs, buckets, cold archive and pool shown; the new actions plan first")
+
+
 def fake_body(args, logs, out):
     binary = find_app(args.bin)
     data_dir = os.path.join(logs, "data")
@@ -697,6 +781,7 @@ def fake_body(args, logs, out):
                               for l in app.printed("AZCTL_DONE")))
 
         # ---- 7. dark ----
+        coverage(app, fake_log, out)
         page(app, "overview")
         app.must("set_mode", mode="dark")
         app.must("wait_settled")
@@ -736,14 +821,15 @@ def real_body(args, logs, out):
         app.screenshot(os.path.join(out, "r01-overview.png"))
         for name, markers in [
             ("connections", ["LOADED connections"]),
-            ("capacity", ["LOADED capacity", "LOADED hetzner"]),
-            ("logs", ["LOADED logs"]),
+            # the coverage views read from the real control database too (REVIEW-AZCTL Coverage)
+            ("capacity", ["LOADED capacity", "LOADED hetzner", "LOADED buckets"]),
+            ("logs", ["LOADED logs", "LOADED audit"]),
             ("disks", ["LOADED disks"]),
-            ("keys", ["LOADED secrets-status"]),
+            ("keys", ["LOADED secrets-status", "LOADED cert-status"]),
             ("customers", ["LOADED reports"]),
             ("releases", ["LOADED rollout"]),
             ("finance", ["LOADED finance-summary"]),
-            ("settings", ["LOADED dev-status"]),
+            ("settings", ["LOADED dev-status", "LOADED node-config"]),
         ]:
             page(app, name, *markers)
             app.screenshot(os.path.join(out, "r-%s.png" % name))
@@ -771,7 +857,10 @@ def real_body(args, logs, out):
         window = next_plan_window(app, action, lambda: app.click(selector=P + button))
         app.click_exact("Cancel", window=window)
         app.until("the decline of %s" % action, lambda: app.last("AZCTL_DECLINED") == action)
-        errors = [e for e in app.printed("AZCTL_ERROR") if e != "keys not_configured"]
+        # `secrets list` has no repo in dev; `block placement` is RCLUSTER17's and answers usage
+        # until it is merged (the Placement card says so instead of a warning)
+        allowed = ("keys not_configured", "overview usage")
+        errors = [e for e in app.printed("AZCTL_ERROR") if e not in allowed]
         if errors:
             raise Failure("error documents on the read pages: %s" % errors)
         page(app, "selftest")

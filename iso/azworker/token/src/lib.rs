@@ -63,9 +63,14 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
     let masters_text = var(env, "TOKEN_MASTER").ok_or_else(|| worker::Error::RustError("TOKEN_MASTER missing".into()))?;
     // every generation it was given; it mints with the newest one master_generations lists (§4.9)
     let masters = MasterKey::parse_list(&masters_text).map_err(|e| worker::Error::RustError(format!("TOKEN_MASTER: {e}")))?;
-    let token_master = masters[0].key;
+    // parse_list answers at least one master (else an error), newest first
+    let token_master = masters.first().map(|m| m.key).ok_or_else(|| worker::Error::RustError("TOKEN_MASTER: no master".into()))?;
     let token_masters: Vec<String> = masters.iter().map(MasterKey::entry).collect();
-    let issuer_keys: BTreeMap<String, String> = var(env, "ISSUER_KEYS").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+    // a malformed ISSUER_KEYS says so (RCONTROL17 RC24), not "no key for <tier>"
+    let issuer_keys: BTreeMap<String, String> = match var(env, "ISSUER_KEYS") {
+        Some(j) => serde_json::from_str(&j).map_err(|e| worker::Error::RustError(format!("ISSUER_KEYS is not the JSON of `azctl token keys`: {e}")))?,
+        None => BTreeMap::new(),
+    };
     let flag = |name: &str| var(env, name).map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
     // 0 or unset: the clock's year (AZLINSEC17 F31); a number pins it
     let year = var(env, "ISSUER_YEAR").and_then(|y| y.parse().ok()).unwrap_or(0);
@@ -111,9 +116,16 @@ fn now() -> i64 {
     (js_sys::Date::now() / 1000.0) as i64
 }
 
+/// Where `azlin_token::log_err` writes here (RCONTROL17 RC6): `console.error`, which Workers Logs
+/// and `wrangler tail` show. The messages name no drive and no checkout (D37).
+fn console_sink(msg: &str) {
+    worker::console_error!("token: {msg}");
+}
+
 #[event(fetch)]
 async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     console_error_panic_hook::set_once();
+    azlin_token::set_log_sink(console_sink);
     let svc = service(&env)?;
     let url = req.url()?;
     let mut headers = Vec::new();
@@ -121,7 +133,21 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
         headers.push((k, v));
     }
     let client_ip = req.headers().get("cf-connecting-ip").ok().flatten();
-    let body = req.bytes().await.unwrap_or_default();
+    // bounded before it is read (RCONTROL17 RC8): a declared length over the limit is refused
+    // unread; `Service::handle` checks what was read
+    let declared = req.headers().get("content-length").ok().flatten();
+    if declared.and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > azlin_token::MAX_BODY_BYTES) {
+        let r = azlin_token::Response::error(413, "body_too_large", "the request body is too large");
+        return respond(r);
+    }
+    let body = match req.bytes().await {
+        Ok(b) => b,
+        // a body that did not arrive is a bad request, not an empty one
+        Err(e) => {
+            console_sink(&format!("a request body could not be read: {e}"));
+            return respond(azlin_token::Response::error(400, "bad_request", "the request body could not be read"));
+        }
+    };
     let r = azlin_token::Request {
         method: req.method().to_string().to_ascii_uppercase(),
         path: url.path().to_string(),
@@ -130,7 +156,11 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
         body,
         client_ip,
     };
-    let out = svc.handle(r, now()).await;
+    respond(svc.handle(r, now()).await)
+}
+
+/// The Worker's answer for one of the server's.
+fn respond(out: azlin_token::Response) -> Result<Response> {
     let h = Headers::new();
     for (k, v) in &out.headers {
         h.set(k, v)?;
@@ -140,7 +170,11 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
 
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
-    if let Ok(svc) = service(&env) {
-        svc.tick(now()).await;
+    console_error_panic_hook::set_once();
+    azlin_token::set_log_sink(console_sink);
+    match service(&env) {
+        Ok(svc) => svc.tick(now()).await,
+        // a configuration the server cannot start with: every tick says so (RCONTROL17 RC6)
+        Err(e) => console_sink(&format!("the periodic work did not run: {e}")),
     }
 }

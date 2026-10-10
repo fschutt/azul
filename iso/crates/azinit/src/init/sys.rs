@@ -57,9 +57,9 @@ pub enum Power {
     Kexec,
 }
 
-/// Never returns on success.
+/// Never returns on success. The caller syncs first, bounded (`run_bounded`): a `sync` here could
+/// wait for a dead disk forever.
 pub fn reboot(what: Power) -> io::Result<()> {
-    sync();
     let cmd = match what {
         Power::Off => libc::LINUX_REBOOT_CMD_POWER_OFF,
         Power::Reboot => libc::LINUX_REBOOT_CMD_RESTART,
@@ -110,11 +110,19 @@ pub fn set_time(unix: i64) -> io::Result<()> {
     Ok(())
 }
 
-pub fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+/// Microseconds since the kernel started (`CLOCK_BOOTTIME`, the clock of the kernel's own lines).
+pub fn boottime_us() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let r = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
+    if r != 0 {
+        return 0;
+    }
+    (ts.tv_sec.max(0) as u64)
+        .saturating_mul(1_000_000)
+        .saturating_add((ts.tv_nsec.max(0) as u64) / 1000)
 }
 
 /// Reaps every exited child without blocking; returns the (pid, status) pairs.
@@ -131,10 +139,87 @@ pub fn reap() -> Vec<(i32, i32)> {
     out
 }
 
-pub fn kill(pid: i32, sig: libc::c_int) {
-    unsafe {
-        libc::kill(pid, sig);
+pub fn kill(pid: i32, sig: libc::c_int) -> io::Result<()> {
+    if unsafe { libc::kill(pid, sig) } != 0 {
+        return Err(errno());
     }
+    Ok(())
+}
+
+/// Runs `f` on a thread of its own and waits at most `limit` for it: a call into a dying disk (a
+/// superblock read, a mount, `sync`) can sleep in the kernel forever, and PID 1 goes on without it
+/// (`None`, logged by the caller). At most 8 such calls run at once; more are refused at once.
+pub fn run_bounded<T: Send + 'static>(
+    name: &str,
+    limit: std::time::Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    if RUNNING.fetch_add(1, Ordering::SeqCst) >= 8 {
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            let r = f();
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+            let _ = tx.send(r); // the caller may have given up waiting
+        });
+    if spawned.is_err() {
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        return None;
+    }
+    rx.recv_timeout(limit).ok()
+}
+
+/// `WDIOC_SETTIMEOUT` (`_IOWR('W', 6, int)`, the same number on x86-64 and arm64): asks the watchdog
+/// behind `f` for a timeout of `secs`; returns the one it set.
+pub fn watchdog_set_timeout(f: &std::fs::File, secs: i32) -> io::Result<i32> {
+    use std::os::unix::io::AsRawFd;
+    const WDIOC_SETTIMEOUT: libc::c_ulong = 0xC004_5706;
+    let mut v: libc::c_int = secs;
+    let r = unsafe {
+        libc::ioctl(
+            f.as_raw_fd(),
+            WDIOC_SETTIMEOUT as _,
+            &mut v as *mut libc::c_int,
+        )
+    };
+    if r < 0 {
+        return Err(errno());
+    }
+    Ok(v)
+}
+
+/// Turns XON/XOFF flow control off on a terminal (`IXON`), so a Ctrl-S on the console cannot stop
+/// init's writes. Anything that is not a terminal answers ENOTTY.
+pub fn console_no_flow_control(f: &std::fs::File) -> io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let fd = f.as_raw_fd();
+    let mut t: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(fd, &mut t) } != 0 {
+        return Err(errno());
+    }
+    t.c_iflag &= !libc::IXON;
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &t) } != 0 {
+        return Err(errno());
+    }
+    Ok(())
+}
+
+/// Waits at most `ms` milliseconds for `f` to take a write.
+pub fn wait_writable(f: &std::fs::File, ms: i32) -> bool {
+    use std::os::unix::io::AsRawFd;
+    let mut p = libc::pollfd {
+        fd: f.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    let r = unsafe { libc::poll(&mut p, 1, ms) };
+    r > 0 && (p.revents & libc::POLLOUT) != 0
 }
 
 /// A raw AF_INET socket for interface ioctls.
@@ -167,8 +252,13 @@ impl Drop for IoctlSock {
 
 pub fn ifreq(name: &str) -> libc::ifreq {
     let mut req: libc::ifreq = unsafe { std::mem::zeroed() };
-    for (i, b) in name.bytes().take(libc::IFNAMSIZ - 1).enumerate() {
-        req.ifr_name[i] = b as libc::c_char;
+    // the last byte stays 0: the name is NUL-terminated
+    for (dst, b) in req
+        .ifr_name
+        .iter_mut()
+        .zip(name.bytes().take(libc::IFNAMSIZ - 1))
+    {
+        *dst = b as libc::c_char;
     }
     req
 }
@@ -180,6 +270,14 @@ pub fn sockaddr_in(addr: std::net::Ipv4Addr) -> libc::sockaddr {
         s_addr: u32::from(addr).to_be(),
     };
     unsafe { std::mem::transmute::<libc::sockaddr_in, libc::sockaddr>(sin) }
+}
+
+/// `execv(path, argv)`: replaces this process; returns only the error.
+pub fn execv(path: &std::ffi::CStr, argv: &[std::ffi::CString]) -> io::Error {
+    let mut ptrs: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
+    ptrs.push(std::ptr::null());
+    unsafe { libc::execv(path.as_ptr(), ptrs.as_ptr()) };
+    errno()
 }
 
 /// Keep the process alive forever (the last resort when nothing else can run).

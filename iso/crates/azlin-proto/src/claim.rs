@@ -100,7 +100,7 @@ fn seal_with(
         msg: signup,
         aad: checkout_id.as_bytes(),
     };
-    let ct = cipher(&shared, &eph_pk, claim_pk)
+    let ct = cipher(&shared, &eph_pk, claim_pk)?
         .encrypt(Nonce::from_slice(&nonce), payload)
         .map_err(|_| ClaimError::Malformed)?;
     let mut out = Vec::with_capacity(KEY_LEN + NONCE_LEN + ct.len());
@@ -116,15 +116,16 @@ fn cipher(
     shared: &[u8; KEY_LEN],
     eph_pk: &[u8; KEY_LEN],
     claim_pk: &[u8; KEY_LEN],
-) -> ChaCha20Poly1305 {
+) -> Result<ChaCha20Poly1305, ClaimError> {
     let mut salt = [0u8; 2 * KEY_LEN];
     salt[..KEY_LEN].copy_from_slice(eph_pk);
     salt[KEY_LEN..].copy_from_slice(claim_pk);
     let hk = hkdf::Hkdf::<sha2_v010::Sha256>::new(Some(&salt), shared);
     let mut key = [0u8; KEY_LEN];
+    // 32 bytes is a valid HKDF-SHA256 output (at most 255 * 32); an error makes no key
     hk.expand(INFO, &mut key)
-        .expect("32 bytes is a valid HKDF-SHA256 output");
-    ChaCha20Poly1305::new(Key::from_slice(&key))
+        .map_err(|_| ClaimError::Malformed)?;
+    Ok(ChaCha20Poly1305::new(Key::from_slice(&key)))
 }
 
 /// Opens what [`seal`] made: the signup JSON's bytes, if `claim_secret` is the key the checkout
@@ -149,7 +150,7 @@ pub fn open(
         msg: ct,
         aad: checkout_id.as_bytes(),
     };
-    cipher(&shared, &eph_pk, &public_key(claim_secret))
+    cipher(&shared, &eph_pk, &public_key(claim_secret))?
         .decrypt(Nonce::from_slice(nonce), payload)
         .map_err(|_| ClaimError::Open)
 }
@@ -163,9 +164,11 @@ pub fn seal_secret(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> String 
         msg: plaintext,
         aad,
     };
+    // ChaCha20Poly1305 refuses only messages past 256 GiB; then the text is the nonce alone,
+    // which open_secret refuses (too short): nothing opens, nothing panics
     let ct = ChaCha20Poly1305::new(Key::from_slice(key))
         .encrypt(Nonce::from_slice(&nonce), payload)
-        .expect("ChaCha20Poly1305 takes any message this size");
+        .unwrap_or_default();
     let mut out = nonce.to_vec();
     out.extend_from_slice(&ct);
     crate::b64(&out)

@@ -285,6 +285,8 @@ impl NodeToml {
         toml::from_str(s)
     }
 
+    // NodeToml derives Serialize with plain fields (no maps with non-string keys): it serializes
+    #[allow(clippy::expect_used)]
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).expect("node.toml serializes")
     }

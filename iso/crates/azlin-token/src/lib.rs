@@ -5,6 +5,18 @@
 //! The HTTP layer is abstract (`Request` / `Response`); the host maps hyper or `worker::Request` to it.
 
 #![forbid(unsafe_code)]
+// RCONTROL17 RC20: no request may panic (the Worker answers 500 and drops the isolate)
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 #![allow(
     clippy::type_complexity,
     clippy::too_many_arguments,
@@ -27,11 +39,31 @@ use std::sync::Mutex;
 
 use azlin_proto::args;
 use azlin_proto::hrana::{Client, HranaError, HttpPost};
-use azlin_proto::master::MasterKey;
+use azlin_proto::master::{self, MasterKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const SCHEMA_SQL: &str = include_str!("../../../schema/control.sql");
+
+/// The `create table` statement of `table` as control.sql has it (RCONTROL17 RC22): the one
+/// definition of the token server's tables, for the calls that make one a database `schema
+/// apply` has not reached yet. A name control.sql lacks gives a statement that does nothing.
+pub fn schema_table(table: &str) -> String {
+    static TABLES: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    let tables = TABLES.get_or_init(|| {
+        azlin_proto::hrana::split_sql(SCHEMA_SQL)
+            .into_iter()
+            .filter_map(|s| Some((azlin_proto::hrana::table_of(&s)?, s)))
+            .collect()
+    });
+    match tables.iter().find(|(t, _)| t == table) {
+        Some((_, sql)) => sql.clone(),
+        None => {
+            log_err(&format!("schema_table: control.sql has no table {table}"));
+            "select 1".to_string()
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Request {
@@ -85,7 +117,8 @@ impl Response {
                 ("content-type".into(), "application/json".into()),
                 ("cache-control".into(), "no-store".into()),
             ],
-            body: serde_json::to_vec(&v).expect("json"),
+            // a Value always serializes (string keys); the fallback is still a JSON body
+            body: serde_json::to_vec(&v).unwrap_or_else(|_| br#"{"error":"internal"}"#.to_vec()),
         }
     }
     pub fn error(status: u16, code: &str, message: impl Into<String>) -> Response {
@@ -102,10 +135,123 @@ impl Response {
 
 pub type ApiResult = Result<Response, Response>;
 
+/// The largest request body the token server takes (RCONTROL17 RC8): the largest it needs is an
+/// issue of 24 blinded messages, about 10 KiB. Hosts refuse a larger `content-length` before
+/// reading; [`Service::handle`] answers 413 `body_too_large` above it whatever the host did.
+pub const MAX_BODY_BYTES: usize = 256 * 1024;
+
 /// How long the token server's own `node_events` (node id 0) are kept (AZLINSEC17 F18).
 pub const EVENTS_KEPT_SECS: i64 = 30 * 86_400;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// How long rows that only grow are kept (RCONTROL17 RC12), by table.
+pub mod kept {
+    /// `revocations`: the nodes read 3 days of them; signed ones they remember themselves.
+    pub const REVOCATIONS_SECS: i64 = 7 * 86_400;
+    /// `client_error_rollups`: the daily report's counts.
+    pub const ERROR_ROLLUPS_DAYS: i64 = 90;
+    /// `pages`, once resolved.
+    pub const PAGES_SECS: i64 = 90 * 86_400;
+    /// Revoked `drive_tokens` families.
+    pub const REVOKED_FAMILIES_SECS: i64 = 90 * 86_400;
+    /// Families unused past their 90 days, which open nothing any more.
+    pub const IDLE_FAMILIES_SECS: i64 = crate::drives::FAMILY_IDLE_SECS + 30 * 86_400;
+    /// Long-lived keys past their `expires_at`.
+    pub const EXPIRED_KEYS_SECS: i64 = 30 * 86_400;
+    /// Finished `restore_requests` (done, failed, refused).
+    pub const RESTORES_SECS: i64 = 30 * 86_400;
+    /// Checkouts never paid (`pending`) and their tax evidence (RC9): no sale, nothing to keep.
+    /// 90 days: a late bank transfer's webhook must still find its checkout.
+    pub const UNPAID_CHECKOUTS_SECS: i64 = 90 * 86_400;
+}
+
+/// The deletes of the token server's retention at `now` (RCONTROL17 RC12): every table that only
+/// grows and that no node compacts. Run by the tick.
+pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
+    use azlin_proto::hrana::Stmt;
+    let rollup_day = azlin_proto::time::ymd(now - kept::ERROR_ROLLUPS_DAYS * 86_400);
+    vec![
+        Stmt::new(
+            "delete from revocations where created_at < ?",
+            args![now - kept::REVOCATIONS_SECS],
+        ),
+        Stmt::new(
+            "delete from client_error_rollups where day < ?",
+            args![rollup_day],
+        ),
+        Stmt::new(
+            "delete from pages where resolved_at is not null and resolved_at < ?",
+            args![now - kept::PAGES_SECS],
+        ),
+        Stmt::new(
+            "delete from drive_tokens where revoked_at is not null and revoked_at < ?",
+            args![now - kept::REVOKED_FAMILIES_SECS],
+        ),
+        Stmt::new(
+            "delete from drive_tokens where revoked_at is null and last_used_at < ?",
+            args![now - kept::IDLE_FAMILIES_SECS],
+        ),
+        Stmt::new(
+            "delete from access_keys where expires_at < ?",
+            args![now - kept::EXPIRED_KEYS_SECS],
+        ),
+        Stmt::new(
+            "delete from restore_requests where status in ('done', 'failed', 'refused') and requested_at < ?",
+            args![now - kept::RESTORES_SECS],
+        ),
+        // checkouts never paid (RC9): their evidence while the checkout still names it
+        Stmt::new(
+            format!("delete from tax_evidence where checkout_id in (select id from checkouts where {UNPAID})"),
+            args![now - kept::UNPAID_CHECKOUTS_SECS],
+        ),
+        Stmt::new(
+            format!("delete from checkouts where {UNPAID}"),
+            args![now - kept::UNPAID_CHECKOUTS_SECS],
+        ),
+    ]
+}
+
+/// A checkout that was never paid and is older than the argument: `pending`, never approved,
+/// no payment event (a sale, kept 10 years, always has one).
+const UNPAID: &str = "status = 'pending' and approved_at is null and created_at < ? and not exists (select 1 from payment_events pe where pe.checkout_id = checkouts.id)";
+
+/// The `node_events` kind of a failure of the [`Service::upkeep`] (node tokens, block secrets).
+pub const EVENT_UPKEEP: &str = "token_upkeep";
+/// The `node_events` kind of a failure of the rest of the [`Service::tick`].
+pub const EVENT_TICK: &str = "token_tick";
+
+/// Something the periodic work could not do (RCONTROL17 RC6), recorded by [`Service::record`].
+/// Its message names no drive and no checkout (D37).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub kind: &'static str,
+    pub message: String,
+}
+
+impl Problem {
+    pub fn new(kind: &'static str, message: String) -> Problem {
+        Problem { kind, message }
+    }
+}
+
+/// The `error` code of an error answer (`unavailable`, `no_such_checkout`, ...), for a message
+/// that must not carry what the answer's text may name.
+pub fn error_code(r: &Response) -> String {
+    let v: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+    let code = v.get("error").and_then(|c| c.as_str()).unwrap_or("error");
+    format!("{code} (HTTP {})", r.status)
+}
+
+/// Where [`log_err`] writes in a Worker (RCONTROL17 RC6): the host installs `console.error`
+/// with [`set_log_sink`]. Natively it writes to stderr.
+static LOG_SINK: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Installs the log sink; the first one stays (every event of an isolate calls this).
+pub fn set_log_sink(sink: fn(&str)) {
+    // already installed by an earlier event of this isolate: that one is the same function
+    let _ = LOG_SINK.set(sink);
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Config {
     /// Derives the block secrets (§4.9); from the secrets repo via `ctl secrets push`, or the dev state.
     /// The newest of [`Config::token_masters`] (kept for a `token.json` from before generations).
@@ -143,6 +289,26 @@ pub struct Config {
     pub cash: Option<cash::CashConfig>,
 }
 
+/// What a log may show of a configuration (RCONTROL17 RC24): the generations it holds (as
+/// `MasterKey` shows them), which issuer keys, whether a webhook secret and cash are set, never
+/// a key.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let issuers: Vec<&String> = self.issuer_keys.keys().collect();
+        f.debug_struct("Config")
+            .field("masters", &self.masters())
+            .field("dev", &self.dev)
+            .field("long_lived", &self.long_lived)
+            .field("issuer_keys", &issuers)
+            .field("base_url", &self.base_url)
+            .field("state_dir", &self.state_dir)
+            .field("year", &self.year)
+            .field("webhook", &self.webhook_secret.is_some())
+            .field("cash", &self.cash.is_some())
+            .finish()
+    }
+}
+
 /// No issuer year set: the clock's ([`Config::issuer_year`]).
 fn default_year() -> i64 {
     0
@@ -163,6 +329,49 @@ pub fn pick_master(held: &[MasterKey], rows: &[(u32, String)]) -> Option<MasterK
         }
     }
     held.iter().max_by_key(|m| m.gen).cloned()
+}
+
+/// The masters of `held` whose MACs and signatures count at `now` (RCONTROL17 RC3), by the
+/// nodes' rule: a generation counts from its listing in `master_generations` (`rows`, with its
+/// key) until its successor's activation plus the overlap. Only a successor this server holds,
+/// whose vouch verifies under the voucher's key, retires anything, so a Turso writer can neither
+/// retire a generation nor stretch one. Before generations (no rows), or when none of `held` is
+/// listed (a server not given the active generation: [`Service::current_master`] says so),
+/// every held master counts.
+pub fn counting_masters(
+    held: &[MasterKey],
+    rows: &[master::GenerationRow],
+    now: i64,
+) -> Vec<MasterKey> {
+    let listed = |m: &MasterKey| {
+        let key = m.public_b64();
+        rows.iter().find(|r| r.gen == m.gen && r.pubkey == key)
+    };
+    if rows.is_empty() || !held.iter().any(|m| listed(m).is_some()) {
+        return held.to_vec();
+    }
+    // the activation of the next generation this server holds, its vouch checked
+    let successor = |m: &MasterKey| -> Option<i64> {
+        let vouched = |r: &&master::GenerationRow| {
+            let Some(by) = r.vouched_by else {
+                return false;
+            };
+            held.iter()
+                .any(|v| v.gen == by && r.vouch_verifies(&v.public_b64()))
+        };
+        held.iter()
+            .filter(|h| h.gen > m.gen)
+            .filter_map(listed)
+            .filter(vouched)
+            .map(|r| r.activated_at)
+            .min()
+    };
+    let overlap = master::DEFAULT_OVERLAP_SECS;
+    held.iter()
+        .filter(|m| listed(m).is_some())
+        .filter(|m| successor(m).is_none_or(|t| now < t.saturating_add(overlap)))
+        .cloned()
+        .collect()
 }
 
 /// Whether the dev switches may be on for a server its clients reach at `base_url`
@@ -313,6 +522,10 @@ pub struct Service<H: HttpPost> {
     pub platform: Option<upkeep::TursoPlatform>,
 }
 
+/// The most client addresses the in-memory rate limit remembers (RCONTROL17 RC10); past it the
+/// oldest windows are dropped first.
+pub const RATE_MAP_MAX: usize = 10_000;
+
 /// How often [`Service::tick`] runs the [`upkeep`] (the Worker's cron fires every 5 minutes).
 pub const UPKEEP_EVERY_SECS: i64 = 3600;
 
@@ -341,32 +554,125 @@ impl<H: HttpPost> Service<H> {
 
     /// The [`upkeep`] at most once per [`UPKEEP_EVERY_SECS`]: the next block-secret epoch sealed
     /// ahead with the minting generation, node tokens renewed before they end.
-    pub async fn upkeep(&self, now: i64) {
+    pub async fn upkeep(&self, now: i64) -> Vec<Problem> {
+        let mut problems = Vec::new();
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if now - st.last_upkeep < UPKEEP_EVERY_SECS {
-                return;
+                return problems;
             }
             st.last_upkeep = now;
         }
+        let mut fail = |what: String| problems.push(Problem::new(EVENT_UPKEEP, what));
+        // only to rows a master signed (RCONTROL17 RC1, RC2): never to a key a Turso writer chose
+        let signers = match self.signers(now).await {
+            Ok(s) => s,
+            Err(e) => {
+                fail(format!("upkeep: no generations: {}", error_code(&e)));
+                return problems;
+            }
+        };
         match self.current_master().await {
-            Ok(master) => match upkeep::seal_epochs(&self.db, &master, now).await {
-                Ok(0) => {}
-                Ok(n) => log_err(&format!("upkeep: {n} block secret(s) sealed ahead")),
-                Err(e) => log_err(&format!("upkeep: block secrets: {e}")),
-            },
-            Err(e) => log_err(&format!(
-                "upkeep: no master: {}",
-                String::from_utf8_lossy(&e.body)
-            )),
+            Ok(master) => {
+                match upkeep::seal_epochs(&self.db, &master, signers.as_deref(), now).await {
+                    Ok((n, refused)) => {
+                        if n > 0 {
+                            log_err(&format!("upkeep: {n} block secret(s) sealed ahead"));
+                        }
+                        if !refused.is_empty() {
+                            fail(format!(
+                                "upkeep: no block secret sealed for block(s) {refused:?}: no master signed their rows"
+                            ));
+                        }
+                    }
+                    Err(e) => fail(format!("upkeep: block secrets: {e}")),
+                }
+            }
+            Err(e) => fail(format!("upkeep: no master: {}", error_code(&e))),
         }
         if let Some(p) = &self.platform {
-            match upkeep::renew_node_tokens(&self.db, self.db.http(), p, now).await {
-                Ok(ids) if ids.is_empty() => {}
-                Ok(ids) => log_err(&format!("upkeep: node tokens renewed for {ids:?}")),
-                Err(e) => log_err(&format!("upkeep: node tokens: {e}")),
+            let renewed =
+                upkeep::renew_node_tokens(&self.db, self.db.http(), p, signers.as_deref(), now);
+            match renewed.await {
+                Ok(done) => {
+                    if !done.renewed.is_empty() {
+                        log_err(&format!(
+                            "upkeep: node tokens renewed for {:?}",
+                            done.renewed
+                        ));
+                    }
+                    if !done.refused.is_empty() {
+                        fail(format!(
+                            "upkeep: no node token for node(s) {:?}: no master signed their rows",
+                            done.refused
+                        ));
+                    }
+                    for (id, e) in &done.failed {
+                        fail(format!("upkeep: node token of node {id}: {e}"));
+                    }
+                }
+                Err(e) => fail(format!("upkeep: node tokens: {e}")),
             }
         }
+        problems
+    }
+
+    /// Writes `problems` as error events of node 0 (RCONTROL17 RC6): the watcher pages on them
+    /// (`token-server:errors`), the tick deletes them after [`EVENTS_KEPT_SECS`]. Each is logged
+    /// too; when the database is what failed, the log is all there is.
+    pub async fn record(&self, problems: &[Problem], now: i64) {
+        if problems.is_empty() {
+            return;
+        }
+        let stmts: Vec<azlin_proto::hrana::Stmt> = problems
+            .iter()
+            .map(|p| {
+                log_err(&p.message);
+                let message: String = p.message.chars().take(500).collect();
+                azlin_proto::stmts::node_event(0, now, "error", &*p.kind, &message, 1)
+            })
+            .collect();
+        if let Err(e) = self.db.execute_many(&stmts).await {
+            log_err(&format!(
+                "events: {} problem(s) not recorded: {e}",
+                problems.len()
+            ));
+        }
+    }
+
+    /// `master_generations`; none in a database from before generations.
+    pub async fn generation_rows(&self) -> Result<Vec<master::GenerationRow>, Response> {
+        let sql = "select * from master_generations order by gen";
+        match self.db.query(sql, vec![]).await {
+            Ok(rows) => Ok(rows
+                .iter()
+                .map(azlin_proto::control::rows::row_generation)
+                .collect()),
+            Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),
+            Err(e) => Err(db_err(e)),
+        }
+    }
+
+    /// The masters whose signatures count for this server's own checks of node-trusted rows
+    /// (RCONTROL17 RC1): `None` for a database before generations, where no row is signed yet
+    /// and every row counts (as on the nodes); else the masters it holds that are not retired at
+    /// `now` ([`counting_masters`], RC3).
+    pub async fn signers(&self, now: i64) -> Result<Option<Vec<MasterKey>>, Response> {
+        let rows = self.generation_rows().await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(counting_masters(&self.config().masters(), &rows, now)))
+    }
+
+    /// The masters whose MACs count at `now` (the token server's own rows: families, recovery
+    /// keys, claim tickets, bans; RCONTROL17 RC3): [`Service::signers`], and every held master
+    /// before generations (MACs came with AZLINSEC17 F25, signatures with fix 5; both adopt).
+    pub async fn verifying_masters(&self, now: i64) -> Result<Vec<MasterKey>, Response> {
+        Ok(self
+            .signers(now)
+            .await?
+            .unwrap_or_else(|| self.config().masters()))
     }
 
     pub fn config(&self) -> Config {
@@ -420,6 +726,8 @@ impl<H: HttpPost> Service<H> {
     /// journal (TAX-PLAN §11), sealed signups past their 30 days, the drive pool (D37), its own
     /// events past theirs.
     pub async fn tick(&self, now: i64) {
+        let mut problems: Vec<Problem> = Vec::new();
+        let mut fail = |what: String| problems.push(Problem::new(EVENT_TICK, what));
         let due: Vec<String> = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let due: Vec<String> = st
@@ -435,18 +743,16 @@ impl<H: HttpPost> Service<H> {
         };
         for id in due {
             if let Err(e) = payments::approve(self, &id, now).await {
-                log_err(&format!(
-                    "approve {id}: {}",
-                    String::from_utf8_lossy(&e.body)
-                ));
+                // the code only: a checkout id next to an exact time is a payment's second (D37)
+                fail(format!("a delayed approval failed: {}", error_code(&e)));
             }
         }
         if let Err(e) = drives::finish_pending_lockdowns(self, now).await {
-            log_err(&format!("lockdowns: {}", String::from_utf8_lossy(&e.body)));
+            fail(format!("lockdowns: {}", error_code(&e)));
         }
         // banned drives whose grace is over (CONTRACT ban v1)
         if let Err(e) = ban::lock_bans(self, now).await {
-            log_err(&format!("bans: {}", String::from_utf8_lossy(&e.body)));
+            fail(format!("bans: {}", error_code(&e)));
         }
         // TAX-PLAN §11: the payment events into the journal, at most a tick behind
         tax::post_logged(&self.db, now).await;
@@ -457,9 +763,18 @@ impl<H: HttpPost> Service<H> {
         // compaction takes them (AZLINSEC17 F18)
         let sql = "delete from node_events where node_id = 0 and at < ?";
         if let Err(e) = self.db.execute(sql, args![now - EVENTS_KEPT_SECS]).await {
-            log_err(&format!("events: {e}"));
+            fail(format!("events: {e}"));
         }
-        self.upkeep(now).await;
+        // what only grows (RCONTROL17 RC12); each on its own, a table an older database lacks
+        // fails alone
+        let kept = retention(now);
+        match self.db.execute_many(&kept).await {
+            Ok(_) => {}
+            Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => {}
+            Err(e) => fail(format!("retention: {e}")),
+        }
+        problems.extend(self.upkeep(now).await);
+        self.record(&problems, now).await;
     }
 
     /// The rate limit per client IP (S1) and `scope`, each its own window: 20 per 10 minutes. The
@@ -467,16 +782,35 @@ impl<H: HttpPost> Service<H> {
     fn rate_limited(&self, scope: &str, ip: Option<&str>, now: i64) -> bool {
         let Some(ip) = ip else { return false };
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let e = st.rate.entry(format!("{scope}:{ip}")).or_insert((now, 0));
+        // windows that are over are forgotten, and at most RATE_MAP_MAX addresses are kept, the
+        // oldest window dropped first (RCONTROL17 RC10)
+        st.rate.retain(|_, (start, _)| now - *start <= 600);
+        let key = format!("{scope}:{ip}");
+        if !st.rate.contains_key(&key) && st.rate.len() >= RATE_MAP_MAX {
+            let oldest = st
+                .rate
+                .iter()
+                .min_by_key(|(_, (start, _))| *start)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest {
+                st.rate.remove(&k);
+            }
+        }
+        let e = st.rate.entry(key).or_insert((now, 0));
         if now - e.0 > 600 {
             *e = (now, 0);
         }
-        e.1 += 1;
+        e.1 = e.1.saturating_add(1);
         e.1 > 20
     }
 
     /// The router (§10.1).
     pub async fn handle(&self, req: Request, now: i64) -> Response {
+        // bounded before anything else (RCONTROL17 RC8)
+        if req.body.len() > MAX_BODY_BYTES {
+            let why = format!("a request body is at most {MAX_BODY_BYTES} bytes");
+            return Response::error(413, "body_too_large", why);
+        }
         let segs: Vec<&str> = req.path.trim_matches('/').split('/').collect();
         let r: ApiResult = match (req.method.as_str(), segs.as_slice()) {
             ("GET", ["v1", "tiers"]) => {
@@ -606,6 +940,10 @@ fn recovery_limited() -> Response {
 }
 
 pub fn log_err(msg: &str) {
+    if let Some(sink) = LOG_SINK.get() {
+        sink(msg);
+        return;
+    }
     #[cfg(not(target_family = "wasm"))]
     eprintln!("token: {msg}");
     #[cfg(target_family = "wasm")]
@@ -633,6 +971,14 @@ mod recovery_tests;
 #[cfg(test)]
 #[path = "tests/claim_tests.rs"]
 mod claim_tests;
+
+#[cfg(test)]
+#[path = "tests/control_tests.rs"]
+mod control_tests;
+
+#[cfg(test)]
+#[path = "tests/schema_tests.rs"]
+mod schema_tests;
 
 #[cfg(test)]
 mod tests {

@@ -14,6 +14,7 @@ macro_rules! say {
 }
 
 pub mod acme;
+pub mod audit;
 pub mod authority;
 pub mod build;
 pub mod cash;
@@ -29,12 +30,14 @@ pub mod finance;
 pub mod firewall;
 pub mod fleet;
 pub mod hetzner_dns;
+pub mod http;
 pub mod incident;
 pub mod inputs;
 pub mod keychain;
 pub mod net;
 pub mod netops;
 pub mod node_admin;
+pub mod node_logs;
 pub mod ops;
 pub mod out;
 pub mod overflow;
@@ -44,6 +47,8 @@ pub mod release;
 pub mod secrets;
 pub mod sites;
 pub mod speed;
+// the test suites `azctl test ...` runs: a panic there is a failed check of the dev harness
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub mod testing;
 pub mod trial;
 pub mod verify;
@@ -54,6 +59,8 @@ pub mod voucher;
 mod json_tests;
 #[cfg(test)]
 mod keyrot_tests;
+#[cfg(test)]
+mod review_tests;
 #[cfg(test)]
 mod trial_tests;
 
@@ -174,8 +181,12 @@ pub enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Set a runtime knob nodes read on each poll (§7.7 rule 8), e.g. `delete_rate_per_10s 2000`.
-    NodeConfig { key: String, value: String },
+    /// Set a runtime knob nodes read on each poll (§7.7 rule 8), e.g. `delete_rate_per_10s 2000`;
+    /// without arguments, list them (a sealed value shows only its size).
+    NodeConfig {
+        key: Option<String>,
+        value: Option<String>,
+    },
     /// Fleet overview: blocks, nodes, health, repair, capacity, releases (`status b1` for one block).
     Status { block: Option<String> },
     /// Events from Turso; `--node` adds the live ring; `--since 30d` reads the rollups (`--raw` the archives).
@@ -280,6 +291,14 @@ pub enum Cmd {
     Authority {
         #[command(subcommand)]
         cmd: AuthorityCmd,
+    },
+    /// The operator's actions (`rollout_log`): every one of the window, newest first.
+    Audit {
+        #[arg(long, default_value_t = 30)]
+        days: i64,
+        /// Only actions starting with this (`rollout`, `drives-`, `secrets-rotate`).
+        #[arg(long)]
+        action: Option<String>,
     },
     /// Find a request id (`<node>-<seq>`) in the node's events and live ring.
     Trace { request_id: String },
@@ -415,6 +434,7 @@ pub enum SecretsCmd {
     },
     Set {
         path: String,
+        /// The value, or `-` to read it from stdin (keeps it off the command line).
         value: String,
     },
     List,
@@ -749,7 +769,8 @@ pub enum OverflowCmd {
         /// Default: <env>/backblaze.key_id.
         #[arg(long)]
         access_key: Option<String>,
-        /// Default: <env>/backblaze.application_key (keeps the secret off the command line).
+        /// Default: <env>/backblaze.application_key (keeps the secret off the command line); `-`
+        /// reads it from stdin.
         #[arg(long)]
         secret_key: Option<String>,
         #[arg(long, default_value = "cx32")]
@@ -843,6 +864,8 @@ pub enum PaymentsCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum DrivesCmd {
+    /// Every banned drive: the reason, the grace's end, locked or not.
+    Bans,
     /// Ban a drive: its share and presigned links stop at once, it reads (never writes) until
     /// the grace ends, then it locks; the app shows the reason and the hours left.
     Ban {
@@ -883,6 +906,8 @@ pub enum DrivesCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum CashCmd {
+    /// The cash checkouts waiting for their money, and the ones that expired waiting.
+    List,
     /// Read and check a code (`AZC1-...`, any case, spaces or dashes): its MAC, its checkout, the
     /// amount, the status.
     Show { code: String },
@@ -1204,6 +1229,7 @@ pub enum BlockCmd {
         bucket: String,
         #[arg(long)]
         access_key: String,
+        /// The secret key, or `-` to read it from stdin (keeps it off the command line).
         #[arg(long)]
         secret_key: String,
     },
@@ -1226,6 +1252,28 @@ pub enum BlockCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum NodeCmd {
+    /// What a node reported to Turso without ssh (REVIEW-INIT I6): its log lines (the kernel's,
+    /// init's, s3d's), the newest boot's; with --boot its boots (phase, release, slot, upgrade, last
+    /// error).
+    Logs {
+        /// A node name (n1) or id.
+        node: String,
+        /// The node's boots instead of its lines.
+        #[arg(long)]
+        boot: bool,
+        /// Keep printing new lines (JSON lines under --json), following the node across reboots.
+        #[arg(long)]
+        follow: bool,
+        /// Only lines of the last <secs> seconds.
+        #[arg(long)]
+        since: Option<i64>,
+        /// Only lines at this level or worse: error, warn, info, debug.
+        #[arg(long)]
+        level: Option<String>,
+        /// At most this many lines (the newest), or boots.
+        #[arg(long, default_value_t = 500)]
+        limit: usize,
+    },
     /// The nodes' Turso tokens (§4.9): `node token renew` mints the next one at Turso's Platform API
     /// for every node within 10 days of its end (the token server's upkeep does it hourly).
     Token {
@@ -1379,7 +1427,8 @@ pub enum NodeCmd {
         control_url: Option<String>,
         #[arg(long)]
         data_dir: Vec<String>,
-        /// A Turso token for the node (Turso Cloud); local sqld tokens are minted by ctl.
+        /// A Turso token for the node (Turso Cloud), or `-` to read it from stdin; local sqld
+        /// tokens are minted by ctl.
         #[arg(long)]
         token: Option<String>,
         #[arg(long)]
@@ -1740,6 +1789,15 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     };
     out::set_command(&command_path(&matches));
     let cli = Cli::from_arg_matches(&matches)?;
+    // the one HTTP client of this run: a TLS backend that cannot start is an error here, not a
+    // panic in a command later
+    if let Err(e) = http::init() {
+        if out::json() {
+            out::print_error(&e);
+            return Ok(1);
+        }
+        return Err(e);
+    }
     out::set_json(cli.json);
     if let Some(e) = &cli.env {
         out::set_env(e);
@@ -1930,8 +1988,13 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         return Ok(1);
                     }
                     let (b, _) = ctl.block_create(&name, &endpoint, k, m, &backend).await?;
-                    let master = ctl.token_master()?;
-                    let epochs = ctl.block_secrets_rotate(&b, &master).await?;
+                    // the block exists from here: a stop says so and how to seal its secrets
+                    let mut p = out::Progress::new();
+                    p.did(format!("created block {} (id {})", b.name, b.id));
+                    p.next(format!("azctl block secret-rotate {}", b.name));
+                    let master = p.check(ctl.token_master())?;
+                    let sealed = ctl.block_secrets_rotate(&b, &master).await;
+                    let epochs = p.check(sealed)?;
                     let a = done(
                         "block create",
                         format!(
@@ -1974,20 +2037,25 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     secret_key,
                 } => {
                     live_guard(&e, yes)?;
+                    let secret_key = config::secret_arg(&secret_key, "--secret-key")?;
                     let b = ctl.block_by_name(&block).await?;
                     anyhow::ensure!(b.backend == "remote-s3", "{block} is not a remote-s3 block");
+                    // only to a box key the keychain knows or a master signed (RCONTROL17 RC1)
+                    ctl.check_sealing_key(&b).await?;
                     let sealed =
                         azlin_proto::keys::seal_to_b64(&b.box_pubkey, secret_key.as_bytes())
                             .map_err(|e| anyhow::anyhow!("seal: {e}"))?;
                     let p = format!("remote_s3:{}:", b.id);
-                    for (k, v) in [
+                    let rows: Vec<(String, String)> = [
                         ("endpoint", endpoint),
                         ("bucket", bucket),
                         ("access_key", access_key),
                         ("secret_sealed", sealed),
-                    ] {
-                        ctl.node_config_set(&format!("{p}{k}"), &v).await?;
-                    }
+                    ]
+                    .into_iter()
+                    .map(|(k, v)| (format!("{p}{k}"), v))
+                    .collect();
+                    ctl.node_config_set_many(&rows).await?;
                     let a = done(
                         "block remote-set",
                         format!(
@@ -2028,8 +2096,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         )
                         .await?;
                         let ids: Vec<String> = tx.iter().map(|(id, _)| id.clone()).collect();
-                        ctl.rollout_log("ctl", "block-order", Some(&ids.join(",")))
-                            .await?;
+                        let detail = ids.join(",");
+                        if let Some(w) = ctl.log_done("ctl", "block-order", Some(&detail)).await {
+                            a.warnings.push(w);
+                        }
                         a.finish(json!({
                             "transactions": tx.iter().map(|(id, status)| json!({"id": id, "status": status})).collect::<Vec<_>>(),
                         }));
@@ -2071,6 +2141,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     site,
                     target,
                 } => {
+                    let token = token
+                        .map(|t| config::secret_arg(&t, "--token"))
+                        .transpose()?;
                     let b = ctl.block_by_name(&block).await?;
                     let key = ctl.block_key(&block)?;
                     let (node, toml) = ctl
@@ -2095,7 +2168,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             .await?;
                     }
                     let path = out_path.unwrap_or_else(|| format!("node-{name}.toml"));
-                    std::fs::write(&path, toml.to_toml())?;
+                    let text = toml.to_toml();
+                    config::write_private(std::path::Path::new(&path), text.as_bytes())?;
                     let a = done(
                         "node add",
                         format!("node {} id {} slot {} -> {path} (keep it secret: it holds the seed and the Turso token)", node.name, node.id, node.slot),
@@ -2150,6 +2224,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             plain_http,
                             dry_run,
                             yes,
+                            replacing: None,
                         },
                     )
                     .await?;
@@ -2177,7 +2252,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     let ops = ops::Ops::new(cfg.clone(), e.clone())?;
-                    sites::node_move(
+                    let a = sites::node_move(
                         &cfg,
                         &e,
                         &ops,
@@ -2204,8 +2279,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         },
                     )
                     .await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 NodeCmd::SetSite { node, site, target } => {
+                    live_guard(&e, yes)?;
                     sites::node_set_site(&ctl, &node, site.as_deref(), target.as_deref()).await?;
                     let a = done(
                         "node set-site",
@@ -2245,7 +2322,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    fleet::replace(
+                    let a = fleet::replace(
                         &cfg,
                         &e,
                         &ctl,
@@ -2258,6 +2335,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         yes,
                     )
                     .await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 NodeCmd::Token {
                     cmd: NodeTokenCmd::Renew { dry_run },
@@ -2270,6 +2348,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             format!("{n} node token(s) renewed\n")
                         })
                     })?;
+                }
+                NodeCmd::Logs {
+                    node,
+                    boot,
+                    follow,
+                    since,
+                    level,
+                    limit,
+                } => {
+                    node_logs::run(&ctl, &node, boot, follow, since, level.as_deref(), limit)
+                        .await?;
                 }
                 NodeCmd::List => {
                     let statuses = ctl.statuses().await?;
@@ -2382,6 +2471,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     quota,
                     retention_days,
                 } => {
+                    live_guard(&e, yes)?;
                     let q = quota.map(|q| control::parse_size(&q)).transpose()?;
                     ctl.bucket_set(&name, read_only, canary, q, retention_days)
                         .await?;
@@ -2448,6 +2538,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     )?;
                 }
                 KeyCmd::Revoke { id } => {
+                    live_guard(&e, yes)?;
                     ctl.key_revoke(&id).await?;
                     let a = done("key revoke", format!("revoked {id}"), json!({ "id": id }));
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
@@ -2460,7 +2551,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             perms,
         } => {
             let e = env_of(&cfg, &env);
-            let (ctl, block_id) = if dev::dev_json_path().exists() && env.is_none() {
+            // the environment the document names: a running dev stack never stands in for
+            // trial or live
+            let (ctl, block_id) = if dev::is_dev(&e) && dev::dev_json_path().exists() {
                 let d = dev::load_dev()?;
                 (dev::dev_ctl(&d), d.block_id)
             } else {
@@ -2983,6 +3076,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     println!("{}", secrets::get(&cfg, &path)?)
                 }
                 SecretsCmd::Set { path, value } => {
+                    let value = config::secret_arg(&value, &format!("the value of {path}"))?;
                     secrets::set(&cfg, &path, &value)?;
                     let a = done(
                         "secrets set",
@@ -3056,22 +3150,26 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 LbCmd::Sync { dry_run } => {
+                    if providers::needs_plan_or_yes(out::json(), dry_run, yes) {
+                        let q = "lb sync changes Cloudflare and asks before each delete";
+                        return Err(out::needs_confirmation(q));
+                    }
                     live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    let plan = providers::lb_sync(&api, &ctl, yes || dry_run).await?;
-                    if !dry_run {
-                        ctl.rollout_log(
-                            "ctl",
-                            "lb-sync",
-                            Some(&format!(
-                                "{} creates, {} updates, {} deletes",
-                                plan.creates.len(),
-                                plan.updates.len(),
-                                plan.deletes.len()
-                            )),
-                        )
-                        .await?;
-                    }
+                    let plan = providers::lb_sync(&api, &ctl, yes || dry_run)
+                        .await
+                        .map_err(|err| api.halfway(err, "azctl lb sync --yes"))?;
+                    let logged = if dry_run {
+                        None
+                    } else {
+                        let detail = format!(
+                            "{} creates, {} updates, {} deletes",
+                            plan.creates.len(),
+                            plan.updates.len(),
+                            plan.deletes.len()
+                        );
+                        ctl.log_done("ctl", "lb-sync", Some(&detail)).await
+                    };
                     let mut a = Action::new(
                         "lb sync",
                         dry_run,
@@ -3083,6 +3181,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         ),
                     );
                     a.destructive = !plan.deletes.is_empty();
+                    a.warnings.extend(logged);
                     for c in &plan.creates {
                         a.steps.push(format!("create {c}"));
                     }
@@ -3166,7 +3265,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         "records": records.iter().map(|(ip, ptr)| json!({"ip": ip, "ptr": ptr})).collect::<Vec<_>>(),
                     });
                     if !dry_run {
-                        let n = providers::rdns(&api, &ctl).await?;
+                        let n = providers::rdns(&api, &ctl)
+                            .await
+                            .map_err(|err| api.halfway(err, "azctl dns rdns --yes"))?;
                         a.finish(json!({ "set": n }));
                     }
                     out::emit(&a, |a| {
@@ -3221,10 +3322,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         } => {
             let e = env_of(&cfg, &env);
             let ctl = ctl_for(&cfg, &e)?;
+            if providers::needs_plan_or_yes(out::json(), dry_run, yes) {
+                let q = "firewall sync changes Hetzner's firewalls";
+                return Err(out::needs_confirmation(q));
+            }
             live_guard_unless(dry_run, &e, yes)?;
             let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-            let a =
-                firewall::sync(&cfg, &e, &ctl, &api, block.as_deref(), admin_from, dry_run).await?;
+            let next = "azctl firewall sync --yes (with the same --block and --admin-from)";
+            let a = firewall::sync(&cfg, &e, &ctl, &api, block.as_deref(), admin_from, dry_run)
+                .await
+                .map_err(|err| api.halfway(err, next))?;
             out::emit(&a, |a| {
                 action_text(a, |a| {
                     let n = a.result["applied"].as_u64().unwrap_or(0);
@@ -3235,7 +3342,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         Cmd::Cert { cmd } => {
             let e = env_of(&cfg, &env);
             let ctl = ctl_for(&cfg, &e)?;
-            let (opts, import) = match cmd {
+            enum CertRun {
+                Issue(cert::IssueOpts),
+                Import(std::path::PathBuf, std::path::PathBuf, bool),
+            }
+            let run = match cmd {
                 CertCmd::Status => {
                     let d = cert::status_doc(&cfg, &e, &ctl).await?;
                     out::emit(&d, cert::status_text)?;
@@ -3266,7 +3377,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         dry_run,
                         failover,
                     };
-                    (Some(o), None)
+                    CertRun::Issue(o)
                 }
                 CertCmd::Renew {
                     staging,
@@ -3282,20 +3393,19 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         dry_run,
                         failover,
                     };
-                    (Some(o), None)
+                    CertRun::Issue(o)
                 }
-                CertCmd::Import { cert, key, dry_run } => (None, Some((cert, key, dry_run))),
+                CertCmd::Import { cert, key, dry_run } => CertRun::Import(cert, key, dry_run),
             };
-            let a = match (opts, import) {
-                (Some(o), _) => {
+            let a = match run {
+                CertRun::Issue(o) => {
                     live_guard_unless(o.dry_run, &e, yes)?;
                     cert::issue(&cfg, &e, &ctl, o).await?
                 }
-                (None, Some((c, k, dry_run))) => {
+                CertRun::Import(c, k, dry_run) => {
                     live_guard_unless(dry_run, &e, yes)?;
                     cert::import(&cfg, &e, &ctl, &c, &k, dry_run).await?
                 }
-                (None, None) => unreachable!("every cert command is matched above"),
             };
             out::emit(&a, |a| {
                 action_text(a, |a| {
@@ -3550,8 +3660,21 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 rate_bytes: control::parse_size(&rate)? as u64,
                 limit,
             };
+            let mut failures = 0u32;
             loop {
-                let rep = verify::run(&ctl, &o).await?;
+                let rep = match verify::run(&ctl, &o).await {
+                    Ok(rep) => {
+                        failures = 0;
+                        rep
+                    }
+                    Err(e) if repeat => {
+                        failures += 1;
+                        let wait = out::loop_failed("verify", failures, e)?;
+                        tokio::time::sleep(wait).await;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 if repeat {
                     if out::json() {
                         out::line(&rep)?;
@@ -3605,13 +3728,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     )
                     .await?;
                     // the vouchers' one showing: the codes are what the command is for
-                    out::emit(&json!({"codes": r.codes, "pdf": r.pdf}), |_| {
+                    let doc = json!({"codes": r.codes, "pdf": r.pdf, "warnings": r.warnings});
+                    out::emit(&doc, |_| {
                         let mut t = format!("{} voucher(s) issued (shown once):\n", r.codes.len());
                         for c in &r.codes {
                             t.push_str(&format!("  {c}\n"));
                         }
                         if let Some(p) = &r.pdf {
                             t.push_str(&format!("PDF: {p}\n"));
+                        }
+                        for w in &r.warnings {
+                            t.push_str(&format!("warning: {w}\n"));
                         }
                         t
                     })?;
@@ -3642,10 +3769,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             }
             let secs = azlin_proto::time::parse_duration_secs(&expires)
                 .ok_or_else(|| anyhow::anyhow!("bad duration"))?;
-            println!(
-                "{}",
-                control::mint_jwt(&seed, &access, azinit::util::now() + secs, sub.as_deref())
-            );
+            let exp = azinit::util::now() + secs;
+            let jwt = control::mint_jwt(&seed, &access, exp, sub.as_deref())?;
+            println!("{jwt}");
         }
         Cmd::Status { block } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
@@ -3742,6 +3868,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     location,
                     notes,
                 } => {
+                    live_guard(&e, yes)?;
                     let s = sites::set(
                         &ops.ctl,
                         &name,
@@ -3784,6 +3911,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     sites::drain(&ops, &name, do_move, finish, yes).await?;
                 }
                 SiteCmd::Undrain { name } => {
+                    live_guard(&e, yes)?;
                     sites::set_draining(&ops.ctl, &name, false).await?;
                     let a = done(
                         "site undrain",
@@ -3816,6 +3944,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     })?;
                 }
                 DiskCmd::Rebalance { node, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
                     let a = sites::disk_rebalance(&ops, &node, dry_run).await?;
                     out::emit(&a, |a| {
                         action_text(a, |a| {
@@ -3983,6 +4112,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 PaymentsCmd::Cash { cmd } => match cmd {
+                    CashCmd::List => {
+                        let d = cash::list(&ctl).await?;
+                        out::emit(&d, cash::list_text)?;
+                    }
                     CashCmd::Show { code } => {
                         let d = cash::show(&ctl, &cfg, &e, &code).await?;
                         out::emit(&d, cash::show_text)?;
@@ -4023,6 +4156,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let e = env_of(&cfg, &env);
             let ctl = ctl_for(&cfg, &e)?;
             let a = match cmd {
+                DrivesCmd::Bans => {
+                    let d = drives::bans(&ctl).await?;
+                    out::emit(&d, drives::bans_text)?;
+                    return Ok(0);
+                }
                 DrivesCmd::Ban {
                     drive,
                     reason,
@@ -4230,6 +4368,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
             }
         }
+        Cmd::Audit { days, action } => {
+            let e = env_of(&cfg, &env);
+            let ctl = ctl_for(&cfg, &e)?;
+            let d = audit::audit(&ctl, days, action.as_deref()).await?;
+            out::emit(&d, audit::audit_text)?;
+        }
         Cmd::Trace { request_id } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
             let d = ops.trace_doc(&request_id).await?;
@@ -4237,8 +4381,22 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Watch { dry_run, interval } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let mut failures = 0u32;
             loop {
-                let o = ops.watch_once(dry_run).await?;
+                let o = match ops.watch_once(dry_run).await {
+                    Ok(o) => {
+                        failures = 0;
+                        o
+                    }
+                    // the native watcher keeps paging through a Turso blip (M7)
+                    Err(e) if interval.is_some() => {
+                        failures += 1;
+                        let wait = out::loop_failed("watch", failures, e)?;
+                        tokio::time::sleep(wait).await;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 let doc = json!({
                     "open": o.open,
                     "opened": o.opened.iter().map(|(_, p)| json!({"key": p.key, "message": p.message})).collect::<Vec<_>>(),
@@ -4263,6 +4421,28 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::NodeConfig { key, value } => {
             let e = env_of(&cfg, &env);
+            let (key, value) = match (key, value) {
+                (Some(k), Some(v)) => (k, v),
+                (None, None) => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    let rows = ctl
+                        .client
+                        .query(
+                            "select key, value, version, sig is not null as signed from node_config order by key",
+                            vec![],
+                        )
+                        .await?;
+                    let d = control::config_list(&rows);
+                    out::emit(&d, control::config_list_text)?;
+                    return Ok(0);
+                }
+                _ => {
+                    let why = "node-config takes a key and its value, or nothing (the list)";
+                    return Err(out::err(out::USAGE, why));
+                }
+            };
+            // every node reads it on its next poll
+            live_guard(&e, yes)?;
             let ctl = ctl_for(&cfg, &e)?;
             ctl.node_config_set(&key, &value).await?;
             let a = done(

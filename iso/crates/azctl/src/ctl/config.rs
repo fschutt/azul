@@ -9,6 +9,85 @@ use serde::{Deserialize, Serialize};
 
 use super::keychain;
 
+/// Writes a file only its owner reads (created 0600 on unix, before its first byte): a temp file
+/// beside it, synced, then renamed over `path`, so a crash or a full disk leaves the old file or
+/// the new one, never half of one. The parent folders are made as needed.
+pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("{} names no file", path.display()))?;
+    let tmp = dir.join(format!(
+        ".{}.tmp-{}",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let written = opts.open(&tmp).and_then(|mut f| {
+        f.write_all(bytes)?;
+        f.sync_all()
+    });
+    if let Err(e) = written {
+        // the temp file is ours and holds at most a part of the secret; when even its removal
+        // fails, the error below names it
+        if let Err(r) = std::fs::remove_file(&tmp) {
+            if r.kind() != std::io::ErrorKind::NotFound {
+                return Err(anyhow::anyhow!(
+                    "{}: {e} (and it stays: {r})",
+                    tmp.display()
+                ));
+            }
+        }
+        return Err(anyhow::anyhow!("{}: {e}", tmp.display()));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    Ok(())
+}
+
+/// A secret argument: `-` reads it from stdin (one line, seen by nothing else), anything else is
+/// the secret itself, flagged `true`: it came on the command line, which the shell keeps in its
+/// history and `ps` shows while azctl runs.
+pub fn secret_value(
+    value: &str,
+    stdin: &mut dyn std::io::BufRead,
+) -> anyhow::Result<(String, bool)> {
+    if value != "-" {
+        return Ok((value.to_string(), true));
+    }
+    let mut line = String::new();
+    stdin.read_line(&mut line)?;
+    let v = line.trim_end_matches(['\r', '\n']).to_string();
+    anyhow::ensure!(!v.is_empty(), "no secret on stdin");
+    Ok((v, false))
+}
+
+/// [`secret_value`] from this process's stdin; a secret on the command line is said once.
+/// Under `--json` nothing is read from stdin (the contract), so `-` is a usage error there.
+pub fn secret_arg(value: &str, what: &str) -> anyhow::Result<String> {
+    if value == "-" && super::out::json() {
+        return Err(super::out::err(
+            super::out::USAGE,
+            format!("{what}: --json reads nothing from stdin"),
+        ));
+    }
+    let stdin = std::io::stdin();
+    let (v, on_argv) = secret_value(value, &mut stdin.lock())?;
+    if on_argv {
+        say!("warning: {what} came on the command line (the shell history keeps it, `ps` shows it): pass `-` and type or pipe it instead");
+    }
+    Ok(v)
+}
+
 pub fn config_dir() -> PathBuf {
     if let Ok(d) = std::env::var("AZLIN_CONFIG_DIR") {
         return PathBuf::from(d);

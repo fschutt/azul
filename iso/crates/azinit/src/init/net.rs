@@ -10,17 +10,11 @@ use std::time::{Duration, Instant};
 
 use azlin_proto::node_toml::Net;
 
+use super::parse;
 use super::sys::{self, IoctlSock};
 use crate::{initlog, initwarn};
 
-pub struct Lease {
-    pub addr: Ipv4Addr,
-    pub mask: Ipv4Addr,
-    pub router: Option<Ipv4Addr>,
-    pub dns: Vec<Ipv4Addr>,
-    pub server: Option<Ipv4Addr>,
-    pub lease_secs: u32,
-}
+pub use super::parse::Lease;
 
 pub fn interfaces() -> Vec<String> {
     std::fs::read_dir("/sys/class/net")
@@ -149,19 +143,21 @@ pub fn set_addr6(iface: &str, addr: Ipv6Addr, prefix: u8) -> io::Result<()> {
     s.call(libc::SIOCSIFADDR as _, &mut req)
 }
 
+/// The kernel's `struct in6_rtmsg` (include/uapi/linux/ipv6_route.h), field for field. libc has the
+/// type but its fields are private, so it cannot be built; the test below holds the two together.
 #[repr(C)]
 struct In6Rtmsg {
     dst: libc::in6_addr,
     src: libc::in6_addr,
     gateway: libc::in6_addr,
-    flags: u32,
-    metric: u32,
-    info: libc::c_ulong,
+    /// `rtmsg_type`: unused by the ioctl path (0).
+    kind: u32,
     dst_len: u16,
     src_len: u16,
+    metric: u32,
+    info: libc::c_ulong,
+    flags: u32,
     ifindex: libc::c_int,
-    window: libc::c_ulong,
-    irtt: libc::c_ulong,
 }
 
 pub fn default_route6(iface: &str, gw: Ipv6Addr) -> io::Result<()> {
@@ -173,14 +169,13 @@ pub fn default_route6(iface: &str, gw: Ipv6Addr) -> io::Result<()> {
         gateway: libc::in6_addr {
             s6_addr: gw.octets(),
         },
-        flags: (libc::RTF_UP | libc::RTF_GATEWAY) as u32,
-        metric: 1024,
-        info: 0,
+        kind: 0,
         dst_len: 0,
         src_len: 0,
+        metric: 1024,
+        info: 0,
+        flags: (libc::RTF_UP | libc::RTF_GATEWAY) as u32,
         ifindex: ifindex(iface)?,
-        window: 0,
-        irtt: 0,
     };
     match s.call(libc::SIOCADDRT as _, &mut rt) {
         Err(e) if e.raw_os_error() == Some(libc::EEXIST) => Ok(()),
@@ -188,79 +183,35 @@ pub fn default_route6(iface: &str, gw: Ipv6Addr) -> io::Result<()> {
     }
 }
 
+#[cfg(test)]
+mod route6_tests {
+    use super::*;
+
+    /// The request SIOCADDRT reads on an AF_INET6 socket is the kernel's `struct in6_rtmsg`
+    /// (include/uapi/linux/ipv6_route.h; libc's `in6_rtmsg`): dst, src, gateway, type, dst_len,
+    /// src_len, metric, info, flags, ifindex. Any other layout makes the kernel read the prefix
+    /// length, the flags and the interface from the wrong bytes, and the route is refused.
+    #[test]
+    fn the_ipv6_route_request_has_the_kernels_layout() {
+        assert_eq!(
+            std::mem::size_of::<In6Rtmsg>(),
+            std::mem::size_of::<libc::in6_rtmsg>()
+        );
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(std::mem::size_of::<In6Rtmsg>(), 80);
+            assert_eq!(std::mem::offset_of!(In6Rtmsg, dst_len), 52);
+            assert_eq!(std::mem::offset_of!(In6Rtmsg, src_len), 54);
+            assert_eq!(std::mem::offset_of!(In6Rtmsg, metric), 56);
+            assert_eq!(std::mem::offset_of!(In6Rtmsg, info), 64);
+            assert_eq!(std::mem::offset_of!(In6Rtmsg, flags), 72);
+            assert_eq!(std::mem::offset_of!(In6Rtmsg, ifindex), 76);
+        }
+    }
+}
+
 // ---- DHCP (RFC 2131), the minimum a server needs: DISCOVER / REQUEST, options 1, 3, 6, 51, 54 --------
-
-const MAGIC: [u8; 4] = [99, 130, 83, 99];
-
-fn dhcp_packet(
-    xid: u32,
-    mac: [u8; 6],
-    kind: u8,
-    requested: Option<Ipv4Addr>,
-    server: Option<Ipv4Addr>,
-) -> Vec<u8> {
-    let mut p = vec![0u8; 240];
-    p[0] = 1; // BOOTREQUEST
-    p[1] = 1; // ethernet
-    p[2] = 6;
-    p[4..8].copy_from_slice(&xid.to_be_bytes());
-    p[10] = 0x80; // broadcast flag
-    p[28..34].copy_from_slice(&mac);
-    p[236..240].copy_from_slice(&MAGIC);
-    p.extend_from_slice(&[53, 1, kind]);
-    if let Some(r) = requested {
-        p.extend_from_slice(&[50, 4]);
-        p.extend_from_slice(&r.octets());
-    }
-    if let Some(s) = server {
-        p.extend_from_slice(&[54, 4]);
-        p.extend_from_slice(&s.octets());
-    }
-    p.extend_from_slice(&[55, 4, 1, 3, 6, 51]);
-    p.extend_from_slice(&[12, 5, b'a', b'z', b'l', b'i', b'n']);
-    p.push(255);
-    p
-}
-
-fn parse_reply(buf: &[u8], xid: u32) -> Option<(u8, Lease)> {
-    if buf.len() < 240 || buf[0] != 2 || buf[4..8] != xid.to_be_bytes() || buf[236..240] != MAGIC {
-        return None;
-    }
-    let addr = Ipv4Addr::new(buf[16], buf[17], buf[18], buf[19]);
-    let mut lease = Lease {
-        addr,
-        mask: Ipv4Addr::new(255, 255, 255, 0),
-        router: None,
-        dns: vec![],
-        server: None,
-        lease_secs: 3600,
-    };
-    let mut kind = 0;
-    let mut i = 240;
-    while i + 1 < buf.len() {
-        let (code, len) = (buf[i], buf[i + 1] as usize);
-        if code == 255 {
-            break;
-        }
-        if code == 0 {
-            i += 1;
-            continue;
-        }
-        let v = buf.get(i + 2..i + 2 + len)?;
-        let ip = |b: &[u8]| Ipv4Addr::new(b[0], b[1], b[2], b[3]);
-        match code {
-            53 if len >= 1 => kind = v[0],
-            1 if len >= 4 => lease.mask = ip(v),
-            3 if len >= 4 => lease.router = Some(ip(v)),
-            6 => lease.dns = v.chunks(4).filter(|c| c.len() == 4).map(ip).collect(),
-            51 if len >= 4 => lease.lease_secs = u32::from_be_bytes([v[0], v[1], v[2], v[3]]),
-            54 if len >= 4 => lease.server = Some(ip(v)),
-            _ => {}
-        }
-        i += 2 + len;
-    }
-    Some((kind, lease))
-}
+// The packets are built and parsed in init/parse.rs (pure, property-tested, fuzzed).
 
 fn bind_to_device(sock: &UdpSocket, iface: &str) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
@@ -281,56 +232,245 @@ fn bind_to_device(sock: &UdpSocket, iface: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Where a DHCP exchange sends and receives (a UDP socket on port 68; a fake in the tests).
+pub trait DhcpLink {
+    fn send(&mut self, pkt: &[u8]) -> io::Result<()>;
+    /// One datagram, waiting at most `wait`; an error when none came.
+    fn recv(&mut self, buf: &mut [u8], wait: Duration) -> io::Result<usize>;
+}
+
+struct Udp(UdpSocket);
+
+impl DhcpLink for Udp {
+    fn send(&mut self, pkt: &[u8]) -> io::Result<()> {
+        self.0
+            .send_to(pkt, SocketAddrV4::new(Ipv4Addr::BROADCAST, 67))
+            .map(|_| ())
+    }
+    fn recv(&mut self, buf: &mut [u8], wait: Duration) -> io::Result<usize> {
+        self.0
+            .set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
+        self.0.recv_from(buf).map(|(n, _)| n)
+    }
+}
+
+/// The first reply for `xid` of one of `kinds`, waiting at most 3 s and not past `deadline`, whatever
+/// else arrives meanwhile.
+fn wait_reply(
+    link: &mut dyn DhcpLink,
+    xid: u32,
+    kinds: &[u8],
+    deadline: Instant,
+) -> Option<(u8, Lease)> {
+    let until = (Instant::now() + Duration::from_secs(3)).min(deadline);
+    let mut buf = [0u8; 1500];
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        match link.recv(&mut buf, left) {
+            Ok(n) => {
+                if let Some((kind, lease)) = parse::dhcp_reply(buf.get(..n).unwrap_or(&[]), xid) {
+                    if kinds.contains(&kind) {
+                        return Some((kind, lease));
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// A pause between attempts (500 ms, 1 s, ... 3 s), not past `deadline`.
+fn pause(attempt: u32, deadline: Instant) {
+    let wait = Duration::from_millis(500 * u64::from(attempt.min(6)))
+        .min(deadline.saturating_duration_since(Instant::now()));
+    std::thread::sleep(wait);
+}
+
+/// DISCOVER, OFFER, REQUEST, ACK over `link` until `deadline` (REVIEW-INIT I8): each wait for an
+/// answer ends after 3 s or at the deadline, whatever arrives meanwhile, and a failed send is
+/// tried again after a pause instead of ending the exchange.
+pub fn exchange(
+    link: &mut dyn DhcpLink,
+    mac: [u8; 6],
+    xid_base: u32,
+    deadline: Instant,
+) -> io::Result<Lease> {
+    let mut attempt = 0u32;
+    let mut last_error: Option<io::Error> = None;
+    while Instant::now() < deadline {
+        super::watchdog::alive();
+        attempt = attempt.saturating_add(1);
+        let xid = xid_base.wrapping_add(attempt);
+        if let Err(e) = link.send(&parse::dhcp_request(xid, mac, 1, None, None)) {
+            last_error = Some(e);
+            pause(attempt, deadline);
+            continue;
+        }
+        let Some((_, offer)) = wait_reply(link, xid, &[2], deadline) else {
+            pause(attempt, deadline);
+            continue;
+        };
+        let request = parse::dhcp_request(xid, mac, 3, Some(offer.addr), offer.server);
+        if let Err(e) = link.send(&request) {
+            last_error = Some(e);
+            pause(attempt, deadline);
+            continue;
+        }
+        match wait_reply(link, xid, &[5, 6], deadline) {
+            Some((5, lease)) => return Ok(lease),
+            _ => pause(attempt, deadline),
+        }
+    }
+    let why = match last_error {
+        Some(e) => format!("no DHCP lease (the last send failed: {e})"),
+        None => "no DHCP lease".to_string(),
+    };
+    Err(io::Error::new(io::ErrorKind::TimedOut, why))
+}
+
 /// One DHCP exchange with retries; the lease is applied by the caller.
 pub fn dhcp(iface: &str, timeout: Duration) -> io::Result<Lease> {
     let mac = mac(iface);
     let deadline = Instant::now() + timeout;
-    let mut attempt = 0u32;
-    while Instant::now() < deadline {
-        attempt += 1;
-        let xid = (sys::now() as u32)
-            .wrapping_mul(2_654_435_761)
-            .wrapping_add(attempt);
-        let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68))?;
-        sock.set_broadcast(true)?;
-        bind_to_device(&sock, iface)?;
-        sock.set_read_timeout(Some(Duration::from_secs(3)))?;
-        let bcast = SocketAddrV4::new(Ipv4Addr::BROADCAST, 67);
-        sock.send_to(&dhcp_packet(xid, mac, 1, None, None), bcast)?;
-        let mut buf = [0u8; 1500];
-        let offer = loop {
-            match sock.recv_from(&mut buf) {
-                Ok((n, _)) => {
-                    if let Some((2, lease)) = parse_reply(&buf[..n], xid) {
-                        break Some(lease);
-                    }
+    let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68))?;
+    sock.set_broadcast(true)?;
+    bind_to_device(&sock, iface)?;
+    let xid = (crate::util::now() as u32).wrapping_mul(2_654_435_761);
+    exchange(&mut Udp(sock), mac, xid, deadline)
+}
+
+/// The interfaces DHCP is tried on when node.toml names none, in order: (name, physical, carrier).
+pub fn dhcp_order(mut ifaces: Vec<(String, bool, bool)>) -> Vec<String> {
+    ifaces.sort_by_key(|(name, physical, carrier)| (!*carrier, !*physical, name.clone()));
+    ifaces.into_iter().map(|(n, _, _)| n).collect()
+}
+
+/// Whether `iface` is a device (not a bridge, veth or tunnel) and whether it has a carrier now.
+fn physical_and_carrier(iface: &str) -> (bool, bool) {
+    let base = format!("/sys/class/net/{iface}");
+    let physical = std::path::Path::new(&base).join("device").exists();
+    let carrier = std::fs::read_to_string(format!("{base}/carrier"))
+        .map(|c| c.trim() == "1")
+        .unwrap_or(false);
+    (physical, carrier)
+}
+
+/// At most this many interfaces are tried with DHCP when node.toml names none.
+const DHCP_TRIES: usize = 4;
+
+#[cfg(test)]
+mod dhcp_tests {
+    use super::*;
+
+    /// A link that answers through `reply` (given the request) and fails its first `fail_sends`.
+    struct Fake {
+        fail_sends: u32,
+        noise: bool,
+        pending: Vec<Vec<u8>>,
+    }
+
+    fn answer(req: &[u8], kind: u8) -> Vec<u8> {
+        let mut p = vec![0u8; 240];
+        p[0] = 2;
+        p[4..8].copy_from_slice(&req[4..8]);
+        p[16..20].copy_from_slice(&[10, 0, 2, 15]);
+        p[236..240].copy_from_slice(&parse::DHCP_MAGIC);
+        p.extend_from_slice(&[53, 1, kind, 54, 4, 10, 0, 2, 2, 255]);
+        p
+    }
+
+    impl DhcpLink for Fake {
+        fn send(&mut self, pkt: &[u8]) -> io::Result<()> {
+            if self.fail_sends > 0 {
+                self.fail_sends -= 1;
+                return Err(io::Error::from_raw_os_error(libc::ENETDOWN));
+            }
+            let kind = pkt.get(242).copied().unwrap_or(0);
+            self.pending
+                .push(answer(pkt, if kind == 1 { 2 } else { 5 }));
+            Ok(())
+        }
+        fn recv(&mut self, buf: &mut [u8], wait: Duration) -> io::Result<usize> {
+            if self.noise {
+                // somebody else's DHCP traffic, all the time
+                std::thread::sleep(Duration::from_millis(5).min(wait));
+                let other = vec![2u8; 300];
+                buf[..300].copy_from_slice(&other);
+                return Ok(300);
+            }
+            match self.pending.pop() {
+                Some(p) => {
+                    buf[..p.len()].copy_from_slice(&p);
+                    Ok(p.len())
                 }
-                Err(_) => break None,
+                None => Err(io::Error::from(io::ErrorKind::WouldBlock)),
             }
-        };
-        let Some(offer) = offer else {
-            std::thread::sleep(Duration::from_millis(500 * attempt.min(6) as u64));
-            continue;
-        };
-        sock.send_to(
-            &dhcp_packet(xid, mac, 3, Some(offer.addr), offer.server),
-            bcast,
-        )?;
-        let ack = loop {
-            match sock.recv_from(&mut buf) {
-                Ok((n, _)) => match parse_reply(&buf[..n], xid) {
-                    Some((5, lease)) => break Some(lease),
-                    Some((6, _)) => break None,
-                    _ => {}
-                },
-                Err(_) => break None,
-            }
-        };
-        if let Some(lease) = ack {
-            return Ok(lease);
         }
     }
-    Err(io::Error::new(io::ErrorKind::TimedOut, "no DHCP lease"))
+
+    fn within(
+        secs: u64,
+        f: impl FnOnce() -> io::Result<Lease> + Send + 'static,
+    ) -> Option<io::Result<Lease>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(Duration::from_secs(secs)).ok()
+    }
+
+    #[test]
+    fn a_steady_stream_of_other_packets_does_not_hold_dhcp_past_its_deadline() {
+        let r = within(10, || {
+            let mut link = Fake {
+                fail_sends: 0,
+                noise: true,
+                pending: vec![],
+            };
+            exchange(
+                &mut link,
+                [2, 0, 0, 0, 0, 1],
+                7,
+                Instant::now() + Duration::from_secs(2),
+            )
+        });
+        let r = r.expect("DHCP ran past its deadline");
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn a_failed_send_is_tried_again_until_the_deadline() {
+        let r = within(30, || {
+            let mut link = Fake {
+                fail_sends: 2,
+                noise: false,
+                pending: vec![],
+            };
+            exchange(
+                &mut link,
+                [2, 0, 0, 0, 0, 1],
+                7,
+                Instant::now() + Duration::from_secs(20),
+            )
+        })
+        .expect("finished");
+        assert_eq!(r.map(|l| l.addr).ok(), Some(Ipv4Addr::new(10, 0, 2, 15)));
+    }
+
+    #[test]
+    fn dhcp_goes_to_physical_interfaces_with_a_carrier_first() {
+        let order = dhcp_order(vec![
+            ("eth1".into(), true, false),
+            ("veth0".into(), false, true),
+            ("eth0".into(), true, true),
+            ("enp2s0".into(), true, false),
+        ]);
+        assert_eq!(order, vec!["eth0", "veth0", "enp2s0", "eth1"]);
+    }
 }
 
 fn prefix_of_mask(mask: Ipv4Addr) -> u8 {
@@ -429,64 +569,103 @@ pub fn write_resolv_conf(dns: &[String]) -> Vec<String> {
 
 /// Configures every `[[net]]` of node.toml; with none, DHCP on the first interface (Hetzner Cloud, QEMU).
 /// Returns the DNS servers in use and the leases (for renewal).
+/// A lease taken on `iface`: logged, applied, its resolvers used when none are named.
+fn take_lease(
+    iface: &str,
+    lease: Lease,
+    resolvers: &mut Vec<String>,
+    leases: &mut Vec<(String, Lease)>,
+) {
+    initlog!(
+        "{iface}: dhcp {}/{} via {:?}",
+        lease.addr,
+        prefix_of_mask(lease.mask),
+        lease.router
+    );
+    if let Err(e) = apply_lease(iface, &lease) {
+        initwarn!("{iface}: apply lease: {e}");
+    }
+    if resolvers.is_empty() {
+        *resolvers = lease.dns.iter().map(|d| d.to_string()).collect();
+    }
+    leases.push((iface.to_string(), lease));
+}
+
 pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lease)>) {
     let mut resolvers: Vec<String> = dns.to_vec();
     let mut leases = Vec::new();
-    let nets: Vec<Net> = if nets.is_empty() {
-        interfaces()
-            .into_iter()
-            .take(1)
-            .map(|iface| Net {
-                iface,
-                dhcp: true,
-                ..Default::default()
-            })
-            .collect()
-    } else {
-        nets.to_vec()
-    };
-    let _ = link_up("lo");
-    for n in &nets {
+    if let Err(e) = link_up("lo") {
+        initwarn!("lo: up: {e}");
+    }
+    if nets.is_empty() {
+        // no [[net]] (Hetzner Cloud, QEMU): DHCP on the interfaces in order until one answers (I8)
+        let candidates = interfaces();
+        for c in &candidates {
+            if let Err(e) = link_up(c) {
+                initwarn!("{c}: up: {e}");
+            }
+        }
+        let order = dhcp_order(
+            candidates
+                .into_iter()
+                .map(|i| {
+                    let (physical, carrier) = physical_and_carrier(&i);
+                    (i, physical, carrier)
+                })
+                .collect(),
+        );
+        if order.is_empty() {
+            initwarn!("no network interface but lo: no network, no metadata service");
+        }
+        for (k, iface) in order.iter().take(DHCP_TRIES).enumerate() {
+            let wait = Duration::from_secs(if k == 0 { 60 } else { 15 });
+            match dhcp(iface, wait) {
+                Ok(lease) => {
+                    take_lease(iface, lease, &mut resolvers, &mut leases);
+                    break;
+                }
+                Err(e) => initwarn!("{iface}: {e}"),
+            }
+        }
+    }
+    for n in nets {
         if let Err(e) = link_up(&n.iface) {
             initwarn!("{}: up: {e}", n.iface);
             continue;
         }
         if n.dhcp {
             match dhcp(&n.iface, Duration::from_secs(60)) {
-                Ok(lease) => {
-                    initlog!(
-                        "{}: dhcp {}/{} via {:?}",
-                        n.iface,
-                        lease.addr,
-                        prefix_of_mask(lease.mask),
-                        lease.router
-                    );
-                    if let Err(e) = apply_lease(&n.iface, &lease) {
-                        initwarn!("{}: apply lease: {e}", n.iface);
-                    }
-                    if resolvers.is_empty() {
-                        resolvers = lease.dns.iter().map(|d| d.to_string()).collect();
-                    }
-                    leases.push((n.iface.clone(), lease));
-                }
+                Ok(lease) => take_lease(&n.iface, lease, &mut resolvers, &mut leases),
                 Err(e) => initwarn!("{}: {e}", n.iface),
             }
         }
         for a in &n.addr {
-            let (ip, prefix) = match a.split_once('/') {
-                Some((ip, p)) => (ip, p.parse::<u8>().unwrap_or(32)),
-                None => (a.as_str(), 32),
+            let set = match parse::static_addr(a) {
+                Ok((std::net::IpAddr::V4(v4), prefix)) => {
+                    set_addr4(&n.iface, v4, prefix).map(|()| format!("{v4}/{prefix}"))
+                }
+                Ok((std::net::IpAddr::V6(v6), prefix)) => {
+                    set_addr6(&n.iface, v6, prefix).map(|()| format!("{v6}/{prefix}"))
+                }
+                Err(why) => {
+                    initwarn!("{}: node.toml addr {why}; skipped", n.iface);
+                    continue;
+                }
             };
-            if let Ok(v4) = ip.parse::<Ipv4Addr>() {
-                match set_addr4(&n.iface, v4, prefix) {
-                    Ok(()) => initlog!("{}: {v4}/{prefix}", n.iface),
-                    Err(e) => initwarn!("{}: {v4}/{prefix}: {e}", n.iface),
-                }
-            } else if let Ok(v6) = ip.parse::<Ipv6Addr>() {
-                match set_addr6(&n.iface, v6, if prefix == 32 { 64 } else { prefix }) {
-                    Ok(()) => initlog!("{}: {v6}/{prefix}", n.iface),
-                    Err(e) => initwarn!("{}: {v6}/{prefix}: {e}", n.iface),
-                }
+            match set {
+                Ok(what) => initlog!("{}: {what}", n.iface),
+                Err(e) => initwarn!("{}: {a}: {e}", n.iface),
+            }
+        }
+        for (what, g) in [("gateway4", &n.gateway4), ("gateway6", &n.gateway6)] {
+            if let Some(g) = g
+                .as_deref()
+                .filter(|g| g.parse::<std::net::IpAddr>().is_err())
+            {
+                initwarn!(
+                    "{}: node.toml {what} {g:?} is not an address; no default route",
+                    n.iface
+                );
             }
         }
         if let Some(gw) = n

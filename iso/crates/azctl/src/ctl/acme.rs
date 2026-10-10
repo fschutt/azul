@@ -200,6 +200,9 @@ impl Dns for HetznerDns<'_> {
 /// base64).
 pub struct AccountKey {
     pkcs8: Vec<u8>,
+    /// Parsed once, when the key is made or read: signing never parses again.
+    pair: EcdsaKeyPair,
+    jwk: Value,
 }
 
 impl AccountKey {
@@ -207,16 +210,18 @@ impl AccountKey {
         let doc =
             EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
                 .map_err(|_| anyhow::anyhow!("ACME account key: generation failed"))?;
-        Ok(AccountKey {
-            pkcs8: doc.as_ref().to_vec(),
-        })
+        AccountKey::from_pkcs8(doc.as_ref())
     }
 
     pub fn from_pkcs8(pkcs8: &[u8]) -> anyhow::Result<AccountKey> {
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8)
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8)
             .map_err(|e| anyhow::anyhow!("ACME account key: {e}"))?;
+        let jwk = jwk_of_point(pair.public_key().as_ref())
+            .ok_or_else(|| anyhow::anyhow!("ACME account key: not a P-256 point"))?;
         Ok(AccountKey {
             pkcs8: pkcs8.to_vec(),
+            pair,
+            jwk,
         })
     }
 
@@ -224,14 +229,9 @@ impl AccountKey {
         &self.pkcs8
     }
 
-    fn pair(&self) -> EcdsaKeyPair {
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.pkcs8)
-            .expect("checked when the key was made or read")
-    }
-
     /// The public key as a JWK (`crv`, `kty`, `x`, `y`).
     pub fn jwk(&self) -> Value {
-        jwk_of_point(self.pair().public_key().as_ref()).expect("a P-256 key")
+        self.jwk.clone()
     }
 
     /// The RFC 7638 thumbprint of [`AccountKey::jwk`].
@@ -241,15 +241,15 @@ impl AccountKey {
 
     /// A flattened JWS (RFC 8555 §6.2): `protected` (alg ES256, nonce, url, and `jwk` or `kid`) and
     /// `payload` (empty: POST-as-GET), signed with the account key.
-    pub fn sign(&self, protected: &Value, payload: &[u8]) -> Value {
-        let header = b64url(&serde_json::to_vec(protected).expect("json"));
+    pub fn sign(&self, protected: &Value, payload: &[u8]) -> anyhow::Result<Value> {
+        let header = b64url(&serde_json::to_vec(protected)?);
         let body = b64url(payload);
         let input = format!("{header}.{body}");
         let sig = self
-            .pair()
+            .pair
             .sign(&SystemRandom::new(), input.as_bytes())
-            .expect("ECDSA P-256 signing");
-        json!({ "protected": header, "payload": body, "signature": b64url(sig.as_ref()) })
+            .map_err(|_| anyhow::anyhow!("ACME: the ECDSA P-256 signature failed"))?;
+        Ok(json!({ "protected": header, "payload": body, "signature": b64url(sig.as_ref()) }))
     }
 }
 
@@ -426,7 +426,7 @@ impl<'a> Session<'a> {
                     .ok_or_else(|| anyhow::anyhow!("no account"))?;
                 protected["kid"] = json!(kid);
             }
-            let jws = serde_json::to_vec(&self.key.sign(&protected, &body))?;
+            let jws = serde_json::to_vec(&self.key.sign(&protected, &body)?)?;
             let r = self.http.send("POST", url, Some(jws), accept).await?;
             self.nonce = r.header("replay-nonce").map(String::from);
             if r.status < 300 {
@@ -1076,7 +1076,7 @@ mod tests {
             "the keychain's copy is the same key"
         );
         let protected = json!({"alg": "ES256", "nonce": "n1", "url": "https://ca/x", "kid": "https://ca/acct/1"});
-        let jws = key.sign(&protected, b"{}");
+        let jws = key.sign(&protected, b"{}").unwrap();
         let p = jws["protected"].as_str().unwrap();
         let back: Value = serde_json::from_slice(&azlin_proto::b64url_decode(p).unwrap()).unwrap();
         assert_eq!(back, protected);
@@ -1090,7 +1090,7 @@ mod tests {
         let msg = format!("{p}.{}", jws["payload"].as_str().unwrap());
         let verifier = UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &point);
         assert!(verifier.verify(msg.as_bytes(), &sig).is_ok());
-        let as_get = key.sign(&protected, b"");
+        let as_get = key.sign(&protected, b"").unwrap();
         assert_eq!(as_get["payload"], "", "POST-as-GET has an empty payload");
     }
 

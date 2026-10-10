@@ -1,0 +1,5 @@
+{"contract":1,"command":"block placement","env":"dev","at":1759900000,
+ "blocks":[{"name":"b1","nodes":[{"name":"n1","site":"fsn1-dc8","location":"fsn1","datacenter":"FSN1-DC8"},
+   {"name":"n2","site":"fsn1-dc8","location":"fsn1","datacenter":"FSN1-DC8"},
+   {"name":"n3","site":"nbg1-dc3","location":"nbg1","datacenter":"NBG1-DC3"}],
+   "datacenters":2,"warnings":[]}]}

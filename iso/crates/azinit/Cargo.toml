@@ -59,7 +59,6 @@ x25519-dalek = { workspace = true }
 blake3 = { workspace = true }
 sha2 = { workspace = true }
 hmac = { workspace = true }
-md-5 = { workspace = true }
 jsonwebtoken = { workspace = true }
 subtle = { workspace = true }
 getrandom = { workspace = true }

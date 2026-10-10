@@ -41,23 +41,33 @@ fn every_page_has_a_name_a_title_an_icon_and_a_place() {
 #[test]
 fn each_page_fetches_its_commands() {
     let f = Filters::default();
-    assert_eq!(keys(&Page::Overview.fetches(&f)), ["status"]);
+    assert_eq!(keys(&Page::Overview.fetches(&f)), ["status", "placement"]);
     assert_eq!(args(&Page::Overview.fetches(&f), "status"), v(&["status"]));
     assert_eq!(keys(&Page::Connections.fetches(&f)), ["connections"]);
     let capacity = Page::Capacity.fetches(&f);
-    assert_eq!(keys(&capacity), ["capacity", "hetzner"]);
+    assert_eq!(keys(&capacity), ["capacity", "hetzner", "buckets"]);
     assert_eq!(args(&capacity, "hetzner"), v(&["hetzner", "status"]));
     assert_eq!(args(&Page::Logs.fetches(&f), "logs"), v(&["logs", "--since", "24h"]));
     assert_eq!(keys(&Page::Disks.fetches(&f)), ["disks"]);
-    assert!(Page::Network.fetches(&f).is_empty(), "the checks run on a button");
+    assert_eq!(
+        keys(&Page::Network.fetches(&f)),
+        ["failover"],
+        "the checks run on a button; the failover domain's state shows"
+    );
     assert!(Page::SelfTest.fetches(&f).is_empty(), "the test runs on a button");
-    assert_eq!(keys(&Page::Keys.fetches(&f)), ["secrets-status", "secrets-list"]);
+    assert_eq!(
+        keys(&Page::Keys.fetches(&f)),
+        ["secrets-status", "secrets-list", "cert-status"]
+    );
     assert_eq!(args(&Page::Keys.fetches(&f), "secrets-list"), v(&["secrets", "list"]));
     assert_eq!(args(&Page::Customers.fetches(&f), "reports"), v(&["reports"]));
     assert_eq!(args(&Page::Releases.fetches(&f), "rollout"), v(&["rollout", "status"]));
     assert_eq!(keys(&Page::Local.fetches(&f)), ["dev-quick", "dev-keys", "dev-logs"]);
     assert_eq!(args(&Page::Local.fetches(&f), "dev-quick"), v(&["dev", "status", "--quick"]));
-    assert_eq!(keys(&Page::Settings.fetches(&f)), ["config", "dev-status"]);
+    assert_eq!(
+        keys(&Page::Settings.fetches(&f)),
+        ["config", "dev-status", "node-config"]
+    );
     assert_eq!(args(&Page::Settings.fetches(&f), "dev-status"), v(&["dev", "status"]));
 }
 
@@ -96,11 +106,11 @@ fn the_logs_and_customers_controls_change_their_fetches() {
 
 #[test]
 fn the_customers_page_lists_payment_events_and_authority_requests() {
-    assert_eq!(CUSTOMER_TABS.len(), 6);
-    assert_eq!(&CUSTOMER_TABS[3..], ["Payments", "Authority requests", "Cash by post"]);
-    // cash by post fetches nothing until a code is checked
+    assert_eq!(CUSTOMER_TABS.len(), 8);
+    assert_eq!(&CUSTOMER_TABS[3..6], ["Payments", "Authority requests", "Cash by post"]);
+    // cash by post: the checkouts waiting (a code is checked on demand)
     let cash = Filters { customers_tab: 5, ..Filters::default() };
-    assert!(Page::Customers.fetches(&cash).is_empty());
+    assert_eq!(keys(&Page::Customers.fetches(&cash)), ["cash-list"]);
     let payments = Filters {
         customers_tab: 3,
         ..Filters::default()
@@ -154,6 +164,7 @@ fn a_slot_keeps_its_document_while_it_refetches_and_after_a_failed_refetch() {
         head: Head::default(),
         kind: "unreachable".to_string(),
         message: "sqld".to_string(),
+        ..Failure::default()
     };
     assert!(s.finish(8, Parsed::Error(failure), 130));
     assert!(s.doc.is_some(), "kept after a failed refetch");

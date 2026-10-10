@@ -363,8 +363,7 @@ pub async fn accept(
         ));
     }
     let detail = format!("#{id} {}", e.kind);
-    ctl.rollout_log("ctl", "payments-accept", Some(&detail))
-        .await?;
+    ctl.log_done("ctl", "payments-accept", Some(&detail)).await;
     a.finish(json!({ "action": action }));
     Ok(a)
 }
@@ -427,8 +426,8 @@ pub async fn stop_mandate(ctl: &Ctl, id: i64, yes: bool, dry_run: bool) -> anyho
         )
         .await?;
     let detail = format!("#{id} mandate {}", m.reference);
-    ctl.rollout_log("ctl", "payments-stop-mandate", Some(&detail))
-        .await?;
+    ctl.log_done("ctl", "payments-stop-mandate", Some(&detail))
+        .await;
     a.finish(json!({"action": STOP_MANDATE, "mandate_ref": m.reference}));
     Ok(a)
 }

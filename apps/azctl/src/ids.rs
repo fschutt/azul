@@ -250,3 +250,27 @@ pub const AZCTL_PATH_FIELD: &str = "azctl-path-field";
 pub const AZCTL_SET: &str = "azctl-set";
 /// The pages' button to the Settings page when there is no azctl.
 pub const AZCTL_MISSING: &str = "azctl-missing";
+
+// ---- the coverage views (iso/docs/REVIEW-AZCTL-2026-10.md "Coverage") ----
+pub const PLACEMENT: &str = "placement";
+pub const PLACEMENT_WARNING: &str = "placement-warning";
+pub const AUDIT: &str = "audit";
+pub const NODE_LOG: &str = "node-log";
+pub const NODE_BOOTS: &str = "node-boots";
+pub const NODE_LOG_FOLLOW: &str = "node-log-follow";
+pub const NODE_LOG_SHOW: &str = "node-log-show";
+pub const VOUCHERS: &str = "vouchers";
+pub const BANS: &str = "bans";
+pub const CASH_LIST: &str = "cash-list";
+pub const DRIVE_CLAIMS: &str = "drive-claims";
+pub const CERTS: &str = "certs";
+pub const CERT_SCHEDULE: &str = "cert-schedule";
+pub const NODE_TOKENS: &str = "node-tokens";
+pub const FAILOVER: &str = "failover";
+pub const FAILOVER_ENABLE: &str = "failover-enable";
+pub const FAILOVER_DISABLE: &str = "failover-disable";
+pub const KNOBS: &str = "knobs";
+pub const BUCKETS: &str = "buckets";
+pub const COLD: &str = "cold";
+pub const POOL: &str = "pool";
+pub const HALFWAY: &str = "halfway";

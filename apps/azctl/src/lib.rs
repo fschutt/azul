@@ -26,6 +26,13 @@
 //! the local environment stays in the sidebar on every page, with Start / Stop beside it
 //! (polled with `dev status --quick`).
 //!
+//! Every table of the control database an operator needs has its view ([`cover`], iso/docs/
+//! REVIEW-AZCTL-2026-10.md "Coverage"): the placement per datacenter with a warning for a block
+//! that cannot lose one, the operator's actions and a node's own log and boots, vouchers, bans and
+//! the cash checkouts waiting, the certificates with their renewal job, the nodes' Turso tokens,
+//! the failover domain (D36) and its switch, the runtime knobs, the buckets, the cold archive, the
+//! drive pool.
+//!
 //! AZCTL STAYS THE ONE IMPLEMENTATION: every page runs `azctl --json --env <env> ...` as a
 //! subprocess on an azul Thread ([`runner`]) and renders the document it prints
 //! (iso/docs/AZCTL-JSON.md, [`model`]). A paid or destructive action is PLANNED first (its
@@ -59,6 +66,7 @@
 
 pub mod actions;
 pub mod args;
+pub mod cover;
 pub mod finance;
 pub mod format;
 pub mod forms;
@@ -259,11 +267,18 @@ pub struct Outcome {
 
 impl Outcome {
     fn failed(page: Page, title: &str, f: &Failure) -> Self {
+        let mut lines = vec![f.message.clone()];
+        // a run that stopped halfway: what it had changed, and what finishes it
+        lines.extend(f.completed.iter().map(|c| format!("Done before it stopped: {c}")));
+        if let Some(n) = &f.next {
+            lines.push(format!("What finishes it: {n}"));
+        }
+        lines.push(model::hint(&f.kind).to_string());
         Self {
             page,
             ok: false,
             title: title.to_string(),
-            lines: vec![f.message.clone(), model::hint(&f.kind).to_string()],
+            lines,
         }
     }
 
@@ -550,6 +565,10 @@ pub enum Act {
     OpenAzDrive,
     /// The azctl path typed on the Settings page.
     SetAzctl,
+    /// `dns failover enable` (true) or `disable`, planned (D36).
+    PlanFailover(bool),
+    /// `cert schedule`, planned.
+    PlanCertSchedule,
 }
 
 /// The app and an act (a button's or a row's data).
@@ -1144,12 +1163,27 @@ fn note_light(s: &mut AzCtl) {
     }
 }
 
+/// The Logs page's node log in follow mode: fetched again on every poll while the page shows it
+/// (RINIT17's `node logs <node>`; its own `--follow` stream needs no second parser here).
+fn follow_node_log(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
+    let node = s.filters.logs_node.trim().to_string();
+    if s.page != Page::Logs || !s.forms.node_log_follow || node.is_empty() {
+        return;
+    }
+    if s.lookup.path.is_none() || s.env.is_none() {
+        return;
+    }
+    let f = Fetch::new("node-logs", &["node", "logs", node.as_str()]);
+    fetch(app, s, info, f, Page::Logs, false);
+}
+
 /// The status light's poll, every [`POLL_MS`].
 extern "C" fn on_poll_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let handle = data.clone();
     if let Some(mut guard) = data.downcast_mut::<AzCtl>() {
         let s = &mut *guard;
         poll_light(&handle, s, &mut info.callback_info);
+        follow_node_log(&handle, s, &mut info.callback_info);
     }
     TimerCallbackReturn::continue_unchanged()
 }
@@ -1647,6 +1681,8 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             plan(app, s, info, request);
         }
         Act::PlanResume => plan(app, s, info, Ok(actions::rollout_resume())),
+        Act::PlanFailover(on) => plan(app, s, info, Ok(actions::failover(on))),
+        Act::PlanCertSchedule => plan(app, s, info, Ok(actions::cert_schedule())),
         Act::PlanRollback => {
             let request = actions::rollback(
                 s.forms.get(Field::RollbackVersion),
@@ -1762,6 +1798,10 @@ fn show_drive(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: &str) {
     if id.is_empty() {
         s.say("Type a drive id (d_...) first".to_string());
         return;
+    }
+    // a banned drive picked on the Bans tab shows where every drive shows: Incidents
+    if s.page == Page::Customers && s.filters.customers_tab == 7 {
+        s.filters.customers_tab = 1;
     }
     fetch(
         app,

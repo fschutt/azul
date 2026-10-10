@@ -7,22 +7,20 @@
 
 #![allow(unsafe_code)]
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::config::ESP_MOUNT;
 use super::sys;
+use crate::s3d::upgrade::{cmdline_value, NEXT_DIR};
+use crate::util::safe_fs;
 use crate::{initlog, initwarn};
 
-pub const NEXT_DIR: &str = "/run/azlin/next";
 const KEXEC_FILE_NO_INITRAMFS: libc::c_ulong = 0x4;
-
-pub fn cmdline_value(key: &str) -> Option<String> {
-    let text = std::fs::read_to_string("/proc/cmdline").ok()?;
-    text.split_whitespace()
-        .find_map(|kv| kv.strip_prefix(&format!("{key}=")).map(String::from))
-}
+/// The largest kernel init stages (the images are under 16 MiB, kernel/README).
+const KERNEL_CAP: u64 = 64 << 20;
+/// `ready` and `version` hold a version string.
+const SMALL_CAP: u64 = 256;
 
 fn current_slot() -> String {
     cmdline_value("azlin.slot").unwrap_or_else(|| "a".into())
@@ -41,45 +39,149 @@ fn esp() -> Option<PathBuf> {
     p.is_dir().then_some(p)
 }
 
-/// The mounted ESP read-write (`true`) or read-only again (`false`).
-pub(crate) fn remount(rw: bool) -> std::io::Result<()> {
+/// Who has the ESP read-write: the promotion thread, the main loop's staging and node.toml changes
+/// (REVIEW-INIT I12). The ESP is read-write while any holder has it and goes back read-only (synced)
+/// when the last one leaves; a read-only remount that fails is logged and tried again at the next
+/// release.
+pub struct EspRw {
+    state: std::sync::Mutex<(u32, bool)>,
+    remount: fn(bool) -> std::io::Result<()>,
+}
+
+/// A hold of the ESP read-write; dropping it lets go.
+pub struct EspHold<'a> {
+    owner: &'a EspRw,
+}
+
+impl EspRw {
+    pub const fn new(remount: fn(bool) -> std::io::Result<()>) -> EspRw {
+        EspRw {
+            state: std::sync::Mutex::new((0, false)),
+            remount,
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, (u32, bool)> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The ESP read-write until the hold is dropped (remounted read-write by the first holder).
+    pub fn hold(&self) -> std::io::Result<EspHold<'_>> {
+        let mut st = self.state();
+        let (holders, rw) = *st;
+        if holders == 0 && !rw {
+            (self.remount)(true)?;
+            st.1 = true;
+        }
+        st.0 = holders.saturating_add(1);
+        Ok(EspHold { owner: self })
+    }
+
+    fn release(&self) {
+        let mut st = self.state();
+        st.0 = st.0.saturating_sub(1);
+        if st.0 > 0 || !st.1 {
+            return;
+        }
+        // the last holder: what was written goes to the disk, then read-only (FAT has no journal)
+        sys::sync();
+        match (self.remount)(false) {
+            Ok(()) => st.1 = false,
+            Err(e) => initwarn!("the ESP stays read-write (tried again at the next release): {e}"),
+        }
+    }
+}
+
+impl Drop for EspHold<'_> {
+    fn drop(&mut self) {
+        self.owner.release();
+    }
+}
+
+/// s3d's /health status line, for the liveness probe (DNSNODE17): one client, in health.rs.
+pub(crate) use super::health::http_status;
+
+/// The ESP of this node (`/boot/esp`): hold it to write it.
+pub static ESP: EspRw = EspRw::new(remount);
+
+/// The mounted ESP read-write (`true`) or read-only again (`false`); only through [`ESP`].
+fn remount(rw: bool) -> std::io::Result<()> {
     let flags = libc::MS_REMOUNT | libc::MS_NOATIME | if rw { 0 } else { libc::MS_RDONLY };
     sys::mount("", ESP_MOUNT, "", flags, "")
 }
 
-/// A handed-over release is waiting in `/run/azlin/next/ready`.
+/// A handed-over release is waiting in `/run/azlin/next/ready` (s3d's directory: read through
+/// `safe_fs`; anything but a small regular file there is refused and answered as a failure).
 pub fn pending_handoff() -> Option<String> {
-    std::fs::read_to_string(Path::new(NEXT_DIR).join("ready"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    let ready = Path::new(NEXT_DIR).join("ready");
+    match safe_fs::read_regular_string(&ready, SMALL_CAP) {
+        Ok(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            initwarn!("upgrade: {}: {e}; refused", ready.display());
+            record_failure(&format!("{}: {e}", ready.display()));
+            None
+        }
+    }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("new");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+/// The kernel of a hand-over in `dir` (s3d's `next/`), checked the way s3d checked it before it
+/// handed over (I3): `SHA256SUMS` signed for `version` by one of `keys` (the image's release keys),
+/// the kernel file `file` names listed in it with these bytes' SHA-256. s3d runs as uid 1000 and
+/// faces the internet; init does not kexec on its word.
+pub fn verify_handover(dir: &Path, version: &str, keys: &[String]) -> Result<Vec<u8>, String> {
+    // the version goes into the ESP's `pending` and into log lines: a plain token only
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-');
+    if version.is_empty() || version.len() > 64 || !version.chars().all(plain) || version == ".." {
+        return Err(format!("{version:?} is not a release version"));
+    }
+    let read = |name: &str, cap: u64| {
+        let p = dir.join(name);
+        safe_fs::read_regular(&p, cap).map_err(|e| format!("{}: {e}", p.display()))
+    };
+    let sums = read("SHA256SUMS", 1 << 20)?;
+    let sig = String::from_utf8(read("SHA256SUMS.sig", 4096)?)
+        .map_err(|_| "SHA256SUMS.sig is not text".to_string())?;
+    let file = String::from_utf8(read("file", SMALL_CAP)?)
+        .map_err(|_| "`file` is not text".to_string())?;
+    let file = file.trim();
+    azlin_proto::release::verify_release(keys, version, &sums, &sig)
+        .map_err(|e| format!("SHA256SUMS signature for {version}: {e}"))?;
+    let listed = azlin_proto::release::parse_sums(&String::from_utf8_lossy(&sums))
+        .into_iter()
+        .find(|e| e.file == file)
+        .ok_or_else(|| format!("{file} is not in the signed SHA256SUMS"))?;
+    let kernel = read("kernel", KERNEL_CAP)?;
+    let got = crate::util::sha256_hex(&kernel);
+    if !azlin_proto::ct_eq(got.as_bytes(), listed.sha256.as_bytes()) {
+        return Err(format!(
+            "{file}: SHA-256 {got} is not the signed {}",
+            listed.sha256
+        ));
+    }
+    Ok(kernel)
 }
 
-/// Copies the kernel into the other slot, records the pending promotion and loads it for kexec.
-pub fn stage_and_load(version: &str) -> Result<(), String> {
-    let kernel = Path::new(NEXT_DIR).join("kernel");
-    let bytes = std::fs::read(&kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+/// Checks the hand-over ([`verify_handover`] with the image's release `keys`), copies the kernel
+/// into the other slot, records the pending promotion and loads it for kexec.
+pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
+    // read once, bounded: what is verified, staged and loaded are these bytes, whatever s3d does
+    // to its files afterwards
+    let bytes = verify_handover(Path::new(NEXT_DIR), version, keys)?;
     let cur = current_slot();
     let next = other_slot(&cur);
     if let Some(esp) = esp() {
-        remount(true).map_err(|e| format!("remount rw: {e}"))?;
+        let hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
         let slot_dir = esp.join(format!("slot-{next}"));
         let r = std::fs::create_dir_all(&slot_dir)
-            .and_then(|_| write_atomic(&slot_dir.join("kernel"), &bytes))
+            .and_then(|_| safe_fs::write_atomic(&slot_dir.join("kernel"), &bytes))
             .and_then(|_| {
-                write_atomic(
+                safe_fs::write_atomic(
                     &esp.join("pending"),
                     format!("{next}\n{version}\n").as_bytes(),
                 )
             });
-        sys::sync();
-        let _ = remount(false);
+        drop(hold);
         r.map_err(|e| format!("slot {next}: {e}"))?;
         initlog!("upgrade: {version} written to slot {next}, promotion pending");
     } else {
@@ -96,7 +198,11 @@ pub fn stage_and_load(version: &str) -> Result<(), String> {
         .to_string()
         + &format!(" azlin.slot={next}");
     let c = std::ffi::CString::new(cmdline.clone()).map_err(|e| e.to_string())?;
-    let f = std::fs::File::open(&kernel).map_err(|e| e.to_string())?;
+    // kexec_file_load reads a file: the bytes above, in a file of root's
+    let staged = Path::new(super::RUN_DIR).join("kexec-kernel");
+    safe_fs::write_atomic_mode(&staged, &bytes, 0o600)
+        .map_err(|e| format!("{}: {e}", staged.display()))?;
+    let f = safe_fs::open_regular(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
     use std::os::unix::io::AsRawFd;
     let rc = unsafe {
         libc::syscall(
@@ -125,7 +231,7 @@ const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
 #[cfg(not(target_arch = "aarch64"))]
 const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
 
-/// What a crash-looping release does (AZINITREVIEW gap 9).
+/// What a crash-looping release does (DNSNODE17, AZINITREVIEW gap 9).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rollback {
     /// Nothing to roll back to, or a rollback already happened lately: stay, and say why.
@@ -172,7 +278,8 @@ const ROLLBACK_FILE: &str = "rollback";
 
 /// s3d crash-loops on this slot (`supervisor::CRASH_LOOP_STARTS` failed starts within ten
 /// minutes): roll the release back ([`rollback_decision`]) and say how to power down, or stay
-/// (logged). No ESP (a direct kernel boot): nothing to roll back.
+/// (logged). No ESP (a direct kernel boot): nothing to roll back. The boot status says
+/// `rollback:<release>` either way the node goes down.
 pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
     let esp = esp()?;
     let cur = current_slot();
@@ -181,7 +288,7 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
         .and_then(|p| p.lines().next().map(|l| l.trim().to_string()));
     let other = other_slot(&cur);
     let other_bootable = esp.join(format!("slot-{other}")).join("kernel").is_file();
-    let now = sys::now();
+    let now = crate::util::now();
     let last_rollback_age = std::fs::read_to_string(esp.join(ROLLBACK_FILE))
         .ok()
         .and_then(|t| {
@@ -192,17 +299,14 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
         .map(|at| now.saturating_sub(at).max(0) as u64);
     let decision = rollback_decision(pending.as_deref(), &cur, other_bootable, last_rollback_age);
     let record = |to: &str| -> Result<(), String> {
-        remount(true).map_err(|e| format!("remount rw: {e}"))?;
-        let r = write_atomic(
+        let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
+        safe_fs::write_atomic(
             &esp.join(ROLLBACK_FILE),
             format!("{now} {cur} {to}\n").as_bytes(),
-        );
-        sys::sync();
-        if let Err(e) = remount(false) {
-            initwarn!("upgrade: remount the ESP read-only: {e}");
-        }
-        r.map_err(|e| e.to_string())
+        )
+        .map_err(|e| e.to_string())
     };
+    let release = azlin_proto::version();
     match decision {
         Rollback::Stay(why) => {
             initwarn!("upgrade: s3d failed {failures} starts on slot {cur}; no rollback: {why}");
@@ -213,6 +317,7 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
             if let Err(e) = record(other) {
                 initwarn!("upgrade: recording the rollback: {e}");
             }
+            super::status::set_upgrade(Some(format!("rollback:{release}")));
             Some(sys::Power::Reboot)
         }
         Rollback::SwitchTo(slot) => {
@@ -222,6 +327,7 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
                     if let Err(e) = record(&slot) {
                         initwarn!("upgrade: recording the rollback: {e}");
                     }
+                    super::status::set_upgrade(Some(format!("rollback:{release}")));
                     Some(sys::Power::Reboot)
                 }
                 Err(e) => {
@@ -233,46 +339,33 @@ pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
     }
 }
 
+/// Tells s3d the hand-over failed (`next/failed`, written without following anything s3d planted)
+/// and takes `ready` away, so the loop does not try again until s3d hands over anew.
 pub fn record_failure(why: &str) {
-    let _ = std::fs::write(Path::new(NEXT_DIR).join("failed"), why);
-    let _ = std::fs::remove_file(Path::new(NEXT_DIR).join("ready"));
-}
-
-/// The status of s3d's `GET /health` on the admin port (none: no HTTP answer within 8 s). Reads
-/// the status line only (at most 64 bytes).
-pub(crate) fn http_status(admin_port: u16) -> Option<u16> {
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], admin_port));
-    let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    s.write_all(b"GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n")
-        .ok()?;
-    let mut buf = [0u8; 64];
-    let mut got = 0;
-    while got < 12 {
-        match s.read(buf.get_mut(got..)?) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => got += n,
-        }
+    let failed = Path::new(NEXT_DIR).join("failed");
+    if let Err(e) = safe_fs::create_new(&failed, why.as_bytes()) {
+        initwarn!("upgrade: {}: {e}", failed.display());
     }
-    let line = String::from_utf8_lossy(buf.get(..got)?).to_string();
-    let mut parts = line.split_whitespace();
-    let proto = parts.next()?;
-    if !proto.starts_with("HTTP/") {
-        return None;
+    let ready = Path::new(NEXT_DIR).join("ready");
+    match std::fs::remove_file(&ready) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => initwarn!("upgrade: {}: {e}", ready.display()),
     }
-    parts.next()?.parse().ok()
 }
 
-fn health_ok(admin_port: u16) -> bool {
-    http_status(admin_port) == Some(200)
-}
-
-/// After boot: promote the slot we booted from once it has served healthily for the soak time, or
-/// report a rollback when the old slot came up with a promotion still pending.
-pub fn after_boot(admin_port: u16) {
+/// After boot: promote the slot we booted from once it has served healthily for the soak time and
+/// logship has this boot's lines up to then (I6), or report a rollback when the old slot came up
+/// with a promotion still pending. Both go into the boot status (`upgrade`).
+pub fn after_boot() {
     let Some(esp) = esp() else { return };
-    let Ok(pending) = std::fs::read_to_string(esp.join("pending")) else {
-        return;
+    let pending = match std::fs::read_to_string(esp.join("pending")) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            initwarn!("upgrade: {}/pending: {e}", esp.display());
+            return;
+        }
     };
     let mut lines = pending.lines();
     let (slot, version) = (
@@ -284,39 +377,61 @@ pub fn after_boot(admin_port: u16) {
         initwarn!(
             "upgrade: booted slot {cur} while slot {slot} ({version}) was pending: the new release did not come up; staying on {cur}"
         );
-        if remount(true).is_ok() {
-            let _ = std::fs::remove_file(esp.join("pending"));
-            sys::sync();
-            let _ = remount(false);
+        super::status::set_upgrade(Some(format!("rollback:{version}")));
+        let removed = ESP
+            .hold()
+            .and_then(|_hold| std::fs::remove_file(esp.join("pending")));
+        if let Err(e) = removed {
+            initwarn!("upgrade: clearing the pending promotion: {e}");
         }
         return;
     }
     let soak = cmdline_value("azlin.soak")
         .and_then(|s| s.parse().ok())
         .unwrap_or(600u64);
+    super::status::set_upgrade(Some(format!("pending:{version}")));
     initlog!("upgrade: slot {cur} ({version}) is pending promotion after {soak} s of health");
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("promote".into())
         .spawn(move || {
-            let mut healthy_since: Option<std::time::Instant> = None;
+            let mut retry = Duration::from_secs(10);
+            let mut logs_checked = false;
             loop {
-                std::thread::sleep(Duration::from_secs(10));
-                if !health_ok(admin_port) {
-                    healthy_since = None;
+                std::thread::sleep(retry);
+                if super::health::healthy_for().is_none_or(|h| h < Duration::from_secs(soak)) {
                     continue;
                 }
-                let since = *healthy_since.get_or_insert_with(std::time::Instant::now);
-                if since.elapsed() < Duration::from_secs(soak) {
-                    continue;
+                // the new release's first-boot lines reach Turso before the slot counts as good
+                if !logs_checked {
+                    logs_checked = true;
+                    let upto = super::ring::counters().0;
+                    if !super::ring::wait_shipped(upto, Duration::from_secs(30 * 60)) {
+                        initwarn!(
+                            "upgrade: logship did not confirm this boot's lines within 30 minutes; promoting slot {cur} anyway"
+                        );
+                    }
                 }
                 match promote(&esp, &cur) {
-                    Ok(()) => initlog!("upgrade: slot {cur} ({version}) promoted to the default"),
-                    Err(e) => initwarn!("upgrade: promoting slot {cur}: {e}"),
+                    Ok(()) => {
+                        initlog!("upgrade: slot {cur} ({version}) promoted to the default");
+                        super::status::set_upgrade(Some(format!("promoted:{version}")));
+                        return;
+                    }
+                    Err(e) => {
+                        // tried again: 1 min, 2 min, ... at most every hour
+                        retry = (retry.max(Duration::from_secs(30)) * 2)
+                            .min(Duration::from_secs(3600));
+                        initwarn!(
+                            "upgrade: promoting slot {cur}: {e}; again in {} s",
+                            retry.as_secs()
+                        );
+                    }
                 }
-                return;
             }
-        })
-        .ok();
+        });
+    if let Err(e) = spawned {
+        initwarn!("upgrade: no promotion thread ({e}): slot {cur} stays pending");
+    }
 }
 
 fn promote(esp: &Path, slot: &str) -> Result<(), String> {
@@ -335,17 +450,30 @@ fn promote(esp: &Path, slot: &str) -> Result<(), String> {
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
-    remount(true).map_err(|e| format!("remount rw: {e}"))?;
-    let r =
-        write_atomic(&conf, new.as_bytes()).and_then(|_| std::fs::remove_file(esp.join("pending")));
-    sys::sync();
-    let _ = remount(false);
+    let hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
+    let r = safe_fs::write_atomic(&conf, new.as_bytes())
+        .and_then(|_| std::fs::remove_file(esp.join("pending")));
+    drop(hold);
     r.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static CALLS: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+    static FAIL_RO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    fn fake_remount(rw: bool) -> std::io::Result<()> {
+        CALLS.lock().unwrap().push(rw);
+        if !rw && FAIL_RO.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            FAIL_RO.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return Err(std::io::Error::from_raw_os_error(libc::EBUSY));
+        }
+        Ok(())
+    }
+
+    static ESP_TEST: EspRw = EspRw::new(fake_remount);
 
     #[test]
     fn a_crash_looping_release_before_its_promotion_reboots_into_the_old_default() {
@@ -377,5 +505,99 @@ mod tests {
             panic!("a second rollback within a day");
         };
         assert!(why.contains("rolled back"), "{why}");
+    }
+
+    #[test]
+    fn the_esp_stays_read_write_while_anyone_writes_and_goes_read_only_after_the_last() {
+        CALLS.lock().unwrap().clear();
+        {
+            let a = ESP_TEST.hold().unwrap();
+            let b = ESP_TEST.hold().unwrap(); // the promotion while a node.toml change writes
+            drop(a);
+            assert_eq!(
+                *CALLS.lock().unwrap(),
+                vec![true],
+                "read-only under a writer"
+            );
+            drop(b);
+        }
+        assert_eq!(*CALLS.lock().unwrap(), vec![true, false]);
+        // a read-only remount that fails is tried again when the next holder leaves
+        CALLS.lock().unwrap().clear();
+        FAIL_RO.store(1, std::sync::atomic::Ordering::SeqCst);
+        drop(ESP_TEST.hold().unwrap());
+        drop(ESP_TEST.hold().unwrap());
+        assert_eq!(*CALLS.lock().unwrap(), vec![true, false, false]);
+    }
+
+    fn key() -> (ed25519_dalek::SigningKey, String) {
+        let k = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let public = azlin_proto::b64(k.verifying_key().as_bytes());
+        (k, public)
+    }
+
+    /// A hand-over as s3d leaves it: the kernel, SHA256SUMS, its signature and the file name.
+    fn handover(dir: &Path, version: &str, kernel: &[u8], signer: &ed25519_dalek::SigningKey) {
+        let file = format!("azlin-{version}-cloud-x86.kernel");
+        let sums = azlin_proto::release::format_sums(&[
+            azlin_proto::release::SumEntry {
+                sha256: crate::util::sha256_hex(kernel),
+                file: file.clone(),
+            },
+            azlin_proto::release::SumEntry {
+                sha256: crate::util::sha256_hex(b"other"),
+                file: "azlin-other.kernel".into(),
+            },
+        ]);
+        std::fs::write(dir.join("kernel"), kernel).unwrap();
+        std::fs::write(dir.join("SHA256SUMS"), &sums).unwrap();
+        let sig = azlin_proto::release::sign_release(signer, version, sums.as_bytes());
+        std::fs::write(dir.join("SHA256SUMS.sig"), sig).unwrap();
+        std::fs::write(dir.join("file"), &file).unwrap();
+    }
+
+    #[test]
+    fn init_kexecs_only_a_kernel_the_release_key_signed_for_that_version() {
+        let d = tempfile::tempdir().unwrap();
+        let (k, public) = key();
+        handover(d.path(), "v2.1.0", b"the kernel", &k);
+        let keys = vec![public.clone()];
+        assert_eq!(
+            verify_handover(d.path(), "v2.1.0", &keys).as_deref(),
+            Ok(&b"the kernel"[..])
+        );
+        // the kernel s3d leaves is not the one listed
+        std::fs::write(d.path().join("kernel"), b"another kernel").unwrap();
+        assert!(verify_handover(d.path(), "v2.1.0", &keys).is_err());
+        // signed for another version
+        handover(d.path(), "v2.0.9", b"the kernel", &k);
+        assert!(verify_handover(d.path(), "v2.1.0", &keys).is_err());
+        // a key the image does not trust
+        let other = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+        handover(d.path(), "v2.1.0", b"the kernel", &other);
+        assert!(verify_handover(d.path(), "v2.1.0", &keys).is_err());
+        // no trusted key at all
+        handover(d.path(), "v2.1.0", b"the kernel", &k);
+        assert!(verify_handover(d.path(), "v2.1.0", &[]).is_err());
+        // a file name SHA256SUMS does not list
+        std::fs::write(d.path().join("file"), "azlin-unlisted.kernel").unwrap();
+        assert!(verify_handover(d.path(), "v2.1.0", &keys).is_err());
+    }
+
+    #[test]
+    fn a_handover_without_its_evidence_or_with_a_strange_version_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (k, public) = key();
+        let keys = vec![public];
+        handover(d.path(), "v3", b"k", &k);
+        std::fs::remove_file(d.path().join("SHA256SUMS.sig")).unwrap();
+        assert!(verify_handover(d.path(), "v3", &keys).is_err());
+        handover(d.path(), "v3", b"k", &k);
+        std::fs::remove_file(d.path().join("SHA256SUMS")).unwrap();
+        assert!(verify_handover(d.path(), "v3", &keys).is_err());
+        for bad in ["v3\nslot b", "", "../v3", "v3 x"] {
+            handover(d.path(), bad, b"k", &k);
+            assert!(verify_handover(d.path(), bad, &keys).is_err(), "{bad:?}");
+        }
     }
 }

@@ -6,14 +6,15 @@ use std::path::Path;
 use std::process::Command;
 
 use azlin_proto::args;
-use azlin_proto::control::Block;
+use azlin_proto::control::{Block, Node};
+use azlin_proto::hrana::Stmt;
 use azlin_proto::node_toml::{Dev, Ports, Tls};
 use azlin_proto::s3req::S3Client;
 use serde_json::{json, Value};
 
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
-use super::out::{self, Action};
+use super::out::{self, Action, Progress};
 use super::providers::{self, Api};
 use super::secrets;
 
@@ -44,6 +45,8 @@ pub struct ProvisionOpts {
     pub plain_http: bool,
     pub dry_run: bool,
     pub yes: bool,
+    /// `node replace`: the node whose slot this one takes (its slot counts as free in the plan).
+    pub replacing: Option<String>,
 }
 
 /// The disk the image goes to (§7.5), and whether the rest of it becomes the data partition
@@ -338,13 +341,25 @@ pub async fn token_renew(
         return Ok(a);
     }
     let http = azinit::util::http::Reqwest::new(std::time::Duration::from_secs(30));
-    let renewed = upkeep::renew_node_tokens(&ctl.client, &http, &platform, now)
+    // only nodes (and blocks) a master signed get a token (RCONTROL17 RC2); before generations
+    // every row counts, as on the nodes
+    let mut held = ctl.token_masters().unwrap_or_default();
+    held.extend(ctl.token_master_next());
+    let generations = !ctl.generations().await?.is_empty();
+    let signers = generations.then_some(held.as_slice());
+    let done = upkeep::renew_node_tokens(&ctl.client, &http, &platform, signers, now)
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
+    for id in &done.refused {
+        say!("node {id}: no token: its row (or its block's) carries no signature of this keychain's master");
+    }
+    for (id, e) in &done.failed {
+        say!("node {id}: {e}");
+    }
+    let renewed = done.renewed;
     if !renewed.is_empty() {
         let detail = format!("nodes {renewed:?}");
-        ctl.rollout_log("ctl", "node-token-renew", Some(&detail))
-            .await?;
+        ctl.log_done("ctl", "node-token-renew", Some(&detail)).await;
     }
     a.finish(json!({ "renewed": renewed }));
     Ok(a)
@@ -602,7 +617,7 @@ pub async fn wait_health_at(
     pin: Option<(String, SocketAddr)>,
     secs: u64,
 ) -> anyhow::Result<()> {
-    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10));
+    let mut builder = super::http::builder(std::time::Duration::from_secs(10));
     if let Some((host, addr)) = &pin {
         builder = builder.resolve(host, *addr);
     }
@@ -723,6 +738,142 @@ pub async fn provision(
     api: &Api,
     o: ProvisionOpts,
 ) -> anyhow::Result<Action> {
+    let mut p = Progress::new();
+    let r = provision_steps(cfg, env, ctl, api, o, &mut p).await;
+    p.check(r)
+}
+
+/// Who holds `slot` of block `block_id`, except the node `replacing` names (`node replace`: its
+/// slot is free once it leaves).
+pub fn slot_holder(
+    nodes: &[Node],
+    block_id: i64,
+    slot: u32,
+    replacing: Option<&str>,
+) -> Option<String> {
+    nodes
+        .iter()
+        .filter(|n| n.block_id == block_id && n.slot == slot)
+        .find(|n| Some(n.name.as_str()) != replacing)
+        .map(|n| n.name.clone())
+}
+
+/// What makes a provision plan's run refuse (`details.refuses`); none when the plan has no list.
+pub fn refusals(plan: &Action) -> Vec<String> {
+    plan.details["refuses"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The command that finishes a provision stopped after the registration: the registered node
+/// moved onto the same (Robot) server, which flashes it with its node.toml.
+pub fn finish_provision_command(
+    name: &str,
+    server: &str,
+    ip: &str,
+    boot: &BootDisk,
+    data_disks: &[String],
+) -> String {
+    let mut c = format!(
+        "azctl node move {name} {server} --ip {ip} --boot-disk {}",
+        boot.device
+    );
+    if !boot.data {
+        c.push_str(" --no-boot-disk-data");
+    }
+    for d in data_disks {
+        c.push_str(&format!(" --data-disk {d}"));
+    }
+    c.push_str(" --yes");
+    c
+}
+
+/// The old node's rows, removed together (`node replace`): its sealed block key first.
+pub fn remove_node_stmts(node_id: i64) -> Vec<Stmt> {
+    vec![
+        Stmt::new("delete from block_keys where node_id = ?", args![node_id]),
+        Stmt::new("delete from nodes where id = ?", args![node_id]),
+    ]
+}
+
+/// The command that finishes a replace stopped after the old node left: the provisioning it was
+/// running, into the freed slot.
+pub fn finish_replace_command(
+    server: &str,
+    block: &str,
+    slot: u32,
+    name: &str,
+    boot: &BootDisk,
+    plain_http: bool,
+) -> String {
+    let mut c = format!(
+        "azctl node provision {server} --block {block} --slot {slot} --name {name} --boot-disk {}",
+        boot.device
+    );
+    if !boot.data {
+        c.push_str(" --no-boot-disk-data");
+    }
+    if plain_http {
+        c.push_str(" --plain-http");
+    }
+    c.push_str(" --yes");
+    c
+}
+
+/// `node replace`'s document: the old node leaves first (one transaction), then the
+/// provisioning's steps, then (`--cancel-old`) the old server's cancellation.
+pub fn replace_plan(
+    prov: Action,
+    old: &str,
+    block: &str,
+    slot: u32,
+    new_server: &str,
+    cancel_old: bool,
+) -> Action {
+    let mut a = Action::new(
+        "node replace",
+        prov.dry_run,
+        format!(
+            "Replace {old} (block {block}, slot {slot}) with Robot server #{new_server}: the new node rebuilds every piece of the slot from its peers"
+        ),
+    );
+    a.destructive = true;
+    a.costs_money = prov.costs_money;
+    a.steps.push(format!(
+        "remove {old} from block {block} slot {slot}: its nodes and block_keys rows in one transaction (the peers drop it from Raft on their next poll)"
+    ));
+    a.steps.extend(prov.steps);
+    if cancel_old {
+        a.steps
+            .push(format!("cancel {old}'s server at Hetzner (asks first)"));
+    }
+    a.warnings = prov.warnings;
+    a.details = json!({
+        "old": old,
+        "block": block,
+        "slot": slot,
+        "new_server": new_server,
+        "cancel_old": cancel_old,
+        "provision": prov.details,
+    });
+    a
+}
+
+/// [`provision`]'s steps, each change recorded in `p` (a replace passes its own record, so a
+/// stop anywhere lists the removal and the provisioning's steps together).
+async fn provision_steps(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    api: &Api,
+    o: ProvisionOpts,
+    p: &mut Progress,
+) -> anyhow::Result<Action> {
     let block = ctl.block_by_name(&o.block).await?;
     let name = o.name.clone().unwrap_or_else(|| match o.cloud {
         Some(_) => o.server.clone(),
@@ -760,12 +911,12 @@ pub async fn provision(
     let cert = has_cert(ctl, &block).await;
     let tls_check = tls_preflight(cert, o.plain_http);
     let (ports, tls) = provisioned_tls(o.plain_http);
-    let slot_taken_by = ctl
-        .nodes(Some(block.id))
-        .await?
-        .into_iter()
-        .find(|n| n.slot == o.slot)
-        .map(|n| n.name);
+    let slot_taken_by = slot_holder(
+        &ctl.nodes(Some(block.id)).await?,
+        block.id,
+        o.slot,
+        o.replacing.as_deref(),
+    );
     let name_taken = ctl.node_by_name(&name).await.is_ok();
     // the server's IP: --ip, else Robot's server list (a read); a Cloud server's once it exists
     let ip = match (&o.ip, &o.cloud) {
@@ -908,6 +1059,37 @@ pub async fn provision(
         "tls": {"port": ports.s3, "plain_port": tls.plain_port, "certificate": cert},
         "slot_taken_by": slot_taken_by,
     });
+    // what makes the run refuse, known before anything changes (`node replace` reads it)
+    let mut refuses: Vec<String> = Vec::new();
+    if let Some(n) = &slot_taken_by {
+        refuses.push(format!("slot {} of {} is taken by {n}", o.slot, block.name));
+    }
+    if name_taken {
+        refuses.push(format!("a node named {name} exists already"));
+    }
+    if let Err(e) = &boot {
+        refuses.push(e.to_string());
+    }
+    if let (Ok(b), false) = (&boot, disks.is_empty()) {
+        if let Err(e) = check_disks(b, &disks) {
+            refuses.push(e.to_string());
+        }
+    }
+    if let Err(e) = &tls_check {
+        refuses.push(e.clone());
+    }
+    if !image.published && o.image_url.is_none() {
+        refuses.push(format!(
+            "no published {target}.img: `azctl release publish <tag>`, or --image-url"
+        ));
+    }
+    if ip.is_none() && o.cloud.is_none() {
+        refuses.push(format!(
+            "Robot does not list server #{}: pass --ip, or wait until it is delivered",
+            o.server
+        ));
+    }
+    a.details["refuses"] = json!(refuses);
     if o.dry_run {
         return Ok(a);
     }
@@ -941,6 +1123,12 @@ pub async fn provision(
         o.ip.clone(),
     )
     .await?;
+    if let (Some(t), Server::Cloud(id)) = (&o.cloud, &server) {
+        p.did(format!(
+            "created the Hetzner Cloud server {} ({t}, id {id}, IP {ip}; billed by the hour until it is deleted)",
+            o.server
+        ));
+    }
     let box_key = ctl.block_key(&block.name)?;
     let net = server_net(api, &server, &ip, o.ipv6.as_deref()).await;
     // Turso Cloud takes only tokens it minted (§4.9); a local sqld the environment's JWT seed
@@ -972,6 +1160,15 @@ pub async fn provision(
             Dev::default(),
         )
         .await?;
+    p.did(format!(
+        "registered node {name} (id {}) in block {} slot {}",
+        node.id, block.name, o.slot
+    ));
+    if let Server::Robot(_) = &server {
+        p.next(finish_provision_command(
+            &name, &o.server, &ip, &boot, &disks,
+        ));
+    }
     toml.net = vec![net];
     toml.tls = tls.clone();
     if let Some(jwt) = &node_token {
@@ -993,30 +1190,29 @@ pub async fn provision(
     let toml_path = super::config::config_dir()
         .join("nodes")
         .join(format!("{name}.toml"));
-    std::fs::create_dir_all(toml_path.parent().expect("parent"))?;
-    std::fs::write(&toml_path, toml.to_toml())?;
-    #[cfg(unix)]
-    std::fs::set_permissions(
-        &toml_path,
-        std::os::unix::fs::PermissionsExt::from_mode(0o600),
-    )?;
+    super::config::write_private(&toml_path, toml.to_toml().as_bytes())?;
+    p.did(format!("wrote {} (0600)", toml_path.display()));
     say!(
         "node {} ({name}) registered; node.toml at {}",
         node.id,
         toml_path.display()
     );
     let password = boot_rescue(api, &server, o.ssh_key.as_deref()).await?;
-    ctl.rollout_log(
-        "ctl",
-        "node-provision",
-        Some(&format!("{name}: {server} rescue + reset")),
-    )
-    .await?;
+    p.did(format!("booted {server} into the rescue system"));
+    let detail = format!("{name}: {server} rescue + reset");
+    if let Some(w) = ctl.log_done("ctl", "node-provision", Some(&detail)).await {
+        a.warnings.push(w);
+    }
     let url = fetchable(cfg, env, ctl, &image).await?;
     let sha = image.sha256.as_deref();
     flash(
         &ip, &url, sha, &toml_path, &boot, &disks, false, &password, false,
     )?;
+    p.did(format!(
+        "wrote the {target} image to {} on {ip} and rebooted",
+        boot.device
+    ));
+    p.next(format!("azctl status {}", block.name));
     let (probe, pin) = health_probe(&hostname, &ip, &tls, has_cert(ctl, &block).await);
     say!("provisioned; waiting for {probe} ...");
     wait_health_at(&probe, pin, 600).await?;
@@ -1082,12 +1278,12 @@ pub async fn reset(ctl: &Ctl, api: &Api, node: &str, hard: bool, yes: bool) -> a
         Server::Robot(s) => providers::reset(api, s, hard).await?,
         Server::Cloud(id) => providers::cloud_reset(api, *id, hard).await?,
     }
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         "node-reset",
         Some(&format!("{node}: {}", if hard { "hw" } else { "sw" })),
     )
-    .await?;
+    .await;
     say!("reset sent to {node}");
     Ok(())
 }
@@ -1107,7 +1303,7 @@ pub async fn rescue(
     let server = find_server(api, &ip).await?;
     anyhow::ensure!(confirm(&format!("boot {node} ({server}) into the rescue system? It leaves the block until it boots the image again"), yes)?, "cancelled");
     let pw = boot_rescue(api, &server, ssh_key).await?;
-    ctl.rollout_log("ctl", "node-rescue", Some(node)).await?;
+    ctl.log_done("ctl", "node-rescue", Some(node)).await;
     let how = if pw.is_empty() {
         " (your SSH key)".to_string()
     } else {
@@ -1119,7 +1315,9 @@ pub async fn rescue(
 
 /// `node replace <old> <new-server>`: provisions the new server into the old slot, changes the Raft
 /// membership (the nodes re-read `nodes` on their next poll and reconfigure), starts the refill; the old
-/// server is cancelled only with `--cancel-old`.
+/// server is cancelled only with `--cancel-old`. The plan comes first (the provisioning's, with the
+/// old slot counted free) and the old node leaves only when nothing in it refuses; it leaves in one
+/// transaction, and a stop after that names the provisioning that finishes the replace.
 pub async fn replace(
     cfg: &CtlConfig,
     env: &str,
@@ -1131,7 +1329,7 @@ pub async fn replace(
     cancel_old: bool,
     dry_run: bool,
     yes: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Action> {
     let o = ctl.node_by_name(old).await?;
     let block = ctl
         .blocks()
@@ -1139,71 +1337,94 @@ pub async fn replace(
         .into_iter()
         .find(|b| b.id == o.block_id)
         .ok_or_else(|| anyhow::anyhow!("block of {old}"))?;
-    // what would make `provision` refuse is checked before the old row goes
     let boot = boot_disk(&Server::Robot(new_server.into()), boot.as_deref(), false)?;
-    let target = o.target.clone().unwrap_or_else(|| "sx65".into());
-    let image = image_ref(ctl, &block, &target, None, None).await;
-    anyhow::ensure!(
-        dry_run || image.published,
-        "no published {target}.img: `azctl release publish <tag>` first"
-    );
     let cert = has_cert(ctl, &block).await;
-    anyhow::ensure!(dry_run || confirm(&format!("replace {old} (block {}, slot {}) with server #{new_server}? The new node rebuilds every piece of the slot from its peers", block.name, o.slot), yes)?, "cancelled");
     let new_name = format!("{old}r");
-    // the old row leaves the block first so the slot is free; the nodes' poll turns this into a Raft
-    // membership change (old out, new in)
-    if !dry_run {
-        ctl.client
-            .execute("delete from block_keys where node_id = ?", args![o.id])
-            .await?;
-        ctl.client
-            .execute("delete from nodes where id = ?", args![o.id])
-            .await?;
-    }
-    let planned = provision(
-        cfg,
-        env,
-        ctl,
-        api,
-        ProvisionOpts {
-            server: new_server.into(),
-            cloud: None,
-            location: "fsn1".into(),
-            block: block.name.clone(),
-            slot: o.slot,
-            name: Some(new_name.clone()),
-            ip: None,
-            ipv6: None,
-            image_url: None,
-            data_disks: vec![],
-            ssh_key: None,
-            site: o.site.clone(),
-            target: o.target.clone(),
-            boot_disk: Some(boot.device.clone()),
-            no_boot_disk_data: !boot.data,
-            image_sha256: None,
-            // a block without a certificate runs on the plain port: so does the newcomer
-            plain_http: !cert,
-            dry_run,
-            yes: true,
-        },
-    )
-    .await?;
+    let opts = |dry_run: bool| ProvisionOpts {
+        server: new_server.into(),
+        cloud: None,
+        location: "fsn1".into(),
+        block: block.name.clone(),
+        slot: o.slot,
+        name: Some(new_name.clone()),
+        ip: None,
+        ipv6: None,
+        image_url: None,
+        data_disks: vec![],
+        ssh_key: None,
+        site: o.site.clone(),
+        target: o.target.clone(),
+        boot_disk: Some(boot.device.clone()),
+        no_boot_disk_data: !boot.data,
+        image_sha256: None,
+        // a block without a certificate runs on the plain port: so does the newcomer
+        plain_http: !cert,
+        dry_run,
+        yes: true,
+        replacing: Some(old.to_string()),
+    };
+    // the plan: reads only, the old node still in place
+    let planned = provision(cfg, env, ctl, api, opts(true)).await?;
+    let refuses = refusals(&planned);
     if dry_run {
-        say!("{}", planned.text());
+        let mut a = replace_plan(planned, old, &block.name, o.slot, new_server, cancel_old);
+        for r in &refuses {
+            a.warnings.push(format!("{r}: the run refuses"));
+        }
+        return Ok(a);
     }
+    if !refuses.is_empty() {
+        return Err(out::err(
+            out::REFUSED,
+            format!("{old} stays in its slot: {}", refuses.join("; ")),
+        ));
+    }
+    anyhow::ensure!(confirm(&format!("replace {old} (block {}, slot {}) with server #{new_server}? The new node rebuilds every piece of the slot from its peers", block.name, o.slot), yes)?, "cancelled");
+    let mut p = Progress::new();
+    // the old rows leave together so the slot is free; the nodes' poll turns this into a Raft
+    // membership change (old out, new in)
+    ctl.client.transaction(&remove_node_stmts(o.id)).await?;
+    p.did(format!(
+        "removed {old} from block {} slot {} (the peers drop it from Raft on their next poll)",
+        block.name, o.slot
+    ));
+    p.next(finish_replace_command(
+        new_server,
+        &block.name,
+        o.slot,
+        &new_name,
+        &boot,
+        !cert,
+    ));
+    let r = provision_steps(cfg, env, ctl, api, opts(false), &mut p).await;
+    let provisioned = p.check(r)?;
+    let mut cancelled = false;
     if cancel_old {
         if let Some(old_ip) = o.ipv4.as_deref() {
-            cancel_by_ip(api, old_ip, yes).await?;
+            let r = cancel_by_ip(api, old_ip, yes).await;
+            p.check(r)?;
+            cancelled = true;
         }
     }
-    ctl.rollout_log(
-        "ctl",
-        "node-replace",
-        Some(&format!("{old} -> {new_name} (server {new_server})")),
-    )
-    .await?;
-    Ok(())
+    let detail = format!("{old} -> {new_name} (server {new_server})");
+    let logged = ctl.log_done("ctl", "node-replace", Some(&detail)).await;
+    let result = json!({
+        "removed": old,
+        "node": new_name,
+        "provision": provisioned.result.clone(),
+        "old_server_cancelled": cancelled,
+    });
+    let mut a = replace_plan(
+        provisioned,
+        old,
+        &block.name,
+        o.slot,
+        new_server,
+        cancel_old,
+    );
+    a.warnings.extend(logged);
+    a.finish(result);
+    Ok(a)
 }
 
 /// `bucket move <bucket> --to b3` (§7.10): copy the objects in the background, switch `block_id`,
@@ -1286,12 +1507,12 @@ pub async fn bucket_move(
                 args![format!("bucket_move:{bucket}")],
             )
             .await?;
-        ctl.rollout_log(
+        ctl.log_done(
             "ctl",
             "bucket-move-finish",
             Some(&format!("{bucket}: {n} objects deleted on {}", old.name)),
         )
-        .await?;
+        .await;
         say!(
             "deleted the old copy of {bucket} on {} ({n} objects)",
             old.name
@@ -1385,7 +1606,7 @@ pub async fn bucket_move(
         }
         token = page.next_token.clone();
     }
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         "bucket-move",
         Some(&format!(
@@ -1395,7 +1616,7 @@ pub async fn bucket_move(
             azinit::util::human_bytes(bytes)
         )),
     )
-    .await?;
+    .await;
     say!("moved {bucket}: {copied} objects ({}) copied to {}; the old copy stays 7 days (`azctl bucket move {bucket} --to {} --finish`)", azinit::util::human_bytes(bytes), dst.name, dst.name);
     Ok(())
 }

@@ -20,7 +20,7 @@ pub mod s3tests;
 pub mod sim;
 pub mod warp;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use azlin_proto::s3req::{S3Client, SignedRequest};
 use serde::Serialize;
@@ -125,25 +125,9 @@ pub fn summary(suites: &[Suite]) -> i32 {
 
 pub type Reply = (u16, Vec<(String, String)>, Vec<u8>);
 
-/// Sends a signed request with reqwest.
+/// Sends a signed request: azinit's sender, the one implementation (REVIEW-AZCTL D1).
 pub async fn send(http: &reqwest::Client, r: SignedRequest) -> anyhow::Result<Reply> {
-    let method = reqwest::Method::from_bytes(r.method.as_bytes())?;
-    let mut req = http.request(method, &r.url);
-    for (k, v) in &r.headers {
-        req = req.header(k, v);
-    }
-    if !r.body.is_empty() {
-        req = req.body(r.body);
-    }
-    let resp = req.send().await?;
-    let status = resp.status().as_u16();
-    let headers: Vec<(String, String)> = resp
-        .headers()
-        .iter()
-        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
-        .collect();
-    let body = resp.bytes().await?.to_vec();
-    Ok((status, headers, body))
+    azinit::util::http::send_signed_any(http, r).await
 }
 
 pub fn header<'a>(h: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -152,12 +136,9 @@ pub fn header<'a>(h: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+/// The process's HTTP client ([`crate::ctl::http::shared`]).
 pub fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .pool_max_idle_per_host(16)
-        .build()
-        .expect("client")
+    super::http::shared()
 }
 
 /// What a suite runs against.

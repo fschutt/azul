@@ -1,0 +1,771 @@
+//! What init reads from the network, the kernel and the disks, parsed without I/O: DHCP replies,
+//! SNTP answers, `/dev/kmsg` records, the XFS and FAT labels of a superblock, `/proc/self/mounts`,
+//! the first line of an HTTP answer and s3d's log lines. Every function takes bytes or text and
+//! returns a value or `None`; none of them can panic on any input (the property tests below, and
+//! the fuzz target `iso/fuzz/fuzz_targets/init_parse.rs`, which includes this file as it is: std
+//! only, no `crate::` paths).
+
+use std::net::Ipv4Addr;
+
+/// The DHCP magic cookie (RFC 2131 §3).
+pub const DHCP_MAGIC: [u8; 4] = [99, 130, 83, 99];
+
+/// A DHCP lease as init applies it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lease {
+    pub addr: Ipv4Addr,
+    pub mask: Ipv4Addr,
+    pub router: Option<Ipv4Addr>,
+    pub dns: Vec<Ipv4Addr>,
+    pub server: Option<Ipv4Addr>,
+    pub lease_secs: u32,
+}
+
+fn ip4(b: &[u8]) -> Option<Ipv4Addr> {
+    match b {
+        [a, b, c, d, ..] => Some(Ipv4Addr::new(*a, *b, *c, *d)),
+        _ => None,
+    }
+}
+
+/// An address a host may have or talk to: not 0/8, loopback, multicast, 240/4 or broadcast.
+pub fn unicast_v4(a: Ipv4Addr) -> bool {
+    let [first, ..] = a.octets();
+    !(first == 0 || a.is_loopback() || a.is_multicast() || first >= 240)
+}
+
+/// A netmask of 1..32 leading ones and nothing else.
+fn contiguous_mask(m: Ipv4Addr) -> bool {
+    let m = u32::from(m);
+    m != 0 && m.leading_ones() + m.trailing_zeros() == 32
+}
+
+/// A DHCP BOOTREPLY for `xid`: the message type (option 53; 2 offer, 5 ack, 6 nak) and the lease.
+pub fn dhcp_reply(buf: &[u8], xid: u32) -> Option<(u8, Lease)> {
+    if buf.len() < 240
+        || buf.first() != Some(&2)
+        || buf.get(4..8)? != xid.to_be_bytes()
+        || buf.get(236..240)? != DHCP_MAGIC
+    {
+        return None;
+    }
+    let addr = ip4(buf.get(16..20)?)?;
+    let mut lease = Lease {
+        addr,
+        mask: Ipv4Addr::new(255, 255, 255, 0),
+        router: None,
+        dns: vec![],
+        server: None,
+        lease_secs: 3600,
+    };
+    let mut kind = 0;
+    let mut i = 240usize;
+    while let (Some(&code), Some(&len)) = (buf.get(i), buf.get(i + 1)) {
+        if code == 255 {
+            break;
+        }
+        if code == 0 {
+            i += 1;
+            continue;
+        }
+        let len = len as usize;
+        let v = buf.get(i + 2..i + 2 + len)?;
+        match code {
+            53 => kind = v.first().copied().unwrap_or(0),
+            1 => {
+                if let Some(m) = ip4(v).filter(|m| contiguous_mask(*m)) {
+                    lease.mask = m;
+                }
+            }
+            3 => lease.router = ip4(v).filter(|r| unicast_v4(*r)).or(lease.router),
+            6 => {
+                lease.dns = v
+                    .chunks(4)
+                    .filter_map(ip4)
+                    .filter(|d| unicast_v4(*d))
+                    .collect()
+            }
+            51 => {
+                if let Some(s) = v.get(0..4).and_then(|b| <[u8; 4]>::try_from(b).ok()) {
+                    lease.lease_secs = u32::from_be_bytes(s);
+                }
+            }
+            54 => lease.server = ip4(v).or(lease.server),
+            _ => {}
+        }
+        i += 2 + len;
+    }
+    // an offer or ack must name an address a host can have; a NAK names none
+    if matches!(kind, 2 | 5) && !unicast_v4(lease.addr) {
+        return None;
+    }
+    Some((kind, lease))
+}
+
+/// A DHCP request from `mac`: DISCOVER (`kind` 1) or REQUEST (3), asking for options 1, 3, 6, 51.
+pub fn dhcp_request(
+    xid: u32,
+    mac: [u8; 6],
+    kind: u8,
+    requested: Option<Ipv4Addr>,
+    server: Option<Ipv4Addr>,
+) -> Vec<u8> {
+    let mut p = Vec::with_capacity(300);
+    p.extend_from_slice(&[1, 1, 6, 0]); // BOOTREQUEST, ethernet, hlen 6, hops
+    p.extend_from_slice(&xid.to_be_bytes());
+    p.extend_from_slice(&[0, 0, 0x80, 0]); // secs, flags: broadcast
+    p.extend_from_slice(&[0; 16]); // ciaddr, yiaddr, siaddr, giaddr
+    p.extend_from_slice(&mac);
+    p.extend_from_slice(&[0; 10]); // the rest of chaddr
+    p.extend_from_slice(&[0; 192]); // sname, file
+    p.extend_from_slice(&DHCP_MAGIC);
+    p.extend_from_slice(&[53, 1, kind]);
+    if let Some(r) = requested {
+        p.extend_from_slice(&[50, 4]);
+        p.extend_from_slice(&r.octets());
+    }
+    if let Some(s) = server {
+        p.extend_from_slice(&[54, 4]);
+        p.extend_from_slice(&s.octets());
+    }
+    p.extend_from_slice(&[55, 4, 1, 3, 6, 51]);
+    p.extend_from_slice(&[12, 5, b'a', b'z', b'l', b'i', b'n']);
+    p.push(255);
+    p
+}
+
+/// Seconds between the NTP epoch (1900) and the Unix epoch.
+pub const NTP_UNIX_OFFSET: i64 = 2_208_988_800;
+
+/// 2026-01-01T00:00:00Z: no clock of a node is earlier, so an answer that says so is wrong.
+pub const TIME_FLOOR: i64 = 1_767_225_600;
+
+/// An SNTP client request (mode 3, version 4) whose transmit timestamp is `transmit`.
+pub fn sntp_request(transmit: u64) -> [u8; 48] {
+    let mut pkt = [0u8; 48];
+    if let Some(b) = pkt.first_mut() {
+        *b = 0x23; // LI 0, version 4, client
+    }
+    if let Some(t) = pkt.get_mut(40..48) {
+        t.copy_from_slice(&transmit.to_be_bytes());
+    }
+    pkt
+}
+
+/// One NTP era: the 32-bit seconds wrap on 2036-02-07.
+const NTP_ERA: i64 = 1 << 32;
+/// A sane local clock refuses an answer this far from it (a dead RTC battery reads 1970 or the
+/// firmware's build date: before [`TIME_FLOOR`], so then any answer counts).
+const SANE_WINDOW_SECS: u64 = 366 * 86_400;
+
+/// The server's transmit time (Unix seconds) of an SNTP answer to the request that carried
+/// `sent`, judged against the local clock `local`.
+pub fn sntp_reply(buf: &[u8], sent: u64, local: i64) -> Result<i64, &'static str> {
+    let head = buf.get(0..48).ok_or("short reply")?;
+    let (Some(&flags), Some(&stratum)) = (head.first(), head.get(1)) else {
+        return Err("short reply");
+    };
+    let (leap, version, mode) = (flags >> 6, (flags >> 3) & 7, flags & 7);
+    if leap == 3 {
+        return Err("the server is not synchronised (leap indicator 3)");
+    }
+    if !(1..=4).contains(&version) {
+        return Err("not an NTP version 1-4 answer");
+    }
+    if mode != 4 {
+        return Err("not a server answer (mode)");
+    }
+    if stratum == 0 {
+        return Err("kiss-o'-death");
+    }
+    if stratum > 15 {
+        return Err("the server is not synchronised (stratum)");
+    }
+    let word = |at: usize| {
+        head.get(at..at + 8)
+            .and_then(|b| <[u8; 8]>::try_from(b).ok())
+            .map(u64::from_be_bytes)
+    };
+    if word(24) != Some(sent) {
+        return Err("not the answer to our request (originate timestamp)");
+    }
+    let transmit = word(40).ok_or("short reply")?;
+    if transmit == 0 {
+        return Err("no transmit time");
+    }
+    let mut unix = (transmit >> 32) as i64 - NTP_UNIX_OFFSET;
+    if unix < TIME_FLOOR {
+        // before 2026 cannot be: the seconds wrapped (era 1, from 2036-02-07)
+        unix += NTP_ERA;
+    }
+    if local >= TIME_FLOOR && unix.abs_diff(local) >= SANE_WINDOW_SECS {
+        return Err("a year or more away from the clock");
+    }
+    Ok(unix)
+}
+
+/// One `/dev/kmsg` record: `<prio>,<seq>,<usec>,<flags>[,...];<message>` and continuation lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KmsgRecord<'a> {
+    /// The syslog level, 0 (emerg) .. 7 (debug).
+    pub level: u8,
+    pub facility: u32,
+    pub seq: u64,
+    /// Microseconds since boot.
+    pub usec: u64,
+    pub message: &'a str,
+}
+
+pub fn kmsg_record(record: &str) -> Option<KmsgRecord<'_>> {
+    // continuation lines (" SUBSYSTEM=...") follow the first newline
+    let first = record.split('\n').next()?;
+    let (head, message) = first.split_once(';')?;
+    let mut f = head.split(',');
+    let prio: u32 = f.next()?.parse().ok()?;
+    let seq: u64 = f.next()?.parse().ok()?;
+    let usec: u64 = f.next()?.parse().ok()?;
+    Some(KmsgRecord {
+        level: (prio & 7) as u8,
+        facility: prio >> 3,
+        seq,
+        usec,
+        message,
+    })
+}
+
+/// The XFS label (`sb_fname`, 12 bytes at offset 108) of a superblock that starts with `XFSB`.
+pub fn xfs_label(sb: &[u8]) -> Option<String> {
+    if sb.get(0..4)? != b"XFSB" {
+        return None;
+    }
+    let name: Vec<u8> = sb
+        .get(108..120)?
+        .iter()
+        .copied()
+        .take_while(|b| *b != 0)
+        .collect();
+    Some(String::from_utf8_lossy(&name).to_string())
+}
+
+/// The volume label of a FAT boot sector (FAT12/16 at 43, FAT32 at 71), trimmed.
+pub fn fat_label(bs: &[u8]) -> Option<String> {
+    if bs.get(510..512)? != [0x55, 0xAA] {
+        return None;
+    }
+    let reserved = bs.get(0x0e..0x10)?;
+    let fat16_size = bs.get(0x16..0x18)?;
+    let fat32 = reserved != [0, 0] && fat16_size == [0, 0];
+    let off = if fat32 { 71 } else { 43 };
+    let label = String::from_utf8_lossy(bs.get(off..off + 11)?)
+        .trim()
+        .to_string();
+    (!label.is_empty() && bs.get(off - 5) == Some(&0x29)).then_some(label)
+}
+
+/// Whether `label` may name a data disk: it becomes `/data/<label>` and comes from a superblock or
+/// from s3d's `umount-<label>` request.
+pub fn valid_data_label(label: &str) -> bool {
+    label.strip_prefix("azlin-data").is_some_and(|rest| {
+        rest.len() <= 2
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
+}
+
+/// Whether `/proc/self/mounts` (`mounts`) lists a mount at `target` (of type `fstype`, if given).
+pub fn mounts_lists(mounts: &str, target: &str, fstype: Option<&str>) -> bool {
+    mounts.lines().any(|l| {
+        let mut f = l.split_whitespace();
+        let (_, at, ty) = (f.next(), f.next(), f.next());
+        at == Some(target) && fstype.is_none_or(|t| ty == Some(t))
+    })
+}
+
+/// The device mounted at `target`, from `/proc/self/mounts` (the last mount there wins).
+pub fn mount_source<'a>(mounts: &'a str, target: &str) -> Option<&'a str> {
+    mounts.lines().rev().find_map(|l| {
+        let mut f = l.split_whitespace();
+        let (src, at) = (f.next()?, f.next()?);
+        (at == target).then_some(src)
+    })
+}
+
+/// The data disks mounted already (`/proc/self/mounts`): `/data/<label>` with a data label, in
+/// label order. After init re-executed itself (I1) these are the disks s3d keeps.
+pub fn data_mounts(mounts: &str) -> Vec<String> {
+    let mut out: Vec<String> = mounts
+        .lines()
+        .filter_map(|l| {
+            let at = l.split_whitespace().nth(1)?;
+            let label = at.strip_prefix("/data/")?;
+            valid_data_label(label).then(|| at.to_string())
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Whether `ev` (a `struct input_event`: a 16-byte timeval on 64-bit, type, code, value) is a press
+/// of the power key (EV_KEY, KEY_POWER, value 1).
+pub fn power_key_pressed(ev: &[u8]) -> bool {
+    let word = |at: usize| ev.get(at..at + 2).and_then(|b| <[u8; 2]>::try_from(b).ok());
+    let (Some(typ), Some(code), Some(value)) = (
+        word(16).map(u16::from_ne_bytes),
+        word(18).map(u16::from_ne_bytes),
+        ev.get(20..24)
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+            .map(i32::from_ne_bytes),
+    ) else {
+        return false;
+    };
+    typ == 1 && code == 116 && value == 1
+}
+
+/// A node.toml `[[net]] addr` entry: `203.0.113.10/32`, `2a01:4f8::2/64`, or an address alone.
+pub fn static_addr(entry: &str) -> Result<(std::net::IpAddr, u8), String> {
+    let (ip, prefix) = match entry.trim().split_once('/') {
+        Some((ip, p)) => (ip, Some(p)),
+        None => (entry.trim(), None),
+    };
+    let ip: std::net::IpAddr = ip
+        .parse()
+        .map_err(|_| format!("{entry:?} is not an address"))?;
+    let max = if ip.is_ipv6() { 128 } else { 32 };
+    let prefix = match prefix {
+        // an address alone: the host route for IPv4, the usual /64 for IPv6
+        None => max.min(64),
+        Some(p) => p
+            .parse::<u8>()
+            .ok()
+            .filter(|p| *p <= max)
+            .ok_or_else(|| format!("{entry:?}: the prefix is not 0..{max}"))?,
+    };
+    Ok((ip, prefix))
+}
+
+/// The body of an HTTP/1.x answer whose status is 200.
+pub fn http_ok_body(resp: &[u8]) -> Option<&[u8]> {
+    let end = resp.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(resp.get(..end)?).ok()?;
+    let status = head.lines().next()?;
+    if !status.starts_with("HTTP/1.") || !status.contains(" 200 ") {
+        return None;
+    }
+    resp.get(end + 4..)
+}
+
+/// The level of one of s3d's stdout / stderr lines (`<rfc3339> <LEVEL> ...`, util/logging.rs), a
+/// panic message being an error.
+pub fn s3d_level(line: &str) -> &'static str {
+    if line.contains(" panicked at ") || line.starts_with("error: ") {
+        return "error";
+    }
+    match line.split_whitespace().nth(1) {
+        Some("ERROR") => "error",
+        Some("WARN") => "warn",
+        Some("DEBUG") | Some("TRACE") => "debug",
+        _ => "info",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// xorshift64*: the property tests' inputs, the same on every run.
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        fn bytes(&mut self, max: usize) -> Vec<u8> {
+            let n = (self.next_u64() % (max as u64 + 1)) as usize;
+            (0..n).map(|_| self.next_u64() as u8).collect()
+        }
+    }
+
+    fn reply(xid: u32, yiaddr: [u8; 4], options: &[u8]) -> Vec<u8> {
+        let mut p = vec![0u8; 240];
+        p[0] = 2;
+        p[4..8].copy_from_slice(&xid.to_be_bytes());
+        p[16..20].copy_from_slice(&yiaddr);
+        p[236..240].copy_from_slice(&DHCP_MAGIC);
+        p.extend_from_slice(options);
+        p
+    }
+
+    #[test]
+    fn a_dhcp_ack_gives_its_lease() {
+        let opts = [
+            53, 1, 5, 1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 2, 2, 6, 8, 10, 0, 2, 3, 9, 9, 9, 9, 51,
+            4, 0, 0, 14, 16, 54, 4, 10, 0, 2, 2, 255,
+        ];
+        let (kind, lease) = dhcp_reply(&reply(7, [10, 0, 2, 15], &opts), 7).expect("an ack");
+        assert_eq!(kind, 5);
+        assert_eq!(lease.addr, Ipv4Addr::new(10, 0, 2, 15));
+        assert_eq!(lease.mask, Ipv4Addr::new(255, 255, 255, 0));
+        assert_eq!(lease.router, Some(Ipv4Addr::new(10, 0, 2, 2)));
+        assert_eq!(
+            lease.dns,
+            vec![Ipv4Addr::new(10, 0, 2, 3), Ipv4Addr::new(9, 9, 9, 9)]
+        );
+        assert_eq!(lease.lease_secs, 3600);
+        assert_eq!(lease.server, Some(Ipv4Addr::new(10, 0, 2, 2)));
+        assert_eq!(
+            dhcp_reply(&reply(7, [10, 0, 2, 15], &opts), 8),
+            None,
+            "another xid"
+        );
+    }
+
+    #[test]
+    fn an_offer_of_an_address_that_is_not_one_hosts_use_is_refused() {
+        for bad in [
+            [0, 0, 0, 0],
+            [255, 255, 255, 255],
+            [224, 0, 0, 1],
+            [127, 0, 0, 1],
+            [0, 1, 2, 3],
+        ] {
+            for kind in [2u8, 5] {
+                let r = reply(1, bad, &[53, 1, kind, 255]);
+                assert_eq!(dhcp_reply(&r, 1), None, "{bad:?} in a type {kind} reply");
+            }
+        }
+        // a NAK carries no address and is still a NAK
+        let nak = reply(1, [0, 0, 0, 0], &[53, 1, 6, 255]);
+        assert_eq!(dhcp_reply(&nak, 1).map(|(k, _)| k), Some(6));
+    }
+
+    #[test]
+    fn a_router_or_resolver_that_is_not_a_unicast_address_is_dropped_and_a_bad_mask_ignored() {
+        let opts = [
+            53, 1, 5, 1, 4, 255, 0, 255, 0, 3, 4, 255, 255, 255, 255, 6, 8, 0, 0, 0, 0, 1, 1, 1, 1,
+            255,
+        ];
+        let (_, lease) = dhcp_reply(&reply(3, [192, 0, 2, 9], &opts), 3).expect("an ack");
+        assert_eq!(
+            lease.mask,
+            Ipv4Addr::new(255, 255, 255, 0),
+            "not contiguous"
+        );
+        assert_eq!(lease.router, None);
+        assert_eq!(lease.dns, vec![Ipv4Addr::new(1, 1, 1, 1)]);
+    }
+
+    #[test]
+    fn the_dhcp_parser_never_panics_and_reads_back_what_a_server_sends() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..20_000 {
+            let mut buf = rng.bytes(700);
+            if buf.len() >= 240 && rng.next_u64() % 2 == 0 {
+                buf[0] = 2;
+                buf[4..8].copy_from_slice(&5u32.to_be_bytes());
+                buf[236..240].copy_from_slice(&DHCP_MAGIC);
+            }
+            let _ = dhcp_reply(&buf, 5);
+        }
+        for _ in 0..2_000 {
+            let addr = Ipv4Addr::new(10, (rng.next_u64() % 250) as u8 + 1, 7, 9);
+            let secs = rng.next_u64() as u32;
+            let mut opts = vec![53, 1, 2, 51, 4];
+            opts.extend_from_slice(&secs.to_be_bytes());
+            // padding and an unknown option in between
+            opts.extend_from_slice(&[0, 0, 99, 3, 1, 2, 3, 255]);
+            let (kind, lease) = dhcp_reply(&reply(9, addr.octets(), &opts), 9).expect("offer");
+            assert_eq!((kind, lease.addr, lease.lease_secs), (2, addr, secs));
+        }
+    }
+
+    #[test]
+    fn our_dhcp_request_is_a_well_formed_bootrequest() {
+        let p = dhcp_request(
+            0x0102_0304,
+            [2, 0, 0, 0, 0, 1],
+            3,
+            Some(Ipv4Addr::new(10, 0, 0, 5)),
+            Some(Ipv4Addr::new(10, 0, 0, 1)),
+        );
+        assert_eq!(&p[0..4], &[1, 1, 6, 0]);
+        assert_eq!(&p[4..8], &[1, 2, 3, 4]);
+        assert_eq!(p[10], 0x80, "broadcast flag");
+        assert_eq!(&p[28..34], &[2, 0, 0, 0, 0, 1]);
+        assert_eq!(&p[236..240], &DHCP_MAGIC);
+        assert_eq!(&p[240..243], &[53, 1, 3]);
+        assert_eq!(p.last(), Some(&255));
+    }
+
+    const T2026: i64 = 1_790_000_000; // 2026-09-21
+
+    fn answer(li_vn_mode: u8, stratum: u8, originate: u64, unix: i64) -> [u8; 48] {
+        let mut b = [0u8; 48];
+        b[0] = li_vn_mode;
+        b[1] = stratum;
+        b[24..32].copy_from_slice(&originate.to_be_bytes());
+        let ntp = ((unix + NTP_UNIX_OFFSET) as u64 & 0xffff_ffff) << 32;
+        b[40..48].copy_from_slice(&ntp.to_be_bytes());
+        b
+    }
+
+    #[test]
+    fn an_sntp_answer_counts_only_as_the_answer_to_our_request() {
+        let sent = 0x1122_3344_5566_7788;
+        let ok = answer(0x24, 2, sent, T2026);
+        assert_eq!(sntp_reply(&ok, sent, 0), Ok(T2026));
+        assert!(
+            sntp_reply(&ok, sent ^ 1, 0).is_err(),
+            "originate is not ours"
+        );
+        assert!(
+            sntp_reply(&answer(0x24, 0, sent, T2026), sent, 0).is_err(),
+            "kiss-o'-death"
+        );
+        assert!(
+            sntp_reply(&answer(0x24, 16, sent, T2026), sent, 0).is_err(),
+            "unsynchronised"
+        );
+        assert!(
+            sntp_reply(&answer(0xE4, 2, sent, T2026), sent, 0).is_err(),
+            "LI 3"
+        );
+        assert!(
+            sntp_reply(&answer(0x23, 2, sent, T2026), sent, 0).is_err(),
+            "mode 3, not 4"
+        );
+        assert!(
+            sntp_reply(&answer(0x25, 2, sent, T2026), sent, 0).is_err(),
+            "broadcast mode"
+        );
+        assert!(
+            sntp_reply(&answer(0x04, 2, sent, T2026), sent, 0).is_err(),
+            "version 0"
+        );
+        let mut zero = ok;
+        zero[40..48].copy_from_slice(&[0; 8]);
+        assert!(sntp_reply(&zero, sent, 0).is_err(), "no transmit time");
+    }
+
+    #[test]
+    fn sntp_times_after_the_2036_era_wrap_and_before_the_floor() {
+        let sent = 7;
+        // 2040: the 32-bit NTP seconds wrapped in February 2036
+        let t2040 = 2_208_988_800;
+        assert_eq!(
+            sntp_reply(&answer(0x24, 1, sent, t2040), sent, 0),
+            Ok(t2040)
+        );
+        // a sane local clock refuses an answer a year or more away from it; an insane one takes it
+        assert!(sntp_reply(&answer(0x24, 1, sent, t2040), sent, T2026).is_err());
+        assert_eq!(
+            sntp_reply(&answer(0x24, 1, sent, T2026 + 3600), sent, T2026),
+            Ok(T2026 + 3600)
+        );
+        assert_eq!(
+            sntp_reply(&answer(0x24, 1, sent, T2026), sent, 12),
+            Ok(T2026),
+            "the RTC lost its battery"
+        );
+    }
+
+    #[test]
+    fn the_sntp_parser_never_panics() {
+        let mut rng = Rng(42);
+        for _ in 0..20_000 {
+            let buf = rng.bytes(96);
+            let sent = rng.next_u64();
+            let local = rng.next_u64() as i64;
+            let _ = sntp_reply(&buf, sent, local);
+        }
+        for _ in 0..5_000 {
+            let mut b = [0u8; 48];
+            for x in b.iter_mut() {
+                *x = rng.next_u64() as u8;
+            }
+            b[0] = 0x24;
+            b[1] = 1 + (rng.next_u64() % 15) as u8;
+            let sent = rng.next_u64();
+            b[24..32].copy_from_slice(&sent.to_be_bytes());
+            if let Ok(t) = sntp_reply(&b, sent, 0) {
+                assert!(t >= TIME_FLOOR, "{t} before the floor");
+            }
+        }
+    }
+
+    #[test]
+    fn our_sntp_request_is_a_version_4_client_request_carrying_its_cookie() {
+        let p = sntp_request(0xAABB_CCDD_0011_2233);
+        assert_eq!(p[0], 0x23);
+        assert_eq!(&p[40..48], &0xAABB_CCDD_0011_2233u64.to_be_bytes());
+    }
+
+    #[test]
+    fn a_kmsg_record_gives_its_level_sequence_time_and_message() {
+        let r = kmsg_record("6,339,5140900,-;NET: Registered PF_PACKET protocol family\n")
+            .expect("a record");
+        assert_eq!(
+            r,
+            KmsgRecord {
+                level: 6,
+                facility: 0,
+                seq: 339,
+                usec: 5_140_900,
+                message: "NET: Registered PF_PACKET protocol family",
+            }
+        );
+        // a userspace line (facility 1), continuation lines dropped, a missing flags field
+        let r = kmsg_record("12,7,99;azlin-init: x\n SUBSYSTEM=net\n DEVICE=n2\n").expect("rec");
+        assert_eq!((r.level, r.facility, r.seq, r.usec), (4, 1, 7, 99));
+        assert_eq!(r.message, "azlin-init: x");
+        // a message may hold semicolons and commas
+        let r = kmsg_record("3,1,2,-,caller=T1;a;b,c").expect("rec");
+        assert_eq!(r.message, "a;b,c");
+        assert_eq!(kmsg_record("garbage"), None);
+        assert_eq!(kmsg_record("x,1,2;m"), None);
+    }
+
+    #[test]
+    fn the_kmsg_parser_never_panics() {
+        let mut rng = Rng(7);
+        let alphabet = b"0123456789,;-\n x";
+        for _ in 0..20_000 {
+            let s: String = rng
+                .bytes(64)
+                .iter()
+                .map(|b| alphabet[(*b as usize) % alphabet.len()] as char)
+                .collect();
+            let _ = kmsg_record(&s);
+        }
+    }
+
+    #[test]
+    fn a_data_label_is_azlin_data_and_at_most_two_plain_characters() {
+        for ok in ["azlin-data0", "azlin-data12", "azlin-data", "azlin-dataA_"] {
+            assert!(valid_data_label(ok), "{ok}");
+        }
+        for bad in [
+            "azlin-data/..",
+            "azlin-data/",
+            "../proc",
+            "azlin-data0/../../run",
+            "azlin-data123",
+            "azlin-data 0",
+            "azlin-data.",
+            "",
+            "data0",
+            "azlin-data\0",
+        ] {
+            assert!(!valid_data_label(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn superblock_labels_never_panic_and_read_what_mkfs_wrote() {
+        let mut sb = vec![0u8; 512];
+        sb[0..4].copy_from_slice(b"XFSB");
+        sb[108..119].copy_from_slice(b"azlin-data0");
+        assert_eq!(xfs_label(&sb).as_deref(), Some("azlin-data0"));
+        let mut bs = vec![0u8; 512];
+        bs[0x0e] = 32; // reserved sectors: FAT32
+        bs[66] = 0x29;
+        bs[71..82].copy_from_slice(b"AZLINESP   ");
+        bs[510] = 0x55;
+        bs[511] = 0xAA;
+        assert_eq!(fat_label(&bs).as_deref(), Some("AZLINESP"));
+        let mut rng = Rng(3);
+        for _ in 0..5_000 {
+            let mut b = rng.bytes(600);
+            if b.len() >= 512 && rng.next_u64() % 2 == 0 {
+                b[510] = 0x55;
+                b[511] = 0xAA;
+                b[0..4].copy_from_slice(b"XFSB");
+            }
+            let _ = (xfs_label(&b), fat_label(&b));
+        }
+    }
+
+    #[test]
+    fn mounts_are_found_by_target_and_type() {
+        let m =
+            "proc /proc proc rw 0 0\ntmpfs /run tmpfs rw 0 0\n/dev/vda2 /boot/esp vfat ro 0 0\n";
+        assert!(mounts_lists(m, "/run", Some("tmpfs")));
+        assert!(!mounts_lists(m, "/run", Some("proc")));
+        assert!(mounts_lists(m, "/boot/esp", None));
+        assert!(!mounts_lists(m, "/boot", None));
+        assert_eq!(mount_source(m, "/boot/esp"), Some("/dev/vda2"));
+        assert_eq!(mount_source(m, "/data"), None);
+    }
+
+    #[test]
+    fn the_data_disks_mounted_already_are_found_in_label_order() {
+        let m = "/dev/vdc /data/azlin-data1 xfs rw 0 0\n/dev/vdb /data/azlin-data0 xfs rw 0 0\n\
+                 /dev/vdd /data/scratch xfs rw 0 0\n/dev/vde /data/azlin-data/.. xfs rw 0 0\n\
+                 tmpfs /run tmpfs rw 0 0\n";
+        assert_eq!(
+            data_mounts(m),
+            vec![
+                "/data/azlin-data0".to_string(),
+                "/data/azlin-data1".to_string()
+            ]
+        );
+        assert!(data_mounts("").is_empty());
+    }
+
+    #[test]
+    fn a_static_address_keeps_its_prefix_and_a_bad_one_is_an_error() {
+        use std::net::IpAddr;
+        let v4: IpAddr = "203.0.113.10".parse().unwrap();
+        let v6: IpAddr = "2a01:4f8::2".parse().unwrap();
+        assert_eq!(static_addr("203.0.113.10/32"), Ok((v4, 32)));
+        assert_eq!(static_addr("203.0.113.10/26"), Ok((v4, 26)));
+        assert_eq!(static_addr("203.0.113.10"), Ok((v4, 32)));
+        assert_eq!(static_addr("2a01:4f8::2/64"), Ok((v6, 64)));
+        assert_eq!(
+            static_addr("2a01:4f8::2"),
+            Ok((v6, 64)),
+            "no prefix written: /64"
+        );
+        assert_eq!(
+            static_addr("2a01:4f8::2/32"),
+            Ok((v6, 32)),
+            "a /32 written is a /32"
+        );
+        assert!(static_addr("203.0.113.10/abc").is_err());
+        assert!(static_addr("203.0.113.10/33").is_err());
+        assert!(static_addr("2a01:4f8::2/129").is_err());
+        assert!(static_addr("nonsense").is_err());
+        assert!(static_addr("").is_err());
+    }
+
+    #[test]
+    fn an_http_body_counts_only_with_status_200() {
+        assert_eq!(
+            http_ok_body(b"HTTP/1.1 200 OK\r\nA: b\r\n\r\nbody"),
+            Some(&b"body"[..])
+        );
+        assert_eq!(http_ok_body(b"HTTP/1.1 404 Not Found\r\n\r\nx"), None);
+        assert_eq!(http_ok_body(b"HTTP/1.1 500 x\r\nX: 200 \r\n\r\nx"), None);
+        assert_eq!(http_ok_body(b"no head"), None);
+        let mut rng = Rng(11);
+        for _ in 0..5_000 {
+            let _ = http_ok_body(&rng.bytes(64));
+        }
+    }
+
+    #[test]
+    fn s3d_lines_carry_their_level_and_a_panic_is_an_error() {
+        assert_eq!(s3d_level("2026-10-10T10:00:00Z INFO  [n1] started"), "info");
+        assert_eq!(s3d_level("2026-10-10T10:00:00Z WARN  [n1] slow"), "warn");
+        assert_eq!(s3d_level("2026-10-10T10:00:00Z ERROR [n1] boom"), "error");
+        assert_eq!(s3d_level("2026-10-10T10:00:00Z DEBUG [n1] x"), "debug");
+        assert_eq!(
+            s3d_level("thread 'tokio-runtime-worker' panicked at src/s3d/mod.rs:10:5:"),
+            "error"
+        );
+        assert_eq!(s3d_level("something else"), "info");
+    }
+}

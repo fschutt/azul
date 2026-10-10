@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use azlin_proto::args;
 use azlin_proto::control::rows::row_generation;
 use azlin_proto::control::*;
-use azlin_proto::creds::{self, Perms, EPOCH_LEAD_SECS, EPOCH_SECS};
+use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{HranaError, JwtClaims, Row, Stmt, Value};
 use azlin_proto::keys::{self, BoxKey, Seed};
 use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey};
@@ -54,6 +54,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("drives", "ban_until", "integer"),
     ("drives", "ban_mac", "text"),
     ("buckets", "ban_until", "integer"),
+    // RCONTROL17 RC7: the node reports when its Turso token ends; the watcher pages before
+    ("node_status", "token_until", "integer"),
 ];
 
 /// How long a rotation waits after the activation before it signs every row once more (AZLINSEC17
@@ -99,10 +101,13 @@ impl Ctl {
                 format!("no Turso URL for env {env}: run `azctl init` or set AZLIN_TURSO_URL"),
             )
         })?;
-        let token = cfg.turso_token(env).or_else(|| {
+        let token = match cfg.turso_token(env) {
+            Some(t) => Some(t),
             // Local sqld: mint a full-access token from the environment's JWT seed.
-            jwt_seed(env).map(|s| mint_jwt(&s, "rw", now() + 30 * 86_400, None))
-        });
+            None => jwt_seed(env)
+                .map(|s| mint_jwt(&s, "rw", now() + 30 * 86_400, None))
+                .transpose()?,
+        };
         Ok(Ctl {
             client: control_client(&url, token),
             env: env.to_string(),
@@ -260,6 +265,43 @@ impl Ctl {
         BoxKey::from_b64(&s).map_err(|e| anyhow::anyhow!("{e}"))
     }
 
+    /// Whether `block`'s box key is one `azctl` may seal a secret to (RCONTROL17 RC1): the public
+    /// half of the keychain's `block/<name>/box-secret` when it holds one, else a `blocks` row
+    /// one of the keychain's masters signed (a database before generations: any). A Turso writer
+    /// who swapped `blocks.box_pubkey` gets an error that names the block, never a secret.
+    pub async fn check_sealing_key(&self, block: &Block) -> anyhow::Result<()> {
+        let refused = |why: String| super::out::err(super::out::REFUSED, why);
+        if let Ok(key) = self.block_key(&block.name) {
+            if key.public_b64() != block.box_pubkey.trim() {
+                return Err(refused(format!(
+                    "block {}: its box key in Turso is not the keychain's (a Turso writer changed blocks.box_pubkey?); nothing sealed (`azctl secrets status`)",
+                    block.name
+                )));
+            }
+            return Ok(());
+        }
+        if self.generations().await?.is_empty() {
+            return Ok(());
+        }
+        let found = self
+            .client
+            .query("select * from blocks where id = ?", args![block.id])
+            .await?;
+        let r = found
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("block {}: no blocks row", block.name))?;
+        let (row, sig) = (row_block(r), azlin_proto::control::rows::row_sig(r));
+        let mut held = self.token_masters()?;
+        held.extend(self.token_master_next());
+        if row != *block || !rowsig::block_signed(&held, &row, &sig) {
+            return Err(refused(format!(
+                "block {}: its row carries no signature of this keychain's token master (it may have been changed in Turso); nothing sealed",
+                block.name
+            )));
+        }
+        Ok(())
+    }
+
     /// The keychain's token master (`<env>/token-master`: `g<N>:<base64>`, a bare base64 key being
     /// generation 0; in dev the state file's list, newest first).
     pub fn token_master(&self) -> anyhow::Result<MasterKey> {
@@ -320,14 +362,10 @@ impl Ctl {
         let id = block.id as u32;
         let mut out = Vec::new();
         for &epoch in epochs {
-            let (start, end) = creds::epoch_window(epoch);
-            let (nb, na) = (start - EPOCH_LEAD_SECS, end + EPOCH_SECS);
-            let word = master.word(epoch);
-            let secret = master.block_secret(id, epoch);
-            let sealed = keys::seal_to_b64(&block.box_pubkey, &secret)?;
-            let sig = master.sign_block_secret(id, word, nb, na, &secret);
-            let row = args![block.id, word as i64, sealed, nb, na, sig];
-            out.push(Stmt::new(sql.clone(), row));
+            // the row as the token server's upkeep builds it too (RCONTROL17 RC22)
+            let row =
+                azlin_proto::master::BlockSecretRow::new(master, id, &block.box_pubkey, epoch)?;
+            out.push(Stmt::new(sql.clone(), row.args()));
         }
         Ok(out)
     }
@@ -353,6 +391,7 @@ impl Ctl {
         replace: bool,
     ) -> anyhow::Result<Vec<i64>> {
         let epochs = Self::sealed_epochs();
+        self.check_sealing_key(block).await?;
         let stmts = self.seal_statements(block, master, &epochs, replace)?;
         self.client.execute_many(&stmts).await?;
         Ok(epochs.iter().map(|e| *e as i64).collect())
@@ -471,6 +510,8 @@ impl Ctl {
     ) -> anyhow::Result<usize> {
         let mut stmts = Vec::new();
         for b in blocks {
+            // a block whose box key a Turso writer swapped stops the rotation (RCONTROL17 RC1)
+            self.check_sealing_key(b).await?;
             stmts.extend(self.seal_statements(b, next, epochs, true)?);
         }
         let mut held = vec![next.clone(), prev.clone()];
@@ -546,6 +587,7 @@ impl Ctl {
             Some(t) => t,
             None => jwt_seed(&self.env)
                 .map(|s| mint_jwt(&s, "rw", now() + 30 * 86_400, Some(name)))
+                .transpose()?
                 .unwrap_or_default(),
         };
         let admin_token = azlin_proto::b64url(&azlin_proto::random_vec(24));
@@ -783,6 +825,7 @@ impl Ctl {
             azlin_proto::b32(&azlin_proto::random_vec(10)).to_ascii_uppercase()
         );
         let secret = azlin_proto::b64url(&azlin_proto::random_vec(30));
+        self.check_sealing_key(block).await?;
         let sealed = keys::seal_to_b64(&block.box_pubkey, secret.as_bytes())?;
         let t = now();
         let expires_at = t + expires_secs.min(366 * 86_400);
@@ -796,12 +839,8 @@ impl Ctl {
             secret_sealed: &sealed,
         };
         let sig = self.token_master().ok().map(|m| m.sign_access_key(&fields));
-        self.client
-            .execute(
-                "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,?,?,?,?)",
-                args![akid.clone(), bucket.name.clone(), sealed, perms.as_str(), t, expires_at, sig],
-            )
-            .await?;
+        let row = azlin_proto::stmts::access_key(&fields, sig.as_deref());
+        self.client.execute_many(&[row]).await?;
         Ok((akid, secret))
     }
 
@@ -856,6 +895,51 @@ impl Ctl {
         Ok(())
     }
 
+    /// The `rollout_log` row of a change that is DONE: tried three times, and when Turso still
+    /// refuses, a warning (said, and for the document) instead of an error: a done change that
+    /// answers with an error is done twice by its re-run.
+    pub async fn log_done(
+        &self,
+        actor: &str,
+        action: &str,
+        detail: Option<&str>,
+    ) -> Option<String> {
+        let mut last = String::new();
+        for attempt in 0..3u64 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(500 * attempt)).await;
+            }
+            match self.rollout_log(actor, action, detail).await {
+                Ok(()) => return None,
+                Err(e) => last = format!("{e:#}"),
+            }
+        }
+        let w = log_warning(action, &last);
+        say!("warning: {w}");
+        Some(w)
+    }
+
+    /// Several `node_config` keys that belong together, each signed by the keychain's
+    /// generation, in one transaction: a remote backend is never half-configured (M5).
+    pub async fn node_config_set_many(&self, pairs: &[(String, String)]) -> anyhow::Result<()> {
+        let master = self.token_master()?;
+        let t = now();
+        let mut stmts = Vec::with_capacity(pairs.len());
+        for (key, value) in pairs {
+            let rows = self
+                .client
+                .query(
+                    "select version from node_config where key = ?",
+                    args![key.clone()],
+                )
+                .await?;
+            let version = rows.first().map(|r| r.i64("version")).unwrap_or(0);
+            stmts.push(rowsig::config_stmt(&master, key, value, version, t));
+        }
+        self.client.transaction(&stmts).await?;
+        Ok(())
+    }
+
     /// Sets a `node_config` key, signed by the keychain's generation (AZLINSEC17 fix 5).
     pub async fn node_config_set(&self, key: &str, value: &str) -> anyhow::Result<()> {
         let master = self.token_master()?;
@@ -880,13 +964,74 @@ impl Ctl {
     }
 }
 
+/// `azctl node-config` without arguments: the runtime knobs every node reads on its poll.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ConfigListDoc {
+    pub knobs: Vec<Knob>,
+}
+
+/// One `node_config` row; a sealed value (`*secret*`, `*sealed*`) shows only its size.
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct Knob {
+    pub key: String,
+    pub value: Option<String>,
+    pub sealed_bytes: Option<usize>,
+    pub version: i64,
+    /// A generation signed it (an unsigned row is refused by the nodes, AZLINSEC17 fix 5).
+    pub signed: bool,
+}
+
+/// The knobs of `select key, value, version, sig is not null as signed from node_config`.
+pub fn config_list(rows: &azlin_proto::hrana::Rows) -> ConfigListDoc {
+    ConfigListDoc {
+        knobs: rows
+            .iter()
+            .map(|r| {
+                let key = r.str("key");
+                let value = r.str("value");
+                let sealed = key.contains("secret") || key.contains("sealed");
+                Knob {
+                    sealed_bytes: sealed.then_some(value.len()),
+                    value: (!sealed).then_some(value),
+                    version: r.i64("version"),
+                    signed: r.i64("signed") != 0,
+                    key,
+                }
+            })
+            .collect(),
+    }
+}
+
+pub fn config_list_text(d: &ConfigListDoc) -> String {
+    let mut out = format!("{} runtime knob(s)\n", d.knobs.len());
+    for k in &d.knobs {
+        let value = match (&k.value, k.sealed_bytes) {
+            (Some(v), _) => v.clone(),
+            (None, Some(n)) => format!("sealed ({n} bytes)"),
+            (None, None) => String::new(),
+        };
+        out.push_str(&format!(
+            "  {:<32} {value}  (version {}{})\n",
+            k.key,
+            k.version,
+            if k.signed { "" } else { ", UNSIGNED: refused" }
+        ));
+    }
+    out
+}
+
+/// The warning of a done change whose `rollout_log` row Turso refused ([`Ctl::log_done`]).
+pub fn log_warning(action: &str, error: &str) -> String {
+    format!("done, but its rollout_log row ({action}) was not written: {error}")
+}
+
 /// The environment's JWT signing seed (local sqld only; Turso Cloud mints its own tokens).
 pub fn jwt_seed(env: &str) -> Option<Seed> {
     keychain::get(&secret_name(env, "jwt-seed")).and_then(|s| Seed::from_b64(&s).ok())
 }
 
 /// Mints an sqld / Turso-style JWT (`a`: `ro` | `rw`, EdDSA; sqld knows no other value).
-pub fn mint_jwt(seed: &Seed, access: &str, exp: i64, sub: Option<&str>) -> String {
+pub fn mint_jwt(seed: &Seed, access: &str, exp: i64, sub: Option<&str>) -> anyhow::Result<String> {
     let key = seed.identity();
     let claims = JwtClaims {
         a: access.into(),
@@ -900,7 +1045,7 @@ pub fn mint_jwt(seed: &Seed, access: &str, exp: i64, sub: Option<&str>) -> Strin
         &claims,
         &enc,
     )
-    .expect("jwt")
+    .map_err(|e| anyhow::anyhow!("the sqld token: {e}"))
 }
 
 /// The public key file sqld reads (`--auth-jwt-key-file`): PEM SPKI.
@@ -936,4 +1081,28 @@ pub fn parse_size(s: &str) -> anyhow::Result<i64> {
         other => anyhow::bail!("unknown size unit {other}"),
     };
     Ok((n * mult) as i64)
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    /// RCONTROL17 RC13: `schema apply` adds what control.sql names; the hand list is only a check.
+    #[test]
+    fn the_schema_names_every_column_a_migration_adds() {
+        let cols = azlin_proto::hrana::schema_columns(&format!("{SCHEMA_SQL}\n{TAX_SQL}"));
+        for (table, col, _) in MIGRATIONS {
+            let found = cols
+                .iter()
+                .any(|(t, c, _)| t.as_str() == *table && c.as_str() == *col);
+            assert!(
+                found,
+                "{table}.{col} is in MIGRATIONS but not in control.sql"
+            );
+        }
+        let has = |t: &str, c: &str| cols.iter().any(|(a, b, _)| a == t && b == c);
+        assert!(has("buckets", "retention_days") && has("public_links", "revoked_at"));
+        assert!(has("node_status", "failed_disks") && has("vouchers", "voided"));
+        assert!(has("tax_journal", "prev_hash"), "tax.sql too");
+    }
 }

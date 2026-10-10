@@ -1491,7 +1491,7 @@ pub async fn post(ctl: &Ctl, dry_run: bool) -> anyhow::Result<Action> {
     }
     let posted = azlin_token::tax::post(&ctl.client, now()).await?;
     let detail = format!("{posted} entries");
-    ctl.rollout_log("ctl", "finance-post", Some(&detail)).await?;
+    ctl.log_done("ctl", "finance-post", Some(&detail)).await;
     a.finish(json!({ "posted": posted }));
     Ok(a)
 }
@@ -1603,7 +1603,7 @@ pub async fn filed(ctl: &Ctl, a: &FiledArgs, yes: bool, dry_run: bool) -> anyhow
     ];
     let r = ctl.client.query(sql, row).await?;
     let detail = format!("{} {period}", a.kind);
-    ctl.rollout_log("ctl", "finance-filed", Some(&detail)).await?;
+    ctl.log_done("ctl", "finance-filed", Some(&detail)).await;
     act.finish(json!({ "id": r.last_insert_rowid }));
     Ok(act)
 }
@@ -1690,8 +1690,8 @@ pub async fn set_settings(
             .query(sql, args![k.clone(), v.clone(), day])
             .await?;
     }
-    ctl.rollout_log("ctl", "finance-settings", Some(&act.steps.join("; ")))
-        .await?;
+    ctl.log_done("ctl", "finance-settings", Some(&act.steps.join("; ")))
+        .await;
     act.finish(json!({ "set": changes.len() }));
     Ok(act)
 }

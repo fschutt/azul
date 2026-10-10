@@ -412,12 +412,12 @@ pub async fn sync(
         }
         applied += 1;
     }
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         "firewall-sync",
         Some(&format!("{applied} firewalls")),
     )
-    .await?;
+    .await;
     a.finish(json!({ "applied": applied }));
     Ok(a)
 }

@@ -10,6 +10,9 @@ cargo +nightly fuzz run needle -- -max_total_time=1800
 The nightly workflow (`iso-nightly.yml`) runs every target for 30 minutes and uploads any crash as an
 artifact; a crash input becomes a unit test in the crate that owns the parser.
 
+`init_parse` and `init_scrub` include init's parsers (`crates/azinit/src/init/parse.rs`) and the
+log scrubber (`init/scrub.rs`) by path: both files are std only, and `azinit::init` is Linux-only, so
+these two targets do not go through the azinit dependency.
 The S3 front's targets link `azinit` with its `fuzzing` feature (`s3d::s3::stub`: the real s3s front with
 `s3_config()` before a stub store and AWS's example key, no node):
 

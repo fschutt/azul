@@ -481,6 +481,24 @@ pub fn error_banner(what: &str, f: &Failure) -> Dom {
     if f.kind != "no_environment" {
         lines.push(para(f.message.clone(), "overflow-wrap: anywhere;"));
     }
+    // a run that stopped halfway: what it had changed, and what finishes it
+    if !f.completed.is_empty() {
+        let mut done = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::HALFWAY));
+        done.add_child(para(
+            "Done before it stopped:".to_string(),
+            "font-weight: 600;",
+        ));
+        for c in &f.completed {
+            done.add_child(para(format!("\u{2022} {c}"), "overflow-wrap: anywhere;"));
+        }
+        if let Some(n) = &f.next {
+            done.add_child(para(
+                format!("What finishes it: {n}"),
+                "overflow-wrap: anywhere;",
+            ));
+        }
+        lines.push(done);
+    }
     lines.push(para(crate::model::hint(&f.kind).to_string(), look::QUIET));
     vcol(&format!("{} {}", look::BANNER, look::BANNER_BAD), lines).with_id(ids::id(ids::ERROR))
 }

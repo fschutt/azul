@@ -90,6 +90,9 @@ pub struct RpcError {
     pub message: String,
 }
 
+/// postcard of `v`. The RPC types derive `Serialize`, which into a `Vec` fails only without
+/// memory; changing the signature would move every caller in azinit, so the one invariant stays.
+#[allow(clippy::expect_used)]
 pub fn encode<T: Serialize>(v: &T) -> Vec<u8> {
     postcard::to_allocvec(v).expect("postcard encodes")
 }

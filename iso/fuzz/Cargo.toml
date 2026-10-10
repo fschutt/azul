@@ -91,3 +91,39 @@ name = "s3_rules"
 path = "fuzz_targets/s3_rules.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "rowsig"
+path = "fuzz_targets/rowsig.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "generations"
+path = "fuzz_targets/generations.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "claim"
+path = "fuzz_targets/claim.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "control_text"
+path = "fuzz_targets/control_text.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "init_parse"
+path = "fuzz_targets/init_parse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "init_scrub"
+path = "fuzz_targets/init_scrub.rs"
+test = false
+doc = false

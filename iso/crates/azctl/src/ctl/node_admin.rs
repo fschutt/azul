@@ -258,8 +258,8 @@ pub async fn rotate(
     }
     let detail = format!("node-admin {names}");
     ops.ctl
-        .rollout_log("ctl", "secrets-rotate", Some(&detail))
-        .await?;
+        .log_done("ctl", "secrets-rotate", Some(&detail))
+        .await;
     a.finish(json!({ "nodes": results }));
     Ok(a)
 }

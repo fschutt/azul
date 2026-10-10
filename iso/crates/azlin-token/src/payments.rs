@@ -17,11 +17,6 @@ use crate::{cash, db_err, drives, log_err, pool, tiers, ApiResult, Request, Resp
 /// after its `day`.
 pub const HANDOFF_KEPT_DAYS: i64 = 30;
 
-/// The handoff of CLAIM CONTRACT v1: only the sealed signup, keyed by the checkout, and the day
-/// (retention only). No drive id, no drive token, no exact time.
-const HANDOFF_TABLE: &str = "create table if not exists signup_handoff(\
-    checkout_id text primary key, sealed text not null, day integer not null)";
-
 /// The action a stopped mandate's events carry (§18.2: "a repeat: stop issuing tokens to that
 /// mandate"); the token server refuses period tokens for every checkout of that mandate.
 pub const STOP_MANDATE: &str = "stop issuing tokens for this mandate";
@@ -419,7 +414,9 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
                 .map_err(db_err)?;
             let day = azlin_proto::time::day_start(now);
             svc.db
-                .execute("insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?,?,'declined',0,?)", args![day, id, reason])
+                .execute_many(&[azlin_proto::stmts::payment_without_money(
+                    day, &*id, "declined", &*reason,
+                )])
                 .await
                 .map_err(db_err)?;
             Ok(Response::json(
@@ -522,8 +519,11 @@ pub async fn approve_paid<H: HttpPost>(
     if let Some(mandate) = row.opt_str("mandate_ref") {
         if mandate_stopped(svc, &mandate).await? {
             let declined = [
-                Stmt::new("update checkouts set status = 'declined' where id = ? and status = 'pending'", args![id]),
-                Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?,?,'declined',0,?)", args![day, id, "mandate stopped"]),
+                Stmt::new(
+                    "update checkouts set status = 'declined' where id = ? and status = 'pending'",
+                    args![id],
+                ),
+                azlin_proto::stmts::payment_without_money(day, &*id, "declined", "mandate stopped"),
             ];
             svc.db.transaction(&declined).await.map_err(db_err)?;
             return Err(Response::error(
@@ -565,7 +565,8 @@ pub async fn approve_paid<H: HttpPost>(
     signup["period_tokens"] = json!({"checkout_id": id, "months": months, "issue_key": issue_key});
     // each computer that opens it claims a token family of its own (CASHBAN17)
     signup["claim"] = pool::claim_fields(&token);
-    let plain = serde_json::to_vec(&signup).expect("json");
+    let plain =
+        serde_json::to_vec(&signup).map_err(|e| Response::error(500, "internal", e.to_string()))?;
     let sealed = claim::seal(&claim_key, id, &plain)
         .map_err(|e| Response::error(500, "internal", e.to_string()))?;
     let handoff_day = now.div_euclid(86_400);
@@ -624,7 +625,7 @@ pub async fn migrate_handoff<H: HttpPost>(db: &Client<H>) -> Result<bool, HranaE
     if old {
         stmts.push(Stmt::new("drop table signup_handoff", vec![]));
     }
-    stmts.push(Stmt::new(HANDOFF_TABLE, vec![]));
+    stmts.push(Stmt::new(crate::schema_table("signup_handoff"), vec![]));
     db.execute_many(&stmts).await?;
     Ok(old)
 }
@@ -723,10 +724,6 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
 const EXPIRE_CASH: &str =
     "update checkouts set status = 'expired' where id = ? and status = 'awaiting_cash'";
 
-/// The webhook event ids seen in the last [`WEBHOOK_IDS_KEPT_DAYS`] (the payment side only).
-const WEBHOOK_EVENTS_TABLE: &str =
-    "create table if not exists webhook_events(event_id text primary key, day integer not null)";
-
 /// The provider's webhook: one event per body, `{"event": "paid"|"sepa_return"|"chargeback"|
 /// "refund", "event_id", "created_at", "checkout_id", "amount_cents", "provider_ref",
 /// "mandate_ref"}`, signed in [`SIGNATURE_HEADER`] with the HMAC-SHA256 of the raw body under the
@@ -771,7 +768,7 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
     let seen = svc
         .db
         .execute_many(&[
-            Stmt::new(WEBHOOK_EVENTS_TABLE, vec![]),
+            Stmt::new(crate::schema_table("webhook_events"), vec![]),
             Stmt::new(
                 "insert or ignore into webhook_events(event_id, day) values(?, ?)",
                 args![event_id.clone(), day],

@@ -151,10 +151,7 @@ pub async fn ban_drive<H: HttpPost>(
             "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
             args![now, bucket],
         ),
-        Stmt::new(
-            "insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'ban',?,?)",
-            args![drive, now, by, detail],
-        ),
+        azlin_proto::stmts::lockdown_log(&*drive, now, "ban", &*by, Some(&*detail)),
     ])
     .await?;
     rowsig::revoke_keys(db, master, "bucket = ?", args![bucket], now).await?;
@@ -180,10 +177,7 @@ pub async fn unban_drive<H: HttpPost>(
             "update drives set ban_reason = null, ban_until = null, ban_mac = null where id = ?",
             args![drive],
         ),
-        Stmt::new(
-            "insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'unban',?,null)",
-            args![drive, now, by],
-        ),
+        azlin_proto::stmts::lockdown_log(&*drive, now, "unban", &*by, None),
     ])
     .await?;
     let made = format!("bucket = ? and reason like '{LINK_BLOCK_PREFIX}%'");
@@ -210,7 +204,9 @@ pub async fn lock_bans<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Re
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => return Ok(()),
         Err(e) => return Err(db_err(e)),
     };
-    let held = svc.config().masters();
+    // only a ban a generation that is not retired MAC'd marks a bucket deleted (RCONTROL17 RC3);
+    // the answers' refusals (`load_drive`) take any held one: they only take access away
+    let held = svc.verifying_masters(now).await?;
     for r in due.iter() {
         let id = r.str("id");
         let Some(ban) = ban_of(&r, &id, &held) else {
@@ -227,10 +223,7 @@ pub async fn lock_bans<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Re
         svc.db
             .execute_many(&[
                 drives::revocation(&master, &id, None, now),
-                Stmt::new(
-                    "insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'ban_locked','ban',?)",
-                    args![id.clone(), now, detail],
-                ),
+                azlin_proto::stmts::lockdown_log(&id, now, "ban_locked", "ban", Some(&*detail)),
             ])
             .await
             .map_err(db_err)?;

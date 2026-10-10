@@ -394,65 +394,41 @@ impl S3Client {
     }
 }
 
-/// MD5 without a dependency in this crate's public API: the `md-5` crate lives in the node; here a small
-/// pure implementation keeps `DeleteObjects` self-contained.
+/// MD5 (S3's Content-MD5 and single-part ETags): the one implementation of the workspace, on the
+/// `md-5` crate (pure Rust, wasm too), REVIEW-AZCTL-2026-10 D21.
 pub fn md5_digest(data: &[u8]) -> [u8; 16] {
-    md5::compute(data)
+    use md5::Digest;
+    md5::Md5::digest(data).into()
 }
 
-mod md5 {
-    pub fn compute(input: &[u8]) -> [u8; 16] {
-        let s: [u32; 64] = [
-            7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20,
-            5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-            6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-        ];
-        let k: Vec<u32> = (0..64)
-            .map(|i| ((i as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32)
-            .collect();
-        let (mut a0, mut b0, mut c0, mut d0) = (
-            0x6745_2301u32,
-            0xefcd_ab89u32,
-            0x98ba_dcfeu32,
-            0x1032_5476u32,
-        );
-        let mut msg = input.to_vec();
-        let bit_len = (input.len() as u64).wrapping_mul(8);
-        msg.push(0x80);
-        while msg.len() % 64 != 56 {
-            msg.push(0);
+/// [`md5_digest`] as lowercase hex (an ETag without its quotes).
+pub fn md5_hex(data: &[u8]) -> String {
+    crate::hex(&md5_digest(data))
+}
+
+/// Incremental MD5 for a body that arrives in pieces (the node's streaming ETag).
+pub struct Md5 {
+    inner: md5::Md5,
+}
+
+impl Default for Md5 {
+    fn default() -> Self {
+        use md5::Digest;
+        Md5 {
+            inner: md5::Md5::new(),
         }
-        msg.extend_from_slice(&bit_len.to_le_bytes());
-        for chunk in msg.chunks(64) {
-            let m: Vec<u32> = chunk
-                .chunks(4)
-                .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
-                .collect();
-            let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
-            for i in 0..64 {
-                let (f, g) = match i {
-                    0..=15 => ((b & c) | (!b & d), i),
-                    16..=31 => ((d & b) | (!d & c), (5 * i + 1) % 16),
-                    32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
-                    _ => (c ^ (b | !d), (7 * i) % 16),
-                };
-                let f = f.wrapping_add(a).wrapping_add(k[i]).wrapping_add(m[g]);
-                a = d;
-                d = c;
-                c = b;
-                b = b.wrapping_add(f.rotate_left(s[i]));
-            }
-            a0 = a0.wrapping_add(a);
-            b0 = b0.wrapping_add(b);
-            c0 = c0.wrapping_add(c);
-            d0 = d0.wrapping_add(d);
-        }
-        let mut out = [0u8; 16];
-        out[0..4].copy_from_slice(&a0.to_le_bytes());
-        out[4..8].copy_from_slice(&b0.to_le_bytes());
-        out[8..12].copy_from_slice(&c0.to_le_bytes());
-        out[12..16].copy_from_slice(&d0.to_le_bytes());
-        out
+    }
+}
+
+impl Md5 {
+    pub fn update(&mut self, data: &[u8]) {
+        use md5::Digest;
+        self.inner.update(data);
+    }
+
+    pub fn finish(self) -> [u8; 16] {
+        use md5::Digest;
+        self.inner.finalize().into()
     }
 }
 

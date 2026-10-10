@@ -1,5 +1,16 @@
 //! Calendar arithmetic without a time crate: unix seconds to and from the formats S3 and the API use.
-//! Everything is UTC.
+//! Everything is UTC. The one clock read ([`unix_now`]) is native only: on wasm the Workers pass
+//! the time in.
+
+/// Unix seconds now, from the system clock (0 for a clock before 1970); the one clock read the
+/// node, `ctl` and the client share (REVIEW-AZCTL-2026-10 D3).
+#[cfg(not(target_family = "wasm"))]
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
 
 /// Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
 pub fn civil_from_days(z: i64) -> (i64, u32, u32) {

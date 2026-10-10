@@ -179,6 +179,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
                     plain_http: true,
                     dry_run: true,
                     yes: false,
+                    replacing: None,
                 },
             )
             .await

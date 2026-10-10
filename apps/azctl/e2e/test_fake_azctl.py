@@ -77,6 +77,41 @@ class FakeAzctl(unittest.TestCase):
         lifted = self.run_fake("drives", "unban", "d_7f3a", "--yes")
         self.assertTrue(lifted["done"])
 
+    def test_every_coverage_view_has_its_document(self):
+        for args, command in [
+            (("audit", "--days", "30"), "audit"),
+            (("drives", "bans"), "drives bans"),
+            (("payments", "cash", "list"), "payments cash list"),
+            (("voucher", "list"), "voucher list"),
+            (("cert", "status"), "cert status"),
+            (("dns", "failover", "status"), "dns failover status"),
+            (("node-config",), "node-config"),
+            (("bucket", "list"), "bucket list"),
+            (("block", "placement"), "block placement"),
+        ]:
+            doc = self.run_fake(*args)
+            self.assertEqual(doc["command"], command, args)
+            self.assertNotIn("error", doc, args)
+        lines = self.run_fake("node", "logs", "n1")
+        self.assertEqual(len(lines["lines"]), 3)
+        boots = self.run_fake("node", "logs", "n1", "--boot")
+        self.assertEqual(len(boots["boots"]), 2)
+        self.assertEqual(boots["node"], "n1")
+
+    def test_the_failover_switch_and_the_renewal_job_plan_before_they_run(self):
+        for words, action in [
+            (("dns", "failover", "enable"), "dns failover enable"),
+            (("dns", "failover", "disable"), "dns failover disable"),
+            (("cert", "schedule"), "cert schedule"),
+        ]:
+            plan = self.run_fake(*words, "--dry-run")
+            self.assertEqual(plan["action"], action)
+            self.assertTrue(plan["dry_run"])
+            done = self.run_fake(*words, "--yes")
+            self.assertTrue(done["done"])
+            asked = self.run_fake(*words)
+            self.assertEqual(asked["error"]["kind"], "needs_confirmation")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -104,12 +104,12 @@ pub async fn prefer(ctl: &Ctl, name: &str, weight: i64, others: i64) -> anyhow::
             args![weight, name],
         )
         .await?;
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         "site-prefer",
         Some(&format!("{name}: weight {weight}, others <= {others}")),
     )
-    .await?;
+    .await;
     sites(ctl).await
 }
 
@@ -121,12 +121,12 @@ pub async fn set_draining(ctl: &Ctl, name: &str, on: bool) -> anyhow::Result<()>
             args![on, name],
         )
         .await?;
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         if on { "site-drain" } else { "site-undrain" },
         Some(name),
     )
-    .await?;
+    .await;
     Ok(())
 }
 
@@ -743,8 +743,8 @@ pub async fn disk_evacuate(
     )
     .await?;
     ops.ctl
-        .rollout_log("ctl", "disk-evacuate", Some(&format!("{node}: {label}")))
-        .await?;
+        .log_done("ctl", "disk-evacuate", Some(&format!("{node}: {label}")))
+        .await;
     a.finish(json!({ "reply": r.trim() }));
     Ok(a)
 }
@@ -765,9 +765,7 @@ pub async fn disk_rebalance(ops: &Ops, node: &str, dry_run: bool) -> anyhow::Res
         return Ok(a);
     }
     let r = admin_post(ops, &n, "/admin/disks/rebalance", serde_json::json!({})).await?;
-    ops.ctl
-        .rollout_log("ctl", "disk-rebalance", Some(node))
-        .await?;
+    ops.ctl.log_done("ctl", "disk-rebalance", Some(node)).await;
     a.finish(json!({ "reply": r.trim() }));
     Ok(a)
 }
@@ -787,12 +785,12 @@ pub async fn disk_rescan(ops: &Ops, node: &str) -> anyhow::Result<Action> {
         .unwrap_or_default();
     if !added.is_empty() {
         ops.ctl
-            .rollout_log(
+            .log_done(
                 "ctl",
                 "disk-added",
                 Some(&format!("{node}: {}", added.join(","))),
             )
-            .await?;
+            .await;
     }
     let mut a = Action::new(
         "disk rescan",
@@ -845,7 +843,7 @@ pub async fn node_move(
     ops: &Ops,
     api: &providers::Api,
     o: MoveOpts,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Action> {
     let ctl = &ops.ctl;
     let n = ctl.node_by_name(&o.node).await?;
     let block = ctl
@@ -878,140 +876,103 @@ pub async fn node_move(
     let toml_path = super::config::config_dir()
         .join("nodes")
         .join(format!("{}.toml", o.node));
-    anyhow::ensure!(
-        toml_path.exists() || o.dry_run,
-        "{} is not here: `node move` needs the node's own node.toml (written by `node provision`)",
-        toml_path.display()
-    );
-    let what = format!(
-        "move {} (block {}, slot {}) to server {}{}: the node keeps its identity{}",
-        o.node,
-        block.name,
+    let shown = toml_path.display().to_string();
+    let has_toml = toml_path.exists();
+    let mut a = move_plan(
+        &o,
+        &block.name,
         n.slot,
-        o.new_server,
-        site.as_ref()
-            .map(|s| format!(" at site {}", s.name))
-            .unwrap_or_default(),
-        if o.keep_data {
-            "; the data disks keep their contents (no mkfs)"
-        } else {
-            "; the data disks are formatted and the slot refills from the peers"
-        }
-    );
-    anyhow::ensure!(
-        o.dry_run || confirm(&format!("{what}?"), o.yes)?,
-        "cancelled"
-    );
-    // 1. drain: new requests go elsewhere; the balancer drops the node after its health pass
-    if !o.dry_run {
-        match admin_post(ops, &n, "/admin/drain", serde_json::json!({})).await {
-            Ok(_) => say!("{} drains", o.node),
-            Err(e) => say!("{} is not answering ({e}); moving anyway", o.node),
-        }
-    }
-    // 2. the new server: created (cloud) or found (robot), then the rescue system
-    let (server, ip) = fleet::resolve_server(
-        api,
-        &o.new_server,
-        o.cloud.as_deref(),
-        &o.location,
-        o.ip.clone(),
-    )
-    .await?;
-    let password = fleet::boot_rescue(api, &server, o.ssh_key.as_deref()).await?;
-    // 3. the node's own node.toml with the new addresses
-    let mut toml = if toml_path.exists() {
-        azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(&toml_path)?)
-            .map_err(|e| anyhow::anyhow!("{}: {e}", toml_path.display()))?
-    } else {
-        anyhow::bail!(
-            "no node.toml for {} (dry run cannot continue past here)",
-            o.node
-        )
-    };
-    toml.net = vec![fleet::server_net(api, &server, &ip, o.ipv6.as_deref()).await];
-    // the hard reset (§18.9): a fresh admin token (kept beside the current one until /health
-    // answers) and the keychain's token-master generation as the node's anchor
-    let fresh = super::node_admin::new_token();
-    if !o.dry_run {
-        super::node_admin::set_pending(env, &o.node, Some(&fresh))?;
-    }
-    toml.admin_token_sha256 = Some(azinit::util::sha256_hex(fresh.as_bytes()));
-    if let Ok(m) = ctl.token_master() {
-        toml.master_keys = vec![m.anchor()];
-    }
-    let moved_path = toml_path.with_extension("moved.toml");
-    std::fs::write(&moved_path, toml.to_toml())?;
-    #[cfg(unix)]
-    std::fs::set_permissions(
-        &moved_path,
-        std::os::unix::fs::PermissionsExt::from_mode(0o600),
-    )?;
-    let image = fleet::image_ref(
-        ctl,
-        &block,
         &target,
-        o.image_url.clone(),
-        o.image_sha256.clone(),
-    )
-    .await;
-    let disks = if o.data_disks.is_empty() {
-        fleet::default_data_disks(&server, &boot)
-    } else {
-        o.data_disks.clone()
-    };
-    let url = fleet::fetchable(cfg, env, ctl, &image).await?;
-    fleet::flash(
-        &ip,
-        &url,
-        image.sha256.as_deref(),
-        &moved_path,
         &boot,
-        &disks,
-        o.keep_data,
-        &password,
-        o.dry_run,
-    )?;
+        has_toml.then_some(shown.as_str()),
+    );
     if o.dry_run {
-        say!("[dry-run] then: update nodes row (cluster_addr {ip}:7000, ipv4 {ip}, site {:?}, target {target}), wait for /health", o.site);
-        return Ok(());
+        return Ok(a);
     }
+    anyhow::ensure!(
+        has_toml,
+        "{shown} is not here: `node move` needs the node's own node.toml (written by `node provision`)"
+    );
+    anyhow::ensure!(confirm(&format!("{}?", a.summary), o.yes)?, "cancelled");
+    let mut p = out::Progress::new();
+    // 1. drain: new requests go elsewhere; the balancer drops the node after its health pass
+    let drained = match admin_post(ops, &n, "/admin/drain", serde_json::json!({})).await {
+        Ok(_) => {
+            say!("{} drains", o.node);
+            p.did(format!("drained {} on its old server", o.node));
+            true
+        }
+        Err(e) => {
+            say!("{} is not answering ({e}); moving anyway", o.node);
+            false
+        }
+    };
+    // 2.-3. the new server and its image: until the nodes row changes, the old server is the
+    // node, so a stop here undrains it again (the exact undo)
+    let ready = match move_to_server(
+        cfg, env, ctl, api, &o, &block, &target, &boot, &toml_path, &mut p,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            if drained {
+                match admin_post(ops, &n, "/admin/undrain", serde_json::json!({})).await {
+                    Ok(_) => p.did(format!(
+                        "undid the drain: {} serves again on its old server",
+                        o.node
+                    )),
+                    Err(u) => p.next(format!(
+                        "{} stays drained ({u:#}): run the move again, or POST /admin/undrain at its admin port",
+                        o.node
+                    )),
+                }
+            }
+            return Err(p.fail(e));
+        }
+    };
+    let ip = ready.ip.clone();
     // 4. the fleet learns the new addresses; the peers re-read `nodes` on their next poll (signed,
     // AZLINSEC17 fix 5: a node row no generation signed is refused)
-    ctl.node_change(n.id, |row| {
-        row.cluster_addr = format!("{ip}:7000");
-        row.ipv4 = Some(ip.clone());
-        if let Some(v6) = &o.ipv6 {
-            row.ipv6 = Some(v6.clone());
-        }
-        if let Some(site) = &o.site {
-            row.site = Some(site.clone());
-        }
-        row.target = Some(target.clone());
-    })
-    .await?;
-    std::fs::rename(&moved_path, &toml_path)?;
-    ctl.rollout_log(
-        "ctl",
-        "node-move",
-        Some(&format!(
-            "{} -> server {} ({ip}){}{}",
-            o.node,
-            o.new_server,
-            o.site
-                .as_ref()
-                .map(|s| format!(" site {s}"))
-                .unwrap_or_default(),
-            if o.keep_data { " keep-data" } else { "" }
-        )),
-    )
-    .await?;
+    let r = ctl
+        .node_change(n.id, |row| {
+            row.cluster_addr = format!("{ip}:7000");
+            row.ipv4 = Some(ip.clone());
+            if let Some(v6) = &o.ipv6 {
+                row.ipv6 = Some(v6.clone());
+            }
+            if let Some(site) = &o.site {
+                row.site = Some(site.clone());
+            }
+            row.target = Some(target.clone());
+        })
+        .await;
+    p.check(r)?;
+    p.did(format!("the nodes row of {} names {ip}", o.node));
+    p.next(format!("azctl status {}", block.name));
+    let r = std::fs::rename(&ready.moved_path, &toml_path);
+    p.check(r.map_err(anyhow::Error::from))?;
+    let detail = format!(
+        "{} -> server {} ({ip}){}{}",
+        o.node,
+        o.new_server,
+        o.site
+            .as_ref()
+            .map(|s| format!(" site {s}"))
+            .unwrap_or_default(),
+        if o.keep_data { " keep-data" } else { "" }
+    );
+    if let Some(w) = ctl.log_done("ctl", "node-move", Some(&detail)).await {
+        a.warnings.push(w);
+    }
     // at the new IP: DNS still names the old one until `azctl lb sync`
     let has_cert = fleet::has_cert(ctl, &block).await;
-    let (probe, pin) = fleet::health_probe(&n.public_url, &ip, &toml.tls, has_cert);
+    let (probe, pin) = fleet::health_probe(&n.public_url, &ip, &ready.tls, has_cert);
     say!("waiting for {probe} ...");
-    fleet::wait_health_at(&probe, pin, 600).await?;
-    super::node_admin::promote(env, &o.node, &fresh)?;
+    let r = fleet::wait_health_at(&probe, pin, 600).await;
+    p.check(r)?;
+    let r = super::node_admin::promote(env, &o.node, &ready.fresh);
+    p.check(r)?;
     say!("{}: the new admin token is the keychain's now", o.node);
     say!(
         "{} is back on {ip}{}",
@@ -1022,10 +983,200 @@ pub async fn node_move(
             "; the slot refills from the peers"
         }
     );
+    let mut cancelled = false;
     if o.cancel_old {
         if let Some(old_ip) = n.ipv4.as_deref() {
-            fleet::cancel_by_ip(api, old_ip, o.yes).await?;
+            let r = fleet::cancel_by_ip(api, old_ip, o.yes).await;
+            p.check(r)?;
+            cancelled = true;
         }
     }
-    Ok(())
+    a.finish(json!({
+        "node": o.node,
+        "ip": ip,
+        "healthy": true,
+        "old_server_cancelled": cancelled,
+    }));
+    Ok(a)
+}
+
+/// `node move`'s document: every step in order, and whether the run refuses (no node.toml).
+pub fn move_plan(
+    o: &MoveOpts,
+    block: &str,
+    slot: u32,
+    target: &str,
+    boot: &fleet::BootDisk,
+    node_toml: Option<&str>,
+) -> Action {
+    let summary = format!(
+        "Move {} (block {block}, slot {slot}) to server {}: the node keeps its identity{}",
+        o.node,
+        o.new_server,
+        if o.keep_data {
+            "; the data disks keep their contents (no mkfs)"
+        } else {
+            "; the data disks are formatted and the slot refills from the peers"
+        }
+    );
+    let mut a = Action::new("node move", o.dry_run, summary);
+    a.destructive = true;
+    a.costs_money = o.cloud.is_some();
+    a.steps.push(format!(
+        "drain {}: new requests go elsewhere (a stop before the nodes row changes undrains it)",
+        o.node
+    ));
+    match &o.cloud {
+        Some(t) => a.steps.push(format!(
+            "POST /servers at Hetzner Cloud: {t} named {} in {}",
+            o.new_server, o.location
+        )),
+        None => a.steps.push(format!(
+            "find Robot server #{} (its IP{})",
+            o.new_server,
+            o.ip.as_ref().map(|i| format!(": {i}")).unwrap_or_default()
+        )),
+    }
+    a.steps
+        .push("boot the new server into the rescue system".to_string());
+    a.steps.push(format!(
+        "write {}'s node.toml with the new addresses, a fresh admin token and the keychain's token-master anchor",
+        o.node
+    ));
+    a.steps.push(format!(
+        "over SSH into the rescue system: write the {target} image to {}{}",
+        boot.device,
+        if o.keep_data {
+            ", the data disks kept"
+        } else {
+            ", XFS on the data disks"
+        }
+    ));
+    a.steps.push(format!(
+        "update {}'s nodes row (cluster_addr, ipv4, site, target), signed: the peers follow on their next poll",
+        o.node
+    ));
+    a.steps.push(
+        "wait up to 10 minutes for /health at the new IP; then the fresh admin token is the keychain's"
+            .to_string(),
+    );
+    if o.cancel_old {
+        a.steps
+            .push("cancel the old server at Hetzner (asks first)".to_string());
+    }
+    if node_toml.is_none() {
+        a.warnings.push(format!(
+            "no node.toml for {} on this computer (`node move` needs the one `node provision` wrote): the run refuses",
+            o.node
+        ));
+    }
+    a.details = json!({
+        "node": o.node,
+        "block": block,
+        "slot": slot,
+        "new_server": o.new_server,
+        "cloud": o.cloud,
+        "location": o.location,
+        "target": target,
+        "site": o.site,
+        "boot_disk": {"device": boot.device, "data_partition": boot.data},
+        "keep_data": o.keep_data,
+        "node_toml": node_toml,
+        "cancel_old": o.cancel_old,
+    });
+    a
+}
+
+/// What [`move_to_server`] leaves for the rest of the move.
+struct MoveReady {
+    ip: String,
+    tls: azlin_proto::node_toml::Tls,
+    fresh: String,
+    moved_path: std::path::PathBuf,
+}
+
+/// Steps 2 and 3 of `node move`: the new server (created or found), its rescue system, the node's
+/// node.toml with the new addresses, the image. Each change goes into `p`.
+async fn move_to_server(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    api: &providers::Api,
+    o: &MoveOpts,
+    block: &Block,
+    target: &str,
+    boot: &fleet::BootDisk,
+    toml_path: &std::path::Path,
+    p: &mut out::Progress,
+) -> anyhow::Result<MoveReady> {
+    let (server, ip) = fleet::resolve_server(
+        api,
+        &o.new_server,
+        o.cloud.as_deref(),
+        &o.location,
+        o.ip.clone(),
+    )
+    .await?;
+    if let (Some(t), fleet::Server::Cloud(id)) = (&o.cloud, &server) {
+        p.did(format!(
+            "created the Hetzner Cloud server {} ({t}, id {id}, IP {ip}; billed by the hour until it is deleted)",
+            o.new_server
+        ));
+    }
+    let password = fleet::boot_rescue(api, &server, o.ssh_key.as_deref()).await?;
+    p.did(format!("booted {server} into the rescue system"));
+    // 3. the node's own node.toml with the new addresses
+    let mut toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(toml_path)?)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", toml_path.display()))?;
+    toml.net = vec![fleet::server_net(api, &server, &ip, o.ipv6.as_deref()).await];
+    // the hard reset (§18.9): a fresh admin token (kept beside the current one until /health
+    // answers) and the keychain's token-master generation as the node's anchor
+    let fresh = super::node_admin::new_token();
+    super::node_admin::set_pending(env, &o.node, Some(&fresh))?;
+    p.did(format!(
+        "kept a fresh admin token for {} beside its current one (keychain)",
+        o.node
+    ));
+    toml.admin_token_sha256 = Some(azinit::util::sha256_hex(fresh.as_bytes()));
+    if let Ok(m) = ctl.token_master() {
+        toml.master_keys = vec![m.anchor()];
+    }
+    let moved_path = toml_path.with_extension("moved.toml");
+    super::config::write_private(&moved_path, toml.to_toml().as_bytes())?;
+    p.did(format!("wrote {}", moved_path.display()));
+    let image = fleet::image_ref(
+        ctl,
+        block,
+        target,
+        o.image_url.clone(),
+        o.image_sha256.clone(),
+    )
+    .await;
+    let disks = if o.data_disks.is_empty() {
+        fleet::default_data_disks(&server, boot)
+    } else {
+        o.data_disks.clone()
+    };
+    let url = fleet::fetchable(cfg, env, ctl, &image).await?;
+    fleet::flash(
+        &ip,
+        &url,
+        image.sha256.as_deref(),
+        &moved_path,
+        boot,
+        &disks,
+        o.keep_data,
+        &password,
+        false,
+    )?;
+    p.did(format!(
+        "wrote the {target} image to {} on {ip} and rebooted",
+        boot.device
+    ));
+    Ok(MoveReady {
+        ip,
+        tls: toml.tls.clone(),
+        fresh,
+        moved_path,
+    })
 }

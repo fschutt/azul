@@ -607,7 +607,14 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 break;
             }
             events_this_minute.1 += 1;
-            stmts.push(Stmt::new("insert into node_events(node_id, at, level, kind, message, count) values(?1,?2,?3,?4,?5,?6)", args![node.node_id as i64, at, level, kind, msg, count]));
+            stmts.push(azlin_proto::stmts::node_event(
+                node.node_id as i64,
+                at,
+                &level,
+                &kind,
+                &msg,
+                count,
+            ));
         }
         if t - last_disk >= 3600 {
             last_disk = t;

@@ -155,7 +155,7 @@ pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
         && rep.size_mismatch.is_empty()
         && rep.etag_mismatch.is_empty()
         && rep.missing_from_bucket.is_empty();
-    ctl.rollout_log(
+    ctl.log_done(
         "ctl",
         "verify",
         Some(&format!(
@@ -167,7 +167,7 @@ pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
             rep.missing_from_bucket.len()
         )),
     )
-    .await?;
+    .await;
     Ok(rep)
 }
 

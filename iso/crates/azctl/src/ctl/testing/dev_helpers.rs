@@ -71,12 +71,9 @@ impl DevView {
 }
 
 pub async fn admin_json(n: &DevNode, path: &str) -> Value {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .expect("client");
-    match client
+    match crate::ctl::http::shared()
         .get(format!("http://127.0.0.1:{}{path}", n.admin))
+        .timeout(Duration::from_secs(5))
         .bearer_auth(&n.admin_token)
         .send()
         .await
@@ -87,12 +84,9 @@ pub async fn admin_json(n: &DevNode, path: &str) -> Value {
 }
 
 pub async fn admin_post(n: &DevNode, path: &str, body: Value) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .expect("client");
-    let r = client
+    let r = crate::ctl::http::shared()
         .post(format!("http://127.0.0.1:{}{path}", n.admin))
+        .timeout(Duration::from_secs(30))
         .bearer_auth(&n.admin_token)
         .json(&body)
         .send()
@@ -175,10 +169,9 @@ impl Proxy {
     pub fn from_dev(dev: &DevView) -> Option<Proxy> {
         dev.dev.proxy_admin.clone().map(|admin| Proxy {
             admin,
-            http: reqwest::Client::builder()
-                .timeout(Duration::from_secs(5))
-                .build()
-                .expect("client"),
+            // its calls are short (a rule, a status): five seconds each
+            http: crate::ctl::http::client(Duration::from_secs(5))
+                .unwrap_or_else(|_| crate::ctl::http::shared()),
         })
     }
 
