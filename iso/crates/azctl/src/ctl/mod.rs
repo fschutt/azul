@@ -3013,9 +3013,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let ctl = ctl_for(&cfg, &e)?;
             match cmd {
                 LbCmd::Sync { dry_run } => {
+                    if providers::needs_plan_or_yes(out::json(), dry_run, yes) {
+                        let q = "lb sync changes Cloudflare and asks before each delete";
+                        return Err(out::needs_confirmation(q));
+                    }
                     live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    let plan = providers::lb_sync(&api, &ctl, yes || dry_run).await?;
+                    let plan = providers::lb_sync(&api, &ctl, yes || dry_run)
+                        .await
+                        .map_err(|err| api.halfway(err, "azctl lb sync --yes"))?;
                     let logged = if dry_run {
                         None
                     } else {
@@ -3090,7 +3096,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         "records": records.iter().map(|(ip, ptr)| json!({"ip": ip, "ptr": ptr})).collect::<Vec<_>>(),
                     });
                     if !dry_run {
-                        let n = providers::rdns(&api, &ctl).await?;
+                        let n = providers::rdns(&api, &ctl)
+                            .await
+                            .map_err(|err| api.halfway(err, "azctl dns rdns --yes"))?;
                         a.finish(json!({ "set": n }));
                     }
                     out::emit(&a, |a| {
@@ -3114,10 +3122,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         } => {
             let e = env_of(&cfg, &env);
             let ctl = ctl_for(&cfg, &e)?;
+            if providers::needs_plan_or_yes(out::json(), dry_run, yes) {
+                let q = "firewall sync changes Hetzner's firewalls";
+                return Err(out::needs_confirmation(q));
+            }
             live_guard_unless(dry_run, &e, yes)?;
             let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-            let a =
-                firewall::sync(&cfg, &e, &ctl, &api, block.as_deref(), admin_from, dry_run).await?;
+            let next = "azctl firewall sync --yes (with the same --block and --admin-from)";
+            let a = firewall::sync(&cfg, &e, &ctl, &api, block.as_deref(), admin_from, dry_run)
+                .await
+                .map_err(|err| api.halfway(err, next))?;
             out::emit(&a, |a| {
                 action_text(a, |a| {
                     let n = a.result["applied"].as_u64().unwrap_or(0);
