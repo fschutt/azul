@@ -12,6 +12,7 @@
 )]
 
 pub mod blind;
+pub mod cash;
 pub mod drives;
 pub mod payments;
 pub mod pool;
@@ -134,6 +135,11 @@ pub struct Config {
     /// `token.json`: it comes from `--webhook-secret` / the Worker's `WEBHOOK_SECRET` at each start.
     #[serde(default, skip_serializing)]
     pub webhook_secret: Option<String>,
+    /// Cash by post (CONTRACT cash v1): the activation codes' key and the operator's postal
+    /// address; without them `method: "cash"` is refused. Like the webhook secret never written to
+    /// `token.json`: `--cash-key` / `--cash-mail-to`, the Worker's `CASH_KEY` / `CASH_MAIL_TO`.
+    #[serde(default, skip_serializing)]
+    pub cash: Option<cash::CashConfig>,
 }
 
 /// No issuer year set: the clock's ([`Config::issuer_year`]).
@@ -258,6 +264,7 @@ impl Config {
                 state_dir: None,
                 year: default_year(),
                 webhook_secret: None,
+                cash: None,
             }
         };
         cfg.token_master = newest.key;
@@ -749,6 +756,7 @@ mod tests {
             state_dir: None,
             year: 2026,
             webhook_secret: None,
+            cash: None,
         };
         Service::new(Client::new(NoDb, "http://127.0.0.1:1", None), cfg)
     }
@@ -866,6 +874,7 @@ mod tests {
             state_dir: None,
             year: 2026,
             webhook_secret: None,
+            cash: None,
         };
         let scoped = trial.clone().dev_scoped();
         assert!(!scoped.dev, "DEV=1 on a public hostname");
@@ -889,6 +898,7 @@ mod tests {
             state_dir: None,
             year: 0,
             webhook_secret: None,
+            cash: None,
         };
         let (before, after) = (jan_2027 - 10, jan_2027 + 10);
         assert_eq!(worker.issuer_year(before), 2026);
@@ -922,6 +932,7 @@ mod tests {
             state_dir: None,
             year: 2026,
             webhook_secret: Some("whsec_x".into()),
+            cash: None,
         };
         let saved = serde_json::to_string(&cfg).expect("json");
         assert!(

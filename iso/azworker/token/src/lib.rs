@@ -79,6 +79,12 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
         state_dir: None,
         year,
         webhook_secret: var(env, "WEBHOOK_SECRET").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        // cash by post (CONTRACT cash v1): the codes' key and the operator's postal address; a
+        // broken address turns cash off (and says so), not the whole server
+        cash: azlin_token::cash::CashConfig::from_parts(var(env, "CASH_KEY"), var(env, "CASH_MAIL_TO").as_deref()).unwrap_or_else(|e| {
+            azlin_token::log_err(&format!("CASH_MAIL_TO: {e}; cash payments are off"));
+            None
+        }),
     };
     // an issuer generated here would live as long as this isolate, and every isolate would have its own:
     // what one signs, another could not finalize. Without this year's keys the Worker keeps issuing with

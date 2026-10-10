@@ -28,6 +28,12 @@ pub struct Opts {
     /// `--webhook-secret`: a file or the value itself, the payment provider's webhook secret
     /// (`token-webhook-secret`, the Worker's `WEBHOOK_SECRET`); without it every webhook is refused.
     pub webhook_secret: Option<String>,
+    /// `--cash-key`: a file or the value itself, the activation codes' MAC key (`token-cash-key`,
+    /// the Worker's `CASH_KEY`, CONTRACT cash v1).
+    pub cash_key: Option<String>,
+    /// `--cash-mail-to`: a file or the JSON itself, `{"name", "lines": [..]}`, the operator's postal
+    /// address for cash by post (the Worker's `CASH_MAIL_TO`). Without both, no cash payments.
+    pub cash_mail_to: Option<String>,
 }
 
 fn parse(args: &[String]) -> anyhow::Result<Opts> {
@@ -42,6 +48,8 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
         base_url: None,
         issuer_year: None,
         webhook_secret: None,
+        cash_key: None,
+        cash_mail_to: None,
     };
     let mut i = 0;
     let mut master_set = false;
@@ -95,6 +103,14 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 o.webhook_secret = Some(s).filter(|s| !s.is_empty());
                 i += 1;
             }
+            "--cash-key" => {
+                o.cash_key = Some(file_or_value(&next()?)).filter(|s| !s.is_empty());
+                i += 1;
+            }
+            "--cash-mail-to" => {
+                o.cash_mail_to = Some(file_or_value(&next()?)).filter(|s| !s.is_empty());
+                i += 1;
+            }
             "--issuer-year" => {
                 let v = next()?;
                 o.issuer_year = Some(
@@ -112,6 +128,13 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
     anyhow::ensure!(master_set, "--token-master is required");
     anyhow::ensure!(!o.control_url.is_empty(), "--control-url is required");
     Ok(o)
+}
+
+/// A switch's value: the file it names (trimmed), else the value itself.
+fn file_or_value(v: &str) -> String {
+    std::fs::read_to_string(v)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| v.trim().to_string())
 }
 
 /// The public base URL the server writes into `pay_url` and a drive's `account_url`: `--base-url`,
@@ -141,6 +164,12 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     config.webhook_secret = o.webhook_secret.clone();
     if config.webhook_secret.is_none() {
         log::warn!("no --webhook-secret: every payment provider webhook is refused");
+    }
+    config.cash =
+        azlin_token::cash::CashConfig::from_parts(o.cash_key.clone(), o.cash_mail_to.as_deref())
+            .map_err(|e| anyhow::anyhow!("--cash-mail-to: {e}"))?;
+    if config.cash.is_none() {
+        log::info!("no --cash-key and --cash-mail-to: no cash payments");
     }
     config
         .save()
