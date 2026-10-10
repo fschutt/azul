@@ -1,15 +1,20 @@
 //! Shutdown requests: the power button over evdev (Hetzner Cloud's "shutdown" is an ACPI press, QEMU's
-//! `system_powerdown` too; gpio-keys on arm64 virt), and the signals PID 1 receives (SIGTERM, SIGINT
-//! from ctrl-alt-del, SIGUSR1 for a reboot, SIGUSR2 for kexec, SIGCHLD for reaping).
+//! `system_powerdown` too; gpio-keys on arm64 virt), and the signals PID 1 receives (SIGTERM and
+//! SIGPWR power off, SIGINT from ctrl-alt-del and SIGUSR1 reboot, SIGUSR2 kexecs, SIGCHLD reaps).
+//! PID 1 ignores a signal it has no handler for, so each one is installed here, and a failure to
+//! install one is logged (REVIEW-INIT-2026-10.md I14). The kernel's own orderly power-off (thermal,
+//! hardware protection) runs `kernel.poweroff_cmd`, which init points at `/init poweroff`
+//! ([`request_poweroff`]).
 
 #![allow(unsafe_code)]
 
 use std::io::Read;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 
 use super::sys::Power;
-use crate::initlog;
+use crate::{initlog, initwarn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
@@ -17,106 +22,149 @@ pub enum Request {
     Child,
 }
 
-/// What signal `sig` asks of init.
+/// What signal `sig` asks of init (none: nothing).
 pub fn request_of(sig: libc::c_int) -> Option<Request> {
-    Some(match sig {
-        libc::SIGCHLD => Request::Child,
-        libc::SIGINT | libc::SIGUSR1 => Request::Power(Power::Reboot),
-        libc::SIGUSR2 => Request::Power(Power::Kexec),
-        _ => Request::Power(Power::Off),
-    })
+    match sig {
+        libc::SIGCHLD => Some(Request::Child),
+        libc::SIGINT | libc::SIGUSR1 => Some(Request::Power(Power::Reboot)),
+        libc::SIGUSR2 => Some(Request::Power(Power::Kexec)),
+        // SIGHUP's power-off is DNSNODE17's to change (review D4)
+        libc::SIGTERM | libc::SIGPWR | libc::SIGHUP => Some(Request::Power(Power::Off)),
+        _ => None,
+    }
 }
 
-static LAST_SIGNAL: AtomicI32 = AtomicI32::new(0);
-static mut PIPE_W: libc::c_int = -1;
+/// The signals init handles.
+const SIGNALS: [libc::c_int; 7] = [
+    libc::SIGTERM,
+    libc::SIGPWR,
+    libc::SIGINT,
+    libc::SIGUSR1,
+    libc::SIGUSR2,
+    libc::SIGCHLD,
+    libc::SIGHUP,
+];
+
+/// The write end of the self-pipe (-1: none); the handler only reads it.
+static PIPE_W: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" fn on_signal(sig: libc::c_int) {
-    LAST_SIGNAL.store(sig, Ordering::SeqCst);
-    let b = sig as u8;
-    unsafe {
-        if PIPE_W >= 0 {
-            libc::write(PIPE_W, &b as *const u8 as *const libc::c_void, 1);
+    let fd = PIPE_W.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let b = sig as u8;
+        // async-signal-safe; a full pipe drops the byte (SIGCHLD: the 5 s tick reaps anyway)
+        unsafe {
+            libc::write(fd, &b as *const u8 as *const libc::c_void, 1);
         }
     }
 }
 
 /// Installs the handlers and forwards every signal as a `Request` on the channel.
 pub fn install_signals(tx: Sender<Request>) {
-    let mut fds = [0 as libc::c_int; 2];
-    unsafe {
-        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) != 0 {
-            return;
-        }
-        PIPE_W = fds[1];
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
-        sa.sa_flags = libc::SA_RESTART;
-        libc::sigemptyset(&mut sa.sa_mask);
-        for sig in [
-            libc::SIGTERM,
-            libc::SIGINT,
-            libc::SIGUSR1,
-            libc::SIGUSR2,
-            libc::SIGCHLD,
-            libc::SIGHUP,
-        ] {
-            libc::sigaction(sig, &sa, std::ptr::null_mut());
-        }
-        // ctrl-alt-del reaches init as SIGINT instead of rebooting at once
-        libc::reboot(libc::LINUX_REBOOT_CMD_CAD_OFF);
+    let mut fds = [-1 as libc::c_int; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        initwarn!(
+            "signals: pipe2: {}: SIGTERM, SIGPWR and SIGINT are not handled",
+            super::sys::errno()
+        );
+        return;
     }
-    let read_fd = fds[0];
-    std::thread::Builder::new()
+    let [read_fd, write_fd] = fds;
+    // the handler never blocks on a full pipe; the reader blocks (no polling)
+    if unsafe { libc::fcntl(write_fd, libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
+        initwarn!("signals: O_NONBLOCK: {}", super::sys::errno());
+    }
+    PIPE_W.store(write_fd, Ordering::Relaxed);
+    let mut sa: libc::sigaction = unsafe { std::mem::zeroed() };
+    sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
+    sa.sa_flags = libc::SA_RESTART;
+    unsafe {
+        libc::sigemptyset(&mut sa.sa_mask);
+    }
+    for sig in SIGNALS {
+        if unsafe { libc::sigaction(sig, &sa, std::ptr::null_mut()) } != 0 {
+            initwarn!("signals: sigaction({sig}): {}", super::sys::errno());
+        }
+    }
+    // ctrl-alt-del reaches init as SIGINT instead of rebooting at once
+    if unsafe { libc::reboot(libc::LINUX_REBOOT_CMD_CAD_OFF) } != 0 {
+        initwarn!(
+            "signals: ctrl-alt-del stays an immediate reboot: {}",
+            super::sys::errno()
+        );
+    }
+    let spawned = std::thread::Builder::new()
         .name("signals".into())
         .spawn(move || {
             use std::os::unix::io::FromRawFd;
+            // init owns read_fd from here on; nothing else uses it
             let mut f = unsafe { std::fs::File::from_raw_fd(read_fd) };
             let mut buf = [0u8; 64];
+            let mut failing = false;
             loop {
                 match f.read(&mut buf) {
                     Ok(n) if n > 0 => {
-                        for &b in &buf[..n] {
-                            let req = match b as libc::c_int {
-                                libc::SIGCHLD => Request::Child,
-                                libc::SIGINT | libc::SIGUSR1 => Request::Power(Power::Reboot),
-                                libc::SIGUSR2 => Request::Power(Power::Kexec),
-                                _ => Request::Power(Power::Off),
+                        failing = false;
+                        for &b in buf.get(..n).unwrap_or(&[]) {
+                            let Some(req) = request_of(b as libc::c_int) else {
+                                continue;
                             };
-                            let _ = tx.send(req);
+                            if tx.send(req).is_err() {
+                                // the main loop is gone: init is going down
+                                return;
+                            }
                         }
                     }
                     Ok(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(std::time::Duration::from_millis(50))
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => {
+                        if !failing {
+                            initwarn!("signals: read: {e}; retrying");
+                            failing = true;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(1));
                     }
-                    Err(_) => return,
                 }
             }
-        })
-        .ok();
+        });
+    if let Err(e) = spawned {
+        initwarn!("signals: no reader thread ({e}): SIGTERM, SIGPWR and SIGINT are not acted on");
+    }
 }
 
-const EV_KEY: u16 = 1;
-const KEY_POWER: u16 = 116;
+/// `azinit poweroff` (the kernel's `poweroff_cmd`, or by hand): asks PID 1 for an orderly power-off.
+pub fn request_poweroff() -> i32 {
+    match super::sys::kill(1, libc::SIGPWR) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
 
 /// Watches every `/dev/input/event*` for a power-button press. Devices that appear later (the ACPI
 /// button registers after the console, devtmpfs adds the node asynchronously) are picked up by a rescan:
-/// every 2 s for the first two minutes, then every 30 s.
+/// every 2 s for the first two minutes, then every 30 s; a device that went away is watched again
+/// when it comes back.
 pub fn watch_power_button(tx: Sender<Request>) {
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("evdev-scan".into())
         .spawn(move || {
-            let mut watched: Vec<String> = Vec::new();
+            let watched: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
             let started = std::time::Instant::now();
             loop {
                 for name in event_devices() {
-                    if watched.contains(&name) {
+                    let known = watched.lock().map(|w| w.contains(&name)).unwrap_or(true);
+                    if known {
                         continue;
                     }
-                    if let Ok(f) = std::fs::File::open(format!("/dev/input/{name}")) {
-                        initlog!("power button: watching /dev/input/{name}");
-                        watch_device(name.clone(), f, tx.clone());
-                        watched.push(name);
+                    match std::fs::File::open(format!("/dev/input/{name}")) {
+                        Ok(f) => {
+                            initlog!("power button: watching /dev/input/{name}");
+                            if let Ok(mut w) = watched.lock() {
+                                w.push(name.clone());
+                            }
+                            watch_device(name, f, tx.clone(), watched.clone());
+                        }
+                        Err(e) => initwarn!("power button: /dev/input/{name}: {e}"),
                     }
                 }
                 let every = if started.elapsed().as_secs() < 120 {
@@ -126,8 +174,10 @@ pub fn watch_power_button(tx: Sender<Request>) {
                 };
                 std::thread::sleep(std::time::Duration::from_secs(every));
             }
-        })
-        .ok();
+        });
+    if let Err(e) = spawned {
+        initwarn!("power button: no scanner thread ({e}): only signals shut the node down");
+    }
 }
 
 fn event_devices() -> Vec<String> {
@@ -141,23 +191,34 @@ fn event_devices() -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn watch_device(name: String, mut f: std::fs::File, tx: Sender<Request>) {
-    std::thread::Builder::new()
-        .name(format!("evdev-{name}"))
+fn watch_device(
+    name: String,
+    mut f: std::fs::File,
+    tx: Sender<Request>,
+    watched: Arc<Mutex<Vec<String>>>,
+) {
+    let thread_name = format!("evdev-{name}");
+    let spawned = std::thread::Builder::new()
+        .name(thread_name)
         .spawn(move || {
             // struct input_event: timeval (16 bytes on 64-bit), type u16, code u16, value i32
             let mut buf = [0u8; 24];
             while f.read_exact(&mut buf).is_ok() {
-                let typ = u16::from_ne_bytes([buf[16], buf[17]]);
-                let code = u16::from_ne_bytes([buf[18], buf[19]]);
-                let value = i32::from_ne_bytes([buf[20], buf[21], buf[22], buf[23]]);
-                if typ == EV_KEY && code == KEY_POWER && value == 1 {
+                if super::parse::power_key_pressed(&buf) {
                     initlog!("power button pressed ({name})");
-                    let _ = tx.send(Request::Power(Power::Off));
+                    if tx.send(Request::Power(Power::Off)).is_err() {
+                        break;
+                    }
                 }
             }
-        })
-        .ok();
+            // gone (unplugged, or init is going down): the scanner may watch it again
+            if let Ok(mut w) = watched.lock() {
+                w.retain(|n| n != &name);
+            }
+        });
+    if let Err(e) = spawned {
+        initwarn!("power button: no thread for a device ({e})");
+    }
 }
 
 #[cfg(test)]

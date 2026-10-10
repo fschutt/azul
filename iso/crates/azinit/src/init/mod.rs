@@ -204,6 +204,14 @@ fn sysctls() {
             initwarn!("sysctl {k}: {e}");
         }
     }
+    // the kernel's orderly power-off (thermal, hardware protection) asks init (power.rs) instead of
+    // running a /sbin/poweroff the image does not have and then forcing the power off unsynced
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "/init".into());
+    if let Err(e) = sys::sysctl("kernel.poweroff_cmd", &format!("{exe} poweroff")) {
+        initwarn!("sysctl kernel.poweroff_cmd: {e}");
+    }
 }
 
 /// Where node.toml came from and what came with it.

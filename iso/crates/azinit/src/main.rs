@@ -22,6 +22,9 @@ fn main() {
             tokio::runtime::Builder::new_current_thread(),
             azinit::init::logship::main(rest),
         ),
+        // the kernel's `poweroff_cmd` (init sets it): PID 1 powers off in order
+        #[cfg(target_os = "linux")]
+        Some("poweroff") => azinit::init::power::request_poweroff(),
         Some("version") | Some("--version") | Some("-V") => {
             println!("azinit {}", azlin_proto::version());
             0

@@ -310,8 +310,17 @@ pub fn data_mounts(mounts: &str) -> Vec<String> {
 /// Whether `ev` (a `struct input_event`: a 16-byte timeval on 64-bit, type, code, value) is a press
 /// of the power key (EV_KEY, KEY_POWER, value 1).
 pub fn power_key_pressed(ev: &[u8]) -> bool {
-    let _ = ev;
-    false
+    let word = |at: usize| ev.get(at..at + 2).and_then(|b| <[u8; 2]>::try_from(b).ok());
+    let (Some(typ), Some(code), Some(value)) = (
+        word(16).map(u16::from_ne_bytes),
+        word(18).map(u16::from_ne_bytes),
+        ev.get(20..24)
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+            .map(i32::from_ne_bytes),
+    ) else {
+        return false;
+    };
+    typ == 1 && code == 116 && value == 1
 }
 
 /// The body of an HTTP/1.x answer whose status is 200.
