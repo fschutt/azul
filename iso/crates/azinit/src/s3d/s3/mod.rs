@@ -416,20 +416,30 @@ pub(crate) fn digest_mismatch(
 
 /// Whether `incoming` more bytes take a drive that stores `used` past its `quota` (0 or less: none).
 pub(crate) fn over_quota(used: u64, incoming: u64, quota: i64) -> bool {
-    quota > 0 && used + incoming > quota as u64
+    quota > 0 && used.saturating_add(incoming) > quota.unsigned_abs()
 }
 
-/// What a request body's read error is to the data path. Today: always `Body`.
+/// What a request body's read error is to the data path: s3s's size limit is `TooLarge`
+/// (`EntityTooLarge`), anything else a broken body.
 pub(crate) fn body_error(e: Box<dyn std::error::Error + Send + Sync>) -> NodeError {
+    if e.is::<s3s::BodySizeLimitExceeded>() {
+        return NodeError::TooLarge;
+    }
     NodeError::Body(e.to_string())
 }
 
 /// User metadata (`x-amz-meta-*` names and values) a request may set, as on AWS.
 pub const MAX_USER_META_BYTES: usize = 2048;
 
-/// Whether user metadata is over [`MAX_USER_META_BYTES`]. Today: never.
-pub(crate) fn meta_too_large(_m: &Option<Metadata>) -> bool {
-    false
+/// Whether user metadata is over [`MAX_USER_META_BYTES`] (names and values, in UTF-8 bytes).
+pub(crate) fn meta_too_large(m: &Option<Metadata>) -> bool {
+    let Some(m) = m else {
+        return false;
+    };
+    let bytes = m
+        .iter()
+        .fold(0usize, |sum, (k, v)| sum.saturating_add(k.len()).saturating_add(v.len()));
+    bytes > MAX_USER_META_BYTES
 }
 
 /// At most this many keys in one DeleteObjects (AWS's limit).

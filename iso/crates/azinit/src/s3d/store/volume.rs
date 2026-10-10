@@ -27,13 +27,18 @@ pub fn volume_path(dir: &Path, cold: bool, volume: u32) -> PathBuf {
         .join(format!("v{volume:08x}.dat"))
 }
 
-/// Opens a volume file to read, or (`write`) to read and append, creating it. Today: symlinks are
-/// followed.
+/// Opens a volume file to read, or (`write`) to read and append, creating it. A symlink is refused
+/// (`O_NOFOLLOW`, unix): volume names come from the server only, a link there was planted.
 fn open_file(path: &Path, write: bool) -> io::Result<File> {
     let mut o = OpenOptions::new();
     o.read(true);
     if write {
         o.write(true).create(true).truncate(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW);
     }
     o.open(path)
 }
