@@ -120,11 +120,13 @@ both and compare hashes, `sync` a directory twice (second run uploads nothing), 
 `=https`. Run it from this repo with `azctl test gui` once the crate exists (that command already drives
 AzDrive's AZ_E2E flows against the cluster).
 
-What the server side still needs for "prefer iroh": the credential refresh should list each node's
-`iroh_addrs` next to `url` (the node knows them: `/admin/status.iroh_addrs`; add them to the heartbeat
-`node_status` and to the token server's node list), so a client never depends on relay discovery to find
-a node that has a public IP. Until then the client can dial by id through n0's discovery, which needs
-outbound UDP, or use HTTPS.
+The server side of "prefer iroh" (DNS17): every node's iroh endpoint binds a fixed UDP port on IPv4
+(node.toml `[iroh] port`, default 7001 = `azlin_proto::node_toml::DEFAULT_IROH_PORT`; 0 = random, as
+`dev up` sets for several nodes on one host), `azctl firewall sync` opens it (Robot and Cloud), and the
+credential refresh lists, for every node, `iroh_addrs` next to `iroh_id`: `["<public IPv4>:7001"]` for a
+ready node with an IPv4, `[]` otherwise. A client dials those directly with the id (no relay, no
+discovery) and falls back to HTTPS. The port is fleet-wide: a fleet that moves it sets node.toml, the
+token server's constant and the firewall together.
 
 The image binaries are built with the `iroh` feature from now on (`azctl build --image-binaries`,
 `iso.yml`); the first boot on hardware should record the binary size and the idle CPU of the iroh endpoint.

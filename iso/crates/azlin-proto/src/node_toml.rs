@@ -103,7 +103,7 @@ pub const DEFAULT_IROH_PORT: u16 = 7001;
 impl Iroh {
     /// The UDP port to bind on IPv4: node.toml's, else [`DEFAULT_IROH_PORT`]; 0 = random.
     pub fn udp_port(&self) -> u16 {
-        0
+        self.port.unwrap_or(DEFAULT_IROH_PORT)
     }
 
     /// Whether the node announces itself to n0's DNS (`address_lookup` unset or `n0`).

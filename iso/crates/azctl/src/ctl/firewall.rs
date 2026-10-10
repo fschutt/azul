@@ -9,9 +9,10 @@
 //! - **Cloud (cloud-x86, the overflow block):** a stateful Cloud Firewall per block,
 //!   `POST /firewalls`, applied to the block's servers.
 //!
-//! Open to everyone: 443 (S3 over TLS) and, while the block has no certificate and a node runs the
-//! first-boot fallback, 9000. Port 7000 only from the block's other nodes; 9100 (admin) and 22 (the
-//! rescue system: the firewall stays in force there) only from `--admin-from`.
+//! Open to everyone: 443 (S3 over TLS), 7001/udp (S3 over iroh) and, while the block has no
+//! certificate and a node runs the first-boot fallback, 9000. Port 7000 only from the block's
+//! other nodes (as ranges once a block outgrows Robot's ten rules, [`robot_rules`]); 9100 (admin)
+//! and 22 (the rescue system: the firewall stays in force there) only from `--admin-from`.
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -44,8 +45,53 @@ pub struct Inputs {
 /// they fit, else the two closest merged into their common prefix, again, until they fit. None
 /// when `budget` is 0 and there are peers, or a peer is no IPv4 address.
 pub fn cover(peers: &[String], budget: usize) -> Option<Vec<String>> {
-    let _ = budget;
-    Some(peers.iter().map(|p| cidr(p)).collect())
+    // (network, prefix length)
+    let mut nets: Vec<(u32, u32)> = Vec::new();
+    for p in peers {
+        let ip: std::net::Ipv4Addr = p.split('/').next().unwrap_or("").trim().parse().ok()?;
+        let net = (u32::from(ip), 32);
+        if !nets.contains(&net) {
+            nets.push(net);
+        }
+    }
+    if nets.is_empty() {
+        return Some(Vec::new());
+    }
+    if budget == 0 {
+        return None;
+    }
+    let mask = |len: u32| u32::MAX.checked_shl(32 - len).unwrap_or(0);
+    // the common prefix of two networks: their shared leading bits, no longer than either
+    let merged = |a: (u32, u32), b: (u32, u32)| {
+        let len = (a.0 ^ b.0).leading_zeros().min(a.1).min(b.1);
+        (a.0 & mask(len), len)
+    };
+    while nets.len() > budget {
+        let mut best: Option<(usize, usize, (u32, u32))> = None;
+        for i in 0..nets.len() {
+            for j in (i + 1)..nets.len() {
+                let (Some(a), Some(b)) = (nets.get(i), nets.get(j)) else {
+                    continue;
+                };
+                let m = merged(*a, *b);
+                if best.is_none_or(|(_, _, bm)| m.1 > bm.1) {
+                    best = Some((i, j, m));
+                }
+            }
+        }
+        let (i, j, m) = best?;
+        // j > i: remove j first so i stays where it is
+        nets.remove(j);
+        nets.remove(i);
+        // a merged range swallows any other it holds
+        nets.retain(|n| !(n.1 >= m.1 && n.0 & mask(m.1) == m.0));
+        nets.push(m);
+    }
+    Some(
+        nets.iter()
+            .map(|(net, len)| format!("{}/{len}", std::net::Ipv4Addr::from(*net)))
+            .collect(),
+    )
 }
 
 /// One input rule (Robot's fields; an empty field matches anything).
@@ -77,6 +123,15 @@ fn cidr(ip: &str) -> String {
 }
 
 /// The input rules of a Robot server, in order (first match wins), or why they do not fit.
+///
+/// The layout fits Robot's ten rules for a block of six (AZINITREVIEW): 443 and the iroh UDP port
+/// open; the admin port and the rescue ssh in one `22-9100` range per operator address (nothing
+/// else listens in between that the operator may not reach); the replies to the node's own TCP,
+/// and DNS and NTP replies in one UDP rule to the ephemeral ports (their sockets use those); icmp
+/// (path MTU discovery: a storage node's answers are large). The cluster port gets what is left:
+/// a /32 per peer when they fit, else the narrowest ranges that hold them ([`cover`]), which opens
+/// 7000 to more addresses than the peers - its mTLS pins every peer's certificate, the firewall is
+/// the second wall.
 pub fn robot_rules(i: &Inputs) -> Result<Vec<Rule>, String> {
     if i.admin_from.is_empty() {
         return Err(
@@ -85,60 +140,67 @@ pub fn robot_rules(i: &Inputs) -> Result<Vec<Rule>, String> {
                 .into(),
         );
     }
-    let mut rules = vec![Rule {
+    let mut head = vec![Rule {
         dst_port: Some("443".into()),
         ..rule("s3 https", "tcp")
     }];
     if let Some(p) = i.plain_port {
-        rules.push(Rule {
+        head.push(Rule {
             dst_port: Some(p.to_string()),
             ..rule("s3 plain, first boot", "tcp")
         });
     }
-    for peer in &i.peers {
-        rules.push(Rule {
-            src_ip: Some(cidr(peer)),
-            dst_port: Some("7000".into()),
-            ..rule("cluster from a peer", "tcp")
+    if let Some(p) = i.iroh_port.filter(|p| *p != 0) {
+        head.push(Rule {
+            dst_port: Some(p.to_string()),
+            ..rule("s3 over iroh", "udp")
         });
     }
+    let mut tail = Vec::new();
     for from in &i.admin_from {
-        rules.push(Rule {
+        tail.push(Rule {
             src_ip: Some(cidr(from)),
-            dst_port: Some("9100".into()),
-            ..rule("admin from the operator", "tcp")
-        });
-        rules.push(Rule {
-            src_ip: Some(cidr(from)),
-            dst_port: Some("22".into()),
-            ..rule("rescue ssh from the operator", "tcp")
+            dst_port: Some("22-9100".into()),
+            ..rule("admin and rescue ssh from the operator", "tcp")
         });
     }
-    rules.push(Rule {
+    tail.push(Rule {
         dst_port: Some(EPHEMERAL.into()),
         tcp_flags: Some("ack".into()),
         ..rule("replies to own tcp", "tcp")
     });
-    rules.push(Rule {
-        src_port: Some("53".into()),
+    tail.push(Rule {
         dst_port: Some(EPHEMERAL.into()),
-        ..rule("dns replies", "udp")
+        ..rule("replies to own udp (dns, ntp)", "udp")
     });
-    rules.push(Rule {
-        src_port: Some("123".into()),
-        ..rule("ntp replies", "udp")
-    });
-    if rules.len() > ROBOT_MAX_INPUT_RULES {
-        return Err(format!(
-            "{} input rules, Robot takes {ROBOT_MAX_INPUT_RULES}: fewer --admin-from addresses \
-             (a /24 covers several), or Hetzner Cloud firewalls / a vSwitch for larger blocks",
-            rules.len()
-        ));
+    tail.push(rule("icmp", "icmp"));
+    let fixed = head.len() + tail.len();
+    let too_many = || {
+        format!(
+            "{fixed} input rules before the cluster port, Robot takes {ROBOT_MAX_INPUT_RULES}: \
+             fewer --admin-from addresses (a /24 covers several), or Hetzner Cloud firewalls / a \
+             vSwitch for the block"
+        )
+    };
+    let budget = ROBOT_MAX_INPUT_RULES
+        .checked_sub(fixed)
+        .ok_or_else(too_many)?;
+    let peers = cover(&i.peers, budget).ok_or_else(|| {
+        if budget == 0 {
+            too_many()
+        } else {
+            format!("a peer is not an IPv4 address: {:?}", i.peers)
+        }
+    })?;
+    let mut rules = head;
+    for p in peers {
+        rules.push(Rule {
+            src_ip: Some(p),
+            dst_port: Some("7000".into()),
+            ..rule("cluster from the block", "tcp")
+        });
     }
-    // path MTU discovery when there is room
-    if rules.len() < ROBOT_MAX_INPUT_RULES {
-        rules.push(rule("icmp", "icmp"));
-    }
+    rules.extend(tail);
     Ok(rules)
 }
 
@@ -199,6 +261,9 @@ pub fn cloud_rules(i: &Inputs) -> Vec<Value> {
             "rescue ssh from the operator",
         ));
     }
+    if let Some(p) = i.iroh_port.filter(|p| *p != 0) {
+        rules.push(json!({"direction": "in", "protocol": "udp", "port": p.to_string(), "source_ips": anyone.clone(), "description": "s3 over iroh"}));
+    }
     rules.push(
         json!({"direction": "in", "protocol": "icmp", "source_ips": anyone, "description": "icmp"}),
     );
@@ -234,7 +299,7 @@ pub async fn sync(
         "firewall sync",
         dry_run,
         format!(
-            "Hetzner's firewall for the nodes of {} block(s): 443 open, 7000 to the block, 9100 and 22 to {}",
+            "Hetzner's firewall for the nodes of {} block(s): 443 and 7001/udp open, 7000 to the block, 9100 and 22 to {}",
             blocks.len(),
             if admin_from.is_empty() { "nobody".to_string() } else { admin_from.join(", ") }
         ),
@@ -279,6 +344,19 @@ pub async fn sync(
                 (Some(number), _) => {
                     let rules = robot_rules(&inputs)
                         .map_err(|e| out::err(out::REFUSED, format!("{}: {e}", n.name)))?;
+                    let widened: Vec<String> = rules
+                        .iter()
+                        .filter(|r| r.dst_port.as_deref() == Some("7000"))
+                        .filter_map(|r| r.src_ip.clone())
+                        .filter(|c| !c.ends_with("/32"))
+                        .collect();
+                    if !widened.is_empty() {
+                        a.warnings.push(format!(
+                            "{}: the block's peers do not fit Robot's {ROBOT_MAX_INPUT_RULES} rules one by one: 7000 is open to {} (mTLS still pins every peer; a vSwitch keeps it private)",
+                            n.name,
+                            widened.join(", ")
+                        ));
+                    }
                     a.steps.push(format!(
                         "{} (Robot #{number}, {ip}): {} input rules",
                         n.name,

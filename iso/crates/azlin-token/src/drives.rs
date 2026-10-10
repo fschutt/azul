@@ -531,6 +531,16 @@ pub async fn node_list<H: HttpPost>(
                 .next()
                 .unwrap_or("")
                 .to_string();
+            let ready = st.map(|s| s.ready).unwrap_or(false);
+            // S3 over iroh: a ready node's public IPv4 and the fleet's fixed iroh UDP port, so a
+            // client dials it directly (no relay, no address lookup)
+            let iroh_addrs: Vec<String> = n
+                .ipv4
+                .as_deref()
+                .filter(|ip| ready && ip.parse::<std::net::Ipv4Addr>().is_ok())
+                .map(|ip| format!("{ip}:{}", azlin_proto::node_toml::DEFAULT_IROH_PORT))
+                .into_iter()
+                .collect();
             let mut entry = json!({
                 "name": n.name,
                 "url": n.public_url,
@@ -538,10 +548,11 @@ pub async fn node_list<H: HttpPost>(
                 "ipv4": n.ipv4,
                 "ipv6": n.ipv6,
                 "release": st.and_then(|s| s.release.clone()),
-                "ready": st.map(|s| s.ready).unwrap_or(false),
+                "ready": ready,
                 // S3 over iroh: a node's iroh endpoint id is its Ed25519 identity, stored base64 as
                 // sign_pubkey, written the way iroh writes ids (hex)
                 "iroh_id": azlin_proto::b64_decode(&n.sign_pubkey).map(|k| azlin_proto::hex(&k)),
+                "iroh_addrs": iroh_addrs,
             });
             // D36: the node's name on the failover domain, when it is on
             if let Some(u) = failover_of(n) {

@@ -1192,6 +1192,15 @@ fn iroh_builder(cfg: &azlin_proto::node_toml::Iroh) -> Result<iroh::endpoint::Bu
         // no address lookup and no relays until named: what a local block wants
         iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
     };
+    // the fixed UDP port (node.toml `[iroh] port`, 7001): the firewall opens it and the refresh
+    // names `<ipv4>:<port>`, so a client dials the node directly
+    let port = cfg.udp_port();
+    b = b
+        .bind_addr(std::net::SocketAddrV4::new(
+            std::net::Ipv4Addr::UNSPECIFIED,
+            port,
+        ))
+        .map_err(|e| format!("iroh UDP port {port}: {e}"))?;
     if !cfg.relays.is_empty() {
         let urls = cfg
             .relays
