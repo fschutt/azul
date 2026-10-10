@@ -388,8 +388,8 @@ where
 }
 
 /// What a body's digests answer against what the client sent, if they disagree: `x-amz-content-sha256`
-/// (when it is a hash; the signature check streams it too) and `Content-MD5` (base64). Today a
-/// malformed Content-MD5 reads as a mismatch.
+/// (when it is a hash; the signature check streams it too) and `Content-MD5` (base64 of 16 bytes;
+/// anything else is AWS's `InvalidDigest`).
 pub(crate) fn digest_mismatch(
     content_sha256: Option<&str>,
     content_md5: Option<&str>,
@@ -404,10 +404,10 @@ pub(crate) fn digest_mismatch(
         }
     }
     if let Some(expected) = content_md5 {
-        let want = azlin_proto::b64_decode(expected)
-            .map(|v| azlin_proto::hex(&v))
-            .unwrap_or_default();
-        if want != md5_hex {
+        let Some(want) = azlin_proto::b64_decode(expected.trim()).filter(|v| v.len() == 16) else {
+            return Some((S3ErrorCode::InvalidDigest, "Content-MD5 is not a base64 MD5"));
+        };
+        if !azlin_proto::hex(&want).eq_ignore_ascii_case(md5_hex) {
             return Some((S3ErrorCode::BadDigest, "Content-MD5 does not match the body"));
         }
     }
@@ -1288,21 +1288,15 @@ impl S3 for AzlinS3 {
             let (chunks, md5, sha, size) = datapath::write_body(&self.node, body, MAX_OBJECT_SIZE)
                 .await
                 .map_err(|e| self.node_err(&cx, e))?;
-            if let Some(expected) = req
-                .headers
-                .get("x-amz-content-sha256")
-                .and_then(|v| v.to_str().ok())
-            {
-                if expected.len() == 64 && !expected.eq_ignore_ascii_case(&sha) {
-                    datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
-                    return Err(errors::plain(
-                        S3ErrorCode::from_bytes(b"XAmzContentSHA256Mismatch")
-                            .unwrap_or(S3ErrorCode::BadDigest),
-                        "x-amz-content-sha256 does not match the body",
-                        &cx.rid,
-                    ));
-                }
-            }
+            self.check_digests(
+                &cx,
+                &req.headers,
+                input.content_md5.as_deref(),
+                &chunks,
+                &md5,
+                &sha,
+            )
+            .await?;
             let part = azlin_proto::raft::PartMeta {
                 number: input.part_number as u32,
                 size,
