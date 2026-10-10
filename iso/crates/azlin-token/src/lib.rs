@@ -479,7 +479,10 @@ impl<H: HttpPost> Service<H> {
     pub async fn handle(&self, req: Request, now: i64) -> Response {
         let segs: Vec<&str> = req.path.trim_matches('/').split('/').collect();
         let r: ApiResult = match (req.method.as_str(), segs.as_slice()) {
-            ("GET", ["v1", "tiers"]) => Ok(Response::json(200, tiers::ladder())),
+            ("GET", ["v1", "tiers"]) => {
+                let cash = self.config().cash.is_some();
+                Ok(Response::json(200, tiers::ladder(cash)))
+            }
             ("GET", ["health"]) | ("GET", ["v1", "health"]) => {
                 Ok(Response::text(200, "ok\n", "text/plain"))
             }

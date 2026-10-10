@@ -54,7 +54,13 @@ pub fn find(id: &str) -> Option<Tier> {
     TIERS.iter().copied().find(|t| t.id == id)
 }
 
-pub fn ladder() -> Value {
+/// `GET /v1/tiers`: the ladder, the methods (`cash` only where the server takes cash by post,
+/// CONTRACT cash v1), the retention add-ons, the legal texts.
+pub fn ladder(cash: bool) -> Value {
+    let mut methods = vec!["sepa", "bank_transfer", "prepaid", "voucher", "app_store", "card"];
+    if cash {
+        methods.push(crate::cash::METHOD);
+    }
     json!({
         "tiers": TIERS.iter().map(|t| json!({
             "id": t.id,
@@ -65,7 +71,7 @@ pub fn ladder() -> Value {
             "first_month_free": true,
             "prepay_months": [1, 3, 6, 12, 24],
         })).collect::<Vec<_>>(),
-        "methods": ["sepa", "bank_transfer", "prepaid", "voucher", "app_store", "card"],
+        "methods": methods,
         "retention_addons": [
             {"id": "90d", "days": 90, "cents_per_tb_month": 99},
             {"id": "1y", "days": 365, "cents_per_tb_month": 199}
