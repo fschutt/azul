@@ -555,6 +555,28 @@ too); `--kind` one kind. Never a drive: payer and drive are unlinkable (D37).
 - `actions`: what applies now - `accept` (an open reversal), `stop-mandate` (a mandate not stopped).
 - `notes`: the plan's rules for the operator, as sentences (the GUI shows them).
 
+### `payments cash show <code>`
+
+Cash by post (CONTRACT cash v1): a customer's activation code read and checked - its MAC (with the
+environment's cash key: the dev state's `token-cash-key`, else the secrets repo's
+`<env>/token-server.cash_key`), its checkout, the amount, the status. The code is read as typed
+(any case, spaces or dashes, `0` / `1` / `8` for `O` / `I` / `B`).
+
+```json
+{"contract":1,"command":"payments cash show","env":"dev","at":1759900000,
+ "code":"AZC1-AAAQ-EAYE-...","reads":true,"error":null,
+ "checkout_id":"ck_aaaqeayeaudaocajbifqydiob4","amount_cents":1188,"currency":"EUR","mac":"ok",
+ "checkout":{"id":"ck_aaaq...","status":"awaiting_cash","method":"cash","tier":"100GB","months":12,
+   "amount_cents":1188,"created_at":1759881600,"vat_country":"DE"},
+ "amount_matches":true,"status":"awaiting_cash","expires_at":"2026-12-07T00:00:00Z",
+ "can_activate":true,"problems":[]}
+```
+
+- `mac`: `ok`, `wrong` (a typo, or another server's code) or `unchecked` (no cash key here).
+- `status`: the checkout's now - `awaiting_cash`, `approved`, `rejected`, `expired` (past its 60
+  days, stored or not).
+- `can_activate`: no `problems`; `activate` and `reject` refuse otherwise (kind `refused`).
+
 ### `authority list [--all]`
 
 Authority requests (PLAN.md §18.10): the open ones (deadline first, then oldest first); `--all` the
@@ -825,6 +847,8 @@ Each answers with the action document; `details` and `result` per command:
 | `finance filed <kind> <period> [--reference ..] [--paid D] [--note ..]` | `{"kind","period","reference","paid_day","journal_seq_to","figures"}` | `{"id"}` |
 | `finance settings [--oss-since D] [--taxation ist\|soll] [--sell CC] [--block CC]` | `{"settings":{"oss_since":"2026-11-01","policy:GB":"block"}}` | `{"set"}` |
 | `payments stop-mandate <id>` | `{"id","checkout_id","mandate_ref","checkouts":n,"tokens_issued":n}` | `{"action","mandate_ref"}` |
+| `payments cash activate <code> --received <cents> [--accept-short]` | `{"checkout_id","amount_cents","received_cents","tier","months","token_url"}`; refused (`refused`) unless the code checks out and `received` is at least the price (or `--accept-short`, then a warning) | `{"status"}` (the checkout's after the signed `paid` event went to the token server's webhook: `approved`, else a warning) |
+| `payments cash reject <code> --reason ..` | `{"checkout_id","reason","status"}` (destructive; a waiting or expired cash checkout only) | `{"status":"rejected"}` |
 | `authority respond <id> --decision .. --provided .. [--notes ..]` | `{"id","authority","decision","provided","gag_order","deadline","overdue"}` | `{"responded_at"}` |
 | `secrets issuer-keys [--year YYYY]` | `{"year","tiers":[..],"new":[ids],"kept":[ids],"store":"secrets repo trial/token-server.issuer_keys" or "dev token server"}` | `{"new":[ids]}` |
 | `revoke <drive> [--member m]` | `{"drive","member","bucket","tier","status","members":[..]}` | `{"revoked":true}` |
