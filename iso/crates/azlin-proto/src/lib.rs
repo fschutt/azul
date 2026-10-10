@@ -26,6 +26,7 @@ pub mod retry;
 pub mod rowsig;
 pub mod rpc;
 pub mod s3req;
+pub mod schema;
 pub mod share;
 pub mod sigv4;
 pub mod stmts;
