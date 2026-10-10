@@ -196,8 +196,15 @@ pub fn tls_cert_msg(
     not_after: i64,
     version: i64,
 ) -> Vec<u8> {
-    let _ = (block_id, cert_pem, key_sealed, not_after, version);
-    Vec::new()
+    let chain = crate::hex(&crate::sha256(cert_pem.as_bytes()));
+    let key = crate::hex(&crate::sha256(key_sealed.as_bytes()));
+    Msg::new("tls_certs")
+        .int(block_id)
+        .int(version)
+        .text(&chain)
+        .text(&key)
+        .int(not_after)
+        .bytes()
 }
 
 /// A block's certificate row signed at `version` (`max(now, the stored version + 1)`, as for
