@@ -1,5 +1,9 @@
-//! Where `node.toml` comes from (§4.8): QEMU's fw_cfg, the ESP labelled `AZLINESP`, or the Hetzner Cloud
-//! metadata service after DHCP.
+//! Finds `node.toml`, the node's configuration. init tries three places in order: QEMU's fw_cfg
+//! (the local dev VMs), the boot partition (ESP) labelled `AZLINESP`, and, once DHCP has given the
+//! node an address, the Hetzner Cloud metadata service.
+//!
+//! s3d may ask to change node.toml while the node runs. It cannot write the ESP itself, so it leaves
+//! requests in a directory and init applies them ([`answer_node_toml_changes`]).
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -12,14 +16,20 @@ pub const ESP_MOUNT: &str = "/boot/esp";
 pub const METADATA_URL: &str = "169.254.169.254:80";
 pub const METADATA_PATH: &str = "/hetzner/v1/userdata";
 
+/// Where node.toml came from. [`answer_node_toml_changes`] uses it to decide whether a change can
+/// be stored at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
+    /// QEMU's fw_cfg, set on the host. The node cannot change it.
     FwCfg,
+    /// `azlin/node.toml` on the ESP. The only source init can write changes back to.
     Esp,
+    /// The Hetzner Cloud metadata service. The node cannot change it.
     Metadata,
 }
 
-/// The sources that need no network, in order.
+/// node.toml from fw_cfg or, failing that, the ESP. Neither needs the network. The ESP is mounted
+/// read-only at [`ESP_MOUNT`] if it is not mounted yet.
 pub fn local() -> Option<(Source, String)> {
     if let Ok(s) = crate::util::safe_fs::read_regular_string(std::path::Path::new(FW_CFG), 1 << 20)
     {
@@ -29,7 +39,7 @@ pub fn local() -> Option<(Source, String)> {
     }
     let esps = disks::find_fat_labels("AZLINESP");
     if esps.len() > 1 {
-        // which one the firmware booted cannot be told here: the first, and a warning (I16)
+        // We cannot tell which one the firmware booted from, so we take the first and warn.
         crate::initwarn!(
             "several AZLINESP volumes ({}): node.toml and upgrades use {}",
             esps.join(", "),
@@ -37,7 +47,7 @@ pub fn local() -> Option<(Source, String)> {
         );
     }
     let dev = esps.first()?;
-    // a run before this one (I1) mounted it already (I18)
+    // After a panic init runs again in the same boot, and the earlier run may have mounted it.
     if !disks::mounted_as(ESP_MOUNT, Some("vfat")) {
         if let Err(e) = std::fs::create_dir_all(ESP_MOUNT) {
             crate::initwarn!("{ESP_MOUNT}: {e}");
@@ -75,10 +85,13 @@ pub fn local() -> Option<(Source, String)> {
     }
 }
 
-/// s3d's node.toml changes (`/run/azlin/config/`, §4.8 "node.toml changes at runtime"): every ESP's
-/// `azlin/node.toml` and `/run/azlin/node.toml` rewritten, or every request refused when node.toml did
-/// not come from an ESP. The mounted ESP is read-write only for the moment; the other disks' ESPs are
-/// mounted on the side and unmounted again.
+/// Applies the node.toml changes s3d asked for. s3d leaves each request as a JSON file in
+/// `/run/azlin/config/`. init writes the change into `azlin/node.toml` on every ESP, so all disks
+/// boot with the same file, and into `/run/azlin/node.toml`, which s3d reads. When node.toml did not
+/// come from an ESP there is nowhere to keep a change, so every request is refused.
+///
+/// The booted ESP is read-write only while this runs. The ESPs of the other disks are mounted on
+/// the side and unmounted again.
 pub fn answer_node_toml_changes(source: Option<Source>) {
     let dir = std::path::Path::new(crate::s3d::admin::CONFIG_DIR);
     let pending = std::fs::read_dir(dir)
@@ -139,7 +152,8 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
     targets.push(std::path::PathBuf::from(super::NODE_TOML));
     let n = crate::s3d::admin::answer_requests(dir, &targets, None);
     let uid = super::supervisor::S3D_UID;
-    // /run/azlin is root's (I4): node.toml there is the file answer_requests just wrote
+    // answer_requests wrote a new root-owned /run/azlin/node.toml. s3d must be able to read it,
+    // but not change it.
     if let Err(e) = super::sys::chown(super::NODE_TOML, uid, uid).and_then(|()| {
         std::fs::set_permissions(
             super::NODE_TOML,
@@ -164,10 +178,10 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
     );
 }
 
-/// Removes every entry of s3d's `dir` that is not a regular file (a symlink, a FIFO, a device, a
-/// directory) before init reads or answers anything there (I4). s3d could still swap an entry
-/// after this sweep: `answer_requests` itself must read and write through `util::safe_fs` (the
-/// review's O1).
+/// Removes every entry in `dir` that is not a regular file (a symlink, a FIFO, a device, a
+/// directory). s3d owns `dir`, and init runs as root: a symlink planted there could make init read
+/// or write some other file. s3d could still swap an entry after this sweep, so `answer_requests`
+/// also reads and writes only through `util::safe_fs`.
 fn sweep_non_regular(dir: &std::path::Path) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
@@ -192,7 +206,8 @@ fn sweep_non_regular(dir: &std::path::Path) {
     }
 }
 
-/// Hetzner Cloud: `user_data` from the metadata service (plain HTTP, link-local).
+/// node.toml from the Hetzner Cloud metadata service: the server's `user_data`, over plain HTTP on
+/// the link-local address. Needs the network.
 pub fn metadata() -> Option<(Source, String)> {
     let addr: std::net::SocketAddr = METADATA_URL.parse().ok()?;
     fetch_metadata(addr, Duration::from_secs(20)).map(|body| (Source::Metadata, body))
@@ -201,8 +216,9 @@ pub fn metadata() -> Option<(Source, String)> {
 /// The largest user_data init takes (a node.toml is a few KiB).
 const METADATA_CAP: usize = 1 << 20;
 
-/// `GET <METADATA_PATH>` from `addr`: the body of a 200 answer that is not blank, read within
-/// `total` and at most [`METADATA_CAP`] (REVIEW-INIT I15).
+/// Fetches [`METADATA_PATH`] from `addr` and returns the body of a 200 answer, if it is not blank.
+/// The whole read must finish within `total` and stay under [`METADATA_CAP`], so a slow or flooding
+/// server cannot hold up the boot.
 pub fn fetch_metadata(addr: std::net::SocketAddr, total: Duration) -> Option<String> {
     let deadline = std::time::Instant::now() + total;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5).min(total)).ok()?;
@@ -284,10 +300,9 @@ cluster = 7000
 admin = 9100
 "#;
 
-    /// node.toml as it comes from the ESP, fw_cfg or the metadata service, mangled the ways a
-    /// half-written file, a hand edit or a hostile metadata service mangle it: neither the strict
-    /// parse (s3d's) nor logship's lenient reading panics, and where the strict one succeeds the
-    /// lenient one agrees with it.
+    /// Mangles node.toml the way a half-written file, a hand edit or a hostile metadata service
+    /// might. Neither the strict parser (used by s3d) nor logship's lenient reader may panic, and
+    /// where the strict one succeeds, the lenient one must agree with it.
     #[test]
     fn node_toml_and_its_lenient_reading_never_panic_on_mangled_files() {
         assert!(NodeToml::parse(NODE_TOML).is_ok(), "the base file parses");
