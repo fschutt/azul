@@ -290,3 +290,44 @@ fn a_signed_block_row_gives_its_endpoint() {
         "{out}"
     );
 }
+
+/// The `(kind, message)` of every event of node 0 the server wrote.
+fn server_events(sent: &std::sync::Mutex<Vec<J>>) -> Vec<(String, String)> {
+    let sent = sent.lock().unwrap();
+    sent.iter()
+        .filter(|s| {
+            let sql = s["sql"].as_str().unwrap_or("");
+            sql.starts_with("insert into node_events") && sql.contains("'error'")
+        })
+        .map(|s| {
+            let arg = |i: usize| s["args"][i]["value"].as_str().unwrap_or("").to_string();
+            (arg(1), arg(2))
+        })
+        .collect()
+}
+
+#[test]
+fn a_tick_records_what_failed_where_the_watcher_sees_it_and_names_no_checkout() {
+    // generations exist and block 1's row is unsigned: the upkeep seals nothing for it
+    let key = BoxKey::generate();
+    let blocks = vec![block_row(1, &key.public_b64(), None)];
+    let (svc, _, sent) = scripted_sent(vec![generations(), ("from blocks", blocks)]);
+    let checkout = "ck_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    svc.state
+        .lock()
+        .unwrap()
+        .pending_approvals
+        .insert(checkout.into(), T - 1);
+    ready(svc.tick(T));
+    let events = server_events(&sent);
+    let kinds: Vec<&str> = events.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(kinds.contains(&"token_upkeep"), "{events:#?}");
+    assert!(
+        kinds.contains(&"token_tick"),
+        "the failed approval: {events:#?}"
+    );
+    assert!(
+        events.iter().all(|(_, m)| !m.contains(checkout)),
+        "no checkout id next to an exact time (D37): {events:#?}"
+    );
+}
