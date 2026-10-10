@@ -232,7 +232,7 @@ async fn fetch(node: &Node, url: &str, cap: usize) -> Result<Vec<u8>, String> {
 
 /// GET `url`, at most `cap` bytes ([`SUMS_MAX`], [`KERNEL_MAX`]).
 async fn get_capped(http: &reqwest::Client, url: &str, cap: usize) -> Result<Vec<u8>, String> {
-    let mut r = http
+    let r = http
         .get(url)
         .send()
         .await
@@ -240,18 +240,10 @@ async fn get_capped(http: &reqwest::Client, url: &str, cap: usize) -> Result<Vec
     if !r.status().is_success() {
         return Err(format!("{url}: {}", r.status()));
     }
-    let too_big = || format!("{url}: larger than {cap} bytes");
-    if r.content_length().is_some_and(|n| n > cap as u64) {
-        return Err(too_big());
-    }
-    let mut out = Vec::new();
-    while let Some(chunk) = r.chunk().await.map_err(|e| format!("{url}: {e}"))? {
-        if out.len().saturating_add(chunk.len()) > cap {
-            return Err(too_big());
-        }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
+    crate::util::http::read_capped(r, cap)
+        .await
+        .map(|b| b.to_vec())
+        .map_err(|e| format!("{url}: {e}"))
 }
 
 /// Fetches and verifies the release; downloads this target's kernel when running from the image.

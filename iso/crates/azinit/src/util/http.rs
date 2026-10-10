@@ -91,10 +91,33 @@ impl HttpPost for Reqwest {
             }
             let resp = req.send().await.map_err(|e| e.to_string())?;
             let status = resp.status().as_u16();
-            let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+            let bytes = read_capped(resp, HRANA_BODY_MAX).await?;
             Ok((status, bytes.to_vec()))
         })
     }
+}
+
+/// The largest answer of Turso a node or azctl reads (RCLUSTER17 RC14's twin: a control-plane
+/// answer is bounded too); the control poll's batch is far below it.
+pub const HRANA_BODY_MAX: usize = 64 * 1024 * 1024;
+/// The largest S3 answer `send_signed` reads (a cold bundle is 32 MiB, a remote chunk 4 MiB).
+pub const S3_BODY_MAX: usize = 128 * 1024 * 1024;
+
+/// Reads an answer up to `cap` bytes; past it an error (the `Content-Length` checked first).
+pub async fn read_capped(mut resp: reqwest::Response, cap: usize) -> Result<bytes::Bytes, String> {
+    if let Some(n) = resp.content_length() {
+        if n > cap as u64 {
+            return Err(format!("an answer of {n} bytes, over {cap}"));
+        }
+    }
+    let mut buf = bytes::BytesMut::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if buf.len().saturating_add(chunk.len()) > cap {
+            return Err(format!("an answer over {cap} bytes"));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf.freeze())
 }
 
 pub type ControlClient = Client<Reqwest>;
@@ -136,7 +159,7 @@ pub async fn send_signed(
         .iter()
         .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
-    let body = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+    let body = read_capped(resp, S3_BODY_MAX).await?.to_vec();
     Ok((status, headers, body))
 }
 

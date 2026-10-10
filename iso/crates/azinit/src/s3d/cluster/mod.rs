@@ -80,22 +80,8 @@ where
     }
 }
 
-/// Reads a peer's answer up to `cap` bytes (RC14).
-pub async fn read_capped(mut resp: reqwest::Response, cap: usize) -> Result<Bytes, String> {
-    if let Some(n) = resp.content_length() {
-        if n > cap as u64 {
-            return Err(format!("an answer of {n} bytes, over {cap}"));
-        }
-    }
-    let mut buf = bytes::BytesMut::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
-        if buf.len().saturating_add(chunk.len()) > cap {
-            return Err(format!("an answer over {cap} bytes"));
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf.freeze())
-}
+/// Reads a peer's answer up to `cap` bytes (RC14): the one implementation in util/http.rs.
+pub use crate::util::http::read_capped;
 
 fn reply(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
     let mut r = Response::new(Full::new(body));
