@@ -288,3 +288,15 @@ fn a_cash_checkout_past_its_60_days_is_not_activated() {
     let approved = seen.iter().any(|s| s.contains("status = 'approved'"));
     assert!(!approved, "{seen:#?}");
 }
+
+#[test]
+fn the_activation_code_matches_the_contract_s_test_vector() {
+    // computed apart from this code (Python: base64.b32encode, hmac, hashlib) for the app side
+    // and the mock to check against: the id bytes 00 01 .. 0f, EUR 11.88, key "cash-key-for-tests"
+    let id = "ck_aaaqeayeaudaocajbifqydiob4";
+    let want = "AZC1-AAAQ-EAYE-AUDA-OCAJ-BIFQ-YDIO-B4AA-ABFE-IVKV-F3QG-5NDF-5KZK-SMTY-I";
+    assert_eq!(activation_code(KEY, id, 1188, "EUR").as_deref(), Some(want));
+    let a = parse_code(want).expect("reads");
+    assert_eq!((a.checkout_id.as_str(), a.amount_cents), (id, 1188));
+    assert!(a.mac_ok(KEY));
+}
