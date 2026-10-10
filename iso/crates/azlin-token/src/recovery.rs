@@ -1,0 +1,342 @@
+//! A drive's recovery keys (§18.7, D51): Ed25519 keys whose private halves only the owner can
+//! derive (the emergency kit's code, a passkey's PRF output). Any one of them locks the drive down
+//! with the 48 h notice (D42). The server keeps the public halves only, each MAC'd by a token
+//! master (AZLINSEC17 F25): a key a database writer planted locks nothing down.
+//!
+//! A key from before several keys lives in `drives.recovery_pubkey` (its MAC `recovery_mac`) and
+//! is listed as [`LEGACY_KEY_ID`]; every key registered since is a `recovery_keys` row.
+
+use azlin_proto::hrana::{HranaError, HttpPost, Row, Stmt, Value};
+use azlin_proto::master::MasterKey;
+use azlin_proto::{args, keys, rowsig};
+use serde_json::{json, Value as J};
+
+use crate::drives::{self, Drive};
+use crate::{db_err, ApiResult, Request, Response, Service};
+
+/// The id a key from before several keys (`drives.recovery_pubkey`) is listed under.
+pub const LEGACY_KEY_ID: &str = "rk_legacy";
+/// The label of a key from before, and of one `POST /v1/drives/{id}/recovery` gets without one.
+pub const KIT_LABEL: &str = "recovery code";
+/// A drive's recovery keys at most (the kit, passkeys, an organisation's).
+pub const MAX_KEYS: usize = 10;
+/// A label's longest, in characters.
+pub const LABEL_MAX_CHARS: usize = 64;
+
+/// The table (also in schema/control.sql; made here for a database `schema apply` has not
+/// reached).
+const KEYS_TABLE: &str = "create table if not exists recovery_keys(id text primary key, \
+    drive text not null, pubkey text not null, label text not null default '', \
+    created_at integer not null, mac text)";
+
+/// One recovery key of a drive.
+#[derive(Debug, Clone)]
+pub struct RecoveryKey {
+    pub id: String,
+    pub drive: String,
+    /// Ed25519, standard base64 with padding.
+    pub pubkey: String,
+    pub label: String,
+    /// A day start (D37); none for a key from before.
+    pub created_at: Option<i64>,
+    pub mac: Option<String>,
+}
+
+impl RecoveryKey {
+    /// What its MAC covers: [`rowsig::recovery_msg`] for a key from before, else
+    /// [`rowsig::recovery_key_msg`].
+    fn msg(&self) -> Vec<u8> {
+        if self.id == LEGACY_KEY_ID {
+            rowsig::recovery_msg(&self.drive, Some(self.pubkey.as_str()))
+        } else {
+            rowsig::recovery_key_msg(&self.id, &self.drive, &self.pubkey, &self.label)
+        }
+    }
+
+    /// Whether a master this server holds MAC'd it.
+    fn verified(&self, held: &[MasterKey]) -> bool {
+        rowsig::mac_ok(held, &self.msg(), self.mac.as_deref())
+    }
+
+    /// As the owner sees it (never the MAC).
+    fn json(&self, held: &[MasterKey]) -> J {
+        json!({
+            "key_id": self.id,
+            "label": self.label,
+            "recovery_pubkey": self.pubkey,
+            "created_at": self.created_at.map(azlin_proto::time::rfc3339),
+            "verified": self.verified(held),
+        })
+    }
+}
+
+fn row_key(r: &Row<'_>) -> RecoveryKey {
+    RecoveryKey {
+        id: r.str("id"),
+        drive: r.str("drive"),
+        pubkey: r.str("pubkey"),
+        label: r.str("label"),
+        created_at: r.opt_i64("created_at"),
+        mac: r.opt_str("mac"),
+    }
+}
+
+/// The `recovery_keys` rows `sql` selects; none before the table exists.
+async fn table_keys<H: HttpPost>(
+    svc: &Service<H>,
+    sql: &str,
+    args: Vec<Value>,
+) -> Result<Vec<RecoveryKey>, Response> {
+    match svc.db.query(sql, args).await {
+        Ok(rows) => Ok(rows.iter().map(|r| row_key(&r)).collect()),
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),
+        Err(e) => Err(db_err(e)),
+    }
+}
+
+/// Every recovery key of `drive`: the one from before first (if any), then the others by id.
+pub async fn keys_of<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+) -> Result<Vec<RecoveryKey>, Response> {
+    let mut out = Vec::new();
+    if let Some(pk) = &drive.recovery_pubkey {
+        out.push(RecoveryKey {
+            id: LEGACY_KEY_ID.to_string(),
+            drive: drive.id.clone(),
+            pubkey: pk.clone(),
+            label: KIT_LABEL.to_string(),
+            created_at: None,
+            mac: drive.recovery_mac.clone(),
+        });
+    }
+    let sql = "select * from recovery_keys where drive = ? order by id";
+    out.extend(table_keys(svc, sql, args![drive.id.as_str()]).await?);
+    Ok(out)
+}
+
+/// The key of a request body: `recovery_pubkey`, an Ed25519 public key in base64, as standard
+/// base64 with padding (the form the lookup compares).
+pub(crate) fn pubkey_of(body: &J) -> Result<String, Response> {
+    let pk = body
+        .get("recovery_pubkey")
+        .and_then(|p| p.as_str())
+        .ok_or_else(|| {
+            Response::error(
+                400,
+                "bad_request",
+                "recovery_pubkey (Ed25519, base64) required",
+            )
+        })?;
+    let vk = keys::ed::verifying_key_from_b64(pk)
+        .map_err(|_| Response::error(400, "bad_request", "not an Ed25519 public key"))?;
+    Ok(azlin_proto::b64(vk.as_bytes()))
+}
+
+/// The label of a request body: up to [`LABEL_MAX_CHARS`] characters without control characters,
+/// trimmed; `default` when there is none.
+pub(crate) fn label_of(body: &J, default: &str) -> Result<String, Response> {
+    let label = body
+        .get("label")
+        .and_then(|l| l.as_str())
+        .unwrap_or("")
+        .trim();
+    if label.chars().count() > LABEL_MAX_CHARS || label.chars().any(char::is_control) {
+        let why = "label: up to 64 characters, no control characters";
+        return Err(Response::error(400, "bad_request", why));
+    }
+    Ok(if label.is_empty() { default } else { label }.to_string())
+}
+
+/// A new key of `drive`, its id random (`rk_...`), dated by the day (D37).
+fn new_key(drive: &str, pubkey: String, label: String, now: i64) -> RecoveryKey {
+    RecoveryKey {
+        id: azlin_proto::random_id("rk_"),
+        drive: drive.to_string(),
+        pubkey,
+        label,
+        created_at: Some(azlin_proto::time::day_start(now)),
+        mac: None,
+    }
+}
+
+/// The insert of `k`, MAC'd by `master`.
+fn insert(master: &MasterKey, k: &RecoveryKey) -> Stmt {
+    let mac = rowsig::row_mac(master, &k.msg());
+    Stmt::new(
+        "insert into recovery_keys(id, drive, pubkey, label, created_at, mac) values(?,?,?,?,?,?)",
+        args![
+            k.id.as_str(),
+            k.drive.as_str(),
+            k.pubkey.as_str(),
+            k.label.as_str(),
+            k.created_at,
+            mac
+        ],
+    )
+}
+
+/// The statements that give a new drive `drive` its first recovery key (the dev signup's
+/// `recovery_pubkey`, already [`pubkey_of`]'s form), MAC'd by `master`.
+pub(crate) fn first_key(master: &MasterKey, drive: &str, pubkey: String, now: i64) -> [Stmt; 2] {
+    let key = new_key(drive, pubkey, KIT_LABEL.to_string(), now);
+    [Stmt::new(KEYS_TABLE, vec![]), insert(master, &key)]
+}
+
+/// The drive and the member of a call that changes or lists the keys: the strict token check for
+/// a change (`grant`), the read check for the list; never the pending family (D42).
+async fn owner_call<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+    grant: bool,
+) -> Result<Drive, Response> {
+    let drive = drives::load_drive(svc, id).await?;
+    let (_, member) = if grant {
+        drives::authenticate(svc, id, req, now).await?
+    } else {
+        drives::authenticate_read(svc, id, req, now).await?
+    };
+    drives::not_pending(&drive, &member)?;
+    Ok(drive)
+}
+
+/// `GET /v1/drives/{id}/recovery_keys` (a read): `{"keys": [{"key_id", "label",
+/// "recovery_pubkey", "created_at", "verified"}]}`.
+pub async fn list<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
+    let drive = owner_call(svc, id, req, now, false).await?;
+    let held = svc.config().masters();
+    let keys = keys_of(svc, &drive).await?;
+    let listed: Vec<J> = keys.iter().map(|k| k.json(&held)).collect();
+    Ok(Response::json(200, json!({ "keys": listed })))
+}
+
+/// `POST /v1/drives/{id}/recovery_keys {"recovery_pubkey", "label"}` (a grant): one more key, up
+/// to [`MAX_KEYS`]; 201 with the key as [`list`] shows it.
+pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
+    let drive = owner_call(svc, id, req, now, true).await?;
+    let body = req.json();
+    let pubkey = pubkey_of(&body)?;
+    let label = label_of(&body, "")?;
+    let have = keys_of(svc, &drive).await?;
+    if have.iter().any(|k| k.pubkey == pubkey) {
+        let why = "this key is a recovery key of the drive already";
+        return Err(Response::error(409, "recovery_key_exists", why));
+    }
+    if have.len() >= MAX_KEYS {
+        let why = "a drive has at most 10 recovery keys; remove one first";
+        return Err(Response::error(409, "too_many_recovery_keys", why));
+    }
+    let master = svc.current_master().await?;
+    let mut key = new_key(id, pubkey, label, now);
+    let stmts = [Stmt::new(KEYS_TABLE, vec![]), insert(&master, &key)];
+    svc.db.execute_many(&stmts).await.map_err(db_err)?;
+    key.mac = Some(rowsig::row_mac(&master, &key.msg()));
+    Ok(Response::json(201, key.json(&svc.config().masters())))
+}
+
+/// `DELETE /v1/drives/{id}/recovery_keys/{key_id}` (a grant): never the drive's last key (409
+/// `last_recovery_key`), so it keeps a way to lock it down without a device. The delete itself is
+/// conditional on another key being left: two removals at once cannot take both.
+pub async fn remove<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    key_id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let drive = owner_call(svc, id, req, now, true).await?;
+    let have = keys_of(svc, &drive).await?;
+    let unknown = || Response::error(404, "no_such_key", "unknown recovery key");
+    let last = || {
+        let why = "the drive's last recovery key stays; add another first";
+        Response::error(409, "last_recovery_key", why)
+    };
+    if !have.iter().any(|k| k.id == key_id) {
+        return Err(unknown());
+    }
+    if have.len() <= 1 {
+        return Err(last());
+    }
+    let removed = if key_id == LEGACY_KEY_ID {
+        let sql = "update drives set recovery_pubkey = null, recovery_mac = null where id = ? and recovery_pubkey is not null and exists(select 1 from recovery_keys k where k.drive = ?)";
+        svc.db.execute(sql, args![id, id]).await
+    } else {
+        let sql = "delete from recovery_keys where id = ? and drive = ? and ((select count(*) from recovery_keys k where k.drive = ?) > 1 or exists(select 1 from drives where id = ? and recovery_pubkey is not null))";
+        svc.db.execute(sql, args![key_id, id, id, id]).await
+    };
+    if removed.map_err(db_err)? == 0 {
+        // changed meanwhile: whichever answer holds now
+        let drive = drives::load_drive(svc, id).await?;
+        let have = keys_of(svc, &drive).await?;
+        return Err(if have.iter().any(|k| k.id == key_id) {
+            last()
+        } else {
+            unknown()
+        });
+    }
+    Ok(Response::json(200, json!({ "removed": key_id })))
+}
+
+/// `POST /v1/drives/{id}/recovery {"recovery_pubkey", "label"?}` (a grant, the route from before
+/// several keys): the drive's only recovery key from now on - a new recovery code replaces the
+/// old one, which stops working (§18.7 step 3). 200 `{"ok": true, "key_id", "label"}`.
+pub async fn set_only<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let drive = owner_call(svc, id, req, now, true).await?;
+    let body = req.json();
+    let pubkey = pubkey_of(&body)?;
+    let label = label_of(&body, KIT_LABEL)?;
+    let master = svc.current_master().await?;
+    let key = new_key(&drive.id, pubkey, label, now);
+    let only = "update drives set recovery_pubkey = null, recovery_mac = null where id = ?";
+    let stmts = [
+        Stmt::new(KEYS_TABLE, vec![]),
+        Stmt::new(
+            "delete from recovery_keys where drive = ?",
+            args![drive.id.as_str()],
+        ),
+        insert(&master, &key),
+        Stmt::new(only, args![drive.id.as_str()]),
+    ];
+    svc.db.transaction(&stmts).await.map_err(db_err)?;
+    Ok(Response::json(
+        200,
+        json!({"ok": true, "key_id": key.id, "label": key.label}),
+    ))
+}
+
+/// The key a recovery-key lockdown request (`{"nonce", "signature", "key_id"?}`, the signature
+/// over `lockdown:<drive>:<nonce>`) is signed by: any of the drive's keys, the one `key_id` names
+/// when given. 400 `no_recovery_key` without any, 401 when none of them signed it; only a key a
+/// token master MAC'd for this drive counts (AZLINSEC17 F25: 401 a wrong MAC, 503 none yet).
+pub async fn lockdown_signer<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+    body: &J,
+) -> Result<RecoveryKey, Response> {
+    let keys = keys_of(svc, drive).await?;
+    if keys.is_empty() {
+        let why = "no recovery key registered";
+        return Err(Response::error(400, "no_recovery_key", why));
+    }
+    let nonce = body.get("nonce").and_then(|n| n.as_str()).unwrap_or("");
+    let sig = body.get("signature").and_then(|n| n.as_str()).unwrap_or("");
+    let wanted = body.get("key_id").and_then(|k| k.as_str());
+    let msg = format!("lockdown:{}:{nonce}", drive.id);
+    let signed = |k: &RecoveryKey| keys::ed::verify_b64(&k.pubkey, msg.as_bytes(), sig).is_ok();
+    let signer = keys
+        .into_iter()
+        .filter(|k| wanted.is_none_or(|w| w == k.id))
+        .find(signed)
+        .ok_or_else(|| Response::error(401, "unauthorized", "bad recovery signature"))?;
+    if !signer.verified(&svc.config().masters()) {
+        return Err(drives::unverified("recovery key", signer.mac.is_none()));
+    }
+    Ok(signer)
+}

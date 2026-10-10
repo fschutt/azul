@@ -15,6 +15,7 @@ pub mod blind;
 pub mod drives;
 pub mod payments;
 pub mod pool;
+pub mod recovery;
 pub mod tax;
 pub mod tiers;
 pub mod upkeep;
@@ -516,7 +517,16 @@ impl<H: HttpPost> Service<H> {
             }
             ("POST", ["v1", "drives", id, "redeem"]) => blind::redeem(self, id, &req, now).await,
             ("POST", ["v1", "drives", id, "recovery"]) => {
-                drives::set_recovery(self, id, &req, now).await
+                recovery::set_only(self, id, &req, now).await
+            }
+            ("GET", ["v1", "drives", id, "recovery_keys"]) => {
+                recovery::list(self, id, &req, now).await
+            }
+            ("POST", ["v1", "drives", id, "recovery_keys"]) => {
+                recovery::add(self, id, &req, now).await
+            }
+            ("DELETE", ["v1", "drives", id, "recovery_keys", key]) => {
+                recovery::remove(self, id, key, &req, now).await
             }
             ("POST", ["v1", "drives", id, "diagnostics"]) => {
                 drives::diagnostics(self, id, &req, now).await

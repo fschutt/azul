@@ -878,8 +878,8 @@ pub async fn resign_all<H: HttpPost>(
 
 // ---- the token server's own rows (REVIEW-2026-10.md F25) ----------------------------------------
 //
-// The token server trusts `drive_tokens` (which token opens which drive) and
-// `drives.recovery_pubkey` (which key may lock a drive down). Nodes never read them, so they carry
+// The token server trusts `drive_tokens` (which token opens which drive), `drives.recovery_pubkey`
+// and `recovery_keys` (which keys may lock a drive down, D51). Nodes never read them, so they carry
 // an HMAC under a key derived from the token master instead of a signature: `mac = "g<N>:<hex>"`.
 // Only the masters' holders (the token server, `azctl`) compute it; a row a Turso writer added or
 // changed does not verify, and the token server refuses it.
@@ -1129,6 +1129,26 @@ pub async fn remac_token_rows<H: HttpPost>(
             let sql = "update drives set recovery_mac = ? where id = ? and recovery_mac is null and recovery_pubkey = ?";
             stmts.push(Stmt::new(sql, args![mac, id, key]));
             out.adopted += 1;
+        } else {
+            out.left += 1;
+        }
+    }
+    // the drives' further recovery keys (D51): born with a MAC, so none is adopted; a database
+    // before the table has none
+    let sql = "select id, drive, pubkey, label, mac from recovery_keys";
+    let keys = match db.query(sql, vec![]).await {
+        Ok(rows) => rows,
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Default::default(),
+        Err(e) => return Err(e),
+    };
+    for r in keys.iter() {
+        let (id, drive) = (r.str("id"), r.str("drive"));
+        let msg = recovery_key_msg(&id, &drive, &r.str("pubkey"), &r.str("label"));
+        let old = r.opt_str("mac");
+        if mac_ok(held, &msg, old.as_deref()) {
+            let sql = "update recovery_keys set mac = ? where id = ? and mac = ?";
+            stmts.push(Stmt::new(sql, args![row_mac(master, &msg), id, old]));
+            out.recovery_keys += 1;
         } else {
             out.left += 1;
         }

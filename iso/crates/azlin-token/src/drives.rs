@@ -12,7 +12,7 @@ use azlin_proto::rowsig::FamilyRow;
 use azlin_proto::{args, keys, rowsig};
 use serde_json::{json, Value as J};
 
-use crate::{db_err, tiers, token_hash, ApiResult, Request, Response, Service};
+use crate::{db_err, recovery, tiers, token_hash, ApiResult, Request, Response, Service};
 
 pub const FAMILY_IDLE_SECS: i64 = 90 * 86_400;
 pub const LOCKDOWN_PENDING_SECS: i64 = 48 * 3600;
@@ -383,7 +383,7 @@ pub async fn rotate<H: HttpPost>(
 /// A token family or recovery key whose MAC does not verify (AZLINSEC17 F25). With a MAC: a
 /// Turso writer's, refused. Without one: a writer's too, or a row from before the MACs that
 /// `azctl` has not adopted yet (the first rollout after the upgrade does); the client tries again.
-fn unverified(what: &str, missing: bool) -> Response {
+pub(crate) fn unverified(what: &str, missing: bool) -> Response {
     if missing {
         let message = format!("this {what} is not verified yet; try again later");
         return Response::error(503, "not_verified", message);
@@ -621,9 +621,6 @@ pub async fn create_drive<H: HttpPost>(
     let day = azlin_proto::time::day_start(now);
     let period_until = day + 86_400 + (1 + months_paid) * 30 * 86_400;
     let master = svc.current_master().await?;
-    let recovery_mac = recovery_pubkey
-        .as_deref()
-        .map(|k| rowsig::row_mac(&master, &rowsig::recovery_msg(&id, Some(k))));
     let row = Bucket {
         name: bucket.clone(),
         block_id,
@@ -635,16 +632,18 @@ pub async fn create_drive<H: HttpPost>(
         retention_days: 14,
         lockdown_until: None,
     };
-    svc.db
-        .execute_many(&[
-            rowsig::bucket_insert(&master, &row),
-            Stmt::new(
-                "insert into drives(id, bucket, block_id, tier, quota_bytes, status, recovery_pubkey, recovery_mac, period_until, created_at) values(?,?,?,?,?,'active',?,?,?,?)",
-                args![id.clone(), bucket.clone(), block_id, tier.id, tier.quota_bytes, recovery_pubkey.clone(), recovery_mac.clone(), period_until, day],
-            ),
-        ])
-        .await
-        .map_err(db_err)?;
+    let mut stmts = vec![
+        rowsig::bucket_insert(&master, &row),
+        Stmt::new(
+            "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values(?,?,?,?,?,'active',?,?)",
+            args![id.clone(), bucket.clone(), block_id, tier.id, tier.quota_bytes, period_until, day],
+        ),
+    ];
+    // its first recovery key, MAC'd (D51, AZLINSEC17 F25)
+    if let Some(pk) = recovery_pubkey {
+        stmts.extend(recovery::first_key(&master, &id, pk, now));
+    }
+    svc.db.execute_many(&stmts).await.map_err(db_err)?;
     let drive = Drive {
         id: id.clone(),
         bucket,
@@ -652,8 +651,8 @@ pub async fn create_drive<H: HttpPost>(
         tier: tier.id.into(),
         quota_bytes: tier.quota_bytes,
         status: "active".into(),
-        recovery_pubkey,
-        recovery_mac,
+        recovery_pubkey: None,
+        recovery_mac: None,
         period_until: Some(period_until),
         lockdown_pending_until: None,
     };
@@ -680,10 +679,10 @@ pub async fn create_dev<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) 
         .get("canary")
         .and_then(|c| c.as_bool())
         .unwrap_or(false);
-    let recovery = body
-        .get("recovery_pubkey")
-        .and_then(|c| c.as_str())
-        .map(String::from);
+    let recovery = match body.get("recovery_pubkey") {
+        Some(_) => Some(recovery::pubkey_of(&body)?),
+        None => None,
+    };
     let (drive, token) = create_drive(svc, tier, canary, 0, recovery, now).await?;
     Ok(Response::json(
         201,
@@ -893,44 +892,9 @@ pub async fn revoke_key<H: HttpPost>(
     Ok(Response::json(200, json!({"revoked": key})))
 }
 
-pub async fn set_recovery<H: HttpPost>(
-    svc: &Service<H>,
-    id: &str,
-    req: &Request,
-    now: i64,
-) -> ApiResult {
-    let drive = load_drive(svc, id).await?;
-    let (_, member) = authenticate(svc, id, req, now).await?;
-    not_pending(&drive, &member)?;
-    let pk = req
-        .json()
-        .get("recovery_pubkey")
-        .and_then(|p| p.as_str())
-        .map(String::from)
-        .ok_or_else(|| {
-            Response::error(
-                400,
-                "bad_request",
-                "recovery_pubkey (Ed25519, base64) required",
-            )
-        })?;
-    keys::ed::verifying_key_from_b64(&pk)
-        .map_err(|_| Response::error(400, "bad_request", "not an Ed25519 public key"))?;
-    // MAC'd (AZLINSEC17 F25): a recovery key a Turso writer sets locks nothing down
-    let master = svc.current_master().await?;
-    let mac = rowsig::row_mac(&master, &rowsig::recovery_msg(id, Some(pk.as_str())));
-    svc.db
-        .execute(
-            "update drives set recovery_pubkey = ?, recovery_mac = ? where id = ?",
-            args![pk, mac, id],
-        )
-        .await
-        .map_err(db_err)?;
-    Ok(Response::json(200, json!({"ok": true})))
-}
-
-/// `POST /v1/drives/{id}/lockdown` (§18.7): by a trusted device's token (immediate) or by the recovery
-/// key (`{"nonce", "signature"}` over `lockdown:<drive>:<nonce>`; takes effect after 48 h unless cancelled).
+/// `POST /v1/drives/{id}/lockdown` (§18.7): by a trusted device's token (immediate) or by one of the
+/// drive's recovery keys (`{"nonce", "signature", "key_id"?}`, the signature over
+/// `lockdown:<drive>:<nonce>`; takes effect after 48 h unless cancelled, D42, D51).
 pub async fn lockdown<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
@@ -941,22 +905,12 @@ pub async fn lockdown<H: HttpPost>(
     let body = req.json();
     let by_recovery = body.get("signature").is_some();
     let member = if by_recovery {
-        let pk = drive
-            .recovery_pubkey
-            .clone()
-            .ok_or_else(|| Response::error(400, "no_recovery_key", "no recovery key registered"))?;
-        // only a key a token master MAC'd for this drive (AZLINSEC17 F25)
-        let msg = rowsig::recovery_msg(id, Some(pk.as_str()));
-        let mac = drive.recovery_mac.as_deref();
-        if !rowsig::mac_ok(&svc.config().masters(), &msg, mac) {
-            return Err(unverified("recovery key", mac.is_none()));
-        }
+        // signed by any of the drive's recovery keys, one a token master MAC'd for it (D51,
+        // AZLINSEC17 F25); the log names the key
+        let signer = recovery::lockdown_signer(svc, &drive, &body).await?;
         let nonce = body.get("nonce").and_then(|n| n.as_str()).unwrap_or("");
-        let sig = body.get("signature").and_then(|n| n.as_str()).unwrap_or("");
-        keys::ed::verify_b64(&pk, format!("lockdown:{id}:{nonce}").as_bytes(), sig)
-            .map_err(|_| Response::error(401, "unauthorized", "bad recovery signature"))?;
         recovery_nonce_once(svc, id, nonce).await?;
-        "recovery".to_string()
+        format!("recovery:{}", signer.id)
     } else {
         // the pending device's token locks nothing down: that would hand it the drive at once
         let (_, member) = authenticate(svc, id, req, now).await?;
