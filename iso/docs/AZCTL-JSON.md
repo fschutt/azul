@@ -640,6 +640,98 @@ Not a ctl command (`azctl token ...`), so `--json` goes AFTER `keys`. The docume
 private keys (the file does):
 `{"contract":1,"command":"token keys","env":null,"at":...,"file":"keys.json","year":2026,"keys":[{"id":"100GB/2026","new":true}]}`.
 
+### `finance ...` (Azlin's own VAT, iso/docs/TAX-PLAN.md §15)
+
+Read from the payment side's tax tables (`iso/schema/tax.sql`); never a drive (D37). Amounts are
+`*_cents` (EUR), rates `rate_permille` (25.5 % is 255), days `YYYY-MM-DD` strings (the journal keeps
+UTC days, TAX-PLAN.md §6). The settings file is `~/.config/azlin/finance.toml` (filing, `[datev]`,
+`[costs]`, `[project]`). Not legal or tax advice (TAX-PLAN.md §16).
+
+`finance summary [--year Y]`:
+
+```json
+{"contract":1,"command":"finance summary","env":"dev","at":1759900000,
+ "year":2026,"from":"2026-01-01","to":"2026-12-31","oss_since":"2026-01-01",
+ "months":[{"month":"2026-10","gross_cents":10978,"net_cents":9983,"vat_cents":995,"sales":5,"reversals":1}],
+ "countries":[{"country":"FR","scheme":"oss","gross_cents":5489,"net_cents":4574,"vat_cents":915,"sales":2,"reversals":0}],
+ "gross_cents":10978,"net_cents":9983,"vat_cents":995,"sales":5,"reversals":1,"review":1,"conflicts":2,
+ "thresholds":[{"name":"eu_10000","limit_cents":1000000,"previous_cents":0,"current_cents":4574,"share":0.0045,"exceeded":false},
+   {"name":"one_item_100000","limit_cents":10000000,"previous_cents":0,"current_cents":4574,"share":0.0005,"exceeded":false}],
+ "foreign":[{"country":"CH","policy":"sell","counted_cents":4990,"approx_limit_cents":10700000,"share":0.0005,"level":"ok"}],
+ "deadlines":[<deadline>],"journal_entries":6,"notes":["..."]}
+```
+
+- `scheme`: `domestic` (German VAT: German consumers, EU consumers under the threshold) | `oss` |
+  `non_eu` | `reverse_charge`.
+- `foreign[].level`: `ok` | `watch` (half of the threshold) | `act` (80 %) | `over`.
+- `<deadline>`: `{"filing":"ustva"|"oss"|"zm"|"annual_vat","period":"2026-10","due":"2026-11-10",
+  "due_at":1794268800,"days_left":31,"moved":false,"note":"...","amount_cents":76|null,"filed":false}`;
+  `moved`: the legal day fell on a weekend or holiday (never for the OSS); `amount_cents`: the
+  UStVA's Kz 83 without input VAT, the OSS return's total, null for the ZM and the year.
+
+`finance ustva <YYYY-MM|YYYY-Qn> [--input-vat EUR] [--special-prepayment EUR]`:
+
+```json
+{..., "period":"2026-10","figures":{"period":"2026-10","kz81_euros":4,"kz81_tax_cents":76,"other_rates":[],
+   "kz45_euros":95,"kz21_euros":0,"kz66_cents":5000,"kz39_cents":0,"kz83_cents":-4924,"booked_vat_cents":80,"entries":6},
+ "lines":[{"kz":"81","label":"Steuerpflichtige Umsätze zu 19 % ...","value":"4","cents":400},
+   {"kz":"81 tax","label":"Steuer darauf","value":"0.76","cents":76}, ...],
+ "due":"2026-11-10","moved":false,"filed":<filing>|null,"notes":["Mein ELSTER ..."]}
+```
+
+`lines[].kz`: `81`, `81 tax`, `45`, `21`, `66`, `39`, `83`; `value` as the form takes it (whole
+euros for the taxable amounts). `<filing>`: `{"id","return_kind","period","figures","journal_seq_to",
+"filed_day","reference","paid_day","note"}`.
+
+`finance oss <YYYY-Qn> [--csv FILE]`:
+
+```json
+{..., "quarter":"2026-Q4","return":{"quarter":"2026-Q4",
+   "lines":[{"country":"FR","rate_permille":200,"gross_cents":5489,"net_cents":4574,"vat_cents":915,"booked_vat_cents":915,"entries":2}],
+   "corrections":[{"country":"FR","period":"2026-Q3","delta_vat_cents":-832,"declared_before_cents":1664,"corrected_cents":832}],
+   "balances":[{"country":"FR","vat_cents":83}],"total_vat_cents":83,"nil":false},
+ "csv":"#v2.0\n1,FR\n...","csv_error":null,"csv_path":"/tmp/oss.csv","due":"2027-01-31","filed":null,"notes":[...]}
+```
+
+`csv` is null with `csv_error` when it can't be written (a correction without the figures filed
+for its quarter); `--csv` then exits 1.
+
+`finance datev --from D --to D --out FILE`: `{"from","to","file","entries","bytes","warnings":[..],
+"notes":[..]}` (one fiscal year per file, else `refused`).
+
+`finance journal [--from D] [--to D]`: `{"from","to","entries":[<entry>],"total":6,"verified":true,
+"chain_error":null|{"kind":"gap"|"bad_link"|"bad_hash",...},"error":null|"..."}`; a broken chain
+exits 1. `<entry>`: `{"seq","day","kind","checkout_id","country","scheme","rate_permille",
+"gross_cents","net_cents","vat_cents","month","quarter","corrects_period","evidence":"FR,FR,LT",
+"rule","conflict","service","provider_ref"}`; `rule`: `two_items` | `one_item` |
+`declared_fallback` | `single_item` | `no_evidence`.
+
+`finance evidence [--days 90]`: `{"days","from","sales","review":[<entry>],"conflicts":[<entry>],
+"blocked":[<entry>],"rules":{"two_items":3},"notes":[..]}`.
+
+`finance rates [--check]`: `{"day","table":[{"country","rate_permille","since","source"}],
+"changes_after":[{"country","day","from_permille","to_permille"}],"straddling":[{"seq",
+"checkout_id","country","paid_day","months","ends_day","change_day","from_permille","to_permille",
+"extra_vat_cents"}],"check":null|{"day","differences":[{"country","ours","tedb"}],"error","ok"}}`;
+`--check` asks the Commission's TEDB and exits 1 when it differs or can't be asked.
+
+`finance deadlines`: `{"today","deadlines":[<deadline>],"notes":[..]}`.
+
+`finance costs`: `{"items":[{"name","source":"hetzner-robot"|"hetzner-cloud"|"finance.toml",
+"monthly_cents","note"}],"monthly_cents","per_tb_month_cents","compliance_yearly_cents",
+"hetzner_error":null|"...","config_path"}`.
+
+`finance project [--months N] [--start N] [--new N] [--growth %] [--churn %] [--yearly %] [--fill %]
+[--vat %]`: `{"assumptions":{"months","start_subscribers","new_per_month","growth","churn",
+"yearly_share","vat_permille","fill","tiers":[{"id","month_cents","year_cents","quota_tb","share"}],
+"route_monthly","route_yearly"},"costs":{"fixed_monthly_cents","per_tb_month_cents",
+"compliance_yearly_cents"},"projection":{"rows":[{"month","subscribers","payments","gross_cents",
+"vat_cents","fees_cents","revenue_cents","costs_cents","margin_cents","stored_tb"}],"gross_cents",
+"vat_cents","fees_cents","revenue_cents","costs_cents","margin_cents","first_positive_month",
+"mor":[{"route":"paddle","fees_cents","margin_cents","ours_minus_mor_cents"}]},
+"break_even":[{"tier","period":"month"|"year","price_cents","mor","monthly_cents"}],"notes":[..]}`.
+`growth`, `churn`, `yearly_share`, `fill` are shares (0.05); the flags take per cent.
+
 ---
 
 ## Action commands (plan with `--dry-run`, run with `--yes`)
@@ -661,6 +753,9 @@ Each answers with the action document; `details` and `result` per command:
 | `secrets rotate node-admin <node>` / `--all` | `{"name":"node-admin","nodes":[{"node","admin_url","token":"present" or "missing","pending":bool}]}` | `{"nodes":[{"node","rotated":bool,"verified":bool,"error"}]}`; a node not rotated is a finding (exit 1) |
 | `secrets anchor [<node>]` / `--all` | `{"generation","key_id","nodes":[{"node","admin_url","token"}]}` | `{"nodes":[{"node","anchored":bool,"error"}]}`; a node not anchored is a finding (exit 1) |
 | `payments accept <id> [--note ..]` | `{"id","checkout_id","kind","amount_cents","action"}` | `{"action"}` |
+| `finance post` | `{"pending"}` | `{"posted"}` |
+| `finance filed <kind> <period> [--reference ..] [--paid D] [--note ..]` | `{"kind","period","reference","paid_day","journal_seq_to","figures"}` | `{"id"}` |
+| `finance settings [--oss-since D] [--taxation ist\|soll] [--sell CC] [--block CC]` | `{"settings":{"oss_since":"2026-11-01","policy:GB":"block"}}` | `{"set"}` |
 | `payments stop-mandate <id>` | `{"id","checkout_id","mandate_ref","checkouts":n,"tokens_issued":n}` | `{"action","mandate_ref"}` |
 | `authority respond <id> --decision .. --provided .. [--notes ..]` | `{"id","authority","decision","provided","gag_order","deadline","overdue"}` | `{"responded_at"}` |
 | `secrets issuer-keys [--year YYYY]` | `{"year","tiers":[..],"new":[ids],"kept":[ids],"store":"secrets repo trial/token-server.issuer_keys" or "dev token server"}` | `{"new":[ids]}` |
