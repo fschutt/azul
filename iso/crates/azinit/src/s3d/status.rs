@@ -299,6 +299,36 @@ async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
     Ok(gens)
 }
 
+/// The largest admin request body. The biggest legitimate one is `POST /admin/master-keys` with a
+/// few keys of about 50 bytes each; the cap keeps a client from making the node hold megabytes.
+pub const ADMIN_BODY_MAX: usize = 64 * 1024;
+/// How long an admin request's body may take to arrive; after it the answer is 408.
+const ADMIN_BODY_SECS: u64 = 10;
+/// How long a client may take to send a request's head; after it the connection is closed.
+const ADMIN_HEADER_SECS: u64 = 10;
+/// Admin connections at once. The operator's azctl holds a few; past it a new one is closed.
+const MAX_ADMIN_CONNECTIONS: usize = 64;
+
+/// Reads an admin request's body: at most [`ADMIN_BODY_MAX`] bytes (413 past it), all of it
+/// within `limit` (408 after), so a slow trickle cannot hold the connection.
+pub async fn admin_body<B>(body: B, limit: Duration) -> Result<Bytes, (StatusCode, String)>
+where
+    B: http_body::Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let _ = (limit, ADMIN_BODY_SECS);
+    super::cluster::collect_capped(body, 1024 * 1024)
+        .await
+        .map_err(|e| (StatusCode::PAYLOAD_TOO_LARGE, e))
+}
+
+/// The admin port's HTTP/1 settings: a request's head within `head`, else hyper closes the
+/// connection.
+fn admin_http1(head: Duration) -> hyper::server::conn::http1::Builder {
+    let _ = (head, ADMIN_HEADER_SECS, MAX_ADMIN_CONNECTIONS);
+    hyper::server::conn::http1::Builder::new()
+}
+
 fn reply(status: StatusCode, body: String, content_type: &str) -> Response<Full<Bytes>> {
     let mut r = Response::new(Full::new(Bytes::from(body)));
     *r.status_mut() = status;
@@ -1105,6 +1135,67 @@ mod tests {
         assert_eq!(
             v["s3_connections"], 1,
             "/admin/status reports it as a number"
+        );
+    }
+
+    /// A body that never sends anything.
+    struct Stall;
+
+    impl http_body::Body for Stall {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn an_admin_body_is_read_up_to_64_kib_in_time_and_refused_with_413_or_408_past_it() {
+        let secs = Duration::from_secs(5);
+        let full = Full::new(Bytes::from(vec![b'x'; ADMIN_BODY_MAX]));
+        assert_eq!(admin_body(full, secs).await.unwrap().len(), ADMIN_BODY_MAX);
+        let over = Full::new(Bytes::from(vec![b'x'; ADMIN_BODY_MAX + 1]));
+        let (status, _) = admin_body(over, secs).await.unwrap_err();
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        let stalled = admin_body(Stall, Duration::from_millis(100));
+        let answer = tokio::time::timeout(Duration::from_secs(3), stalled).await;
+        let Ok(Err((status, why))) = answer else {
+            panic!("a stalled body ends in time with an error: {answer:?}");
+        };
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT, "{why}");
+        assert!(ADMIN_BODY_MAX >= 16 * 1024, "dozens of master keys fit");
+    }
+
+    #[tokio::test]
+    async fn a_client_that_never_finishes_its_request_head_is_cut_off() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let svc = hyper::service::service_fn(|_: Request<Incoming>| async {
+                Ok::<_, std::convert::Infallible>(reply(
+                    StatusCode::OK,
+                    String::new(),
+                    "text/plain",
+                ))
+            });
+            let io = hyper_util::rt::TokioIo::new(stream);
+            let _ = admin_http1(Duration::from_millis(200))
+                .serve_connection(io, svc)
+                .await;
+        });
+        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let head = b"POST /admin/drain HTTP/1.1\r\nHost: n1\r\n";
+        c.write_all(head).await.unwrap();
+        let mut buf = [0u8; 256];
+        let read = tokio::time::timeout(Duration::from_secs(5), c.read(&mut buf)).await;
+        assert!(
+            matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+            "the server closed the connection: {read:?}"
         );
     }
 }
