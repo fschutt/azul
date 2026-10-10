@@ -291,6 +291,13 @@ pub fn mount_source<'a>(mounts: &'a str, target: &str) -> Option<&'a str> {
     })
 }
 
+/// The data disks mounted already (`/proc/self/mounts`): `/data/<label>` with a data label, in
+/// label order. After init re-executed itself (I1) these are the disks s3d keeps.
+pub fn data_mounts(mounts: &str) -> Vec<String> {
+    let _ = mounts;
+    Vec::new()
+}
+
 /// The body of an HTTP/1.x answer whose status is 200.
 pub fn http_ok_body(resp: &[u8]) -> Option<&[u8]> {
     let end = resp.windows(4).position(|w| w == b"\r\n\r\n")?;
@@ -644,6 +651,21 @@ mod tests {
         assert!(!mounts_lists(m, "/boot", None));
         assert_eq!(mount_source(m, "/boot/esp"), Some("/dev/vda2"));
         assert_eq!(mount_source(m, "/data"), None);
+    }
+
+    #[test]
+    fn the_data_disks_mounted_already_are_found_in_label_order() {
+        let m = "/dev/vdc /data/azlin-data1 xfs rw 0 0\n/dev/vdb /data/azlin-data0 xfs rw 0 0\n\
+                 /dev/vdd /data/scratch xfs rw 0 0\n/dev/vde /data/azlin-data/.. xfs rw 0 0\n\
+                 tmpfs /run tmpfs rw 0 0\n";
+        assert_eq!(
+            data_mounts(m),
+            vec![
+                "/data/azlin-data0".to_string(),
+                "/data/azlin-data1".to_string()
+            ]
+        );
+        assert!(data_mounts("").is_empty());
     }
 
     #[test]

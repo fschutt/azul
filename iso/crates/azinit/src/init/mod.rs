@@ -87,6 +87,76 @@ fn install_node_toml(text: &str) -> std::io::Result<()> {
     std::fs::set_permissions(NODE_TOML, std::fs::Permissions::from_mode(0o400))
 }
 
+/// One of the mounts init makes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EarlyMount {
+    pub source: &'static str,
+    pub target: &'static str,
+    pub fstype: &'static str,
+    pub flags: libc::c_ulong,
+    pub data: &'static str,
+}
+
+pub const EARLY_MOUNTS: [EarlyMount; 6] = [
+    EarlyMount {
+        source: "proc",
+        target: "/proc",
+        fstype: "proc",
+        flags: libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV,
+        data: "",
+    },
+    EarlyMount {
+        source: "sysfs",
+        target: "/sys",
+        fstype: "sysfs",
+        flags: libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV,
+        data: "",
+    },
+    EarlyMount {
+        source: "devtmpfs",
+        target: "/dev",
+        fstype: "devtmpfs",
+        flags: libc::MS_NOSUID,
+        data: "mode=0755",
+    },
+    EarlyMount {
+        source: "tmpfs",
+        target: "/run",
+        fstype: "tmpfs",
+        flags: libc::MS_NOSUID | libc::MS_NODEV,
+        data: "mode=0755",
+    },
+    EarlyMount {
+        source: "tmpfs",
+        target: "/tmp",
+        fstype: "tmpfs",
+        flags: libc::MS_NOSUID | libc::MS_NODEV,
+        data: "mode=1777",
+    },
+    EarlyMount {
+        source: "tmpfs",
+        target: "/dev/shm",
+        fstype: "tmpfs",
+        flags: libc::MS_NOSUID | libc::MS_NODEV,
+        data: "mode=1777",
+    },
+];
+
+/// The early mounts still to make, given `/proc/self/mounts` (`None`: not readable, /proc is not
+/// mounted yet): a second run of init (I1's re-execution, `azinit init` by hand) must not mount a
+/// new tmpfs over `/run`, which would hide node.toml, s3d's directories and the log ring (I18).
+pub fn mounts_to_do(mounts: Option<&str>) -> Vec<EarlyMount> {
+    let _ = mounts;
+    EARLY_MOUNTS.to_vec()
+}
+
+/// The arguments init re-executes itself with after a panic in run `run` (I1), or none when the
+/// runs of this boot are used up (the abort then panics the kernel, which reboots the node).
+pub fn next_run_argv(exe: &str, run: u32) -> Option<Vec<String>> {
+    let _ = (exe, run);
+    None
+}
+
 fn early_mounts() {
     let _ = std::fs::create_dir_all("/proc");
     let _ = std::fs::create_dir_all("/sys");
@@ -510,4 +580,43 @@ fn shutdown(
         }
     }
     sys::sleep_forever();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_run_of_init_mounts_nothing_twice() {
+        let all: Vec<&str> = mounts_to_do(None).iter().map(|m| m.target).collect();
+        assert_eq!(
+            all,
+            vec!["/proc", "/sys", "/dev", "/run", "/tmp", "/dev/shm"]
+        );
+        let mounted =
+            "proc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n\
+                       tmpfs /run tmpfs rw 0 0\n/dev/vdb /data/azlin-data0 xfs rw 0 0\n";
+        let left: Vec<&str> = mounts_to_do(Some(mounted))
+            .iter()
+            .map(|m| m.target)
+            .collect();
+        assert_eq!(left, vec!["/tmp", "/dev/shm"]);
+        // another file system at a target is not the one init wants there
+        let other = "none /tmp ramfs rw 0 0\n";
+        assert!(mounts_to_do(Some(other)).iter().any(|m| m.target == "/tmp"));
+    }
+
+    #[test]
+    fn a_panicking_init_runs_again_three_times_a_boot_then_lets_the_kernel_reboot() {
+        assert_eq!(
+            next_run_argv("/init", 0),
+            Some(vec!["/init".to_string(), "--run=1".to_string()])
+        );
+        assert_eq!(
+            next_run_argv("/init", 2),
+            Some(vec!["/init".to_string(), "--run=3".to_string()])
+        );
+        assert_eq!(next_run_argv("/init", 3), None);
+        assert_eq!(next_run_argv("/init", u32::MAX), None);
+    }
 }
