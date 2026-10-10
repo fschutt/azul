@@ -1490,6 +1490,58 @@ mod tests {
     }
 
     #[test]
+    fn the_cold_mover_pages_through_cold_tombstones_and_skips_chunks_a_live_object_shares() {
+        // RC25: the first 2000 cold tombstones were read again on every pass (nothing behind them
+        // moved once they were), and each chunk scanned every live object under the lock
+        let mut db = MetaDb::open_memory().unwrap();
+        let mut index = 0;
+        let mut apply_next = |db: &mut MetaDb, req: RaftRequest| {
+            index += 1;
+            apply(db, index, req)
+        };
+        let put = |key: &str, seed: u8| RaftRequest::Put {
+            bucket: "b".into(),
+            key: key.into(),
+            meta: meta("e", seed),
+            if_match: None,
+            if_none_match_any: false,
+            quota_bytes: 0,
+        };
+        let del = |key: &str| RaftRequest::Delete {
+            bucket: "b".into(),
+            key: key.into(),
+            at: 100,
+            if_match: None,
+        };
+        apply_next(&mut db, put("k1", 1));
+        apply_next(&mut db, del("k1"));
+        apply_next(&mut db, put("k2", 2));
+        apply_next(&mut db, del("k2"));
+        // k3 stays live; k4 is a copy of it (the same chunk), deleted
+        apply_next(&mut db, put("k3", 3));
+        apply_next(&mut db, put("k4", 3));
+        apply_next(&mut db, del("k4"));
+        let ret = RaftRequest::Retention {
+            at: 1000,
+            uploads_before: 0,
+            cold_before: 500,
+            purge: vec![],
+        };
+        apply_next(&mut db, ret);
+        let (all, end) = db.cold_pending(0, 0, 100).unwrap();
+        let ids: Vec<u8> = all.iter().map(|(c, _)| c.id[0]).collect();
+        assert_eq!(ids, vec![1, 2], "chunk 3 is k3's too");
+        assert_eq!(end, None);
+        let (first, next) = db.cold_pending(0, 0, 1).unwrap();
+        assert_eq!(first.len(), 1);
+        let (second, _) = db.cold_pending(0, next.unwrap_or(0), 1).unwrap();
+        assert_eq!(
+            second.iter().map(|(c, _)| c.id[0]).collect::<Vec<_>>(),
+            vec![2]
+        );
+    }
+
+    #[test]
     fn the_slot_audit_walks_every_piece_of_a_slot_in_id_order() {
         let mut db = MetaDb::open_memory().unwrap();
         for seed in 1..=5u8 {
