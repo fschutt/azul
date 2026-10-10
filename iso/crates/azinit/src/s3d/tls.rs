@@ -32,7 +32,7 @@ use crate::util::http::host_of;
 
 /// A certificate this close to its end is reported every day (§7.8: the daily report's backstop;
 /// renewal happens at two thirds of its life, `azctl cert renew`).
-pub const EXPIRY_WARN_SECS: i64 = 14 * 86_400;
+pub const EXPIRY_WARN_SECS: i64 = 30 * 86_400;
 
 /// What a node says about a certificate it serves (AZINITREVIEW gap 8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,8 +48,18 @@ pub enum ExpiryNotice {
 
 /// The notice for a certificate ending at `not_after`, at `now`.
 pub fn expiry_notice(not_after: i64, now: i64) -> ExpiryNotice {
-    let _ = (not_after, now);
-    ExpiryNotice::Fine
+    let left = not_after.saturating_sub(now);
+    if left <= 0 {
+        ExpiryNotice::Expired {
+            days: now.saturating_sub(not_after).div_euclid(86_400),
+        }
+    } else if left < EXPIRY_WARN_SECS {
+        ExpiryNotice::Soon {
+            days: left.div_euclid(86_400),
+        }
+    } else {
+        ExpiryNotice::Fine
+    }
 }
 
 /// A certificate that passed [`check`]: what the listener serves.
@@ -429,6 +439,7 @@ impl BlockCert {
         let one = |l: Option<&Loaded>, refused: Option<String>| match l {
             Some(l) => json!({
                 "loaded": true,
+                "expired": l.not_after <= now,
                 "not_after": l.not_after,
                 "expires_in_days": (l.not_after - now).div_euclid(86_400),
                 "fingerprint": l.fingerprint,

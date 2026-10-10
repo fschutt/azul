@@ -636,8 +636,124 @@ pub struct ScheduleFiles {
 
 /// The scheduled renewal for `env`, running the azctl at `azctl`, its output in `log_dir`.
 pub fn schedule_files(azctl: &str, env: &str, log_dir: &str) -> anyhow::Result<ScheduleFiles> {
-    let _ = (azctl, env, log_dir);
-    anyhow::bail!("not built yet")
+    anyhow::ensure!(
+        !env.is_empty()
+            && env
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "{env:?}: an environment is a plain name"
+    );
+    let sh = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let xml = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let main = format!("{} cert renew --env {env} --yes", sh(azctl));
+    let failover = format!("{} cert renew --failover --env {env} --yes", sh(azctl));
+    let label = format!("io.azlin.cert-renew.{env}");
+    let log = format!(
+        "{}/azlin-cert-renew-{env}.log",
+        log_dir.trim_end_matches('/')
+    );
+    // both run whatever the first does: the failover domain's renews while Cloudflare is down
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{label}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>{cmd}</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>4</integer>
+    <key>Minute</key>
+    <integer>17</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>{log}</string>
+  <key>StandardErrorPath</key>
+  <string>{log}</string>
+</dict>
+</plist>
+"#,
+        cmd = xml(&format!("{main}; {failover}")),
+        log = xml(&log),
+    );
+    // `-`: a failed first renewal does not stop the second (systemd runs them in order)
+    let service = format!(
+        "[Unit]\nDescription=Azlin: renew the {env} certificates (azctl cert renew)\n\
+         Wants=network-online.target\nAfter=network-online.target\n\n\
+         [Service]\nType=oneshot\nExecStart=-{main}\nExecStart={failover}\n"
+    );
+    let timer = format!(
+        "[Unit]\nDescription=Azlin: renew the {env} certificates every day\n\n\
+         [Timer]\nOnCalendar=daily\nRandomizedDelaySec=1h\nPersistent=true\n\n\
+         [Install]\nWantedBy=timers.target\n"
+    );
+    Ok(ScheduleFiles {
+        launchd: (format!("{label}.plist"), plist),
+        systemd_service: (format!("azlin-cert-renew-{env}.service"), service),
+        systemd_timer: (format!("azlin-cert-renew-{env}.timer"), timer),
+    })
+}
+
+/// `cert schedule`: [`schedule_files`] for this machine (a launchd agent on macOS, a systemd user
+/// timer elsewhere), written to the user's agent directory; the plan names the files and the one
+/// command that loads them.
+pub fn schedule(env: &str, dry_run: bool) -> anyhow::Result<Action> {
+    let azctl = std::env::current_exe()?.display().to_string();
+    let home = std::env::var("HOME").map_err(|_| anyhow::anyhow!("no HOME"))?;
+    let mac = cfg!(target_os = "macos");
+    let log_dir = if mac {
+        format!("{home}/Library/Logs")
+    } else {
+        format!("{home}/.local/state/azlin")
+    };
+    let files = schedule_files(&azctl, env, &log_dir)?;
+    let (dir, written, load) = if mac {
+        let dir = format!("{home}/Library/LaunchAgents");
+        let load = format!("launchctl bootstrap gui/$(id -u) {dir}/{}", files.launchd.0);
+        (dir, vec![files.launchd.clone()], load)
+    } else {
+        let dir = format!("{home}/.config/systemd/user");
+        let load = format!(
+            "systemctl --user daemon-reload && systemctl --user enable --now {}",
+            files.systemd_timer.0
+        );
+        let units = vec![files.systemd_service.clone(), files.systemd_timer.clone()];
+        (dir, units, load)
+    };
+    let mut a = Action::new(
+        "cert schedule",
+        dry_run,
+        format!("Renew the {env} certificates every day (cert renew, cert renew --failover)"),
+    );
+    for (name, _) in &written {
+        a.steps.push(format!("write {dir}/{name}"));
+    }
+    a.steps.push(format!("load it: {load}"));
+    a.details = json!({ "files": files, "dir": dir, "load": load, "log_dir": log_dir });
+    if dry_run {
+        return Ok(a);
+    }
+    std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(&log_dir)?;
+    let mut paths = Vec::new();
+    for (name, body) in &written {
+        let path = format!("{dir}/{name}");
+        std::fs::write(&path, body)?;
+        paths.push(path);
+    }
+    a.finish(json!({ "written": paths, "load": load }));
+    Ok(a)
 }
 
 /// `cert import --cert chain.pem --key key.pem`: a certificate from elsewhere (certbot, another ACME

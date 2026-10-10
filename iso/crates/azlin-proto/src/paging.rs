@@ -150,8 +150,25 @@ pub fn assess_with(block: &BlockHealth, down_secs: i64) -> BlockVerdict {
 /// A block whose nodes serve an expired TLS certificate: clients refuse every handshake with them,
 /// so it pages whatever else the block does (`block:<b>:cert-expired`).
 pub fn cert_page(block: &BlockHealth) -> Option<Page> {
-    let _ = block;
-    None
+    let expired: Vec<&str> = block
+        .nodes
+        .iter()
+        .filter(|n| n.cert_expired)
+        .map(|n| n.name.as_str())
+        .collect();
+    if expired.is_empty() {
+        return None;
+    }
+    Some(Page {
+        key: format!("block:{}:cert-expired", block.name),
+        block: block.name.clone(),
+        severity: Severity::Page,
+        message: format!(
+            "Block {}: {} serve an expired TLS certificate and clients refuse it: `azctl cert renew` (and `cert renew --failover`)",
+            block.name,
+            expired.join(", ")
+        ),
+    })
 }
 
 /// Pages for every block, in block order.
@@ -162,7 +179,12 @@ pub fn pages(blocks: &[BlockHealth]) -> Vec<Page> {
 pub fn pages_with(blocks: &[BlockHealth], down_secs: i64) -> Vec<Page> {
     blocks
         .iter()
-        .filter_map(|b| assess_with(b, down_secs).page)
+        .flat_map(|b| {
+            assess_with(b, down_secs)
+                .page
+                .into_iter()
+                .chain(cert_page(b))
+        })
         .collect()
 }
 

@@ -567,6 +567,12 @@ pub enum CertCmd {
     },
     /// Every block's certificate: valid until, days left, whether renewal is due.
     Status,
+    /// `renew` and `renew --failover` every day on this machine: a launchd agent (macOS) or a
+    /// systemd user timer, written; the plan names the command that loads it.
+    Schedule {
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// A certificate from elsewhere: the chain and its key as PEM files.
     Import {
         #[arg(long)]
@@ -3177,6 +3183,18 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let d = cert::status_doc(&cfg, &e, &ctl).await?;
                     out::emit(&d, cert::status_text)?;
                     return Ok(finding(d.all_fresh()));
+                }
+                CertCmd::Schedule { dry_run } => {
+                    let a = cert::schedule(&e, dry_run)?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!(
+                                "written; load it with: {}\n",
+                                a.result["load"].as_str().unwrap_or("")
+                            )
+                        })
+                    })?;
+                    return Ok(0);
                 }
                 CertCmd::Issue {
                     staging,

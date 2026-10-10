@@ -2388,6 +2388,25 @@ azctl cert status [OPTIONS]
 Exits 1 when a block's certificate is due (or missing), the failover domain's included when its
 zone is configured.
 
+#### `azctl cert schedule`
+
+```
+azctl cert schedule [OPTIONS]
+
+Options:
+      --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+Writes a daily job for the environment that runs `cert renew` and then `cert renew --failover`
+(the second also when the first fails): `~/Library/LaunchAgents/io.azlin.cert-renew.<env>.plist`
+on macOS (log in `~/Library/Logs`), `~/.config/systemd/user/azlin-cert-renew-<env>.{service,timer}`
+elsewhere. The plan and the answer name the one command that loads it (`launchctl bootstrap ...` or
+`systemctl --user enable --now ...`).
+
 #### `azctl cert import`
 
 ```

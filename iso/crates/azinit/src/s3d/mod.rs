@@ -1351,6 +1351,7 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Po
 async fn tls_loop(node: Arc<Node>) {
     let roots = tls::roots(&node.cfg.tls.extra_roots);
     let mut warned_day = -1;
+    let mut warned_hour = -1;
     let mut said_missing = false;
     loop {
         let st = node.control.get();
@@ -1403,13 +1404,35 @@ async fn tls_loop(node: Arc<Node>) {
             let keep: Vec<String> = rows.iter().map(|r| r.domain.clone()).collect();
             node.tls.keep_domains(&keep);
         }
+        // a month ahead a warning a day; expired and still served an error an hour, the
+        // `tls_expired` event the watcher pages on (AZINITREVIEW gap 8)
+        let mut served: Vec<(String, i64)> = Vec::new();
         if let Some(l) = node.tls.loaded() {
-            let day = t.div_euclid(86_400);
-            if l.not_after - t < tls::EXPIRY_WARN_SECS && day != warned_day {
-                warned_day = day;
-                let days = (l.not_after - t).div_euclid(86_400);
-                log::warn!(target: "azlin::tls", "the block certificate expires in {days} days: `azctl cert renew`");
+            served.push(("the block certificate".into(), l.not_after));
+        }
+        for (domain, l) in node.tls.loaded_domains() {
+            served.push((format!("the {domain} certificate"), l.not_after));
+        }
+        let (day, hour) = (t.div_euclid(86_400), t.div_euclid(3600));
+        let (mut said_expired, mut said_soon) = (false, false);
+        for (what, not_after) in &served {
+            match tls::expiry_notice(*not_after, t) {
+                tls::ExpiryNotice::Expired { days } if hour != warned_hour => {
+                    said_expired = true;
+                    log::error!(target: "azlin::tls_expired", "serving {what}, which expired {days} day(s) ago: clients refuse every handshake; `azctl cert renew`");
+                }
+                tls::ExpiryNotice::Soon { days } if day != warned_day => {
+                    said_soon = true;
+                    log::warn!(target: "azlin::tls", "{what} expires in {days} days: `azctl cert renew`");
+                }
+                _ => {}
             }
+        }
+        if said_expired {
+            warned_hour = hour;
+        }
+        if said_soon {
+            warned_day = day;
         }
         tokio::time::sleep(node.control.poll_interval).await;
     }
