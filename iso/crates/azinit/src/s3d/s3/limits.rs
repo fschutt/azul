@@ -38,12 +38,20 @@ impl ConnLimits {
         }
     }
 
-    /// A slot for a connection from `addr`. Today: always.
+    /// A slot for a connection from `addr`, unless the node or that client is at its cap.
     pub fn try_open(&self, addr: IpAddr) -> Option<ConnSlot<'_>> {
         let addr = client_of(addr);
-        self.open.fetch_add(1, Ordering::Relaxed);
         let mut by = self.by_addr.lock().unwrap_or_else(|p| p.into_inner());
-        *by.entry(addr).or_insert(0) += 1;
+        // both counts change under the lock, so the node's total cannot overshoot
+        if self.open.load(Ordering::Relaxed) >= self.total {
+            return None;
+        }
+        let n = by.entry(addr).or_insert(0);
+        if *n >= self.per_addr {
+            return None;
+        }
+        *n += 1;
+        self.open.fetch_add(1, Ordering::Relaxed);
         Some(ConnSlot { limits: self, addr })
     }
 
@@ -55,8 +63,8 @@ impl ConnLimits {
 
 impl Drop for ConnSlot<'_> {
     fn drop(&mut self) {
-        self.limits.open.fetch_sub(1, Ordering::Relaxed);
         let mut by = self.limits.by_addr.lock().unwrap_or_else(|p| p.into_inner());
+        self.limits.open.fetch_sub(1, Ordering::Relaxed);
         if let Some(n) = by.get_mut(&self.addr) {
             *n = n.saturating_sub(1);
             if *n == 0 {
@@ -102,10 +110,14 @@ impl KeyLimits {
         }
     }
 
-    /// A slot for one more request on `key`. Today: always.
+    /// A slot for one more request on `key`, unless it has its cap in flight.
     pub fn try_enter(&'static self, key: &str) -> Option<KeySlot> {
         let mut by = self.by_key.lock().unwrap_or_else(|p| p.into_inner());
-        *by.entry(key.to_string()).or_insert(0) += 1;
+        let n = by.entry(key.to_string()).or_insert(0);
+        if *n >= self.per_key {
+            return None;
+        }
+        *n += 1;
         Some(KeySlot(Arc::new(KeySlotInner {
             limits: self,
             key: key.to_string(),
@@ -151,9 +163,15 @@ pub static CONNECTIONS: ConnLimits = ConnLimits::new(MAX_CONNECTIONS, MAX_CONNEC
 /// The node's requests per key.
 pub static REQUESTS: KeyLimits = KeyLimits::new(MAX_REQUESTS_PER_KEY);
 
-/// How many PUT / UploadPart bodies a node with `mem_total` bytes takes at once. Today: no limit.
-pub fn write_slots(_mem_total: u64) -> usize {
-    tokio::sync::Semaphore::MAX_PERMITS
+/// What one body-carrying request may hold: its 4 MiB buffer, two 4 MiB chunks in flight with their
+/// encoded pieces, and room for the rest of the node (raft, the SQLite caches, reads).
+pub const WRITE_SLOT_BYTES: u64 = 64 << 20;
+
+/// How many PUT / UploadPart bodies a node with `mem_total` bytes takes at once: one per
+/// [`WRITE_SLOT_BYTES`], at least 8, at most 256.
+pub fn write_slots(mem_total: u64) -> usize {
+    let n = mem_total / WRITE_SLOT_BYTES;
+    usize::try_from(n).unwrap_or(usize::MAX).clamp(8, 256)
 }
 
 /// The machine's memory (`MemTotal` of /proc/meminfo); 8 GiB where it cannot be read (macOS dev
