@@ -196,7 +196,7 @@ fn early_mounts() -> Vec<String> {
 }
 
 /// The kernel settings init makes at boot.
-pub const SYSCTLS: [(&str, &str); 15] = [
+pub const SYSCTLS: [(&str, &str); 17] = [
     ("vm.dirty_background_bytes", "67108864"),
     ("vm.dirty_bytes", "536870912"),
     ("net.core.default_qdisc", "fq"),
@@ -208,6 +208,10 @@ pub const SYSCTLS: [(&str, &str); 15] = [
     ("net.ipv4.tcp_notsent_lowat", "131072"),
     ("net.ipv4.ip_unprivileged_port_start", "1024"),
     ("kernel.panic", "10"),
+    // an oops leaves a half-dead kernel serving: reboot instead (an upgrade then falls back)
+    ("kernel.panic_on_oops", "1"),
+    // init's boot burst into /dev/kmsg is not cut by the rate limit
+    ("kernel.printk_devkmsg", "on"),
     // console gets emerg..warning (init logs at warning), the ring keeps everything
     ("kernel.printk", "5 4 1 7"),
     ("fs.file-max", "1048576"),

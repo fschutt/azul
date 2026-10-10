@@ -117,8 +117,18 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
             continue;
         }
         let at = format!("{}/esp{i}", super::RUN_DIR);
-        let _ = std::fs::create_dir_all(&at);
-        if super::sys::mount(dev, &at, "vfat", libc::MS_NOATIME, "").is_ok() {
+        if let Err(e) = std::fs::create_dir_all(&at) {
+            crate::initwarn!("{at}: {e}");
+            continue;
+        }
+        let (src, to) = (dev.clone(), at.clone());
+        let mounted = super::sys::run_bounded("mount-esp", Duration::from_secs(30), move || {
+            super::sys::mount(&src, &to, "vfat", libc::MS_NOATIME, "")
+        });
+        if !matches!(mounted, Some(Ok(()))) {
+            crate::initwarn!("mount {dev} at {at}: {mounted:?}; its node.toml is not changed");
+        }
+        if matches!(mounted, Some(Ok(()))) {
             let p = std::path::Path::new(&at).join("azlin/node.toml");
             if p.exists() {
                 targets.push(p);

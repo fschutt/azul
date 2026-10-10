@@ -190,9 +190,13 @@ pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
         return vec![];
     };
     let mut added = Vec::new();
-    for e in rd.flatten() {
+    // s3d makes these files: a few a tick at most
+    for e in rd.flatten().take(64) {
         let name = e.file_name().to_string_lossy().to_string();
-        let _ = std::fs::remove_file(e.path());
+        if let Err(err) = std::fs::remove_file(e.path()) {
+            initwarn!("{}: {err}; not acted on", e.path().display());
+            continue;
+        }
         if name == "rescan" {
             let new = mount_data(uid);
             initlog!("rescan: {} new disk(s)", new.len());
@@ -212,6 +216,7 @@ pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
                 Ok(()) => {
                     initlog!("unmounted {target} (evacuated; the disk can be pulled)");
                     mounts.retain(|m| m != &target);
+                    // an empty mount point left behind is harmless (the next rescan reuses it)
                     let _ = std::fs::remove_dir(&target);
                 }
                 Err(e) => initwarn!("umount {target}: {e}"),

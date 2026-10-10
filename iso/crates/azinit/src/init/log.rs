@@ -155,9 +155,18 @@ pub fn open() {
         .open("/dev/kmsg")
         .ok();
     let console = open_console(std::path::Path::new("/dev/console"));
-    let mut o = out();
-    o.kmsg = kmsg;
-    o.console = console;
+    let (no_kmsg, no_console) = (kmsg.is_none(), console.is_none());
+    {
+        let mut o = out();
+        o.kmsg = kmsg;
+        o.console = console;
+    }
+    if no_kmsg {
+        warn("/dev/kmsg cannot be written: init's lines are not in dmesg (the ring has them)");
+    }
+    if no_console {
+        warn("/dev/console cannot be opened: init's lines are not on the console (the ring has them)");
+    }
 }
 
 fn init_line(level: Level, msg: &str) {
