@@ -1201,6 +1201,8 @@ async fn s3_serve_iroh(node: Arc<Node>) {
                 tokio::spawn(async move {
                     let io = hyper_util::rt::TokioIo::new(tokio::io::join(recv, send));
                     if let Err(e) = hyper::server::conn::http1::Builder::new()
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(Duration::from_secs(HEADER_READ_SECS))
                         .serve_connection(io, service)
                         .await
                     {
@@ -1246,11 +1248,28 @@ const TLS_HANDSHAKE_SECS: u64 = 10;
 /// How long a client may take to send a request's head (slowloris).
 pub(crate) const HEADER_READ_SECS: u64 = 30;
 
-/// The HTTP server of every S3 connection; `head` is how long a request's head may take.
+/// HTTP/2 pings an idle connection this often and drops it when a ping goes unanswered this long.
+const H2_PING_SECS: u64 = 30;
+const H2_PING_TIMEOUT_SECS: u64 = 20;
+/// Concurrent requests on one HTTP/2 connection (hyper's default is 200).
+const H2_MAX_STREAMS: u32 = 64;
+
+/// The HTTP server of every S3 connection; `head` is how long a request's head may take. hyper
+/// applies its timeouts only with a timer: without one the head could take forever.
 pub(crate) fn serve_builder(
-    _head: Duration,
+    head: Duration,
 ) -> hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor> {
-    hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
+    let mut b =
+        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    b.http1()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(head);
+    b.http2()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .keep_alive_interval(Duration::from_secs(H2_PING_SECS))
+        .keep_alive_timeout(Duration::from_secs(H2_PING_TIMEOUT_SECS))
+        .max_concurrent_streams(H2_MAX_STREAMS);
+    b
 }
 
 async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Port) {

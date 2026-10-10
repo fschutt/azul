@@ -338,15 +338,24 @@ fn check_read_conditions(
 /// A request body that sends nothing for this long ends its request with `RequestTimeout`.
 pub const BODY_IDLE_SECS: u64 = 60;
 
-/// `s`, ended by a [`NodeError::BodyTimeout`] when no item arrives for `idle`. Today: `s` as it is.
+/// `s`, ended by a [`NodeError::BodyTimeout`] when no item arrives for `idle`.
 pub(crate) fn idle_limited<S>(
     s: S,
-    _idle: std::time::Duration,
+    idle: std::time::Duration,
 ) -> futures::stream::BoxStream<'static, Result<Bytes, NodeError>>
 where
     S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin + Send + 'static,
 {
-    s.boxed()
+    futures::stream::unfold(Some(s), move |state| async move {
+        let mut s = state?;
+        match tokio::time::timeout(idle, s.next()).await {
+            Ok(Some(item)) => Some((item, Some(s))),
+            Ok(None) => None,
+            // the error ends the stream: nothing more is read from this body
+            Err(_) => Some((Err(NodeError::BodyTimeout), None)),
+        }
+    })
+    .boxed()
 }
 
 /// At most this many keys in one DeleteObjects (AWS's limit).
