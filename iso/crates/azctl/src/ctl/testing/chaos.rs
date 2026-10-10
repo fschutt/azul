@@ -242,7 +242,7 @@ pub const CATALOGUE: &[Scenario] = &[
     },
     Scenario {
         name: "bucket-move-under-load",
-        about: "the test bucket moves to a second block while writes continue: every acknowledged object reads back from the new block",
+        about: "the test bucket moves to a second block while writes continue: every acknowledged object reads back from the new block, and a moved drive's refresh names the new block",
         needs_proxy: false,
         quick: false,
     },
@@ -1347,8 +1347,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             .and_then(|v| v.parse().ok())
                             .unwrap_or(0);
                         expect(n >= 1, format!("{n} upgrade error events"))?;
-                        ctl.client
-                            .execute("update nodes set desired_release = null", vec![])
+                        ctl.clear_desired_releases()
                             .await
                             .map_err(|e| e.to_string())?;
                         Ok(format!("refused on every node, {n} error event(s)"))
@@ -1694,10 +1693,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 })
                 .await;
             // undo: no desired release, the canary back on the running release
-            let _ = ctl
-                .client
-                .execute("update nodes set desired_release = null", vec![])
-                .await;
+            let _ = ctl.clear_desired_releases().await;
             let _ = ctl
                 .node_config_set(&format!("dev_release_behaviour:{version}"), "")
                 .await;
@@ -2291,6 +2287,54 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         .map_err(|e| e.to_string())?;
                         expect(r.0 == 301, format!("old block {}", r.0))?;
                         Ok("301".into())
+                    },
+                )
+                .await;
+            // AZLINSEC17 F30: the token server names the block of the bucket row, not the one the
+            // drive was made on
+            suite
+                .run(
+                    "a drive's credential refresh after bucket move names the new block",
+                    || async {
+                        let url = cx.target.token_url.clone().ok_or("no token server")?;
+                        let http = &cx.target.http;
+                        let made = json!({"tier": "100GB", "name": "moved drive"});
+                        let v: serde_json::Value = http
+                            .post(format!("{url}/v1/drives"))
+                            .json(&made)
+                            .send()
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .json()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let d = &v["drive"];
+                        let id = d["id"].as_str().ok_or("no drive")?;
+                        let bucket = d["location"]["bucket"].as_str().ok_or("no bucket")?;
+                        let token = v["drive_token"].as_str().ok_or("no drive token")?;
+                        let before = d["location"]["endpoint"].as_str().unwrap_or("");
+                        let blocks = ctl.blocks().await.map_err(|e| e.to_string())?;
+                        let to = blocks
+                            .iter()
+                            .find(|b| b.endpoint != before)
+                            .ok_or("one block only")?;
+                        super::super::fleet::bucket_move(&ctl, bucket, &to.name, false, true)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let r: serde_json::Value = http
+                            .post(format!("{url}/v1/drives/{id}/credentials"))
+                            .bearer_auth(token)
+                            .json(&json!({}))
+                            .send()
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .json()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let after = r["drive"]["location"]["endpoint"].as_str().unwrap_or("");
+                        let why = format!("{before} -> {}: the refresh names {after}", to.name);
+                        expect(after == to.endpoint, why)?;
+                        Ok(format!("{} ({after})", to.name))
                     },
                 )
                 .await;
@@ -3064,9 +3108,47 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
     let old = cx.target.client.clone();
     let before = gen_of(&old.access_key_id);
     let cfg = super::super::config::CtlConfig::load().unwrap_or_default();
-    let rotated = super::super::secrets::rotate(&cfg, dev::DEV_ENV, "token-master", true, false)
-        .await
-        .map_err(|e| format!("{e:#}"));
+    // a token-server write that began before the activation and lands 2 s after it, signed by the
+    // old generation (a pool refill, an approval): it must be signed again before that generation
+    // retires, or no node serves the bucket after the overlap
+    let ctl = dev.ctl();
+    let old_master = ctl.token_master().map_err(|e| e.to_string());
+    let late_bucket = format!("d-late{}", azlin_proto::random_id("").to_ascii_lowercase());
+    let late_write = async {
+        let master = old_master.as_ref().map_err(|e| e.clone())?;
+        let block = ctl
+            .block_by_name(&dev.block)
+            .await
+            .map_err(|e| e.to_string())?;
+        for _ in 0..600 {
+            let gens = ctl.generations().await.map_err(|e| e.to_string())?;
+            if gens.iter().any(|g| g.gen > master.gen) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let row = azlin_proto::control::Bucket {
+            name: late_bucket.clone(),
+            block_id: block.id,
+            quota_bytes: 1_000_000_000,
+            read_only: false,
+            canary: false,
+            created_at: azlin_proto::time::day_start(azinit::util::now()),
+            deleted_at: None,
+            retention_days: 14,
+            lockdown_until: None,
+        };
+        let insert = azlin_proto::rowsig::bucket_insert(master, &row);
+        ctl.client
+            .execute_many(&[insert])
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(())
+    };
+    let rotation = super::super::secrets::rotate(&cfg, dev::DEV_ENV, "token-master", true, false);
+    let (rotated, late) = tokio::join!(rotation, late_write);
+    let rotated = rotated.map_err(|e| format!("{e:#}"));
     suite
         .run(
             "`secrets rotate token-master`: the next generation is active",
@@ -3178,6 +3260,20 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
             let after = before + 1;
             Ok(format!("generation {before} refused, {after} accepted"))
         })
+        .await;
+    suite
+        .run(
+            "a bucket row written with the old generation just after the activation is served after the overlap",
+            || async {
+                late.clone()?;
+                let creds = dev::dev_creds_for(&dev.dev, &late_bucket, "d_late")
+                    .map_err(|e| e.to_string())?;
+                let c = S3Client::new(&dev.dev.endpoint, &late_bucket, &creds);
+                let st = put_with(cx, &c, "chaos/late-row.txt").await?;
+                expect(st == 200, format!("{late_bucket}: put {st}"))?;
+                Ok(late_bucket.clone())
+            },
+        )
         .await;
 }
 

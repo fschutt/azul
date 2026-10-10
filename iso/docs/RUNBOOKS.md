@@ -85,7 +85,8 @@ no keys for <year>"; `azctl secrets status` shows whether the year is complete.
 azctl secrets status                                   # generations, what each node trusts, admin tokens, epochs
 azctl secrets rotate token-master --dry-run            # the plan: generation g -> g+1, the blocks, the overlap
 azctl secrets rotate token-master --yes                # token server first, then one Turso transaction; effective
-                                                       # within a node poll, the old generation works 13 h more
+                                                       # within a node poll, the old generation works 13 h more;
+                                                       # every row is signed again a minute later (AZLINSEC17 F34)
 azctl secrets rotate node-admin n2 --dry-run           # or --all
 azctl secrets rotate node-admin --all --yes            # through each node, authorised by its current token
 azctl secrets anchor --all --dry-run                   # pin the current generation on every node (node.toml);
