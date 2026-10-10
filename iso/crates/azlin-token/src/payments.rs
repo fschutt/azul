@@ -10,7 +10,7 @@ use azlin_proto::hrana::{Client, HranaError, HttpPost, Stmt};
 use azlin_proto::{args, claim, voucher};
 use serde_json::json;
 
-use crate::{db_err, drives, log_err, pool, tiers, ApiResult, Request, Response, Service};
+use crate::{cash, db_err, drives, log_err, pool, tiers, ApiResult, Request, Response, Service};
 
 /// How long a sealed signup stays for its app to fetch (CLAIM CONTRACT v1): it is not deleted on
 /// read, so an app that crashed before it saved the drive gets it again; purged this many days
@@ -168,6 +168,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         "voucher",
         "app_store",
         "card",
+        cash::METHOD,
     ]
     .contains(&method.as_str())
     {
@@ -188,6 +189,15 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
             "bank transfer is for yearly plans",
         ));
     }
+    // cash by post (CONTRACT cash v1): only where the server has its key and the operator's
+    // postal address, before anything is recorded
+    let cash = if method == cash::METHOD {
+        let why = "this server takes no cash by post";
+        let c = svc.config().cash;
+        Some(c.ok_or_else(|| Response::error(400, "cash_unavailable", why))?)
+    } else {
+        None
+    };
     let vat_country = body
         .get("vat_country")
         .and_then(|c| c.as_str())
@@ -203,9 +213,22 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     let id = azlin_proto::random_id("ck_");
     // the payment side keeps the day only (D37: the provider knows the second)
     let day = azlin_proto::time::day_start(now);
+    // a cash checkout waits for the post with its activation code, made before it is stored
+    let code = match &cash {
+        Some(c) => Some(
+            c.code_for(&id, amount)
+                .ok_or_else(|| Response::error(500, "internal", "no activation code"))?,
+        ),
+        None => None,
+    };
+    let status = if cash.is_some() {
+        cash::AWAITING
+    } else {
+        "pending"
+    };
     let insert = Stmt::new(
-        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key) values(?,?,?,?,?,?,?,'pending',?,?,?)",
-        args![id.clone(), tier.id, method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), day, business_vat, azlin_proto::b64(&claim_key)],
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key) values(?,?,?,?,?,?,?,?,?,?,?)",
+        args![id.clone(), tier.id, method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), status, day, business_vat, azlin_proto::b64(&claim_key)],
     );
     match svc.db.execute(&insert.sql, insert.args.clone()).await {
         Ok(_) => {}
@@ -227,23 +250,31 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     crate::tax::record_checkout(&svc.db, &id, &vat, now).await?;
     let cfg = svc.config();
     let pay_url = format!("{}/v1/pay/{id}", cfg.base_url.trim_end_matches('/'));
-    Ok(Response::json(
-        201,
-        json!({
-            "checkout_id": id,
-            "pay_url": pay_url,
-            "tier": tier.id,
-            "method": method,
-            "months": months,
-            "amount_cents": amount,
-            "currency": "EUR",
-            "vat_country": vat_country,
-            "vat": crate::tax::vat_view(&vat),
-            "first_month_free": true,
-            "withdrawal_consent_required": true,
-            "mock": cfg.dev,
-        }),
-    ))
+    let mut out = json!({
+        "checkout_id": id,
+        "pay_url": pay_url,
+        "tier": tier.id,
+        "method": method,
+        "months": months,
+        "amount_cents": amount,
+        "currency": cash::CURRENCY,
+        "vat_country": vat_country,
+        "vat": crate::tax::vat_view(&vat),
+        "first_month_free": true,
+        "withdrawal_consent_required": true,
+        "mock": cfg.dev,
+    });
+    // cash by post: no provider page; the code, where to post it and until when
+    if let (Some(c), Some(code)) = (&cash, code) {
+        if let Some(o) = out.as_object_mut() {
+            o.remove("pay_url");
+        }
+        out["status"] = json!(cash::AWAITING);
+        out["activation_code"] = json!(code);
+        out["mail_to"] = json!(c.mail_to);
+        out["expires_at"] = json!(azlin_proto::time::rfc3339(day + cash::EXPIRES_SECS));
+    }
+    Ok(Response::json(201, out))
 }
 
 fn vat_rate(country: Option<&str>) -> i64 {
@@ -454,6 +485,18 @@ pub async fn mandate_stopped<H: HttpPost>(
 }
 
 pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Result<(), Response> {
+    approve_paid(svc, id, None, now).await
+}
+
+/// [`approve`], booking `paid_cents` as what arrived (cash by post: what the operator counted,
+/// CONTRACT cash v1); none: the checkout's price. A cash checkout past its 60 days is not
+/// activated (409 `cash_expired`, and marked expired).
+pub async fn approve_paid<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    paid_cents: Option<i64>,
+    now: i64,
+) -> Result<(), Response> {
     let r = svc
         .db
         .query("select * from checkouts where id = ?", args![id])
@@ -462,8 +505,17 @@ pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Resul
     let row = r
         .first()
         .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
-    if row.str("status") != "pending" {
+    let status = row.str("status");
+    if status != "pending" && status != cash::AWAITING {
         return Ok(());
+    }
+    if status == cash::AWAITING && now >= row.i64("created_at") + cash::EXPIRES_SECS {
+        svc.db
+            .execute(EXPIRE_CASH, args![id])
+            .await
+            .map_err(db_err)?;
+        let why = "this cash checkout expired before the cash was activated";
+        return Err(Response::error(409, "cash_expired", why));
     }
     let day = azlin_proto::time::day_start(now);
     // a checkout under a stopped mandate gets nothing (AZLINSEC17 F32, §18.2): declined
@@ -483,7 +535,7 @@ pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Resul
     }
     let paid = [
         Stmt::new("update checkouts set status = 'approved', approved_at = ? where id = ?", args![day, id]),
-        Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![day, id, row.i64("amount_cents"), row.opt_str("vat_country")]),
+        Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![day, id, paid_cents.unwrap_or(row.i64("amount_cents")), row.opt_str("vat_country")]),
     ];
     let claim_key = row
         .opt_str("claim_key")
@@ -613,7 +665,7 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
     let r = svc
         .db
         .query(
-            "select status, tier, months, amount_cents from checkouts where id = ?",
+            "select status, tier, months, amount_cents, method, created_at from checkouts where id = ?",
             args![id],
         )
         .await
@@ -621,8 +673,36 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
     let row = r
         .first()
         .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
-    let status = row.str("status");
-    let mut out = json!({"checkout_id": id, "status": status, "tier": row.str("tier"), "months": row.i64("months"), "amount_cents": row.i64("amount_cents")});
+    let mut status = row.str("status");
+    let amount = row.i64("amount_cents");
+    // cash by post (CONTRACT cash v1): waiting until the 60 days are over, then expired
+    let is_cash = row.str("method") == cash::METHOD;
+    let expires = row.i64("created_at") + cash::EXPIRES_SECS;
+    if is_cash && status == cash::AWAITING && now >= expires {
+        svc.db
+            .execute(EXPIRE_CASH, args![id])
+            .await
+            .map_err(db_err)?;
+        status = cash::EXPIRED.to_string();
+    }
+    let mut out = json!({"checkout_id": id, "status": status, "tier": row.str("tier"), "months": row.i64("months"), "amount_cents": amount});
+    if is_cash {
+        out["expires_at"] = json!(azlin_proto::time::rfc3339(expires));
+    }
+    // still waiting: the code and the address again (an app that lost its PDF prints it anew)
+    if is_cash && status == cash::AWAITING {
+        if let Some(c) = svc.config().cash {
+            if let Some(code) = c.code_for(id, amount) {
+                out["activation_code"] = json!(code);
+                out["mail_to"] = json!(c.mail_to);
+            }
+        }
+    }
+    if is_cash && status == cash::REJECTED {
+        let sql = "select reason from payment_events where checkout_id = ? and kind = 'cash_rejected' order by id desc limit 1";
+        let found = svc.db.query(sql, args![id]).await.map_err(db_err)?;
+        out["reason"] = json!(found.first().map(|r| r.str("reason")));
+    }
     // the sealed text only; the row stays for the next poll (the app may crash before it saves the
     // drive) until purge_handoffs removes it
     if status == "approved" {
@@ -636,6 +716,10 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
     }
     Ok(Response::json(200, out))
 }
+
+/// A cash checkout past its 60 days (CONTRACT cash v1).
+const EXPIRE_CASH: &str =
+    "update checkouts set status = 'expired' where id = ? and status = 'awaiting_cash'";
 
 /// The webhook event ids seen in the last [`WEBHOOK_IDS_KEPT_DAYS`] (the payment side only).
 const WEBHOOK_EVENTS_TABLE: &str =
@@ -723,12 +807,19 @@ async fn record_event<H: HttpPost>(
         .ok_or_else(|| Response::error(400, "bad_request", "checkout_id"))?;
     let known = svc
         .db
-        .query("select id from checkouts where id = ?", args![checkout])
+        .query(
+            "select id, method from checkouts where id = ?",
+            args![checkout],
+        )
         .await
         .map_err(db_err)?;
     if known.is_empty() {
         return Err(Response::error(404, "no_such_checkout", "unknown checkout"));
     }
+    // cash by post: the operator's event says what arrived (CONTRACT cash v1)
+    let is_cash = known
+        .first()
+        .is_some_and(|r| r.str("method") == cash::METHOD);
     let event = body.get("event").and_then(|c| c.as_str()).unwrap_or("");
     let amount = body
         .get("amount_cents")
@@ -752,7 +843,7 @@ async fn record_event<H: HttpPost>(
         .map_err(db_err)?;
     crate::tax::on_webhook(&svc.db, checkout, body, now).await;
     if event == "paid" {
-        approve(svc, checkout, now).await?;
+        approve_paid(svc, checkout, is_cash.then_some(amount), now).await?;
         return Ok(Response::json(200, json!({"ok": true})));
     }
     // A reversal costs at most one period (§18.2): the first stays open for the operator, a repeat

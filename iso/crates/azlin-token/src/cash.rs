@@ -9,6 +9,7 @@
 //! the bytes before)[..10]`, in blocks of 4 characters joined by `-`. The checkout id bytes are
 //! the 16 random bytes behind `ck_<26 base32>`.
 
+use data_encoding::BASE32_NOPAD;
 use serde::{Deserialize, Serialize};
 
 /// `POST /v1/checkout`'s `method`.
@@ -29,6 +30,12 @@ pub const EXPIRED: &str = "expired";
 pub const REJECTED_EVENT: &str = "cash_rejected";
 /// The longest rejection reason, in characters.
 pub const REASON_MAX_CHARS: usize = 300;
+/// The currency of every price (`tiers`).
+pub const CURRENCY: &str = "EUR";
+/// The bytes behind a code: checkout id (16), amount (4), currency (3), MAC.
+const CODE_BYTES: usize = 16 + 4 + 3 + MAC_LEN;
+/// The base32 characters of [`CODE_BYTES`] without padding.
+const CODE_CHARS: usize = 53;
 
 /// Where the customer posts the cash: the operator's postal address, from the server's
 /// configuration (the Worker's `CASH_MAIL_TO`, `azctl token --cash-mail-to`), never built in.
@@ -53,9 +60,60 @@ impl CashConfig {
         key: Option<String>,
         mail_to_json: Option<&str>,
     ) -> Result<Option<CashConfig>, String> {
-        let _ = (key, mail_to_json);
-        Ok(None)
+        let key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        let json = mail_to_json.map(str::trim).filter(|j| !j.is_empty());
+        let (Some(key), Some(json)) = (key, json) else {
+            return Ok(None);
+        };
+        let given: MailTo =
+            serde_json::from_str(json).map_err(|e| format!("not a postal address: {e}"))?;
+        let name = given.name.trim().to_string();
+        let lines: Vec<String> = given
+            .lines
+            .iter()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if name.is_empty() || lines.is_empty() {
+            return Err("a postal address needs a name and at least one line".into());
+        }
+        let mail_to = MailTo { name, lines };
+        Ok(Some(CashConfig { key, mail_to }))
     }
+
+    /// The activation code of checkout `checkout_id` for `amount_cents` in [`CURRENCY`].
+    pub fn code_for(&self, checkout_id: &str, amount_cents: i64) -> Option<String> {
+        let amount = u32::try_from(amount_cents).ok()?;
+        activation_code(self.key.as_bytes(), checkout_id, amount, CURRENCY)
+    }
+}
+
+/// The 16 random bytes behind `ck_<26 base32>`.
+fn id_bytes(checkout_id: &str) -> Option<[u8; 16]> {
+    let text = checkout_id.strip_prefix("ck_")?.to_ascii_uppercase();
+    let raw = BASE32_NOPAD.decode(text.as_bytes()).ok()?;
+    raw.try_into().ok()
+}
+
+/// Three uppercase ASCII letters.
+fn currency_bytes(currency: &str) -> Option<[u8; 3]> {
+    let b: [u8; 3] = currency.as_bytes().try_into().ok()?;
+    b.iter().all(u8::is_ascii_uppercase).then_some(b)
+}
+
+/// What the MAC covers: the id's bytes, the amount (big endian), the currency.
+fn payload(id: &[u8; 16], amount_cents: u32, currency: &[u8; 3]) -> Vec<u8> {
+    let mut v = id.to_vec();
+    v.extend_from_slice(&amount_cents.to_be_bytes());
+    v.extend_from_slice(currency);
+    v
+}
+
+fn mac_of(key: &[u8], payload: &[u8]) -> [u8; MAC_LEN] {
+    let full = azlin_proto::hmac_sha256(key, payload);
+    let mut mac = [0u8; MAC_LEN];
+    mac.copy_from_slice(&full[..MAC_LEN]);
+    mac
 }
 
 /// What an activation code says.
@@ -71,8 +129,13 @@ pub struct Activation {
 impl Activation {
     /// Whether the code's MAC is the one `key` makes.
     pub fn mac_ok(&self, key: &[u8]) -> bool {
-        let _ = key;
-        false
+        let id = id_bytes(&self.checkout_id);
+        let currency = currency_bytes(&self.currency);
+        let (Some(id), Some(currency)) = (id, currency) else {
+            return false;
+        };
+        let want = mac_of(key, &payload(&id, self.amount_cents, &currency));
+        azlin_proto::ct_eq(&want, &self.mac)
     }
 }
 
@@ -105,14 +168,63 @@ pub fn activation_code(
     amount_cents: u32,
     currency: &str,
 ) -> Option<String> {
-    let _ = (key, checkout_id, amount_cents, currency);
-    None
+    let id = id_bytes(checkout_id)?;
+    let currency = currency_bytes(currency)?;
+    let mut bytes = payload(&id, amount_cents, &currency);
+    let mac = mac_of(key, &bytes);
+    bytes.extend_from_slice(&mac);
+    let text = BASE32_NOPAD.encode(&bytes);
+    let blocks: Vec<&str> = text
+        .as_bytes()
+        .chunks(4)
+        .map(|c| std::str::from_utf8(c).expect("base32 is ASCII"))
+        .collect();
+    Some(format!("{CODE_PREFIX}{}", blocks.join("-")))
 }
 
 /// A code as typed: any case, `-` or spaces anywhere, `0` / `1` / `8` for `O` / `I` / `B`.
 pub fn parse_code(code: &str) -> Result<Activation, CodeError> {
-    let _ = code;
-    Err(CodeError::Encoding)
+    let squeezed: String = code
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let rest = squeezed.strip_prefix("AZC1").ok_or(CodeError::Prefix)?;
+    let fixed: String = rest
+        .chars()
+        .map(|c| match c {
+            '0' => 'O',
+            '1' => 'I',
+            '8' => 'B',
+            c => c,
+        })
+        .collect();
+    if fixed.len() != CODE_CHARS {
+        return Err(CodeError::Length);
+    }
+    let raw = BASE32_NOPAD
+        .decode(fixed.as_bytes())
+        .map_err(|_| CodeError::Encoding)?;
+    if raw.len() != CODE_BYTES {
+        return Err(CodeError::Length);
+    }
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&raw[..16]);
+    let mut amount = [0u8; 4];
+    amount.copy_from_slice(&raw[16..20]);
+    let currency = std::str::from_utf8(&raw[20..23])
+        .ok()
+        .filter(|c| currency_bytes(c).is_some())
+        .ok_or(CodeError::Encoding)?
+        .to_string();
+    let mut mac = [0u8; MAC_LEN];
+    mac.copy_from_slice(&raw[23..]);
+    Ok(Activation {
+        checkout_id: format!("ck_{}", azlin_proto::b32(&id)),
+        amount_cents: u32::from_be_bytes(amount),
+        currency,
+        mac,
+    })
 }
 
 #[cfg(test)]
