@@ -159,3 +159,83 @@ impl RaftNode {
         let _ = self.raft.shutdown().await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pristine() -> Option<PeerRaft> {
+        Some(PeerRaft {
+            term: 0,
+            applied: 0,
+            has_leader: false,
+        })
+    }
+
+    fn running(term: u64) -> Option<PeerRaft> {
+        Some(PeerRaft {
+            term,
+            applied: 40,
+            has_leader: true,
+        })
+    }
+
+    #[test]
+    fn a_fresh_node_forms_a_new_block_only_with_a_pristine_majority() {
+        // a new 2+1 block: both peers answer and have no log yet
+        assert_eq!(
+            bootstrap_decision(3, true, &[pristine(), pristine()]),
+            Bootstrap::Initialize
+        );
+        // one peer still boots: two of three is a majority
+        assert_eq!(
+            bootstrap_decision(3, true, &[pristine(), None]),
+            Bootstrap::Initialize
+        );
+        // alone it waits: a single node of three never forms a block
+        assert_eq!(bootstrap_decision(3, true, &[None, None]), Bootstrap::Wait);
+        // a one-node block (1+0) forms at once
+        assert_eq!(bootstrap_decision(1, true, &[]), Bootstrap::Initialize);
+        // two of four is no majority
+        assert_eq!(
+            bootstrap_decision(4, true, &[pristine(), None, None]),
+            Bootstrap::Wait
+        );
+    }
+
+    #[test]
+    fn a_fresh_node_in_a_running_block_waits_to_be_added_and_never_initializes() {
+        // a replacement (or a node whose meta disk was wiped): the others run the block, so its
+        // own `initialize` would write a second history at log id 0 and start an election
+        assert_eq!(
+            bootstrap_decision(3, true, &[running(7), running(7)]),
+            Bootstrap::Join
+        );
+        // one running peer is enough to know, even with the other one down
+        assert_eq!(
+            bootstrap_decision(3, true, &[running(7), None]),
+            Bootstrap::Join
+        );
+        // two fresh nodes next to one that runs (two replacements at once): never a new block,
+        // whose leader would truncate the survivor's log back to index 0
+        assert_eq!(
+            bootstrap_decision(3, true, &[pristine(), running(3)]),
+            Bootstrap::Join
+        );
+        // a peer that initialized a moment ago (term 1, no leader yet) runs the block too
+        let electing = Some(PeerRaft {
+            term: 1,
+            applied: 0,
+            has_leader: false,
+        });
+        assert_eq!(
+            bootstrap_decision(3, true, &[electing, pristine()]),
+            Bootstrap::Join
+        );
+        // a node that is not among the block's rows never initializes
+        assert_eq!(
+            bootstrap_decision(3, false, &[pristine(), pristine()]),
+            Bootstrap::Join
+        );
+    }
+}
