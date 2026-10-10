@@ -732,6 +732,9 @@ pub async fn refresh<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let mut drive = load_drive(svc, id).await?;
+    // the caller first: a request without a token of this drive hands nothing over (RCONTROL17
+    // RC16)
+    let (mut family, mut member) = authenticate(svc, id, req, now).await?;
     // a recovery-key lockdown whose 48 h are over hands the drive over first, as the tick would:
     // the pending device gets the drive as soon as it is due. Its credentials are then issued a
     // second after the hand-over's revocation row, which would cut them off otherwise.
@@ -739,9 +742,10 @@ pub async fn refresh<H: HttpPost>(
     if drive.lockdown_pending_until.is_some_and(|u| u <= now) {
         finish_lockdown(svc, &drive.id, &drive.bucket, &drive.status, now).await?;
         drive = load_drive(svc, id).await?;
+        // the hand-over revoked the other families and made the pending one the owner's
+        (family, member) = authenticate(svc, id, req, now).await?;
         issued_at = now + 1;
     }
-    let (family, member) = authenticate(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
     // a banned drive's grace over: no credentials at all (CONTRACT ban v1)
     if let Some(b) = drive.ban.as_ref().filter(|b| b.locked(now)) {
