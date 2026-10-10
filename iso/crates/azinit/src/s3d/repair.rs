@@ -165,6 +165,17 @@ async fn caught_up_with_leader(node: &Node) -> bool {
     }
 }
 
+/// Seconds between slot audit passes (node_config `audit_interval_secs`, at least a minute).
+fn audit_interval(node: &Node) -> u64 {
+    config_u64(node, "audit_interval_secs")
+        .unwrap_or(if cfg!(feature = "dev") {
+            600
+        } else {
+            AUDIT_INTERVAL_SECS
+        })
+        .max(60)
+}
+
 fn audit_file(node: &Node) -> std::path::PathBuf {
     node.floor_path.with_file_name(AUDIT_FILE)
 }
@@ -190,15 +201,6 @@ fn save_last_pass(node: &Node, at: u64) {
 /// chunk at k locators at least) and the repair loop rebuilds it.
 pub async fn audit_loop(node: Arc<Node>) {
     let st = &node.repair.audit;
-    let interval = |node: &Node| {
-        config_u64(node, "audit_interval_secs")
-            .unwrap_or(if cfg!(feature = "dev") {
-                600
-            } else {
-                AUDIT_INTERVAL_SECS
-            })
-            .max(60)
-    };
     let last = match load_last_pass(&node) {
         Some(t) => t,
         // a node from before the audit: its first pass somewhere within one interval, so a
@@ -206,7 +208,7 @@ pub async fn audit_loop(node: Arc<Node>) {
         None if !st.newcomer.load(Ordering::Relaxed) => {
             let mut b = [0u8; 8];
             azlin_proto::random_bytes(&mut b);
-            let spread = u64::from_le_bytes(b) % interval(&node);
+            let spread = u64::from_le_bytes(b) % audit_interval(&node);
             (now().max(0) as u64).saturating_sub(spread)
         }
         None => 0,
@@ -222,7 +224,7 @@ pub async fn audit_loop(node: Arc<Node>) {
         let t = now().max(0) as u64;
         let due = st.gating()
             || st.requested.swap(false, Ordering::Relaxed)
-            || t.saturating_sub(st.last_pass_at.load(Ordering::Relaxed)) >= interval(&node);
+            || t.saturating_sub(st.last_pass_at.load(Ordering::Relaxed)) >= audit_interval(&node);
         if !due {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(60)) => {}
