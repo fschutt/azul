@@ -236,6 +236,13 @@ What the app must know besides the format:
   .../recovery_keys/{key_id}`, `recovery-remove:<drive>:<key_id>:<nonce>`) take the drive token AND
   a current key's signature, the `recovery_pubkey` exactly as sent; nonces as for the lockdown,
   once per drive across all of them.
+- **A banned drive** (CONTRACT ban v1): a refresh answering `"status": "banned"` names
+  `ban_reason` and `ban_until`: show "due to <ban_reason>, your account has been banned, but you
+  have <hours until ban_until> hours to migrate your stuff". Its credentials read only and last an
+  hour at most (never past `ban_until`): refresh when `expires_at` nears, as always. Writes fail
+  at the nodes (403 AccessDenied, "read-only credentials"); members, keys and restores answer 403
+  `drive_banned`. After `ban_until` the refresh answers 403 `drive_banned` (no credentials): show
+  the reason; the drive is gone 30 days later unless the operator lifts the ban.
 - **Several recovery keys** (D51): the kit's code and a passkey's PRF output each give one.
   `POST /v1/drives/{id}/recovery_keys {"recovery_pubkey", "label"}` adds one (201 `{"key_id",
   "label", "recovery_pubkey", "created_at", "verified"}`), `GET` lists them, `DELETE

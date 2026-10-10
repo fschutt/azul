@@ -374,14 +374,17 @@ device token), and the opt-in client error counts.
 ```json
 {"contract":1,"command":"incident drive","env":"dev","at":1759900000,
  "drive":{"id":"d_x","bucket":"d-x","block_id":1,"tier":"100GB","status":"active","created_at":1759000000,
-   "lockdown_at":null,"lockdown_by":null,"lockdown_pending_until":null},
- "lockdown_log":[{"at":1759800000,"action":"lockdown","authorized_by":"recovery","detail":"..."}],
+   "lockdown_at":null,"lockdown_by":null,"lockdown_pending_until":null,"ban_reason":null,"ban_until":null},
+ "lockdown_log":[{"at":1759800000,"action":"lockdown","authorized_by":"recovery:rk_legacy","detail":"..."}],
  "members":[{"member":"m1","role":"owner","added_at":1759000000,"removed_at":null}],
  "revocations":[{"member":null,"not_before":1759800000,"created_at":1759800000}],
  "revoked_token_families":[{"family":"f1","member":"m1","revoked_at":1759800000,"reason":"reuse"}],
  "restores":[{"id":2,"prefix":"","as_of":1759700000,"requested_at":1759800000,"status":"done","done_at":1759800100,"objects":12,"error":null}],
  "events":[{"node_id":1,"at":1759800000,"level":"warn","kind":"lockdown_refused","message":"...","count":1}]}
 ```
+
+- `ban_reason`, `ban_until`: a ban (CONTRACT ban v1, `drives ban`); the log names `ban`,
+  `ban_locked`, `unban`, `objects_deleted` with the operator (`ctl:<login>`).
 
 ### `link list`
 
@@ -849,6 +852,9 @@ Each answers with the action document; `details` and `result` per command:
 | `payments stop-mandate <id>` | `{"id","checkout_id","mandate_ref","checkouts":n,"tokens_issued":n}` | `{"action","mandate_ref"}` |
 | `payments cash activate <code> --received <cents> [--accept-short]` | `{"checkout_id","amount_cents","received_cents","tier","months","token_url"}`; refused (`refused`) unless the code checks out and `received` is at least the price (or `--accept-short`, then a warning) | `{"status"}` (the checkout's after the signed `paid` event went to the token server's webhook: `approved`, else a warning) |
 | `payments cash reject <code> --reason ..` | `{"checkout_id","reason","status"}` (destructive; a waiting or expired cash checkout only) | `{"status":"rejected"}` |
+| `drives ban <drive> --reason .. --grace <hours>` | `{"drive","bucket","reason","grace_hours","ban_until","public_links":n,"long_lived_keys":n,"share_manifests":n}` (destructive; the steps say what stops at once and when it locks; refused for a drive banned already) | `{"ban_until","share_manifests_blocked":n}` |
+| `drives unban <drive>` | `{"drive","bucket","ban_reason","ban_until","locked":bool,"bucket_restored":bool}` | `{"unbanned":true,"bucket_restored":bool}` |
+| `drives delete-objects <drive> (--share <link> \| --key <k> ...) --reason ..` | `{"drive","bucket","source":"share <id>" or "the keys given","count":n,"keys":[the first 50],"reason"}` (destructive; never a file name) | `{"deleted":n,"failed":n,"blocked":n}` |
 | `authority respond <id> --decision .. --provided .. [--notes ..]` | `{"id","authority","decision","provided","gag_order","deadline","overdue"}` | `{"responded_at"}` |
 | `secrets issuer-keys [--year YYYY]` | `{"year","tiers":[..],"new":[ids],"kept":[ids],"store":"secrets repo trial/token-server.issuer_keys" or "dev token server"}` | `{"new":[ids]}` |
 | `revoke <drive> [--member m]` | `{"drive","member","bucket","tier","status","members":[..]}` | `{"revoked":true}` |
