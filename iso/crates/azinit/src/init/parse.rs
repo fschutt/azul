@@ -1,9 +1,9 @@
 //! What init reads from the network, the kernel and the disks, parsed without I/O: DHCP replies,
 //! SNTP answers, `/dev/kmsg` records, the XFS and FAT labels of a superblock, `/proc/self/mounts`,
 //! the first line of an HTTP answer and s3d's log lines. Every function takes bytes or text and
-//! returns a value or `None`; none of them can panic on any input (the property tests below, and
-//! the fuzz target `iso/fuzz/fuzz_targets/init_parse.rs`, which includes this file as it is: std
-//! only, no `crate::` paths).
+//! returns a value or `None`, and none of them can panic on any input. The property tests below
+//! check that, and so does the fuzz target `iso/fuzz/fuzz_targets/init_parse.rs`, which includes
+//! this file as it is. That is why it uses only std and no `crate::` paths.
 
 use std::net::Ipv4Addr;
 
@@ -13,11 +13,19 @@ pub const DHCP_MAGIC: [u8; 4] = [99, 130, 83, 99];
 /// A DHCP lease as init applies it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lease {
+    /// The address leased to the node (`yiaddr`). In an offer or an ack it is a unicast address.
     pub addr: Ipv4Addr,
+    /// The subnet mask (option 1). /24 when the server sends none, or one that is not contiguous.
     pub mask: Ipv4Addr,
+    /// The default gateway (option 3), if it is a unicast address. `apply_lease` routes via it.
     pub router: Option<Ipv4Addr>,
+    /// The DNS resolvers (option 6), unicast ones only. Used when node.toml names none.
     pub dns: Vec<Ipv4Addr>,
+    /// The DHCP server (option 54). A renewal asks it directly; without it the node rebinds by
+    /// broadcast.
     pub server: Option<Ipv4Addr>,
+    /// The lease time (option 51); 3600 s when the server sends none. The renewal thread times T1
+    /// and T2 from it.
     pub lease_secs: u32,
 }
 
@@ -232,10 +240,13 @@ pub fn sntp_reply(buf: &[u8], sent: u64, local: i64) -> Result<i64, &'static str
 pub struct KmsgRecord<'a> {
     /// The syslog level, 0 (emerg) .. 7 (debug).
     pub level: u8,
+    /// The syslog facility: 0 for the kernel, 1 for userspace lines. Only the tests read it.
     pub facility: u32,
+    /// The record's sequence number. Only the tests read it.
     pub seq: u64,
     /// Microseconds since boot.
     pub usec: u64,
+    /// The text, without the continuation lines.
     pub message: &'a str,
 }
 
@@ -315,7 +326,7 @@ pub fn mount_source<'a>(mounts: &'a str, target: &str) -> Option<&'a str> {
 }
 
 /// The data disks mounted already (`/proc/self/mounts`): `/data/<label>` with a data label, in
-/// label order. After init re-executed itself (I1) these are the disks s3d keeps.
+/// label order. After init re-executed itself, these are the disks s3d keeps.
 pub fn data_mounts(mounts: &str) -> Vec<String> {
     let mut out: Vec<String> = mounts
         .lines()
