@@ -2435,7 +2435,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             perms,
         } => {
             let e = env_of(&cfg, &env);
-            let (ctl, block_id) = if dev::dev_json_path().exists() && env.is_none() {
+            // the environment the document names: a running dev stack never stands in for
+            // trial or live
+            let (ctl, block_id) = if dev::is_dev(&e) && dev::dev_json_path().exists() {
                 let d = dev::load_dev()?;
                 (dev::dev_ctl(&d), d.block_id)
             } else {
@@ -3161,7 +3163,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         Cmd::Cert { cmd } => {
             let e = env_of(&cfg, &env);
             let ctl = ctl_for(&cfg, &e)?;
-            let (opts, import) = match cmd {
+            enum CertRun {
+                Issue(cert::IssueOpts),
+                Import(std::path::PathBuf, std::path::PathBuf, bool),
+            }
+            let run = match cmd {
                 CertCmd::Status => {
                     let d = cert::status_doc(&cfg, &e, &ctl).await?;
                     out::emit(&d, cert::status_text)?;
@@ -3178,7 +3184,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         only_when_due: false,
                         dry_run,
                     };
-                    (Some(o), None)
+                    CertRun::Issue(o)
                 }
                 CertCmd::Renew {
                     staging,
@@ -3192,20 +3198,19 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         only_when_due: !force,
                         dry_run,
                     };
-                    (Some(o), None)
+                    CertRun::Issue(o)
                 }
-                CertCmd::Import { cert, key, dry_run } => (None, Some((cert, key, dry_run))),
+                CertCmd::Import { cert, key, dry_run } => CertRun::Import(cert, key, dry_run),
             };
-            let a = match (opts, import) {
-                (Some(o), _) => {
+            let a = match run {
+                CertRun::Issue(o) => {
                     live_guard_unless(o.dry_run, &e, yes)?;
                     cert::issue(&cfg, &e, &ctl, o).await?
                 }
-                (None, Some((c, k, dry_run))) => {
+                CertRun::Import(c, k, dry_run) => {
                     live_guard_unless(dry_run, &e, yes)?;
                     cert::import(&cfg, &e, &ctl, &c, &k, dry_run).await?
                 }
-                (None, None) => unreachable!("every cert command is matched above"),
             };
             out::emit(&a, |a| {
                 action_text(a, |a| {
