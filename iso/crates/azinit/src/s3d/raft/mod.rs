@@ -236,6 +236,39 @@ mod tests {
     }
 
     #[test]
+    fn raft_messages_stay_small_enough_for_a_768_mb_node() {
+        // RC15: at most 64 entries per append, each of at most 2048 chunk refs (8 GiB of object)
+        let c = RaftNode::config(false);
+        assert!(c.max_payload_entries <= 64);
+        assert_eq!(MAX_CHUNKS_PER_ENTRY, 2048);
+        let chunk = azlin_proto::raft::ChunkRef {
+            id: [0; 16],
+            len: 1,
+            piece_len: 1,
+            rot: 0,
+            pieces: vec![],
+        };
+        let put = |n: usize| RaftRequest::Put {
+            bucket: "b".into(),
+            key: "k".into(),
+            meta: azlin_proto::raft::ObjectMeta {
+                chunks: vec![chunk.clone(); n],
+                ..Default::default()
+            },
+            if_match: None,
+            if_none_match_any: false,
+            quota_bytes: 0,
+        };
+        assert_eq!(entry_chunks(&put(3)), 3);
+        assert!(entry_fits(&put(MAX_CHUNKS_PER_ENTRY)));
+        assert!(
+            !entry_fits(&put(MAX_CHUNKS_PER_ENTRY + 1)),
+            "a 5 TiB single PUT"
+        );
+        assert!(entry_fits(&RaftRequest::Noop));
+    }
+
+    #[test]
     fn a_fresh_node_forms_a_new_block_only_with_a_pristine_majority() {
         // a new 2+1 block: both peers answer and have no log yet
         assert_eq!(

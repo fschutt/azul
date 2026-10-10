@@ -250,3 +250,31 @@ impl Client {
 pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::bind(addr).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_rpc_body_is_read_up_to_its_cap_and_refused_past_it() {
+        let small = Full::new(Bytes::from(vec![7u8; 100]));
+        assert_eq!(collect_capped(small, 100).await.unwrap().len(), 100);
+        let big = Full::new(Bytes::from(vec![7u8; 101]));
+        assert!(collect_capped(big, 100).await.is_err(), "one byte too many");
+        assert!(
+            RPC_BODY_MAX >= 64 * 1024 * 1024,
+            "a 64-entry append of big parts fits"
+        );
+        assert!(
+            RPC_BODY_MAX <= 128 * 1024 * 1024,
+            "a 768 MB node holds a few at once"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_peer_s_answer_is_read_up_to_the_cap() {
+        let resp = |n: usize| reqwest::Response::from(http::Response::new(vec![1u8; n]));
+        assert_eq!(read_capped(resp(10), 10).await.unwrap().len(), 10);
+        assert!(read_capped(resp(11), 10).await.is_err());
+    }
+}
