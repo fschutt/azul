@@ -69,8 +69,9 @@ pub(crate) fn under_init() -> bool {
     }
 }
 
-/// Every peer answers its ping ready and not draining, the block has no missing piece, and this node's
-/// own repair is done.
+/// Every peer answers its ping ready and not draining (a newcomer is not ready until its first slot
+/// audit ended, RC1), the block has no missing piece that could be rebuilt (a lost chunk holds no
+/// rollout, RC10), and this node's own repair is done.
 async fn gate(node: &Node) -> Result<(), String> {
     let st = node.control.get();
     if node.raft.leader().await.is_none() {
@@ -89,9 +90,18 @@ async fn gate(node: &Node) -> Result<(), String> {
             Err(e) => return Err(format!("{} does not answer: {e}", n.name)),
         }
     }
-    let missing = node.sm.lock().missing_count(None).unwrap_or(-1);
-    if missing != 0 {
-        return Err(format!("{missing} missing piece(s) in the block"));
+    let k = node.layout().k;
+    let rebuildable = node.sm.lock().missing_rebuildable(k, 10_000);
+    match rebuildable {
+        Ok(Some(false)) => {}
+        Ok(Some(true)) => {
+            let n = node.sm.lock().missing_count(None).unwrap_or(-1);
+            return Err(format!(
+                "{n} missing piece(s) in the block, rebuildable ones among them"
+            ));
+        }
+        Ok(None) => return Err("more than 10000 missing pieces in the block".into()),
+        Err(e) => return Err(format!("the missing pieces do not read: {e}")),
     }
     if node
         .repair

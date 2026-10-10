@@ -717,15 +717,59 @@ impl MetaDb {
         Ok((out, next))
     }
 
-    pub fn missing_for_slot(&self, slot: u32, limit: usize) -> Result<Vec<[u8; 16]>> {
-        let mut st = self
-            .conn
-            .prepare("select chunk_id from missing where slot=?1 limit ?2")?;
-        let rows = st.query_map(params![slot, limit as i64], |r| r.get::<_, Vec<u8>>(0))?;
-        Ok(rows
-            .filter_map(|r| r.ok())
-            .filter_map(|v| v.try_into().ok())
-            .collect())
+    /// Missing pieces of `slot` in chunk id order after `after` (the repair loop's cursor, RC9),
+    /// and the cursor for the next page (`None` at the end of the table).
+    pub fn missing_for_slot(
+        &self,
+        slot: u32,
+        after: Option<[u8; 16]>,
+        limit: usize,
+    ) -> Result<(Vec<[u8; 16]>, Option<[u8; 16]>)> {
+        let start: Vec<u8> = after.map(|a| a.to_vec()).unwrap_or_default();
+        let mut st = self.conn.prepare(
+            "select chunk_id from missing where slot=?1 and chunk_id > ?2 order by chunk_id limit ?3",
+        )?;
+        let rows = st.query_map(params![slot, start, limit as i64], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })?;
+        let mut ids = Vec::new();
+        for r in rows {
+            if let Ok(id) = <[u8; 16]>::try_from(r?.as_slice()) {
+                ids.push(id);
+            }
+        }
+        let next = if ids.len() >= limit {
+            ids.last().copied()
+        } else {
+            None
+        };
+        Ok((ids, next))
+    }
+
+    /// Whether a missing piece anywhere in the block can be rebuilt (its chunk keeps k other
+    /// locators): the upgrade gate waits for those only (RC10). `Some(true)` at the first one,
+    /// `Some(false)` when every missing piece belongs to a lost chunk, `None` when more than `scan`
+    /// rows exist and none of those read was rebuildable (the gate keeps waiting).
+    pub fn missing_rebuildable(&self, k: usize, scan: usize) -> Result<Option<bool>> {
+        let mut st = self.conn.prepare(
+            "select missing.slot, chunks.pieces from missing join chunks on chunks.id = missing.chunk_id limit ?1",
+        )?;
+        let rows = st.query_map(params![(scan as i64).saturating_add(1)], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut n = 0usize;
+        for r in rows {
+            let (slot, pieces) = r?;
+            n += 1;
+            if n > scan {
+                return Ok(None);
+            }
+            let pieces: Vec<Option<Locator>> = dec(&pieces)?;
+            if crate::s3d::repair::rebuildable(&pieces, slot as u32, k) {
+                return Ok(Some(true));
+            }
+        }
+        Ok(Some(false))
     }
 
     pub fn missing_count(&self, slot: Option<u32>) -> Result<i64> {

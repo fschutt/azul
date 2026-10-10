@@ -18,9 +18,13 @@ use crate::util::now;
 
 #[derive(Default)]
 pub struct RepairState {
+    /// Bytes still to rebuild in this node's slot, lost chunks not counted (RC10).
     pub bytes_left: AtomicU64,
     pub rate: AtomicU64,
     pub running: AtomicBool,
+    /// Chunks of this slot that cannot be rebuilt (fewer than k pieces left, or every rebuild failed
+    /// with every peer up): each one an `azlin::piece_lost` error event.
+    pub lost: AtomicU64,
     /// When the last slot audit pass ended (`node_status.last_scrub_at`).
     pub last_scrub_at: AtomicU64,
     pub repaired: AtomicU64,
@@ -103,9 +107,12 @@ pub fn mark_keeps_k(pieces: &[Option<Locator>], slot: u32, k: usize) -> bool {
     let Some(this) = pieces.get(slot as usize) else {
         return false;
     };
-    if this.is_none() {
-        return true;
-    }
+    this.is_none() || rebuildable(pieces, slot, k)
+}
+
+/// Whether the piece of `slot` can be rebuilt: at least k other slots hold a locator. A chunk with
+/// fewer is lost (RC10): neither the repair nor the upgrade gate waits for it.
+pub fn rebuildable(pieces: &[Option<Locator>], slot: u32, k: usize) -> bool {
     let others = pieces
         .iter()
         .enumerate()
@@ -350,6 +357,41 @@ impl RepairState {
         self.running.store(false, Ordering::Relaxed);
         self.bytes_left.store(0, Ordering::Relaxed);
     }
+
+    /// A pass over the slot's missing pieces ended with `left` rebuildable bytes still missing:
+    /// none left is a finished repair, whatever lost chunks remain (RC10).
+    pub fn pass_done(&self, left: u64) {
+        if left == 0 {
+            self.finished();
+        } else {
+            self.bytes_left.store(left, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Rebuild attempts of one chunk, with every peer up, before it counts as lost.
+const LOST_AFTER_FAILURES: u32 = 5;
+/// Chunks the repair loop remembers as lost or failing (memory).
+const REMEMBERED_CHUNKS: usize = 100_000;
+
+/// Every peer of the block answers its ping ready: a rebuild that fails then fails for good.
+async fn peers_all_ready(node: &Node) -> bool {
+    let peers: Vec<u64> = node
+        .control
+        .get()
+        .snap
+        .nodes
+        .iter()
+        .map(|n| n.id as u64)
+        .filter(|id| *id != node.node_id)
+        .collect();
+    for p in peers {
+        match node.cluster.ping(p).await {
+            Ok(ping) if ping.ready => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 pub async fn run(node: Arc<Node>) {
@@ -359,6 +401,13 @@ pub async fn run(node: Arc<Node>) {
         .repair_rate_bytes
         .unwrap_or(50 * 1024 * 1024)
         .max(1024);
+    // RC9: a cursor through the slot's missing rows (it wraps at the end of the table), so chunks
+    // that cannot be rebuilt now never hold the ones behind them
+    let mut cursor: Option<[u8; 16]> = None;
+    let mut failures: std::collections::HashMap<[u8; 16], u32> = Default::default();
+    let mut lost: std::collections::HashSet<[u8; 16]> = Default::default();
+    let mut lost_bytes = 0u64;
+    let mut reported = (Instant::now(), 0u64);
     loop {
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
@@ -369,30 +418,61 @@ pub async fn run(node: Arc<Node>) {
             continue;
         }
         let slot = node.my_slot();
-        let ids = match node.sm.lock().missing_for_slot(slot, 64) {
-            Ok(v) => v,
+        let k = node.layout().k;
+        let total = node.sm.lock().missing_bytes(slot).unwrap_or(0).max(0) as u64;
+        let left = total.saturating_sub(lost_bytes);
+        if left == 0 {
+            if node.repair.running.load(Ordering::Relaxed) {
+                log::warn!(target: "azlin::repair_finished", "repair finished for slot {slot}{}", lost_note(&lost));
+            }
+            node.repair.idle();
+            cursor = None;
+            continue;
+        }
+        let page = node.sm.lock().missing_for_slot(slot, cursor, 64);
+        let (ids, next) = match page {
+            Ok(p) => p,
             Err(e) => {
-                log::warn!("repair: {e}");
+                log::warn!(target: "azlin::repair", "repair: the missing pieces do not read: {e}");
                 continue;
             }
         };
-        if ids.is_empty() {
-            node.repair.idle();
-            continue;
-        }
-        let left = node.sm.lock().missing_bytes(slot).unwrap_or(0) as u64;
         if node.repair.busy(left) {
-            log::warn!(target: "azlin::repair_started", "repair started: {} chunks to rebuild for slot {slot}", ids.len());
+            log::warn!(target: "azlin::repair_started", "repair started: {} bytes to rebuild for slot {slot}", left);
+            reported = (Instant::now(), left);
         }
         let started = Instant::now();
         let mut done_bytes = 0u64;
         for id in ids {
+            if lost.contains(&id) {
+                continue;
+            }
             let chunk = match node.sm.lock().chunk(&id) {
                 Ok(Some(c)) => c,
-                _ => continue,
+                Ok(None) => continue,
+                Err(e) => {
+                    log::warn!(target: "azlin::repair", "repair: chunk {} does not read: {e}", azlin_proto::hex(&id));
+                    continue;
+                }
             };
+            if !rebuildable(&chunk.pieces, slot, k) {
+                let have = chunk.pieces.iter().filter(|p| p.is_some()).count();
+                crate::event!(
+                    log::Level::Error,
+                    "piece_lost",
+                    "chunk {} is lost: {have} piece(s) left, {k} needed to rebuild slot {slot}",
+                    azlin_proto::hex(&id)
+                );
+                if lost.len() < REMEMBERED_CHUNKS {
+                    lost.insert(id);
+                    lost_bytes += chunk.piece_len as u64;
+                }
+                node.repair.lost.store(lost.len() as u64, Ordering::Relaxed);
+                continue;
+            }
             match datapath::rebuild_piece(&node, &chunk, slot).await {
                 Ok(piece) => {
+                    failures.remove(&id);
                     let len = piece.len() as u64;
                     match node.store.put_piece(id, piece, false).await {
                         Ok(loc) => {
@@ -400,23 +480,42 @@ pub async fn run(node: Arc<Node>) {
                                 .propose(RaftRequest::PieceRelocated {
                                     chunk_id: id,
                                     slot,
-                                    locator: Some(loc),
+                                    locator: Some(loc.clone()),
                                 })
                                 .await
                             {
-                                log::warn!("repair: could not record piece: {e}");
+                                // RC27: the bytes written are garbage until a later pass
+                                node.store.add_garbage(&loc);
+                                log::warn!(target: "azlin::repair", "repair: could not record piece: {e}");
                             } else {
                                 node.repair.repaired.fetch_add(1, Ordering::Relaxed);
                                 done_bytes += len;
                             }
                         }
-                        Err(e) => log::warn!("repair: store: {e}"),
+                        Err(e) => log::warn!(target: "azlin::repair", "repair: store: {e}"),
                     }
                 }
-                Err(e) => log::debug!(
-                    "repair: chunk {} not rebuildable yet: {e}",
-                    azlin_proto::hex(&id)
-                ),
+                Err(e) => {
+                    let n = failures.entry(id).or_insert(0);
+                    *n += 1;
+                    let tries = *n;
+                    log::debug!(
+                        "repair: chunk {} not rebuildable yet ({tries}): {e}",
+                        azlin_proto::hex(&id)
+                    );
+                    if tries >= LOST_AFTER_FAILURES && peers_all_ready(&node).await {
+                        crate::event!(log::Level::Error, "piece_lost", "chunk {} is lost: {tries} rebuilds of slot {slot} failed with every peer up ({e})", azlin_proto::hex(&id));
+                        failures.remove(&id);
+                        if lost.len() < REMEMBERED_CHUNKS {
+                            lost.insert(id);
+                            lost_bytes += chunk.piece_len as u64;
+                        }
+                        node.repair.lost.store(lost.len() as u64, Ordering::Relaxed);
+                    }
+                    if failures.len() > REMEMBERED_CHUNKS {
+                        failures.clear();
+                    }
+                }
             }
             // rate cap
             let elapsed = started.elapsed().as_secs_f64().max(0.001);
@@ -429,10 +528,43 @@ pub async fn run(node: Arc<Node>) {
                 Ordering::Relaxed,
             );
         }
-        if node.sm.lock().missing_count(Some(slot)).unwrap_or(0) == 0 {
-            log::warn!(target: "azlin::repair_finished", "repair finished for slot {slot}");
-            node.repair.finished();
+        cursor = next;
+        let total = node.sm.lock().missing_bytes(slot).unwrap_or(0).max(0) as u64;
+        let left = total.saturating_sub(lost_bytes);
+        if cursor.is_none() {
+            // the end of the table: a pass is over
+            if left == 0 {
+                log::warn!(target: "azlin::repair_finished", "repair finished for slot {slot}{}", lost_note(&lost));
+            }
+            node.repair.pass_done(left);
+        } else {
+            node.repair.bytes_left.store(left, Ordering::Relaxed);
         }
+        // RC19: progress every 10 % of what was left at the last report, or every 10 minutes
+        let (at, then) = reported;
+        if left > 0
+            && (left.saturating_mul(10) < then.saturating_mul(9)
+                || at.elapsed() > Duration::from_secs(600))
+        {
+            super::status::status_event(
+                "repair",
+                format!(
+                    "repair of slot {slot}: {left} bytes left, {} B/s, {} pieces rebuilt so far, {} chunk(s) lost",
+                    node.repair.rate.load(Ordering::Relaxed),
+                    node.repair.repaired.load(Ordering::Relaxed),
+                    lost.len()
+                ),
+            );
+            reported = (Instant::now(), left);
+        }
+    }
+}
+
+fn lost_note(lost: &std::collections::HashSet<[u8; 16]>) -> String {
+    if lost.is_empty() {
+        String::new()
+    } else {
+        format!(" ({} chunk(s) lost: see the piece_lost events)", lost.len())
     }
 }
 
