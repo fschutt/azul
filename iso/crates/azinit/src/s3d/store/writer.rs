@@ -1,5 +1,7 @@
-//! One plain OS thread per disk (D15): it batches appends and calls `fdatasync` once per batch, a commit
-//! window of up to 5 ms or 8 MiB, whichever comes first (§4.5). Volumes rotate at `max_volume_bytes`.
+//! The write path of one disk. Each disk has one plain OS thread (the writes and syncs block, so
+//! not a tokio task) that collects appends into a batch and calls `fdatasync` once per batch, so
+//! many small writes share one sync. A batch closes after 5 ms or 8 MiB, whichever comes first.
+//! Volumes rotate at `max_volume_bytes`.
 
 use std::io;
 use std::path::PathBuf;
@@ -17,19 +19,28 @@ use super::volume::{self, Volume, FLAG_COLD};
 pub const COMMIT_WINDOW: Duration = Duration::from_millis(5);
 pub const COMMIT_BYTES: usize = 8 * 1024 * 1024;
 
+/// One append, sent to the disk's writer thread.
 pub struct WriteReq {
+    /// The chunk's id, stored with the needle.
     pub chunk_id: [u8; 16],
+    /// The chunk's bytes.
     pub data: Bytes,
+    /// Goes to a cold volume (`cold/`) instead of a hot one (`volumes/`).
     pub cold: bool,
+    /// Gets the chunk's [`Locator`] once the batch is synced, or the error.
     pub reply: oneshot::Sender<io::Result<Locator>>,
 }
 
+/// The handle to one disk's writer thread.
 #[derive(Clone)]
 pub struct DiskWriter {
+    /// Sends appends to the thread. When every handle is gone, the thread ends.
     tx: mpsc::Sender<WriteReq>,
 }
 
 impl DiskWriter {
+    /// Starts the writer thread for disk `label` at `dir`. It appends to the newest hot and cold
+    /// volumes it finds there.
     pub fn spawn(
         label: String,
         dir: PathBuf,
@@ -73,6 +84,7 @@ impl DiskWriter {
         Ok(DiskWriter { tx })
     }
 
+    /// Appends `data` and waits until it is synced.
     pub async fn write(&self, chunk_id: [u8; 16], data: Bytes, cold: bool) -> io::Result<Locator> {
         let (reply, rx) = oneshot::channel();
         self.tx
@@ -92,6 +104,7 @@ impl DiskWriter {
     }
 }
 
+/// The newest hot or cold volume in `dir`, or a new first one.
 fn open_latest(dir: &std::path::Path, cold: bool) -> io::Result<Volume> {
     let sub = dir.join(if cold { "cold" } else { "volumes" });
     std::fs::create_dir_all(&sub)?;
@@ -109,6 +122,8 @@ fn open_latest(dir: &std::path::Path, cold: bool) -> io::Result<Volume> {
     Volume::open_or_create(dir, cold, latest)
 }
 
+/// Appends a batch, syncs each volume it touched once, and then answers every request. A failed
+/// sync fails every write of the batch, so nothing counts as stored before it is on disk.
 fn commit(
     label: &str,
     dir: &std::path::Path,

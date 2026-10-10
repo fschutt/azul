@@ -1,30 +1,28 @@
-//! The node's own DNS resolver (PLAN §4.8 "DNS").
+//! The node's own DNS resolver.
 //!
-//! s3d resolves every name it dials through this, not through musl's `getaddrinfo`: Turso, the token
-//! server, the release mirror and iroh's relays. `getaddrinfo` asks only `/etc/resolv.conf`'s servers
-//! and keeps nothing: when Hetzner's recursive resolvers fail, every Turso poll fails, and after 24 h
-//! the block refuses writes. This resolver asks, in order:
+//! s3d resolves every name it dials through this, not through musl's `getaddrinfo`: Turso, the
+//! token server, the release mirror and iroh's relays. `getaddrinfo` asks only `/etc/resolv.conf`'s
+//! servers and keeps nothing. When Hetzner's recursive resolvers fail, every Turso poll would fail,
+//! and after 24 h the block would refuse writes. This resolver asks, in order:
 //!
 //! 1. the primary tier: node.toml `dns` (else the system's `/etc/resolv.conf`), plain DNS;
 //! 2. the encrypted fallback: Quad9 and Cloudflare over DNS-over-TLS and DNS-over-HTTPS;
 //! 3. the plain fallback: Quad9 and Cloudflare over UDP, the last resort.
 //!
-//! node.toml `dns_fallback` replaces tiers 2 and 3 (`["off"]`: none).
+//! node.toml `dns_fallback` replaces tiers 2 and 3 (`["off"]`: none). The tiers are resolvers of
+//! `n0-dns-resolver`, the crate iroh uses, with DoT and DoH compiled in.
 //!
-//! A good answer is kept at least [`MIN_TTL_SECS`] (nothing is asked again before that) and served
-//! stale for up to [`SERVE_STALE_SECS`] when every tier fails (RFC 8767). The last good answers are
-//! written to `<first data disk>/dns-cache.json` ([`CACHE_FILE`]) and read back at boot, so a node
-//! that restarts during an outage still finds Turso.
+//! A good answer is kept at least [`MIN_TTL_SECS`] (nothing is asked again before that). When every
+//! tier fails, it is served stale for up to [`SERVE_STALE_SECS`] (RFC 8767). The last good answers
+//! are written to `<first data disk>/dns-cache.json` ([`CACHE_FILE`]) and read back at boot, so a
+//! node that restarts during an outage still finds Turso.
 //!
-//! The tiers are `n0-dns-resolver` resolvers, the crate iroh resolves with (already in the lock,
-//! DoT and DoH compiled in).
-//!
-//! An NXDOMAIN: for a name in the operator's own zones ([`NodeResolver::set_own_zones`]:
-//! the block domain with every node and block name, the failover domain) the stale answer is still
-//! served - an NXDOMAIN there is a broken zone, not a decision - and the name is listed in
-//! `/admin/status` `dns.stale_names` until a tier answers again or the operator says "this name
-//! really does not exist any more" (`azctl dns forget`, [`NodeResolver::forget`]). Every other name
-//! follows RFC 8767: an NXDOMAIN drops its stale answer, from the cache and from [`CACHE_FILE`].
+//! An NXDOMAIN normally drops the stale answer, from the cache and from [`CACHE_FILE`] (RFC 8767).
+//! Names in the operator's own zones ([`NodeResolver::set_own_zones`]: the block domain with every
+//! node and block name, and the failover domain) are the exception. An NXDOMAIN there means a
+//! broken zone, not a decision, so the stale answer is still served. Such a name is listed in
+//! `/admin/status` `dns.stale_names` until a tier answers again, or until the operator says it is
+//! really gone (`azctl dns forget`, [`NodeResolver::forget`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -95,6 +93,7 @@ pub trait Upstream: Send + Sync {
 /// A last good answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
+    /// The addresses, IPv4 first.
     pub addrs: Vec<IpAddr>,
     /// When a tier last gave this answer (unix seconds).
     pub at: i64,
@@ -106,6 +105,7 @@ pub struct Entry {
 /// [`CACHE_FILE`]'s shape.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct CacheFile {
+    /// The last good answers, by normalized name.
     #[serde(default)]
     names: BTreeMap<String, Entry>,
     /// The forget requests applied (`dns_forget:<name>` -> the request's time), so a restart
@@ -126,7 +126,10 @@ struct Loaded {
 /// [`NodeResolver::with_options`]'s knobs; the defaults are the production values.
 #[derive(Clone)]
 pub struct Options {
+    /// A good answer is used this long without asking again ([`MIN_TTL_SECS`] in production).
     pub min_ttl_secs: i64,
+    /// A last good answer is served this long when every tier fails ([`SERVE_STALE_SECS`] in
+    /// production).
     pub serve_stale_secs: i64,
     /// How long one tier may take before the next one is asked.
     pub tier_timeout: Duration,
@@ -149,7 +152,9 @@ impl Default for Options {
 /// How a nameserver is reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Proto {
+    /// Plain DNS over UDP.
     Udp,
+    /// Plain DNS over TCP.
     Tcp,
     /// DNS-over-TLS (RFC 7858).
     Tls,
@@ -173,7 +178,9 @@ impl Proto {
 /// One nameserver: always an address (a resolver named by a name would need a resolver).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Server {
+    /// How it is reached.
     pub proto: Proto,
+    /// Its address and port.
     pub addr: SocketAddr,
     /// The name the TLS certificate is checked against (DoT, DoH); none: the address.
     pub tls_name: Option<String>,
@@ -260,8 +267,8 @@ const PUBLIC: [(&str, [Ipv4Addr; 2]); 2] = [
     ),
 ];
 
-/// Quad9 and Cloudflare: DoT and DoH first, plain UDP last. IPv4 only: the nodes reach the
-/// internet over IPv4 (they listen on IPv4 only, PLAN §4.8).
+/// Quad9 and Cloudflare: DoT and DoH first, plain UDP last. IPv4 only, because the nodes reach the
+/// internet over IPv4 (they listen on IPv4 only).
 pub fn default_fallback() -> (Vec<Server>, Vec<Server>) {
     let server = |proto: Proto, ip: Ipv4Addr, name: Option<&str>| Server {
         proto,
@@ -269,8 +276,8 @@ pub fn default_fallback() -> (Vec<Server>, Vec<Server>) {
         tls_name: name.map(String::from),
     };
     let mut encrypted = Vec::new();
-    // the first round: each provider's first address over DoT, then over DoH; the second
-    // addresses over DoT after that
+    // The first round: each provider's first address over DoT, then over DoH. The second
+    // addresses over DoT come after that.
     for (name, [first, _]) in PUBLIC {
         encrypted.push(server(Proto::Tls, first, Some(name)));
     }
@@ -292,7 +299,9 @@ pub fn default_fallback() -> (Vec<Server>, Vec<Server>) {
 
 /// One tier on `n0-dns-resolver`.
 struct N0Tier {
+    /// [`Upstream::label`].
     label: String,
+    /// The n0 resolver with this tier's servers.
     resolver: n0_dns_resolver::DnsResolver,
 }
 
@@ -446,9 +455,14 @@ fn own_in(zones: &[String], host: &str) -> bool {
     })
 }
 
+/// The cache and what the resolver remembers about each name.
 #[derive(Default)]
 struct State {
+    /// The last good answers by normalized name, at most [`MAX_NAMES`].
     names: BTreeMap<String, Entry>,
+    /// When every tier last failed for a name. For [`STALE_RETRY_SECS`] after that its stale
+    /// answer is served without asking, so an outage does not mean a slow lookup every time. At
+    /// most [`MAX_NAMES`] entries.
     failed_at: BTreeMap<String, i64>,
     /// When [`CACHE_FILE`] was last written.
     persisted_at: i64,
@@ -461,21 +475,31 @@ struct State {
 }
 
 struct Inner {
+    /// The tiers, asked in order.
     tiers: Vec<Box<dyn Upstream>>,
+    /// How many lookups each tier answered, in tier order, for `/admin/status`.
     answered_by: Vec<AtomicU64>,
+    /// The cache and its marks.
     state: Mutex<State>,
+    /// Where [`CACHE_FILE`] is. None: nothing is kept across restarts.
     path: Option<PathBuf>,
+    /// The knobs (production values outside the tests).
     opts: Options,
+    /// Lookups of names (not of addresses or localhost), for `/admin/status`.
     lookups: AtomicU64,
+    /// Lookups answered from the cache inside the minimum TTL.
     cached: AtomicU64,
+    /// Lookups answered with a stale answer.
     stale: AtomicU64,
+    /// Lookups that failed.
     failed: AtomicU64,
+    /// What the tiers said when every one of them last failed, for `/admin/status`.
     last_error: Mutex<Option<String>>,
 }
 
 impl Inner {
     fn state(&self) -> MutexGuard<'_, State> {
-        // a panic while holding the lock leaves plain data behind: keep using it
+        // A panic while holding the lock leaves plain data behind: keep using it.
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
@@ -483,6 +507,7 @@ impl Inner {
 /// The node's resolver; clones share one cache.
 #[derive(Clone)]
 pub struct NodeResolver {
+    /// Shared by every clone.
     inner: Arc<Inner>,
 }
 
@@ -722,7 +747,7 @@ impl NodeResolver {
         {
             let mut st = i.state();
             st.failed_at.insert(host.clone(), now);
-            // bounded like the answers: a name nobody resolved for a while goes first
+            // Bounded like the answers: a name nobody resolved for a while goes first.
             while st.failed_at.len() > MAX_NAMES {
                 let oldest = st
                     .failed_at
@@ -738,7 +763,7 @@ impl NodeResolver {
         if let Some(e) = cached {
             let age = now.saturating_sub(e.at);
             if nxdomain && !self.is_own(&host) {
-                // RFC 8767: an NXDOMAIN is an answer; only the operator's own names keep theirs
+                // RFC 8767: an NXDOMAIN is an answer. Only the operator's own names keep theirs.
                 self.drop_name(&host);
                 i.failed.fetch_add(1, Ordering::Relaxed);
                 log::warn!(target: "azlin::dns", "{error}: {host} is not in the operator's zones, its last good answer from {age} s ago is dropped (RFC 8767)");
@@ -1090,7 +1115,9 @@ mod tests {
     /// What a fake tier does.
     #[derive(Clone)]
     enum Mode {
+        /// Answers with these addresses.
         Answer(Vec<IpAddr>),
+        /// Fails like a SERVFAIL.
         Fail,
         /// The name does not exist.
         NxDomain,
@@ -1099,8 +1126,11 @@ mod tests {
     }
 
     struct Fake {
+        /// The tier's label.
         label: &'static str,
+        /// What it does now, shared with its [`Tier`] handle.
         mode: Arc<Mutex<Mode>>,
+        /// How often it was asked, shared with its [`Tier`] handle.
         calls: Arc<AtomicUsize>,
     }
 
@@ -1126,7 +1156,9 @@ mod tests {
 
     /// The test's handle on a fake tier.
     struct Tier {
+        /// What the fake tier does now.
         mode: Arc<Mutex<Mode>>,
+        /// How often the fake tier was asked.
         calls: Arc<AtomicUsize>,
     }
 

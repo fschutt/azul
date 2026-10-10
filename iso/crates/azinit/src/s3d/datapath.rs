@@ -1,6 +1,7 @@
-//! The data path (§4.2, §4.3): chunk the body, encode k+m pieces, place one piece per node (parity
-//! rotating), need `k + m - 1` fsynced before the chunk counts; reads fetch data pieces first (local
-//! first), verify BLAKE3, and rebuild from parity when a piece is missing or corrupt.
+//! The data path. A write cuts the body into chunks, encodes each into k+m pieces and places one
+//! piece per node, with the parity rotating over the nodes. A chunk counts once `k + m - 1` pieces
+//! are synced. A read fetches the data pieces first (the local one first), checks their BLAKE3, and
+//! rebuilds from parity when a piece is missing or corrupt.
 #![cfg_attr(
     not(test),
     deny(
@@ -24,7 +25,7 @@ use super::ec::{self, Layout};
 use super::store::StoreError;
 use super::{Node, NodeError};
 
-/// At most two chunks in flight per transfer (§11.2).
+/// At most two chunks in flight per transfer, which bounds the memory one request holds.
 pub const CHUNKS_IN_FLIGHT: usize = 2;
 
 pub fn new_chunk_id() -> [u8; 16] {
@@ -100,7 +101,7 @@ pub async fn write_chunk(
         }
     }
     if ok < layout.required() {
-        // Whatever landed is garbage now (D30): tell the owners.
+        // Whatever landed is garbage now: tell the owners.
         for (slot, l) in locators.iter().enumerate() {
             if let Some(l) = l {
                 node.garbage(slot as u32, l).await;
@@ -181,7 +182,7 @@ pub fn read_order(chunk: &ChunkRef, layout: Layout, my: usize) -> Result<Vec<usi
     Ok(order)
 }
 
-/// Reads one chunk's bytes: data pieces first (local piece first), parity when one is missing (§4.3).
+/// Reads one chunk's bytes: data pieces first (local piece first), parity when one is missing.
 /// A piece that is corrupt or missing is queued for repair.
 pub async fn read_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeError> {
     if super::remote::is_remote(chunk) {
@@ -238,7 +239,7 @@ pub async fn read_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeErro
     Ok(Bytes::from(data))
 }
 
-/// Rebuilds the piece for `slot` from the other pieces (repair, §5).
+/// Rebuilds the piece for `slot` from the other pieces (for repair).
 pub async fn rebuild_piece(node: &Node, chunk: &ChunkRef, slot: u32) -> Result<Bytes, NodeError> {
     if super::remote::is_remote(chunk) {
         return Err(NodeError::Unavailable(
@@ -406,7 +407,8 @@ where
                 }
             }
             Some(Err(e)) => {
-                // The client closed mid-stream (D30): nothing is committed, written pieces are garbage.
+                // The client closed mid-stream: nothing is committed, and the written pieces are
+                // garbage.
                 abort_chunks(node, &chunks, inflight).await;
                 return Err(e);
             }

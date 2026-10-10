@@ -35,13 +35,14 @@ fn main() {
     let rest = args.get(2..).map(<[String]>::to_vec).unwrap_or_default();
     let code = match args.get(1).map(String::as_str) {
         Some("s3d") => run(azinit::s3d::main(rest)),
-        // init's log shipper (a child of init, REVIEW-INIT-2026-10.md I6): one thread is plenty
+        // The log shipper only sends log lines to Turso, so one thread is enough.
         #[cfg(target_os = "linux")]
         Some("logship") => run_on(
             tokio::runtime::Builder::new_current_thread(),
             azinit::init::logship::main(rest),
         ),
-        // the kernel's `poweroff_cmd` (init sets it): PID 1 powers off in order
+        // init sets the kernel's `poweroff_cmd` to this. It signals PID 1, which then shuts down in
+        // order.
         #[cfg(target_os = "linux")]
         Some("poweroff") => azinit::init::power::request_poweroff(),
         Some("version") | Some("--version") | Some("-V") => {

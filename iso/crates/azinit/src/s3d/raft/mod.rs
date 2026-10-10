@@ -1,5 +1,6 @@
-//! openraft glue (§4.4, D7): one Raft group per block; the log carries `RaftRequest`s; the state machine
-//! is `meta.db`. Followers forward writes and linearizable reads to the leader (the `cluster` module).
+//! The Raft setup, on top of openraft. Each block of nodes is one Raft group. Its log carries
+//! `RaftRequest`s, and its state machine is `meta.db`. Followers forward writes and linearizable
+//! reads to the leader (see the `cluster` module).
 #![cfg_attr(
     not(test),
     deny(
@@ -40,19 +41,23 @@ pub enum ProposeError {
     /// Not the leader: forward there (`None` while an election is running).
     #[error("not the leader (leader: {0:?})")]
     NotLeader(Option<u64>),
-    /// The leader refused it for now (the per-bucket delete throttle, D42).
+    /// The leader refused it for now (the per-bucket delete throttle).
     #[error("throttled: {0}")]
     Throttled(String),
+    /// Any other openraft error. The caller reports it as an internal error.
     #[error("raft: {0}")]
     Fatal(String),
 }
 
+/// This node's Raft instance.
 pub struct RaftNode {
+    /// The openraft handle. Most callers go through the methods below.
     pub raft: Raft<TypeConfig>,
 }
 
-/// The most chunk refs one entry may carry (RC15): 8 GiB of object at 4 MiB a chunk, about 1 MB
-/// encoded; with [`RaftNode::config`]'s 64 entries an append stays within the cluster body cap.
+/// The most chunk refs one entry may carry: 8 GiB of object at 4 MiB a chunk, about 1 MB encoded.
+/// With [`RaftNode::config`]'s 64 entries per append, an append stays within the cluster's body
+/// cap.
 pub const MAX_CHUNKS_PER_ENTRY: usize = 2048;
 
 /// The chunk refs an entry carries.
@@ -64,11 +69,13 @@ pub fn entry_chunks(req: &RaftRequest) -> usize {
     }
 }
 
+/// Whether `req` is small enough for one entry. A bigger request is refused before it reaches the
+/// log.
 pub fn entry_fits(req: &RaftRequest) -> bool {
     entry_chunks(req) <= MAX_CHUNKS_PER_ENTRY
 }
 
-/// What a node whose Raft log is empty does at start (RC3).
+/// What a node whose Raft log is empty does at start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bootstrap {
     /// Every peer that answered has no log either and a majority of the block answered: this is a
@@ -84,8 +91,11 @@ pub enum Bootstrap {
 /// A peer's Raft state from `/rpc/ping`, for [`bootstrap_decision`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerRaft {
+    /// The peer's current term. 0 if it never voted.
     pub term: u64,
+    /// The last log index the peer applied. 0 if its log is empty.
     pub applied: u64,
+    /// Whether the peer knows a leader.
     pub has_leader: bool,
 }
 
@@ -96,8 +106,12 @@ impl PeerRaft {
     }
 }
 
-/// `members`: the block's node rows (this node among them when `me_in_members`); `answers`: one
-/// entry per other member, `None` when it did not answer. This node itself has an empty log.
+/// Decides what a node with an empty log does at start. `members` counts the block's node rows,
+/// and `me_in_members` says whether this node is among them. `answers` has one entry per other
+/// member, None when it did not answer.
+///
+/// A new block forms only when a majority of the block answered and none of them has a log. One
+/// peer with a log means the block already runs, and this node must wait to be added.
 pub fn bootstrap_decision(
     members: usize,
     me_in_members: bool,
@@ -118,7 +132,7 @@ pub fn bootstrap_decision(
 }
 
 impl RaftNode {
-    /// Election timeout 1.5-3 s, heartbeat 500 ms (§4.4). Tests may shorten them.
+    /// Election timeout 1.5-3 s, heartbeat 500 ms. Tests may shorten them.
     pub fn config(fast: bool) -> Config {
         let (hb, min, max) = if fast {
             (150, 450, 900)
@@ -131,10 +145,11 @@ impl RaftNode {
             election_timeout_min: min,
             election_timeout_max: max,
             install_snapshot_timeout: 60_000,
-            // RC15: 64 entries of at most MAX_CHUNKS_PER_ENTRY refs per append
+            // At most 64 entries of at most MAX_CHUNKS_PER_ENTRY refs per append, so an append
+            // fits the cluster's body cap.
             max_payload_entries: 64,
-            // RC16: a snapshot every 50k entries (each copies meta.db); followers further behind
-            // than 100k entries get the snapshot, nearer ones the log
+            // A snapshot every 50k entries, since each one copies meta.db. A follower more than
+            // 100k entries behind gets the snapshot, a nearer one the log.
             snapshot_policy: openraft::SnapshotPolicy::LogsSinceLast(50_000),
             replication_lag_threshold: 100_000,
             max_in_snapshot_log_to_keep: 1000,
@@ -162,8 +177,8 @@ impl RaftNode {
         self.raft.is_initialized().await.map_err(|e| e.to_string())
     }
 
-    /// Initializes a fresh cluster with these voters (no-op if already initialized). Only after
-    /// [`bootstrap_decision`] said so (RC3).
+    /// Initializes a new block with these voters, or does nothing if this node is initialized
+    /// already. Call it only when [`bootstrap_decision`] says [`Bootstrap::Initialize`].
     pub async fn initialize(&self, members: BTreeMap<u64, BasicNode>) -> Result<(), String> {
         match self.raft.is_initialized().await {
             Ok(true) => Ok(()),
@@ -201,7 +216,8 @@ impl RaftNode {
         }
     }
 
-    /// A read-index check at the leader (`ensure_linearizable`, §4.3).
+    /// A read-index check at the leader (openraft's `ensure_linearizable`). A read after it sees
+    /// every write committed before it.
     pub async fn ensure_linearizable(&self) -> Result<(), ProposeError> {
         match self.raft.ensure_linearizable().await {
             Ok(_) => Ok(()),
@@ -215,7 +231,8 @@ impl RaftNode {
         }
     }
 
-    /// Replaces the membership: the new node set becomes the voters (§7.4 "replacing a dead server").
+    /// Replaces the membership: the new node set becomes the voters. Used when a dead server is
+    /// replaced. The new nodes are added as learners first, so they catch up before they vote.
     pub async fn change_membership(&self, members: BTreeMap<u64, BasicNode>) -> Result<(), String> {
         use openraft::ChangeMembers;
         let ids: std::collections::BTreeSet<u64> = members.keys().copied().collect();
@@ -270,7 +287,7 @@ mod tests {
 
     #[test]
     fn raft_messages_stay_small_enough_for_a_768_mb_node() {
-        // RC15: at most 64 entries per append, each of at most 2048 chunk refs (8 GiB of object)
+        // At most 64 entries per append, each of at most 2048 chunk refs (8 GiB of object).
         let c = RaftNode::config(false);
         assert!(c.max_payload_entries <= 64);
         assert_eq!(MAX_CHUNKS_PER_ENTRY, 2048);

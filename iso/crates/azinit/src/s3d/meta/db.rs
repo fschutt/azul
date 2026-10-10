@@ -1,5 +1,5 @@
-//! `meta.db`: the Raft state machine (§4.4) in SQLite (WAL). Every node applies the same entries in the
-//! same order, so every query here is deterministic given the log.
+//! `meta.db`: the Raft state machine in SQLite (WAL mode). Every node applies the same entries in
+//! the same order, so every query here must be deterministic given the log.
 //!
 //! Tables: `objects` (every version; a tombstone keeps `deleted_at`), `chunks` (shared by copies,
 //! refcounted), `uploads` / `parts`, `missing` (slot, chunk) for repair, `garbage` per slot and volume,
@@ -13,17 +13,24 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 pub use crate::s3d::store::volume::COLD_BASE;
 
+/// The object metadata of this block, one SQLite database.
 pub struct MetaDb {
+    /// The connection. The state machine applies each entry in a transaction of its own on it.
     pub conn: Connection,
 }
 
-/// One cold tombstone for the exporter (D58).
+/// One cold tombstone for the cold exporter.
 #[derive(Debug, Clone)]
 pub struct ColdTombstone {
+    /// The bucket.
     pub bucket: String,
+    /// The object key.
     pub key: String,
+    /// The deleted version.
     pub version: u64,
+    /// Unix seconds of the delete. The exporter's cursor is a delete time.
     pub deleted_at: i64,
+    /// The chunks whose pieces go into the bundle.
     pub chunks: Vec<ChunkRef>,
 }
 
@@ -57,8 +64,10 @@ create table if not exists bucket_usage(bucket text primary key, bytes integer n
 
 #[derive(Debug, thiserror::Error)]
 pub enum MetaError {
+    /// SQLite failed.
     #[error("sqlite: {0}")]
     Sql(#[from] rusqlite::Error),
+    /// A stored value did not decode.
     #[error("encoding: {0}")]
     Encoding(String),
 }
@@ -81,10 +90,14 @@ fn parse_meta(s: &str) -> Vec<(String, String)> {
     serde_json::from_str(s).unwrap_or_default()
 }
 
+/// The object headers kept as JSON in the `extra` column, and served back on GET and HEAD.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Extra {
+    /// `Cache-Control`.
     cache_control: Option<String>,
+    /// `Content-Disposition`.
     content_disposition: Option<String>,
+    /// `Content-Encoding`.
     content_encoding: Option<String>,
 }
 
@@ -105,7 +118,7 @@ impl MetaDb {
     }
 
     /// A second connection to a meta.db another one writes (WAL): the snapshot builder reads a
-    /// consistent copy through it without the state machine's mutex (RC16). No schema statements.
+    /// consistent copy through it without the state machine's mutex. No schema statements.
     pub fn open_reader(path: &Path) -> Result<MetaDb> {
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
@@ -680,7 +693,7 @@ impl MetaDb {
     }
 
     /// Pieces of `slot` (on `disk` only, when given), in chunk id order after `after`: the slot
-    /// audit's work list (RC1) and the evacuator's and the rebalancer's (§7.14). Returns the batch
+    /// audit's work list, and the evacuator's and the rebalancer's. Returns the batch
     /// and the cursor for the next call (`None` at the end of the table).
     pub fn pieces_of_slot(
         &self,
@@ -728,7 +741,7 @@ impl MetaDb {
         Ok((out, next))
     }
 
-    /// Missing pieces of `slot` in chunk id order after `after` (the repair loop's cursor, RC9),
+    /// Missing pieces of `slot` in chunk id order after `after` (the repair loop's cursor),
     /// and the cursor for the next page (`None` at the end of the table).
     pub fn missing_for_slot(
         &self,
@@ -758,7 +771,7 @@ impl MetaDb {
     }
 
     /// Whether a missing piece anywhere in the block can be rebuilt (its chunk keeps k other
-    /// locators): the upgrade gate waits for those only (RC10). `Some(true)` at the first one,
+    /// locators): the upgrade gate waits for those only. `Some(true)` at the first one,
     /// `Some(false)` when every missing piece belongs to a lost chunk, `None` when more than `scan`
     /// rows exist and none of those read was rebuildable (the gate keeps waiting).
     pub fn missing_rebuildable(&self, k: usize, scan: usize) -> Result<Option<bool>> {
@@ -840,7 +853,7 @@ impl MetaDb {
     }
 
     /// Chunks of cold tombstones whose piece for `slot` still sits in a hot volume: the cold mover's
-    /// work, `rows` tombstones after `after` (their rowid, RC25) at a time, with the cursor for the
+    /// work, `rows` tombstones after `after` (their rowid) at a time, with the cursor for the
     /// next call (`None` at the end). A chunk another object references too (`refs` > 1) moves
     /// only when no live object holds it.
     pub fn cold_pending(
@@ -892,7 +905,7 @@ impl MetaDb {
     }
 
     /// Cold tombstones of the given buckets deleted after `since`, in one delete-time order over all
-    /// of them, with their chunks (the cold exporter, D58, RC5).
+    /// of them, with their chunks (for the cold exporter).
     pub fn cold_tombstones(
         &self,
         buckets: &[String],
@@ -1512,8 +1525,9 @@ mod tests {
 
     #[test]
     fn the_cold_mover_pages_through_cold_tombstones_and_skips_chunks_a_live_object_shares() {
-        // RC25: the first 2000 cold tombstones were read again on every pass (nothing behind them
-        // moved once they were), and each chunk scanned every live object under the lock
+        // The mover must page on: if every pass read the first 2000 cold tombstones again,
+        // nothing behind them would ever move. And a chunk must not scan every live object under
+        // the lock.
         let mut db = MetaDb::open_memory().unwrap();
         let mut index = 0;
         let mut apply_next = |db: &mut MetaDb, req: RaftRequest| {

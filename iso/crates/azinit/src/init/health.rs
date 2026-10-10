@@ -1,6 +1,7 @@
-//! s3d's `/health` as init sees it: one poller (every 5 s, a capped answer) for the boot status
-//! (`serving`), the promotion of an upgraded slot (upgrade.rs) and DNSNODE17's hung-s3d watchdog
-//! (review D5), instead of one client each.
+//! Watches s3d's `/health` endpoint. One background thread asks every 5 s. Its answers move the
+//! boot status between "s3d started" and "serving", and the upgrade code uses [`healthy_for`] to
+//! decide when a new release has run well long enough to keep. The liveness probe, which restarts a
+//! hung s3d, sends its requests through [`http_status`] too.
 
 use std::io::{Read, Write};
 use std::sync::Mutex;
@@ -8,17 +9,18 @@ use std::time::{Duration, Instant};
 
 use super::status;
 
-/// What init reads of s3d's health answer: its status line.
+/// init reads only the status line of the answer, at most this many bytes.
 const STATUS_LINE_CAP: usize = 64;
-/// /health failures in a row before a serving node counts as not serving any more.
+/// /health failures in a row before a serving node counts as not serving any more. One slow answer
+/// should not flip the status.
 const FAILS_TO_DROP: u32 = 3;
 
-/// Since when /health has answered 200 without a failure (none: not now).
+/// When /health started answering 200 without a failure since. None while s3d is not healthy.
 static HEALTHY_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// The status of one `GET /health` on `127.0.0.1:<admin_port>` (none: no HTTP answer: 3 s to
-/// connect, 5 s per read); only the status line is read (at most 64 bytes). The liveness probe
-/// (any answer: alive) and the health poller (200: serving) both ask through this.
+/// Sends one `GET /health` to s3d's admin port on 127.0.0.1 and returns the HTTP status. None when
+/// there is no HTTP answer (3 s to connect, 5 s per read). The liveness probe counts any answer as
+/// alive; the health poller needs a 200.
 pub fn http_status(admin_port: u16) -> Option<u16> {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], admin_port));
     let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)).ok()?;
@@ -41,12 +43,11 @@ pub fn http_status(admin_port: u16) -> Option<u16> {
     parts.next()?.parse().ok()
 }
 
-/// Whether s3d answers /health with 200.
 pub fn health_ok(admin_port: u16) -> bool {
     http_status(admin_port) == Some(200)
 }
 
-/// How long s3d has been healthy without a break (none: it is not healthy now).
+/// How long s3d has answered 200 without a break. None when it is not healthy now.
 pub fn healthy_for() -> Option<Duration> {
     HEALTHY_SINCE
         .lock()
@@ -54,7 +55,8 @@ pub fn healthy_for() -> Option<Duration> {
         .map(|t| t.elapsed())
 }
 
-/// Polls `/health` every 5 s from now on.
+/// Starts the poller thread: it checks `/health` every 5 s and moves the boot status to serving and
+/// back.
 pub fn start(admin_port: u16) {
     let spawned = std::thread::Builder::new()
         .name("health".into())

@@ -1,5 +1,6 @@
-//! The S3 front as the listeners run it (s3s with [`super::s3_config`] before the stubs of
-//! `stub.rs`): the router, the signature checks, s3s's limits and our query rules without a node.
+//! Tests of the S3 front as the listeners run it: s3s with [`super::s3_config`], in front of the
+//! stubs in `stub.rs`. They check the router, the signature checks, s3s's limits and our query
+//! rules, without a node.
 
 use super::stub::*;
 
@@ -73,7 +74,7 @@ async fn a_client_that_never_finishes_its_request_head_is_cut_off() {
     assert!(ended.is_ok(), "the half-sent head is still open after 5 s");
 }
 
-// ---- conformance: what the front does today, pinned (these pass on the reviewed code) ----------
+// ---- conformance: how the front treats odd but valid requests ----------------------------------
 
 #[tokio::test]
 async fn keys_are_names_never_paths_whatever_their_bytes() {

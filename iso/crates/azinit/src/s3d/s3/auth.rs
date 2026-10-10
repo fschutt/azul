@@ -1,7 +1,7 @@
-//! S3 authentication and authorization (§4.9, D25): temporary credentials verified statelessly against
-//! the block-secret epochs, long-lived keys from the cached `access_keys`, revocations, bucket checks,
-//! read-only and blocked objects. The verified `Principal` is handed to the operations through the
-//! request extensions.
+//! S3 authentication and authorization: temporary credentials, checked without state against the
+//! block-secret epochs; long-lived keys from the cached `access_keys`; revocations, bucket checks,
+//! read-only credentials and blocked objects. The checked [`Caller`] reaches the operations through
+//! the request extensions.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -18,16 +18,22 @@ use super::{errors, limits};
 use crate::s3d::Node;
 use crate::util::now;
 
+/// s3s's authentication and access hooks for this node.
 pub struct Auth {
+    /// The node: its control cache (keys, buckets, revocations) and its limits.
     pub node: Arc<Node>,
 }
 
 /// Who is calling, as the operations see it.
 #[derive(Debug, Clone)]
 pub struct Caller {
+    /// The checked temporary credential, with its prefix. None for a long-lived key, and for an
+    /// anonymous read of the releases bucket.
     pub principal: Option<Principal>,
-    /// Long-lived key: bucket and perms from the row.
+    /// The bucket the credential is for: from the temporary credential, or from the long-lived
+    /// key's row.
     pub bucket: String,
+    /// Read-only or read-write.
     pub perms: Perms,
 }
 
@@ -87,8 +93,8 @@ pub fn copy_source_refusal(
     None
 }
 
-/// A key of an unknown generation makes the node poll the control plane before judging it (§4.9),
-/// at most once per this many seconds: the key is not verified yet, anyone can send one.
+/// A key of an unknown generation makes the node poll the control plane before judging it, at
+/// most once per this many seconds: the key is not checked yet, and anyone can send one.
 pub const UNKNOWN_GENERATION_POLL_SECS: i64 = 10;
 
 /// Whether a request may force a control poll now; `last` is when the last one was forced. One
@@ -103,7 +109,7 @@ pub fn take_poll_turn(last: &AtomicI64, now: i64, spacing: i64) -> bool {
 }
 
 /// The secret of a key ID's epoch word. A word of a generation newer than every trusted one is a
-/// rotation this node has not polled yet: it polls once first (§4.9 "Generations"), one request per
+/// rotation this node has not polled yet: it polls once first, one request per
 /// [`UNKNOWN_GENERATION_POLL_SECS`]; the others are judged by the cache meanwhile.
 async fn epoch_secret_for(node: &Node, word: u32) -> Option<[u8; 32]> {
     static LAST_FORCED: AtomicI64 = AtomicI64::new(0);
@@ -145,14 +151,14 @@ impl S3Auth for Auth {
 
 /// The `dev` feature, or `AZLIN_TEST_HOOKS` in a dev build ([`crate::s3d::dev_build`]): the
 /// wildcard key, CreateBucket, `/admin/fault` and raw compaction exist only here (s3-tests, chaos).
-/// A release image ignores the variable (AZLINSEC17 F27).
+/// A release image ignores the variable.
 pub fn test_hooks() -> bool {
     let env_set = std::env::var("AZLIN_TEST_HOOKS").is_ok();
     cfg!(feature = "dev") || hooks_allowed(crate::s3d::dev_build(), env_set)
 }
 
-/// Whether a bucket is in a lockdown's delete pause at `now` (§18.7, AZLINSEC17 F11): its
-/// `lockdown_until` is still ahead. Nothing is deleted meanwhile.
+/// Whether a bucket is in a lockdown's delete pause at `now`: its `lockdown_until` is still
+/// ahead. Nothing is deleted meanwhile.
 pub fn delete_paused(lockdown_until: Option<i64>, now: i64) -> bool {
     lockdown_until.is_some_and(|until| until > now)
 }
@@ -162,9 +168,9 @@ pub fn delete_paused(lockdown_until: Option<i64>, now: i64) -> bool {
 /// drive token's family never has such a member (the token server refuses the name).
 pub const OPERATOR_PREFIX: &str = "ctl:";
 
-/// Why a request to a banned bucket is refused (CONTRACT ban v1), if it is: from the ban on no
-/// writes and no presigned links (a link presigned during the grace dies too); from `ban_until` on
-/// nothing. An operator's credential (`operator`) is never refused.
+/// Why a request to a banned bucket is refused, if it is. From the ban on: no writes and no
+/// presigned links (a link presigned during the grace dies too). From `ban_until` on: nothing at
+/// all. An operator's credential (`operator`) is never refused.
 pub fn ban_refusal(
     ban_until: Option<i64>,
     op: &str,
@@ -213,7 +219,7 @@ pub fn hooks_allowed(dev_build: bool, env_set: bool) -> bool {
     dev_build && env_set
 }
 
-/// The bucket release artifacts are published to (§16.2, D27); anonymous reads are allowed on it.
+/// The bucket release artifacts are published to; anonymous reads are allowed on it.
 pub const RELEASES_BUCKET: &str = "azlin-releases";
 
 /// Whether an operation writes: what a read-only credential, a banned or unpaid drive, a moved bucket,
@@ -256,8 +262,8 @@ impl S3Access for Auth {
         let rid = node.next_request_id();
         let alt = node.alt_endpoints();
         let Some(creds) = cx.credentials() else {
-            // the releases bucket is public for reads (D27): nodes fetch kernels and SHA256SUMS from
-            // it without credentials; the signature is what makes a release trustworthy
+            // The releases bucket is public for reads: nodes fetch kernels and SHA256SUMS from it
+            // without credentials. The signature is what makes a release trustworthy.
             let public_read = matches!(
                 cx.s3_op().name(),
                 "GetObject" | "HeadObject" | "ListObjectsV2" | "ListObjects"
@@ -285,7 +291,7 @@ impl S3Access for Auth {
         let access_key = creds.access_key.clone();
         if creds.access_key.starts_with(TEMP_PREFIX) {
             if let Ok((_, word, _)) = creds::parse_access_key_id(&creds.access_key) {
-                // a rotation this node has not polled yet: poll before judging (§4.9)
+                // A rotation this node has not polled yet: poll before judging.
                 let _ = epoch_secret_for(&node, word).await;
             }
         }
@@ -391,8 +397,8 @@ impl S3Access for Auth {
                     &rid,
                 ));
             }
-            // a banned drive (CONTRACT ban v1): no writes and no presigned links from the ban on,
-            // nothing after its grace; an operator's credential deletes reported objects
+            // A banned drive: no writes and no presigned links from the ban on, nothing after its
+            // grace. An operator's credential may still delete reported objects.
             let operator = caller
                 .principal
                 .as_ref()
@@ -424,8 +430,8 @@ impl S3Access for Auth {
                         &rid,
                     ));
                 }
-                // a lockdown's delete pause (§18.7, AZLINSEC17 F11): a thief who locked the owner
-                // out deletes nothing for 24 h
+                // A lockdown's delete pause: a thief who locked the owner out deletes nothing for
+                // 24 h.
                 if op.starts_with("Delete") && delete_paused(row.lockdown_until, now()) {
                     return Err(errors::plain(
                         S3ErrorCode::AccessDenied,
@@ -483,5 +489,6 @@ impl S3Access for Auth {
     }
 }
 
+/// The request's id, handed to the operations next to the [`Caller`], for errors and logs.
 #[derive(Debug, Clone)]
 pub struct RequestId(pub String);

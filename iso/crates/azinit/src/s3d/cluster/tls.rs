@@ -1,7 +1,7 @@
-//! Internal mTLS (§4.7): self-signed certificates made from each node's Ed25519 key with `rcgen`; both
-//! sides pin the peer's public key against the block's `nodes` rows with a custom verifier. No CA.
-//! A node that dials a peer takes only the key of the node at the address it dialed (AZLINSEC17
-//! F16).
+//! Mutual TLS between the nodes. Each node makes a self-signed certificate from its Ed25519 key
+//! with `rcgen`, and both sides check the peer's public key against the block's `nodes` rows with
+//! a custom verifier. There is no CA. A node that dials a peer takes only the key of the node at
+//! the address it dialed.
 
 use std::sync::{Arc, RwLock};
 
@@ -80,6 +80,8 @@ pub(crate) fn tlv(b: &[u8]) -> Option<(usize, &[u8])> {
 /// of its `cluster_addr` and its key.
 #[derive(Debug, Default)]
 pub struct Pins {
+    /// (host of `cluster_addr` as [`addr_host`] prints it, Ed25519 key) per node. An empty host
+    /// (tests) passes only inbound.
     nodes: RwLock<Vec<(String, [u8; 32])>>,
 }
 
@@ -89,7 +91,7 @@ impl Pins {
         let nodes = keys.into_iter().map(|k| (String::new(), k)).collect();
         *self.nodes.write().unwrap_or_else(|p| p.into_inner()) = nodes;
     }
-    /// Every node of the block: its `cluster_addr` and its key (AZLINSEC17 F16).
+    /// Every node of the block: its `cluster_addr` and its key.
     pub fn set_nodes(&self, nodes: Vec<(String, [u8; 32])>) {
         let nodes = nodes
             .into_iter()
@@ -102,9 +104,9 @@ impl Pins {
         let nodes = self.nodes.read().unwrap_or_else(|p| p.into_inner());
         nodes.iter().any(|(_, k)| k == key)
     }
-    /// A peer this node dialed at `host`: the node of the block at that host, with its own key -
-    /// not another node's, which a compromised node holds and could answer with from a stolen
-    /// address (AZLINSEC17 F16).
+    /// A peer this node dialed at `host`: the node of the block at that host, with its own key.
+    /// Not another node's key, which a compromised node holds and could answer with from an
+    /// address it took over.
     pub fn allows_at(&self, host: &str, key: &[u8; 32]) -> bool {
         let nodes = self.nodes.read().unwrap_or_else(|p| p.into_inner());
         nodes
@@ -136,9 +138,13 @@ fn dialed_host(name: &ServerName<'_>) -> Option<String> {
     }
 }
 
+/// rustls's verifier on both sides of the cluster TLS: it checks keys against [`Pins`] instead of
+/// a certificate chain.
 #[derive(Debug)]
 pub struct PinnedVerifier {
+    /// The keys and addresses allowed now.
     pub pins: Arc<Pins>,
+    /// Checks the handshake signatures (aws-lc-rs).
     provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
@@ -164,7 +170,7 @@ impl PinnedVerifier {
 }
 
 impl PinnedVerifier {
-    /// A peer this node dialed at `name` (AZLINSEC17 F16): the key of the node at that address.
+    /// A peer this node dialed at `name` must show the key of the node at that address.
     fn check_at(
         &self,
         end_entity: &CertificateDer<'_>,
@@ -274,6 +280,7 @@ impl ClientCertVerifier for PinnedVerifier {
     }
 }
 
+/// The cluster listener's TLS: a client certificate is required and checked against `pins`.
 pub fn server_config(
     cert: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,
@@ -288,6 +295,8 @@ pub fn server_config(
     Ok(Arc::new(cfg))
 }
 
+/// The cluster client's TLS. `dangerous()` only means the chain check is replaced: the peer's key
+/// is checked against `pins` instead.
 pub fn client_config(
     cert: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,

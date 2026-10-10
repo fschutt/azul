@@ -1,8 +1,9 @@
-//! Retention and compaction of the reporting tables (§7.8), run by the Raft leader of each block once a
-//! day for its own nodes: raw rows stay `RAW_DAYS`, then `node_events` fold into `event_rollups` (kept a
-//! year) and a brotli NDJSON archive in the ops bucket, `block_stats` become hourly (90 days) and daily
-//! (forever) rollups, and `disk_health` becomes one row per disk and day. Nothing is deleted faster than
-//! the plan says, and a day's raw events leave Turso only after their archive is stored.
+//! Retention and compaction of the reporting tables in Turso. The Raft leader of each block runs it
+//! once a day for its own nodes. Raw rows stay [`RAW_DAYS`]. Then `node_events` fold into
+//! `event_rollups` (kept a year) and a brotli NDJSON archive in the ops bucket, `block_stats`
+//! become hourly (90 days) and daily (forever) rollups, and `disk_health` becomes one row per disk
+//! and day. Nothing is deleted sooner than that, and a day's raw events leave Turso only after
+//! their archive is stored.
 #![cfg_attr(
     not(test),
     deny(
@@ -30,21 +31,35 @@ use serde::Serialize;
 use super::Node;
 use crate::util::now;
 
+/// Raw rows are kept this many days.
 pub const RAW_DAYS: i64 = 3;
+/// Hourly `block_stats` rollups are kept this many days.
 pub const HOURLY_DAYS: i64 = 90;
+/// Event rollups and archives are kept this many days.
 pub const ROLLUP_DAYS: i64 = 365;
 const DAY: i64 = 86_400;
+/// Raw events read at once.
 const BATCH: i64 = 4000;
 
+/// What one compaction pass did. The daily loop logs it, and `POST /admin/compact` returns it.
 #[derive(Debug, Default, Serialize)]
 pub struct Outcome {
+    /// Raw events folded into `event_rollups`.
     pub events_folded: u64,
+    /// Raw events written to an archive in the ops bucket.
     pub events_archived: u64,
+    /// The archive object keys written.
     pub archives: Vec<String>,
+    /// Hourly `block_stats` rollup rows written.
     pub stats_hourly: u64,
+    /// Daily `block_stats` rollup rows written.
     pub stats_daily: u64,
+    /// Daily `disk_health` rows written.
     pub disks_daily: u64,
+    /// Raw rows deleted after they were folded.
     pub deleted_rows: u64,
+    /// What could not be done, with the reason: a day whose archive failed, an old archive that
+    /// would not delete.
     pub skipped: Vec<String>,
 }
 
@@ -90,7 +105,7 @@ async fn put_archive(node: &Node, bucket: &str, key: &str, body: Vec<u8>) -> Res
     )
     .with_gen(es.gen());
     let c = creds::issue(&es.secret, &principal);
-    // its own S3 port at the loopback (no DNS lookup, AZINITREVIEW gap 5)
+    // Its own S3 port on the loopback, so no DNS lookup is needed.
     let (url, http) = node.self_target();
     let client = S3Client::new(&url, bucket, &c);
     let req = client.put_object(t, key, body, "application/x-ndjson", vec![]);
@@ -133,14 +148,15 @@ async fn delete_archive(node: &Node, bucket: &str, key: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// Whether a batch's events of `day` are folded now: not when the batch was full and `day` is its
-/// last day (it continues in the next batch), unless that is the batch's only day (RC22: a day with
-/// more events than a batch is folded in parts; `{day}-{first id}` keys hold several archives a day).
+/// Whether a batch's events of `day` are folded now. Not when the batch was full and `day` is its
+/// last day, because the day continues in the next batch. But if that is the batch's only day, it
+/// is folded in parts: one busy day must not stop all event compaction. The `{day}-{first id}`
+/// archive keys allow several archives a day.
 pub fn fold_day_now(day: &str, last_day: &str, batch_full: bool, days_in_batch: usize) -> bool {
     !batch_full || day != last_day || days_in_batch <= 1
 }
 
-/// Rows of `block_stats` / `disk_health` read at once (RC23).
+/// Rows of `block_stats` / `disk_health` read at once.
 const PAGE: i64 = 4000;
 
 /// One compaction pass. `raw_secs` overrides the 3-day raw window (test hooks only).
@@ -163,7 +179,7 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
     let mut out = Outcome::default();
     let ops = ops_bucket(node);
     if ops.is_none() {
-        // RC24: the raw events go into the rollups only (no archive)
+        // The raw events go into the rollups only, without an archive.
         log::warn!(target: "azlin::compaction", "compaction: no ops bucket on this block (node_config ops_bucket): raw events are folded into the rollups without an archive");
     }
     let nodes_sql = ids_list(&my_nodes);
@@ -207,8 +223,8 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
         let mut stmts = Vec::new();
         let mut ids_done: Vec<i64> = Vec::new();
         for (day, evs) in by_day {
-            // a day still continuing beyond this batch is finished in the next pass, unless the
-            // batch holds nothing else (RC22: then it is folded in parts)
+            // A day that continues beyond this batch is finished in the next pass, unless the
+            // batch holds nothing else; then it is folded in parts.
             if !fold_day_now(&day, &last_day, batch_full, days_in_batch) {
                 continue;
             }
@@ -283,7 +299,7 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
         }
     }
 
-    // 2. block stats: hourly and daily rollups, a page at a time (RC23)
+    // 2. block stats: hourly and daily rollups, a page at a time.
     let mut after = i64::MIN;
     loop {
         let rows = client
@@ -370,8 +386,8 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
         .await
         .map_err(|e| e.to_string())?;
 
-    // 3. disk health: one row per disk and day, a page at a time (RC23; a day split over two pages
-    // folds into one row: the worst of both)
+    // 3. disk health: one row per disk and day, a page at a time. A day split over two pages
+    // folds into one row, the worst of both.
     let mut after_rowid = 0i64;
     loop {
         let rows = client
@@ -495,8 +511,8 @@ mod tests {
 
     #[test]
     fn a_day_with_more_events_than_a_batch_is_folded_in_parts_not_skipped_for_ever() {
-        // RC22: a full batch of one day was skipped as "continuing beyond this batch", and the
-        // next pass read the same rows: one busy day stopped all event compaction
+        // A full batch of one day is folded now. If it waited as "continuing beyond this batch",
+        // the next pass would read the same rows, and one busy day would stop all compaction.
         assert!(fold_day_now("2026-10-09", "2026-10-09", true, 1));
         // a batch that ends inside its last day leaves that day for the next pass
         assert!(!fold_day_now("2026-10-10", "2026-10-10", true, 2));
