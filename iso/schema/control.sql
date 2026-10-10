@@ -78,6 +78,10 @@ create table if not exists tls_certs (
   key_sealed text not null, not_after integer not null,
   version integer not null default 0,   -- RCONTROL17 RC25: signed; a node refuses an older one (a replay)
   sig text);                            -- a token-master generation's signature (rowsig::tls_cert_msg)
+create table if not exists tls_domain_certs (  -- D36: a block's certificate per extra domain (the
+  block_id integer not null, domain text not null,      -- failover domain's), picked by SNI on the
+  cert_pem text not null, key_sealed text not null,     -- nodes; `azctl cert issue --failover`
+  not_after integer not null, primary key (block_id, domain));
 create table if not exists node_tokens (       -- §4.9: a node's next Turso token, sealed to its box key
   node_id integer not null, not_after integer not null,   -- written by the token server's upkeep and
   sealed text not null, created_at integer not null,      -- `azctl node token renew`; the node takes the

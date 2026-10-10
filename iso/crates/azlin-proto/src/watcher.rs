@@ -69,6 +69,16 @@ pub async fn health<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Vec<BlockHe
         e.0 = p;
         e.1 = re;
     }
+    // nodes serving an expired certificate: their hourly `tls_expired` event (AZINITREVIEW gap 8)
+    let expired: Vec<i64> = db
+        .query(
+            "select distinct node_id from node_events where kind = 'tls_expired' and at > ?",
+            args![now - 2 * 3600],
+        )
+        .await?
+        .iter()
+        .map(|r: Row<'_>| r.i64("node_id"))
+        .collect();
     Ok(blocks
         .iter()
         .map(|b| BlockHealth {
@@ -95,6 +105,7 @@ pub async fn health<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Vec<BlockHe
                             .iter()
                             .filter(|((nid, _), v)| *nid == n.id && v.2 > 0)
                             .count() as u32,
+                        cert_expired: expired.contains(&n.id),
                     }
                 })
                 .collect(),
@@ -268,6 +279,7 @@ pub fn status_json(health: &[BlockHealth], now: i64, down_secs: i64) -> Value {
                     "heartbeat_age": n.heartbeat_age,
                     "missing_pieces": n.missing_pieces,
                     "failed_disks": n.failed_disks,
+                    "cert_expired": n.cert_expired,
                 })).collect::<Vec<_>>(),
             })
         })

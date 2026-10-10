@@ -82,9 +82,11 @@ async fn put_archive(node: &Node, bucket: &str, key: &str, body: Vec<u8>) -> Res
     )
     .with_gen(es.gen());
     let c = creds::issue(&es.secret, &principal);
-    let client = S3Client::new(&node.public_url(), bucket, &c);
+    // its own S3 port at the loopback (no DNS lookup, AZINITREVIEW gap 5)
+    let (url, http) = node.self_target();
+    let client = S3Client::new(&url, bucket, &c);
     let req = client.put_object(t, key, body, "application/x-ndjson", vec![]);
-    let (status, _, out) = crate::util::http::send_signed(&node.http, req).await?;
+    let (status, _, out) = crate::util::http::send_signed(&http, req).await?;
     if status != 200 {
         return Err(format!(
             "archive put {status}: {}",
@@ -113,9 +115,10 @@ async fn delete_archive(node: &Node, bucket: &str, key: &str) -> Result<(), Stri
     )
     .with_gen(es.gen());
     let c = creds::issue(&es.secret, &principal);
-    let client = S3Client::new(&node.public_url(), bucket, &c);
+    let (url, http) = node.self_target();
+    let client = S3Client::new(&url, bucket, &c);
     let (status, _, _) =
-        crate::util::http::send_signed(&node.http, client.delete_object(t, key)).await?;
+        crate::util::http::send_signed(&http, client.delete_object(t, key)).await?;
     if status != 204 && status != 404 {
         return Err(format!("archive delete {status}"));
     }

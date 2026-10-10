@@ -7,6 +7,7 @@
 
 pub mod config;
 pub mod disks;
+pub mod liveness;
 pub mod log;
 pub mod net;
 pub mod power;
@@ -99,36 +100,67 @@ fn sysctls() {
     }
 }
 
+/// Where node.toml came from, and what the metadata path's DHCP left (its leases: they renew).
+struct Loaded {
+    node: Option<NodeToml>,
+    text: String,
+    /// The network is up already (the metadata path ran DHCP).
+    net_done: bool,
+    source: Option<config::Source>,
+    leases: Vec<(String, net::Lease)>,
+}
+
 /// node.toml: the local sources first; otherwise DHCP on the first interface, then the metadata service.
 /// Also says where it came from (only an ESP's can change at runtime, §4.8).
-fn load_config() -> (Option<NodeToml>, String, bool, Option<config::Source>) {
+fn load_config() -> Loaded {
     if let Some((src, text)) = config::local() {
         initlog!("node.toml from {src:?}");
-        return match NodeToml::parse(&text) {
-            Ok(n) => (Some(n), text, false, Some(src)),
+        let node = match NodeToml::parse(&text) {
+            Ok(n) => Some(n),
             Err(e) => {
                 initwarn!("node.toml: {e}");
-                (None, text, false, Some(src))
+                None
             }
+        };
+        return Loaded {
+            node,
+            text,
+            net_done: false,
+            source: Some(src),
+            leases: Vec::new(),
         };
     }
     initlog!("no local node.toml; trying DHCP and the metadata service");
-    let _ = net::configure(&[], &[]);
+    // the leases renew like the ones of a configured network (AZINITREVIEW gap 9: they did not)
+    let (_, leases) = net::configure(&[], &[]);
     for attempt in 1..=10 {
         if let Some((src, text)) = config::metadata() {
             initlog!("node.toml from {src:?}");
-            return match NodeToml::parse(&text) {
-                Ok(n) => (Some(n), text, true, Some(src)),
+            let node = match NodeToml::parse(&text) {
+                Ok(n) => Some(n),
                 Err(e) => {
                     initwarn!("node.toml (metadata): {e}");
-                    (None, text, true, Some(src))
+                    None
                 }
+            };
+            return Loaded {
+                node,
+                text,
+                net_done: true,
+                source: Some(src),
+                leases,
             };
         }
         std::thread::sleep(Duration::from_secs(attempt.min(5)));
     }
     initwarn!("no node.toml anywhere: s3d cannot start; waiting for a shutdown request");
-    (None, String::new(), true, None)
+    Loaded {
+        node: None,
+        text: String::new(),
+        net_done: true,
+        source: None,
+        leases,
+    }
 }
 
 pub fn main(_args: &[String]) {
@@ -147,7 +179,13 @@ pub fn main(_args: &[String]) {
     power::install_signals(tx.clone());
     power::watch_power_button(tx.clone());
 
-    let (node, text, net_done, source) = load_config();
+    let Loaded {
+        node,
+        text,
+        net_done,
+        source,
+        leases,
+    } = load_config();
     let (dns, ntp) = node
         .as_ref()
         .map(|n| (n.dns.clone(), n.ntp.clone()))
@@ -156,8 +194,12 @@ pub fn main(_args: &[String]) {
         let (_, leases) =
             net::configure(node.as_ref().map(|n| n.net.as_slice()).unwrap_or(&[]), &dns);
         net::renewal_thread(leases);
-    } else if !dns.is_empty() {
-        net::write_resolv_conf(&dns);
+    } else {
+        if !dns.is_empty() {
+            // the metadata path wrote the lease's resolvers; node.toml's come first
+            net::write_resolv_conf(&dns);
+        }
+        net::renewal_thread(leases);
     }
     if let Some(name) = node.as_ref().map(|n| format!("n{}", n.node_id)) {
         let _ = sys::set_hostname(&name);
@@ -191,7 +233,9 @@ pub fn main(_args: &[String]) {
         supervisor::S3D_UID,
     );
     let stop_wd = Arc::new(AtomicBool::new(false));
-    let wd = watchdog::start(stop_wd.clone());
+    // held by the liveness probe when a killed s3d does not go: the machine resets
+    let hold_wd = Arc::new(AtomicBool::new(false));
+    let wd = watchdog::start(stop_wd.clone(), hold_wd.clone());
 
     let mut sup = None;
     if node.is_some() {
@@ -204,8 +248,10 @@ pub fn main(_args: &[String]) {
         let _ = sys::chown(RUN_DIR, supervisor::S3D_UID, supervisor::S3D_UID);
         let mut s = supervisor::Supervisor::new(NODE_TOML, &data_dirs);
         s.start();
+        let admin_port = node.as_ref().map(|n| n.ports.admin).unwrap_or(9100);
+        liveness::thread(admin_port, s.started.clone(), tx.clone(), hold_wd.clone());
         sup = Some(s);
-        upgrade::after_boot(node.as_ref().map(|n| n.ports.admin).unwrap_or(9100));
+        upgrade::after_boot(admin_port);
     }
     initlog!(
         "ready: {} data dir(s), s3d {}",
@@ -219,12 +265,18 @@ pub fn main(_args: &[String]) {
 
     // the main loop: reap children, restart s3d, act on shutdown requests
     let mut restart_at: Option<std::time::Instant> = None;
-    let power = loop {
+    let mut rolled_back = false;
+    let power = 'main: loop {
         let timeout = restart_at
             .map(|t| t.saturating_duration_since(std::time::Instant::now()))
             .unwrap_or(Duration::from_secs(5));
         match rx.recv_timeout(timeout.max(Duration::from_millis(100))) {
             Ok(Request::Power(p)) => break p,
+            Ok(Request::KillHung) => {
+                if let Some(s) = sup.as_mut() {
+                    s.kill_hung();
+                }
+            }
             Ok(Request::Child) | Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(version) = upgrade::pending_handoff() {
                     match upgrade::stage_and_load(&version) {
@@ -246,6 +298,18 @@ pub fn main(_args: &[String]) {
                             restart_at = Some(std::time::Instant::now() + s.backoff());
                         }
                     }
+                }
+                if let Some(s) = sup.as_mut() {
+                    // a crash-looping release rolls back to the other slot (AZINITREVIEW gap 9)
+                    let failures = s.crashes.count(liveness::mono());
+                    if !rolled_back && failures >= supervisor::CRASH_LOOP_STARTS {
+                        rolled_back = true;
+                        if let Some(p) = upgrade::crash_loop_rollback(failures) {
+                            break 'main p;
+                        }
+                    }
+                    // a failed spawn leaves nothing to reap: schedule the next try
+                    restart_at = s.restart_at(restart_at, std::time::Instant::now());
                 }
                 if let (Some(at), Some(s)) = (restart_at, sup.as_mut()) {
                     if std::time::Instant::now() >= at && s.child.is_none() {

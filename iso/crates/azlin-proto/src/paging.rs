@@ -27,6 +27,10 @@ pub struct NodeHealth {
     pub failed_disks: u32,
     /// Disks with SMART pending or reallocated sectors growing.
     pub smart_warning_disks: u32,
+    /// The node reported serving an expired TLS certificate within the last two hours (its
+    /// hourly `tls_expired` event, AZINITREVIEW gap 8).
+    #[serde(default)]
+    pub cert_expired: bool,
 }
 
 impl NodeHealth {
@@ -143,6 +147,30 @@ pub fn assess_with(block: &BlockHealth, down_secs: i64) -> BlockVerdict {
     }
 }
 
+/// A block whose nodes serve an expired TLS certificate: clients refuse every handshake with them,
+/// so it pages whatever else the block does (`block:<b>:cert-expired`).
+pub fn cert_page(block: &BlockHealth) -> Option<Page> {
+    let expired: Vec<&str> = block
+        .nodes
+        .iter()
+        .filter(|n| n.cert_expired)
+        .map(|n| n.name.as_str())
+        .collect();
+    if expired.is_empty() {
+        return None;
+    }
+    Some(Page {
+        key: format!("block:{}:cert-expired", block.name),
+        block: block.name.clone(),
+        severity: Severity::Page,
+        message: format!(
+            "Block {}: {} serve an expired TLS certificate and clients refuse it: `azctl cert renew` (and `cert renew --failover`)",
+            block.name,
+            expired.join(", ")
+        ),
+    })
+}
+
 /// Pages for every block, in block order.
 pub fn pages(blocks: &[BlockHealth]) -> Vec<Page> {
     pages_with(blocks, HEARTBEAT_DOWN_SECS)
@@ -151,7 +179,12 @@ pub fn pages(blocks: &[BlockHealth]) -> Vec<Page> {
 pub fn pages_with(blocks: &[BlockHealth], down_secs: i64) -> Vec<Page> {
     blocks
         .iter()
-        .filter_map(|b| assess_with(b, down_secs).page)
+        .flat_map(|b| {
+            assess_with(b, down_secs)
+                .page
+                .into_iter()
+                .chain(cert_page(b))
+        })
         .collect()
 }
 
@@ -204,6 +237,33 @@ mod tests {
             Some("block:b1:second-fault")
         );
         assert_eq!(pages(&[b]).len(), 1, "exactly one page");
+    }
+
+    #[test]
+    fn a_node_serving_an_expired_certificate_pages_even_when_the_block_is_healthy() {
+        let mut b = block(2, 1, &[false, false, false]);
+        assert!(pages(&[b.clone()]).is_empty());
+        b.nodes[1].cert_expired = true;
+        let p = pages(&[b.clone()]);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert_eq!(p[0].key, "block:b1:cert-expired");
+        assert_eq!(p[0].severity, Severity::Page);
+        assert!(
+            p[0].message.contains("n2") && p[0].message.contains("cert renew"),
+            "{}",
+            p[0].message
+        );
+        // the block down as well: both pages, each its own key
+        b.nodes[0] = node(1, true);
+        b.nodes[2] = node(3, true);
+        let keys: Vec<String> = pages(&[b]).into_iter().map(|p| p.key).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "block:b1:down".to_string(),
+                "block:b1:cert-expired".to_string()
+            ]
+        );
     }
 
     #[test]

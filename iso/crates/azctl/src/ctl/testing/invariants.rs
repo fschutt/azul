@@ -435,6 +435,7 @@ pub async fn pages_from_turso_with(
                         .map(|f| f.split(',').filter(|x| !x.is_empty()).count() as u32)
                         .unwrap_or(0),
                     smart_warning_disks: 0,
+                    cert_expired: false,
                 }
             })
             .collect(),

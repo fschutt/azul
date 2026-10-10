@@ -609,6 +609,7 @@ impl Ctl {
                 ..Default::default()
             }],
             dns: vec![],
+            dns_fallback: vec![],
             // none named: the node's defaults (azlin_proto::node_toml::DEFAULT_NTP); `node
             // provision` writes the environment's `ntp`
             ntp: vec![],

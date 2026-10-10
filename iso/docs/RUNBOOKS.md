@@ -241,7 +241,7 @@ console (on request) shows the VGA screen the sx65 kernel writes to (`kernel/pro
 
 | What | Ends | Renewed by | Watch |
 |---|---|---|---|
-| The block certificate | 90 days (Let's Encrypt's `classic`) | `azctl cert renew` (does nothing until two thirds are over; a monthly calendar entry) | nodes report `azlin::tls` events from 14 days before the end; `azctl cert status` exits 1 when one is due |
+| The block certificate (and the failover domain's, D36) | 90 days (Let's Encrypt's `classic`) | `azctl cert schedule` once on the operator's machine: a daily launchd agent (macOS) or systemd user timer running `cert renew` and `cert renew --failover` (each does nothing until two thirds are over) | nodes report `azlin::tls` events from 30 days before the end; a node serving an expired certificate reports `tls_expired` every hour and the watcher pages `block:<b>:cert-expired`; `azctl cert status` exits 1 when one is due |
 | Node Turso tokens | 30 days | the token Worker's cron (10 days ahead); `azctl node token renew` by hand | nodes report `azlin::control_token` events from 7 days before the end |
 | Block secrets | 30-day epochs | the token Worker's cron (the next epoch, sealed ahead); `azctl block secret-rotate` by hand | credentials stop verifying about 60 days after the last sealed epoch |
 
