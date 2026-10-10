@@ -10,17 +10,11 @@ use std::time::{Duration, Instant};
 
 use azlin_proto::node_toml::Net;
 
+use super::parse;
 use super::sys::{self, IoctlSock};
 use crate::{initlog, initwarn};
 
-pub struct Lease {
-    pub addr: Ipv4Addr,
-    pub mask: Ipv4Addr,
-    pub router: Option<Ipv4Addr>,
-    pub dns: Vec<Ipv4Addr>,
-    pub server: Option<Ipv4Addr>,
-    pub lease_secs: u32,
-}
+pub use super::parse::Lease;
 
 pub fn interfaces() -> Vec<String> {
     std::fs::read_dir("/sys/class/net")
@@ -217,78 +211,7 @@ mod route6_tests {
 }
 
 // ---- DHCP (RFC 2131), the minimum a server needs: DISCOVER / REQUEST, options 1, 3, 6, 51, 54 --------
-
-const MAGIC: [u8; 4] = [99, 130, 83, 99];
-
-fn dhcp_packet(
-    xid: u32,
-    mac: [u8; 6],
-    kind: u8,
-    requested: Option<Ipv4Addr>,
-    server: Option<Ipv4Addr>,
-) -> Vec<u8> {
-    let mut p = vec![0u8; 240];
-    p[0] = 1; // BOOTREQUEST
-    p[1] = 1; // ethernet
-    p[2] = 6;
-    p[4..8].copy_from_slice(&xid.to_be_bytes());
-    p[10] = 0x80; // broadcast flag
-    p[28..34].copy_from_slice(&mac);
-    p[236..240].copy_from_slice(&MAGIC);
-    p.extend_from_slice(&[53, 1, kind]);
-    if let Some(r) = requested {
-        p.extend_from_slice(&[50, 4]);
-        p.extend_from_slice(&r.octets());
-    }
-    if let Some(s) = server {
-        p.extend_from_slice(&[54, 4]);
-        p.extend_from_slice(&s.octets());
-    }
-    p.extend_from_slice(&[55, 4, 1, 3, 6, 51]);
-    p.extend_from_slice(&[12, 5, b'a', b'z', b'l', b'i', b'n']);
-    p.push(255);
-    p
-}
-
-fn parse_reply(buf: &[u8], xid: u32) -> Option<(u8, Lease)> {
-    if buf.len() < 240 || buf[0] != 2 || buf[4..8] != xid.to_be_bytes() || buf[236..240] != MAGIC {
-        return None;
-    }
-    let addr = Ipv4Addr::new(buf[16], buf[17], buf[18], buf[19]);
-    let mut lease = Lease {
-        addr,
-        mask: Ipv4Addr::new(255, 255, 255, 0),
-        router: None,
-        dns: vec![],
-        server: None,
-        lease_secs: 3600,
-    };
-    let mut kind = 0;
-    let mut i = 240;
-    while i + 1 < buf.len() {
-        let (code, len) = (buf[i], buf[i + 1] as usize);
-        if code == 255 {
-            break;
-        }
-        if code == 0 {
-            i += 1;
-            continue;
-        }
-        let v = buf.get(i + 2..i + 2 + len)?;
-        let ip = |b: &[u8]| Ipv4Addr::new(b[0], b[1], b[2], b[3]);
-        match code {
-            53 if len >= 1 => kind = v[0],
-            1 if len >= 4 => lease.mask = ip(v),
-            3 if len >= 4 => lease.router = Some(ip(v)),
-            6 => lease.dns = v.chunks(4).filter(|c| c.len() == 4).map(ip).collect(),
-            51 if len >= 4 => lease.lease_secs = u32::from_be_bytes([v[0], v[1], v[2], v[3]]),
-            54 if len >= 4 => lease.server = Some(ip(v)),
-            _ => {}
-        }
-        i += 2 + len;
-    }
-    Some((kind, lease))
-}
+// The packets are built and parsed in init/parse.rs (pure, property-tested, fuzzed).
 
 fn bind_to_device(sock: &UdpSocket, iface: &str) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
@@ -324,12 +247,12 @@ pub fn dhcp(iface: &str, timeout: Duration) -> io::Result<Lease> {
         bind_to_device(&sock, iface)?;
         sock.set_read_timeout(Some(Duration::from_secs(3)))?;
         let bcast = SocketAddrV4::new(Ipv4Addr::BROADCAST, 67);
-        sock.send_to(&dhcp_packet(xid, mac, 1, None, None), bcast)?;
+        sock.send_to(&parse::dhcp_request(xid, mac, 1, None, None), bcast)?;
         let mut buf = [0u8; 1500];
         let offer = loop {
             match sock.recv_from(&mut buf) {
                 Ok((n, _)) => {
-                    if let Some((2, lease)) = parse_reply(&buf[..n], xid) {
+                    if let Some((2, lease)) = parse::dhcp_reply(buf.get(..n).unwrap_or(&[]), xid) {
                         break Some(lease);
                     }
                 }
@@ -341,12 +264,12 @@ pub fn dhcp(iface: &str, timeout: Duration) -> io::Result<Lease> {
             continue;
         };
         sock.send_to(
-            &dhcp_packet(xid, mac, 3, Some(offer.addr), offer.server),
+            &parse::dhcp_request(xid, mac, 3, Some(offer.addr), offer.server),
             bcast,
         )?;
         let ack = loop {
             match sock.recv_from(&mut buf) {
-                Ok((n, _)) => match parse_reply(&buf[..n], xid) {
+                Ok((n, _)) => match parse::dhcp_reply(buf.get(..n).unwrap_or(&[]), xid) {
                     Some((5, lease)) => break Some(lease),
                     Some((6, _)) => break None,
                     _ => {}

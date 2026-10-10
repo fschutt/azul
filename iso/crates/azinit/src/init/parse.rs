@@ -28,6 +28,18 @@ fn ip4(b: &[u8]) -> Option<Ipv4Addr> {
     }
 }
 
+/// An address a host may have or talk to: not 0/8, loopback, multicast, 240/4 or broadcast.
+pub fn unicast_v4(a: Ipv4Addr) -> bool {
+    let [first, ..] = a.octets();
+    !(first == 0 || a.is_loopback() || a.is_multicast() || first >= 240)
+}
+
+/// A netmask of 1..32 leading ones and nothing else.
+fn contiguous_mask(m: Ipv4Addr) -> bool {
+    let m = u32::from(m);
+    m != 0 && m.leading_ones() + m.trailing_zeros() == 32
+}
+
 /// A DHCP BOOTREPLY for `xid`: the message type (option 53; 2 offer, 5 ack, 6 nak) and the lease.
 pub fn dhcp_reply(buf: &[u8], xid: u32) -> Option<(u8, Lease)> {
     if buf.len() < 240
@@ -60,9 +72,19 @@ pub fn dhcp_reply(buf: &[u8], xid: u32) -> Option<(u8, Lease)> {
         let v = buf.get(i + 2..i + 2 + len)?;
         match code {
             53 => kind = v.first().copied().unwrap_or(0),
-            1 => lease.mask = ip4(v).unwrap_or(lease.mask),
-            3 => lease.router = ip4(v).or(lease.router),
-            6 => lease.dns = v.chunks(4).filter_map(ip4).collect(),
+            1 => {
+                if let Some(m) = ip4(v).filter(|m| contiguous_mask(*m)) {
+                    lease.mask = m;
+                }
+            }
+            3 => lease.router = ip4(v).filter(|r| unicast_v4(*r)).or(lease.router),
+            6 => {
+                lease.dns = v
+                    .chunks(4)
+                    .filter_map(ip4)
+                    .filter(|d| unicast_v4(*d))
+                    .collect()
+            }
             51 => {
                 if let Some(s) = v.get(0..4).and_then(|b| <[u8; 4]>::try_from(b).ok()) {
                     lease.lease_secs = u32::from_be_bytes(s);
@@ -72,6 +94,10 @@ pub fn dhcp_reply(buf: &[u8], xid: u32) -> Option<(u8, Lease)> {
             _ => {}
         }
         i += 2 + len;
+    }
+    // an offer or ack must name an address a host can have; a NAK names none
+    if matches!(kind, 2 | 5) && !unicast_v4(lease.addr) {
+        return None;
     }
     Some((kind, lease))
 }
@@ -117,27 +143,65 @@ pub const TIME_FLOOR: i64 = 1_767_225_600;
 /// An SNTP client request (mode 3, version 4) whose transmit timestamp is `transmit`.
 pub fn sntp_request(transmit: u64) -> [u8; 48] {
     let mut pkt = [0u8; 48];
-    pkt[0] = 0x23; // LI 0, version 4, client
-    pkt[40..48].copy_from_slice(&transmit.to_be_bytes());
+    if let Some(b) = pkt.first_mut() {
+        *b = 0x23; // LI 0, version 4, client
+    }
+    if let Some(t) = pkt.get_mut(40..48) {
+        t.copy_from_slice(&transmit.to_be_bytes());
+    }
     pkt
 }
+
+/// One NTP era: the 32-bit seconds wrap on 2036-02-07.
+const NTP_ERA: i64 = 1 << 32;
+/// A sane local clock refuses an answer this far from it (a dead RTC battery reads 1970 or the
+/// firmware's build date: before [`TIME_FLOOR`], so then any answer counts).
+const SANE_WINDOW_SECS: u64 = 366 * 86_400;
 
 /// The server's transmit time (Unix seconds) of an SNTP answer to the request that carried
 /// `sent`, judged against the local clock `local`.
 pub fn sntp_reply(buf: &[u8], sent: u64, local: i64) -> Result<i64, &'static str> {
-    let _ = (sent, local);
-    if buf.len() < 48 {
+    let head = buf.get(0..48).ok_or("short reply")?;
+    let (Some(&flags), Some(&stratum)) = (head.first(), head.get(1)) else {
         return Err("short reply");
+    };
+    let (leap, version, mode) = (flags >> 6, (flags >> 3) & 7, flags & 7);
+    if leap == 3 {
+        return Err("the server is not synchronised (leap indicator 3)");
     }
-    let secs = buf
-        .get(40..44)
-        .and_then(|b| <[u8; 4]>::try_from(b).ok())
-        .map(u32::from_be_bytes)
-        .ok_or("short reply")? as i64;
-    if secs == 0 {
-        return Err("kiss-of-death");
+    if !(1..=4).contains(&version) {
+        return Err("not an NTP version 1-4 answer");
     }
-    Ok(secs - NTP_UNIX_OFFSET)
+    if mode != 4 {
+        return Err("not a server answer (mode)");
+    }
+    if stratum == 0 {
+        return Err("kiss-o'-death");
+    }
+    if stratum > 15 {
+        return Err("the server is not synchronised (stratum)");
+    }
+    let word = |at: usize| {
+        head.get(at..at + 8)
+            .and_then(|b| <[u8; 8]>::try_from(b).ok())
+            .map(u64::from_be_bytes)
+    };
+    if word(24) != Some(sent) {
+        return Err("not the answer to our request (originate timestamp)");
+    }
+    let transmit = word(40).ok_or("short reply")?;
+    if transmit == 0 {
+        return Err("no transmit time");
+    }
+    let mut unix = (transmit >> 32) as i64 - NTP_UNIX_OFFSET;
+    if unix < TIME_FLOOR {
+        // before 2026 cannot be: the seconds wrapped (era 1, from 2036-02-07)
+        unix += NTP_ERA;
+    }
+    if local >= TIME_FLOOR && unix.abs_diff(local) >= SANE_WINDOW_SECS {
+        return Err("a year or more away from the clock");
+    }
+    Ok(unix)
 }
 
 /// One `/dev/kmsg` record: `<prio>,<seq>,<usec>,<flags>[,...];<message>` and continuation lines.
@@ -153,8 +217,20 @@ pub struct KmsgRecord<'a> {
 }
 
 pub fn kmsg_record(record: &str) -> Option<KmsgRecord<'_>> {
-    let _ = record;
-    None
+    // continuation lines (" SUBSYSTEM=...") follow the first newline
+    let first = record.split('\n').next()?;
+    let (head, message) = first.split_once(';')?;
+    let mut f = head.split(',');
+    let prio: u32 = f.next()?.parse().ok()?;
+    let seq: u64 = f.next()?.parse().ok()?;
+    let usec: u64 = f.next()?.parse().ok()?;
+    Some(KmsgRecord {
+        level: (prio & 7) as u8,
+        facility: prio >> 3,
+        seq,
+        usec,
+        message,
+    })
 }
 
 /// The XFS label (`sb_fname`, 12 bytes at offset 108) of a superblock that starts with `XFSB`.
@@ -189,7 +265,12 @@ pub fn fat_label(bs: &[u8]) -> Option<String> {
 /// Whether `label` may name a data disk: it becomes `/data/<label>` and comes from a superblock or
 /// from s3d's `umount-<label>` request.
 pub fn valid_data_label(label: &str) -> bool {
-    label.starts_with("azlin-data")
+    label.strip_prefix("azlin-data").is_some_and(|rest| {
+        rest.len() <= 2
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
 }
 
 /// Whether `/proc/self/mounts` (`mounts`) lists a mount at `target` (of type `fstype`, if given).
@@ -224,8 +305,15 @@ pub fn http_ok_body(resp: &[u8]) -> Option<&[u8]> {
 /// The level of one of s3d's stdout / stderr lines (`<rfc3339> <LEVEL> ...`, util/logging.rs), a
 /// panic message being an error.
 pub fn s3d_level(line: &str) -> &'static str {
-    let _ = line;
-    "info"
+    if line.contains(" panicked at ") || line.starts_with("error: ") {
+        return "error";
+    }
+    match line.split_whitespace().nth(1) {
+        Some("ERROR") => "error",
+        Some("WARN") => "warn",
+        Some("DEBUG") | Some("TRACE") => "debug",
+        _ => "info",
+    }
 }
 
 #[cfg(test)]

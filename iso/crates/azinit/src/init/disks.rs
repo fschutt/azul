@@ -5,7 +5,7 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use super::sys;
+use super::{parse, sys};
 use crate::{initlog, initwarn};
 
 pub const DATA_ROOT: &str = "/data";
@@ -39,30 +39,12 @@ fn read_at(dev: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
 
 /// The XFS label (`sb_fname`, 12 bytes at offset 108 of the superblock) of a device, if it holds XFS.
 pub fn xfs_label(dev: &str) -> Option<String> {
-    let sb = read_at(dev, 0, 512)?;
-    if &sb[0..4] != b"XFSB" {
-        return None;
-    }
-    let name: Vec<u8> = sb[108..120]
-        .iter()
-        .copied()
-        .take_while(|b| *b != 0)
-        .collect();
-    Some(String::from_utf8_lossy(&name).to_string())
+    parse::xfs_label(&read_at(dev, 0, 512)?)
 }
 
 /// The FAT volume label from the boot sector (FAT12/16 at 43, FAT32 at 71), trimmed.
 pub fn fat_label(dev: &str) -> Option<String> {
-    let bs = read_at(dev, 0, 512)?;
-    if bs[510] != 0x55 || bs[511] != 0xAA {
-        return None;
-    }
-    let fat32 = bs[0x0e..0x10] != [0, 0] && u16::from_le_bytes([bs[0x16], bs[0x17]]) == 0;
-    let off = if fat32 { 71 } else { 43 };
-    let label = String::from_utf8_lossy(&bs[off..off + 11])
-        .trim()
-        .to_string();
-    (!label.is_empty() && bs[off - 5] == 0x29).then_some(label)
+    parse::fat_label(&read_at(dev, 0, 512)?)
 }
 
 pub fn find_fat_label(label: &str) -> Option<String> {
@@ -78,14 +60,10 @@ pub fn find_fat_labels(label: &str) -> Vec<String> {
         .collect()
 }
 
-/// The device mounted at `target`, from `/proc/mounts`.
+/// The device mounted at `target`, from `/proc/self/mounts`.
 pub fn mounted_source(target: &str) -> Option<String> {
-    let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
-    mounts.lines().find_map(|l| {
-        let mut parts = l.split_whitespace();
-        let (src, at) = (parts.next()?, parts.next()?);
-        (at == target).then(|| src.to_string())
-    })
+    let mounts = std::fs::read_to_string("/proc/self/mounts").ok()?;
+    parse::mount_source(&mounts, target).map(String::from)
 }
 
 /// The whole disk of a partition (`sda1` -> `sda`, `vda` -> `vda`, `nvme0n1p1` -> `nvme0n1`).
@@ -107,13 +85,14 @@ fn tune(disk: &str) {
     let _ = sys::write_file(&format!("/sys/block/{disk}/queue/read_ahead_kb"), "4096");
 }
 
-/// Whether `target` is a mount point according to `/proc/mounts`.
+/// Whether `target` is a mount point (of type `fstype`, if given) according to `/proc/self/mounts`.
 pub fn is_mounted(target: &str) -> bool {
-    std::fs::read_to_string("/proc/mounts")
-        .map(|m| {
-            m.lines()
-                .any(|l| l.split_whitespace().nth(1) == Some(target))
-        })
+    mounted_as(target, None)
+}
+
+pub fn mounted_as(target: &str, fstype: Option<&str>) -> bool {
+    std::fs::read_to_string("/proc/self/mounts")
+        .map(|m| parse::mounts_lists(&m, target, fstype))
         .unwrap_or(false)
 }
 
@@ -125,9 +104,15 @@ pub fn mount_data(uid: u32) -> Vec<String> {
     let mut found: Vec<(String, String)> = block_devices()
         .into_iter()
         .filter_map(|d| {
-            xfs_label(&d)
-                .filter(|l| l.starts_with("azlin-data"))
-                .map(|l| (l, d))
+            let label = xfs_label(&d)?;
+            if !label.starts_with("azlin-data") {
+                return None;
+            }
+            if !parse::valid_data_label(&label) {
+                initwarn!("/dev/{d}: XFS label {label:?} is not a data disk's (azlin-data and up to 2 of A-Z a-z 0-9 _ -); not mounted");
+                return None;
+            }
+            Some((label, d))
         })
         .collect();
     found.sort();
@@ -179,6 +164,10 @@ pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
         }
         if let Some(label) = name.strip_prefix("umount-") {
             let target = format!("{DATA_ROOT}/{label}");
+            if !parse::valid_data_label(label) || !mounts.contains(&target) {
+                initwarn!("refused s3d's request {name:?}: not a data disk init mounted");
+                continue;
+            }
             match sys::umount(&target) {
                 Ok(()) => {
                     initlog!("unmounted {target} (evacuated; the disk can be pulled)");
