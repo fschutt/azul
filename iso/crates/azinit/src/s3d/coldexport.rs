@@ -1,18 +1,20 @@
-//! Cold retention export (D58): buckets with a retention of a year or more send the pieces of their
-//! cold tombstones out in bundles per block to Glacier-class storage (OVHcloud Cold Archive first,
-//! AWS Glacier Deep Archive second), already encrypted and erasure-coded. A bundle is one object
-//! (`cold/<block>/<day>/<pass start>-<seq>.bundle`: `AZCB` + records of chunk id, slot, length,
-//! bytes) plus its index (`.index.json`); `cold_bundles` in Turso records what went out. The target
-//! comes from `node_config`: `cold_export_endpoint`, `cold_export_bucket`, `cold_export_access_key`
-//! and a secret sealed to the block (`cold_export_secret_sealed`); without a target, the bucket's own
-//! block is used through its own S3 port (the test setup, and a stand-in until the archive account
-//! exists).
+//! Cold retention export. Buckets with a retention of a year or more send the pieces of their cold
+//! tombstones out, in bundles per block, to Glacier-class storage (OVHcloud Cold Archive first, AWS
+//! Glacier Deep Archive second). The pieces are already encrypted and erasure coded. A bundle is
+//! one object (`cold/<block>/<day>/<pass start>-<seq>.bundle`: `AZCB` and then records of chunk id,
+//! slot, length and bytes) plus its index (`.index.json`). `cold_bundles` in Turso records what went
+//! out.
 //!
-//! The cursor (RC5) is a delete time: `cold_bundles.exported_until` of the newest bundle is the last
-//! tombstone it holds whole, read back with an hour's overlap; tombstones of all long-retention
-//! buckets come in one delete-time order. A bundle is uploaded as soon as it is full (at most
-//! [`BUNDLE_MAX`], RC7) and recorded only once its upload succeeded; a tombstone whose chunks did not
-//! come together with k pieces each holds the cursor before it (RC8).
+//! The target comes from `node_config`: `cold_export_endpoint`, `cold_export_bucket`,
+//! `cold_export_access_key` and a secret sealed to the block (`cold_export_secret_sealed`). Without
+//! a target, the bucket's own block is used through its own S3 port (the test setup, and a
+//! stand-in until the archive account exists).
+//!
+//! The cursor is a delete time: `cold_bundles.exported_until` of the newest bundle is the last
+//! tombstone it holds whole, read back with an hour's overlap. The tombstones of all
+//! long-retention buckets come in one delete-time order. A bundle is uploaded as soon as it is full
+//! (at most [`BUNDLE_MAX`]) and recorded only once its upload succeeded. A tombstone whose chunks
+//! did not all come together with k pieces holds the cursor before it.
 #![cfg_attr(
     not(test),
     deny(
@@ -40,7 +42,7 @@ use super::Node;
 use crate::util::now;
 
 pub const MAGIC: &[u8; 4] = b"AZCB";
-/// A bundle in memory and in one PUT (RC7).
+/// The largest bundle: it is held in memory and sent in one PUT.
 pub const BUNDLE_MAX: usize = 32 * 1024 * 1024;
 const LONG_RETENTION_DAYS: i64 = 365;
 /// The cursor is read back this far (clock skew between leaders, tombstones of one second).
@@ -52,27 +54,42 @@ const ROUNDS_PER_PASS: usize = 1_000;
 
 #[derive(Debug, Default, Serialize)]
 pub struct Outcome {
+    /// The bundle object keys uploaded.
     pub bundles: Vec<String>,
+    /// Pieces exported.
     pub pieces: u64,
+    /// Bytes exported.
     pub bytes: u64,
+    /// The long-retention buckets whose tombstones this pass read.
     pub buckets: Vec<String>,
+    /// What did not go out, with the reason.
     pub skipped: Vec<String>,
     /// The delete time the next pass starts from (before the overlap).
     pub cursor: i64,
 }
 
+/// One record of a bundle's `.index.json`: which object version a piece belongs to, and where in
+/// the bundle it is.
 #[derive(Debug, Serialize)]
 struct IndexEntry {
+    /// The bucket of the tombstone.
     bucket: String,
+    /// The object key.
     key: String,
+    /// The object version.
     version: u64,
+    /// The chunk id, hex.
     chunk: String,
+    /// The slot whose piece this is.
     slot: u32,
+    /// Where the piece's bytes start in the bundle.
     offset: u64,
+    /// The piece's length.
     len: u32,
 }
 
-/// The object key of a pass's `seq`-th bundle: the pass start makes it unique (RC6).
+/// The object key of a pass's `seq`-th bundle. The pass start makes it unique, so a second pass on
+/// the same day never writes over an earlier bundle.
 pub fn bundle_key(block: &str, day: &str, pass_start: i64, seq: u32) -> String {
     format!("cold/{block}/{day}/{pass_start}-{seq:04}.bundle")
 }
@@ -96,8 +113,8 @@ pub fn bundle_cursor(prev: i64, last_whole: Option<i64>, held: Option<i64>) -> i
     c.max(prev)
 }
 
-/// The export target: `(endpoint recorded, bucket, client, HTTP client)`; the stand-in is this
-/// node's own S3 port, dialled at the loopback (AZINITREVIEW gap 5).
+/// The export target: `(endpoint recorded, bucket, client, HTTP client)`. The stand-in is this
+/// node's own S3 port, dialled on the loopback.
 fn target(node: &Node) -> Option<(String, String, S3Client, reqwest::Client)> {
     let st = node.control.get();
     let block = st.block()?;
@@ -186,7 +203,8 @@ async fn upload(
     Ok(())
 }
 
-/// Bundles staged in Turso by a release before RC7, uploaded one row at a time and then dropped.
+/// Bundles still staged in Turso's `cold_bundle_bodies`, as older releases left them: each is
+/// uploaded, one row at a time, and then dropped.
 async fn drain_staged(
     node: &Node,
     s3: &S3Client,
@@ -243,7 +261,9 @@ async fn drain_staged(
 
 /// One bundle being filled.
 struct Bundle {
+    /// `AZCB` and the records so far, at most [`BUNDLE_MAX`].
     body: Vec<u8>,
+    /// The index records of the pieces in `body`.
     index: Vec<IndexEntry>,
     /// The delete time of the last tombstone this bundle holds whole.
     last_whole: Option<i64>,
@@ -496,7 +516,8 @@ mod tests {
 
     #[test]
     fn every_pass_writes_bundles_of_its_own_and_never_over_an_earlier_one() {
-        // a second pass the same day (a new leader, /admin/cold-export) used to write 0000 again
+        // A second pass the same day (a new leader, /admin/cold-export) must not write bundle
+        // 0000 again.
         let a = bundle_key("b1", "2026-10-10", 1_800_000_000, 0);
         let b = bundle_key("b1", "2026-10-10", 1_800_000_100, 0);
         assert_ne!(a, b);
