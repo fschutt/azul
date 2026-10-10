@@ -573,3 +573,106 @@ fn the_shared_client_is_built_once_and_a_timeout_of_its_own_is_honoured() {
     assert!(super::http::client(std::time::Duration::from_secs(2)).is_ok());
     assert!(super::http::CONNECT_TIMEOUT <= super::http::DEFAULT_TIMEOUT);
 }
+
+// ---- H6 / M1: provider calls retry what is safe to retry and report what they changed ---------------
+
+#[test]
+fn only_idempotent_provider_calls_are_retried_and_only_on_a_passing_failure() {
+    use super::providers::retryable;
+    for m in ["GET", "PUT", "DELETE"] {
+        assert!(retryable(m, None), "{m}: a dropped connection");
+        assert!(retryable(m, Some(429)), "{m}: rate limited");
+        assert!(retryable(m, Some(503)), "{m}: a 5xx");
+        assert!(!retryable(m, Some(404)), "{m}: a 4xx is an answer");
+        assert!(!retryable(m, Some(401)), "{m}: denied is an answer");
+    }
+    assert!(
+        !retryable("POST", None),
+        "a POST (an order, a create) may have been done"
+    );
+    assert!(!retryable("POST", Some(503)));
+}
+
+#[test]
+fn a_retry_waits_longer_each_time_and_honours_retry_after_up_to_half_a_minute() {
+    use super::providers::retry_wait;
+    use std::time::Duration;
+    assert_eq!(retry_wait(1, None), Duration::from_secs(1));
+    assert_eq!(retry_wait(2, None), Duration::from_secs(2));
+    assert_eq!(retry_wait(1, Some("7")), Duration::from_secs(7));
+    assert_eq!(retry_wait(1, Some("3600")), Duration::from_secs(30));
+    assert_eq!(
+        retry_wait(1, Some("Wed, 21 Oct 2015 07:28:00 GMT")),
+        Duration::from_secs(1),
+        "a date is not read: the schedule's wait"
+    );
+}
+
+#[test]
+fn a_provider_answer_that_is_not_json_is_kept_as_text_never_dropped() {
+    use super::providers::body_value;
+    assert_eq!(body_value(b""), serde_json::Value::Null);
+    assert_eq!(body_value(b"{\"a\":1}"), json!({"a": 1}));
+    assert_eq!(body_value(b"<html>oops</html>"), json!("<html>oops</html>"));
+}
+
+#[test]
+fn the_changes_a_provider_accepted_are_listed_when_a_later_call_fails() {
+    use super::providers::{Api, Provider, Transport};
+    let dir = tempfile::tempdir().unwrap();
+    let cf = dir.path().join("cloudflare");
+    std::fs::create_dir_all(&cf).unwrap();
+    std::fs::write(
+        cf.join("POST zones_z_dns_records.json"),
+        "{\"result\":{\"id\":\"r1\"}}",
+    )
+    .unwrap();
+    let mut api = Api::new(super::config::CtlConfig::default(), "trial".into(), false);
+    api.transport = Transport::Fixtures {
+        dir: dir.path().to_path_buf(),
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let body = json!({"type": "A", "name": "n5.s3.example", "content": "203.0.113.5"});
+        api.call(
+            Provider::Cloudflare,
+            "POST",
+            "/zones/z/dns_records",
+            Some(body),
+        )
+        .await
+        .unwrap();
+        api.call(Provider::Cloudflare, "GET", "/zones/z/dns_records", None)
+            .await
+            .unwrap_err();
+    });
+    assert_eq!(
+        api.applied(),
+        vec!["POST cloudflare /zones/z/dns_records (A n5.s3.example 203.0.113.5)".to_string()],
+        "reads are not changes"
+    );
+    let e = api.halfway(anyhow::anyhow!("PUT failed"), "azctl lb sync --yes");
+    let half = e.downcast_ref::<out::HalfDone>().unwrap();
+    assert_eq!(half.completed.len(), 1);
+    assert_eq!(half.next.as_deref(), Some("azctl lb sync --yes"));
+    let none = Api::new(super::config::CtlConfig::default(), "trial".into(), false);
+    let bare = none.halfway(anyhow::anyhow!("GET failed"), "azctl lb sync --yes");
+    assert!(
+        bare.downcast_ref::<out::HalfDone>().is_none(),
+        "nothing changed"
+    );
+}
+
+#[test]
+fn under_json_a_provider_sync_runs_only_as_a_plan_or_with_yes() {
+    use super::providers::needs_plan_or_yes;
+    assert!(needs_plan_or_yes(true, false, false), "it would ask midway");
+    assert!(!needs_plan_or_yes(true, true, false), "the plan");
+    assert!(!needs_plan_or_yes(true, false, true), "answered");
+    assert!(
+        !needs_plan_or_yes(false, false, false),
+        "a person answers at the terminal"
+    );
+}
