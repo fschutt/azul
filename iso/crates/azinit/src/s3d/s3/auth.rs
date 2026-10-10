@@ -70,15 +70,18 @@ pub enum SourceRefusal {
     LinkBlocked,
 }
 
-/// Why the copy source `key` of `bucket` is refused, if it is. Today: the prefix only.
+/// Why the copy source `key` of `bucket` is refused, if it is.
 pub fn copy_source_refusal(
     granted: Option<&str>,
-    _blocks: &[LinkBlock],
-    _bucket: &str,
+    blocks: &[LinkBlock],
+    bucket: &str,
     key: &str,
 ) -> Option<SourceRefusal> {
     if !key_in_scope(granted, key) {
         return Some(SourceRefusal::OutsidePrefix);
+    }
+    if link_blocked(blocks, bucket, key) {
+        return Some(SourceRefusal::LinkBlocked);
     }
     None
 }
