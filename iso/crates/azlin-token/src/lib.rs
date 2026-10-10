@@ -659,10 +659,8 @@ mod tests {
                     Some("batch") => {
                         let steps = r["batch"]["steps"].as_array().cloned().unwrap_or_default();
                         let n = steps.len();
-                        let mut out: Vec<Value> = steps
-                            .iter()
-                            .map(|s| self.result(&s["stmt"]))
-                            .collect();
+                        let mut out: Vec<Value> =
+                            steps.iter().map(|s| self.result(&s["stmt"])).collect();
                         out[n - 1] = Value::Null;
                         let errors = vec![Value::Null; n];
                         let result = json!({"step_results": out, "step_errors": errors});

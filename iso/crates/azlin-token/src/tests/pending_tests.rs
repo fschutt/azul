@@ -290,3 +290,16 @@ fn a_recovery_lockdown_handed_over_on_an_unpaid_drive_leaves_it_read_only() {
         "unpaid: still read-only"
     );
 }
+
+#[test]
+fn an_owner_s_lockdown_ends_a_pending_recovery_lockdown_and_its_freeze() {
+    let (svc, seen, sent) = scripted_sent(rows("owner", true));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/lockdown", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(bucket_read_only(&sent), Some(false), "paid: writable again");
+    let seen = seen.lock().unwrap();
+    let ended = seen
+        .iter()
+        .any(|s| s.contains("lockdown_pending_until = null"));
+    assert!(ended, "{seen:#?}");
+}
