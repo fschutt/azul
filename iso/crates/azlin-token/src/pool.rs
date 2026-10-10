@@ -42,6 +42,26 @@ pub const FREE_DAYS: i64 = 30;
 /// 12 h from then: at least 6 h after the approval, and no time finer than the slot (D37).
 pub const FIRST_CREDENTIALS_SLOT_SECS: i64 = 6 * 3600;
 
+/// A paid drive's pick-ups (CASHBAN17): each opening of the sealed signup that claims the drive
+/// gets its own token family, at most this many.
+pub const CLAIMS_MAX: i64 = 3;
+/// The pick-ups end this long after the first (the sealed signup's 30 days).
+pub const CLAIM_WINDOW_SECS: i64 = 30 * 86_400;
+
+/// The claim ticket of a drive whose first token is `token`: what the sealed signup carries to
+/// claim a token family of one's own (`POST /v1/drives/{id}/claim`). Derived, so the slot stays
+/// as it is; only its hash is stored (`drive_claims`, made with the drive, D37).
+pub fn claim_ticket(token: &str) -> String {
+    let _ = token;
+    String::new()
+}
+
+/// The sealed signup's `claim` field for a drive whose first token is `token`.
+pub fn claim_fields(token: &str) -> serde_json::Value {
+    let _ = token;
+    json!({})
+}
+
 /// The key a pool slot is sealed with: `blake3::derive_key("azlin drive pool v1", master)` of the
 /// slot's token-master generation. Only the token server (and `ctl`) hold a master.
 pub fn pool_key(master: &MasterKey) -> [u8; 32] {

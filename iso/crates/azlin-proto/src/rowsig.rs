@@ -993,6 +993,15 @@ pub fn ban_msg(drive: &str, reason: &str, until: i64) -> Vec<u8> {
         .bytes()
 }
 
+/// What a `drive_claims` row's MAC covers (a paid drive's pick-ups, each its own token family):
+/// the drive and the hash of its claim ticket. A writer cannot plant a ticket for a drive.
+pub fn claim_msg(drive: &str, ticket_hash: &str) -> Vec<u8> {
+    Msg::new("drive_claims")
+        .text(drive)
+        .text(ticket_hash)
+        .bytes()
+}
+
 /// The key a master MACs the token server's rows with (never the master itself).
 fn mac_key(master: &MasterKey) -> [u8; 32] {
     blake3::derive_key("azlin token row mac v1", &master.key)
@@ -1139,6 +1148,8 @@ pub struct Remaced {
     pub recovery_keys: usize,
     /// Drive bans whose MAC verified, MAC'd again (CONTRACT ban v1).
     pub bans: usize,
+    /// Claim tickets of paid drives whose MAC verified, MAC'd again.
+    pub claims: usize,
     /// Rows without a MAC that got their first one (`adopt`: the rows from before the MACs).
     pub adopted: usize,
     /// Rows left as they were: a MAC no held master verifies, or none and nothing adopted. The

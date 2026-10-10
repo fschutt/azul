@@ -623,6 +623,10 @@ pub fn token_hash(token: &str) -> String {
 mod recovery_tests;
 
 #[cfg(test)]
+#[path = "tests/claim_tests.rs"]
+mod claim_tests;
+
+#[cfg(test)]
 mod tests {
     use std::future::Future;
     use std::pin::Pin;
