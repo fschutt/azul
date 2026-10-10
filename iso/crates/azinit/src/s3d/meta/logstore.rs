@@ -242,3 +242,18 @@ impl RaftLogStorage<TypeConfig> for LogStore {
         .map_err(|e| StorageIOError::write_logs(&e).into())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_ended_log_range_reads_to_the_end_not_nothing() {
+        // RC29: `u64::MAX as i64` is -1, so `idx < -1` matched no entry
+        assert_eq!(index_range(&(5..)), (5, i64::MAX));
+        assert_eq!(index_range(&(5..9)), (5, 9));
+        assert_eq!(index_range(&(5..=9)), (5, 10));
+        assert_eq!(index_range(&(..)), (0, i64::MAX));
+        assert_eq!(index_range(&(..=u64::MAX)), (0, i64::MAX), "saturates");
+    }
+}
