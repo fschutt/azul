@@ -702,7 +702,9 @@ pub async fn restore_requests(node: &Node) {
         let id = r.str("id");
         let t = now();
         if node.repair.restores.contains(&id) {
-            // applied here before; only its status did not reach Turso
+            // applied here before; only its status did not reach Turso: write it again
+            let sql = "update restore_requests set status = 'done', done_at = coalesce(done_at, ?) where id = ? and status = 'queued'";
+            set_restore_status(client, sql, azlin_proto::args![t, id.clone()], &id).await;
             continue;
         }
         // AZLINSEC17 fix 5: only a request the token server signed (a Turso writer could otherwise
