@@ -339,3 +339,60 @@ fn a_cloud_move_costs_money() {
         a.steps
     );
 }
+
+/// Every call of `<ctl>.rollout_log(..)` in `src` whose result is `?`-ed: a change that is done,
+/// turned into an error by its log row (H3).
+fn log_rows_that_fail_a_done_change(src: &str) -> usize {
+    let flat: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut n = 0;
+    let mut rest = flat.as_str();
+    while let Some(i) = rest.find(".rollout_log(") {
+        let after = &rest[i..];
+        let end = after.find(';').unwrap_or(after.len());
+        if after[..end].trim_end().ends_with(".await?") {
+            n += 1;
+        }
+        rest = &after[1..];
+    }
+    n
+}
+
+#[test]
+fn no_command_turns_a_done_change_into_an_error_because_its_log_row_failed() {
+    let sources = [
+        ("mod.rs", include_str!("mod.rs")),
+        ("authority.rs", include_str!("authority.rs")),
+        ("cash.rs", include_str!("cash.rs")),
+        ("cert.rs", include_str!("cert.rs")),
+        ("drives.rs", include_str!("drives.rs")),
+        ("finance.rs", include_str!("finance.rs")),
+        ("firewall.rs", include_str!("firewall.rs")),
+        ("fleet.rs", include_str!("fleet.rs")),
+        ("incident.rs", include_str!("incident.rs")),
+        ("node_admin.rs", include_str!("node_admin.rs")),
+        ("ops.rs", include_str!("ops.rs")),
+        ("overflow.rs", include_str!("overflow.rs")),
+        ("payments.rs", include_str!("payments.rs")),
+        ("release.rs", include_str!("release.rs")),
+        ("secrets.rs", include_str!("secrets.rs")),
+        ("sites.rs", include_str!("sites.rs")),
+        ("verify.rs", include_str!("verify.rs")),
+        ("voucher.rs", include_str!("voucher.rs")),
+    ];
+    let failing: Vec<String> = sources
+        .iter()
+        .filter_map(|(name, src)| {
+            let n = log_rows_that_fail_a_done_change(src);
+            (n > 0).then(|| format!("{name}: {n}"))
+        })
+        .collect();
+    assert!(
+        failing.is_empty(),
+        "use Ctl::log_done after a change: {failing:?}"
+    );
+    assert_eq!(
+        log_rows_that_fail_a_done_change("ctl.rollout_log(\"ctl\", \"x\", None).await?;"),
+        1,
+        "the probe finds one"
+    );
+}
