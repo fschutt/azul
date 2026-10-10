@@ -301,3 +301,41 @@ pub async fn export_loop(node: std::sync::Arc<Node>) {
         tokio::time::sleep(std::time::Duration::from_secs(86_400)).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_pass_writes_bundles_of_its_own_and_never_over_an_earlier_one() {
+        // a second pass the same day (a new leader, /admin/cold-export) used to write 0000 again
+        let a = bundle_key("b1", "2026-10-10", 1_800_000_000, 0);
+        let b = bundle_key("b1", "2026-10-10", 1_800_000_100, 0);
+        assert_ne!(a, b);
+        assert_eq!(a, "cold/b1/2026-10-10/1800000000-0000.bundle");
+        assert!(
+            BUNDLE_MAX <= 32 * 1024 * 1024,
+            "a bundle fits a 768 MB node's memory"
+        );
+    }
+
+    #[test]
+    fn the_cursor_reads_back_an_hour_and_never_runs_past_a_tombstone_that_did_not_go_out() {
+        // tombstones turn cold 72 h after their delete: the cursor is a delete time, not the
+        // pass's wall time, and it is read back with an hour's overlap (clock skew, ties)
+        assert_eq!(export_since(0, false), 0);
+        assert_eq!(export_since(10_000, false), 10_000 - 3600);
+        assert_eq!(export_since(10_000, true), 0, "all");
+        assert_eq!(export_since(100, false), 0);
+        // a bundle records the last tombstone it holds whole; one that is held back (a chunk
+        // with fewer than k pieces) stops the cursor before it
+        assert_eq!(bundle_cursor(500, Some(700), None), 700);
+        assert_eq!(bundle_cursor(500, None, None), 500);
+        assert_eq!(bundle_cursor(500, Some(700), Some(650)), 649);
+        assert_eq!(
+            bundle_cursor(500, Some(700), Some(400)),
+            500,
+            "never backwards"
+        );
+    }
+}

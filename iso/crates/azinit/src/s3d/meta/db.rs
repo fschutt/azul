@@ -1273,6 +1273,63 @@ mod tests {
     }
 
     #[test]
+    fn the_cold_export_reads_the_tombstones_of_every_long_bucket_in_delete_order() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let mut index = 0;
+        let mut put_delete = |db: &mut MetaDb, bucket: &str, key: &str, seed: u8, at: i64| {
+            index += 1;
+            let put = RaftRequest::Put {
+                bucket: bucket.into(),
+                key: key.into(),
+                meta: meta("e", seed),
+                if_match: None,
+                if_none_match_any: false,
+                quota_bytes: 0,
+            };
+            apply(db, index, put);
+            index += 1;
+            let del = RaftRequest::Delete {
+                bucket: bucket.into(),
+                key: key.into(),
+                at,
+                if_match: None,
+            };
+            apply(db, index, del);
+        };
+        put_delete(&mut db, "long-a", "a1", 1, 100);
+        put_delete(&mut db, "short", "s1", 2, 150);
+        put_delete(&mut db, "long-b", "b1", 3, 200);
+        put_delete(&mut db, "long-a", "a2", 4, 300);
+        put_delete(&mut db, "long-b", "b2", 5, 900);
+        // the retention tick flags tombstones deleted before 500 cold (b2 is not cold yet)
+        let ret = RaftRequest::Retention {
+            at: 1000,
+            uploads_before: 0,
+            cold_before: 500,
+            purge: vec![],
+        };
+        apply(&mut db, 99, ret);
+        let long = vec!["long-a".to_string(), "long-b".to_string()];
+        let rows = db.cold_tombstones(&long, 0, 10).unwrap();
+        let keys: Vec<(&str, i64)> = rows
+            .iter()
+            .map(|t| (t.key.as_str(), t.deleted_at))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![("a1", 100), ("b1", 200), ("a2", 300)],
+            "one order over both buckets"
+        );
+        assert_eq!(rows[0].chunks.len(), 1);
+        let after = db.cold_tombstones(&long, 100, 10).unwrap();
+        let keys: Vec<&str> = after.iter().map(|t| t.key.as_str()).collect();
+        assert_eq!(keys, vec!["b1", "a2"], "after the cursor");
+        let first = db.cold_tombstones(&long, 0, 1).unwrap();
+        assert_eq!(first.len(), 1, "the limit");
+        assert!(db.cold_tombstones(&[], 0, 10).unwrap().is_empty());
+    }
+
+    #[test]
     fn the_slot_audit_walks_every_piece_of_a_slot_in_id_order() {
         let mut db = MetaDb::open_memory().unwrap();
         for seed in 1..=5u8 {
