@@ -23,6 +23,26 @@ pub struct RepairState {
     pub kick: tokio::sync::Notify,
 }
 
+impl RepairState {
+    /// Nothing is missing in this node's slot: no repair runs. The upgrade gate and the heartbeat
+    /// (`repair_bytes_left`) read `bytes_left`.
+    pub fn idle(&self) {
+        self.running.store(false, Ordering::Relaxed);
+        self.rate.store(0, Ordering::Relaxed);
+    }
+
+    /// A pass starts with `left` bytes missing in this node's slot. Whether the repair just started.
+    pub fn busy(&self, left: u64) -> bool {
+        self.bytes_left.store(left, Ordering::Relaxed);
+        !self.running.swap(true, Ordering::Relaxed)
+    }
+
+    /// The pass rebuilt everything this node's slot missed.
+    pub fn finished(&self) {
+        self.running.store(false, Ordering::Relaxed);
+    }
+}
+
 pub async fn run(node: Arc<Node>) {
     let cap = node
         .cfg
@@ -48,17 +68,13 @@ pub async fn run(node: Arc<Node>) {
             }
         };
         if ids.is_empty() {
-            node.repair.running.store(false, Ordering::Relaxed);
-            node.repair.rate.store(0, Ordering::Relaxed);
+            node.repair.idle();
             continue;
         }
-        if !node.repair.running.swap(true, Ordering::Relaxed) {
+        let left = node.sm.lock().missing_bytes(slot).unwrap_or(0) as u64;
+        if node.repair.busy(left) {
             log::warn!(target: "azlin::repair_started", "repair started: {} chunks to rebuild for slot {slot}", ids.len());
         }
-        node.repair.bytes_left.store(
-            node.sm.lock().missing_bytes(slot).unwrap_or(0) as u64,
-            Ordering::Relaxed,
-        );
         let started = Instant::now();
         let mut done_bytes = 0u64;
         for id in ids {
@@ -106,7 +122,7 @@ pub async fn run(node: Arc<Node>) {
         }
         if node.sm.lock().missing_count(Some(slot)).unwrap_or(0) == 0 {
             log::warn!(target: "azlin::repair_finished", "repair finished for slot {slot}");
-            node.repair.running.store(false, Ordering::Relaxed);
+            node.repair.finished();
         }
     }
 }
@@ -300,5 +316,34 @@ pub fn smart_snapshot(dir: &std::path::Path) -> Smart {
     Smart {
         healthy: true,
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_finished_repair_leaves_nothing_for_the_upgrade_gate_to_wait_for() {
+        // chaos mixed-versions: n2 repaired 38 chunks after its re-exec, then waited "own repair
+        // still running" for the rest of the run, because bytes_left kept the first pass's figure
+        let st = RepairState::default();
+        assert!(st.busy(38 * 64 * 1024), "the first pass starts the repair");
+        assert!(!st.busy(20 * 64 * 1024), "a second pass of the same repair");
+        assert_eq!(st.bytes_left.load(Ordering::Relaxed), 20 * 64 * 1024);
+        st.finished();
+        assert!(!st.running.load(Ordering::Relaxed));
+        assert_eq!(
+            st.bytes_left.load(Ordering::Relaxed),
+            0,
+            "nothing is left once the slot misses nothing"
+        );
+        // missing rows that went away without a pass (their chunk was purged) read 0
+        // on the next tick
+        assert!(st.busy(4096));
+        st.idle();
+        assert_eq!(st.bytes_left.load(Ordering::Relaxed), 0);
+        assert_eq!(st.rate.load(Ordering::Relaxed), 0);
+        assert!(st.busy(4096), "a later repair starts again");
     }
 }
