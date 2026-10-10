@@ -484,6 +484,17 @@ impl<H: HttpPost> Client<H> {
             .collect())
     }
 
+    /// Adds every column `sql`'s `create table` statements name that a table lacks (RCONTROL17
+    /// RC13: `create table if not exists` adds none to a table made before): `alter table ... add
+    /// column`, additions only (§7.7 rule 1). The `(table, column)` pairs it added.
+    pub async fn add_missing_columns(
+        &self,
+        sql: &str,
+    ) -> Result<Vec<(String, String)>, HranaError> {
+        let _ = sql;
+        Ok(Vec::new())
+    }
+
     /// Applies a schema file: one statement per `;`-terminated chunk, each run on its own.
     pub async fn apply_schema(&self, sql: &str) -> Result<usize, HranaError> {
         let stmts: Vec<Stmt> = split_sql(sql)
@@ -496,6 +507,14 @@ impl<H: HttpPost> Client<H> {
         }
         Ok(n)
     }
+}
+
+/// `(table, column, declaration)` of every column of every `create table` in `sql`, in order
+/// (RCONTROL17 RC13). Table constraints (`primary key (...)`, `unique(...)`, ...) are not
+/// columns.
+pub fn schema_columns(sql: &str) -> Vec<(String, String, String)> {
+    let _ = sql;
+    Vec::new()
 }
 
 /// Splits SQL into statements at `;` outside quotes, dropping `--` comments.
@@ -700,6 +719,101 @@ mod tests {
         assert_eq!(
             Value::from_json(&Value::Blob(vec![1, 2]).to_json()),
             Value::Blob(vec![1, 2])
+        );
+    }
+
+    /// A database whose tables have the columns `have` (for `pragma table_info`), recording every
+    /// statement in order.
+    #[derive(Clone)]
+    struct Tables {
+        have: Vec<(&'static str, Vec<&'static str>)>,
+        sent: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    impl HttpPost for Tables {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _bearer: Option<&'a str>,
+            body: Vec<u8>,
+        ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let mut results = Vec::new();
+            for r in v["requests"].as_array().cloned().unwrap_or_default() {
+                let sql = r["stmt"]["sql"].as_str().unwrap_or("").to_string();
+                if r["type"] == "execute" {
+                    self.sent.lock().unwrap().push(sql.clone());
+                }
+                let table = sql
+                    .strip_prefix("pragma table_info(")
+                    .and_then(|t| t.strip_suffix(')'));
+                let names: Vec<serde_json::Value> = match table {
+                    Some(t) => self
+                        .have
+                        .iter()
+                        .find(|(n, _)| *n == t)
+                        .map(|(_, cols)| cols.clone())
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|c| json!([{"type": "text", "value": c}]))
+                        .collect(),
+                    None => vec![],
+                };
+                let result = json!({"cols": [{"name": "name"}], "rows": names});
+                results
+                    .push(json!({"type": "ok", "response": {"type": "execute", "result": result}}));
+            }
+            let out = serde_json::to_vec(&json!({ "results": results })).unwrap();
+            Box::pin(async move { Ok((200, out)) })
+        }
+    }
+
+    const SCHEMA: &str = "create table if not exists t (\n  id integer primary key, name text not null,\n  quota integer not null default 0, -- a comment, with a comma\n  note text,\n  unique(name, quota));\ncreate index if not exists t_note on t(note);\n";
+
+    #[test]
+    fn the_schema_names_every_column_and_no_table_constraint() {
+        let cols = schema_columns(SCHEMA);
+        let names: Vec<(&str, &str)> = cols
+            .iter()
+            .map(|(t, c, _)| (t.as_str(), c.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![("t", "id"), ("t", "name"), ("t", "quota"), ("t", "note")]
+        );
+        assert_eq!(cols[2].2, "integer not null default 0");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_table_missing_columns_gets_each_added_once_before_its_indexes() {
+        let db = Tables {
+            have: vec![("t", vec!["id", "name"])],
+            sent: Default::default(),
+        };
+        let c = Client::new(db.clone(), "http://127.0.0.1:1", None);
+        let added = ready(c.add_missing_columns(SCHEMA)).unwrap();
+        let pairs: Vec<(&str, &str)> = added
+            .iter()
+            .map(|(t, c)| (t.as_str(), c.as_str()))
+            .collect();
+        assert_eq!(pairs, vec![("t", "quota"), ("t", "note")]);
+        db.sent.lock().unwrap().clear();
+        ready(c.apply_schema(SCHEMA)).unwrap();
+        let sent = db.sent.lock().unwrap().clone();
+        let at = |prefix: &str| sent.iter().position(|s| s.starts_with(prefix));
+        let (table, alter, index) = (
+            at("create table").unwrap(),
+            at("alter table t add column quota integer not null default 0").unwrap(),
+            at("create index").unwrap(),
+        );
+        assert!(table < alter && alter < index, "{sent:#?}");
+        assert!(
+            !sent
+                .iter()
+                .any(|s| s.contains("add column id") || s.contains("add column name")),
+            "only what is missing: {sent:#?}"
         );
     }
 }
