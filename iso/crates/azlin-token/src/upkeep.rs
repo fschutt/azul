@@ -147,12 +147,16 @@ pub fn sealable_blocks(
     rows: &[(Block, RowSig)],
     signers: Option<&[MasterKey]>,
 ) -> (Vec<(i64, String)>, Vec<i64>) {
-    let _ = signers;
-    let ok = rows
-        .iter()
-        .map(|(b, _)| (b.id, b.box_pubkey.clone()))
-        .collect();
-    (ok, Vec::new())
+    let (mut ok, mut refused) = (Vec::new(), Vec::new());
+    for (b, sig) in rows {
+        match signers {
+            Some(masters) if !azlin_proto::rowsig::block_signed(masters, b, sig) => {
+                refused.push(b.id)
+            }
+            _ => ok.push((b.id, b.box_pubkey.clone())),
+        }
+    }
+    (ok, refused)
 }
 
 /// The nodes a Turso token may be sealed to (RCONTROL17 RC2): `(id, box_pubkey)` of each row of
@@ -163,27 +167,43 @@ pub fn sealable_nodes(
     blocks: &[i64],
     signers: Option<&[MasterKey]>,
 ) -> (Vec<(i64, String)>, Vec<i64>) {
-    let _ = (blocks, signers);
-    let ok = rows
-        .iter()
-        .map(|(n, _)| (n.id, n.box_pubkey.clone()))
-        .collect();
-    (ok, Vec::new())
+    let (mut ok, mut refused) = (Vec::new(), Vec::new());
+    for (n, sig) in rows {
+        let counts = match signers {
+            Some(masters) => {
+                blocks.contains(&n.block_id) && azlin_proto::rowsig::node_signed(masters, n, sig)
+            }
+            None => true,
+        };
+        if counts {
+            ok.push((n.id, n.box_pubkey.clone()));
+        } else {
+            refused.push(n.id);
+        }
+    }
+    (ok, refused)
 }
 
-/// Seals what [`missing_epochs`] finds; how many rows it wrote.
+/// Every `blocks` row with its signature.
+async fn blocks_signed<H: HttpPost>(db: &Client<H>) -> Result<Vec<(Block, RowSig)>, String> {
+    use azlin_proto::control::rows::{row_block, row_sig};
+    let rows = db
+        .query("select * from blocks order by id", vec![])
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(|r| (row_block(r), row_sig(r))).collect())
+}
+
+/// Seals what [`missing_epochs`] finds for the blocks [`sealable_blocks`] takes: how many rows
+/// it wrote, and the blocks it refused (their rows no master in `signers` signed: a Turso
+/// writer's, or a block `azctl` has not signed yet).
 pub async fn seal_epochs<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
+    signers: Option<&[MasterKey]>,
     now: i64,
-) -> Result<usize, String> {
-    let blocks: Vec<(i64, String)> = db
-        .query("select id, box_pubkey from blocks", vec![])
-        .await
-        .map_err(|e| e.to_string())?
-        .iter()
-        .map(|r| (r.i64("id"), r.str("box_pubkey")))
-        .collect();
+) -> Result<(usize, Vec<i64>), String> {
+    let (blocks, refused) = sealable_blocks(&blocks_signed(db).await?, signers);
     let existing: Vec<(i64, i64)> = db
         .query(
             "select block_id, epoch from block_secrets where not_after > ?",
@@ -198,7 +218,7 @@ pub async fn seal_epochs<H: HttpPost>(
     if !stmts.is_empty() {
         db.execute_many(&stmts).await.map_err(|e| e.to_string())?;
     }
-    Ok(stmts.len())
+    Ok((stmts.len(), refused))
 }
 
 /// What [`renew_node_tokens`] did: the nodes renewed, the node rows refused (no master signed
@@ -219,14 +239,17 @@ pub async fn renew_node_tokens<H: HttpPost, P: HttpPost>(
     signers: Option<&[MasterKey]>,
     now: i64,
 ) -> Result<Renewal, String> {
-    let _ = signers;
-    let nodes: Vec<(i64, String)> = db
-        .query("select id, box_pubkey from nodes", vec![])
+    use azlin_proto::control::rows::{row_node, row_sig};
+    let (blocks, _) = sealable_blocks(&blocks_signed(db).await?, signers);
+    let block_ids: Vec<i64> = blocks.iter().map(|(id, _)| *id).collect();
+    let rows: Vec<(Node, RowSig)> = db
+        .query("select * from nodes order by id", vec![])
         .await
         .map_err(|e| e.to_string())?
         .iter()
-        .map(|r| (r.i64("id"), r.str("box_pubkey")))
+        .map(|r| (row_node(r), row_sig(r)))
         .collect();
+    let (nodes, refused) = sealable_nodes(&rows, &block_ids, signers);
     let newest: Vec<(i64, i64)> = db
         .query(
             "select node_id, max(not_after) as not_after from node_tokens group by node_id",
@@ -238,19 +261,37 @@ pub async fn renew_node_tokens<H: HttpPost, P: HttpPost>(
         .map(|r| (r.i64("node_id"), r.i64("not_after")))
         .collect();
     let due = due_nodes(&nodes, &newest, now);
-    let mut out = Renewal::default();
+    let mut out = Renewal {
+        refused,
+        ..Renewal::default()
+    };
     for id in due {
         let Some((_, key)) = nodes.iter().find(|(n, _)| *n == id) else {
             continue;
         };
-        let jwt = mint(http, p, NODE_TOKEN_DAYS).await?;
-        let row = node_token_row(id, key, &jwt, now)?;
-        db.execute_many(&[row]).await.map_err(|e| e.to_string())?;
-        out.renewed.push(id);
+        // each node on its own: one failure leaves the others renewed (RC19)
+        let done = match mint(http, p, NODE_TOKEN_DAYS).await {
+            Ok(jwt) => match node_token_row(id, key, &jwt, now) {
+                Ok(row) => db
+                    .execute_many(&[row])
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        };
+        match done {
+            Ok(()) => out.renewed.push(id),
+            Err(e) => out.failed.push((id, e)),
+        }
     }
     // what ended a day ago is no use to anyone
     let old = "delete from node_tokens where not_after < ?";
-    let _ = db.execute(old, azlin_proto::args![now - 86_400]).await;
+    if let Err(e) = db.execute(old, azlin_proto::args![now - 86_400]).await {
+        out.failed
+            .push((0, format!("forgetting ended tokens: {e}")));
+    }
     Ok(out)
 }
 

@@ -349,26 +349,72 @@ impl<H: HttpPost> Service<H> {
             }
             st.last_upkeep = now;
         }
+        // only to rows a master signed (RCONTROL17 RC1, RC2): never to a key a Turso writer chose
+        let signers = match self.signers().await {
+            Ok(s) => s,
+            Err(e) => {
+                let why = String::from_utf8_lossy(&e.body).to_string();
+                log_err(&format!("upkeep: no generations: {why}"));
+                return;
+            }
+        };
         match self.current_master().await {
-            Ok(master) => match upkeep::seal_epochs(&self.db, &master, now).await {
-                Ok(0) => {}
-                Ok(n) => log_err(&format!("upkeep: {n} block secret(s) sealed ahead")),
-                Err(e) => log_err(&format!("upkeep: block secrets: {e}")),
-            },
+            Ok(master) => {
+                match upkeep::seal_epochs(&self.db, &master, signers.as_deref(), now).await {
+                    Ok((n, refused)) => {
+                        if n > 0 {
+                            log_err(&format!("upkeep: {n} block secret(s) sealed ahead"));
+                        }
+                        if !refused.is_empty() {
+                            log_err(&format!(
+                                "upkeep: no block secret sealed for block(s) {refused:?}: no master signed their rows"
+                            ));
+                        }
+                    }
+                    Err(e) => log_err(&format!("upkeep: block secrets: {e}")),
+                }
+            }
             Err(e) => log_err(&format!(
                 "upkeep: no master: {}",
                 String::from_utf8_lossy(&e.body)
             )),
         }
         if let Some(p) = &self.platform {
-            match upkeep::renew_node_tokens(&self.db, self.db.http(), p, None, now).await {
-                Ok(done) if done.renewed.is_empty() => {}
-                Ok(done) => log_err(&format!(
-                    "upkeep: node tokens renewed for {:?}",
-                    done.renewed
-                )),
+            let renewed =
+                upkeep::renew_node_tokens(&self.db, self.db.http(), p, signers.as_deref(), now);
+            match renewed.await {
+                Ok(done) => {
+                    if !done.renewed.is_empty() {
+                        log_err(&format!(
+                            "upkeep: node tokens renewed for {:?}",
+                            done.renewed
+                        ));
+                    }
+                    if !done.refused.is_empty() {
+                        log_err(&format!(
+                            "upkeep: no node token for node(s) {:?}: no master signed their rows",
+                            done.refused
+                        ));
+                    }
+                    for (id, e) in &done.failed {
+                        log_err(&format!("upkeep: node token of node {id}: {e}"));
+                    }
+                }
                 Err(e) => log_err(&format!("upkeep: node tokens: {e}")),
             }
+        }
+    }
+
+    /// The masters whose signatures count for this server's own checks of node-trusted rows
+    /// (RCONTROL17 RC1): `None` for a database before generations, where no row is signed yet
+    /// and every row counts (as on the nodes); else the masters it holds.
+    pub async fn signers(&self) -> Result<Option<Vec<MasterKey>>, Response> {
+        let sql = "select gen from master_generations limit 1";
+        match self.db.query(sql, vec![]).await {
+            Ok(rows) if rows.is_empty() => Ok(None),
+            Ok(_) => Ok(Some(self.config().masters())),
+            Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(None),
+            Err(e) => Err(db_err(e)),
         }
     }
 

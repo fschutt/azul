@@ -394,27 +394,32 @@ pub(crate) fn unverified(what: &str, missing: bool) -> Response {
     Response::error(401, "unauthorized", format!("unknown {what}"))
 }
 
-/// Whether `master_generations` has a row: before it (a database from before generations) no row
-/// is signed yet.
-async fn generations_exist<H: HttpPost>(svc: &Service<H>) -> Result<bool, Response> {
-    let sql = "select gen from master_generations limit 1";
-    match svc.db.query(sql, vec![]).await {
-        Ok(rows) => Ok(!rows.is_empty()),
-        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
-            Ok(false)
+/// The drive's block as a master's holder wrote it (RCONTROL17 RC1): once generations exist only a
+/// row one of the server's masters signed, so nothing is sealed to a box key a Turso writer chose.
+/// 503 `not_verified` otherwise (logged: a writer's change, or a block `azctl` has not signed).
+pub(crate) async fn verified_block<H: HttpPost>(
+    svc: &Service<H>,
+    block_id: i64,
+) -> Result<azlin_proto::control::Block, Response> {
+    let found = svc
+        .db
+        .query("select * from blocks where id = ?", args![block_id])
+        .await
+        .map_err(db_err)?;
+    let r = found
+        .first()
+        .ok_or_else(|| Response::error(500, "internal", "the drive's block is gone"))?;
+    let b = rows::row_block(r);
+    let signers = svc.signers().await?;
+    if let Some(masters) = signers.as_deref() {
+        if !rowsig::block_signed(masters, &b, &rows::row_sig(r)) {
+            crate::log_err(&format!(
+                "block {block_id}: its row carries no signature of a master this server holds"
+            ));
+            return Err(unverified("block", true));
         }
-        Err(e) => Err(db_err(e)),
     }
-}
-
-/// A `nodes` row signed by one of `held` (AZLINSEC17 fix 5).
-fn node_row_signed(held: &[MasterKey], n: &Node, sig: &rowsig::RowSig) -> bool {
-    let Some(s) = sig.sig.as_deref() else {
-        return false;
-    };
-    let msg = rowsig::node_msg(n, sig.version);
-    let signed_by = |m: &MasterKey| keys::ed::verify_b64(&m.public_b64(), &msg, s).is_ok();
-    held.iter().any(signed_by)
+    Ok(b)
 }
 
 /// The node list for a drive, ordered by release (D53).
@@ -433,12 +438,15 @@ pub async fn node_list<H: HttpPost>(
         .map_err(db_err)?;
     // clients go to these addresses: once generations exist, only rows a master this server holds
     // signed (AZLINSEC17 fix 5; a Turso writer cannot send clients elsewhere)
-    let held = svc.config().masters();
-    let enforcing = generations_exist(svc).await?;
+    let signers = svc.signers().await?;
     let mut nodes: Vec<Node> = Vec::new();
     for r in found.iter() {
         let n = rows::row_node(r);
-        if !enforcing || node_row_signed(&held, &n, &rows::row_sig(r)) {
+        let counts = match signers.as_deref() {
+            Some(masters) => rowsig::node_signed(masters, &n, &rows::row_sig(r)),
+            None => true,
+        };
+        if counts {
             nodes.push(n);
         }
     }
@@ -568,7 +576,9 @@ pub async fn signup_response<H: HttpPost>(
             azlin_proto::b32(&azlin_proto::random_vec(10)).to_ascii_uppercase()
         );
         let secret = azlin_proto::b64url(&azlin_proto::random_vec(30));
-        let sealed = keys::seal_to_b64(&b.str("box_pubkey"), secret.as_bytes())
+        // sealed only to a block row a master signed (RCONTROL17 RC1)
+        let block = verified_block(svc, drive.block_id).await?;
+        let sealed = keys::seal_to_b64(&block.box_pubkey, secret.as_bytes())
             .map_err(|e| Response::error(500, "internal", e.to_string()))?;
         let expires_at = now + 366 * 86_400;
         // signed by the current generation: nodes accept no unsigned key (§4.9)
@@ -946,18 +956,8 @@ pub async fn create_key<H: HttpPost>(
         .and_then(|d| d.as_i64())
         .unwrap_or(365)
         .clamp(1, 366);
-    let blocks = svc
-        .db
-        .query(
-            "select box_pubkey from blocks where id = ?",
-            args![drive.block_id],
-        )
-        .await
-        .map_err(db_err)?;
-    let pk = blocks
-        .first()
-        .map(|r| r.str("box_pubkey"))
-        .ok_or_else(|| Response::error(500, "internal", "block gone"))?;
+    // sealed only to a block row a master signed (RCONTROL17 RC1)
+    let pk = verified_block(svc, drive.block_id).await?.box_pubkey;
     let akid = format!(
         "{}{}",
         creds::LONG_LIVED_PREFIX,

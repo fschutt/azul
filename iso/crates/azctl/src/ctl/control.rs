@@ -260,6 +260,43 @@ impl Ctl {
         BoxKey::from_b64(&s).map_err(|e| anyhow::anyhow!("{e}"))
     }
 
+    /// Whether `block`'s box key is one `azctl` may seal a secret to (RCONTROL17 RC1): the public
+    /// half of the keychain's `block/<name>/box-secret` when it holds one, else a `blocks` row
+    /// one of the keychain's masters signed (a database before generations: any). A Turso writer
+    /// who swapped `blocks.box_pubkey` gets an error that names the block, never a secret.
+    pub async fn check_sealing_key(&self, block: &Block) -> anyhow::Result<()> {
+        let refused = |why: String| super::out::err(super::out::REFUSED, why);
+        if let Ok(key) = self.block_key(&block.name) {
+            if key.public_b64() != block.box_pubkey.trim() {
+                return Err(refused(format!(
+                    "block {}: its box key in Turso is not the keychain's (a Turso writer changed blocks.box_pubkey?); nothing sealed (`azctl secrets status`)",
+                    block.name
+                )));
+            }
+            return Ok(());
+        }
+        if self.generations().await?.is_empty() {
+            return Ok(());
+        }
+        let found = self
+            .client
+            .query("select * from blocks where id = ?", args![block.id])
+            .await?;
+        let r = found
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("block {}: no blocks row", block.name))?;
+        let (row, sig) = (row_block(r), azlin_proto::control::rows::row_sig(r));
+        let mut held = self.token_masters()?;
+        held.extend(self.token_master_next());
+        if row != *block || !rowsig::block_signed(&held, &row, &sig) {
+            return Err(refused(format!(
+                "block {}: its row carries no signature of this keychain's token master (it may have been changed in Turso); nothing sealed",
+                block.name
+            )));
+        }
+        Ok(())
+    }
+
     /// The keychain's token master (`<env>/token-master`: `g<N>:<base64>`, a bare base64 key being
     /// generation 0; in dev the state file's list, newest first).
     pub fn token_master(&self) -> anyhow::Result<MasterKey> {
@@ -353,6 +390,7 @@ impl Ctl {
         replace: bool,
     ) -> anyhow::Result<Vec<i64>> {
         let epochs = Self::sealed_epochs();
+        self.check_sealing_key(block).await?;
         let stmts = self.seal_statements(block, master, &epochs, replace)?;
         self.client.execute_many(&stmts).await?;
         Ok(epochs.iter().map(|e| *e as i64).collect())
@@ -471,6 +509,8 @@ impl Ctl {
     ) -> anyhow::Result<usize> {
         let mut stmts = Vec::new();
         for b in blocks {
+            // a block whose box key a Turso writer swapped stops the rotation (RCONTROL17 RC1)
+            self.check_sealing_key(b).await?;
             stmts.extend(self.seal_statements(b, next, epochs, true)?);
         }
         let mut held = vec![next.clone(), prev.clone()];
@@ -780,6 +820,7 @@ impl Ctl {
             azlin_proto::b32(&azlin_proto::random_vec(10)).to_ascii_uppercase()
         );
         let secret = azlin_proto::b64url(&azlin_proto::random_vec(30));
+        self.check_sealing_key(block).await?;
         let sealed = keys::seal_to_b64(&block.box_pubkey, secret.as_bytes())?;
         let t = now();
         let expires_at = t + expires_secs.min(366 * 86_400);
