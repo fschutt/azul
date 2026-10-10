@@ -839,35 +839,56 @@ impl MetaDb {
         )?)
     }
 
-    /// Chunks of cold tombstones whose piece for `slot` still sits in a hot volume: the cold mover's work.
-    pub fn cold_pending(&self, slot: u32, limit: usize) -> Result<Vec<(ChunkRef, Locator)>> {
+    /// Chunks of cold tombstones whose piece for `slot` still sits in a hot volume: the cold mover's
+    /// work, `rows` tombstones after `after` (their rowid, RC25) at a time, with the cursor for the
+    /// next call (`None` at the end). A chunk another object references too (`refs` > 1) moves
+    /// only when no live object holds it.
+    pub fn cold_pending(
+        &self,
+        slot: u32,
+        after: i64,
+        rows: usize,
+    ) -> Result<(Vec<(ChunkRef, Locator)>, Option<i64>)> {
         let mut st = self.conn.prepare(
-            "select chunks from objects where cold=1 and deleted_at is not null limit 2000",
+            "select rowid, chunks from objects where cold=1 and deleted_at is not null and rowid > ?1 order by rowid limit ?2",
         )?;
-        let blobs: Vec<Vec<u8>> = st
-            .query_map([], |r| r.get(0))?
+        let found: Vec<(i64, Vec<u8>)> = st
+            .query_map(params![after, rows as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
+        let next = if found.len() >= rows {
+            found.last().map(|(id, _)| *id)
+        } else {
+            None
+        };
         let mut out = Vec::new();
-        'outer: for b in blobs {
+        for (_, b) in found {
             for id in dec::<Vec<[u8; 16]>>(&b)? {
                 let Some(c) = self.chunk(&id)? else { continue };
-                // Only move pieces no live object still needs.
-                if c.pieces
-                    .get(slot as usize)
-                    .and_then(|p| p.as_ref())
-                    .map(|l| l.volume < COLD_BASE)
-                    .unwrap_or(false)
-                    && !self.chunk_has_live_ref(&id)?
-                {
-                    let loc = c.pieces[slot as usize].clone().expect("checked");
-                    out.push((c, loc));
-                    if out.len() >= limit {
-                        break 'outer;
-                    }
+                let Some(loc) = c.pieces.get(slot as usize).and_then(|p| p.clone()) else {
+                    continue;
+                };
+                if loc.volume >= COLD_BASE {
+                    continue;
                 }
+                if self.chunk_refs(&id)? > 1 && self.chunk_has_live_ref(&id)? {
+                    continue;
+                }
+                out.push((c, loc));
             }
         }
-        Ok(out)
+        Ok((out, next))
+    }
+
+    fn chunk_refs(&self, id: &[u8; 16]) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row(
+                "select refs from chunks where id=?1",
+                params![&id[..]],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0))
     }
 
     /// Cold tombstones of the given buckets deleted after `since`, in one delete-time order over all

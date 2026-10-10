@@ -30,6 +30,8 @@ pub struct RepairState {
     pub repaired: AtomicU64,
     pub kick: tokio::sync::Notify,
     pub audit: AuditState,
+    /// Where the cold mover goes on (the rowid of the last tombstone it read, RC25).
+    pub cold_cursor: std::sync::atomic::AtomicI64,
 }
 
 /// Pieces the audit checks per second at most (node_config `audit_rate_per_sec`): one 64-byte
@@ -705,13 +707,21 @@ pub async fn retention_loop(node: Arc<Node>) {
     }
 }
 
-/// Copies pieces of cold tombstones into cold volumes (D48: live volumes stay dense).
+/// Copies pieces of cold tombstones into cold volumes (D48: live volumes stay dense), 256
+/// tombstones a pass, continuing where the last pass ended (RC25; the cursor wraps at the end).
 pub async fn cold_move(node: &Node) {
     let slot = node.my_slot();
-    let pending = match node.sm.lock().cold_pending(slot, 256) {
-        Ok(p) => p,
+    let after = node.repair.cold_cursor.load(Ordering::Relaxed);
+    let page = node.sm.lock().cold_pending(slot, after, 256);
+    let pending = match page {
+        Ok((p, next)) => {
+            node.repair
+                .cold_cursor
+                .store(next.unwrap_or(0), Ordering::Relaxed);
+            p
+        }
         Err(e) => {
-            log::warn!("cold mover: {e}");
+            log::warn!(target: "azlin::cold_mover", "cold mover: {e}");
             return;
         }
     };
@@ -720,15 +730,21 @@ pub async fn cold_move(node: &Node) {
         match node.store.get_piece(&loc).await {
             Ok(data) => match node.store.put_piece(chunk.id, data, true).await {
                 Ok(new_loc) => moves.push((chunk.id, new_loc)),
-                Err(e) => log::warn!("cold mover: write: {e}"),
+                Err(e) => log::warn!(target: "azlin::cold_mover", "cold mover: write: {e}"),
             },
+            // an unreadable piece stays where it is; the slot audit and the repair look after it
             Err(e) => log::debug!("cold mover: read: {e}"),
         }
     }
     if !moves.is_empty() {
         let n = moves.len();
+        let moves_copy = moves.clone();
         if let Err(e) = node.propose(RaftRequest::ColdMoved { slot, moves }).await {
-            log::warn!("cold mover: record: {e}");
+            // RC27's twin: the copies are garbage until a later pass moves them again
+            for (_, loc) in &moves_copy {
+                node.store.add_garbage(loc);
+            }
+            log::warn!(target: "azlin::cold_mover", "cold mover: record: {e}");
         } else {
             log::info!("cold mover: moved {n} pieces to cold volumes");
         }
