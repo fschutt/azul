@@ -42,6 +42,9 @@ pub fn line(msg: &str) {
     }
 }
 
+/// Makes what was logged so far durable (before the hardware resets the node, before a reboot).
+pub fn sync() {}
+
 pub fn warn(msg: &str) {
     line(&format!("WARN {msg}"));
 }

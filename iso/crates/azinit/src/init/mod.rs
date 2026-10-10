@@ -17,9 +17,7 @@ pub mod sys;
 pub mod upgrade;
 mod watchdog;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_proto::node_toml::NodeToml;
@@ -169,6 +167,7 @@ fn load_config() -> (Option<NodeToml>, String, bool, Option<config::Source>) {
     initlog!("no local node.toml; trying DHCP and the metadata service");
     let _ = net::configure(&[], &[]);
     for attempt in 1..=10 {
+        watchdog::alive();
         if let Some((src, text)) = config::metadata() {
             initlog!("node.toml from {src:?}");
             return match NodeToml::parse(&text) {
@@ -193,6 +192,8 @@ pub fn main(_args: &[String]) {
         azlin_proto::version(),
         std::process::id()
     );
+    // before anything that can hang (I2): config, DHCP, the metadata service, SNTP, the disks
+    let wd = watchdog::start();
     let _ = sys::set_hostname("azlin");
     sysctls();
     prepare_run_dirs();
@@ -231,8 +232,6 @@ pub fn main(_args: &[String]) {
     if data_dirs.is_empty() {
         initwarn!("no azlin-data* filesystem found; s3d will run without disks");
     }
-    let stop_wd = Arc::new(AtomicBool::new(false));
-    let wd = watchdog::start(stop_wd.clone());
 
     let mut sup = None;
     if node.is_some() {
@@ -264,6 +263,7 @@ pub fn main(_args: &[String]) {
     // the main loop: reap children, restart s3d, act on shutdown requests
     let mut restart_at: Option<std::time::Instant> = None;
     let power = loop {
+        watchdog::alive();
         let timeout = restart_at
             .map(|t| t.saturating_duration_since(std::time::Instant::now()))
             .unwrap_or(Duration::from_secs(5));
@@ -303,16 +303,17 @@ pub fn main(_args: &[String]) {
     };
 
     initlog!("shutdown requested: {power:?}");
+    // the drain (40 s), sync and the unmounts, bounded; a shutdown that hangs past this is reset
+    watchdog::shutting_down(Duration::from_secs(150));
     if let Some(s) = sup.as_mut() {
         s.stop(Duration::from_secs(40));
-    }
-    stop_wd.store(true, Ordering::Relaxed);
-    if let Some(h) = wd {
-        let _ = h.join();
     }
     sys::sync();
     disks::unmount_all(&data_dirs);
     let _ = sys::umount(config::ESP_MOUNT);
+    if let Some(h) = wd {
+        h.finish(power);
+    }
     if let Err(e) = sys::reboot(power) {
         initwarn!("reboot({power:?}): {e}");
         if power == Power::Kexec {

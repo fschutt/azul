@@ -238,6 +238,7 @@ pub fn dhcp(iface: &str, timeout: Duration) -> io::Result<Lease> {
     let deadline = Instant::now() + timeout;
     let mut attempt = 0u32;
     while Instant::now() < deadline {
+        super::watchdog::alive();
         attempt += 1;
         let xid = (sys::now() as u32)
             .wrapping_mul(2_654_435_761)

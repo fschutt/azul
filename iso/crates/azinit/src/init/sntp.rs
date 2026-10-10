@@ -55,6 +55,8 @@ pub fn sync(servers: &[String], timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     let mut round = 0;
     while Instant::now() < deadline {
+        // a heartbeat at boot; the periodic thread's call does not count (watchdog.rs)
+        super::watchdog::alive();
         for s in servers {
             match query(s) {
                 Ok(t) => {

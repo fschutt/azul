@@ -137,6 +137,25 @@ pub fn kill(pid: i32, sig: libc::c_int) {
     }
 }
 
+/// `WDIOC_SETTIMEOUT` (`_IOWR('W', 6, int)`, the same number on x86-64 and arm64): asks the watchdog
+/// behind `f` for a timeout of `secs`; returns the one it set.
+pub fn watchdog_set_timeout(f: &std::fs::File, secs: i32) -> io::Result<i32> {
+    use std::os::unix::io::AsRawFd;
+    const WDIOC_SETTIMEOUT: libc::c_ulong = 0xC004_5706;
+    let mut v: libc::c_int = secs;
+    let r = unsafe {
+        libc::ioctl(
+            f.as_raw_fd(),
+            WDIOC_SETTIMEOUT as _,
+            &mut v as *mut libc::c_int,
+        )
+    };
+    if r < 0 {
+        return Err(errno());
+    }
+    Ok(v)
+}
+
 /// A raw AF_INET socket for interface ioctls.
 pub struct IoctlSock(pub libc::c_int);
 
