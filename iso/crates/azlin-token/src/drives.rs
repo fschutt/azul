@@ -15,6 +15,8 @@ use serde_json::{json, Value as J};
 use crate::{db_err, pool, recovery, tiers, token_hash, ApiResult, Request, Response, Service};
 
 pub const FAMILY_IDLE_SECS: i64 = 90 * 86_400;
+/// How many unrevoked token families (devices) a drive may have (RCONTROL17 RC18).
+pub const DEVICES_MAX: i64 = 64;
 pub const LOCKDOWN_PENDING_SECS: i64 = 48 * 3600;
 pub const LOCKDOWN_DELETE_PAUSE_SECS: i64 = 24 * 3600;
 const USED_HASHES_KEPT: usize = 20;
@@ -856,6 +858,13 @@ pub async fn add_member<H: HttpPost>(
         member_name_ok(n)?;
     }
     let name = given.unwrap_or_else(|| azlin_proto::random_id("m_"));
+    // bounded (RCONTROL17 RC18): a device is removed before one past the limit is added
+    let sql = "select count(*) as n from drive_tokens where drive = ? and revoked_at is null";
+    let devices = svc.db.query(sql, args![id]).await.map_err(db_err)?;
+    if devices.first().map(|r| r.i64("n")).unwrap_or(0) >= DEVICES_MAX {
+        let why = format!("a drive takes at most {DEVICES_MAX} devices: remove one first");
+        return Err(Response::error(409, "too_many_devices", why));
+    }
     let token = new_family(svc, id, &name, now).await?;
     Ok(Response::json(
         201,
@@ -1281,6 +1290,11 @@ async fn finish_lockdown<H: HttpPost>(
     Ok(())
 }
 
+/// The longest restore prefix (an S3 key is at most 1024 bytes).
+pub const RESTORE_PREFIX_MAX: usize = 1024;
+/// How many restores of one drive may be queued or running at once (RCONTROL17 RC17).
+pub const RESTORES_AT_ONCE: i64 = 3;
+
 /// `POST /v1/drives/{id}/restore {prefix|key, as_of}` (D38): queued for the block's leader, which applies
 /// it through Raft; `GET .../restore/{req}` polls the result.
 pub async fn restore<H: HttpPost>(
@@ -1306,6 +1320,25 @@ pub async fn restore<H: HttpPost>(
             .ok_or_else(|| Response::error(400, "bad_request", "as_of must be RFC 3339"))?,
         _ => return Err(Response::error(400, "bad_request", "as_of required")),
     };
+    // bounded (RCONTROL17 RC17): a key's length, a moment that has been, a few at a time
+    if prefix.len() > RESTORE_PREFIX_MAX {
+        let why = format!("prefix: at most {RESTORE_PREFIX_MAX} bytes");
+        return Err(Response::error(400, "bad_request", why));
+    }
+    if as_of > now {
+        let why = "as_of is in the future: a restore goes back to a moment that has been";
+        return Err(Response::error(400, "bad_request", why));
+    }
+    let busy = "select count(*) as n from restore_requests where bucket = ? and status in ('queued', 'running')";
+    let queued = match svc.db.query(busy, args![drive.bucket.clone()]).await {
+        Ok(r) => r.first().map(|r| r.i64("n")).unwrap_or(0),
+        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => 0,
+        Err(e) => return Err(db_err(e)),
+    };
+    if queued >= RESTORES_AT_ONCE {
+        let why = format!("{RESTORES_AT_ONCE} restores of this drive are queued or running; try again when one is done");
+        return Err(Response::error(429, "too_many_restores", why));
+    }
     svc.db
         .execute("create table if not exists restore_requests(id text primary key, bucket text not null, prefix text not null, as_of integer not null, requested_at integer not null, status text not null default 'queued', done_at integer, objects integer, error text, sig text)", vec![])
         .await
