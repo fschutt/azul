@@ -1517,6 +1517,44 @@ mod tests {
     }
 
     #[test]
+    fn a_node_s_datacenter_is_signed_when_set_and_an_old_row_signs_as_before() {
+        let n = node(1);
+        let placed = Node {
+            datacenter: Some("FSN1-DC14".into()),
+            ..n.clone()
+        };
+        assert_ne!(
+            node_msg(&n, 3),
+            node_msg(&placed, 3),
+            "the datacenter is under the signature"
+        );
+        let other = Node {
+            datacenter: Some("FSN1-DC15".into()),
+            ..n.clone()
+        };
+        assert_ne!(node_msg(&placed, 3), node_msg(&other, 3));
+        // a row without one signs the bytes it always did (nodes from before verify it)
+        let before = Msg::new("nodes")
+            .int(n.id)
+            .int(n.block_id)
+            .int(n.slot as i64)
+            .text(&n.name)
+            .text(&n.sign_pubkey)
+            .text(&n.box_pubkey)
+            .text(&n.cluster_addr)
+            .text(&n.public_url)
+            .opt_text(n.ipv4.as_deref())
+            .opt_text(n.ipv6.as_deref())
+            .opt_text(n.desired_release.as_deref())
+            .opt_text(n.site.as_deref())
+            .opt_text(n.target.as_deref())
+            .int(n.created_at)
+            .int(3)
+            .bytes();
+        assert_eq!(node_msg(&n, 3), before);
+    }
+
+    #[test]
     fn a_bucket_moving_in_is_kept_only_with_a_signed_knob_naming_this_block() {
         let m0 = master(0, 1);
         let t = trust(&m0);

@@ -1919,6 +1919,23 @@ async fn delete_all(http: &reqwest::Client, c: &S3Client, now: fn() -> i64) -> a
 mod move_tests {
     use super::*;
 
+    #[test]
+    fn a_server_s_datacenter_comes_from_the_provider_by_its_address() {
+        let robot = vec![
+            json!({"server_ip": "203.0.113.10", "dc": "FSN1-DC14"}),
+            json!({"server_ip": "203.0.113.11", "dc": "NBG1-DC3"}),
+        ];
+        let cloud = vec![
+            json!({"public_net": {"ipv4": {"ip": "198.51.100.7"}}, "datacenter": {"name": "hel1-dc2"}}),
+        ];
+        let dc = |ip| datacenter_of(&robot, &cloud, ip);
+        assert_eq!(dc("203.0.113.11").as_deref(), Some("NBG1-DC3"));
+        assert_eq!(dc("198.51.100.7").as_deref(), Some("hel1-dc2"));
+        assert_eq!(dc("192.0.2.1"), None, "not a server of ours");
+        let empty = vec![json!({"server_ip": "203.0.113.12", "dc": ""})];
+        assert_eq!(datacenter_of(&empty, &[], "203.0.113.12"), None);
+    }
+
     fn obj(key: &str, etag: &str, at: i64) -> Listed {
         Listed {
             key: key.into(),

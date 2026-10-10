@@ -585,6 +585,92 @@ mod tests {
         assert_eq!(kept, vec!["d_here", "d_moved"]);
     }
 
+    fn block_kn(k: u32, m: u32) -> Block {
+        Block {
+            id: 1,
+            name: "b1".into(),
+            endpoint: String::new(),
+            box_pubkey: String::new(),
+            k,
+            m,
+            created_at: 0,
+            backend: "local".into(),
+        }
+    }
+
+    fn placed(slots: &[Option<&str>]) -> Vec<Node> {
+        slots
+            .iter()
+            .enumerate()
+            .map(|(i, dc)| Node {
+                site: Some("fsn1".into()),
+                datacenter: dc.map(String::from),
+                ..node(i as i64 + 1, i as u32)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_block_survives_a_datacenter_loss_only_with_at_most_m_pieces_in_each() {
+        // 2+1 over three buildings: any one may go
+        let p = placement(
+            &block_kn(2, 1),
+            &placed(&[Some("DC1"), Some("DC2"), Some("DC3")]),
+        );
+        assert!(p.survives_datacenter_loss, "{}", p.verdict);
+        assert_eq!(p.max_per_datacenter, 1);
+        // two of three in one building: losing it leaves one piece of a chunk that needs two
+        let p = placement(
+            &block_kn(2, 1),
+            &placed(&[Some("DC1"), Some("DC1"), Some("DC2")]),
+        );
+        assert!(!p.survives_datacenter_loss);
+        assert!(p.verdict.contains("fsn1/DC1"), "{}", p.verdict);
+        // 4+2 split 3+3 over two buildings: 3 left < 4 needed (the user's question)
+        let two = [
+            Some("A"),
+            Some("A"),
+            Some("A"),
+            Some("B"),
+            Some("B"),
+            Some("B"),
+        ];
+        let p = placement(&block_kn(4, 2), &placed(&two));
+        assert!(!p.survives_datacenter_loss, "{}", p.verdict);
+        assert_eq!(p.per_datacenter.get("fsn1/A"), Some(&3));
+        // 4+2 over three buildings, two each: 4 left, and 4 of 6 Raft voters
+        let three = [
+            Some("A"),
+            Some("A"),
+            Some("B"),
+            Some("B"),
+            Some("C"),
+            Some("C"),
+        ];
+        assert!(placement(&block_kn(4, 2), &placed(&three)).survives_datacenter_loss);
+        // 2+2 over two buildings: the pieces would do, but 2 of 4 voters are no majority
+        let p = placement(
+            &block_kn(2, 2),
+            &placed(&[Some("A"), Some("A"), Some("B"), Some("B")]),
+        );
+        assert!(
+            !p.survives_datacenter_loss && p.verdict.contains("Raft"),
+            "{}",
+            p.verdict
+        );
+        // a building nobody recorded is not a claim of redundancy
+        let p = placement(&block_kn(2, 1), &placed(&[Some("DC1"), None, Some("DC3")]));
+        assert!(
+            !p.survives_datacenter_loss && p.verdict.contains("unknown"),
+            "{}",
+            p.verdict
+        );
+        // a slot without a node, and a block without parity
+        let p = placement(&block_kn(2, 1), &placed(&[Some("DC1"), Some("DC2")]));
+        assert!(!p.survives_datacenter_loss);
+        assert!(!placement(&block_kn(1, 0), &placed(&[Some("DC1")])).survives_datacenter_loss);
+    }
+
     #[test]
     fn a_block_has_one_slot_per_piece_of_its_layout() {
         let b = Block {
