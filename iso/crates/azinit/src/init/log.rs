@@ -54,6 +54,16 @@ pub fn keep_addresses(addrs: &[IpAddr]) {
     }
 }
 
+/// Keeps the addresses listed in `path` (one a line: logship's list of the block's nodes; s3d's
+/// uid writes it, so it is read capped and only addresses count).
+pub fn keep_allow_file(path: &std::path::Path) {
+    let Ok(text) = crate::util::safe_fs::read_regular_string(path, 64 * 1024) else {
+        return; // not there yet: logship writes it once it reached Turso
+    };
+    let addrs: Vec<IpAddr> = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
+    keep_addresses(&addrs);
+}
+
 fn keep(ip: IpAddr) -> bool {
     KEEP.read().map(|k| k.contains(&ip)).unwrap_or(false)
 }

@@ -13,8 +13,15 @@ fn main() {
         azinit::init::main(&args[1.min(args.len())..]);
         return;
     }
+    let rest = args.get(2..).map(<[String]>::to_vec).unwrap_or_default();
     let code = match args.get(1).map(String::as_str) {
-        Some("s3d") => run(azinit::s3d::main(args[2..].to_vec())),
+        Some("s3d") => run(azinit::s3d::main(rest)),
+        // init's log shipper (a child of init, REVIEW-INIT-2026-10.md I6): one thread is plenty
+        #[cfg(target_os = "linux")]
+        Some("logship") => run_on(
+            tokio::runtime::Builder::new_current_thread(),
+            azinit::init::logship::main(rest),
+        ),
         Some("version") | Some("--version") | Some("-V") => {
             println!("azinit {}", azlin_proto::version());
             0
@@ -31,11 +38,15 @@ fn main() {
 }
 
 fn run<F: std::future::Future<Output = anyhow::Result<i32>>>(f: F) -> i32 {
+    run_on(tokio::runtime::Builder::new_multi_thread(), f)
+}
+
+fn run_on<F: std::future::Future<Output = anyhow::Result<i32>>>(
+    mut builder: tokio::runtime::Builder,
+    f: F,
+) -> i32 {
     azinit::util::install_crypto_provider();
-    let rt = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
+    let rt = match builder.enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("tokio runtime: {e}");

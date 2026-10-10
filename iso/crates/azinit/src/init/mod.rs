@@ -338,7 +338,13 @@ pub fn main(args: &[String]) {
             initwarn!("{NODE_TOML}: {e}: s3d and logship cannot read their configuration");
         }
     }
+    // logship ships the ring as soon as the network and the token allow, before SNTP and the disks
     let mut logship: Option<supervisor::Supervisor> = None;
+    if have_text {
+        let mut l = supervisor::Supervisor::logship(NODE_TOML);
+        l.start();
+        logship = Some(l);
+    }
 
     // node.toml's `ntp`, else the defaults; `["off"]`: none (a VM keeps its host's clock).
     let ntp = azlin_proto::node_toml::ntp_servers(&ntp);
@@ -389,8 +395,16 @@ pub fn main(args: &[String]) {
             .unwrap_or(&[]),
     );
     // the main loop: reap children, restart them, act on shutdown requests
+    let mut allow_read: Option<std::time::Instant> = None;
     let power = loop {
         watchdog::alive();
+        // the block's node addresses logship found: the scrubber keeps them (every minute)
+        if allow_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            allow_read = Some(std::time::Instant::now());
+            log::keep_allow_file(
+                &std::path::Path::new(LOGSHIP_DIR).join(self::logship::ALLOW_FILE),
+            );
+        }
         let now = std::time::Instant::now();
         let timeout = [s3d.as_ref(), logship.as_ref()]
             .into_iter()

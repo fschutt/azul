@@ -146,13 +146,13 @@ pub struct Store {
 }
 
 /// The order number of a boot directory (`00000012-<boot>`).
-fn order_of(dir: &Path) -> Option<u64> {
+pub fn order_of(dir: &Path) -> Option<u64> {
     let name = dir.file_name()?.to_str()?;
     let (order, _) = name.split_once('-')?;
     (order.len() == 8).then(|| order.parse().ok()).flatten()
 }
 
-fn boot_of(dir: &Path) -> Option<&str> {
+pub fn boot_of(dir: &Path) -> Option<&str> {
     let name = dir.file_name()?.to_str()?;
     name.split_once('-').map(|(_, boot)| boot)
 }
