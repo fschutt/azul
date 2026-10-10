@@ -80,3 +80,132 @@ fn checking_a_result_wraps_only_its_error() {
     );
     assert_eq!(p.completed().len(), 1);
 }
+
+// ---- C1: node replace plans first and removes the old node only when the new one can come -------------
+
+fn node(id: i64, block_id: i64, slot: u32, name: &str) -> azlin_proto::control::Node {
+    azlin_proto::control::Node {
+        id,
+        block_id,
+        slot,
+        name: name.into(),
+        sign_pubkey: String::new(),
+        box_pubkey: String::new(),
+        cluster_addr: format!("10.0.0.{id}:7000"),
+        public_url: format!("https://{name}.s3.example"),
+        desired_release: None,
+        created_at: 1_759_000_000,
+        ipv4: Some(format!("203.0.113.{id}")),
+        ipv6: None,
+        site: None,
+        target: None,
+    }
+}
+
+#[test]
+fn the_slot_of_the_node_being_replaced_counts_as_free() {
+    use super::fleet::slot_holder;
+    let nodes = vec![
+        node(3, 1, 2, "n3"),
+        node(4, 1, 0, "n4"),
+        node(9, 2, 2, "n9"),
+    ];
+    assert_eq!(slot_holder(&nodes, 1, 2, Some("n3")), None);
+    assert_eq!(slot_holder(&nodes, 1, 2, None), Some("n3".to_string()));
+    assert_eq!(
+        slot_holder(&nodes, 1, 0, Some("n3")),
+        Some("n4".to_string()),
+        "another node's slot stays taken"
+    );
+    assert_eq!(slot_holder(&nodes, 1, 1, None), None, "an empty slot");
+}
+
+#[test]
+fn a_replace_plan_is_its_own_document_and_removes_the_old_node_before_the_new_one_registers() {
+    let mut prov = out::Action::new(
+        "node provision",
+        true,
+        "Provision Robot server #2345 as n3r into block b1 slot 2 (wipes its disks)",
+    );
+    prov.destructive = true;
+    prov.steps
+        .push("register node n3r in block b1 slot 2 (seed, node.toml, ...)".into());
+    prov.warnings.push("the image is not checked".into());
+    let a = super::fleet::replace_plan(prov, "n3", "b1", 2, "2345", true);
+    assert_eq!(a.action, "node replace");
+    assert!(a.dry_run, "still a plan");
+    assert!(a.destructive);
+    assert!(
+        a.summary.contains("n3") && a.summary.contains("2345"),
+        "{}",
+        a.summary
+    );
+    assert!(
+        a.steps[0].contains("remove n3") && a.steps[0].contains("one transaction"),
+        "{:?}",
+        a.steps
+    );
+    assert!(a.steps[1].contains("register node n3r"), "{:?}", a.steps);
+    assert!(
+        a.steps.last().unwrap().contains("cancel"),
+        "--cancel-old is the last step: {:?}",
+        a.steps
+    );
+    assert_eq!(a.warnings, vec!["the image is not checked".to_string()]);
+}
+
+#[test]
+fn a_provision_plan_lists_what_would_make_the_run_refuse() {
+    use super::fleet::refusals;
+    let mut refusing = out::Action::new("node provision", true, "...");
+    refusing.details = json!({"refuses": ["no published sx65.img: `azctl release publish <tag>`, or --image-url"]});
+    assert_eq!(
+        refusals(&refusing),
+        vec!["no published sx65.img: `azctl release publish <tag>`, or --image-url".to_string()]
+    );
+    let mut fine = out::Action::new("node provision", true, "...");
+    fine.details = json!({"refuses": []});
+    assert!(refusals(&fine).is_empty());
+    let old_plan = out::Action::new("node provision", true, "...");
+    assert!(refusals(&old_plan).is_empty(), "no list: nothing refuses");
+}
+
+#[test]
+fn the_old_node_leaves_in_one_transaction_its_key_rows_first() {
+    let stmts = super::fleet::remove_node_stmts(7);
+    assert_eq!(stmts.len(), 2);
+    assert!(stmts[0]
+        .sql
+        .starts_with("delete from block_keys where node_id = ?"));
+    assert!(stmts[1].sql.starts_with("delete from nodes where id = ?"));
+}
+
+#[test]
+fn a_replace_that_stops_after_the_removal_is_finished_by_the_provision_it_was_running() {
+    let boot = super::fleet::BootDisk {
+        device: "/dev/sda".into(),
+        data: false,
+    };
+    assert_eq!(
+        super::fleet::finish_replace_command("2345", "b1", 2, "n3r", &boot, true),
+        "azctl node provision 2345 --block b1 --slot 2 --name n3r --boot-disk /dev/sda --no-boot-disk-data --plain-http --yes"
+    );
+}
+
+#[test]
+fn a_provision_that_stops_after_the_registration_is_finished_by_a_move_onto_the_same_server() {
+    let boot = super::fleet::BootDisk {
+        device: "/dev/sda".into(),
+        data: true,
+    };
+    assert_eq!(
+        super::fleet::finish_provision_command(
+            "n5",
+            "2345",
+            "203.0.113.5",
+            &boot,
+            &["/dev/sdb".to_string(), "/dev/sdc".to_string()]
+        ),
+        "azctl node move n5 2345 --ip 203.0.113.5 --boot-disk /dev/sda --data-disk /dev/sdb --data-disk /dev/sdc --yes"
+    );
+}
