@@ -160,19 +160,27 @@ pub const MAX_MUTE_SECS: i64 = 30 * 86_400;
 /// One page as `azctl alerts list` and AzCtl's Alerts page show it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct AlertRow {
+    /// The page's row id in `pages`.
     pub id: i64,
+    /// `node-down:n7`: the class and its subject; AzCtl labels the row and its buttons with it.
     pub key: String,
+    /// `node-down`: what a mute of this alert names.
     pub class: String,
+    /// `critical`, `warning` or `notice`; the open list sorts by it.
     pub severity: String,
+    /// The node it is about (a mute's `--node`).
     pub node: Option<i64>,
+    /// The block it is about, or its node's block (a mute's `--block`).
     pub block: Option<i64>,
     /// The notice, from the text table.
     pub text: String,
     /// What to do, from the text table.
     pub todo: String,
+    /// When the page opened.
     pub opened_at: i64,
     /// When a channel took its notice; none while it waits.
     pub delivered_at: Option<i64>,
+    /// When the page resolved; none while it is open.
     pub resolved_at: Option<i64>,
     /// A mute holds its notice back right now.
     pub muted: bool,
@@ -181,9 +189,13 @@ pub struct AlertRow {
 /// A mute in force.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct MuteRow {
+    /// The class it silences.
     pub class: String,
+    /// Only this node's pages; none for every node.
     pub node: Option<i64>,
+    /// Only this block's pages; none for every block.
     pub block: Option<i64>,
+    /// When the mute ends by itself.
     pub until: i64,
 }
 
@@ -191,8 +203,11 @@ pub struct MuteRow {
 /// those).
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct ChannelsDoc {
+    /// A Discord webhook is in the keychain or the secrets repo.
     pub discord: bool,
+    /// A second, plain webhook is in the keychain or the secrets repo.
     pub webhook: bool,
+    /// A healthchecks.io ping URL is known, so `alerts test --direct` can ping it.
     pub ping: bool,
 }
 
@@ -203,9 +218,11 @@ pub struct AlertsDoc {
     pub open: Vec<AlertRow>,
     /// The resolved pages of the window, the newest first.
     pub history: Vec<AlertRow>,
+    /// The mutes in force; ended ones are left out.
     pub mutes: Vec<MuteRow>,
     /// When the watcher last ran (its `service_status` row).
     pub watcher_ran_at: Option<i64>,
+    /// Which channels this machine knows; AzCtl shows them next to "Send a test alert".
     pub channels: ChannelsDoc,
 }
 
@@ -333,22 +350,30 @@ pub fn alerts_text(d: &AlertsDoc) -> String {
 /// One class of the rule table (`azctl alerts rules`).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct RuleRow {
+    /// The class's name (`node-down`).
     pub class: String,
+    /// `critical`, `warning` or `notice`.
     pub severity: String,
     /// `node`, `block` or `control plane`.
     pub subject: String,
+    /// The threshold in words.
     pub when: String,
     /// The notice's words; `{node}` and `{block}` stand for the ids.
     pub notice: String,
+    /// What to do in AzCtl when it fires.
     pub todo: String,
+    /// The shortest time between two notices of the same alert.
     pub dedup_secs: i64,
+    /// How long the condition must be gone before the alert resolves.
     pub clear_secs: i64,
+    /// An event: it expires after its window and sends no all-clear.
     pub event: bool,
 }
 
 /// `azctl alerts rules`: the document wraps the rows (a document is an object).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct RulesDoc {
+    /// Every class, in the text table's order.
     pub rules: Vec<RuleRow>,
 }
 

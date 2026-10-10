@@ -485,8 +485,11 @@ pub const WATCHER_SECRETS: &[(&str, &str)] = &[
 /// and the Worker's folder under `iso/azworker/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PushTarget {
+    /// The secrets repo file without `.yaml`, under `<env>/`.
     pub file: &'static str,
+    /// Each key of the file and the Worker secret it becomes.
     pub secrets: &'static [(&'static str, &'static str)],
+    /// The Worker's folder under `iso/azworker/`, where `wrangler secret put` runs.
     pub worker: &'static str,
 }
 

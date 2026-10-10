@@ -140,9 +140,11 @@ impl Class {
 /// One class's entry in the text table: the only words a notice is made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rule {
+    /// The class this entry speaks for; [`Class::rule`] finds it by this.
     pub class: Class,
     /// The class's name in keys, mutes and the CLI.
     pub id: &'static str,
+    /// How urgent the class is: the notice's first word and the order the rate limit sends in.
     pub severity: Severity,
     /// What the alert is about; it decides the key's suffix (`:n<node>`, `:b<block>`, none).
     pub subject: SubjectKind,
@@ -604,6 +606,7 @@ static FALLBACK: Rule = Rule {
 /// One problem that holds now: its class and what it is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Alert {
+    /// What kind of problem it is; it picks the text and the windows from [`RULES`].
     pub class: Class,
     /// The node it is about (node classes).
     pub node: Option<i64>,
@@ -740,20 +743,27 @@ pub fn since(prev: Option<i64>, active: bool, now: i64) -> Option<i64> {
 /// What one watcher run knows, read from the control tables at `now`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Facts {
+    /// The run's time (unix seconds); every threshold counts from it.
     pub now: i64,
     /// Seconds without a heartbeat that count a node as down for the block rules.
     pub down_secs: i64,
+    /// Every block, for the block rules (down, second fault, certificate, secrets, datacenter loss).
     pub blocks: Vec<BlockFacts>,
+    /// Every registered node, for the node rules.
     pub nodes: Vec<NodeFacts>,
+    /// The token server's and the watcher's own state, for the control-plane rules.
     pub service: ServiceFacts,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BlockFacts {
+    /// The block's id: the only thing about the block a notice names.
     pub id: i64,
     /// The block's name, for the status page and the block verdicts; never put into a notice.
     pub name: String,
+    /// Data pieces per object; with `m` it says how many nodes may be down before it cannot serve.
     pub k: u32,
+    /// Parity pieces per object: more than `m` nodes down is `block-down`.
     pub m: u32,
     /// When the block's TLS certificate ends; none for a block without one (plain HTTP).
     pub cert_not_after: Option<i64>,
@@ -766,7 +776,9 @@ pub struct BlockFacts {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NodeFacts {
+    /// The node's id: the only thing about the node a notice names.
     pub id: i64,
+    /// The node's block: a down block covers the node's own `node-down`.
     pub block_id: i64,
     /// The node's name, for the status page; never put into a notice.
     pub name: String,
@@ -775,11 +787,16 @@ pub struct NodeFacts {
     pub created_at: i64,
     /// The heartbeat's time, by the node's clock; none if it never sent one.
     pub reported_at: Option<i64>,
+    /// The heartbeat's readiness; a node that reports but is not ready counts as down for the block.
     pub ready: bool,
+    /// Pieces the node should hold and does not; `repair-stuck` watches whether this goes down.
     pub missing_pieces: i64,
+    /// Disks the node reports as failed (`disk-failed`, and a second fault for its block).
     pub failed_disks: u32,
     /// Disks with SMART pending or reallocated sectors growing (the block's second-fault rule).
     pub smart_warning_disks: u32,
+    /// What the node reports about itself (DNS, firewall, clock, control copy); read only while
+    /// its heartbeat is fresh, so a silent node raises only its silence.
     pub conditions: NodeConditions,
     /// When the node's Turso token ends (its own report, else the newest one sealed for it).
     pub token_until: Option<i64>,
@@ -809,11 +826,15 @@ impl NodeFacts {
 /// A `node_boot` row: how far a boot got.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BootFacts {
+    /// The boot's id: the dropped-lines mark starts again at zero for a new one. Never in a notice.
     pub boot_id: String,
+    /// When the boot started; `boot-stuck` and `upgrade-stuck` count from it.
     pub started_at: i64,
+    /// When the boot last moved a phase; a hand-over boot that stopped counts from it.
     pub updated_at: i64,
     /// `kernel` | `net` | `time` | `disks` | `s3d-started` | `serving` | `stopping`.
     pub phase: String,
+    /// The release the boot runs; a `rollback:` of this same release is a crash loop. Never in a notice.
     pub release: String,
     /// None, or `pending:<v>`, `handover:<v>`, `rollback:<v>`, `promoted:<v>`.
     pub upgrade: Option<String>,
@@ -877,7 +898,9 @@ pub struct Mark {
     pub key: String,
     /// The boot the dropped-lines count belongs to (a new boot starts at zero).
     pub tag: String,
+    /// The counter as the last run saw it.
     pub value: i64,
+    /// When the counter last moved the way its rule cares about (grew, or went down).
     pub at: i64,
 }
 
@@ -1152,16 +1175,22 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
 /// A `pages` row as [`reconcile`] and [`due_notices`] see it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageRow {
+    /// The row's id, for the updates [`reconcile`] returns and for [`Notice::page`].
     pub id: i64,
     /// The page's key (`kind`); a page from before the alerts holds its old key here.
     pub key: String,
     /// None for a page from before the alerts: it resolves without a notice.
     pub class: Option<Class>,
+    /// The node the page is about (node classes).
     pub node: Option<i64>,
+    /// The block the page is about, or its node's block.
     pub block: Option<i64>,
+    /// When the page opened: due notices go the oldest first, and a test page whose notice never
+    /// went out expires a day after it.
     pub opened_at: i64,
     /// When its notice went out; none while it waits (a failed delivery, a mute, the rate limit).
     pub delivered_at: Option<i64>,
+    /// When the page resolved; none while it is open.
     pub resolved_at: Option<i64>,
     /// When its all-clear went out.
     pub resolved_sent_at: Option<i64>,
@@ -1236,9 +1265,13 @@ pub fn reconcile(rows: &[PageRow], wanted: &[Alert], now: i64) -> Vec<Step> {
 /// `until`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mute {
+    /// The class it silences.
     pub class: Class,
+    /// Only this node's pages; none for every node.
     pub node: Option<i64>,
+    /// Only this block's pages; none for every block.
     pub block: Option<i64>,
+    /// When the mute ends; a page still open then sends its notice.
     pub until: i64,
 }
 
@@ -1257,9 +1290,14 @@ impl Mute {
 pub struct Notice {
     /// The page it is about; none for the rate limit's summary.
     pub page: Option<i64>,
+    /// The page's key (`node-down:n7`), for the plain webhook's body.
     pub key: String,
+    /// The class: its severity orders the notices; the plain webhook and the e-mail's "what to do"
+    /// read it.
     pub class: Class,
+    /// The node it is about, for the plain webhook's body and the e-mail's "what to do".
     pub node: Option<i64>,
+    /// The block it is about, for the plain webhook's body and the e-mail's "what to do".
     pub block: Option<i64>,
     /// The all-clear of a resolved page.
     pub resolved: bool,
@@ -1289,7 +1327,9 @@ impl Notice {
 /// What a run sends: the notices within the rate limit, and how many wait for a later run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Due {
+    /// What to send this run, the most severe first.
     pub notices: Vec<Notice>,
+    /// How many notices the rate limit holds back; they go out on a later run.
     pub held: usize,
 }
 

@@ -57,9 +57,11 @@ pub struct AlertRow {
     pub text: String,
     /// What to do.
     pub todo: String,
+    /// When the page opened; the open table and the history show it.
     pub opened_at: i64,
     /// When a channel took its notice; none while it waits.
     pub delivered_at: Option<i64>,
+    /// When the page resolved, for the history; none while it is open.
     pub resolved_at: Option<i64>,
     /// A mute holds its notice back.
     pub muted: bool,
@@ -69,9 +71,13 @@ pub struct AlertRow {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct MuteRow {
+    /// The class it silences; Unmute names it.
     pub class: String,
+    /// Only this node's pages; none for every node. Unmute passes it as `--node`.
     pub node: Option<i64>,
+    /// Only this block's pages; none for every block. Unmute passes it as `--block`.
     pub block: Option<i64>,
+    /// When the mute ends by itself.
     pub until: i64,
 }
 
@@ -79,8 +85,11 @@ pub struct MuteRow {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Channels {
+    /// A Discord webhook is known here.
     pub discord: bool,
+    /// A second, plain webhook is known here.
     pub webhook: bool,
+    /// A healthchecks.io ping URL is known here.
     pub ping: bool,
 }
 
