@@ -442,3 +442,20 @@ pub async fn compaction_loop(node: std::sync::Arc<Node>) {
         tokio::time::sleep(Duration::from_secs(interval)).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_day_with_more_events_than_a_batch_is_folded_in_parts_not_skipped_for_ever() {
+        // RC22: a full batch of one day was skipped as "continuing beyond this batch", and the
+        // next pass read the same rows: one busy day stopped all event compaction
+        assert!(fold_day_now("2026-10-09", "2026-10-09", true, 1));
+        // a batch that ends inside its last day leaves that day for the next pass
+        assert!(!fold_day_now("2026-10-10", "2026-10-10", true, 2));
+        assert!(fold_day_now("2026-10-09", "2026-10-10", true, 2));
+        // a batch that is not full holds whole days
+        assert!(fold_day_now("2026-10-10", "2026-10-10", false, 2));
+    }
+}
