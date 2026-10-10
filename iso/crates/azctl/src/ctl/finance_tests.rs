@@ -422,3 +422,56 @@ fn the_settings_file_has_defaults_for_everything_and_reads_back() {
     let fs = filing_settings(&cfg, &settings(&[("oss_since", "2026-07-01")]));
     assert!(fs.oss && fs.ustva_monthly && !fs.zm);
 }
+
+#[test]
+fn the_settings_take_a_day_ist_or_soll_and_countries_outside_the_eu_only() {
+    let a = SettingsArgs {
+        oss_since: Some("2026-11-01".into()),
+        taxation: Some("IST".into()),
+        sell: vec!["ch".into()],
+        block: vec!["GB".into(), "US".into()],
+    };
+    let changes = settings_changes(&a).expect("valid");
+    let keys: Vec<String> = changes.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let want = "oss_since=2026-11-01 taxation=ist policy:CH=sell policy:GB=block policy:US=block";
+    assert_eq!(keys.join(" "), want);
+    let eu = SettingsArgs {
+        block: vec!["FR".into()],
+        ..SettingsArgs::default()
+    };
+    assert!(
+        settings_changes(&eu).is_err(),
+        "Regulation 2018/302: never block a member state"
+    );
+    let monaco = SettingsArgs {
+        block: vec!["MC".into()],
+        ..SettingsArgs::default()
+    };
+    assert!(
+        settings_changes(&monaco).is_err(),
+        "Monaco is France for VAT"
+    );
+    let bad = SettingsArgs {
+        taxation: Some("maybe".into()),
+        ..SettingsArgs::default()
+    };
+    assert!(settings_changes(&bad).is_err());
+    let day = SettingsArgs {
+        oss_since: Some("1.11.2026".into()),
+        ..SettingsArgs::default()
+    };
+    assert!(settings_changes(&day).is_err());
+}
+
+#[test]
+fn periods_days_and_amounts_parse_as_the_commands_take_them() {
+    assert_eq!(period_arg("2026-Q4").ok(), Period::parse("2026-Q4"));
+    assert!(period_arg("Q4/2026").is_err());
+    assert_eq!(day_arg("2026-10-10").ok(), Some(d("2026-10-10")));
+    assert_eq!(euros_arg("123.45").ok(), Some(12_345));
+    assert_eq!(euros_arg("7").ok(), Some(700));
+    assert!(
+        euros_arg("7,50").is_err(),
+        "a point, as azctl's other amounts"
+    );
+}
