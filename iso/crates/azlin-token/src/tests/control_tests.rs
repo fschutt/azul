@@ -587,13 +587,13 @@ fn a_config_printed_for_a_log_shows_no_master_and_no_issuer_key() {
     cfg.token_masters = vec![master().entry()];
     cfg.issuer_keys.insert(
         "100GB/2026".into(),
-        "-----BEGIN PRIVATE KEY-----\nsecret\n".into(),
+        "-----BEGIN PRIVATE KEY-----\ns3cr3t-pem-body\n".into(),
     );
     cfg.webhook_secret = Some("whsec".into());
     let shown = format!("{cfg:?}");
     assert!(!shown.contains(&azlin_proto::b64(&[7u8; 32])), "{shown}");
     assert!(
-        !shown.contains("PRIVATE KEY") && !shown.contains("secret"),
+        !shown.contains("PRIVATE KEY") && !shown.contains("s3cr3t-pem-body"),
         "{shown}"
     );
     assert!(!shown.contains("whsec"), "{shown}");
