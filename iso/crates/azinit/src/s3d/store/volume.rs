@@ -1,4 +1,4 @@
-//! Append-only volume files and needles (§4.5).
+//! Append-only volume files and the needles in them.
 //!
 //! A needle is a 64-byte header, the payload, then zero padding to a 4 KiB boundary:
 //!
@@ -45,12 +45,18 @@ fn open_file(path: &Path, write: bool) -> io::Result<File> {
 
 /// One open volume file at its append position.
 pub struct Volume {
+    /// The volume's number, as locators name it. Cold volumes start at [`COLD_BASE`].
     pub number: u32,
+    /// The file, open for reading and appending.
     pub file: File,
+    /// The append position: the length up to the last intact needle. The disk's writer starts a
+    /// new volume when the next needle would pass its size limit.
     pub len: u64,
 }
 
 impl Volume {
+    /// Opens volume `number` for appending, creating it if needed. A torn tail from a crash is cut
+    /// off first.
     pub fn open_or_create(dir: &Path, cold: bool, number: u32) -> io::Result<Volume> {
         let path = volume_path(dir, cold, number);
         if let Some(p) = path.parent() {
@@ -92,13 +98,13 @@ pub fn fdatasync(f: &File) -> io::Result<()> {
     f.sync_data()
 }
 
-/// macOS: `fsync` does not reach the platter; std's `sync_all` issues `fcntl(F_FULLFSYNC)` there (§10).
+/// macOS: `fsync` does not reach the platter, so std's `sync_all` issues `fcntl(F_FULLFSYNC)` there.
 #[cfg(not(target_os = "linux"))]
 pub fn fdatasync(f: &File) -> io::Result<()> {
     f.sync_all()
 }
 
-/// Cold volumes are numbered from here (§18.1), so a locator's volume number says which directory it is in.
+/// Cold volumes are numbered from here, so a locator's volume number says which directory it is in.
 pub const COLD_BASE: u32 = 0x8000_0000;
 
 pub fn is_cold(volume: u32) -> bool {
@@ -137,7 +143,7 @@ pub fn recover_tail(file: &mut File) -> io::Result<u64> {
     Ok(pos)
 }
 
-/// Whether the needle a locator names is there (the slot audit, RC1): the header at `offset`
+/// Whether the needle a locator names is there (for the slot audit): the header at `offset`
 /// decodes and names this chunk, length and BLAKE3. One 64-byte read; the payload is not read. A
 /// volume that does not exist or ends before the needle does is "absent", not an error.
 pub fn needle_present(
