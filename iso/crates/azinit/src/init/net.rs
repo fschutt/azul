@@ -188,6 +188,33 @@ pub fn default_route6(iface: &str, gw: Ipv6Addr) -> io::Result<()> {
     }
 }
 
+#[cfg(test)]
+mod route6_tests {
+    use super::*;
+
+    /// The request SIOCADDRT reads on an AF_INET6 socket is the kernel's `struct in6_rtmsg`
+    /// (include/uapi/linux/ipv6_route.h; libc's `in6_rtmsg`): dst, src, gateway, type, dst_len,
+    /// src_len, metric, info, flags, ifindex. Any other layout makes the kernel read the prefix
+    /// length, the flags and the interface from the wrong bytes, and the route is refused.
+    #[test]
+    fn the_ipv6_route_request_has_the_kernels_layout() {
+        assert_eq!(
+            std::mem::size_of::<In6Rtmsg>(),
+            std::mem::size_of::<libc::in6_rtmsg>()
+        );
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(std::mem::size_of::<In6Rtmsg>(), 80);
+            assert_eq!(std::mem::offset_of!(In6Rtmsg, dst_len), 52);
+            assert_eq!(std::mem::offset_of!(In6Rtmsg, src_len), 54);
+            assert_eq!(std::mem::offset_of!(In6Rtmsg, metric), 56);
+            assert_eq!(std::mem::offset_of!(In6Rtmsg, info), 64);
+            assert_eq!(std::mem::offset_of!(In6Rtmsg, flags), 72);
+            assert_eq!(std::mem::offset_of!(In6Rtmsg, ifindex), 76);
+        }
+    }
+}
+
 // ---- DHCP (RFC 2131), the minimum a server needs: DISCOVER / REQUEST, options 1, 3, 6, 51, 54 --------
 
 const MAGIC: [u8; 4] = [99, 130, 83, 99];
