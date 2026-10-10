@@ -60,6 +60,8 @@ pub struct Drive {
     pub recovery_mac: Option<String>,
     pub period_until: Option<i64>,
     pub lockdown_pending_until: Option<i64>,
+    /// Its ban (CONTRACT ban v1), when a token master MAC'd it.
+    pub ban: Option<crate::ban::Ban>,
 }
 
 pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Response> {
@@ -88,6 +90,7 @@ pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive
         recovery_mac: row.opt_str("recovery_mac"),
         period_until: row.opt_i64("period_until"),
         lockdown_pending_until: row.opt_i64("lockdown_pending_until"),
+        ban: crate::ban::ban_of(&row, id, &svc.config().masters()),
     })
 }
 
@@ -497,12 +500,14 @@ pub fn issue_creds(
     member: &str,
     now: i64,
 ) -> creds::Credentials {
-    let perms = if drive.status == "read_only" {
+    // a banned drive reads only, during its grace (CONTRACT ban v1)
+    let banned = drive.ban.as_ref().filter(|b| !b.locked(now));
+    let perms = if drive.status == "read_only" || banned.is_some() {
         Perms::Ro
     } else {
         Perms::Rw
     };
-    let p = creds::new_principal(
+    let mut p = creds::new_principal(
         block_id as u32,
         now,
         &drive.id,
@@ -511,6 +516,11 @@ pub fn issue_creds(
         None,
         Some(member.to_string()),
     );
+    // and its credentials last an hour at most, never past the grace: a link presigned with them
+    // dies with them
+    if let Some(b) = banned {
+        p.expires_at = p.expires_at.min(now + crate::ban::CRED_SECS).min(b.until);
+    }
     master.issue(p)
 }
 
@@ -585,7 +595,7 @@ pub async fn signup_response<H: HttpPost>(
             json!({"access_key_id": c.access_key_id, "secret_access_key": c.secret_access_key, "session_token": c.session_token, "expires_at": azlin_proto::time::rfc3339(c.expires_at)}),
         )
     };
-    Ok(json!({
+    let mut out = json!({
         "drive": {
             "id": drive.id,
             "name": name,
@@ -602,7 +612,13 @@ pub async fn signup_response<H: HttpPost>(
         "lockdown_pending_until": drive.lockdown_pending_until.map(azlin_proto::time::rfc3339),
         "drive_token": drive_token,
         "tier": drive.tier,
-    }))
+    });
+    // a banned drive's answer names the ban: the app shows it at any refresh (CONTRACT ban v1)
+    if let Some(b) = &drive.ban {
+        crate::ban::add_fields(&mut out, b);
+        out["read_only"] = json!(true);
+    }
+    Ok(out)
 }
 
 /// Creates the drive, its bucket and the first token family on the spot: the dev signup
@@ -658,6 +674,7 @@ pub async fn create_drive<H: HttpPost>(
         recovery_mac: None,
         period_until: Some(period_until),
         lockdown_pending_until: None,
+        ban: None,
     };
     let token = new_family(svc, &id, "owner", now).await?;
     Ok((drive, token))
@@ -712,6 +729,10 @@ pub async fn refresh<H: HttpPost>(
     }
     let (family, member) = authenticate(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
+    // a banned drive's grace over: no credentials at all (CONTRACT ban v1)
+    if let Some(b) = drive.ban.as_ref().filter(|b| b.locked(now)) {
+        return Err(crate::ban::drive_banned(b));
+    }
     let token = rotate(svc, &family, now).await?;
     let mut d = drive.clone();
     // a pool drive's first refresh is its first use (pool.rs): from now on it counts as active
@@ -771,9 +792,7 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
     let members = svc.db.query("select member, role, added_at from drive_members where drive = ? and removed_at is null", args![id]).await.map_err(db_err)?;
     let ro = svc.db.query("select read_only, canary, quota_bytes, retention_days, lockdown_until from buckets where name = ?", args![drive.bucket.clone()]).await.map_err(db_err)?;
     let b = ro.first();
-    Ok(Response::json(
-        200,
-        json!({
+    let mut out = json!({
             "id": drive.id,
             "tier": drive.tier,
             "quota_bytes": drive.quota_bytes,
@@ -787,8 +806,12 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
             "you": member,
             "members": members.iter().map(|m| json!({"member": m.str("member"), "role": m.str("role"), "added_at": azlin_proto::time::rfc3339(m.i64("added_at"))})).collect::<Vec<_>>(),
             "usage_bytes": J::Null,
-        }),
-    ))
+    });
+    // a banned drive's status names the ban (CONTRACT ban v1)
+    if let Some(ban) = &drive.ban {
+        crate::ban::add_fields(&mut out, ban);
+    }
+    Ok(Response::json(200, out))
 }
 
 pub async fn add_member<H: HttpPost>(
@@ -800,6 +823,7 @@ pub async fn add_member<H: HttpPost>(
     let drive = load_drive(svc, id).await?;
     let (_, member) = authenticate(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
+    crate::ban::not_banned(&drive)?;
     let name = req
         .json()
         .get("member")
@@ -822,6 +846,7 @@ pub async fn create_key<H: HttpPost>(
     let drive = load_drive(svc, id).await?;
     let (_, member) = authenticate(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
+    crate::ban::not_banned(&drive)?;
     let body = req.json();
     let perms = body.get("perms").and_then(|p| p.as_str()).unwrap_or("rw");
     let days = body
@@ -1158,6 +1183,7 @@ pub async fn restore<H: HttpPost>(
     let drive = load_drive(svc, id).await?;
     let (_, member) = authenticate(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
+    crate::ban::not_banned(&drive)?;
     let body = req.json();
     let prefix = body
         .get("prefix")

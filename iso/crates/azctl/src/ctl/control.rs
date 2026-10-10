@@ -49,6 +49,10 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("drives", "recovery_mac", "text"),
     // AZLINSEC17 F24: period tokens need the issue key of the sealed signup
     ("checkouts", "issue_key_hash", "text"),
+    // CONTRACT ban v1: a drive banned with a grace period, MAC'd (rowsig::ban_msg)
+    ("drives", "ban_reason", "text"),
+    ("drives", "ban_until", "integer"),
+    ("drives", "ban_mac", "text"),
 ];
 
 /// How long a rotation waits after the activation before it signs every row once more (AZLINSEC17

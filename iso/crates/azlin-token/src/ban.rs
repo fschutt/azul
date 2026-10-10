@@ -6,10 +6,13 @@
 //! cancelled drives' rule purges it 30 days later (PLAN.md §18.1). A ban whose MAC does not
 //! verify is no ban: a database writer can neither ban a drive nor change a ban.
 
-use azlin_proto::hrana::{Client, HranaError, HttpPost, Row};
+use azlin_proto::hrana::{Client, HranaError, HttpPost, Row, Stmt};
 use azlin_proto::master::MasterKey;
+use azlin_proto::{args, rowsig};
+use serde_json::{json, Value as J};
 
-use crate::{ApiResult, Request, Response, Service};
+use crate::drives::{self, Drive};
+use crate::{db_err, log_err, ApiResult, Request, Response, Service};
 
 /// The longest reason, in characters (the app shows it: "due to <reason>, your account has been
 /// banned, but you have <n> hours to migrate your stuff").
@@ -40,20 +43,81 @@ impl Ban {
 /// The ban of drive `drive` in its row (`ban_reason`, `ban_until`, `ban_mac`), when a master of
 /// `held` MAC'd it.
 pub fn ban_of(row: &Row<'_>, drive: &str, held: &[MasterKey]) -> Option<Ban> {
-    let _ = (row, drive, held);
-    None
+    let until = row.opt_i64("ban_until")?;
+    let reason = row.opt_str("ban_reason").unwrap_or_default();
+    let mac = row.opt_str("ban_mac");
+    let msg = rowsig::ban_msg(drive, &reason, until);
+    if !rowsig::mac_ok(held, &msg, mac.as_deref()) {
+        log_err(&format!(
+            "drive {drive}: a ban without a valid MAC is ignored"
+        ));
+        return None;
+    }
+    Some(Ban { reason, until })
+}
+
+/// What a banned drive's answers carry: `status: "banned"`, `ban_reason`, `ban_until`.
+pub(crate) fn add_fields(out: &mut J, ban: &Ban) {
+    out["status"] = json!("banned");
+    out["ban_reason"] = json!(ban.reason);
+    out["ban_until"] = json!(azlin_proto::time::rfc3339(ban.until));
+}
+
+/// 403 `drive_banned`: a write of a banned drive, or its refresh once the grace is over.
+pub fn drive_banned(ban: &Ban) -> Response {
+    let mut out = json!({
+        "error": "drive_banned",
+        "message": format!("due to {}, this drive is banned", ban.reason),
+    });
+    add_fields(&mut out, ban);
+    Response::json(403, out)
+}
+
+/// Refuses a write of a banned drive with [`drive_banned`] (new members, long-lived keys,
+/// restores: during the grace the drive only reads).
+pub(crate) fn not_banned(drive: &Drive) -> Result<(), Response> {
+    match &drive.ban {
+        Some(b) => Err(drive_banned(b)),
+        None => Ok(()),
+    }
 }
 
 /// A ban's reason as the app shows it: trimmed, 1 to [`REASON_MAX_CHARS`] characters, one line.
 pub fn reason_ok(reason: &str) -> Result<String, String> {
-    let _ = reason;
-    Err("not built yet".into())
+    let r = reason.trim();
+    if r.is_empty() {
+        return Err("a reason is required: the app shows it".into());
+    }
+    if r.chars().count() > REASON_MAX_CHARS {
+        return Err(format!(
+            "the reason is longer than {REASON_MAX_CHARS} characters"
+        ));
+    }
+    if r.chars().any(char::is_control) {
+        return Err("the reason is one line, without control characters".into());
+    }
+    Ok(r.to_string())
+}
+
+/// The ban columns of `drives`, added where `schema apply` has not run yet (as azctl's
+/// migrations do).
+async fn add_ban_columns<H: HttpPost>(db: &Client<H>) -> Result<(), HranaError> {
+    for col in ["ban_reason text", "ban_until integer", "ban_mac text"] {
+        let sql = format!("alter table drives add column {col}");
+        match db.execute(&sql, vec![]).await {
+            Ok(_) => {}
+            Err(HranaError::Stmt(msg, _)) if msg.contains("duplicate column") => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// Writes the ban of drive `drive` (bucket `bucket`), MAC'd by `master`, and cuts its links:
 /// every credential issued before `now` (a signed `revocations` row: presigned links die with
 /// them), its long-lived keys, its public links. `azctl drives ban` adds the link blocks of its
 /// share manifests (it lists the bucket).
+#[allow(clippy::too_many_arguments)]
 pub async fn ban_drive<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
@@ -61,9 +125,37 @@ pub async fn ban_drive<H: HttpPost>(
     bucket: &str,
     reason: &str,
     until: i64,
+    by: &str,
     now: i64,
 ) -> Result<(), HranaError> {
-    let _ = (db, master, drive, bucket, reason, until, now);
+    let mac = rowsig::row_mac(master, &rowsig::ban_msg(drive, reason, until));
+    let set = Stmt::new(
+        "update drives set ban_reason = ?, ban_until = ?, ban_mac = ? where id = ?",
+        args![reason, until, mac, drive],
+    );
+    match db.execute(&set.sql, set.args.clone()).await {
+        Ok(_) => {}
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => {
+            add_ban_columns(db).await?;
+            db.execute(&set.sql, set.args).await?;
+        }
+        Err(e) => return Err(e),
+    }
+    // the drive's log names the end, never another drive or a customer's data
+    let detail = format!("until {}", azlin_proto::time::rfc3339(until));
+    db.execute_many(&[
+        drives::revocation(master, drive, None, now),
+        Stmt::new(
+            "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
+            args![now, bucket],
+        ),
+        Stmt::new(
+            "insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'ban',?,?)",
+            args![drive, now, by, detail],
+        ),
+    ])
+    .await?;
+    rowsig::revoke_keys(db, master, "bucket = ?", args![bucket], now).await?;
     Ok(())
 }
 
@@ -74,16 +166,77 @@ pub async fn unban_drive<H: HttpPost>(
     master: &MasterKey,
     drive: &str,
     bucket: &str,
+    by: &str,
     now: i64,
 ) -> Result<(), HranaError> {
-    let _ = (db, master, drive, bucket, now);
+    let found = db
+        .query("select ban_until from drives where id = ?", args![drive])
+        .await?;
+    let until = found.first().and_then(|r| r.opt_i64("ban_until"));
+    db.execute_many(&[
+        Stmt::new(
+            "update drives set ban_reason = null, ban_until = null, ban_mac = null where id = ?",
+            args![drive],
+        ),
+        Stmt::new(
+            "insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'unban',?,null)",
+            args![drive, now, by],
+        ),
+    ])
+    .await?;
+    let made = format!("bucket = ? and reason like '{LINK_BLOCK_PREFIX}%'");
+    rowsig::lift_link_blocks(db, master, &made, args![bucket], now).await?;
+    // the bucket the end of the grace marked deleted, back before the leader purges it
+    let Some(until) = until else {
+        return Ok(());
+    };
+    let rows = db
+        .query(
+            "select deleted_at from buckets where name = ?",
+            args![bucket],
+        )
+        .await?;
+    if rows.first().and_then(|r| r.opt_i64("deleted_at")) == Some(until) {
+        rowsig::update_bucket(db, master, bucket, |b| b.deleted_at = None).await?;
+    }
     Ok(())
 }
 
 /// The tick: every ban whose grace is over and whose bucket is not marked deleted yet - the
 /// bucket marked deleted at the grace's end (signed), every credential cut, the drive's log.
 pub async fn lock_bans<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
-    let _ = (svc, now);
+    let sql = "select d.id, d.bucket, d.ban_reason, d.ban_until, d.ban_mac from drives d join buckets b on b.name = d.bucket where d.ban_until is not null and d.ban_until <= ? and b.deleted_at is null and d.deleted_at is null";
+    let due = match svc.db.query(sql, args![now]).await {
+        Ok(rows) => rows,
+        // a database before the ban columns: nothing is banned
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => return Ok(()),
+        Err(e) => return Err(db_err(e)),
+    };
+    let held = svc.config().masters();
+    for r in due.iter() {
+        let id = r.str("id");
+        let Some(ban) = ban_of(&r, &id, &held) else {
+            continue;
+        };
+        let bucket = r.str("bucket");
+        let master = svc.current_master().await?;
+        // the cancelled drives' rule (PLAN.md §18.1): the leader purges it 30 days after this
+        drives::change_bucket(svc, &bucket, |b| b.deleted_at = Some(ban.until)).await?;
+        let detail = format!(
+            "grace over; purged 30 days after {}",
+            azlin_proto::time::rfc3339(ban.until)
+        );
+        svc.db
+            .execute_many(&[
+                drives::revocation(&master, &id, None, now),
+                Stmt::new(
+                    "insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'ban_locked','ban',?)",
+                    args![id.clone(), now, detail],
+                ),
+            ])
+            .await
+            .map_err(db_err)?;
+    }
     Ok(())
 }
 
@@ -95,8 +248,34 @@ pub async fn dev_ban<H: HttpPost>(
     req: &Request,
     now: i64,
 ) -> ApiResult {
-    let _ = (svc, id, req, now);
-    Err(Response::error(404, "not_found", "no such route"))
+    if !svc.config().dev {
+        return Err(Response::error(404, "not_found", "no such route"));
+    }
+    let drive = drives::load_drive(svc, id).await?;
+    let body = req.json();
+    let given = body.get("reason").and_then(|r| r.as_str()).unwrap_or("");
+    let reason = reason_ok(given).map_err(|e| Response::error(400, "bad_request", e))?;
+    let grace = body
+        .get("grace_secs")
+        .and_then(|g| g.as_i64())
+        .unwrap_or(0)
+        .clamp(0, MAX_GRACE_HOURS * 3600);
+    let until = now + grace;
+    let master = svc.current_master().await?;
+    ban_drive(
+        &svc.db,
+        &master,
+        id,
+        &drive.bucket,
+        &reason,
+        until,
+        "dev",
+        now,
+    )
+    .await
+    .map_err(db_err)?;
+    let until = azlin_proto::time::rfc3339(until);
+    Ok(Response::json(200, json!({ "ban_until": until })))
 }
 
 /// `POST /v1/drives/{id}/unban` (dev servers only).
@@ -106,8 +285,16 @@ pub async fn dev_unban<H: HttpPost>(
     req: &Request,
     now: i64,
 ) -> ApiResult {
-    let _ = (svc, id, req, now);
-    Err(Response::error(404, "not_found", "no such route"))
+    let _ = req;
+    if !svc.config().dev {
+        return Err(Response::error(404, "not_found", "no such route"));
+    }
+    let drive = drives::load_drive(svc, id).await?;
+    let master = svc.current_master().await?;
+    unban_drive(&svc.db, &master, id, &drive.bucket, "dev", now)
+        .await
+        .map_err(db_err)?;
+    Ok(Response::json(200, json!({ "unbanned": true })))
 }
 
 #[cfg(test)]

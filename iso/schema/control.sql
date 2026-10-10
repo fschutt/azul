@@ -173,6 +173,8 @@ create table if not exists drives (            -- drive side: no payer informati
   recovery_mac text,                                       -- AZLINSEC17 F25: a token master's MAC of the key
   period_until integer,                                    -- paid until (extended by redeemed period tokens)
   lockdown_at integer, lockdown_by text, lockdown_pending_until integer,   -- §18.7
+  ban_reason text, ban_until integer,                      -- CONTRACT ban v1: shown to the user; the grace's end
+  ban_mac text,                                            -- a token master's MAC of (id, ban_reason, ban_until): rowsig::ban_msg
   created_at integer not null, deleted_at integer);
 create table if not exists drive_tokens (      -- refresh-token families (§4.9): rotated on every use
   family text primary key, drive text not null references drives(id), member text not null,

@@ -1146,6 +1146,25 @@ pub async fn remac_token_rows<H: HttpPost>(
             out.left += 1;
         }
     }
+    // the drives' bans (CONTRACT ban v1): born with a MAC; a database before the columns has none
+    let sql = "select id, ban_reason, ban_until, ban_mac from drives where ban_until is not null";
+    let bans = match db.query(sql, vec![]).await {
+        Ok(rows) => rows,
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => Default::default(),
+        Err(e) => return Err(e),
+    };
+    for r in bans.iter() {
+        let (id, reason, until) = (r.str("id"), r.str("ban_reason"), r.i64("ban_until"));
+        let msg = ban_msg(&id, &reason, until);
+        let old = r.opt_str("ban_mac");
+        if mac_ok(held, &msg, old.as_deref()) {
+            let sql = "update drives set ban_mac = ? where id = ? and ban_mac = ?";
+            stmts.push(Stmt::new(sql, args![row_mac(master, &msg), id, old]));
+            out.bans += 1;
+        } else {
+            out.left += 1;
+        }
+    }
     // the drives' further recovery keys (D51): born with a MAC, so none is adopted; a database
     // before the table has none
     let sql = "select id, drive, pubkey, label, mac from recovery_keys";

@@ -444,6 +444,10 @@ impl<H: HttpPost> Service<H> {
         if let Err(e) = drives::finish_pending_lockdowns(self, now).await {
             log_err(&format!("lockdowns: {}", String::from_utf8_lossy(&e.body)));
         }
+        // banned drives whose grace is over (CONTRACT ban v1)
+        if let Err(e) = ban::lock_bans(self, now).await {
+            log_err(&format!("bans: {}", String::from_utf8_lossy(&e.body)));
+        }
         // TAX-PLAN §11: the payment events into the journal, at most a tick behind
         tax::post_logged(&self.db, now).await;
         payments::purge_handoffs(self, now).await;
@@ -538,6 +542,8 @@ impl<H: HttpPost> Service<H> {
             ("POST", ["v1", "drives", id, "read_only"]) => {
                 drives::set_read_only(self, id, &req, now).await
             }
+            ("POST", ["v1", "drives", id, "ban"]) => ban::dev_ban(self, id, &req, now).await,
+            ("POST", ["v1", "drives", id, "unban"]) => ban::dev_unban(self, id, &req, now).await,
             ("POST", ["v1", "drives", id, "redeem"]) => blind::redeem(self, id, &req, now).await,
             ("POST", ["v1", "drives", id, "recovery"]) => {
                 recovery::set_only(self, id, &req, now).await
