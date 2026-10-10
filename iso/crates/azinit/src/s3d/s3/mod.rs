@@ -328,6 +328,63 @@ fn unix_of(t: &Timestamp) -> i64 {
     odt.unix_timestamp()
 }
 
+/// A conditional write's `If-Match` as the state machine takes it: the ETag, or `*`.
+fn if_match_value(cond: Option<&ETagCondition>) -> Option<String> {
+    cond.map(|c| {
+        c.as_etag()
+            .map(|e| e.value().to_string())
+            .unwrap_or_else(|| "*".into())
+    })
+}
+
+/// Whether a conditional write says `If-None-Match: *`.
+fn none_match_any(cond: Option<&ETagCondition>) -> bool {
+    cond.is_some_and(|c| c.is_any())
+}
+
+/// Whether a listing asked for `encoding-type=url`.
+fn wants_url_encoding(t: &Option<EncodingType>) -> bool {
+    t.as_ref().is_some_and(|e| e.as_str() == "url")
+}
+
+/// A key or prefix in a listing, URL-encoded when the client asked for it.
+fn list_key(s: &str, url_encode: bool) -> String {
+    if url_encode {
+        azlin_proto::sigv4::uri_encode(s, false)
+    } else {
+        s.to_string()
+    }
+}
+
+/// A listing page's `Contents` and `CommonPrefixes` (ListObjects and ListObjectsV2 alike).
+fn list_body(
+    page: &azlin_proto::raft::ListPage,
+    url_encode: bool,
+) -> (Vec<Object>, Vec<CommonPrefix>) {
+    let contents = page
+        .entries
+        .iter()
+        .map(|e| Object {
+            key: Some(list_key(&e.key, url_encode)),
+            size: Some(e.size as i64),
+            e_tag: Some(etag_header(&e.etag)),
+            last_modified: Some(ts(e.last_modified)),
+            storage_class: Some(ObjectStorageClass::from_static(
+                ObjectStorageClass::STANDARD,
+            )),
+            ..Default::default()
+        })
+        .collect();
+    let common = page
+        .common_prefixes
+        .iter()
+        .map(|p| CommonPrefix {
+            prefix: Some(list_key(p, url_encode)),
+        })
+        .collect();
+    (contents, common)
+}
+
 fn cond_matches(cond: &ETagCondition, etag: &str) -> bool {
     match cond.as_etag() {
         None => true, // `*`
@@ -686,16 +743,8 @@ impl S3 for AzlinS3 {
                         bucket: input.bucket.clone(),
                         key: input.key.clone(),
                         meta,
-                        if_match: input.if_match.as_ref().map(|c| {
-                            c.as_etag()
-                                .map(|e| e.value().to_string())
-                                .unwrap_or_else(|| "*".into())
-                        }),
-                        if_none_match_any: input
-                            .if_none_match
-                            .as_ref()
-                            .map(|c| c.is_any())
-                            .unwrap_or(false),
+                        if_match: if_match_value(input.if_match.as_ref()),
+                        if_none_match_any: none_match_any(input.if_none_match.as_ref()),
                         quota_bytes: 0,
                     },
                 )
@@ -827,11 +876,7 @@ impl S3 for AzlinS3 {
                         bucket: input.bucket,
                         key: input.key,
                         at: now(),
-                        if_match: input.if_match.as_ref().map(|c| {
-                            c.as_etag()
-                                .map(|e| e.value().to_string())
-                                .unwrap_or_else(|| "*".into())
-                        }),
+                        if_match: if_match_value(input.if_match.as_ref()),
                     },
                 )
                 .await?;
@@ -1041,16 +1086,8 @@ impl S3 for AzlinS3 {
                         bucket: input.bucket,
                         key: input.key,
                         meta,
-                        if_match: input.if_match.as_ref().map(|c| {
-                            c.as_etag()
-                                .map(|e| e.value().to_string())
-                                .unwrap_or_else(|| "*".into())
-                        }),
-                        if_none_match_any: input
-                            .if_none_match
-                            .as_ref()
-                            .map(|c| c.is_any())
-                            .unwrap_or(false),
+                        if_match: if_match_value(input.if_match.as_ref()),
+                        if_none_match_any: none_match_any(input.if_none_match.as_ref()),
                         quota_bytes: 0,
                     },
                 )
@@ -1103,40 +1140,10 @@ impl S3 for AzlinS3 {
                     .await
                     .map_err(|e| self.node_err(&cx, e))?
             };
-            let url_encode = input
-                .encoding_type
-                .as_ref()
-                .map(|e| e.as_str() == "url")
-                .unwrap_or(false);
-            let enc = |s: &str| {
-                if url_encode {
-                    azlin_proto::sigv4::uri_encode(s, false)
-                } else {
-                    s.to_string()
-                }
-            };
+            let url_encode = wants_url_encoding(&input.encoding_type);
+            let enc = |s: &str| list_key(s, url_encode);
             let key_count = (page.entries.len() + page.common_prefixes.len()) as i32;
-            let contents: Vec<Object> = page
-                .entries
-                .iter()
-                .map(|e| Object {
-                    key: Some(enc(&e.key)),
-                    size: Some(e.size as i64),
-                    e_tag: Some(etag_header(&e.etag)),
-                    last_modified: Some(ts(e.last_modified)),
-                    storage_class: Some(ObjectStorageClass::from_static(
-                        ObjectStorageClass::STANDARD,
-                    )),
-                    ..Default::default()
-                })
-                .collect();
-            let common: Vec<CommonPrefix> = page
-                .common_prefixes
-                .iter()
-                .map(|p| CommonPrefix {
-                    prefix: Some(enc(p)),
-                })
-                .collect();
+            let (contents, common) = list_body(&page, url_encode);
             Ok(S3Response::new(ListObjectsV2Output {
                 name: Some(input.bucket),
                 prefix: Some(enc(&prefix)),
@@ -1183,39 +1190,9 @@ impl S3 for AzlinS3 {
                     .await
                     .map_err(|e| self.node_err(&cx, e))?
             };
-            let url_encode = input
-                .encoding_type
-                .as_ref()
-                .map(|e| e.as_str() == "url")
-                .unwrap_or(false);
-            let enc = |s: &str| {
-                if url_encode {
-                    azlin_proto::sigv4::uri_encode(s, false)
-                } else {
-                    s.to_string()
-                }
-            };
-            let contents: Vec<Object> = page
-                .entries
-                .iter()
-                .map(|e| Object {
-                    key: Some(enc(&e.key)),
-                    size: Some(e.size as i64),
-                    e_tag: Some(etag_header(&e.etag)),
-                    last_modified: Some(ts(e.last_modified)),
-                    storage_class: Some(ObjectStorageClass::from_static(
-                        ObjectStorageClass::STANDARD,
-                    )),
-                    ..Default::default()
-                })
-                .collect();
-            let common: Vec<CommonPrefix> = page
-                .common_prefixes
-                .iter()
-                .map(|p| CommonPrefix {
-                    prefix: Some(enc(p)),
-                })
-                .collect();
+            let url_encode = wants_url_encoding(&input.encoding_type);
+            let enc = |s: &str| list_key(s, url_encode);
+            let (contents, common) = list_body(&page, url_encode);
             Ok(S3Response::new(ListObjectsOutput {
                 name: Some(input.bucket),
                 prefix: Some(enc(&prefix)),
@@ -1459,16 +1436,8 @@ impl S3 for AzlinS3 {
                         upload_id: input.upload_id,
                         parts,
                         at: now(),
-                        if_match: input.if_match.as_ref().map(|c| {
-                            c.as_etag()
-                                .map(|e| e.value().to_string())
-                                .unwrap_or_else(|| "*".into())
-                        }),
-                        if_none_match_any: input
-                            .if_none_match
-                            .as_ref()
-                            .map(|c| c.is_any())
-                            .unwrap_or(false),
+                        if_match: if_match_value(input.if_match.as_ref()),
+                        if_none_match_any: none_match_any(input.if_none_match.as_ref()),
                         quota_bytes: 0,
                     },
                 )
