@@ -12,6 +12,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::alerts::Class;
+
 /// A heartbeat older than this means the node is down (§7.9: the watcher may reset after 15 min).
 pub const HEARTBEAT_DOWN_SECS: i64 = 120;
 
@@ -107,8 +109,7 @@ pub fn assess_with(block: &BlockHealth, down_secs: i64) -> BlockVerdict {
         + failed_disks.saturating_sub(failures.min(failed_disks));
     let m = block.m.max(1);
     let can_serve = failures <= m;
-    let lost_margin = failures >= m;
-    let page = if !can_serve {
+    let page = if block_class(failures, secondary_problems, block.m) == Some(Class::BlockDown) {
         Some(Page {
             key: format!("block:{}:down", block.name),
             block: block.name.clone(),
@@ -124,7 +125,7 @@ pub fn assess_with(block: &BlockHealth, down_secs: i64) -> BlockVerdict {
                     .join(", ")
             ),
         })
-    } else if failures >= 2 || (lost_margin && secondary_problems > 0) {
+    } else if block_class(failures, secondary_problems, block.m) == Some(Class::BlockSecondFault) {
         Some(Page {
             key: format!("block:{}:second-fault", block.name),
             block: block.name.clone(),
@@ -144,6 +145,20 @@ pub fn assess_with(block: &BlockHealth, down_secs: i64) -> BlockVerdict {
         can_serve,
         degraded: failures > 0,
         page,
+    }
+}
+
+/// The block class `failures` and `secondary_problems` call for in a block of parity `m` (D29):
+/// none for a single failure, [`Class::BlockDown`] once more nodes failed than the parity covers,
+/// [`Class::BlockSecondFault`] once the margin is lost and a second problem appeared.
+pub fn block_class(failures: u32, secondary_problems: u32, m: u32) -> Option<Class> {
+    let m = m.max(1);
+    if failures > m {
+        Some(Class::BlockDown)
+    } else if failures >= 2 || (failures >= m && secondary_problems > 0) {
+        Some(Class::BlockSecondFault)
+    } else {
+        None
     }
 }
 

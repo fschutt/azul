@@ -15,7 +15,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::paging::{BlockHealth, NodeHealth};
+use crate::paging::{self, BlockHealth, NodeHealth, HEARTBEAT_DOWN_SECS};
 
 /// How soon someone should look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -665,8 +665,16 @@ pub fn key_of(class: Class, node: Option<i64>, block: Option<i64>) -> String {
 /// The notice of `class` about `node` / `block`: the table's text with the ids put in, and
 /// nothing else. `resolved` gives the all-clear.
 pub fn render(class: Class, node: Option<i64>, block: Option<i64>, resolved: bool) -> String {
-    let _ = (class, node, block, resolved);
-    String::new()
+    let r = class.rule();
+    if resolved && !r.cleared.is_empty() {
+        format!("Azlin resolved: {}.", fill(r.cleared, node, block))
+    } else {
+        format!(
+            "Azlin {}: {}. Open AzCtl.",
+            r.severity.as_str(),
+            fill(r.title, node, block)
+        )
+    }
 }
 
 /// What to do about `class`, from the table, with the ids put in.
@@ -707,8 +715,11 @@ impl NodeConditions {
 
     /// The conditions in `text`; none when it is empty, too long or not the JSON object.
     pub fn parse(text: &str) -> NodeConditions {
-        let _ = text;
-        NodeConditions::default()
+        let text = text.trim();
+        if text.is_empty() || text.len() > Self::MAX_BYTES {
+            return NodeConditions::default();
+        }
+        serde_json::from_str(text).unwrap_or_default()
     }
 
     pub fn to_json(&self) -> String {
@@ -719,8 +730,11 @@ impl NodeConditions {
 /// Since when a condition holds: `prev` while it goes on, `now` when it starts, none once it
 /// ends. The node keeps its conditions' starts with it.
 pub fn since(prev: Option<i64>, active: bool, now: i64) -> Option<i64> {
-    let _ = (prev, active, now);
-    None
+    if active {
+        Some(prev.unwrap_or(now))
+    } else {
+        None
+    }
 }
 
 /// What one watcher run knows, read from the control tables at `now`.
@@ -877,15 +891,262 @@ pub const MORE_MARK: &str = "more";
 /// The marks after this run, and the times they give `facts`' nodes (`logs_dropped_at`,
 /// `repair_progress_at`). Marks of other keys pass through.
 pub fn advance_marks(facts: &mut Facts, marks: &[Mark]) -> Vec<Mark> {
-    let _ = facts;
-    marks.to_vec()
+    let now = facts.now;
+    let find = |key: &str| marks.iter().find(|m| m.key == key);
+    let mut out: Vec<Mark> = marks
+        .iter()
+        .filter(|m| !m.key.starts_with(DROPPED_MARK) && !m.key.starts_with(REPAIR_MARK))
+        .cloned()
+        .collect();
+    for n in facts.nodes.iter_mut() {
+        // the boot's dropped log lines only ever grow within a boot; growth since the last run is
+        // a fresh drop, and the first look at a node only remembers its count
+        let key = format!("{DROPPED_MARK}{}", n.id);
+        let prev = find(&key);
+        match &n.boot {
+            Some(b) => {
+                let grew = match prev {
+                    None => false,
+                    Some(p) if p.tag == b.boot_id => b.dropped > p.value,
+                    Some(_) => b.dropped > 0,
+                };
+                let at = if grew {
+                    now
+                } else {
+                    prev.map(|p| p.at).unwrap_or(0)
+                };
+                out.push(Mark {
+                    key,
+                    tag: b.boot_id.clone(),
+                    value: b.dropped,
+                    at,
+                });
+                n.logs_dropped_at = Some(at).filter(|t| *t > 0);
+            }
+            None => {
+                if let Some(p) = prev {
+                    out.push(p.clone());
+                    n.logs_dropped_at = Some(p.at).filter(|t| *t > 0);
+                }
+            }
+        }
+        // the missing pieces: repair made progress when they went down; more of them (a new
+        // failure) is no progress
+        if n.missing_pieces > 0 {
+            let key = format!("{REPAIR_MARK}{}", n.id);
+            let at = match find(&key) {
+                Some(p) if n.missing_pieces >= p.value => p.at,
+                _ => now,
+            };
+            out.push(Mark {
+                key,
+                tag: String::new(),
+                value: n.missing_pieces,
+                at,
+            });
+            n.repair_progress_at = Some(at);
+        } else {
+            n.repair_progress_at = None;
+        }
+    }
+    out
 }
 
 /// Every alert that holds in `facts`, one covering another where a single incident would
 /// otherwise notify twice.
 pub fn evaluate(facts: &Facts) -> Vec<Alert> {
-    let _ = facts;
-    Vec::new()
+    let down_secs = if facts.down_secs > 0 {
+        facts.down_secs
+    } else {
+        HEARTBEAT_DOWN_SECS
+    };
+    let health = facts.health();
+    let mut out: Vec<Alert> = Vec::new();
+    let mut blocks_down: Vec<i64> = Vec::new();
+    for b in &facts.blocks {
+        if let Some(h) = health.iter().find(|h| h.block_id == b.id) {
+            let v = paging::assess_with(h, down_secs);
+            if let Some(class) = paging::block_class(v.failures, v.secondary_problems, b.m) {
+                if class == Class::BlockDown {
+                    blocks_down.push(b.id);
+                }
+                out.push(Alert::of_block(class, b.id));
+            }
+        }
+        out.extend(block_alerts(facts, b));
+    }
+    for n in &facts.nodes {
+        out.extend(node_alerts(facts, n, blocks_down.contains(&n.block_id)));
+    }
+    out.extend(service_alerts(facts));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The `node_boot.phase` of a boot whose s3d answers its health check (init writes it).
+pub const PHASE_SERVING: &str = "serving";
+/// The `node_boot.phase` of a boot that is shutting down, restarting or handing over.
+pub const PHASE_STOPPING: &str = "stopping";
+
+/// A block's certificate, its sealed secrets and its placement.
+fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
+    let now = f.now;
+    let mut out = Vec::new();
+    // a node that serves an expired certificate pages its block whatever tls_certs says
+    let served_expired = f.nodes.iter().any(|n| {
+        n.block_id == b.id
+            && n
+                .tls_expired_at
+                .is_some_and(|t| now.saturating_sub(t) < TLS_EXPIRED_WINDOW_SECS)
+    });
+    let left = b.cert_not_after.map(|t| t.saturating_sub(now));
+    if served_expired || left.is_some_and(|l| l <= 0) {
+        out.push(Alert::of_block(Class::CertExpired, b.id));
+    } else if left.is_some_and(|l| l < CERT_WARN_SECS) {
+        out.push(Alert::of_block(Class::CertExpiring, b.id));
+    }
+    // credentials of an epoch verify only with its sealed block secret
+    let current = crate::creds::epoch_of(now);
+    let next = current.saturating_add(1);
+    let (_, current_end) = crate::creds::epoch_window(current);
+    let missing_now = !b.sealed_epochs.contains(&current);
+    let missing_next =
+        !b.sealed_epochs.contains(&next) && current_end.saturating_sub(now) < EPOCH_WARN_SECS;
+    if missing_now || missing_next {
+        out.push(Alert::of_block(Class::SecretsEnding, b.id));
+    }
+    if b.survives_dc_loss == Some(false) {
+        out.push(Alert::of_block(Class::DcLoss, b.id));
+    }
+    out
+}
+
+/// A node's boot, its silence, its own conditions, its disks, repair, token and logs.
+/// `block_down`: its block cannot serve, which already says the node is down.
+fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
+    let now = f.now;
+    let alert = |class| Alert::of_node(class, n.id, n.block_id);
+    let within = |t: Option<i64>, window: i64| t.is_some_and(|t| now.saturating_sub(t) < window);
+    let lasted = |t: Option<i64>, secs: i64| t.is_some_and(|t| now.saturating_sub(t) >= secs);
+    let mut out = Vec::new();
+    // a page about the boot explains the node's silence: it covers node-down
+    let mut explains_silence = false;
+    let crashed = within(n.crash_rollback_at, EVENT_WINDOW_SECS);
+    if crashed {
+        out.push(alert(Class::CrashLoopRollback));
+        explains_silence = true;
+    }
+    if let Some(b) = &n.boot {
+        let upgrade = b.upgrade.as_deref().unwrap_or("");
+        let serving = b.phase == PHASE_SERVING;
+        let stopping = b.phase == PHASE_STOPPING;
+        let pending = upgrade.starts_with("pending:");
+        let handover = upgrade.starts_with("handover:");
+        let stuck_update = (pending && !serving && lasted(Some(b.started_at), BOOT_STUCK_SECS))
+            || (handover && stopping && lasted(Some(b.updated_at), BOOT_STUCK_SECS));
+        if stuck_update {
+            out.push(alert(Class::UpgradeStuck));
+            explains_silence = true;
+        }
+        // init writes `rollback:<its own release>` when that release crash-looped (the boot of
+        // the crash loop itself), `rollback:<the new one>` when the old slot came up instead
+        let own = upgrade.strip_prefix("rollback:") == Some(b.release.as_str());
+        if upgrade.starts_with("rollback:") && !own && !crashed {
+            out.push(alert(Class::UpgradeRolledBack));
+        }
+        if !pending
+            && !handover
+            && !serving
+            && !stopping
+            && lasted(Some(b.started_at), BOOT_STUCK_SECS)
+        {
+            out.push(alert(Class::BootStuck));
+            explains_silence = true;
+        }
+    }
+    let age = n.heartbeat_age(now);
+    let down_after = NODE_DOWN_SECS.max(f.down_secs);
+    let silent = match age {
+        Some(a) => a > down_after,
+        None => now.saturating_sub(n.created_at) > NEVER_REPORTED_SECS,
+    };
+    if silent && !block_down && !explains_silence {
+        out.push(alert(Class::NodeDown));
+    }
+    // what the node reports about itself counts only while it reports: a silent node's last
+    // conditions would only grow older
+    let reporting = age.is_some_and(|a| a <= down_after);
+    if reporting {
+        let c = &n.conditions;
+        let ahead = n
+            .reported_at
+            .is_some_and(|t| t.saturating_sub(now) > CLOCK_AHEAD_SECS);
+        let never_set = n
+            .boot
+            .as_ref()
+            .is_some_and(|b| !b.clock_ok && lasted(Some(b.started_at), BOOT_STUCK_SECS));
+        if lasted(c.time_sync_failed_since, TIME_SYNC_SECS) || never_set || ahead {
+            out.push(alert(Class::TimeSync));
+        }
+        if lasted(c.firewall_failed_since, FIREWALL_SECS) {
+            out.push(alert(Class::Firewall));
+        }
+        if lasted(c.dns_fallback_since, DNS_FALLBACK_SECS) {
+            out.push(alert(Class::DnsFallback));
+        }
+        if lasted(c.dns_stale_since, DNS_STALE_SECS) {
+            out.push(alert(Class::DnsStale));
+        }
+        if lasted(c.control_at, CONTROL_STALE_SECS) {
+            out.push(alert(Class::ControlStale));
+        }
+        if n.failed_disks > 0 {
+            out.push(alert(Class::DiskFailed));
+        }
+        if n.missing_pieces > 0 && lasted(n.repair_progress_at, REPAIR_STUCK_SECS) {
+            out.push(alert(Class::RepairStuck));
+        }
+    }
+    if within(n.piece_lost_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::ChunksLost));
+    }
+    if n
+        .token_until
+        .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS)
+    {
+        out.push(alert(Class::NodeTokenEnding));
+    }
+    if within(n.logs_dropped_at, LOGS_DROPPED_WINDOW_SECS)
+        || within(n.events_dropped_at, LOGS_DROPPED_WINDOW_SECS)
+    {
+        out.push(alert(Class::LogsDropped));
+    }
+    out
+}
+
+/// The token server and the control plane's own tokens.
+fn service_alerts(f: &Facts) -> Vec<Alert> {
+    let now = f.now;
+    let s = &f.service;
+    let ending = |t: Option<i64>| t.is_some_and(|t| t.saturating_sub(now) < SERVICE_TOKEN_WARN_SECS);
+    let mut out = Vec::new();
+    if s.server_errors > 0 {
+        out.push(Alert::plain(Class::TokenServerErrors));
+    }
+    if s
+        .token_server_tick_at
+        .is_some_and(|t| now.saturating_sub(t) >= TOKEN_SERVER_STALLED_SECS)
+    {
+        out.push(Alert::plain(Class::TokenServerStalled));
+    }
+    if ending(s.token_server_token_until) {
+        out.push(Alert::plain(Class::TokenServerTokenEnding));
+    }
+    if ending(s.watcher_token_until) {
+        out.push(Alert::plain(Class::WatcherTokenEnding));
+    }
+    out
 }
 
 /// A `pages` row as [`reconcile`] and [`due_notices`] see it.
@@ -921,8 +1182,54 @@ pub enum Step {
 /// The changes that bring the open pages in line with `wanted` at `now`. `rows` holds the open
 /// pages (and may hold resolved ones, which are left alone).
 pub fn reconcile(rows: &[PageRow], wanted: &[Alert], now: i64) -> Vec<Step> {
-    let _ = (rows, wanted, now);
-    Vec::new()
+    let open: Vec<&PageRow> = rows.iter().filter(|r| r.resolved_at.is_none()).collect();
+    let wanted_keys: Vec<String> = wanted.iter().map(Alert::key).collect();
+    let mut steps = Vec::new();
+    for (w, key) in wanted.iter().zip(&wanted_keys) {
+        match open.iter().find(|r| r.class.is_some() && r.key == *key) {
+            Some(r) if r.clear_since.is_some() => steps.push(Step::Clearing {
+                id: r.id,
+                since: None,
+            }),
+            Some(_) => {}
+            None => {
+                let step = Step::Open(*w);
+                if !steps.contains(&step) {
+                    steps.push(step);
+                }
+            }
+        }
+    }
+    for r in &open {
+        // a page from before the alerts has no class to notify with: it closes quietly
+        let Some(class) = r.class else {
+            steps.push(Step::Resolve { id: r.id });
+            continue;
+        };
+        if wanted_keys.contains(&r.key) {
+            continue;
+        }
+        // nothing evaluates a test page: it closes once it went out, or after a day
+        if class == Class::Test {
+            if r.delivered_at.is_some() || now.saturating_sub(r.opened_at) > TEST_EXPIRES_SECS {
+                steps.push(Step::Resolve { id: r.id });
+            }
+            continue;
+        }
+        let clear_secs = class.rule().clear_secs;
+        match r.clear_since {
+            _ if clear_secs <= 0 => steps.push(Step::Resolve { id: r.id }),
+            None => steps.push(Step::Clearing {
+                id: r.id,
+                since: Some(now),
+            }),
+            Some(t) if now.saturating_sub(t) >= clear_secs => {
+                steps.push(Step::Resolve { id: r.id })
+            }
+            Some(_) => {}
+        }
+    }
+    steps
 }
 
 /// A mute: pages of `class` (about `node` / `block` when given) open but send nothing until
@@ -938,8 +1245,10 @@ pub struct Mute {
 impl Mute {
     /// Whether this mute silences a page of `class` about `node` / `block` at `now`.
     pub fn covers(&self, class: Class, node: Option<i64>, block: Option<i64>, now: i64) -> bool {
-        let _ = (class, node, block, now);
-        false
+        self.class == class
+            && now < self.until
+            && self.node.is_none_or(|n| node == Some(n))
+            && self.block.is_none_or(|b| block == Some(b))
     }
 }
 
@@ -988,8 +1297,66 @@ pub struct Due {
 /// for the dedup windows and the hourly count), after `mutes`, the dedup windows and the rate
 /// limit. `last_more_at` is when the last [`Class::More`] notice went out.
 pub fn due_notices(rows: &[PageRow], mutes: &[Mute], now: i64, last_more_at: Option<i64>) -> Due {
-    let _ = (rows, mutes, now, last_more_at);
-    Due::default()
+    let notice = |r: &PageRow, class: Class, resolved: bool| Notice {
+        page: Some(r.id),
+        key: r.key.clone(),
+        class,
+        node: r.node,
+        block: r.block,
+        resolved,
+        text: render(class, r.node, r.block, resolved),
+    };
+    let mut due: Vec<((Severity, bool, i64, i64), Notice)> = Vec::new();
+    for r in rows {
+        let Some(class) = r.class else { continue };
+        let rule = class.rule();
+        match r.resolved_at {
+            None if r.delivered_at.is_none() => {
+                if mutes.iter().any(|m| m.covers(class, r.node, r.block, now)) {
+                    continue;
+                }
+                // the same key's last notice, on any of its rows: a flapping condition waits
+                let last = rows
+                    .iter()
+                    .filter(|o| o.key == r.key && o.id != r.id)
+                    .filter_map(|o| o.delivered_at)
+                    .max();
+                if last.is_some_and(|t| now.saturating_sub(t) < rule.dedup_secs) {
+                    continue;
+                }
+                due.push(((rule.severity, false, r.opened_at, r.id), notice(r, class, false)));
+            }
+            // an all-clear only for a page whose opening went out, and not days late; a mute
+            // does not hold it back (it says a known problem ended)
+            Some(resolved)
+                if r.delivered_at.is_some()
+                    && r.resolved_sent_at.is_none()
+                    && !rule.cleared.is_empty()
+                    && now.saturating_sub(resolved) < RESOLVED_NOTICE_SECS =>
+            {
+                due.push(((rule.severity, true, resolved, r.id), notice(r, class, true)));
+            }
+            _ => {}
+        }
+    }
+    // the most severe first, an opening before an all-clear, the oldest first
+    due.sort_by(|a, b| a.0.cmp(&b.0));
+    let hour_ago = now.saturating_sub(3600);
+    let sent_last_hour: usize = rows
+        .iter()
+        .map(|r| {
+            usize::from(r.delivered_at.is_some_and(|t| t > hour_ago))
+                + usize::from(r.resolved_sent_at.is_some_and(|t| t > hour_ago))
+        })
+        .sum();
+    let room = MAX_NOTICES_PER_RUN.min(MAX_NOTICES_PER_HOUR.saturating_sub(sent_last_hour));
+    let held = due.len().saturating_sub(room);
+    let mut notices: Vec<Notice> = due.into_iter().take(room).map(|(_, n)| n).collect();
+    let more_due = last_more_at.is_none_or(|t| now.saturating_sub(t) >= Class::More.rule().dedup_secs);
+    if held > 0 && more_due {
+        notices.push(Notice::opening(None, &Alert::plain(Class::More)));
+    }
+    Due { notices, held }
 }
 
 /// The Discord webhook body of `n`: its text, mentioning nobody.
