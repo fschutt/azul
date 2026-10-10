@@ -873,6 +873,16 @@ mod tests {
     }
 
     #[test]
+    fn the_heartbeat_tells_when_the_node_s_turso_token_ends() {
+        // RCONTROL17 RC7: the watcher pages 5 days before `node_status.token_until`
+        let claims = azlin_proto::b64url(br#"{"iat":1,"exp":1900000000}"#);
+        let jwt = format!("h.{claims}.s");
+        assert_eq!(token_until(Some(&jwt)), Some(1_900_000_000));
+        assert_eq!(token_until(Some("not a jwt")), None);
+        assert_eq!(token_until(None), None);
+    }
+
+    #[test]
     fn events_wait_for_turso_folded_and_bounded_and_say_what_they_dropped() {
         // RC18: the heartbeat took the events and lost them when Turso did not answer
         let mut q = EventQueue::default();

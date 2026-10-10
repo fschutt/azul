@@ -1590,6 +1590,84 @@ mod tests {
     }
 
     #[test]
+    fn a_certificate_row_counts_only_signed_and_never_older_than_the_newest_taken() {
+        // RCONTROL17 RC25, the reader: a writer puts back an older certificate whose key leaked
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let snap_with = |version: i64, signed: bool, domain_signed: bool| {
+            let mut snap = ControlSnapshot {
+                tls_cert: Some(crate::control::TlsCert {
+                    block_id: 1,
+                    cert_pem: format!("chain{version}"),
+                    key_sealed: "sealed".into(),
+                    not_after: T0 + 86_400,
+                }),
+                tls_domain_certs: vec![crate::control::TlsDomainCert {
+                    block_id: 1,
+                    domain: "failover.example".into(),
+                    cert_pem: format!("chain{version}"),
+                    key_sealed: "sealed".into(),
+                    not_after: T0 + 86_400,
+                }],
+                ..Default::default()
+            };
+            let msg = tls_cert_msg(
+                1,
+                &format!("chain{version}"),
+                "sealed",
+                T0 + 86_400,
+                version,
+            );
+            let s = RowSig {
+                sig: signed.then(|| m0.sign_row(&msg)),
+                version,
+            };
+            snap.sigs.insert(tls_cert_key(1), s);
+            let dmsg = tls_domain_cert_msg(
+                1,
+                "failover.example",
+                &format!("chain{version}"),
+                "sealed",
+                T0 + 86_400,
+                version,
+            );
+            let d = RowSig {
+                sig: domain_signed.then(|| m0.sign_row(&dmsg)),
+                version,
+            };
+            snap.sigs
+                .insert(tls_domain_cert_key(1, "failover.example"), d);
+            snap
+        };
+        let v = verify_snapshot(
+            snap_with(5, true, true),
+            &t,
+            &Sticky::default(),
+            &policy(T0),
+        );
+        assert!(v.snap.tls_cert.is_some() && v.snap.tls_domain_certs.len() == 1);
+        let unsigned = verify_snapshot(
+            snap_with(5, false, false),
+            &t,
+            &Sticky::default(),
+            &policy(T0),
+        );
+        assert!(unsigned.snap.tls_cert.is_none(), "unsigned");
+        assert!(
+            unsigned.snap.tls_domain_certs.is_empty(),
+            "unsigned domain row"
+        );
+        // version 5 taken, then version 3 put back: refused
+        let older = verify_snapshot(snap_with(3, true, true), &t, &v.sticky, &policy(T0));
+        assert!(older.snap.tls_cert.is_none() && older.snap.tls_domain_certs.is_empty());
+        // the domain is under the domain row's signature
+        assert_ne!(
+            tls_domain_cert_msg(1, "a.example", "c", "k", 1, 1),
+            tls_domain_cert_msg(1, "b.example", "c", "k", 1, 1)
+        );
+    }
+
+    #[test]
     fn a_node_s_datacenter_is_signed_when_set_and_an_old_row_signs_as_before() {
         let n = node(1);
         let placed = Node {

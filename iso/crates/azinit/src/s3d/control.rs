@@ -1028,6 +1028,67 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_newer_generation_row_does_not_undo_a_rotation() {
+        // RCONTROL17 RC4 (the node half): trust is evaluated over Turso's rows plus the rows this
+        // node trusted before, anchored or not
+        let f = fx();
+        let (m0, m1) = (master(0, 1), master(1, 2));
+        let overlap = 60;
+        let c = control(&f, vec![anchor(&m0)], None, overlap);
+        let rotated = vec![
+            GenerationRow::root(&m0, f.now - 7200),
+            GenerationRow::vouched(&m0, &m1, f.now - 3600),
+        ];
+        c.install(snapshot(&f, vec![], rotated));
+        assert!(c.get().trust.accepts(1, f.now, overlap));
+        assert!(
+            !c.get().trust.accepts(0, f.now, overlap),
+            "generation 0 retired"
+        );
+        // a Turso writer holding generation 0's leaked master deletes generation 1's row
+        let deleted = vec![GenerationRow::root(&m0, f.now - 7200)];
+        c.install(snapshot(&f, vec![], deleted));
+        let st = c.get();
+        assert!(st.trust.accepts(1, f.now, overlap), "remembered");
+        assert!(
+            !st.trust.accepts(0, f.now, overlap),
+            "generation 0 stays retired"
+        );
+    }
+
+    #[test]
+    fn a_block_key_that_is_not_the_signed_block_s_is_refused() {
+        // RCONTROL17: a Turso writer seals a key of its own to this node's public box key
+        let f = fx();
+        let m0 = master(0, 1);
+        let c = control(&f, vec![anchor(&m0)], None, master::DEFAULT_OVERLAP_SECS);
+        let gens = vec![GenerationRow::root(&m0, f.now - 7200)];
+        let signed_block = |snap: &mut ControlSnapshot| {
+            if let Some(b) = &snap.block {
+                let sig = rowsig::RowSig {
+                    sig: Some(m0.sign_row(&rowsig::block_msg(b))),
+                    version: 0,
+                };
+                snap.sigs.insert(rowsig::block_key(1), sig);
+            }
+        };
+        let mut good = snapshot(&f, vec![], gens.clone());
+        signed_block(&mut good);
+        c.install(good);
+        assert!(c.get().block_key.is_some(), "the block's own key");
+        let mut planted = snapshot(&f, vec![], gens);
+        signed_block(&mut planted);
+        let (_, node_box) = f.seed.public_keys();
+        let other = BoxKey::generate().0.to_bytes();
+        planted.block_key_sealed = Some(seal_to_b64(&node_box, &other).unwrap());
+        c.install(planted);
+        assert!(
+            c.get().block_key.is_none(),
+            "not the signed blocks.box_pubkey"
+        );
+    }
+
+    #[test]
     fn a_node_whose_row_is_gone_says_it_left_the_block_and_serves_nothing() {
         let f = fx();
         let c = control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS);
