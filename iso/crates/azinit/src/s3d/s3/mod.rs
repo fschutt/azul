@@ -142,7 +142,7 @@ impl AzlinS3 {
         let inner = body
             .map(|b| b.boxed())
             .unwrap_or_else(|| futures::stream::empty().boxed());
-        let mapped = inner.map(|r| r.map_err(|e| NodeError::Body(e.to_string())));
+        let mapped = inner.map(|r| r.map_err(body_error));
         idle_limited(mapped, std::time::Duration::from_secs(BODY_IDLE_SECS))
     }
 
@@ -167,7 +167,7 @@ impl AzlinS3 {
             return Ok(());
         }
         let (used, _) = self.node.usage(bucket);
-        if used + incoming > b.quota_bytes as u64 {
+        if over_quota(used, incoming, b.quota_bytes) {
             return Err(self.azlin(cx, AzlinError::QuotaExceeded, "drive is full"));
         }
         Ok(())
@@ -414,6 +414,24 @@ pub(crate) fn digest_mismatch(
     None
 }
 
+/// Whether `incoming` more bytes take a drive that stores `used` past its `quota` (0 or less: none).
+pub(crate) fn over_quota(used: u64, incoming: u64, quota: i64) -> bool {
+    quota > 0 && used + incoming > quota as u64
+}
+
+/// What a request body's read error is to the data path. Today: always `Body`.
+pub(crate) fn body_error(e: Box<dyn std::error::Error + Send + Sync>) -> NodeError {
+    NodeError::Body(e.to_string())
+}
+
+/// User metadata (`x-amz-meta-*` names and values) a request may set, as on AWS.
+pub const MAX_USER_META_BYTES: usize = 2048;
+
+/// Whether user metadata is over [`MAX_USER_META_BYTES`]. Today: never.
+pub(crate) fn meta_too_large(_m: &Option<Metadata>) -> bool {
+    false
+}
+
 /// At most this many keys in one DeleteObjects (AWS's limit).
 pub const MAX_DELETE_KEYS: usize = 1000;
 
@@ -461,6 +479,14 @@ pub(crate) fn content_range(start: u64, end: u64, size: u64) -> String {
         Some(last) if start < end => format!("bytes {start}-{last}/{size}"),
         _ => format!("bytes */{size}"),
     }
+}
+
+fn meta_error(rid: &str) -> S3Error {
+    errors::plain(
+        S3ErrorCode::MetadataTooLarge,
+        "user metadata is limited to 2 KB",
+        rid,
+    )
 }
 
 fn user_meta(m: &Option<Metadata>) -> Vec<(String, String)> {
@@ -585,6 +611,10 @@ impl S3 for AzlinS3 {
                     AzlinError::ObjectTooLarge,
                     "object too large (max 5 TB)",
                 ));
+            }
+            if meta_too_large(&input.metadata) {
+                Self::drain(input.body, 16 << 20).await;
+                return Err(meta_error(&cx.rid));
             }
             if let Err(e) = self.quota_precheck(&cx, &input.bucket, declared) {
                 // answer after the client has sent (a bounded part of) its body: closing the socket
@@ -944,6 +974,9 @@ impl S3 for AzlinS3 {
                 .as_ref()
                 .map(|d| d.as_str() == "REPLACE")
                 .unwrap_or(false);
+            if replace && meta_too_large(&input.metadata) {
+                return Err(meta_error(&cx.rid));
+            }
             let meta = ObjectMeta {
                 version: 0,
                 size: src.size,
@@ -1234,6 +1267,9 @@ impl S3 for AzlinS3 {
         let cx = self.ctx(&req, "CreateMultipartUpload")?;
         let r = async {
             let input = req.input;
+            if meta_too_large(&input.metadata) {
+                return Err(meta_error(&cx.rid));
+            }
             let upload_id = azlin_proto::random_id("u_");
             let r = self
                 .propose(

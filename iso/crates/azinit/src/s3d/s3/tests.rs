@@ -237,3 +237,31 @@ fn a_multipart_object_is_held_to_5_tb_like_any_other() {
     let missing = vec![(MAX_PARTS + 7, "x".to_string())];
     assert!(!complete_too_large(&up, &missing));
 }
+
+#[test]
+fn user_metadata_over_2_kib_is_refused_as_aws_does() {
+    let m = |k: &str, v: String| -> Option<Metadata> { Some([(k.to_string(), v)].into_iter().collect()) };
+    assert!(!meta_too_large(&None));
+    assert!(!meta_too_large(&m("note", "x".repeat(2000))));
+    assert!(
+        meta_too_large(&m("note", "x".repeat(2045))),
+        "name and value over 2048 bytes"
+    );
+}
+
+#[test]
+fn a_body_over_the_size_limit_is_entity_too_large_not_an_incomplete_body() {
+    let e: Box<dyn std::error::Error + Send + Sync> =
+        Box::new(s3s::BodySizeLimitExceeded { size: 10, limit: 5 });
+    assert!(matches!(body_error(e), NodeError::TooLarge));
+    let e: Box<dyn std::error::Error + Send + Sync> = "connection reset".into();
+    assert!(matches!(body_error(e), NodeError::Body(_)));
+}
+
+#[test]
+fn a_quota_check_never_overflows() {
+    assert!(over_quota(u64::MAX - 1, 10, 100));
+    assert!(over_quota(95, 10, 100));
+    assert!(!over_quota(10, 10, 100));
+    assert!(!over_quota(u64::MAX, u64::MAX, 0), "0: no quota");
+}
