@@ -81,6 +81,12 @@ pub enum Field {
     ProjYearly,
     /// `finance project --fill` (per cent).
     ProjFill,
+    /// Cash by post: the activation code as typed (CONTRACT cash v1).
+    CashCode,
+    /// `payments cash activate --received`, in euros.
+    CashReceived,
+    /// `payments cash reject --reason`.
+    CashReason,
 }
 
 /// Every on / off choice of the pages.
@@ -108,6 +114,8 @@ pub enum Toggle {
     LocalWipe,
     /// `dev keys --show-secrets` (the test drives' secrets shown).
     DevSecrets,
+    /// `payments cash activate --accept-short`.
+    CashAcceptShort,
 }
 
 /// The fields' and toggles' values.
@@ -124,6 +132,8 @@ pub struct Forms {
     pub local_vms: bool,
     /// Teardown wipes the data (`dev down --wipe`).
     pub local_wipe: bool,
+    /// Cash by post: activate although less arrived than the price.
+    pub cash_accept_short: bool,
 }
 
 /// [`Field`] as a map key (ordered).
@@ -141,6 +151,7 @@ impl Default for Forms {
             gag_order: false,
             local_vms: false,
             local_wipe: false,
+            cash_accept_short: false,
         };
         for (field, value) in [
             (Field::OrderType, "sx65-2"),
@@ -202,6 +213,7 @@ impl Forms {
             Toggle::DecideBlock => self.decide_block,
             Toggle::GagOrder => self.gag_order,
             Toggle::LocalWipe => self.local_wipe,
+            Toggle::CashAcceptShort => self.cash_accept_short,
             Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll | Toggle::DevSecrets => {
                 listing_all
             }
@@ -218,6 +230,7 @@ impl Forms {
             Toggle::DecideBlock => self.decide_block = !self.decide_block,
             Toggle::GagOrder => self.gag_order = !self.gag_order,
             Toggle::LocalWipe => self.local_wipe = !self.local_wipe,
+            Toggle::CashAcceptShort => self.cash_accept_short = !self.cash_accept_short,
             Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll | Toggle::DevSecrets => {}
         }
     }

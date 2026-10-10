@@ -14,6 +14,7 @@ use crate::{
     look,
     model::{
         self, AuthorityDoc, AuthorityRequest, AuthorityShowDoc, BlockStatus, Body, CapacityDoc,
+        CashShowDoc,
         DevKeysDoc, DiskStatusDoc, DisksDoc, Document, HetznerDoc, IncidentDriveDoc,
         IncidentListDoc, LinkListDoc, LogEvent, NetDoc, PaymentShowDoc, PaymentsDoc, Probe,
         ReportShowDoc, ReportsDoc, RolloutStatusDoc, SecretsStatusDoc, SelfTestDoc, SpeedDoc,
@@ -1852,6 +1853,7 @@ fn customers(s: &AzCtl, app: &RefAny) -> Dom {
         2 => link_blocks(&mut col, s, app),
         3 => payments(&mut col, s, app),
         4 => authority(&mut col, s, app),
+        5 => cash(&mut col, s, app),
         _ => reports(&mut col, s, app),
     }
     col
@@ -2493,6 +2495,117 @@ fn payment_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentShowDoc) {
         col.add_child(quiet("Nothing to do: the event is handled."));
     } else {
         col.add_child(form_row(row));
+    }
+}
+
+/// Cash by post (CONTRACT cash v1): a letter's activation code typed in and checked, then
+/// activated with what arrived or rejected with a reason the customer's app shows. Nobody tells
+/// the customer anything: the app polls its checkout once a day.
+fn cash(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    col.add_child(quiet(
+        "A letter with cash and an activation code (AZC1-...): type the code as printed - any case, \
+         spaces or dashes. The customer is never told: the app polls its checkout once a day.",
+    ));
+    col.add_child(form_row(vec![
+        field(
+            "Activation code",
+            Field::CashCode,
+            s,
+            app,
+            ids::CASH_CODE,
+            "AZC1-XXXX-XXXX-...",
+            560.0,
+        ),
+        primary("Check the code", ids::CASH_CHECK, app, Act::CashShow),
+    ]));
+    let mut detail = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::CASH));
+    if let Some(Body::CashShow(c)) =
+        slot(s, "cash-show", "the activation code", &mut detail).map(|d| &d.body)
+    {
+        cash_detail(&mut detail, s, app, c);
+        col.add_child(card("The code", detail));
+    } else if s.slots.contains_key("cash-show") {
+        col.add_child(detail);
+    }
+}
+
+fn cash_mac_words(mac: &str) -> String {
+    match mac {
+        "ok" => "matches".to_string(),
+        "wrong" => "does not match: a typo, or another server's code".to_string(),
+        _ => "not checked: no cash key on this computer for the environment".to_string(),
+    }
+}
+
+fn cash_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, c: &CashShowDoc) {
+    if !c.reads {
+        col.add_child(badge("does not read", Tone::Bad));
+        col.add_child(quiet(format!(
+            "The code does not read: {}",
+            or_dash(c.error.as_deref())
+        )));
+        return;
+    }
+    col.add_child(if c.can_activate {
+        badge("can be activated", Tone::Ok)
+    } else {
+        badge("cannot be activated", Tone::Warn)
+    });
+    col.add_child(facts(vec![
+        ("Checkout", or_dash(c.checkout_id.as_deref())),
+        ("Amount in the code", c.amount_cents.map_or_else(|| "-".to_string(), format::eur)),
+        ("Check digits (MAC)", cash_mac_words(&c.mac)),
+        ("Status", or_dash(c.status.as_deref())),
+        ("Waits until", or_dash(c.expires_at.as_deref())),
+    ]));
+    if let Some(k) = &c.checkout {
+        col.add_child(facts(vec![
+            ("Tier, months", format!("{}, {}", k.tier, k.months)),
+            ("Price", format::eur(k.amount_cents)),
+            ("Paid by", k.method.clone()),
+            ("VAT country", or_dash(k.vat_country.as_deref())),
+            ("Made", when(Some(k.created_at))),
+        ]));
+    }
+    for p in &c.problems {
+        col.add_child(quiet(format!("! {p}")));
+    }
+    if c.can_activate {
+        col.add_child(form_row(vec![
+            field(
+                "Received (EUR)",
+                Field::CashReceived,
+                s,
+                app,
+                ids::CASH_RECEIVED,
+                "11.88",
+                140.0,
+            ),
+            toggle(
+                "Less arrived: activate anyway",
+                s.forms.cash_accept_short,
+                ids::CASH_SHORT,
+                app,
+                Toggle::CashAcceptShort,
+            ),
+            primary("Plan: activate", ids::CASH_ACTIVATE, app, Act::PlanCashActivate),
+        ]));
+    }
+    let rejectable = c.mac == "ok"
+        && matches!(c.status.as_deref(), Some("awaiting_cash") | Some("expired"));
+    if rejectable {
+        col.add_child(form_row(vec![
+            field(
+                "Reason the customer's app shows",
+                Field::CashReason,
+                s,
+                app,
+                ids::CASH_REASON,
+                "the envelope held EUR 5, not EUR 11.88",
+                420.0,
+            ),
+            button("Plan: reject", ids::CASH_REJECT, app, Act::PlanCashReject),
+        ]));
     }
 }
 

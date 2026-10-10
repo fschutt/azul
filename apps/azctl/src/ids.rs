@@ -162,6 +162,15 @@ pub const PAYMENT: &str = "payment";
 pub const PAYMENT_NOTE: &str = "payment-note";
 pub const ACCEPT_PLAN: &str = "accept-plan";
 pub const STOP_MANDATE_PLAN: &str = "stop-mandate-plan";
+// ---- Customers, cash by post (CONTRACT cash v1) ----
+pub const CASH_CODE: &str = "cash-code";
+pub const CASH_CHECK: &str = "cash-check";
+pub const CASH: &str = "cash";
+pub const CASH_RECEIVED: &str = "cash-received";
+pub const CASH_SHORT: &str = "cash-short";
+pub const CASH_ACTIVATE: &str = "cash-activate-plan";
+pub const CASH_REASON: &str = "cash-reason";
+pub const CASH_REJECT: &str = "cash-reject-plan";
 pub const AUTHORITY_ALL: &str = "authority-all";
 pub const AUTHORITY: &str = "authority";
 pub const AUTHORITY_REQUEST: &str = "authority-request";

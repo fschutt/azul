@@ -12,7 +12,8 @@
 //! keys), Customers (content reports: read, decide, enter one received by mail; incidents,
 //! revocations, link blocks; payment events - chargebacks, SEPA returns - accepted or their
 //! mandate stopped; authority requests: read, what we hold, the response, enter one received by
-//! letter), Releases (rollout status, start, halt, resume, rollback), Local environment (the
+//! letter; cash by post: a customer's activation code typed in, checked, then activated with
+//! what arrived or rejected with a reason the app shows), Releases (rollout status, start, halt, resume, rollback), Local environment (the
 //! local test environment: start it as processes or VMs, stop it or tear it down with its data,
 //! each process's state and log tail, its access keys - the token server, the S3 endpoint, each
 //! node, the relay, the control URL - with copy buttons, test drives with their secrets masked
@@ -493,6 +494,12 @@ pub enum Act {
     ShowPayment(i64),
     PlanAccept,
     PlanStopMandate,
+    /// Cash by post: `payments cash show <the typed code>` (CONTRACT cash v1).
+    CashShow,
+    /// `payments cash activate <code> --received <cents> [--accept-short]`, planned.
+    PlanCashActivate,
+    /// `payments cash reject <code> --reason ..`, planned.
+    PlanCashReject,
     /// Finance: take the Returns and Projection fields and fetch again.
     FinanceApply,
     /// Finance: write the quarter's BZSt CSV.
@@ -703,7 +710,7 @@ fn refetched_with(key: &str) -> Option<Page> {
     }
     match key {
         "disk-status" => Some(Page::Disks),
-        "report-show" | "incident-drive" | "payment-show" | "authority-show" => {
+        "report-show" | "incident-drive" | "payment-show" | "authority-show" | "cash-show" => {
             Some(Page::Customers)
         }
         _ => None,
@@ -1512,6 +1519,33 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 Some(id) => actions::payments_stop_mandate(&id.to_string()),
                 None => Err("pick a payment event first".to_string()),
             };
+            plan(app, s, info, request);
+        }
+        Act::CashShow => {
+            let code = s.forms.get(Field::CashCode).trim().to_string();
+            if code.is_empty() {
+                form_error(s, Page::Customers, "type the activation code first (AZC1-...)");
+            } else {
+                fetch(
+                    app,
+                    s,
+                    info,
+                    Fetch::new("cash-show", &["payments", "cash", "show", code.as_str()]),
+                    Page::Customers,
+                    false,
+                );
+            }
+        }
+        Act::PlanCashActivate => {
+            let request = actions::cash_activate(
+                s.forms.get(Field::CashCode),
+                s.forms.get(Field::CashReceived),
+                s.forms.cash_accept_short,
+            );
+            plan(app, s, info, request);
+        }
+        Act::PlanCashReject => {
+            let request = actions::cash_reject(s.forms.get(Field::CashCode), s.forms.get(Field::CashReason));
             plan(app, s, info, request);
         }
         Act::ShowAuthority(id) => {

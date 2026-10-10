@@ -19,7 +19,9 @@ in a log), and the script checks that
     5. `secrets rotate token-master` and `reports decide 1 ... --block` run only after Confirm;
        `node provision` is planned and Escape declines it; n1's admin token rotation (Keys) and
        `payments accept 7` (Customers, Payments) run after Confirm; `authority respond 1` is
-       planned and Cancel runs nothing; `authority add` (no confirm) runs at once;
+       planned and Cancel runs nothing; `authority add` (no confirm) runs at once; a cash-by-post
+       code typed into the Cash by post tab is checked (`payments cash show`) and `payments cash
+       activate <code> --received 1188` runs only after Confirm;
     6. the local environment: the status light in the sidebar says running (3 of 3 nodes) and
        opens the Local environment page; the access keys show with the test drive's secret
        masked, "Reveal secrets" fetches `dev keys --show-secrets` and shows it, a copy button
@@ -595,6 +597,25 @@ def fake_body(args, logs, out):
         if not added or any("--yes" in c for c in added):
             raise Failure("authority add: expected one run without --yes, got %s" % added)
         app.screenshot(os.path.join(out, "13e-authority.png"))
+
+        # ---- 5c. cash by post (Customers): a code typed, checked, activated after Confirm ----
+        code = "AZC1-AAAQ-EAYE-AUDA-OCAJ-BIFQ-YDIO-B4AA-ABFE-IVKV-F3QG-5NDF-5KZK-SMTY-I"
+        app.click_within(P + "customers-tab", "Cash by post")
+        app.text_input(P + "cash-code", code)
+        app.click(selector=P + "cash-check")
+        app.until("the code", lambda: count(app, "LOADED cash-show", "customers") > 0)
+        app.frame(2)
+        must_show(app, "ck_aaaqeayeaudaocajbifqydiob4", "can be activated", "EUR 11.88")
+        app.text_input(P + "cash-received", "11.88")
+        window = next_plan_window(app, "payments cash activate",
+                                  lambda: app.click(selector=P + "cash-activate-plan"))
+        app.screenshot(os.path.join(out, "13f-plan-cash.png"))
+        done_after(app, "payments cash activate",
+                   lambda: app.click_exact("Confirm", window=window))
+        if not called(fake_log, "payments", "cash", "activate", code, "--received", "1188",
+                      "--yes"):
+            raise Failure("Confirm did not run `payments cash activate <code> --received 1188 --yes`")
+        app.log("cash by post: the code checked, activated after Confirm")
         page(app, "releases", "LOADED rollout")
         must_show(app, "v0.2.0", "pending")
         app.screenshot(os.path.join(out, "14-releases.png"))

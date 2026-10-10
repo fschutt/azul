@@ -1501,6 +1501,7 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "link list" => Body::LinkList(read(v)?),
         "payments list" => Body::Payments(read(v)?),
         "payments show" => Body::PaymentShow(read(v)?),
+        "payments cash show" => Body::CashShow(read(v)?),
         "authority list" => Body::Authority(read(v)?),
         "authority show" => Body::AuthorityShow(read(v)?),
         "rollout status" => Body::RolloutStatus(read(v)?),

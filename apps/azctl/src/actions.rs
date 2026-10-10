@@ -484,8 +484,35 @@ pub fn cash_activate(
     received_eur: &str,
     accept_short: bool,
 ) -> Result<ActionRequest, String> {
-    let _ = (code, received_eur, accept_short);
-    Err("not built yet".to_string())
+    let code = required(code, "the activation code")?;
+    let cents = euro_cents(received_eur)?;
+    let mut args = words(&["payments", "cash", "activate", code, "--received"]);
+    args.push(cents.to_string());
+    if accept_short {
+        args.push("--accept-short".to_string());
+    }
+    Ok(ActionRequest::new(ActionKind::CashActivate, args))
+}
+
+/// Euros as typed (`11.88`, `11,88`, `12`) in cents: above zero, at most two decimals.
+fn euro_cents(text: &str) -> Result<i64, String> {
+    let t = text.trim().replace(',', ".");
+    if t.is_empty() {
+        return Err("what arrived is missing (in euros, e.g. 11.88)".to_string());
+    }
+    let not_euros = || format!("{text:?} is not an amount in euros (e.g. 11.88)");
+    let (whole, frac) = t.split_once('.').unwrap_or((t.as_str(), ""));
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    if !digits(whole) || (!frac.is_empty() && !digits(frac)) || frac.len() > 2 {
+        return Err(not_euros());
+    }
+    let euros: i64 = whole.parse().map_err(|_| not_euros())?;
+    let cents: i64 = if frac.is_empty() { 0 } else { format!("{frac:0<2}").parse().map_err(|_| not_euros())? };
+    let total = euros.checked_mul(100).and_then(|e| e.checked_add(cents)).ok_or_else(not_euros)?;
+    if total <= 0 {
+        return Err("nothing arrived: an amount above zero".to_string());
+    }
+    Ok(total)
 }
 
 /// `payments cash reject <code> --reason R`: one line, up to 300 characters, shown to the
@@ -494,8 +521,16 @@ pub fn cash_activate(
 /// # Errors
 /// A missing code or reason, a reason too long or of more than one line.
 pub fn cash_reject(code: &str, reason: &str) -> Result<ActionRequest, String> {
-    let _ = (code, reason);
-    Err("not built yet".to_string())
+    let code = required(code, "the activation code")?;
+    let reason = required(reason, "the reason the customer's app shows")?;
+    if reason.chars().count() > 300 {
+        return Err("the reason is longer than 300 characters".to_string());
+    }
+    if reason.chars().any(char::is_control) {
+        return Err("the reason is one line".to_string());
+    }
+    let args = words(&["payments", "cash", "reject", code, "--reason", reason]);
+    Ok(ActionRequest::new(ActionKind::CashReject, args))
 }
 
 /// `finance post`: the payment events the token server has not posted yet.

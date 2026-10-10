@@ -164,6 +164,8 @@ impl Page {
                     vec![Fetch::new("authority", &["authority", "list", "--all"])]
                 }
                 4 => vec![Fetch::new("authority", &["authority", "list"])],
+                // cash by post: nothing until a code is checked (`payments cash show`)
+                5 => Vec::new(),
                 _ if f.reports_all => vec![Fetch::new("reports", &["reports", "all"])],
                 _ => vec![Fetch::new("reports", &["reports"])],
             },
@@ -225,12 +227,13 @@ pub const LOG_SINCE: [&str; 4] = ["1h", "24h", "3d", "30d"];
 pub const LOG_LEVELS: [&str; 3] = ["all", "warn", "error"];
 
 /// The tabs of the Customers page.
-pub const CUSTOMER_TABS: [&str; 5] = [
+pub const CUSTOMER_TABS: [&str; 6] = [
     "Content reports",
     "Incidents",
     "Link blocks",
     "Payments",
     "Authority requests",
+    "Cash by post",
 ];
 
 /// What the pages' own controls choose (the arguments of their fetches).

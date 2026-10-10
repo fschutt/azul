@@ -44,6 +44,8 @@ ACTIONS = [
     # the longer prefix first: `secrets rotate node-admin` before `secrets rotate`
     (("secrets", "rotate", "node-admin"), "secrets-rotate-node-admin"),
     (("secrets", "anchor"), "secrets-anchor"),
+    (("payments", "cash", "activate"), "payments-cash-activate"),
+    (("payments", "cash", "reject"), "payments-cash-reject"),
     (("payments", "accept"), "payments-accept"),
     (("payments", "stop-mandate"), "payments-stop-mandate"),
     (("authority", "respond"), "authority-respond"),
@@ -85,6 +87,7 @@ READS = [
     (("incident", "drive"), "incident-drive.json"),
     (("link", "list"), "link-list.json"),
     (("payments", "show"), "payments-show.json"),
+    (("payments", "cash", "show"), "payments-cash-show.json"),
     (("authority", "show"), "authority-show.json"),
     (("rollout", "status"), "rollout-status.json"),
     (("dev", "status"), "dev-status.json"),
@@ -160,7 +163,7 @@ def progress(line):
 # The switches that never take a value.
 BOOLEAN = {"--json", "--dry-run", "--yes", "--follow", "--nodes", "--no-ping", "--uplink-10g",
            "--raw", "--no-dns", "--no-wait", "--all", "--gag-order", "--quick", "--show-secrets",
-           "--wipe", "--processes", "--vms"}
+           "--wipe", "--processes", "--vms", "--accept-short"}
 
 
 def split(argv):

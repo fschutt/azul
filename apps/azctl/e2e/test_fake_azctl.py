@@ -51,6 +51,21 @@ class FakeAzctl(unittest.TestCase):
         first = self.run_fake("logs", "--since", "24h")
         self.assertNotIn(18, self.event_ids(first))
 
+    def test_cash_by_post_reads_its_code_and_plans_before_it_runs(self):
+        code = "AZC1-AAAQ-EAYE-AUDA-OCAJ-BIFQ-YDIO-B4AA-ABFE-IVKV-F3QG-5NDF-5KZK-SMTY-I"
+        shown = self.run_fake("payments", "cash", "show", code)
+        self.assertEqual(shown["command"], "payments cash show")
+        self.assertTrue(shown["can_activate"])
+        plan = self.run_fake("payments", "cash", "activate", code, "--received", "1188",
+                             "--accept-short", "--dry-run")
+        self.assertEqual(plan["action"], "payments cash activate")
+        self.assertTrue(plan["dry_run"])
+        done = self.run_fake("payments", "cash", "activate", code, "--received", "1188", "--yes")
+        self.assertTrue(done["done"])
+        rejected = self.run_fake("payments", "cash", "reject", code, "--reason", "empty",
+                                 "--dry-run")
+        self.assertTrue(rejected["destructive"])
+
 
 if __name__ == "__main__":
     unittest.main()
