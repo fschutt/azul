@@ -1,4 +1,5 @@
-//! Object metadata: the SQLite state machine and openraft's log store (§4.4).
+//! Object metadata, replicated with Raft. `db` is the SQLite database that holds it, `sm` is
+//! openraft's state machine on top of it, and `logstore` is openraft's log store.
 
 pub mod db;
 pub mod logstore;

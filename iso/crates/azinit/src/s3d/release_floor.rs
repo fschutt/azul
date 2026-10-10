@@ -1,10 +1,10 @@
-//! The node's release floor (D43 "never a downgrade", F17): the highest release version it ran,
-//! kept in [`FILE`] on its first data disk. An upgrade to a signed version below it is refused
-//! (a Turso writer could otherwise point `desired_release` at an older signed release with a known
-//! bug), unless the operator allowed that very version through the admin port (`POST
-//! /admin/allow-downgrade`, `azctl rollback`): Turso never carries that permission.
+//! The node's release floor: the highest release version it has run, kept in [`FILE`] on its first
+//! data disk. The node never downgrades by itself, so an upgrade to a signed version below the floor
+//! is refused. Otherwise anyone who can write to Turso could point `desired_release` at an older
+//! signed release with a known bug. The operator can allow one exact lower version through the
+//! admin port (`POST /admin/allow-downgrade`, `azctl rollback`); Turso can never grant that.
 //!
-//! Only ordered versions count (`azlin_proto::release::version_key`); test labels never move the
+//! Only ordered versions count (`azlin_proto::release::version_key`). Test labels never move the
 //! floor and are never refused.
 
 use std::path::Path;
@@ -17,10 +17,11 @@ pub const FILE: &str = "release-floor.json";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Floor {
-    /// The highest ordered version this node ran.
+    /// The highest ordered version this node ran. None before the first. [`Floor::refuses`]
+    /// compares against it.
     #[serde(default)]
     pub highest: Option<String>,
-    /// A lower version the operator allowed once (`azctl rollback`).
+    /// A lower version the operator allowed once (`azctl rollback`). Used up when it runs.
     #[serde(default)]
     pub allow: Option<String>,
 }
