@@ -1952,11 +1952,20 @@ pub async fn bucket_move(
         .ok_or_else(|| anyhow::anyhow!("no block {to}"))?
         .clone();
     anyhow::ensure!(src.id != dst.id, "{bucket} is already on {to}");
-    if let Some((from, _, Some(towards))) = pending {
-        anyhow::ensure!(
-            from == src.id && towards == dst.id,
-            "another move of {bucket} is pending (block {from} -> {towards}); finish or undo it first"
-        );
+    // one knob per bucket: a move in progress may be resumed, a finished one's old copy must be
+    // finished first, unless the bucket moves back onto it (the copy passes bring it up to date)
+    match pending {
+        Some((from, _, towards)) if from == src.id => anyhow::ensure!(
+            towards.is_none() || towards == Some(dst.id),
+            "a move of {bucket} to block {} is in progress; resume it or undo it first",
+            towards.unwrap_or_default()
+        ),
+        Some((from, _, _)) => anyhow::ensure!(
+            from == dst.id,
+            "the old copy of {bucket}'s last move is still on block {from}: `bucket move {bucket} --to {} --finish` first",
+            src.name
+        ),
+        None => {}
     }
     anyhow::ensure!(confirm(&format!("move {bucket} from {} to {}? Writes pause for about {} s at the switch; clients switch at their next credential refresh (within 12 h)", src.name, dst.name, freeze_secs(&ctl.env)), yes)?, "cancelled");
     let sc = move_client(ctl, &master, &src, bucket);
@@ -2082,7 +2091,7 @@ pub async fn bucket_move(
                 );
             }
         }
-        Err(e) => say!("  the sweep for late writes failed: {e:#} (run `bucket move {bucket} --to {to}` is not needed; compare with `azctl verify`)"),
+        Err(e) => say!("  the sweep for late writes failed: {e:#}; writes the old block took in the last seconds before the switch may be missing on {}", dst.name),
     }
     ctl.rollout_log(
         "ctl",
