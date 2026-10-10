@@ -5,10 +5,14 @@
 //! that asked for an acknowledgement has one, or returns the first error. Nothing here panics or
 //! blocks past its deadline.
 
-#![allow(unsafe_code)]
-
 use std::io;
+use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
+
+use rustix::io::Errno;
+use rustix::net::netlink::SocketAddrNetlink;
+use rustix::net::sockopt::{self, Timeout};
+use rustix::net::{AddressFamily, Protocol, RecvFlags, SendFlags, SocketFlags, SocketType};
 
 /// `NLM_F_REQUEST`.
 pub const F_REQUEST: u16 = 0x1;
@@ -231,68 +235,27 @@ pub fn read_acks(b: &[u8], pending: &mut Vec<u32>) -> Option<Reply> {
     None
 }
 
-/// A netlink socket of one protocol (`libc::NETLINK_NETFILTER`, `libc::NETLINK_ROUTE`).
+/// A netlink socket of one protocol (`NETLINK_NETFILTER` or `NETLINK_ROUTE`).
 pub struct Socket {
     /// The netlink socket; closed on drop.
-    fd: libc::c_int,
-}
-
-impl Drop for Socket {
-    fn drop(&mut self) {
-        // SAFETY: fd is a socket this struct opened and nobody else closes.
-        unsafe {
-            libc::close(self.fd);
-        }
-    }
+    fd: OwnedFd,
 }
 
 impl Socket {
-    /// A socket of `protocol` with a one-second receive timeout. A kernel without the protocol
-    /// (`CONFIG_NETFILTER_NETLINK` missing) answers `EPROTONOSUPPORT` here.
-    pub fn open(protocol: libc::c_int) -> io::Result<Socket> {
-        // SAFETY: plain socket(2); the result is checked.
-        let fd = unsafe {
-            libc::socket(
-                libc::AF_NETLINK,
-                libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-                protocol,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let sock = Socket { fd };
-        // SAFETY: a zeroed sockaddr_nl is a valid "any" address; the sizes are the struct's.
-        let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
-        addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-        let rc = unsafe {
-            libc::bind(
-                fd,
-                (&addr as *const libc::sockaddr_nl).cast(),
-                std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
-            )
-        };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let tv = libc::timeval {
-            tv_sec: 1,
-            tv_usec: 0,
-        };
-        // SAFETY: setsockopt with a timeval of its own size.
-        let rc = unsafe {
-            libc::setsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_RCVTIMEO,
-                (&tv as *const libc::timeval).cast(),
-                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-            )
-        };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(sock)
+    /// A socket of `protocol` with a one-second receive timeout. `NETLINK_ROUTE` is protocol 0,
+    /// which rustix spells `None`. A kernel without the protocol (`CONFIG_NETFILTER_NETLINK`
+    /// missing) answers `EPROTONOSUPPORT` here.
+    pub fn open(protocol: Option<Protocol>) -> io::Result<Socket> {
+        let fd = rustix::net::socket_with(
+            AddressFamily::NETLINK,
+            SocketType::RAW,
+            SocketFlags::CLOEXEC,
+            protocol,
+        )?;
+        // Port id 0 lets the kernel pick one; no multicast groups.
+        rustix::net::bind(&fd, &SocketAddrNetlink::new(0, 0))?;
+        sockopt::set_socket_timeout(&fd, Timeout::Recv, Some(Duration::from_secs(1)))?;
+        Ok(Socket { fd })
     }
 
     /// Sends `bytes` (one or more messages, e.g. a batch) and waits up to [`DEADLINE`] for an
@@ -304,23 +267,8 @@ impl Socket {
                 format!("{} bytes is more than one transaction sends", bytes.len()),
             ));
         }
-        // SAFETY: a zeroed sockaddr_nl addresses the kernel (pid 0).
-        let mut dst: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
-        dst.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-        // SAFETY: bytes is a live slice; dst is a sockaddr_nl of its own size.
-        let sent = unsafe {
-            libc::sendto(
-                self.fd,
-                bytes.as_ptr().cast(),
-                bytes.len(),
-                0,
-                (&dst as *const libc::sockaddr_nl).cast(),
-                std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
-            )
-        };
-        if sent < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        // Port id 0 is the kernel.
+        rustix::net::sendto(&self.fd, bytes, SendFlags::empty(), &SocketAddrNetlink::new(0, 0))?;
         let mut pending = acks.to_vec();
         let until = Instant::now() + DEADLINE;
         let mut buf = vec![0u8; 64 * 1024];
@@ -331,16 +279,17 @@ impl Socket {
                     format!("no acknowledgement for {} message(s)", pending.len()),
                 ));
             }
-            // SAFETY: buf is a live, writable buffer of buf.len() bytes.
-            let n = unsafe { libc::recv(self.fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
-            if n < 0 {
-                let e = io::Error::last_os_error();
-                match e.kind() {
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted => continue,
-                    _ => return Err(e),
+            let n = match rustix::net::recv(&self.fd, &mut buf[..], RecvFlags::empty()) {
+                Ok((n, _)) => n,
+                Err(e) => {
+                    let e = io::Error::from(e);
+                    match e.kind() {
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted => continue,
+                        _ => return Err(e),
+                    }
                 }
-            }
-            let got = buf.get(..usize::try_from(n).unwrap_or(0)).unwrap_or(&[]);
+            };
+            let got = buf.get(..n).unwrap_or(&[]);
             if let Some(refused) = read_acks(got, &mut pending) {
                 return Ok(refused);
             }
@@ -352,11 +301,11 @@ impl Socket {
 /// `errno` as words (`EOPNOTSUPP` and friends name what the kernel lacks).
 pub fn errno_words(errno: i32) -> String {
     let e = io::Error::from_raw_os_error(errno);
-    match errno {
-        libc::EOPNOTSUPP | libc::EPROTONOSUPPORT | libc::ENOENT => {
-            format!("{e} (the kernel may lack nf_tables or the expression)")
-        }
-        _ => e.to_string(),
+    let lacking = [Errno::OPNOTSUPP, Errno::PROTONOSUPPORT, Errno::NOENT];
+    if lacking.iter().any(|l| l.raw_os_error() == errno) {
+        format!("{e} (the kernel may lack nf_tables or the expression)")
+    } else {
+        e.to_string()
     }
 }
 

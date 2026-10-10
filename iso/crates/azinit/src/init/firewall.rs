@@ -551,7 +551,7 @@ pub struct Kernel;
 
 impl Netfilter for Kernel {
     fn send(&mut self, batch: &[u8], acks: &[u32]) -> Result<(), String> {
-        let sock = super::nl::Socket::open(libc::NETLINK_NETFILTER)
+        let sock = super::nl::Socket::open(Some(rustix::net::netlink::NETFILTER))
             .map_err(|e| format!("netlink (netfilter): {e}; the kernel may lack CONFIG_NF_TABLES"))?;
         match sock.transact(batch, acks) {
             Ok(super::nl::Reply::Acked) => Ok(()),

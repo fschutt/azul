@@ -118,7 +118,8 @@ impl Links for Kernel {
         std::path::Path::new(&format!("/sys/class/net/{name}")).exists()
     }
     fn send(&mut self, msg: &[u8], seq: u32) -> Result<(), String> {
-        let sock = super::nl::Socket::open(libc::NETLINK_ROUTE)
+        // NETLINK_ROUTE is netlink's protocol 0, which rustix spells `None`.
+        let sock = super::nl::Socket::open(None)
             .map_err(|e| format!("rtnetlink: {e}"))?;
         match sock.transact(msg, &[seq]) {
             Ok(super::nl::Reply::Acked) => Ok(()),
