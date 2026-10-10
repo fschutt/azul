@@ -69,8 +69,37 @@ fn builder(timeout: Duration, dns: Option<&NodeResolver>) -> reqwest::ClientBuil
 
 fn finish(b: reqwest::ClientBuilder) -> reqwest::Client {
     // `build` fails only when the TLS backend cannot be set up: rustls with the bundled webpki roots
-    // and the process-wide aws-lc-rs provider (`install_crypto_provider`, first thing in main)
-    b.build().expect("reqwest client")
+    // and the process-wide aws-lc-rs provider (`install_crypto_provider`, first thing in main). Then
+    // the error is logged and reqwest's default client stands in (RINIT17 O3: no `expect`); s3d uses
+    // the `try_` builders and fails its start instead.
+    match b.build() {
+        Ok(c) => c,
+        Err(e) => {
+            log::error!(target: "azlin::http", "the HTTP client does not build: {e}; using reqwest's default");
+            reqwest::Client::new()
+        }
+    }
+}
+
+/// [`build_client_with`] that returns the builder's error (s3d's start).
+pub fn try_build_client_with(
+    timeout: Duration,
+    dns: Option<&NodeResolver>,
+) -> Result<reqwest::Client, String> {
+    builder(timeout, dns).build().map_err(|e| e.to_string())
+}
+
+/// [`build_client_pinned`] that returns the builder's error.
+pub fn try_build_client_pinned(
+    timeout: Duration,
+    dns: Option<&NodeResolver>,
+    pins: &[(String, SocketAddr)],
+) -> Result<reqwest::Client, String> {
+    let mut b = builder(timeout, dns);
+    for (host, addr) in pins {
+        b = b.resolve(host, *addr);
+    }
+    b.build().map_err(|e| e.to_string())
 }
 
 impl HttpPost for Reqwest {

@@ -86,13 +86,8 @@ pub fn ship_config(text: &str) -> Option<ShipConfig> {
 /// The control URL, chosen as s3d chooses it (s3d/mod.rs: the compiled-in one; node.toml's in a dev
 /// build or an image without one). Twin of s3d's choice (review O6).
 pub fn control_url(cfg: &ShipConfig) -> Option<String> {
-    if crate::s3d::dev_build() {
-        cfg.control_url
-            .clone()
-            .or_else(|| crate::s3d::CONTROL_URL.map(String::from))
-    } else {
-        crate::s3d::CONTROL_URL.map(String::from)
-    }
+    // the one choice, s3d's (RINIT17 O6)
+    crate::s3d::control_url(cfg.control_url.as_deref())
 }
 
 /// One `node_logs` row.

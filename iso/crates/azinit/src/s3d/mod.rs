@@ -57,6 +57,18 @@ pub fn dev_build() -> bool {
     cfg!(feature = "dev") || CONTROL_URL.is_none()
 }
 
+/// The control URL a node uses (s3d and init's log shipping, RINIT17 O6): the compiled-in one; in a
+/// dev build ([`dev_build`]) node.toml's `control_url` first.
+pub fn control_url(configured: Option<&str>) -> Option<String> {
+    if dev_build() {
+        configured
+            .map(String::from)
+            .or_else(|| CONTROL_URL.map(String::from))
+    } else {
+        CONTROL_URL.map(String::from)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
     #[error("unavailable: {0}")]
@@ -950,13 +962,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // control plane: the compiled-in URL (a release build always has one); node.toml's `control_url`
     // counts in dev builds and in test builds without a compiled-in URL (the VM suites, X12)
-    let control_url = if cfg!(feature = "dev") || CONTROL_URL.is_none() {
-        cfg.control_url
-            .clone()
-            .or_else(|| CONTROL_URL.map(String::from))
-    } else {
-        CONTROL_URL.map(String::from)
-    };
+    let control_url = control_url(cfg.control_url.as_deref());
     // the node's resolver (PLAN §4.8 "DNS"): node.toml `dns`, then Quad9 and Cloudflare over
     // DoT/DoH and UDP; the last good answers on the first disk, served for 7 days in an outage
     let dns = crate::util::dns::NodeResolver::for_node(
@@ -1096,7 +1102,11 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         marking: Mutex::new(HashSet::new()),
         delete_window: Mutex::new((0, Default::default())),
         s3_addr,
-        http: crate::util::http::build_client_with(std::time::Duration::from_secs(60), Some(&dns)),
+        http: crate::util::http::try_build_client_with(
+            std::time::Duration::from_secs(60),
+            Some(&dns),
+        )
+        .map_err(|e| anyhow::anyhow!("HTTP client: {e}"))?,
         dns,
         tls: tls::BlockCert::new(),
         floor: Mutex::new(floor),
