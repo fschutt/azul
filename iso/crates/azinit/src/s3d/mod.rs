@@ -641,6 +641,7 @@ impl Node {
 impl RpcHandler for Node {
     fn handle(
         &self,
+        _peer: cluster::Peer,
         method: String,
         path: String,
         headers: http::HeaderMap,
@@ -1396,15 +1397,16 @@ async fn membership_loop(node: Arc<Node>) {
 fn refresh_pins(control: &Control, pins: &Pins) {
     let st = control.get();
     // a node's key at each address it answers at: its cluster_addr and its vSwitch address
-    let nodes: Vec<(String, [u8; 32])> = st
+    let nodes: Vec<(u64, String, [u8; 32])> = st
         .snap
         .nodes
         .iter()
         .filter_map(|n| {
+            let id = u64::try_from(n.id).ok()?;
             let key = azlin_proto::keys::ed::verifying_key_from_b64(&n.sign_pubkey).ok()?;
             let key = key.to_bytes();
             let addrs = azlin_proto::netops::cluster_addrs(&st.snap, n);
-            Some(addrs.into_iter().map(move |a| (a, key)))
+            Some(addrs.into_iter().map(move |a| (id, a, key)))
         })
         .flatten()
         .collect();

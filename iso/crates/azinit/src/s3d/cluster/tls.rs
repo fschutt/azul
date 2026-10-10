@@ -80,27 +80,29 @@ pub(crate) fn tlv(b: &[u8]) -> Option<(usize, &[u8])> {
 /// of its `cluster_addr` and its key.
 #[derive(Debug, Default)]
 pub struct Pins {
-    nodes: RwLock<Vec<(String, [u8; 32])>>,
+    /// `(node id, host, key)` per address a node answers at (a node on the vSwitch has two). The
+    /// verifier checks keys against it, and the RPC handler finds the calling node by its key.
+    nodes: RwLock<Vec<(u64, String, [u8; 32])>>,
 }
 
 impl Pins {
-    /// Keys without addresses (tests): they pass inbound only.
-    pub fn set(&self, keys: Vec<[u8; 32]>) {
-        let nodes = keys.into_iter().map(|k| (String::new(), k)).collect();
+    /// Nodes without addresses (tests): they pass inbound only.
+    pub fn set(&self, keys: Vec<(u64, [u8; 32])>) {
+        let nodes = keys.into_iter().map(|(id, k)| (id, String::new(), k)).collect();
         *self.nodes.write().unwrap_or_else(|p| p.into_inner()) = nodes;
     }
-    /// Every node of the block: its `cluster_addr` and its key (AZLINSEC17 F16).
-    pub fn set_nodes(&self, nodes: Vec<(String, [u8; 32])>) {
+    /// Every node of the block: its id, its `cluster_addr` and its key.
+    pub fn set_nodes(&self, nodes: Vec<(u64, String, [u8; 32])>) {
         let nodes = nodes
             .into_iter()
-            .map(|(addr, k)| (addr_host(&addr), k))
+            .map(|(id, addr, k)| (id, addr_host(&addr), k))
             .collect();
         *self.nodes.write().unwrap_or_else(|p| p.into_inner()) = nodes;
     }
     /// An inbound peer: any node of the block.
     pub fn allows(&self, key: &[u8; 32]) -> bool {
         let nodes = self.nodes.read().unwrap_or_else(|p| p.into_inner());
-        nodes.iter().any(|(_, k)| k == key)
+        nodes.iter().any(|(_, _, k)| k == key)
     }
     /// A peer this node dialed at `host`: the node of the block at that host, with its own key -
     /// not another node's, which a compromised node holds and could answer with from a stolen
@@ -109,7 +111,13 @@ impl Pins {
         let nodes = self.nodes.read().unwrap_or_else(|p| p.into_inner());
         nodes
             .iter()
-            .any(|(h, k)| k == key && !h.is_empty() && h == host)
+            .any(|(_, h, k)| k == key && !h.is_empty() && h == host)
+    }
+    /// The node whose key `key` is. None for a stranger, and for a key that two node rows share:
+    /// then nobody can tell which of them calls.
+    pub fn node_of(&self, key: &[u8; 32]) -> Option<u64> {
+        let _ = key;
+        None
     }
 }
 
@@ -320,7 +328,7 @@ mod tests {
         let pins = Arc::new(Pins::default());
         let v = PinnedVerifier::new(pins.clone());
         assert!(v.check(&cert).is_err());
-        pins.set(vec![id.verifying_key().to_bytes()]);
+        pins.set(vec![(1, id.verifying_key().to_bytes())]);
         assert!(v.check(&cert).is_ok());
     }
 
@@ -333,8 +341,8 @@ mod tests {
         let pins = Arc::new(Pins::default());
         let v = PinnedVerifier::new(pins.clone());
         pins.set_nodes(vec![
-            ("10.0.0.1:7000".into(), key_a),
-            ("10.0.0.2:7000".into(), key_b),
+            (1, "10.0.0.1:7000".into(), key_a),
+            (2, "10.0.0.2:7000".into(), key_b),
         ]);
         let at = |ip: [u8; 4]| ServerName::from(std::net::IpAddr::from(ip));
         assert!(v.check_at(&cert_a, &at([10, 0, 0, 1])).is_ok());
@@ -343,14 +351,33 @@ mod tests {
         assert!(v.check(&cert_b).is_ok(), "inbound: any node of the block");
         let elsewhere = ServerName::try_from("n1.example").unwrap();
         assert!(v.check_at(&cert_a, &elsewhere).is_err(), "no node there");
-        pins.set_nodes(vec![("[fd00::1]:7000".into(), key_a)]);
+        pins.set_nodes(vec![(1, "[fd00::1]:7000".into(), key_a)]);
         let v6 = ServerName::from("fd00:0::1".parse::<std::net::IpAddr>().unwrap());
         let same = v.check_at(&cert_a, &v6);
         assert!(same.is_ok(), "the same IPv6 address, written otherwise");
         let named = "N1.Internal:7000";
-        pins.set_nodes(vec![(named.into(), key_a)]);
+        pins.set_nodes(vec![(1, named.into(), key_a)]);
         let dns = ServerName::try_from("n1.internal").unwrap();
         assert!(v.check_at(&cert_a, &dns).is_ok(), "a host name, any case");
+    }
+
+    #[test]
+    fn the_pins_name_the_node_a_key_belongs_to_and_no_node_for_a_key_two_rows_share() {
+        let key = || Seed::generate().identity().verifying_key().to_bytes();
+        let (a, b, stranger) = (key(), key(), key());
+        let pins = Pins::default();
+        pins.set_nodes(vec![
+            (1, "10.0.0.1:7000".into(), a),
+            (1, "10.42.0.1:7000".into(), a),
+            (2, "10.0.0.2:7000".into(), b),
+            (3, "10.0.0.3:7000".into(), b),
+        ]);
+        assert_eq!(pins.node_of(&a), Some(1), "one node at two addresses");
+        assert_eq!(pins.node_of(&b), None, "two rows with one key: which of them calls?");
+        assert_eq!(pins.node_of(&stranger), None);
+        pins.set(vec![(4, stranger)]);
+        assert_eq!(pins.node_of(&stranger), Some(4));
+        assert_eq!(pins.node_of(&a), None, "the pins follow the latest poll");
     }
 
     /// One in-memory TLS handshake between `client` and `server`: Ok when both finish.
@@ -410,8 +437,8 @@ mod tests {
         let (server_cert, server_key) = node_identity(&server_id, "n1").unwrap();
         let block = Arc::new(Pins::default());
         block.set_nodes(vec![
-            ("10.0.0.1:7000".into(), server_id.verifying_key().to_bytes()),
-            ("10.0.0.2:7000".into(), member.verifying_key().to_bytes()),
+            (1, "10.0.0.1:7000".into(), server_id.verifying_key().to_bytes()),
+            (2, "10.0.0.2:7000".into(), member.verifying_key().to_bytes()),
         ]);
         let server_cfg = server_config(server_cert, server_key, block.clone()).unwrap();
         let dial = |who: &ed25519_dalek::SigningKey, name: &str| {

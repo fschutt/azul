@@ -14,6 +14,7 @@
     )
 )]
 
+pub mod caller;
 pub mod tls;
 
 use std::future::Future;
@@ -32,6 +33,7 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
 use super::control::Control;
+pub use caller::Peer;
 pub use tls::Pins;
 
 #[derive(Debug, thiserror::Error)]
@@ -52,6 +54,7 @@ pub enum ClusterError {
 pub trait RpcHandler: Send + Sync + 'static {
     fn handle(
         &self,
+        peer: Peer,
         method: String,
         path: String,
         headers: http::HeaderMap,
@@ -140,7 +143,7 @@ pub async fn serve(
                             ))
                         }
                     };
-                    let (status, body) = handler.handle(method, path, headers, body).await;
+                    let (status, body) = handler.handle(Peer::Plain, method, path, headers, body).await;
                     Ok(reply(status, body))
                 }
             });
@@ -338,6 +341,59 @@ mod tests {
             RPC_BODY_MAX <= 128 * 1024 * 1024,
             "a 768 MB node holds a few at once"
         );
+    }
+
+    /// Records who each RPC came from.
+    #[derive(Default)]
+    struct Recorder(std::sync::Mutex<Vec<Peer>>);
+
+    impl RpcHandler for Recorder {
+        fn handle(
+            &self,
+            peer: Peer,
+            _: String,
+            _: String,
+            _: http::HeaderMap,
+            _: Bytes,
+        ) -> Pin<Box<dyn Future<Output = (StatusCode, Bytes)> + Send + '_>> {
+            self.0.lock().unwrap().push(peer);
+            Box::pin(async { (StatusCode::OK, Bytes::new()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_handler_learns_which_node_of_the_block_called_from_the_key_its_certificate_proved() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let seed = || azlin_proto::keys::Seed::generate().identity();
+        let (server_id, caller_id) = (seed(), seed());
+        let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let caller_key = caller_id.verifying_key().to_bytes();
+        let pins = Arc::new(Pins::default());
+        pins.set_nodes(vec![
+            (1, addr.to_string(), server_id.verifying_key().to_bytes()),
+            (2, "127.0.0.2:7000".into(), caller_key),
+        ]);
+        let (cert, key) = tls::node_identity(&server_id, "n1").unwrap();
+        let server_cfg = tls::server_config(cert, key, pins.clone()).unwrap();
+        let seen = Arc::new(Recorder::default());
+        let handler: Arc<dyn RpcHandler> = seen.clone();
+        tokio::spawn(serve(listener, Some(server_cfg), handler));
+        let (cert, key) = tls::node_identity(&caller_id, "n2").unwrap();
+        let client_cfg = tls::client_config(cert, key, pins.clone()).unwrap();
+        let http = reqwest::Client::builder()
+            .use_preconfigured_tls((*client_cfg).clone())
+            .build()
+            .unwrap();
+        let r = http
+            .get(format!("https://{addr}/rpc/ping"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let peers = seen.0.lock().unwrap().clone();
+        assert_eq!(peers, vec![Peer::Key(caller_key)], "the key the handshake proved");
+        assert_eq!(pins.node_of(&caller_key), Some(2), "and the node it belongs to");
     }
 
     #[tokio::test]
