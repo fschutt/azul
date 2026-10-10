@@ -414,7 +414,9 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
                 .map_err(db_err)?;
             let day = azlin_proto::time::day_start(now);
             svc.db
-                .execute("insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?,?,'declined',0,?)", args![day, id, reason])
+                .execute_many(&[azlin_proto::stmts::payment_without_money(
+                    day, &*id, "declined", &*reason,
+                )])
                 .await
                 .map_err(db_err)?;
             Ok(Response::json(
@@ -517,8 +519,11 @@ pub async fn approve_paid<H: HttpPost>(
     if let Some(mandate) = row.opt_str("mandate_ref") {
         if mandate_stopped(svc, &mandate).await? {
             let declined = [
-                Stmt::new("update checkouts set status = 'declined' where id = ? and status = 'pending'", args![id]),
-                Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?,?,'declined',0,?)", args![day, id, "mandate stopped"]),
+                Stmt::new(
+                    "update checkouts set status = 'declined' where id = ? and status = 'pending'",
+                    args![id],
+                ),
+                azlin_proto::stmts::payment_without_money(day, &*id, "declined", "mandate stopped"),
             ];
             svc.db.transaction(&declined).await.map_err(db_err)?;
             return Err(Response::error(
