@@ -14,6 +14,7 @@
 pub mod blind;
 pub mod drives;
 pub mod payments;
+pub mod tax;
 pub mod tiers;
 
 use std::collections::BTreeMap;

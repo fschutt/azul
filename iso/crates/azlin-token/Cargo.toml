@@ -9,6 +9,7 @@ description = "Azlin Storage token server logic, shared by `azctl token` and the
 
 [dependencies]
 azlin-proto = { workspace = true }
+azlin-tax = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = { workspace = true }
