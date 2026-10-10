@@ -48,6 +48,16 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("checkouts", "issue_key_hash", "text"),
 ];
 
+/// How long a rotation waits after the activation before it signs every row once more (AZLINSEC17
+/// F34): longer than any token-server request, far shorter than the overlap (13 h; dev nodes 30 s).
+pub fn sign_again_secs(dev: bool) -> u64 {
+    if dev {
+        5
+    } else {
+        60
+    }
+}
+
 /// The keychain entry (`<env>/rows-adopted`) noting that the rows from before the signatures and
 /// MACs were adopted (AZLINSEC17 F25, F33, [`Ctl::sign_rows`]).
 const ROWS_ADOPTED: &str = "rows-adopted";
@@ -443,6 +453,17 @@ impl Ctl {
         say!("{} rows re-signed by generation {}", rows.total(), next.gen);
         let n = rows.token_rows.families + rows.token_rows.recovery_keys;
         say!("{n} token rows MAC'd again by generation {}", next.gen);
+        // once more a little later (AZLINSEC17 F34): a token-server write that began before the
+        // activation (a pool refill, an approval) lands with the previous generation's signature
+        // after the pass above; the keychain keeps only the new master, so no later signing could
+        // take it, and the nodes would refuse it once the previous generation retires
+        let wait = sign_again_secs(super::dev::is_dev(&self.env));
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        let late = self.sign_rows(&held, next, false).await?;
+        let macs = &late.token_rows;
+        let n = late.total() + macs.families + macs.recovery_keys;
+        let gen = next.gen;
+        say!("{n} rows signed again by generation {gen} after {wait} s");
         Ok(resigned)
     }
 
