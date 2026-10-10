@@ -61,6 +61,9 @@ pub struct DriveRow {
     pub lockdown_at: Option<i64>,
     pub lockdown_by: Option<String>,
     pub lockdown_pending_until: Option<i64>,
+    /// A ban (CONTRACT ban v1): the reason the app shows and the end of its grace.
+    pub ban_reason: Option<String>,
+    pub ban_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -147,6 +150,8 @@ pub async fn drive_doc(ctl: &Ctl, id: &str) -> anyhow::Result<DriveDoc> {
         lockdown_at: opt_int(d, "lockdown_at"),
         lockdown_by: opt_str(d, "lockdown_by"),
         lockdown_pending_until: opt_int(d, "lockdown_pending_until"),
+        ban_reason: opt_str(d, "ban_reason"),
+        ban_until: opt_int(d, "ban_until"),
     };
     let log = ctl
         .rows(

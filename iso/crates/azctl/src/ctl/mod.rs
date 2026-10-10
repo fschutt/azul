@@ -261,6 +261,12 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: PaymentsCmd,
     },
+    /// Abuse (CONTRACT ban v1): ban a drive with a grace period, lift a ban, delete the objects
+    /// behind a reported share link.
+    Drives {
+        #[command(subcommand)]
+        cmd: DrivesCmd,
+    },
     /// Azlin's own VAT (iso/docs/TAX-PLAN.md): revenue, the UStVA, the OSS return, the DATEV
     /// export, the evidence, the rates, the deadlines, the costs, a projection.
     Finance {
@@ -771,6 +777,46 @@ pub enum PaymentsCmd {
     Cash {
         #[command(subcommand)]
         cmd: CashCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DrivesCmd {
+    /// Ban a drive: its share and presigned links stop at once, it reads (never writes) until
+    /// the grace ends, then it locks; the app shows the reason and the hours left.
+    Ban {
+        drive: String,
+        /// Shown to the user: one line, up to 300 characters.
+        #[arg(long)]
+        reason: String,
+        /// Hours the drive still reads (0: it locks at once; at most 720).
+        #[arg(long)]
+        grace: i64,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Lift a ban before its end (or within 30 days after it, while the bucket is not purged).
+    Unban {
+        drive: String,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Delete the objects behind a reported share link (`--share <the link, with its #k=...>`)
+    /// or given keys (`--key <key>`, repeated); each is blocked for every node too.
+    DeleteObjects {
+        drive: String,
+        #[arg(long)]
+        share: Option<String>,
+        #[arg(long = "key")]
+        keys: Vec<String>,
+        /// Why (the drive's log keeps it with the operator).
+        #[arg(long)]
+        reason: String,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -3827,6 +3873,37 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     }
                 },
             }
+        }
+        Cmd::Drives { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = ctl_for(&cfg, &e)?;
+            let a = match cmd {
+                DrivesCmd::Ban {
+                    drive,
+                    reason,
+                    grace,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    drives::ban(&ctl, &drive, &reason, grace, yes, dry_run).await?
+                }
+                DrivesCmd::Unban { drive, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    drives::unban(&ctl, &drive, yes, dry_run).await?
+                }
+                DrivesCmd::DeleteObjects {
+                    drive,
+                    share,
+                    keys,
+                    reason,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let link = share.as_deref();
+                    drives::delete_objects(&ctl, &drive, link, &keys, &reason, yes, dry_run).await?
+                }
+            };
+            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
         }
         Cmd::Finance { cmd } => {
             let e = env_of(&cfg, &env);

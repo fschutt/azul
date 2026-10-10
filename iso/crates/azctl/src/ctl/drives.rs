@@ -5,38 +5,441 @@
 //! opens its manifest, which names the objects by id). Every call goes to the drive's log
 //! (`lockdown_log`, what `incident drive` shows) with the operator, and to `rollout_log`.
 
+use std::time::Duration;
+
+use azlin_proto::args;
+use azlin_proto::creds::Perms;
+use azlin_proto::hrana::Row;
+use azlin_proto::s3req::{parse_list_v2, xml_all, S3Client};
 use azlin_proto::share::{self, ShareLink};
+use azlin_token::ban as tban;
+use serde::Serialize;
+use serde_json::json;
+
+use super::config;
+use super::control::Ctl;
+use super::out::{self, Action};
+use super::testing;
+use azinit::util::now;
 
 /// The longest list of keys one `delete-objects` takes.
 pub const MAX_KEYS: usize = 1000;
 
-/// A grace in hours: 0 (it locks at once) to `azlin_token::ban::MAX_GRACE_HOURS`.
+/// What a link block of `delete-objects` gives as its reason (an unban lifts none of them).
+pub const REMOVED_PREFIX: &str = "removed: ";
+
+/// A grace in hours: 0 (it locks at once) to `azlin_token::tban::MAX_GRACE_HOURS`.
 pub fn grace_ok(hours: i64) -> Result<i64, String> {
-    let _ = hours;
-    Err("not built yet".into())
+    if (0..=tban::MAX_GRACE_HOURS).contains(&hours) {
+        Ok(hours)
+    } else {
+        Err(format!(
+            "a grace of 0 to {} hours, not {hours}",
+            tban::MAX_GRACE_HOURS
+        ))
+    }
 }
 
 /// The share manifests among a bucket's `keys` (`.azlin/shares/<id>.azs`).
 pub fn manifests_in(keys: &[String]) -> Vec<String> {
-    let _ = keys;
-    Vec::new()
+    keys.iter()
+        .filter(|k| {
+            k.strip_prefix(share::SHARES_PREFIX)
+                .is_some_and(|rest| rest.ends_with(".azs") && !rest.contains('/'))
+        })
+        .cloned()
+        .collect()
 }
 
 /// The share a reported `link` names, when it is one of `bucket`'s.
 pub fn share_target(link: &str, bucket: &str) -> Result<ShareLink, String> {
-    let _ = (link, bucket);
-    share::parse_link("").map_err(|e| e.to_string())
+    let l = share::parse_link(link).map_err(|e| e.to_string())?;
+    if let Some(b) = &l.manifest_bucket {
+        if b != bucket {
+            return Err(format!(
+                "the link is another drive's (bucket {b}, not {bucket})"
+            ));
+        }
+    }
+    Ok(l)
 }
 
 /// `--key` values: trimmed, each once, 1 to [`MAX_KEYS`].
 pub fn keys_ok(keys: &[String]) -> Result<Vec<String>, String> {
-    let _ = keys;
-    Err("not built yet".into())
+    let mut out: Vec<String> = Vec::new();
+    for k in keys {
+        let k = k.trim();
+        if !k.is_empty() && !out.iter().any(|o| o == k) {
+            out.push(k.to_string());
+        }
+    }
+    if out.is_empty() {
+        return Err("no object key given".into());
+    }
+    if out.len() > MAX_KEYS {
+        return Err(format!(
+            "at most {MAX_KEYS} keys at a time, not {}",
+            out.len()
+        ));
+    }
+    Ok(out)
 }
 
 /// Who runs this, as the drive's log names them: `ctl:<login>`.
 pub fn operator() -> String {
-    String::new()
+    let login = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_default();
+    let clean: String = login
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(32)
+        .collect();
+    let who = if clean.is_empty() { "operator" } else { &clean };
+    format!("ctl:{who}")
+}
+
+/// A drive as the commands need it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DriveFacts {
+    pub id: String,
+    pub bucket: String,
+    pub block_id: i64,
+    /// The block's S3 endpoint.
+    pub endpoint: String,
+    pub status: String,
+    pub ban_reason: Option<String>,
+    pub ban_until: Option<i64>,
+    pub bucket_deleted_at: Option<i64>,
+}
+
+const FACTS_SQL: &str = "select d.*, b.block_id as bucket_block, b.deleted_at as bucket_deleted_at, k.endpoint as block_endpoint from drives d left join buckets b on b.name = d.bucket left join blocks k on k.id = coalesce(b.block_id, d.block_id) where d.id = ? and d.deleted_at is null";
+
+fn facts_of(r: Row<'_>) -> DriveFacts {
+    DriveFacts {
+        id: r.str("id"),
+        bucket: r.str("bucket"),
+        block_id: r
+            .opt_i64("bucket_block")
+            .unwrap_or_else(|| r.i64("block_id")),
+        endpoint: r.str("block_endpoint"),
+        status: r.str("status"),
+        ban_reason: r.opt_str("ban_reason"),
+        ban_until: r.opt_i64("ban_until"),
+        bucket_deleted_at: r.opt_i64("bucket_deleted_at"),
+    }
+}
+
+async fn facts(ctl: &Ctl, drive: &str) -> anyhow::Result<DriveFacts> {
+    let rows = ctl.client.query(FACTS_SQL, args![drive]).await?;
+    rows.first()
+        .map(facts_of)
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no drive {drive}")))
+}
+
+/// An S3 client of the drive's bucket with an operator's credential (`perms`), issued now.
+fn s3(ctl: &Ctl, f: &DriveFacts, perms: Perms) -> anyhow::Result<S3Client> {
+    let master = ctl.token_master()?;
+    let block = u32::try_from(f.block_id).unwrap_or(0);
+    let c = ctl.issue_creds(&master, block, &f.bucket, &f.id, perms, Some(operator()));
+    Ok(S3Client::new(&f.endpoint, &f.bucket, &c))
+}
+
+/// Every key under `prefix` in the client's bucket.
+async fn list_prefix(
+    http: &reqwest::Client,
+    client: &S3Client,
+    prefix: &str,
+) -> anyhow::Result<Vec<String>> {
+    let mut keys = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let r = client.list_v2(now(), prefix, None, 1000, token.as_deref(), None);
+        let (status, _, body) = testing::send(http, r).await?;
+        anyhow::ensure!(status == 200, "listing {prefix}: HTTP {status}");
+        let l = parse_list_v2(&String::from_utf8_lossy(&body));
+        keys.extend(l.contents.into_iter().map(|o| o.key));
+        token = l.next_token.filter(|_| l.is_truncated);
+        if token.is_none() {
+            return Ok(keys);
+        }
+    }
+}
+
+async fn count(ctl: &Ctl, sql: &str, bucket: &str) -> anyhow::Result<i64> {
+    let rows = ctl.client.query(sql, args![bucket]).await?;
+    Ok(rows.first().map(|r| r.i64("n")).unwrap_or(0))
+}
+
+fn http() -> reqwest::Client {
+    azinit::util::http::build_client(Duration::from_secs(60))
+}
+
+fn when(t: i64) -> String {
+    azlin_proto::time::rfc3339(t)
+}
+
+/// `drives ban <drive> --reason .. --grace <hours>`.
+pub async fn ban(
+    ctl: &Ctl,
+    drive: &str,
+    reason: &str,
+    grace_hours: i64,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let reason = tban::reason_ok(reason).map_err(|e| out::err(out::USAGE, e))?;
+    let hours = grace_ok(grace_hours).map_err(|e| out::err(out::USAGE, e))?;
+    let f = facts(ctl, drive).await?;
+    if let Some(until) = f.ban_until {
+        let why = format!(
+            "drive {drive} is banned already (until {}): `azctl drives unban {drive}` first",
+            when(until)
+        );
+        return Err(out::err(out::REFUSED, why));
+    }
+    let t = now();
+    let until = t + hours * 3600;
+    // the share manifests, listed before the ban cuts every credential (this one too)
+    let http = http();
+    let listed = match s3(ctl, &f, Perms::Ro) {
+        Ok(client) => list_prefix(&http, &client, share::SHARES_PREFIX).await,
+        Err(e) => Err(e),
+    };
+    let manifests = listed.as_ref().map(|k| manifests_in(k)).unwrap_or_default();
+    let open_links =
+        "select count(*) as n from public_links where bucket = ? and revoked_at is null";
+    let links = count(ctl, open_links, &f.bucket).await?;
+    let open_keys = "select count(*) as n from access_keys where bucket = ? and revoked_at is null";
+    let keys = count(ctl, open_keys, &f.bucket).await?;
+    let summary = format!(
+        "Ban drive {drive}: it reads for {hours} h, until {}, then locks",
+        when(until)
+    );
+    let mut a = Action::new("drives ban", dry_run, summary);
+    a.destructive = true;
+    a.steps.push(format!(
+        "share links stop at once: {links} public link(s) revoked, {} share manifest(s) blocked for every node",
+        manifests.len()
+    ));
+    a.steps.push(format!(
+        "presigned links stop at once: every credential of the drive issued before now is cut off (a signed revocations row); {keys} long-lived key(s) revoked"
+    ));
+    a.steps.push(format!(
+        "writes are refused: the drive's credentials are read-only, an hour at most, until {}; new members, keys and restores answer 403 drive_banned",
+        when(until)
+    ));
+    a.steps.push(format!(
+        "the app shows: \"due to {reason}, your account has been banned, but you have {hours} hours to migrate your stuff\""
+    ));
+    a.steps.push(format!(
+        "at {}: no credentials at all; the bucket is marked deleted and purged 30 days later (the cancelled drives' rule, PLAN.md §18.1); `drives unban` brings it back before then",
+        when(until)
+    ));
+    if let Err(e) = &listed {
+        a.warnings.push(format!(
+            "the share manifests could not be listed ({e}): presigned shares stop with the credentials anyway; a share served by the token server would stay"
+        ));
+    }
+    a.details = json!({
+        "drive": drive,
+        "bucket": f.bucket,
+        "reason": reason,
+        "grace_hours": hours,
+        "ban_until": when(until),
+        "public_links": links,
+        "long_lived_keys": keys,
+        "share_manifests": manifests.len(),
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    let question = format!("ban drive {drive} ({hours} h to migrate)?");
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    let master = ctl.token_master()?;
+    let by = operator();
+    let t = now();
+    tban::ban_drive(
+        &ctl.client,
+        &master,
+        drive,
+        &f.bucket,
+        &reason,
+        until,
+        &by,
+        t,
+    )
+    .await?;
+    let blocked = format!("{}{reason}", tban::LINK_BLOCK_PREFIX);
+    for m in &manifests {
+        ctl.link_block_add(&f.bucket, None, Some(m.clone()), &blocked, None)
+            .await?;
+    }
+    ctl.rollout_log("ctl", "drives-ban", Some(drive)).await?;
+    a.finish(json!({"ban_until": when(until), "share_manifests_blocked": manifests.len()}));
+    Ok(a)
+}
+
+/// `drives unban <drive>`.
+pub async fn unban(ctl: &Ctl, drive: &str, yes: bool, dry_run: bool) -> anyhow::Result<Action> {
+    let f = facts(ctl, drive).await?;
+    let Some(until) = f.ban_until else {
+        return Err(out::err(
+            out::REFUSED,
+            format!("drive {drive} is not banned"),
+        ));
+    };
+    let restored = f.bucket_deleted_at == Some(until);
+    let mut a = Action::new(
+        "drives unban",
+        dry_run,
+        format!("Lift the ban of drive {drive}"),
+    );
+    a.steps.push(
+        "the ban is cleared: the drive's next refresh gives read-write credentials again".into(),
+    );
+    a.steps
+        .push("the link blocks of its share manifests are lifted (signed)".into());
+    if restored {
+        a.steps.push(format!(
+            "the bucket the end of the grace marked deleted comes back (before the leader purges it, 30 days after {})",
+            when(until)
+        ));
+    }
+    a.steps.push(
+        "revoked public links and long-lived keys stay revoked: the customer makes new ones".into(),
+    );
+    if f.bucket_deleted_at.is_some() && !restored {
+        a.warnings
+            .push("the bucket was marked deleted for another reason: it stays so".into());
+    }
+    a.details = json!({
+        "drive": drive,
+        "bucket": f.bucket,
+        "ban_reason": f.ban_reason,
+        "ban_until": when(until),
+        "locked": now() >= until,
+        "bucket_restored": restored,
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    let question = format!("lift the ban of drive {drive}?");
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    let master = ctl.token_master()?;
+    tban::unban_drive(&ctl.client, &master, drive, &f.bucket, &operator(), now()).await?;
+    ctl.rollout_log("ctl", "drives-unban", Some(drive)).await?;
+    a.finish(json!({"unbanned": true, "bucket_restored": restored}));
+    Ok(a)
+}
+
+/// `drives delete-objects <drive> (--share <link> | --key <key> ...) --reason ..`.
+#[allow(clippy::too_many_arguments)]
+pub async fn delete_objects(
+    ctl: &Ctl,
+    drive: &str,
+    share_link: Option<&str>,
+    keys: &[String],
+    reason: &str,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let reason = tban::reason_ok(reason).map_err(|e| out::err(out::USAGE, e))?;
+    let f = facts(ctl, drive).await?;
+    let http = http();
+    let (targets, source) = match (share_link, keys.is_empty()) {
+        (Some(link), true) => {
+            let l = share_target(link, &f.bucket).map_err(|e| out::err(out::USAGE, e))?;
+            let client = s3(ctl, &f, Perms::Ro)?;
+            let get = client.get_object(now(), &l.manifest_key, None, vec![]);
+            let (status, _, body) = testing::send(&http, get).await?;
+            if status == 404 {
+                let why = format!(
+                    "no manifest {} in the drive: the share was revoked, or the link is another drive's",
+                    l.manifest_key
+                );
+                return Err(out::err(out::NOT_FOUND, why));
+            }
+            anyhow::ensure!(status == 200, "the share's manifest: HTTP {status}");
+            let objects = share::open_manifest(&l.key, &body)
+                .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+            let mut found: Vec<String> = objects.into_iter().map(|o| o.key).collect();
+            found.push(l.manifest_key.clone());
+            let id = l
+                .manifest_key
+                .trim_start_matches(share::SHARES_PREFIX)
+                .trim_end_matches(".azs")
+                .to_string();
+            (found, format!("share {id}"))
+        }
+        (None, false) => {
+            let given = keys_ok(keys).map_err(|e| out::err(out::USAGE, e))?;
+            (given, "the keys given".to_string())
+        }
+        (Some(_), false) => {
+            return Err(out::err(out::USAGE, "--share or --key, not both"));
+        }
+        (None, true) => {
+            let why = "--share <the reported link> or --key <object key> ...";
+            return Err(out::err(out::USAGE, why));
+        }
+    };
+    let n = targets.len();
+    let summary = format!("Delete {n} object(s) of drive {drive} ({source})");
+    let mut a = Action::new("drives delete-objects", dry_run, summary);
+    a.destructive = true;
+    a.steps.push(
+        "delete them with an operator's credential: hidden at once, purged after the bucket's retention (D48: no API purges early)".into(),
+    );
+    a.steps.push(
+        "block each for every node (signed link blocks), so a restore cannot bring them back"
+            .into(),
+    );
+    a.steps.push(format!(
+        "the drive's log: {n} object(s), the reason, the operator {}",
+        operator()
+    ));
+    let shown: Vec<&String> = targets.iter().take(50).collect();
+    a.details = json!({
+        "drive": drive,
+        "bucket": f.bucket,
+        "source": source,
+        "count": n,
+        "keys": shown,
+        "reason": reason,
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    let question = format!("delete {n} object(s) of drive {drive}?");
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    let client = s3(ctl, &f, Perms::Rw)?;
+    let mut failed = 0;
+    for chunk in targets.chunks(MAX_KEYS) {
+        let (status, _, body) = testing::send(&http, client.delete_objects(now(), chunk)).await?;
+        anyhow::ensure!(status == 200, "deleting: HTTP {status}");
+        failed += xml_all(&String::from_utf8_lossy(&body), "Error").len();
+    }
+    let blocked = format!("{REMOVED_PREFIX}{reason}");
+    for k in &targets {
+        ctl.link_block_add(&f.bucket, None, Some(k.clone()), &blocked, None)
+            .await?;
+    }
+    let detail = format!("{n} object(s) ({source}): {reason}");
+    let log = "insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'objects_deleted',?,?)";
+    ctl.client
+        .execute(log, args![drive, now(), operator(), detail])
+        .await?;
+    let line = format!("{drive} {n}");
+    ctl.rollout_log("ctl", "drives-delete-objects", Some(&line))
+        .await?;
+    if failed > 0 {
+        a.warnings.push(format!(
+            "{failed} key(s) the nodes did not delete: `azctl incident drive {drive}` and the node logs"
+        ));
+    }
+    a.finish(json!({"deleted": n - failed, "failed": failed, "blocked": n}));
+    Ok(a)
 }
 
 #[cfg(test)]
