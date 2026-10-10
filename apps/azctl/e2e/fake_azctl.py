@@ -16,7 +16,8 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
 - an action answers `<action>-plan.json` with `--dry-run`, `<action>-done.json` (or the plan
   turned into a done document) with `--yes`, and a `needs_confirmation` error document with
   neither: the E2E checks that `--yes` only ever follows the operator's Confirm;
-- `reports add` and `authority add` (no confirmation) answer their done documents at once;
+- `reports add` and `authority add` (no confirmation) answer their done documents at once, and
+  so do `alerts test`, `alerts mute` and `alerts unmute` (none deletes anything);
 - `payments list --all` and `authority list --all` answer their lists with `all` set;
 - $AZCTL_FAKE_FAIL=`<command>=<kind>` makes that command answer an error document of that kind;
 - the local environment (`dev ...`) keeps its state in the log: it runs ($AZCTL_FAKE_DEV=running,
@@ -124,6 +125,8 @@ READS = [
     (("vswitch", "status"), "vswitch-status.json"),
     (("dns", "stale"), "dns-stale.json"),
     (("config", "set"), "config-set-done.json"),
+    # the watcher's alerts
+    (("alerts", "list"), "alerts-list.json"),
 ]
 
 
@@ -440,6 +443,8 @@ def main(argv):
         doc = load("reports-add-done.json")
     elif words[:2] == ["authority", "add"]:
         doc = load("authority-add-done.json")
+    elif words[:2] in (["alerts", "test"], ["alerts", "mute"], ["alerts", "unmute"]):
+        doc = load("alerts-%s-done.json" % words[1])
     elif words[:2] == ["payments", "list"]:
         doc = load("payments-list.json")
         doc["all"] = "--all" in flags

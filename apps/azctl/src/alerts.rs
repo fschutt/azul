@@ -98,28 +98,36 @@ fn subject_args(node: Option<i64>, block: Option<i64>) -> Vec<String> {
 /// "Mute 2h" on an alert: `alerts mute <class> --for 2h` for its node or block.
 #[must_use]
 pub fn mute_args(class: &str, node: Option<i64>, block: Option<i64>) -> Vec<String> {
-    let _ = (class, node, block);
-    Vec::new()
+    let mut args = vec![
+        "alerts".to_string(),
+        "mute".to_string(),
+        class.to_string(),
+        "--for".to_string(),
+        MUTE_FOR.to_string(),
+    ];
+    args.extend(subject_args(node, block));
+    args
 }
 
 /// "Unmute" on a mute: `alerts unmute <class>` for its node or block.
 #[must_use]
 pub fn unmute_args(class: &str, node: Option<i64>, block: Option<i64>) -> Vec<String> {
-    let _ = (class, node, block);
-    Vec::new()
+    let mut args = vec!["alerts".to_string(), "unmute".to_string(), class.to_string()];
+    args.extend(subject_args(node, block));
+    args
 }
 
 /// "Send a test alert": `alerts test`.
 #[must_use]
 pub fn test_args() -> Vec<String> {
-    Vec::new()
+    vec!["alerts".to_string(), "test".to_string()]
 }
 
 /// The sidebar's count: the open alerts, an alert when one is critical.
 #[must_use]
 pub fn nav_count(d: &AlertsDoc) -> Option<(String, bool)> {
-    let _ = d;
-    None
+    let critical = d.open.iter().any(|a| a.severity == "critical");
+    (!d.open.is_empty()).then(|| (d.open.len().to_string(), critical))
 }
 
 fn tone(severity: &str) -> Tone {
