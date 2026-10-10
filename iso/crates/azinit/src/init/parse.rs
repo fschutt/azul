@@ -325,15 +325,22 @@ pub fn power_key_pressed(ev: &[u8]) -> bool {
 
 /// A node.toml `[[net]] addr` entry: `203.0.113.10/32`, `2a01:4f8::2/64`, or an address alone.
 pub fn static_addr(entry: &str) -> Result<(std::net::IpAddr, u8), String> {
-    let (ip, prefix) = match entry.split_once('/') {
-        Some((ip, p)) => (ip, p.parse::<u8>().unwrap_or(32)),
-        None => (entry, 32),
+    let (ip, prefix) = match entry.trim().split_once('/') {
+        Some((ip, p)) => (ip, Some(p)),
+        None => (entry.trim(), None),
     };
-    let ip: std::net::IpAddr = ip.parse().map_err(|_| format!("{entry:?}"))?;
-    let prefix = if ip.is_ipv6() && prefix == 32 {
-        64
-    } else {
-        prefix
+    let ip: std::net::IpAddr = ip
+        .parse()
+        .map_err(|_| format!("{entry:?} is not an address"))?;
+    let max = if ip.is_ipv6() { 128 } else { 32 };
+    let prefix = match prefix {
+        // an address alone: the host route for IPv4, the usual /64 for IPv6
+        None => max.min(64),
+        Some(p) => p
+            .parse::<u8>()
+            .ok()
+            .filter(|p| *p <= max)
+            .ok_or_else(|| format!("{entry:?}: the prefix is not 0..{max}"))?,
     };
     Ok((ip, prefix))
 }

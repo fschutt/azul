@@ -568,20 +568,32 @@ pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lea
             }
         }
         for a in &n.addr {
-            let (ip, prefix) = match a.split_once('/') {
-                Some((ip, p)) => (ip, p.parse::<u8>().unwrap_or(32)),
-                None => (a.as_str(), 32),
+            let set = match parse::static_addr(a) {
+                Ok((std::net::IpAddr::V4(v4), prefix)) => {
+                    set_addr4(&n.iface, v4, prefix).map(|()| format!("{v4}/{prefix}"))
+                }
+                Ok((std::net::IpAddr::V6(v6), prefix)) => {
+                    set_addr6(&n.iface, v6, prefix).map(|()| format!("{v6}/{prefix}"))
+                }
+                Err(why) => {
+                    initwarn!("{}: node.toml addr {why}; skipped", n.iface);
+                    continue;
+                }
             };
-            if let Ok(v4) = ip.parse::<Ipv4Addr>() {
-                match set_addr4(&n.iface, v4, prefix) {
-                    Ok(()) => initlog!("{}: {v4}/{prefix}", n.iface),
-                    Err(e) => initwarn!("{}: {v4}/{prefix}: {e}", n.iface),
-                }
-            } else if let Ok(v6) = ip.parse::<Ipv6Addr>() {
-                match set_addr6(&n.iface, v6, if prefix == 32 { 64 } else { prefix }) {
-                    Ok(()) => initlog!("{}: {v6}/{prefix}", n.iface),
-                    Err(e) => initwarn!("{}: {v6}/{prefix}: {e}", n.iface),
-                }
+            match set {
+                Ok(what) => initlog!("{}: {what}", n.iface),
+                Err(e) => initwarn!("{}: {a}: {e}", n.iface),
+            }
+        }
+        for (what, g) in [("gateway4", &n.gateway4), ("gateway6", &n.gateway6)] {
+            if let Some(g) = g
+                .as_deref()
+                .filter(|g| g.parse::<std::net::IpAddr>().is_err())
+            {
+                initwarn!(
+                    "{}: node.toml {what} {g:?} is not an address; no default route",
+                    n.iface
+                );
             }
         }
         if let Some(gw) = n
