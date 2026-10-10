@@ -1305,7 +1305,6 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             let ctl = dev.ctl();
             let version = format!("v-bad-{}", azinit::util::now() % 100_000);
             let cfg = super::super::config::CtlConfig::load().ok();
-            let running = azlin_proto::version().to_string();
             suite
                 .run(
                     "a release signed with an untrusted key is published",
@@ -1324,29 +1323,62 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 .run(
                     "rollout start --no-wait, then no node leaves the running release",
                     || async {
+                        // what each node runs now: an earlier scenario on the same stack (--no-up)
+                        // may have left it on a test release rather than this build's version
+                        let before: Vec<(i64, Option<String>)> = ctl
+                            .statuses()
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .into_iter()
+                            .map(|s| (s.node_id, s.release))
+                            .collect();
                         super::super::release::rollout(&ctl, &version, None, false, true, None)
                             .await
                             .map_err(|e| e.to_string())?;
-                        tokio::time::sleep(Duration::from_secs(15)).await;
+                        // the canary refuses it: an error event naming this release, shipped with
+                        // the next heartbeat (10 s in dev)
+                        let mut n = 0i64;
+                        for _ in 0..45 {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            let errs = ctl
+                                .rows(
+                                    "select count(*) as n from node_events where kind = 'upgrade' and lower(level) like 'error%' and instr(message, ?) > 0",
+                                    azlin_proto::args![version.as_str()],
+                                )
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            n = errs
+                                .first()
+                                .and_then(|r| r.get("n"))
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(0);
+                            if n >= 1 {
+                                break;
+                            }
+                        }
                         let st = ctl.statuses().await.map_err(|e| e.to_string())?;
-                        let moved = st
+                        let moved: Vec<String> = st
                             .iter()
-                            .filter(|s| s.release.as_deref() != Some(running.as_str()))
-                            .count();
-                        expect(moved == 0, format!("{moved} node(s) left {running}"))?;
-                        let errs = ctl
-                            .rows(
-                                "select count(*) as n from node_events where kind = 'upgrade' and lower(level) like 'error%'",
-                                vec![],
-                            )
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        let n: i64 = errs
-                            .first()
-                            .and_then(|r| r.get("n"))
-                            .and_then(|v| v.parse().ok())
-                            .unwrap_or(0);
-                        expect(n >= 1, format!("{n} upgrade error events"))?;
+                            .filter(|s| {
+                                before
+                                    .iter()
+                                    .find(|(id, _)| *id == s.node_id)
+                                    .is_some_and(|(_, r)| *r != s.release)
+                            })
+                            .map(|s| {
+                                let on = s.release.as_deref().unwrap_or("-");
+                                format!("node {} on {on}", s.node_id)
+                            })
+                            .collect();
+                        expect(
+                            moved.is_empty(),
+                            format!(
+                                "{} node(s) left the release they ran: {}",
+                                moved.len(),
+                                moved.join(", ")
+                            ),
+                        )?;
+                        expect(n >= 1, format!("{n} upgrade error events for {version}"))?;
                         ctl.clear_desired_releases()
                             .await
                             .map_err(|e| e.to_string())?;
@@ -1662,14 +1694,18 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             moved == 0,
                             format!("{moved} node(s) healthy on the broken release"),
                         )?;
+                        // this release's stop, not one an earlier scenario on the stack left
                         let log = ctl
                             .rows(
-                                "select action from rollout_log where action = 'rollout-stopped'",
-                                vec![],
+                                "select action from rollout_log where action = 'rollout-stopped' and instr(detail, ?) > 0",
+                                azlin_proto::args![version.as_str()],
                             )
                             .await
                             .map_err(|e| e.to_string())?;
-                        expect(!log.is_empty(), "no rollout-stopped entry".into())?;
+                        expect(
+                            !log.is_empty(),
+                            format!("no rollout-stopped entry for {version}"),
+                        )?;
                         Ok(format!("stopped at {}", canary.name))
                     },
                 )
