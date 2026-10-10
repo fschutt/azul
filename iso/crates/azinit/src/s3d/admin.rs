@@ -260,6 +260,32 @@ impl AdminToken {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RINIT17 O1: init (root) answers requests s3d left in its directory; a symlink s3d planted
+    /// where the answer goes must not be written through, and a request that is a link is refused.
+    #[cfg(unix)]
+    #[test]
+    fn init_answers_requests_without_following_a_link_s3d_planted() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.path().join("r1.failed")).unwrap();
+        std::fs::write(dir.path().join("r1.json"), b"{}").unwrap();
+        assert_eq!(answer_requests(dir.path(), &[], Some("refused")), 1);
+        assert_eq!(
+            std::fs::read(&victim).unwrap(),
+            b"keep",
+            "written through the link"
+        );
+        let answer = std::fs::read_to_string(dir.path().join("r1.failed")).unwrap();
+        assert_eq!(answer, "refused");
+        // a request that is a link to a file elsewhere is not read
+        std::os::unix::fs::symlink(&victim, dir.path().join("r2.json")).unwrap();
+        assert_eq!(answer_requests(dir.path(), &[], None), 1);
+        let why = std::fs::read_to_string(dir.path().join("r2.failed")).unwrap();
+        assert!(!why.contains("keep") && !why.is_empty(), "{why}");
+    }
     use azlin_proto::keys::Seed;
     use azlin_proto::node_toml::{NodeToml, Ports};
 
