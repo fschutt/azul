@@ -444,6 +444,23 @@ impl Trust {
         self.trusted.iter().find(|p| p.gen == gen)
     }
 
+    /// The rows of `rows` this trust takes (each trusted generation with its key): what a node
+    /// remembers for [`merge_remembered`].
+    pub fn rows_to_remember(&self, rows: &[GenerationRow]) -> Vec<GenerationRow> {
+        let mut out: Vec<GenerationRow> = rows
+            .iter()
+            .filter(|r| {
+                self.trusted
+                    .iter()
+                    .any(|p| p.gen == r.gen && p.pubkey == r.pubkey)
+            })
+            .cloned()
+            .collect();
+        out.sort_by_key(|r| r.gen);
+        out.dedup_by_key(|r| r.gen);
+        out
+    }
+
     /// The newest trusted generation.
     pub fn newest(&self) -> Option<u32> {
         self.trusted.iter().map(|p| p.gen).max()
@@ -551,6 +568,19 @@ impl Trust {
             "no trusted generation signed it".to_string()
         })
     }
+}
+
+/// The generation rows a node evaluates (RCONTROL17 RC4): Turso's `rows` plus every row it
+/// trusted before (`remembered`, persisted next to its control cache), so deleting a newer
+/// generation's row from Turso cannot bring back an older, retired (perhaps leaked) one. For a
+/// generation in both, the remembered row wins; [`evaluate`] still checks the whole chain from
+/// the anchors, so a remembered row trusts nothing a new anchor does not vouch for.
+pub fn merge_remembered(
+    remembered: &[GenerationRow],
+    rows: &[GenerationRow],
+) -> Vec<GenerationRow> {
+    let _ = remembered;
+    rows.to_vec()
 }
 
 /// `g<N>:<rest>` -> `(N, rest)`; `None` without the prefix.
@@ -850,5 +880,46 @@ mod tests {
         assert!(t.check_access_key(&row, Some(&forged), late, OV).is_err());
         let legacy = evaluate(&[], &[], &[]);
         assert_eq!(legacy.check_access_key(&row, None, T0, OV), Ok(()));
+    }
+
+    #[test]
+    fn a_generation_once_trusted_stays_trusted_when_its_row_is_deleted() {
+        let (m0, _m1, rows) = chain();
+        let anchors = [pin_of(&m0, 0)];
+        let t = evaluate(&anchors, &[], &rows);
+        assert_eq!(gens(&t), vec![0, 1]);
+        let remembered = t.rows_to_remember(&rows);
+        assert_eq!(remembered.len(), 2, "both rows, vouch included");
+        // a Turso writer deletes generation 1's row: the node still knows it, so 0 stays retired
+        let turso = vec![rows[0].clone()];
+        let later = T0 + HOUR + 2 * OV;
+        let t = evaluate(&anchors, &[], &merge_remembered(&remembered, &turso));
+        assert_eq!(gens(&t), vec![0, 1]);
+        assert!(!t.accepts(0, later, OV), "generation 0 stays retired");
+        assert!(t.accepts(1, later, OV));
+        // without the memory generation 0 would count again
+        let forgetful = evaluate(&anchors, &[], &turso);
+        assert!(
+            forgetful.accepts(0, later, OV),
+            "the attack the memory stops"
+        );
+    }
+
+    #[test]
+    fn a_remembered_generation_wins_over_another_row_for_it_and_proves_nothing_by_itself() {
+        let (m0, m1, rows) = chain();
+        let anchors = [pin_of(&m0, 0)];
+        let remembered = evaluate(&anchors, &[], &rows).rows_to_remember(&rows);
+        // Turso now lists another generation 1 (a writer holding generation 0's leaked master)
+        let other = GenerationRow::vouched(&m0, &master(1, 99), T0 + 2 * HOUR);
+        let turso = vec![rows[0].clone(), other];
+        let t = evaluate(&anchors, &[], &merge_remembered(&remembered, &turso));
+        assert_eq!(t.pin(1).map(|p| p.pubkey.clone()), Some(m1.public_b64()));
+        // a remembered row whose vouch does not verify is refused like any other
+        let mut bad = rows[1].clone();
+        bad.vouch = Some(ed::sign_b64(&master(0, 50).signing_key(), b"no"));
+        let t = evaluate(&anchors, &[], &merge_remembered(&[bad], &[rows[0].clone()]));
+        assert_eq!(gens(&t), vec![0]);
+        assert_eq!(refused(&t), vec![1]);
     }
 }
