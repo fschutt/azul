@@ -128,6 +128,12 @@ Options:
   -h, --help       Print help
 ```
 
+Keys: `env`, `secrets.repo`, `secrets.clone_dir`, `build.<field>`, `hetzner.dns_api` (`legacy` |
+`cloud`: which Hetzner DNS API holds the failover zone, `legacy` until `azctl dns check` says
+otherwise), `envs.<env>.<field>` (`turso_url`, `domain`, `failover_domain`, `hetzner_project`,
+`cloudflare_zone`, `token_server`, `healthchecks_ping`, `admin_port`, `admin_from`, `dns`, `ntp`,
+`node_firewall` (`true` | `false`: `node provision` turns the node firewall on)).
+
 ### `azctl schema`
 
 Apply `schema/control.sql` to the environment's database
