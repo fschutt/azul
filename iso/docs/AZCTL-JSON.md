@@ -17,6 +17,10 @@ renaming or removing one, or changing its type, bumps the contract.
 - **Errors** are a document too, with a nonzero exit:
   `{"contract":1,"command":"status","env":"dev","at":1759900000,"error":{"kind":"unreachable","message":"..."}}`.
   Exit 2 for `usage` errors, 1 for every other kind.
+- **A run that stops halfway** says what it changed: its error carries `completed` (the steps
+  done, in order) and `next` (the command that finishes it from there), both absent when nothing
+  changed. The kind is still the cause's:
+  `{"error":{"kind":"unreachable","message":"stopped halfway; ...","completed":["registered node n5 ..."],"next":"azctl node provision ..."}}`.
 - **Findings are not errors.** A command that ran and found problems (`verify`, `selftest`,
   `overflow drill`, `speed` with a failed target) prints its normal document and exits 1. Only a
   document with a top-level `error` means the command itself failed.

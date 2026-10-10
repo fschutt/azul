@@ -227,15 +227,90 @@ pub struct ErrorBody {
 pub struct ErrorFields {
     pub kind: &'static str,
     pub message: String,
+    /// What the run had changed before it stopped ([`HalfDone`]); absent when nothing changed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub completed: Vec<String>,
+    /// The command that finishes (or undoes) a run that stopped halfway.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 /// `e` as an error document's body.
 pub fn error_body(e: &anyhow::Error) -> ErrorBody {
+    let half = e.downcast_ref::<HalfDone>();
     ErrorBody {
         error: ErrorFields {
             kind: kind_of(e),
             message: format!("{e:#}"),
+            completed: half.map(|h| h.completed.clone()).unwrap_or_default(),
+            next: half.and_then(|h| h.next.clone()),
         },
+    }
+}
+
+// ---- a run that stops halfway -------------------------------------------------------------------------
+
+/// What a run had changed when it stopped, in order, and the command that finishes it from there:
+/// the context of its error, so the cause still decides the kind ([`kind_of`]) and the error
+/// document lists both (`completed`, `next`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HalfDone {
+    pub completed: Vec<String>,
+    pub next: Option<String>,
+}
+
+impl std::fmt::Display for HalfDone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "stopped halfway; done before the failure: {}",
+            self.completed.join("; ")
+        )?;
+        if let Some(n) = &self.next {
+            write!(f, "; to finish: {n}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The record a long run keeps of what it changed ([`HalfDone`] on its error): a step goes in once
+/// it is done, never before.
+#[derive(Debug, Default)]
+pub struct Progress {
+    done: HalfDone,
+}
+
+impl Progress {
+    pub fn new() -> Progress {
+        Progress::default()
+    }
+
+    /// `step` changed something.
+    pub fn did(&mut self, step: impl Into<String>) {
+        self.done.completed.push(step.into());
+    }
+
+    /// The command that finishes the run from where it is now.
+    pub fn next(&mut self, command: impl Into<String>) {
+        self.done.next = Some(command.into());
+    }
+
+    /// The steps done so far.
+    pub fn completed(&self) -> &[String] {
+        &self.done.completed
+    }
+
+    /// `e` as the run's error: unchanged while nothing changed, else with what was done.
+    pub fn fail(&self, e: anyhow::Error) -> anyhow::Error {
+        if self.done.completed.is_empty() {
+            return e;
+        }
+        e.context(self.done.clone())
+    }
+
+    /// `r`, its error through [`Progress::fail`].
+    pub fn check<T>(&self, r: anyhow::Result<T>) -> anyhow::Result<T> {
+        r.map_err(|e| self.fail(e))
     }
 }
 
