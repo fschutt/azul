@@ -1,0 +1,424 @@
+//! `azctl finance`'s documents, built from journals in memory (no Turso, no network).
+
+use super::*;
+use azlin_tax::booking::{book_reversal, book_sale, Context, SaleInput};
+use azlin_tax::evidence::Evidence;
+use azlin_tax::journal::{seal, GENESIS};
+use azlin_tax::threshold::YearTotals;
+
+fn d(s: &str) -> Day {
+    Day::parse(s).expect("a day")
+}
+
+fn c(s: &str) -> Country {
+    Country::parse(s).expect("a country code")
+}
+
+fn draft(evidence: &str, gross: Cents, months: i64, day: &str) -> Entry {
+    let s = SaleInput {
+        day: d(day),
+        kind: Kind::Sale,
+        checkout_id: format!("ck_{day}_{gross}"),
+        event_id: None,
+        provider: None,
+        method: Some("sepa".into()),
+        provider_ref: None,
+        gross,
+        tier: "1TB".into(),
+        months,
+        evidence: Evidence::decode(evidence).expect("evidence"),
+        business_vat_id: None,
+    };
+    let ctx = Context {
+        oss_since: Some(d("2024-01-01")),
+        totals: YearTotals::default(),
+    };
+    book_sale(&s, &ctx)
+}
+
+/// `drafts` sealed into a chain from entry 1.
+fn chain(drafts: Vec<Entry>) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
+    for (i, e) in drafts.into_iter().enumerate() {
+        let prev = out.last().map_or(GENESIS.to_string(), |p| p.hash.clone());
+        out.push(seal(e, i as i64 + 1, &prev));
+    }
+    out
+}
+
+/// October 2026: two German sales, a French yearly plan, a Swiss sale, a sale with all three
+/// items differing, and the reversal of a German one.
+fn october() -> Vec<Entry> {
+    let de = draft("DE,DE,DE", 499, 1, "2026-10-01");
+    chain(vec![
+        de.clone(),
+        draft("DE,DE,DE", 499, 1, "2026-10-02"),
+        draft("FR,FR,LT", 4990, 12, "2026-10-03"),
+        draft("CH,CH,CH", 4990, 12, "2026-10-04"),
+        draft("FR,DE,LT", 499, 1, "2026-10-05"),
+        book_reversal(&de, d("2026-10-20"), 499, None, None),
+    ])
+}
+
+fn settings(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+#[test]
+fn an_entry_row_shows_days_and_codes_as_text() {
+    let e = &october()[2];
+    let row = entry_row(e);
+    assert_eq!(row.seq, 3);
+    assert_eq!(row.day, "2026-10-03");
+    assert_eq!((row.kind.as_str(), row.scheme.as_str()), ("sale", "oss"));
+    assert_eq!((row.country.as_str(), row.rate_permille), ("FR", 200));
+    assert_eq!((row.gross_cents, row.vat_cents), (4990, 832));
+    assert_eq!(
+        (row.month.as_str(), row.quarter.as_str()),
+        ("2026-10", "2026-Q4")
+    );
+    assert_eq!(
+        (row.evidence.as_str(), row.rule.as_str()),
+        ("FR,FR,LT", "two_items")
+    );
+    assert!(row.conflict);
+}
+
+#[test]
+fn the_summary_sums_the_year_and_shows_the_thresholds_and_the_next_deadlines() {
+    let cfg = FinanceConfig::default();
+    let s = settings(&[("oss_since", "2026-01-01")]);
+    let doc = summary_doc(&october(), 2026, d("2026-10-25"), &cfg, &s, &[]);
+    assert_eq!(
+        (doc.from.as_str(), doc.to.as_str()),
+        ("2026-01-01", "2026-12-31")
+    );
+    assert_eq!(doc.oss_since.as_deref(), Some("2026-01-01"));
+    assert_eq!(doc.gross_cents, 499 + 499 + 4990 + 4990 + 499 - 499);
+    assert_eq!((doc.sales, doc.reversals), (5, 1));
+    assert_eq!((doc.review, doc.conflicts), (1, 2));
+    assert_eq!(doc.months.len(), 1);
+    assert_eq!(doc.thresholds.len(), 2);
+    assert_eq!(doc.thresholds[0].name, "eu_10000");
+    // FR 41.58 net + FR 4.16 net (the declared fallback) count, the Swiss sale doesn't
+    assert_eq!(doc.thresholds[0].current_cents, 4158 + 416);
+    let ch: Vec<&ForeignStatus> = doc.foreign.iter().filter(|f| f.country == c("CH")).collect();
+    assert_eq!(ch.len(), 1, "Switzerland is listed with its threshold");
+    assert!(!doc.deadlines.is_empty());
+    assert!(doc.deadlines.len() <= 6);
+    assert_eq!(doc.deadlines[0].filing, "oss");
+    assert_eq!(doc.journal_entries, 6);
+    assert!(!doc.notes.is_empty());
+}
+
+#[test]
+fn the_ustva_document_names_each_kennzahl_with_its_value() {
+    let cfg = FinanceConfig::default();
+    let october_2026 = Period::parse("2026-10").expect("a period");
+    let doc = ustva_doc(&october(), october_2026, 5000, 0, &cfg, None);
+    let kz = |k: &str| {
+        doc.lines
+            .iter()
+            .find(|l| l.kz == k)
+            .map(|l| l.value.clone())
+            .unwrap_or_default()
+    };
+    // German gross 4.99 (two sales, one reversed): net 4.19 -> 4 euros, tax 0.76
+    assert_eq!(kz("81"), "4");
+    assert_eq!(kz("81 tax"), "0.76");
+    // OSS FR 41.58 + 4.16 (the fallback sale, FR at 20 %), Swiss 49.90
+    assert_eq!(kz("45"), "95");
+    assert_eq!(kz("66"), "50.00");
+    assert_eq!(kz("83"), "-49.24");
+    assert_eq!(doc.due, "2026-11-10");
+    assert!(!doc.moved);
+    assert!(doc.notes.iter().any(|n| n.contains("Mein ELSTER")));
+}
+
+#[test]
+fn the_oss_document_carries_the_csv_or_says_why_it_cannot() {
+    let q4 = Quarter::parse("2026-Q4").expect("a quarter");
+    let doc = oss_doc(&october(), q4, &[], None);
+    assert_eq!(doc.due, "2027-01-31");
+    let csv = doc.csv.as_deref().expect("a CSV");
+    assert!(
+        csv.starts_with("#v2.0\n1,FR\n2,FR,STANDARD,20.00,"),
+        "{csv}"
+    );
+    assert_eq!(doc.csv_error, None);
+    assert_eq!(
+        doc.ret.total_vat_cents,
+        money::vat_in_gross(4990 + 499, 200)
+    );
+    // a reversal of a Q3 sale without the figures filed for Q3: no CSV, and why
+    let q3_sale = draft("FR,FR,FR", 4990, 12, "2026-09-10");
+    let entries = chain(vec![
+        q3_sale.clone(),
+        book_reversal(&q3_sale, d("2026-10-02"), 4990, None, None),
+    ]);
+    let doc = oss_doc(&entries, q4, &[], None);
+    assert_eq!(doc.csv, None);
+    let why = doc.csv_error.unwrap_or_default();
+    assert!(why.contains("FR 2026-Q3"), "{why}");
+}
+
+#[test]
+fn a_filed_oss_return_supplies_the_figures_its_corrections_need() {
+    let q3 = Quarter::parse("2026-Q3").expect("a quarter");
+    let filed_q3 = FiledRow {
+        return_kind: "oss".into(),
+        period: "2026-Q3".into(),
+        figures: json!({
+            "lines": [{"country": "FR", "rate_permille": 200, "vat_cents": 1664}],
+            "corrections": [],
+        }),
+        ..FiledRow::default()
+    };
+    let filed_q4 = FiledRow {
+        return_kind: "oss".into(),
+        period: "2026-Q4".into(),
+        figures: json!({
+            "lines": [],
+            "corrections": [{"country": "FR", "period": "2026-Q3", "delta_vat_cents": -832}],
+        }),
+        ..FiledRow::default()
+    };
+    let ustva = FiledRow {
+        return_kind: "ustva".into(),
+        period: "2026-10".into(),
+        ..FiledRow::default()
+    };
+    let declared = declared_from(&[filed_q3, filed_q4, ustva]);
+    let fr_q3: Cents = declared
+        .iter()
+        .filter(|x| x.country == c("FR") && x.quarter == q3)
+        .map(|x| x.vat_cents)
+        .sum();
+    assert_eq!(fr_q3, 1664 - 832);
+    assert_eq!(declared.len(), 2);
+}
+
+#[test]
+fn the_journal_document_verifies_the_whole_chain_and_shows_the_window() {
+    let all = october();
+    let doc = journal_doc(&all, Some(d("2026-10-02")), Some(d("2026-10-04")));
+    assert_eq!(doc.total, 6);
+    assert!(doc.verified);
+    let seqs: Vec<i64> = doc.entries.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, vec![2, 3, 4]);
+    let mut broken = all.clone();
+    broken[3].gross += 1;
+    let doc = journal_doc(&broken, None, None);
+    assert!(!doc.verified);
+    assert_eq!(doc.chain_error, Some(ChainError::BadHash { seq: 4 }));
+    assert!(doc.error.as_deref().is_some_and(|e| e.contains("entry 4")));
+}
+
+#[test]
+fn the_evidence_document_lists_what_needs_review_the_conflicts_and_blocked_sales() {
+    let mut drafts = vec![
+        draft("FR,DE,LT", 499, 1, "2026-10-05"),
+        draft("FR,FR,LT", 4990, 12, "2026-10-03"),
+        draft("GB,GB,GB", 4990, 12, "2026-10-06"),
+        draft("CH,CH,CH", 4990, 12, "2026-10-07"),
+        draft("DE,DE,DE", 499, 1, "2026-01-01"),
+    ];
+    drafts.sort_by_key(|e| e.day);
+    let entries = chain(drafts);
+    let doc = evidence_doc(&entries, d("2026-10-10"), 90, &settings(&[]));
+    assert_eq!(doc.from, "2026-07-12");
+    assert_eq!(doc.sales, 4, "the January sale is older than 90 days");
+    let review: Vec<&str> = doc.review.iter().map(|e| e.evidence.as_str()).collect();
+    assert_eq!(review, vec!["FR,DE,LT"]);
+    assert_eq!(doc.conflicts.len(), 2);
+    let blocked: Vec<&str> = doc.blocked.iter().map(|e| e.country.as_str()).collect();
+    assert_eq!(
+        blocked,
+        vec!["GB"],
+        "the UK is blocked at launch, Switzerland is sold"
+    );
+    assert_eq!(doc.rules.get("two_items"), Some(&3));
+    let selling = settings(&[("policy:GB", "sell")]);
+    let doc = evidence_doc(&entries, d("2026-10-10"), 90, &selling);
+    assert!(doc.blocked.is_empty());
+}
+
+#[test]
+fn the_rates_document_lists_the_sales_that_straddle_a_change_with_the_extra_vat() {
+    // an Estonian year paid on 2025-06-15 at 22 %: from 2025-07-01 it is 24 %
+    let ee = chain(vec![draft("EE,EE,EE", 4990, 12, "2025-06-15")]);
+    let doc = rates_doc(&ee, d("2025-06-20"), None);
+    assert_eq!(doc.table.len(), 27);
+    let ee_rate = doc.table.iter().find(|r| r.country == "EE");
+    assert_eq!(ee_rate.map(|r| r.rate_permille), Some(220));
+    assert_eq!(doc.straddling.len(), 1);
+    let s = &doc.straddling[0];
+    assert_eq!(
+        (s.change_day.as_str(), s.from_permille, s.to_permille),
+        ("2025-07-01", 220, 240)
+    );
+    assert_eq!(s.months, 12);
+    // 4990 at 24 % holds 966, at 22 % 900: 66 more, for the 349 of 365 days after the change
+    assert_eq!(s.extra_vat_cents, 63);
+    assert!(doc.changes_after.iter().any(|ch| ch.day == d("2025-07-01")));
+    assert_eq!(months_of("Azlin Storage 1TB, 12 months"), 12);
+    assert_eq!(months_of("Azlin Storage 1TB, 1 month"), 1);
+    assert_eq!(months_of("Azlin Storage 1TB"), 0);
+}
+
+#[test]
+fn the_tedb_check_is_ok_when_nothing_differs_and_a_finding_when_something_does() {
+    let today = d("2026-10-10");
+    let same: Vec<(Country, u32)> = rates::table_on(today);
+    let doc = rates_doc(&[], today, Some(Ok(same.clone())));
+    let check = doc.check.expect("a check");
+    assert!(check.ok && check.differences.is_empty());
+    let mut other = same;
+    other[0].1 = 210;
+    let doc = rates_doc(&[], today, Some(Ok(other)));
+    let check = doc.check.expect("a check");
+    assert!(!check.ok);
+    assert_eq!(check.differences.len(), 1);
+    let failed = rates_doc(&[], today, Some(Err("timeout".into())));
+    let check = failed.check.expect("a check");
+    assert!(!check.ok);
+    assert_eq!(check.error.as_deref(), Some("timeout"));
+}
+
+#[test]
+fn the_deadlines_carry_the_amount_to_pay_and_whether_they_were_filed() {
+    let cfg = FinanceConfig::default();
+    let s = settings(&[("oss_since", "2026-01-01")]);
+    let filed = FiledRow {
+        return_kind: "ustva".into(),
+        period: "2026-09".into(),
+        ..FiledRow::default()
+    };
+    let rows = deadline_rows(d("2026-10-10"), &cfg, &s, &october(), &[filed]);
+    let ustva_sep = rows.iter().find(|r| r.filing == "ustva" && r.period == "2026-09");
+    let ustva_sep = ustva_sep.expect("September's UStVA is due on 12 October");
+    assert_eq!(
+        (ustva_sep.due.as_str(), ustva_sep.moved),
+        ("2026-10-12", true)
+    );
+    assert_eq!(ustva_sep.days_left, 2);
+    assert!(ustva_sep.filed);
+    let ustva_oct = rows.iter().find(|r| r.filing == "ustva" && r.period == "2026-10");
+    let ustva_oct = ustva_oct.expect("October's UStVA");
+    assert_eq!(ustva_oct.amount_cents, Some(76));
+    assert!(!ustva_oct.filed);
+    let oss_q4 = rows.iter().find(|r| r.filing == "oss" && r.period == "2026-Q4");
+    let oss_q4 = oss_q4.expect("the OSS return of Q4");
+    assert_eq!(
+        oss_q4.amount_cents,
+        Some(money::vat_in_gross(4990 + 499, 200))
+    );
+    let without_oss = deadline_rows(d("2026-10-10"), &cfg, &settings(&[]), &[], &[]);
+    assert!(
+        !without_oss.iter().any(|r| r.filing == "oss"),
+        "not registered"
+    );
+}
+
+#[test]
+fn the_hetzner_servers_cost_their_products_price() {
+    let robot = vec![
+        json!({"server_number": 2345001, "server_name": "n1", "product": "SX65-2"}),
+        json!({"server_number": 2345002, "server_name": "n2", "product": "SX65-2"}),
+        json!({"server_number": 2345003, "server_name": "x", "product": "EX101"}),
+    ];
+    let products = vec![json!({"id": "SX65", "name": "SX65-2", "price": {"net": "104.00"}})];
+    let cloud = vec![json!({"id": 42, "name": "watch", "server_type": {"name": "cx22"}})];
+    let types: BTreeMap<String, Cents> = [("cx22".to_string(), 399)].into_iter().collect();
+    let lines = hetzner_lines(&robot, &products, &cloud, &types);
+    let cents: Vec<Cents> = lines.iter().map(|l| l.monthly_cents).collect();
+    assert_eq!(cents, vec![10_400, 10_400, 0, 399]);
+    let note = lines[2].note.clone().unwrap_or_default();
+    assert!(note.contains("EX101"), "{note}");
+    assert_eq!(lines[3].source, "hetzner-cloud");
+    let mut cfg = FinanceConfig::default();
+    cfg.costs.items[0].monthly_cents = 500;
+    let doc = costs_doc(&cfg, Ok(lines));
+    assert_eq!(doc.monthly_cents, 10_400 * 2 + 399 + 500);
+    assert_eq!(doc.compliance_yearly_cents, 200_000);
+    let offline = costs_doc(&cfg, Err("no Robot credentials".into()));
+    assert_eq!(offline.monthly_cents, 500);
+    assert_eq!(
+        offline.hetzner_error.as_deref(),
+        Some("no Robot credentials")
+    );
+}
+
+#[test]
+fn the_projection_takes_the_tier_mix_the_overrides_and_the_costs() {
+    let cfg = FinanceConfig::default();
+    let o = ProjectOverrides {
+        months: Some(12),
+        new_per_month: Some(100.0),
+        ..ProjectOverrides::default()
+    };
+    let doc = project_doc(&cfg, &o, 60_000, Some(195));
+    assert_eq!(doc.assumptions.months, 12);
+    assert!((doc.assumptions.new_per_month - 100.0).abs() < 1e-9);
+    assert_eq!(doc.assumptions.vat_permille, 195, "the journal's mix");
+    assert_eq!(doc.assumptions.tiers.len(), 6);
+    assert_eq!(doc.assumptions.route_monthly, Route::GocardlessSepa);
+    assert_eq!(doc.costs.fixed_monthly_cents, 60_000);
+    assert_eq!(doc.costs.compliance_yearly_cents, 200_000);
+    assert_eq!(doc.projection.rows.len(), 12);
+    assert_eq!(doc.projection.mor.len(), 4);
+    // a break-even per tier and period against every merchant of record
+    assert_eq!(doc.break_even.len(), 6 * 2 * 4);
+    const KEY: (&str, &str, &str) = ("1TB", "month", "paddle");
+    let key = |b: &BreakEven| (b.tier.clone(), b.period.clone(), b.mor.clone());
+    let paddle_1tb = doc
+        .break_even
+        .iter()
+        .find(|b| {
+            let (t, p, m) = key(b);
+            (t.as_str(), p.as_str(), m.as_str()) == KEY
+        })
+        .expect("1 TB monthly against Paddle");
+    // SEPA at GoCardless: 0.25 against Paddle's 0.75 on 4.99, EUR 2,000 a year
+    let want = money::div_round(200_000 * 499, 12 * 50) as Cents;
+    assert_eq!(paddle_1tb.monthly_cents, Some(want));
+    let vat_default = project_doc(&cfg, &ProjectOverrides::default(), 0, None);
+    assert_eq!(vat_default.assumptions.vat_permille, 200);
+}
+
+#[test]
+fn the_country_mixs_vat_comes_from_the_last_years_sales() {
+    let entries = october();
+    // DE 419 + 419 - 419 net at 19 %, FR 4158 + 416 at 20 %, CH 4990 at 0 %
+    let vat = journal_vat(&entries, d("2026-10-25")).expect("sales");
+    let net = 419 + 4158 + 4990 + 416;
+    let tax = 80 + 832 + 83;
+    assert_eq!(
+        vat,
+        money::div_round(1000 * tax as i128, net as i128) as u32
+    );
+    assert_eq!(journal_vat(&[], d("2026-10-25")), None);
+}
+
+#[test]
+fn the_settings_file_has_defaults_for_everything_and_reads_back() {
+    let cfg = FinanceConfig::default();
+    assert!(cfg.filing.ustva_monthly);
+    assert_eq!(cfg.datev.skr, "03");
+    assert_eq!(cfg.project.mix.len(), 6);
+    let text = toml::to_string_pretty(&cfg).expect("toml");
+    let back: FinanceConfig = toml::from_str(&text).expect("reads back");
+    assert_eq!(back, cfg);
+    let partial: FinanceConfig = toml::from_str("[filing]\nextension = true\n").expect("partial");
+    assert!(partial.filing.extension);
+    assert!(partial.filing.ustva_monthly, "the rest stays default");
+    assert_eq!(
+        oss_since(&settings(&[("oss_since", "2026-07-01")])),
+        Some(d("2026-07-01"))
+    );
+    let fs = filing_settings(&cfg, &settings(&[("oss_since", "2026-07-01")]));
+    assert!(fs.oss && fs.ustva_monthly && !fs.zm);
+}

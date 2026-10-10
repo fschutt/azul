@@ -13,13 +13,14 @@ path = "src/main.rs"
 
 [features]
 default = ["host"]
-host = ["dep:clap", "azlin-token", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age"]
+host = ["dep:clap", "azlin-token", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age"]
 dev = ["host", "azinit/dev", "dep:turmoil"]
 
 [dependencies]
 azlin-proto = { workspace = true }
 azinit = { workspace = true }
 azlin-token = { workspace = true, optional = true }
+azlin-tax = { workspace = true, optional = true }
 tokio = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }

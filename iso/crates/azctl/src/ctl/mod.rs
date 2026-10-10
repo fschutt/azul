@@ -19,6 +19,7 @@ pub mod config;
 pub mod connections;
 pub mod control;
 pub mod dev;
+pub mod finance;
 pub mod fleet;
 pub mod incident;
 pub mod inputs;
