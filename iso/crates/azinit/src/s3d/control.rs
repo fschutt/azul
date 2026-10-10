@@ -227,6 +227,8 @@ pub struct Control {
     /// What the node remembers of signed rows between polls ([`STICKY_FILE`]).
     sticky: RwLock<Sticky>,
     sticky_path: Option<PathBuf>,
+    /// The last poll found no `nodes` row for this node: replaced or drained out of the block (RC13).
+    removed: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -278,6 +280,37 @@ impl Control {
             logged: std::sync::Mutex::new(Default::default()),
             sticky: RwLock::new(sticky),
             sticky_path,
+            removed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Whether this node's `nodes` row is gone (RC13): it serves nothing, its peers no longer pin it.
+    pub fn removed(&self) -> bool {
+        self.removed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What a poll found of this node's own row; a change is an `azlin::membership` event.
+    pub fn note_registration(&self, found: bool) {
+        let was = self
+            .removed
+            .swap(!found, std::sync::atomic::Ordering::Relaxed);
+        if was == found {
+            return;
+        }
+        if found {
+            crate::event!(
+                log::Level::Warn,
+                "membership",
+                "node {}: its nodes row is back: serving again",
+                self.node_id
+            );
+        } else {
+            crate::event!(
+                log::Level::Error,
+                "membership",
+                "node {}: its nodes row is gone (replaced or drained out of the block): it serves nothing now and can be shut down",
+                self.node_id
+            );
         }
     }
 
@@ -634,9 +667,11 @@ impl Control {
         let me = c
             .query("select * from nodes where id = ?", args![self.node_id])
             .await?;
-        let me = me
-            .first()
-            .ok_or(ControlError::NotRegistered(self.node_id))?;
+        let Some(me) = me.first() else {
+            self.note_registration(false);
+            return Err(ControlError::NotRegistered(self.node_id));
+        };
+        self.note_registration(true);
         // AZLINSEC17 fix 5: a row no trusted generation signed never moves this node to another
         // block (it would load that block's rows and hand its own Raft group their membership)
         let block_id = self.own_block(&gens, row_node(me), rows::row_sig(me))?;

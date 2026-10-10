@@ -551,6 +551,12 @@ impl Node {
     /// What the background work needs (repair, the slot audit): the control plane, a leader, the
     /// log caught up, not draining.
     pub fn is_ready_to_work(&self) -> (bool, String) {
+        if self.control.removed() {
+            return (
+                false,
+                "not in the block any more: this node's nodes row is gone".into(),
+            );
+        }
         if !self.control.is_loaded() {
             return (false, "control plane not loaded".into());
         }
@@ -1475,8 +1481,7 @@ const H2_MAX_STREAMS: u32 = 64;
 pub(crate) fn serve_builder(
     head: Duration,
 ) -> hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor> {
-    let mut b =
-        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    let mut b = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
     b.http1()
         .timer(hyper_util::rt::TokioTimer::new())
         .header_read_timeout(head);

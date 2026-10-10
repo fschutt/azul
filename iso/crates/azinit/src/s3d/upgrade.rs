@@ -262,6 +262,10 @@ pub async fn run(node: Arc<Node>) {
     tokio::time::sleep(poll).await;
     loop {
         tokio::time::sleep(poll).await;
+        if node.control.removed() {
+            // out of the block (RC13): nothing to upgrade into
+            continue;
+        }
         let want = {
             let st = node.control.get();
             if st.config("rollout_halt") == Some("1") {
