@@ -33,10 +33,12 @@ fn input(evidence: &str, gross: Cents, day: &str) -> SaleInput {
 
 /// A sale with the OSS in effect since 2025-01-01.
 fn sale(evidence: &str, gross: Cents, day: &str) -> Entry {
-    book_sale(&input(evidence, gross, day), &oss())
+    book_sale(&input(evidence, gross, day), &registered())
 }
 
-fn oss() -> Context {
+/// A seller registered for the OSS since 2025 (named apart from `returns::oss`, which the glob
+/// import brings in: a local `oss` shadowed it).
+fn registered() -> Context {
     Context {
         oss_since: Some(d("2025-01-01")),
         totals: YearTotals::default(),
@@ -47,7 +49,7 @@ fn oss() -> Context {
 fn business(vat_id: &str, gross: Cents, day: &str) -> Entry {
     let mut s = input("FR,FR,FR", gross, day);
     s.business_vat_id = Some(vat_id.into());
-    book_sale(&s, &oss())
+    book_sale(&s, &registered())
 }
 
 /// The full reversal of `e` on `day`.
