@@ -3,8 +3,10 @@
 //! read-only and blocked objects. The verified `Principal` is handed to the operations through the
 //! request extensions.
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
+use azlin_proto::control::LinkBlock;
 use azlin_proto::creds::{self, Perms, Principal, LONG_LIVED_PREFIX, TEMP_PREFIX};
 use azlin_proto::errors::AzlinError;
 use s3s::access::{S3Access, S3AccessContext};
@@ -12,7 +14,7 @@ use s3s::auth::{S3Auth, SecretKey};
 use s3s::path::S3Path;
 use s3s::{S3Error, S3ErrorCode, S3Result};
 
-use super::errors;
+use super::{errors, limits};
 use crate::s3d::Node;
 use crate::util::now;
 
@@ -29,14 +31,90 @@ pub struct Caller {
     pub perms: Perms,
 }
 
+impl Caller {
+    /// The key prefix the credential is limited to (access links), `None` for the whole bucket.
+    pub fn prefix(&self) -> Option<&str> {
+        self.principal.as_ref().and_then(|p| p.prefix.as_deref())
+    }
+}
+
+/// Whether `key` is inside the granted prefix (`None`: the whole bucket).
+pub fn key_in_scope(granted: Option<&str>, key: &str) -> bool {
+    granted.map_or(true, |p| key.starts_with(p))
+}
+
+/// Whether a listing of `prefix` stays inside the granted prefix: it names the granted prefix or one
+/// under it (a shorter one would list the neighbours' names).
+pub fn prefix_in_scope(granted: Option<&str>, prefix: &str) -> bool {
+    granted.map_or(true, |p| prefix.starts_with(p))
+}
+
+/// Whether the upload made for `upload_key` may be used through `key`: an upload id names one key,
+/// another key finds no such upload (as on AWS).
+pub fn upload_for_key(upload_key: &str, key: &str) -> bool {
+    upload_key == key
+}
+
+/// Whether `key` of `bucket` was disabled after a report (a link block not lifted).
+pub fn link_blocked(blocks: &[LinkBlock], bucket: &str, key: &str) -> bool {
+    blocks.iter().any(|lb| {
+        lb.bucket == bucket && lb.object_key.as_deref() == Some(key) && lb.lifted_at.is_none()
+    })
+}
+
+/// Why a CopyObject source is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceRefusal {
+    /// Outside the credential's prefix.
+    OutsidePrefix,
+    /// Disabled after a report: a copy would serve it again under a new key.
+    LinkBlocked,
+}
+
+/// Why the copy source `key` of `bucket` is refused, if it is.
+pub fn copy_source_refusal(
+    granted: Option<&str>,
+    blocks: &[LinkBlock],
+    bucket: &str,
+    key: &str,
+) -> Option<SourceRefusal> {
+    if !key_in_scope(granted, key) {
+        return Some(SourceRefusal::OutsidePrefix);
+    }
+    if link_blocked(blocks, bucket, key) {
+        return Some(SourceRefusal::LinkBlocked);
+    }
+    None
+}
+
+/// A key of an unknown generation makes the node poll the control plane before judging it (§4.9),
+/// at most once per this many seconds: the key is not verified yet, anyone can send one.
+pub const UNKNOWN_GENERATION_POLL_SECS: i64 = 10;
+
+/// Whether a request may force a control poll now; `last` is when the last one was forced. One
+/// caller wins per `spacing` seconds (a clock that steps back wins nothing until it catches up).
+pub fn take_poll_turn(last: &AtomicI64, now: i64, spacing: i64) -> bool {
+    let prev = last.load(Ordering::Relaxed);
+    if now.saturating_sub(prev) < spacing {
+        return false;
+    }
+    last.compare_exchange(prev, now, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+}
+
 /// The secret of a key ID's epoch word. A word of a generation newer than every trusted one is a
-/// rotation this node has not polled yet: it polls once first (§4.9 "Generations").
+/// rotation this node has not polled yet: it polls once first (§4.9 "Generations"), one request per
+/// [`UNKNOWN_GENERATION_POLL_SECS`]; the others are judged by the cache meanwhile.
 async fn epoch_secret_for(node: &Node, word: u32) -> Option<[u8; 32]> {
+    static LAST_FORCED: AtomicI64 = AtomicI64::new(0);
     let st = node.control.get();
     if let Some(s) = st.epoch_secret(word, now()) {
         return Some(s.secret);
     }
     if !st.unknown_generation(word) {
+        return None;
+    }
+    if !take_poll_turn(&LAST_FORCED, now(), UNKNOWN_GENERATION_POLL_SECS) {
         return None;
     }
     node.control.refresh_now().await;
@@ -110,14 +188,23 @@ pub fn ban_refusal(
     None
 }
 
-/// Whether a request is SigV4 query auth (a presigned URL): its query names `X-Amz-Signature`.
+/// What a request that names a key or prefix outside its credential's prefix is told.
+pub const OUTSIDE_PREFIX: &str = "key outside the granted prefix";
+
+/// Whether a request is query auth (a presigned URL): its query names `X-Amz-Signature` (SigV4) or
+/// `Signature` (SigV2), in any case. The names are decoded as s3s decodes them ([`s3s::OrderedQs`]),
+/// so an encoded name (`X-Amz-%53ignature`) that s3s verifies as a presigned URL counts here too; a
+/// query s3s cannot parse counts as presigned (s3s refuses it anyway).
 pub fn is_presigned(query: Option<&str>) -> bool {
-    query.is_some_and(|q| {
-        q.split('&').any(|kv| {
-            kv.split('=')
-                .next()
-                .is_some_and(|k| k.eq_ignore_ascii_case("X-Amz-Signature"))
-        })
+    let Some(q) = query else {
+        return false;
+    };
+    let Ok(qs) = s3s::OrderedQs::parse(q) else {
+        return true;
+    };
+    let pairs: &[(String, String)] = qs.as_ref();
+    pairs.iter().any(|(k, _)| {
+        k.eq_ignore_ascii_case("X-Amz-Signature") || k.eq_ignore_ascii_case("Signature")
     })
 }
 
@@ -129,10 +216,13 @@ pub fn hooks_allowed(dev_build: bool, env_set: bool) -> bool {
 /// The bucket release artifacts are published to (§16.2, D27); anonymous reads are allowed on it.
 pub const RELEASES_BUCKET: &str = "azlin-releases";
 
-fn is_write(op: &str) -> bool {
+/// Whether an operation writes: what a read-only credential, a banned or unpaid drive, a moved bucket,
+/// a stale control cache and a draining node refuse.
+pub fn is_write(op: &str) -> bool {
     matches!(
         op,
         "PutObject"
+            | "PostObject"
             | "DeleteObject"
             | "DeleteObjects"
             | "CopyObject"
@@ -154,14 +244,9 @@ fn session_token(cx: &S3AccessContext<'_>) -> Option<String> {
     {
         return Some(v.to_string());
     }
-    // Presigned URLs carry it in the query.
-    cx.uri().query().and_then(|q| {
-        q.split('&').find_map(|kv| {
-            let (k, v) = kv.split_once('=')?;
-            (k == "X-Amz-Security-Token")
-                .then(|| azlin_proto::sigv4::uri_decode(v).unwrap_or_default())
-        })
-    })
+    // Presigned URLs carry it in the query, decoded as s3s decoded (and verified) it.
+    let qs = s3s::OrderedQs::parse(cx.uri().query()?).ok()?;
+    qs.get_unique("X-Amz-Security-Token").map(String::from)
 }
 
 #[async_trait::async_trait]
@@ -197,6 +282,7 @@ impl S3Access for Auth {
                 &rid,
             ));
         };
+        let access_key = creds.access_key.clone();
         if creds.access_key.starts_with(TEMP_PREFIX) {
             if let Ok((_, word, _)) = creds::parse_access_key_id(&creds.access_key) {
                 // a rotation this node has not polled yet: poll before judging (§4.9)
@@ -257,6 +343,16 @@ impl S3Access for Auth {
                 perms: Perms::parse(&row.perms).unwrap_or(Perms::Ro),
             }
         };
+        // at most MAX_REQUESTS_PER_KEY in flight on one key; the slot is freed with the request
+        let Some(slot) = limits::REQUESTS.try_enter(&access_key) else {
+            return Err(errors::azlin(
+                AzlinError::Unavailable,
+                "too many requests in flight on this key",
+                &alt,
+                &rid,
+            ));
+        };
+        cx.extensions_mut().insert(slot);
         let op = cx.s3_op().name().to_string();
         let (bucket, key) = match cx.s3_path() {
             S3Path::Root => (None, None),
@@ -346,18 +442,14 @@ impl S3Access for Auth {
                 }
             }
             if let Some(k) = &key {
-                if let Some(p) = caller.principal.as_ref().and_then(|p| p.prefix.as_deref()) {
-                    if !k.starts_with(p) {
-                        return Err(errors::plain(
-                            S3ErrorCode::AccessDenied,
-                            "key outside the granted prefix",
-                            &rid,
-                        ));
-                    }
+                if !key_in_scope(caller.prefix(), k) {
+                    return Err(errors::plain(
+                        S3ErrorCode::AccessDenied,
+                        OUTSIDE_PREFIX,
+                        &rid,
+                    ));
                 }
-                if st.snap.link_blocks.iter().any(|lb| {
-                    lb.bucket == *b && lb.object_key.as_deref() == Some(k) && lb.lifted_at.is_none()
-                }) {
+                if link_blocked(&st.snap.link_blocks, b, k) {
                     return Err(errors::azlin(
                         AzlinError::LinkBlocked,
                         "this object was disabled after a report",

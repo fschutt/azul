@@ -14,6 +14,11 @@ libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 serde_json = "1"
 azlin-proto = { path = "../crates/azlin-proto" }
+# the S3 front (s3_config, the stub store) and the store's pure parts
+azinit = { path = "../crates/azinit", features = ["fuzzing"] }
+s3s = "=0.17.0"
+http = "1.3"
+tokio = { version = "=1.53.2", features = ["rt"] }
 
 [[bin]]
 name = "sigv4"
@@ -60,6 +65,54 @@ doc = false
 [[bin]]
 name = "time_and_vouchers"
 path = "fuzz_targets/time_and_vouchers.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "s3_front"
+path = "fuzz_targets/s3_front.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "s3_dto_xml"
+path = "fuzz_targets/s3_dto_xml.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "s3_range"
+path = "fuzz_targets/s3_range.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "s3_rules"
+path = "fuzz_targets/s3_rules.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "rowsig"
+path = "fuzz_targets/rowsig.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "generations"
+path = "fuzz_targets/generations.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "claim"
+path = "fuzz_targets/claim.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "control_text"
+path = "fuzz_targets/control_text.rs"
 test = false
 doc = false
 

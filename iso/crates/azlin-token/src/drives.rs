@@ -15,6 +15,8 @@ use serde_json::{json, Value as J};
 use crate::{db_err, pool, recovery, tiers, token_hash, ApiResult, Request, Response, Service};
 
 pub const FAMILY_IDLE_SECS: i64 = 90 * 86_400;
+/// How many unrevoked token families (devices) a drive may have (RCONTROL17 RC18).
+pub const DEVICES_MAX: i64 = 64;
 pub const LOCKDOWN_PENDING_SECS: i64 = 48 * 3600;
 pub const LOCKDOWN_DELETE_PAUSE_SECS: i64 = 24 * 3600;
 const USED_HASHES_KEPT: usize = 20;
@@ -76,9 +78,19 @@ pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive
     let row = r
         .first()
         .ok_or_else(|| Response::error(404, "no_such_drive", "unknown drive"))?;
+    // the bucket is the drive's by name (`d_<x>` -> `d-<x>`, the only naming the token server
+    // uses): a row a Turso writer pointed at another drive's bucket opens nothing (RCONTROL17 RC5)
+    let bucket = row.str("bucket");
+    if azlin_proto::control::drive_bucket(id).as_deref() != Some(bucket.as_str()) {
+        crate::log_err(&format!(
+            "drive {id}: its row names bucket {bucket:?}, not its own; refused"
+        ));
+        let why = "the drive's record is inconsistent";
+        return Err(Response::error(500, "internal", why));
+    }
     Ok(Drive {
         id: row.str("id"),
-        bucket: row.str("bucket"),
+        bucket,
         // the bucket row's block (AZLINSEC17 F30): `bucket move` switches that one
         block_id: row
             .opt_i64("bucket_block_id")
@@ -292,19 +304,22 @@ async fn authenticate_as<H: HttpPost>(
     // pointed at another drive or member, gave its own token hash or took the revocation off
     let mac = row.opt_str("mac");
     let msg = rowsig::family_msg(&rowsig::row_family(&row));
-    if !rowsig::mac_ok(&svc.config().masters(), &msg, mac.as_deref()) {
+    // by a generation that is not retired (RCONTROL17 RC3)
+    if !rowsig::mac_ok(&svc.verifying_masters(now).await?, &msg, mac.as_deref()) {
         return Err(unverified("token", mac.is_none()));
     }
     let h = token_hash(token);
-    if row.str("current_hash") == h {
+    // constant time, as the claim ticket's (RCONTROL17 RC23)
+    let same = |a: &str| azlin_proto::ct_eq(a.as_bytes(), h.as_bytes());
+    if same(&row.str("current_hash")) {
         return Ok((family.to_string(), row.str("member")));
     }
     let used = row.str("used_hashes");
     // the token rotated from last (it is the newest of the used ones)
-    if previous_ok && used.rsplit(',').next() == Some(h.as_str()) {
+    if previous_ok && used.rsplit(',').next().is_some_and(same) {
         return Ok((family.to_string(), row.str("member")));
     }
-    if used.split(',').any(|u| u == h) {
+    if used.split(',').any(same) {
         // Reuse of a rotated token: it leaked. Revoke the whole family and cut the nodes off.
         let master = svc.current_master().await?;
         let this = args![family];
@@ -394,27 +409,81 @@ pub(crate) fn unverified(what: &str, missing: bool) -> Response {
     Response::error(401, "unauthorized", format!("unknown {what}"))
 }
 
-/// Whether `master_generations` has a row: before it (a database from before generations) no row
-/// is signed yet.
-async fn generations_exist<H: HttpPost>(svc: &Service<H>) -> Result<bool, Response> {
-    let sql = "select gen from master_generations limit 1";
-    match svc.db.query(sql, vec![]).await {
-        Ok(rows) => Ok(!rows.is_empty()),
-        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
-            Ok(false)
+/// The drive's block as a master's holder wrote it (RCONTROL17 RC1): once generations exist only a
+/// row one of the server's masters signed, so nothing is sealed to a box key a Turso writer chose.
+/// 503 `not_verified` otherwise (logged: a writer's change, or a block `azctl` has not signed).
+pub(crate) async fn verified_block<H: HttpPost>(
+    svc: &Service<H>,
+    block_id: i64,
+    now: i64,
+) -> Result<azlin_proto::control::Block, Response> {
+    let found = svc
+        .db
+        .query("select * from blocks where id = ?", args![block_id])
+        .await
+        .map_err(db_err)?;
+    let r = found
+        .first()
+        .ok_or_else(|| Response::error(500, "internal", "the drive's block is gone"))?;
+    let b = rows::row_block(r);
+    let signers = svc.signers(now).await?;
+    if let Some(masters) = signers.as_deref() {
+        if !rowsig::block_signed(masters, &b, &rows::row_sig(r)) {
+            crate::log_err(&format!(
+                "block {block_id}: its row carries no signature of a master this server holds"
+            ));
+            return Err(unverified("block", true));
         }
-        Err(e) => Err(db_err(e)),
     }
+    Ok(b)
 }
 
-/// A `nodes` row signed by one of `held` (AZLINSEC17 fix 5).
-fn node_row_signed(held: &[MasterKey], n: &Node, sig: &rowsig::RowSig) -> bool {
-    let Some(s) = sig.sig.as_deref() else {
-        return false;
+/// The failover domain (D36, §7.12) the refresh names: node config `failover_domain`, signed by a
+/// master this server holds once generations exist (a Turso writer cannot send clients to a domain
+/// of its own); empty, missing or not a domain: off.
+pub async fn failover_domain<H: HttpPost>(
+    svc: &Service<H>,
+    signers: Option<&[MasterKey]>,
+) -> Result<Option<String>, Response> {
+    let key = azlin_proto::control::FAILOVER_DOMAIN_KEY;
+    let rows = match svc
+        .db
+        .query(
+            "select value, version, sig from node_config where key = ?",
+            args![key],
+        )
+        .await
+    {
+        Ok(rows) => rows,
+        // a database before `schema apply` made the table: off
+        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such") => {
+            return Ok(None)
+        }
+        Err(e) => return Err(db_err(e)),
     };
-    let msg = rowsig::node_msg(n, sig.version);
-    let signed_by = |m: &MasterKey| keys::ed::verify_b64(&m.public_b64(), &msg, s).is_ok();
-    held.iter().any(signed_by)
+    let Some(r) = rows.first() else {
+        return Ok(None);
+    };
+    let value = r
+        .str("value")
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if value.is_empty() || !azlin_proto::control::valid_domain(&value) {
+        return Ok(None);
+    }
+    // once generations exist, only a row a generation that counts signed (RCONTROL17 RC3, RC22)
+    if let Some(masters) = signers {
+        let sig = rows::row_sig(r);
+        let msg = rowsig::config_msg(key, &r.str("value"), sig.version);
+        if !rowsig::signed_by_any(masters, &msg, sig.sig.as_deref()) {
+            crate::log_err(&format!(
+                "node_config {key} is not signed by a master this server holds: ignored"
+            ));
+            return Ok(None);
+        }
+    }
+    Ok(Some(value))
 }
 
 /// The node list for a drive, ordered by release (D53).
@@ -422,6 +491,7 @@ pub async fn node_list<H: HttpPost>(
     svc: &Service<H>,
     block_id: i64,
     canary: bool,
+    now: i64,
 ) -> Result<(Vec<J>, Vec<String>), Response> {
     let found = svc
         .db
@@ -433,12 +503,15 @@ pub async fn node_list<H: HttpPost>(
         .map_err(db_err)?;
     // clients go to these addresses: once generations exist, only rows a master this server holds
     // signed (AZLINSEC17 fix 5; a Turso writer cannot send clients elsewhere)
-    let held = svc.config().masters();
-    let enforcing = generations_exist(svc).await?;
+    let signers = svc.signers(now).await?;
     let mut nodes: Vec<Node> = Vec::new();
     for r in found.iter() {
         let n = rows::row_node(r);
-        if !enforcing || node_row_signed(&held, &n, &rows::row_sig(r)) {
+        let counts = match signers.as_deref() {
+            Some(masters) => rowsig::node_signed(masters, &n, &rows::row_sig(r)),
+            None => true,
+        };
+        if counts {
             nodes.push(n);
         }
     }
@@ -460,6 +533,12 @@ pub async fn node_list<H: HttpPost>(
         })
         .collect();
     let ordered = ControlSnapshot::ordered_nodes(&nodes, &statuses, canary);
+    let fdomain = failover_domain(svc, signers.as_deref()).await?;
+    let failover_of = |n: &Node| {
+        fdomain
+            .as_deref()
+            .and_then(|d| azlin_proto::control::failover_url(&n.public_url, &n.name, d))
+    };
     let list: Vec<J> = ordered
         .iter()
         .map(|n| {
@@ -473,21 +552,40 @@ pub async fn node_list<H: HttpPost>(
                 .next()
                 .unwrap_or("")
                 .to_string();
-            json!({
+            let ready = st.map(|s| s.ready).unwrap_or(false);
+            // S3 over iroh: a ready node's public IPv4 and the fleet's fixed iroh UDP port, so a
+            // client dials it directly (no relay, no address lookup)
+            let iroh_addrs: Vec<String> = n
+                .ipv4
+                .as_deref()
+                .filter(|ip| ready && ip.parse::<std::net::Ipv4Addr>().is_ok())
+                .map(|ip| format!("{ip}:{}", azlin_proto::node_toml::DEFAULT_IROH_PORT))
+                .into_iter()
+                .collect();
+            let mut entry = json!({
                 "name": n.name,
                 "url": n.public_url,
                 "host": host,
                 "ipv4": n.ipv4,
                 "ipv6": n.ipv6,
                 "release": st.and_then(|s| s.release.clone()),
-                "ready": st.map(|s| s.ready).unwrap_or(false),
+                "ready": ready,
                 // S3 over iroh: a node's iroh endpoint id is its Ed25519 identity, stored base64 as
                 // sign_pubkey, written the way iroh writes ids (hex)
                 "iroh_id": azlin_proto::b64_decode(&n.sign_pubkey).map(|k| azlin_proto::hex(&k)),
-            })
+                "iroh_addrs": iroh_addrs,
+            });
+            // D36: the node's name on the failover domain, when it is on
+            if let Some(u) = failover_of(*n) {
+                entry["failover_url"] = json!(u);
+            }
+            entry
         })
         .collect();
-    let urls: Vec<String> = ordered.iter().map(|n| n.public_url.clone()).collect();
+    // the primary names first, then the failover domain's (D36): a client that cannot resolve
+    // the first ones tries the others
+    let mut urls: Vec<String> = ordered.iter().map(|n| n.public_url.clone()).collect();
+    urls.extend(ordered.iter().filter_map(|n| failover_of(*n)));
     let _ = semver_key("0");
     Ok((list, urls))
 }
@@ -534,18 +632,10 @@ pub async fn signup_response<H: HttpPost>(
     now: i64,
 ) -> Result<J, Response> {
     let cfg = svc.config();
-    let blocks = svc
-        .db
-        .query(
-            "select endpoint, box_pubkey from blocks where id = ?",
-            args![drive.block_id],
-        )
-        .await
-        .map_err(db_err)?;
-    let b = blocks
-        .first()
-        .ok_or_else(|| Response::error(500, "internal", "the drive's block is gone"))?;
-    let endpoint = b.str("endpoint");
+    // the endpoint clients go to and the box key long-lived secrets are sealed to: a block row a
+    // master signed (RCONTROL17 RC1, RC5)
+    let block = verified_block(svc, drive.block_id, now).await?;
+    let endpoint = block.endpoint.clone();
     let canary = svc
         .db
         .query(
@@ -558,7 +648,7 @@ pub async fn signup_response<H: HttpPost>(
         .first()
         .map(|r| (r.bool("canary"), r.bool("read_only")))
         .unwrap_or((false, false));
-    let (nodes, failover) = node_list(svc, drive.block_id, is_canary).await?;
+    let (nodes, failover) = node_list(svc, drive.block_id, is_canary, now).await?;
     let master = svc.current_master().await?;
     let (auth, credentials) = if cfg.long_lived {
         // Today's AzDrive (before C5): a long-lived key, shown once (§10.1).
@@ -568,7 +658,7 @@ pub async fn signup_response<H: HttpPost>(
             azlin_proto::b32(&azlin_proto::random_vec(10)).to_ascii_uppercase()
         );
         let secret = azlin_proto::b64url(&azlin_proto::random_vec(30));
-        let sealed = keys::seal_to_b64(&b.str("box_pubkey"), secret.as_bytes())
+        let sealed = keys::seal_to_b64(&block.box_pubkey, secret.as_bytes())
             .map_err(|e| Response::error(500, "internal", e.to_string()))?;
         let expires_at = now + 366 * 86_400;
         // signed by the current generation: nodes accept no unsigned key (§4.9)
@@ -719,6 +809,9 @@ pub async fn refresh<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let mut drive = load_drive(svc, id).await?;
+    // the caller first: a request without a token of this drive hands nothing over (RCONTROL17
+    // RC16)
+    let (mut family, mut member) = authenticate(svc, id, req, now).await?;
     // a recovery-key lockdown whose 48 h are over hands the drive over first, as the tick would:
     // the pending device gets the drive as soon as it is due. Its credentials are then issued a
     // second after the hand-over's revocation row, which would cut them off otherwise.
@@ -726,14 +819,18 @@ pub async fn refresh<H: HttpPost>(
     if drive.lockdown_pending_until.is_some_and(|u| u <= now) {
         finish_lockdown(svc, &drive.id, &drive.bucket, &drive.status, now).await?;
         drive = load_drive(svc, id).await?;
+        // the hand-over revoked the other families and made the pending one the owner's
+        (family, member) = authenticate(svc, id, req, now).await?;
         issued_at = now + 1;
     }
-    let (family, member) = authenticate(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
     // a banned drive's grace over: no credentials at all (CONTRACT ban v1)
     if let Some(b) = drive.ban.as_ref().filter(|b| b.locked(now)) {
         return Err(crate::ban::drive_banned(b));
     }
+    // the block the answer names, checked before the token is spent (RCONTROL17 RC5): a refusal
+    // after the rotation would cost the device its token
+    verified_block(svc, drive.block_id, now).await?;
     let token = rotate(svc, &family, now).await?;
     let mut d = drive.clone();
     // a pool drive's first refresh is its first use (pool.rs): from now on it counts as active
@@ -836,6 +933,13 @@ pub async fn add_member<H: HttpPost>(
         member_name_ok(n)?;
     }
     let name = given.unwrap_or_else(|| azlin_proto::random_id("m_"));
+    // bounded (RCONTROL17 RC18): a device is removed before one past the limit is added
+    let sql = "select count(*) as n from drive_tokens where drive = ? and revoked_at is null";
+    let devices = svc.db.query(sql, args![id]).await.map_err(db_err)?;
+    if devices.first().map(|r| r.i64("n")).unwrap_or(0) >= DEVICES_MAX {
+        let why = format!("a drive takes at most {DEVICES_MAX} devices: remove one first");
+        return Err(Response::error(409, "too_many_devices", why));
+    }
     let token = new_family(svc, id, &name, now).await?;
     Ok(Response::json(
         201,
@@ -887,7 +991,7 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
     // only a ticket a token master MAC'd for this drive (AZLINSEC17 F25)
     let mac = row.opt_str("mac");
     let msg = rowsig::claim_msg(id, &hash);
-    if !rowsig::mac_ok(&svc.config().masters(), &msg, mac.as_deref()) {
+    if !rowsig::mac_ok(&svc.verifying_masters(now).await?, &msg, mac.as_deref()) {
         return Err(unverified("claim ticket", mac.is_none()));
     }
     crate::ban::not_banned(&drive)?;
@@ -940,24 +1044,19 @@ pub async fn create_key<H: HttpPost>(
     not_pending(&drive, &member)?;
     crate::ban::not_banned(&drive)?;
     let body = req.json();
-    let perms = body.get("perms").and_then(|p| p.as_str()).unwrap_or("rw");
+    // what a node reads (`rw` | `ro`, RCONTROL17 RC15); `r` and `w` as the apps write them
+    let perms = match body.get("perms").and_then(|p| p.as_str()).unwrap_or("rw") {
+        "rw" | "w" => "rw",
+        "ro" | "r" => "ro",
+        _ => return Err(Response::error(400, "bad_request", "perms: rw or ro")),
+    };
     let days = body
         .get("expires_days")
         .and_then(|d| d.as_i64())
         .unwrap_or(365)
         .clamp(1, 366);
-    let blocks = svc
-        .db
-        .query(
-            "select box_pubkey from blocks where id = ?",
-            args![drive.block_id],
-        )
-        .await
-        .map_err(db_err)?;
-    let pk = blocks
-        .first()
-        .map(|r| r.str("box_pubkey"))
-        .ok_or_else(|| Response::error(500, "internal", "block gone"))?;
+    // sealed only to a block row a master signed (RCONTROL17 RC1)
+    let pk = verified_block(svc, drive.block_id, now).await?.box_pubkey;
     let akid = format!(
         "{}{}",
         creds::LONG_LIVED_PREFIX,
@@ -1027,7 +1126,7 @@ pub async fn lockdown<H: HttpPost>(
     let member = if by_recovery {
         // signed by any of the drive's recovery keys, one a token master MAC'd for it (D51,
         // AZLINSEC17 F25); the log names the key
-        let signer = recovery::lockdown_signer(svc, &drive, &body).await?;
+        let signer = recovery::lockdown_signer(svc, &drive, &body, now).await?;
         let nonce = body.get("nonce").and_then(|n| n.as_str()).unwrap_or("");
         recovery_nonce_once(svc, id, nonce).await?;
         format!("recovery:{}", signer.id)
@@ -1035,6 +1134,8 @@ pub async fn lockdown<H: HttpPost>(
         // the pending device's token locks nothing down: that would hand it the drive at once
         let (_, member) = authenticate(svc, id, req, now).await?;
         not_pending(&drive, &member)?;
+        // the answer names the block: checked before anything is written (RCONTROL17 RC5)
+        verified_block(svc, drive.block_id, now).await?;
         member
     };
     let new_member = if by_recovery {
@@ -1166,7 +1267,7 @@ pub async fn lockdown_cancel<H: HttpPost>(
     // calls a recovery-key lockdown off (`lockdown-cancel:<drive>:<nonce>`), never a device's
     // token: a stolen device would keep the drive.
     let what = format!("lockdown-cancel:{id}");
-    let signer = recovery::signed_by(svc, &drive, &req.json(), &what).await?;
+    let signer = recovery::signed_by(svc, &drive, &req.json(), &what, now).await?;
     let member = format!("recovery:{}", signer.id);
     if drive.lockdown_pending_until.is_none() {
         return Err(Response::error(
@@ -1225,7 +1326,7 @@ async fn finish_lockdown<H: HttpPost>(
     now: i64,
 ) -> Result<(), Response> {
     let master = svc.current_master().await?;
-    let held = svc.config().masters();
+    let held = svc.verifying_masters(now).await?;
     let others = "drive = ? and member != 'recovery-pending'";
     let revoke = rowsig::family_revoke(others, args![id], now, "lockdown");
     let mut stmts = vec![revoke];
@@ -1264,6 +1365,11 @@ async fn finish_lockdown<H: HttpPost>(
     Ok(())
 }
 
+/// The longest restore prefix (an S3 key is at most 1024 bytes).
+pub const RESTORE_PREFIX_MAX: usize = 1024;
+/// How many restores of one drive may be queued or running at once (RCONTROL17 RC17).
+pub const RESTORES_AT_ONCE: i64 = 3;
+
 /// `POST /v1/drives/{id}/restore {prefix|key, as_of}` (D38): queued for the block's leader, which applies
 /// it through Raft; `GET .../restore/{req}` polls the result.
 pub async fn restore<H: HttpPost>(
@@ -1289,8 +1395,28 @@ pub async fn restore<H: HttpPost>(
             .ok_or_else(|| Response::error(400, "bad_request", "as_of must be RFC 3339"))?,
         _ => return Err(Response::error(400, "bad_request", "as_of required")),
     };
+    // bounded (RCONTROL17 RC17): a key's length, a moment that has been, a few at a time
+    if prefix.len() > RESTORE_PREFIX_MAX {
+        let why = format!("prefix: at most {RESTORE_PREFIX_MAX} bytes");
+        return Err(Response::error(400, "bad_request", why));
+    }
+    // five minutes for the client's clock (the conformance suite restores "as of now")
+    if as_of > now + 300 {
+        let why = "as_of is in the future: a restore goes back to a moment that has been";
+        return Err(Response::error(400, "bad_request", why));
+    }
+    let busy = "select count(*) as n from restore_requests where bucket = ? and status in ('queued', 'running')";
+    let queued = match svc.db.query(busy, args![drive.bucket.clone()]).await {
+        Ok(r) => r.first().map(|r| r.i64("n")).unwrap_or(0),
+        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => 0,
+        Err(e) => return Err(db_err(e)),
+    };
+    if queued >= RESTORES_AT_ONCE {
+        let why = format!("{RESTORES_AT_ONCE} restores of this drive are queued or running; try again when one is done");
+        return Err(Response::error(429, "too_many_restores", why));
+    }
     svc.db
-        .execute("create table if not exists restore_requests(id text primary key, bucket text not null, prefix text not null, as_of integer not null, requested_at integer not null, status text not null default 'queued', done_at integer, objects integer, error text, sig text)", vec![])
+        .execute(&crate::schema_table("restore_requests"), vec![])
         .await
         .map_err(db_err)?;
     let rid = azlin_proto::random_id("r_");
@@ -1372,27 +1498,48 @@ pub async fn diagnostics<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let body = req.json();
-    let s = |k: &str| {
+    let field = |k: &str| {
         body.get(k)
             .and_then(|v| v.as_str())
             .unwrap_or("")
-            .chars()
-            .take(64)
-            .collect::<String>()
+            .to_string()
     };
-    let (code, ver, os, block) = (s("code"), s("app_version"), s("os"), s("block"));
-    if code.is_empty() {
-        return Err(Response::error(400, "bad_request", "code required"));
+    let (code, ver, os, block) = (
+        field("code"),
+        field("app_version"),
+        field("os"),
+        field("block"),
+    );
+    // anonymous by design (PLAN.md 13.9), so bounded: codes and versions only, and at most
+    // DIAGNOSTICS_ROWS_A_DAY rows a day (RCONTROL17 RC9)
+    let word = |s: &str, max: usize, extra: &str| {
+        s.len() <= max
+            && s.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(c))
+    };
+    let ok = !code.is_empty()
+        && word(&code, 40, "_")
+        && word(&ver.to_ascii_lowercase(), 32, "._+-")
+        && word(&os.to_ascii_lowercase(), 32, "._-")
+        && word(&block, 32, "-");
+    if !ok {
+        let why = "code: [a-z0-9_] up to 40; app_version, os: up to 32 of [A-Za-z0-9._-]; block: a block name";
+        return Err(Response::error(400, "bad_request", why));
     }
+    let day = azlin_proto::time::ymd(now);
     svc.db
         .execute(
-            "insert into client_error_rollups(day, code, app_version, os, block, count) values(?,?,?,?,?,1) on conflict(day, code, app_version, os, block) do update set count = count + 1",
-            args![azlin_proto::time::ymd(now), code, ver, os, block],
+            "insert into client_error_rollups(day, code, app_version, os, block, count) select ?, ?, ?, ?, ?, 1 where (select count(*) from client_error_rollups where day = ?) < ? on conflict(day, code, app_version, os, block) do update set count = count + 1",
+            args![day.clone(), code, ver, os, block, day, DIAGNOSTICS_ROWS_A_DAY],
         )
         .await
         .map_err(db_err)?;
     Ok(Response::json(204, J::Null))
 }
+
+/// How many different `(code, version, OS, block)` rows the diagnostics count a day; past it a
+/// day counts nothing new (RCONTROL17 RC9).
+pub const DIAGNOSTICS_ROWS_A_DAY: i64 = 1000;
 
 pub fn _value(v: Value) -> Value {
     v
@@ -1478,6 +1625,196 @@ mod tests {
         let r = ready(svc.handle(with_token("GET", "/v1/drives/d_x", older), t));
         assert_eq!(r.status, 401, "{}", String::from_utf8_lossy(&r.body));
         assert!(revoked(&seen), "an older token revokes the family");
+    }
+
+    fn node_of(id: i64, ipv4: &str) -> Node {
+        Node {
+            id,
+            block_id: 1,
+            slot: (id - 1) as u32,
+            name: format!("n{id}"),
+            sign_pubkey: azlin_proto::b64(&[id as u8; 32]),
+            box_pubkey: String::new(),
+            cluster_addr: format!("10.0.0.{id}:7000"),
+            public_url: format!("https://n{id}.s3.example"),
+            desired_release: None,
+            created_at: 0,
+            ipv4: Some(ipv4.to_string()),
+            ipv6: None,
+            site: None,
+            target: None,
+        }
+    }
+
+    /// A `nodes` row, signed by the test master when `signed`.
+    fn node_row(n: &Node, signed: bool) -> Row {
+        let master = MasterKey::new(0, [7; 32]);
+        let sig = signed.then(|| master.sign_row(&rowsig::node_msg(n, 1)));
+        vec![
+            ("id", json!(n.id)),
+            ("block_id", json!(n.block_id)),
+            ("slot", json!(n.slot)),
+            ("name", json!(n.name)),
+            ("sign_pubkey", json!(n.sign_pubkey)),
+            ("box_pubkey", json!(n.box_pubkey)),
+            ("cluster_addr", json!(n.cluster_addr)),
+            ("public_url", json!(n.public_url)),
+            ("desired_release", json!(null)),
+            ("created_at", json!(n.created_at)),
+            ("ipv4", json!(n.ipv4)),
+            ("ipv6", json!(null)),
+            ("site", json!(null)),
+            ("target", json!(null)),
+            ("version", json!(1)),
+            ("sig", json!(sig)),
+        ]
+    }
+
+    fn status_row(id: i64, ready: bool) -> Row {
+        vec![
+            ("node_id", json!(id)),
+            ("release", json!("v1")),
+            ("ready", json!(ready as i64)),
+            ("reported_at", json!(1_791_255_600)),
+        ]
+    }
+
+    /// The `node_config` row of the failover domain, signed when `signed`.
+    fn failover_row(domain: &str, signed: bool) -> Row {
+        let master = MasterKey::new(0, [7; 32]);
+        let sig = signed.then(|| {
+            master.sign_row(&rowsig::config_msg(
+                azlin_proto::control::FAILOVER_DOMAIN_KEY,
+                domain,
+                5,
+            ))
+        });
+        vec![
+            ("value", json!(domain)),
+            ("version", json!(5)),
+            ("sig", json!(sig)),
+        ]
+    }
+
+    fn list(answers: Vec<(&'static str, Vec<Row>)>) -> (Vec<J>, Vec<String>) {
+        let (svc, _) = scripted(answers);
+        match ready(node_list(&svc, 1, false, 1_791_255_600)) {
+            Ok(l) => l,
+            Err(e) => panic!("node list: {}", e.status),
+        }
+    }
+
+    #[test]
+    fn with_the_failover_domain_on_every_node_has_its_url_there_and_the_failover_list_ends_with_them(
+    ) {
+        let (n1, n2) = (node_of(1, "203.0.113.10"), node_of(2, "203.0.113.11"));
+        let nodes = vec![node_row(&n1, false), node_row(&n2, false)];
+        let statuses = vec![status_row(1, true), status_row(2, true)];
+        let (list_on, failover) = list(vec![
+            ("from nodes where block_id", nodes.clone()),
+            ("from node_status", statuses.clone()),
+            (
+                "from node_config where key",
+                vec![failover_row("azlin-dns-failover.com", false)],
+            ),
+        ]);
+        assert_eq!(
+            list_on[0]["failover_url"], "https://n1.azlin-dns-failover.com",
+            "{list_on:?}"
+        );
+        assert_eq!(
+            list_on[1]["failover_url"],
+            "https://n2.azlin-dns-failover.com"
+        );
+        assert_eq!(
+            failover,
+            vec![
+                "https://n1.s3.example".to_string(),
+                "https://n2.s3.example".to_string(),
+                "https://n1.azlin-dns-failover.com".to_string(),
+                "https://n2.azlin-dns-failover.com".to_string(),
+            ],
+            "the primary names first, the failover domain's after them"
+        );
+        // off (no row, or an empty value): no failover_url, the list as before
+        for config in [vec![], vec![failover_row("", false)]] {
+            let (list_off, failover) = list(vec![
+                ("from nodes where block_id", nodes.clone()),
+                ("from node_status", statuses.clone()),
+                ("from node_config where key", config),
+            ]);
+            assert!(list_off[0].get("failover_url").is_none(), "{list_off:?}");
+            assert_eq!(failover.len(), 2, "{failover:?}");
+        }
+    }
+
+    #[test]
+    fn every_ready_node_names_its_iroh_address_next_to_its_iroh_id() {
+        let (n1, n2) = (node_of(1, "203.0.113.10"), node_of(2, "203.0.113.11"));
+        let mut n3 = node_of(3, "203.0.113.12");
+        n3.ipv4 = None;
+        let (list, _) = list(vec![
+            (
+                "from nodes where block_id",
+                vec![
+                    node_row(&n1, false),
+                    node_row(&n2, false),
+                    node_row(&n3, false),
+                ],
+            ),
+            (
+                "from node_status",
+                vec![
+                    status_row(1, true),
+                    status_row(2, false),
+                    status_row(3, true),
+                ],
+            ),
+        ]);
+        let by_name = |name: &str| {
+            list.iter()
+                .find(|n| n["name"] == name)
+                .cloned()
+                .unwrap_or_else(|| panic!("{name} in {list:?}"))
+        };
+        assert_eq!(
+            by_name("n1")["iroh_addrs"],
+            json!(["203.0.113.10:7001"]),
+            "the node's public IPv4 and the fleet's iroh port"
+        );
+        assert!(by_name("n1")["iroh_id"].is_string());
+        assert_eq!(by_name("n2")["iroh_addrs"], json!([]), "not ready: none");
+        assert_eq!(by_name("n3")["iroh_addrs"], json!([]), "no IPv4: none");
+    }
+
+    #[test]
+    fn a_failover_domain_no_master_signed_sends_no_client_anywhere_once_generations_exist() {
+        let (n1, n2) = (node_of(1, "203.0.113.10"), node_of(2, "203.0.113.11"));
+        let gens: Row = vec![("gen", json!(0))];
+        let base = |config: Row| {
+            vec![
+                ("from master_generations", vec![gens.clone()]),
+                (
+                    "from nodes where block_id",
+                    vec![node_row(&n1, true), node_row(&n2, true)],
+                ),
+                (
+                    "from node_status",
+                    vec![status_row(1, true), status_row(2, true)],
+                ),
+                ("from node_config where key", vec![config]),
+            ]
+        };
+        let (planted, failover) = list(base(failover_row("evil.example", false)));
+        assert_eq!(planted.len(), 2, "the signed nodes are listed");
+        assert!(planted[0].get("failover_url").is_none(), "{planted:?}");
+        assert_eq!(failover.len(), 2);
+        let (signed, failover) = list(base(failover_row("azlin-dns-failover.com", true)));
+        assert_eq!(
+            signed[0]["failover_url"],
+            "https://n1.azlin-dns-failover.com"
+        );
+        assert_eq!(failover.len(), 4);
     }
 
     #[test]

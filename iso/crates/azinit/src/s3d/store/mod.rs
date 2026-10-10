@@ -1,5 +1,17 @@
 //! The volume store (§4.5, §11.2): append-only volumes on every data disk, one writer thread per disk,
 //! reads by locator on a bounded blocking pool, BLAKE3 checked on every read.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 pub mod faults;
 pub mod volume;
@@ -119,14 +131,14 @@ impl Store {
 
     /// The disks in label order (a snapshot: `add_disk` / `remove_disk` change the list at runtime).
     pub fn disks(&self) -> Vec<Arc<Disk>> {
-        self.disks.read().expect("lock").clone()
+        self.disks.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// Opens a directory that appeared after start (a hot-added disk, §7.14).
     pub fn add_disk(&self, dir: &Path) -> io::Result<String> {
         let disk = Disk::open(dir, self.max_volume_bytes, self.faults.clone())?;
         let label = disk.label.clone();
-        let mut disks = self.disks.write().expect("lock");
+        let mut disks = self.disks.write().unwrap_or_else(|p| p.into_inner());
         if disks.iter().any(|d| d.label == label) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -180,7 +192,7 @@ impl Store {
 
     /// Forgets a disk (after its evacuation): no reads or writes go there any more.
     pub fn remove_disk(&self, label: &str) -> bool {
-        let mut disks = self.disks.write().expect("lock");
+        let mut disks = self.disks.write().unwrap_or_else(|p| p.into_inner());
         let before = disks.len();
         disks.retain(|d| d.label != label);
         disks.len() != before
@@ -194,8 +206,11 @@ impl Store {
         let marker = d.dir.join(EVACUATING_MARKER);
         if on {
             std::fs::write(&marker, b"")?;
-        } else {
-            let _ = std::fs::remove_file(&marker);
+        } else if let Err(e) = std::fs::remove_file(&marker) {
+            // a marker left behind makes the disk evacuate again after a restart
+            if e.kind() != io::ErrorKind::NotFound {
+                log::warn!(target: "azlin::disk", "{label}: {EVACUATING_MARKER} stays: {e}");
+            }
         }
         Ok(())
     }
@@ -203,7 +218,7 @@ impl Store {
     pub fn disk(&self, label: &str) -> Option<Arc<Disk>> {
         self.disks
             .read()
-            .expect("lock")
+            .unwrap_or_else(|p| p.into_inner())
             .iter()
             .find(|d| d.label == label)
             .cloned()
@@ -211,14 +226,14 @@ impl Store {
 
     /// Round-robin over disks that are neither failed nor evacuating.
     fn pick_disk(&self) -> Result<Arc<Disk>, StoreError> {
-        let disks = self.disks.read().expect("lock");
+        let disks = self.disks.read().unwrap_or_else(|p| p.into_inner());
         let n = disks.len();
         if n == 0 {
             return Err(StoreError::NoDisk);
         }
         let start = self.next_disk.fetch_add(1, Ordering::Relaxed);
         (0..n)
-            .map(|i| &disks[(start + i) % n])
+            .filter_map(|i| disks.get(start.wrapping_add(i) % n))
             .find(|d| d.writable())
             .cloned()
             .ok_or(StoreError::NoDisk)
@@ -253,7 +268,7 @@ impl Store {
         cold: bool,
     ) -> Result<Locator, StoreError> {
         let mut last = None;
-        let n = self.disks.read().expect("lock").len();
+        let n = self.disks.read().unwrap_or_else(|p| p.into_inner()).len();
         for _ in 0..n {
             let disk = self.pick_disk()?;
             match disk.writer.write(chunk_id, data.clone(), cold).await {
@@ -300,8 +315,10 @@ impl Store {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
             }
             let mut data = volume::read_needle(&path, loc.offset, loc.len, &loc.blake3)?;
-            if faults.take_bitflip(&label) && !data.is_empty() {
-                data[0] ^= 0x01;
+            if faults.take_bitflip(&label) {
+                if let Some(b) = data.first_mut() {
+                    *b ^= 0x01;
+                }
             }
             Ok::<Vec<u8>, io::Error>(data)
         })
@@ -338,21 +355,26 @@ impl Store {
     /// Records bytes that became garbage (overwritten, deleted, or never committed) on a volume.
     pub fn add_garbage(&self, loc: &Locator) {
         if let Some(d) = self.disk(&loc.disk) {
-            let mut g = d.garbage.lock().expect("lock");
-            *g.entry(loc.volume).or_insert(0) += volume::needle_size(loc.len);
+            let mut g = d.garbage.lock().unwrap_or_else(|p| p.into_inner());
+            let n = g.entry(loc.volume).or_insert(0);
+            *n = n.saturating_add(volume::needle_size(loc.len));
             let snapshot = g.clone();
             drop(g);
-            let _ = std::fs::write(
-                d.dir.join("garbage.json"),
-                serde_json::to_vec(&snapshot).expect("json"),
-            );
+            // the counts are kept in memory too; a failed write loses them only across a restart
+            // (compaction then recounts the volume)
+            let written = serde_json::to_vec(&snapshot)
+                .map_err(io::Error::other)
+                .and_then(|b| std::fs::write(d.dir.join("garbage.json"), b));
+            if let Err(e) = written {
+                log::warn!(target: "azlin::disk", "{}: garbage.json: {e}", d.label);
+            }
         }
     }
 
     pub fn garbage_bytes(&self) -> u64 {
         self.disks()
             .iter()
-            .map(|d| d.garbage.lock().expect("lock").values().sum::<u64>())
+            .map(|d| d.garbage.lock().unwrap_or_else(|p| p.into_inner()).values().sum::<u64>())
             .sum()
     }
 

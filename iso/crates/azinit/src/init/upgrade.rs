@@ -98,6 +98,9 @@ impl Drop for EspHold<'_> {
     }
 }
 
+/// s3d's /health status line, for the liveness probe (DNSNODE17): one client, in health.rs.
+pub(crate) use super::health::http_status;
+
 /// The ESP of this node (`/boot/esp`): hold it to write it.
 pub static ESP: EspRw = EspRw::new(remount);
 
@@ -227,6 +230,114 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
 const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
 #[cfg(not(target_arch = "aarch64"))]
 const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
+
+/// What a crash-looping release does (DNSNODE17, AZINITREVIEW gap 9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rollback {
+    /// Nothing to roll back to, or a rollback already happened lately: stay, and say why.
+    Stay(String),
+    /// The release came by kexec and is not promoted: the cold-boot default is still the old
+    /// slot, a reboot is the rollback.
+    Reboot,
+    /// The release was promoted: make `slot` the default again, then reboot.
+    SwitchTo(String),
+}
+
+/// A rollback is not repeated within this long (no ping-pong between two bad slots).
+pub const ROLLBACK_QUIET_SECS: u64 = 86_400;
+
+/// The rollback for a crash-looping s3d on slot `cur`: `pending` is the slot the ESP's `pending`
+/// file names (a kexec'd release before its promotion), `other_bootable` whether the other slot
+/// holds a kernel, `last_rollback_age` the seconds since the last rollback (none: never).
+pub fn rollback_decision(
+    pending: Option<&str>,
+    cur: &str,
+    other_bootable: bool,
+    last_rollback_age: Option<u64>,
+) -> Rollback {
+    if let Some(age) = last_rollback_age.filter(|a| *a < ROLLBACK_QUIET_SECS) {
+        return Rollback::Stay(format!(
+            "rolled back {age} s ago already: staying on slot {cur} (no ping-pong between two bad \
+             slots)"
+        ));
+    }
+    if pending == Some(cur) {
+        return Rollback::Reboot;
+    }
+    let other = other_slot(cur);
+    if !other_bootable {
+        return Rollback::Stay(format!(
+            "slot {other} holds no kernel: nothing to roll back to"
+        ));
+    }
+    Rollback::SwitchTo(other.to_string())
+}
+
+/// The ESP's record of the last rollback: `<unix secs> <from> <to>`.
+const ROLLBACK_FILE: &str = "rollback";
+
+/// s3d crash-loops on this slot (`supervisor::CRASH_LOOP_STARTS` failed starts within ten
+/// minutes): roll the release back ([`rollback_decision`]) and say how to power down, or stay
+/// (logged). No ESP (a direct kernel boot): nothing to roll back. The boot status says
+/// `rollback:<release>` either way the node goes down.
+pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
+    let esp = esp()?;
+    let cur = current_slot();
+    let pending = std::fs::read_to_string(esp.join("pending"))
+        .ok()
+        .and_then(|p| p.lines().next().map(|l| l.trim().to_string()));
+    let other = other_slot(&cur);
+    let other_bootable = esp.join(format!("slot-{other}")).join("kernel").is_file();
+    let now = crate::util::now();
+    let last_rollback_age = std::fs::read_to_string(esp.join(ROLLBACK_FILE))
+        .ok()
+        .and_then(|t| {
+            t.split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<i64>().ok())
+        })
+        .map(|at| now.saturating_sub(at).max(0) as u64);
+    let decision = rollback_decision(pending.as_deref(), &cur, other_bootable, last_rollback_age);
+    let record = |to: &str| -> Result<(), String> {
+        let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
+        safe_fs::write_atomic(
+            &esp.join(ROLLBACK_FILE),
+            format!("{now} {cur} {to}\n").as_bytes(),
+        )
+        .map_err(|e| e.to_string())
+    };
+    let release = azlin_proto::version();
+    match decision {
+        Rollback::Stay(why) => {
+            initwarn!("upgrade: s3d failed {failures} starts on slot {cur}; no rollback: {why}");
+            None
+        }
+        Rollback::Reboot => {
+            initwarn!("upgrade: s3d failed {failures} starts on slot {cur} before its promotion: rebooting into the default slot {other}");
+            if let Err(e) = record(other) {
+                initwarn!("upgrade: recording the rollback: {e}");
+            }
+            super::status::set_upgrade(Some(format!("rollback:{release}")));
+            Some(sys::Power::Reboot)
+        }
+        Rollback::SwitchTo(slot) => {
+            initwarn!("upgrade: s3d failed {failures} starts on slot {cur}: slot {slot} becomes the default again, rebooting");
+            match promote(&esp, &slot) {
+                Ok(()) => {
+                    if let Err(e) = record(&slot) {
+                        initwarn!("upgrade: recording the rollback: {e}");
+                    }
+                    super::status::set_upgrade(Some(format!("rollback:{release}")));
+                    Some(sys::Power::Reboot)
+                }
+                Err(e) => {
+                    initwarn!("upgrade: making slot {slot} the default: {e}; staying");
+                    None
+                }
+            }
+        }
+    }
+}
 
 /// Tells s3d the hand-over failed (`next/failed`, written without following anything s3d planted)
 /// and takes `ready` away, so the loop does not try again until s3d hands over anew.
@@ -363,6 +474,38 @@ mod tests {
     }
 
     static ESP_TEST: EspRw = EspRw::new(fake_remount);
+
+    #[test]
+    fn a_crash_looping_release_before_its_promotion_reboots_into_the_old_default() {
+        assert_eq!(
+            rollback_decision(Some("b"), "b", true, None),
+            Rollback::Reboot
+        );
+    }
+
+    #[test]
+    fn a_crash_looping_promoted_release_makes_the_other_slot_the_default_again() {
+        assert_eq!(
+            rollback_decision(None, "b", true, None),
+            Rollback::SwitchTo("a".into())
+        );
+        assert_eq!(
+            rollback_decision(None, "a", true, Some(ROLLBACK_QUIET_SECS + 1)),
+            Rollback::SwitchTo("b".into())
+        );
+    }
+
+    #[test]
+    fn no_rollback_without_a_kernel_in_the_other_slot_or_right_after_one() {
+        assert!(matches!(
+            rollback_decision(None, "b", false, None),
+            Rollback::Stay(_)
+        ));
+        let Rollback::Stay(why) = rollback_decision(Some("b"), "b", true, Some(3600)) else {
+            panic!("a second rollback within a day");
+        };
+        assert!(why.contains("rolled back"), "{why}");
+    }
 
     #[test]
     fn the_esp_stays_read_write_while_anyone_writes_and_goes_read_only_after_the_last() {

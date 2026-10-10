@@ -24,6 +24,7 @@ pub mod control;
 pub mod dev;
 pub mod devenv;
 pub mod drives;
+pub mod failover;
 pub mod finance;
 pub mod firewall;
 pub mod fleet;
@@ -484,6 +485,29 @@ pub enum DnsCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// The failover domain (D36, §7.12): `enable`, `disable`, `status`.
+    Failover {
+        #[command(subcommand)]
+        cmd: FailoverCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FailoverCmd {
+    /// The node records at Hetzner DNS, the failover certificate, then the signed node_config row:
+    /// every credential refresh names n<ID>.<failover domain> too.
+    Enable {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The node_config row emptied: refreshes stop naming the failover domain (records and
+    /// certificates stay).
+    Disable {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The zone, the token, the row, the records and every block's failover certificate.
+    Status,
 }
 
 #[derive(Subcommand, Debug)]
@@ -521,6 +545,9 @@ pub enum CertCmd {
         /// Another ACME directory URL.
         #[arg(long)]
         directory: Option<String>,
+        /// The failover domain's certificate (D36): DNS-01 at Hetzner DNS, into tls_domain_certs.
+        #[arg(long)]
+        failover: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -530,6 +557,9 @@ pub enum CertCmd {
         staging: bool,
         #[arg(long)]
         directory: Option<String>,
+        /// The failover domain's certificate (D36); not configured: nothing to do.
+        #[arg(long)]
+        failover: bool,
         /// Issue even when nothing is due.
         #[arg(long)]
         force: bool,
@@ -538,6 +568,12 @@ pub enum CertCmd {
     },
     /// Every block's certificate: valid until, days left, whether renewal is due.
     Status,
+    /// `renew` and `renew --failover` every day on this machine: a launchd agent (macOS) or a
+    /// systemd user timer, written; the plan names the command that loads it.
+    Schedule {
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// A certificate from elsewhere: the chain and its key as PEM files.
     Import {
         #[arg(long)]
@@ -1938,6 +1974,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     live_guard(&e, yes)?;
                     let b = ctl.block_by_name(&block).await?;
                     anyhow::ensure!(b.backend == "remote-s3", "{block} is not a remote-s3 block");
+                    // only to a box key the keychain knows or a master signed (RCONTROL17 RC1)
+                    ctl.check_sealing_key(&b).await?;
                     let sealed =
                         azlin_proto::keys::seal_to_b64(&b.box_pubkey, secret_key.as_bytes())
                             .map_err(|e| anyhow::anyhow!("seal: {e}"))?;
@@ -3119,6 +3157,37 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         })
                     })?;
                 }
+                DnsCmd::Failover { cmd } => match cmd {
+                    FailoverCmd::Status => {
+                        let st = failover::status(&cfg, &e, &ctl, true).await?;
+                        out::emit(&st, failover::status_text)?;
+                        return Ok(finding(!st.on || st.certs.iter().all(|c| !c.due)));
+                    }
+                    FailoverCmd::Enable { dry_run } => {
+                        live_guard_unless(dry_run, &e, yes)?;
+                        let a = failover::enable(&cfg, &e, &ctl, dry_run).await?;
+                        out::emit(&a, |a| {
+                            action_text(a, |a| {
+                                format!(
+                                    "the failover domain {} is on\n",
+                                    a.result["domain"].as_str().unwrap_or("?")
+                                )
+                            })
+                        })?;
+                    }
+                    FailoverCmd::Disable { dry_run } => {
+                        live_guard_unless(dry_run, &e, yes)?;
+                        let a = failover::disable(&cfg, &e, &ctl, dry_run).await?;
+                        out::emit(&a, |a| {
+                            action_text(a, |a| {
+                                format!(
+                                    "the failover domain {} is off\n",
+                                    a.result["domain"].as_str().unwrap_or("?")
+                                )
+                            })
+                        })?;
+                    }
+                },
             }
         }
         Cmd::Firewall {
@@ -3149,11 +3218,24 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 CertCmd::Status => {
                     let d = cert::status_doc(&cfg, &e, &ctl).await?;
                     out::emit(&d, cert::status_text)?;
-                    return Ok(finding(d.blocks.iter().all(|b| !b.due)));
+                    return Ok(finding(d.all_fresh()));
+                }
+                CertCmd::Schedule { dry_run } => {
+                    let a = cert::schedule(&e, dry_run)?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!(
+                                "written; load it with: {}\n",
+                                a.result["load"].as_str().unwrap_or("")
+                            )
+                        })
+                    })?;
+                    return Ok(0);
                 }
                 CertCmd::Issue {
                     staging,
                     directory,
+                    failover,
                     dry_run,
                 } => {
                     let o = cert::IssueOpts {
@@ -3161,12 +3243,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         directory,
                         only_when_due: false,
                         dry_run,
+                        failover,
                     };
                     (Some(o), None)
                 }
                 CertCmd::Renew {
                     staging,
                     directory,
+                    failover,
                     force,
                     dry_run,
                 } => {
@@ -3175,6 +3259,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         directory,
                         only_when_due: !force,
                         dry_run,
+                        failover,
                     };
                     (Some(o), None)
                 }
@@ -3198,7 +3283,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     } else {
                         let until = a.result["not_after"].as_i64().unwrap_or(0);
                         let until = azlin_proto::time::rfc3339(until);
-                        format!("sealed into tls_certs; valid until {until}\n")
+                        let table = if a.result["domain"].is_string() {
+                            "tls_domain_certs"
+                        } else {
+                            "tls_certs"
+                        };
+                        format!("sealed into {table}; valid until {until}\n")
                     }
                 })
             })?;

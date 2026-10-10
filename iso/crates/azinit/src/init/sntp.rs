@@ -1,14 +1,20 @@
-//! SNTP (RFC 4330): one UDP exchange per server, the first good answer sets the clock. TLS to Turso and
-//! the peers needs a sane clock before anything else; the node's own SNTP loop keeps it from drifting.
+//! SNTP (RFC 4330): one UDP exchange per server address, the first good answer sets the clock. TLS to
+//! Turso and the peers needs a sane clock before anything else; the node's own SNTP loop keeps it
+//! from drifting.
 //!
-//! An answer counts only from the server asked (a connected socket) and only when it echoes the
-//! random transmit timestamp of our request (`parse::sntp_reply` checks that and the rest).
+//! A name's addresses are asked in turn (at most [`MAX_ADDRS`]: a pool name resolves to many,
+//! DNSNODE17). An answer counts only from the address asked (a connected socket) and only when it
+//! echoes the random transmit timestamp of our request (`parse::sntp_reply` checks that and the
+//! rest, REVIEW-INIT-2026-10.md I9).
 
-use std::net::{ToSocketAddrs, UdpSocket};
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
 use super::parse;
 use crate::{initlog, initwarn};
+
+/// The most addresses of one server name that are asked.
+const MAX_ADDRS: usize = 4;
 
 /// 64 unpredictable bits for the request's transmit timestamp (the answer must echo them).
 fn cookie() -> u64 {
@@ -23,12 +29,22 @@ fn cookie() -> u64 {
     h.finish()
 }
 
-fn query(server: &str) -> Result<i64, String> {
-    let addr = (server, 123u16)
-        .to_socket_addrs()
-        .map_err(|e| e.to_string())?
-        .next()
-        .ok_or("no address")?;
+/// The time from the first of `addrs` that answers within `timeout` each.
+fn query_addrs(addrs: &[SocketAddr], timeout: Duration) -> Result<i64, String> {
+    let mut errors = Vec::new();
+    for addr in addrs {
+        match query_addr(*addr, timeout) {
+            Ok(t) => return Ok(t),
+            Err(e) => errors.push(format!("{addr}: {e}")),
+        }
+    }
+    if errors.is_empty() {
+        return Err("no address".into());
+    }
+    Err(errors.join("; "))
+}
+
+fn query_addr(addr: SocketAddr, timeout: Duration) -> Result<i64, String> {
     let local = if addr.is_ipv6() {
         "[::]:0"
     } else {
@@ -36,7 +52,7 @@ fn query(server: &str) -> Result<i64, String> {
     };
     let sock = UdpSocket::bind(local).map_err(|e| e.to_string())?;
     sock.connect(addr).map_err(|e| e.to_string())?;
-    sock.set_read_timeout(Some(Duration::from_secs(3)))
+    sock.set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
     let sent = cookie();
     sock.send(&parse::sntp_request(sent))
@@ -44,6 +60,15 @@ fn query(server: &str) -> Result<i64, String> {
     let mut buf = [0u8; 64];
     let n = sock.recv(&mut buf).map_err(|e| e.to_string())?;
     parse::sntp_reply(buf.get(..n).unwrap_or(&[]), sent, crate::util::now()).map_err(String::from)
+}
+
+fn query(server: &str) -> Result<i64, String> {
+    let addrs: Vec<SocketAddr> = (server, 123u16)
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?
+        .take(MAX_ADDRS)
+        .collect();
+    query_addrs(&addrs, Duration::from_secs(3))
 }
 
 /// Sets the clock from the first server that answers; retries for `timeout`. `servers` is what
@@ -96,5 +121,55 @@ pub fn thread(servers: Vec<String>) {
         });
     if let Err(e) = spawned {
         initwarn!("sntp: no periodic sync thread: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server answer to `request`: mode 4, stratum 2, `unix` as the transmit time, the request's
+    /// transmit timestamp echoed as the originate.
+    fn reply(request: &[u8], unix: i64) -> [u8; 48] {
+        let mut b = [0u8; 48];
+        b[0] = 0x24;
+        b[1] = 2;
+        b[24..32].copy_from_slice(&request[40..48]);
+        let ntp = ((unix + parse::NTP_UNIX_OFFSET) as u64 & 0xffff_ffff) << 32;
+        b[40..48].copy_from_slice(&ntp.to_be_bytes());
+        b
+    }
+
+    #[test]
+    fn every_address_of_a_server_is_asked_until_one_answers() {
+        // the first address never answers (a bound socket that keeps quiet), the second does
+        let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let at = server.local_addr().unwrap();
+        let t = crate::util::now() + 60;
+        let h = std::thread::spawn(move || {
+            let mut buf = [0u8; 48];
+            let (_, from) = server.recv_from(&mut buf).unwrap();
+            server.send_to(&reply(&buf, t), from).unwrap();
+        });
+        let addrs = [silent.local_addr().unwrap(), at];
+        assert_eq!(query_addrs(&addrs, Duration::from_millis(300)), Ok(t));
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn an_answer_that_does_not_echo_our_request_is_refused() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let at = server.local_addr().unwrap();
+        let t = crate::util::now() + 60;
+        let h = std::thread::spawn(move || {
+            let mut buf = [0u8; 48];
+            let (_, from) = server.recv_from(&mut buf).unwrap();
+            let mut other = buf;
+            other[40] ^= 0xff; // a spoofer that guessed the port, not the cookie
+            server.send_to(&reply(&other, t), from).unwrap();
+        });
+        assert!(query_addrs(&[at], Duration::from_millis(500)).is_err());
+        h.join().unwrap();
     }
 }

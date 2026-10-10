@@ -27,6 +27,22 @@ pub fn volume_path(dir: &Path, cold: bool, volume: u32) -> PathBuf {
         .join(format!("v{volume:08x}.dat"))
 }
 
+/// Opens a volume file to read, or (`write`) to read and append, creating it. A symlink is refused
+/// (`O_NOFOLLOW`, unix): volume names come from the server only, a link there was planted.
+fn open_file(path: &Path, write: bool) -> io::Result<File> {
+    let mut o = OpenOptions::new();
+    o.read(true);
+    if write {
+        o.write(true).create(true).truncate(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW);
+    }
+    o.open(path)
+}
+
 /// One open volume file at its append position.
 pub struct Volume {
     pub number: u32,
@@ -40,13 +56,7 @@ impl Volume {
         if let Some(p) = path.parent() {
             std::fs::create_dir_all(p)?;
         }
-        let mut file = OpenOptions::new()
-            .read(true)
-            .append(false)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)?;
+        let mut file = open_file(&path, true)?;
         let len = recover_tail(&mut file)?;
         file.set_len(len)?;
         file.seek(SeekFrom::Start(len))?;
@@ -134,7 +144,7 @@ pub fn read_needle(
     len: u32,
     expect_blake3: &[u8; 32],
 ) -> io::Result<Vec<u8>> {
-    let mut f = File::open(path)?;
+    let mut f = open_file(path, false)?;
     f.seek(SeekFrom::Start(offset))?;
     let mut header = [0u8; HEADER_LEN];
     f.read_exact(&mut header)?;
@@ -178,6 +188,26 @@ mod tests {
         assert_eq!(needle_size(0), 4096);
         assert_eq!(needle_size(4096 - 64), 4096);
         assert_eq!(needle_size(4096 - 63), 8192);
+    }
+
+    /// No request names a file, so only local root can plant a link in a data directory; a planted
+    /// one is refused all the same, never followed (and its target never truncated by recovery).
+    #[cfg(unix)]
+    #[test]
+    fn a_volume_file_that_is_a_symlink_is_refused_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let mut real = Volume::open_or_create(other.path(), false, 1).unwrap();
+        let o1 = real.append([1; 16], b"hello", 0).unwrap();
+        real.sync().unwrap();
+        let target = volume_path(other.path(), false, 1);
+        let before = std::fs::read(&target).unwrap();
+        std::fs::create_dir_all(dir.path().join("volumes")).unwrap();
+        let link = volume_path(dir.path(), false, 1);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(read_needle(&link, o1, 5, blake3::hash(b"hello").as_bytes()).is_err());
+        assert!(Volume::open_or_create(dir.path(), false, 1).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), before, "the target is untouched");
     }
 
     #[test]

@@ -32,21 +32,21 @@ impl Faults {
     pub fn set(&self, disk: &str, f: DiskFault) {
         self.disks
             .write()
-            .expect("lock")
+            .unwrap_or_else(|p| p.into_inner())
             .insert(disk.to_string(), f);
     }
 
     pub fn clear(&self) {
-        self.disks.write().expect("lock").clear();
+        self.disks.write().unwrap_or_else(|p| p.into_inner()).clear();
         self.refuse_writes.store(false, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> HashMap<String, DiskFault> {
-        self.disks.read().expect("lock").clone()
+        self.disks.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     fn get(&self, disk: &str) -> Option<DiskFault> {
-        self.disks.read().expect("lock").get(disk).cloned()
+        self.disks.read().unwrap_or_else(|p| p.into_inner()).get(disk).cloned()
     }
 
     pub fn slow_io_ms(&self, disk: &str) -> Option<u64> {
@@ -89,7 +89,7 @@ impl Faults {
 
     /// Whether to corrupt this read; decrements the counter.
     pub fn take_bitflip(&self, disk: &str) -> bool {
-        let mut map = self.disks.write().expect("lock");
+        let mut map = self.disks.write().unwrap_or_else(|p| p.into_inner());
         match map.get_mut(disk) {
             Some(f) if f.bitflip_reads > 0 => {
                 f.bitflip_reads -= 1;

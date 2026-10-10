@@ -23,8 +23,16 @@ pub struct NodeToml {
     pub master_keys: Vec<String>,
     #[serde(default)]
     pub net: Vec<Net>,
+    /// The resolvers: `init` writes them (with Quad9 and Cloudflare, three operators) into
+    /// `/etc/resolv.conf`, and they are s3d's primary tier (PLAN §4.8 "DNS"). An address, or
+    /// `ip:port` (s3d only). Empty: the DHCP lease's, else Hetzner's.
     #[serde(default)]
     pub dns: Vec<String>,
+    /// s3d's fallback resolvers when `dns` fails (`azinit::util::dns`): `udp://`, `tcp://`,
+    /// `tls://ip#name`, `https://ip#name` entries. Empty: Quad9 and Cloudflare over DoT and DoH,
+    /// then over UDP; `["off"]`: none.
+    #[serde(default)]
+    pub dns_fallback: Vec<String>,
     /// The NTP servers `init` sets the clock from ([`ntp_servers`]: none named = [`DEFAULT_NTP`],
     /// `["off"]` = none).
     #[serde(default)]
@@ -82,9 +90,22 @@ pub struct Iroh {
     /// `n0` (the default) or `none`: no publishing to or resolving from n0's DNS.
     #[serde(default)]
     pub address_lookup: Option<String>,
+    /// The endpoint's UDP port on IPv4 ([`Iroh::udp_port`]: none = [`DEFAULT_IROH_PORT`], `0` = a
+    /// random one): fixed, so the firewall opens it and the refresh names `<ipv4>:<port>`.
+    #[serde(default)]
+    pub port: Option<u16>,
 }
 
+/// The iroh UDP port of every node (`firewall sync` opens it, the token server names it in
+/// `iroh_addrs`): fleet-wide, a fleet that moves it sets node.toml and both of those.
+pub const DEFAULT_IROH_PORT: u16 = 7001;
+
 impl Iroh {
+    /// The UDP port to bind on IPv4: node.toml's, else [`DEFAULT_IROH_PORT`]; 0 = random.
+    pub fn udp_port(&self) -> u16 {
+        self.port.unwrap_or(DEFAULT_IROH_PORT)
+    }
+
     /// Whether the node announces itself to n0's DNS (`address_lookup` unset or `n0`).
     pub fn n0_lookup(&self) -> bool {
         !matches!(self.address_lookup.as_deref(), Some("none"))
@@ -130,7 +151,7 @@ pub struct Dev {
     /// Seconds added to the node's clock (chaos: clock skew).
     #[serde(default)]
     pub clock_offset_secs: i64,
-    /// Poll interval for Turso in seconds (10 in phase 0, 30 in production).
+    /// Poll interval for Turso in seconds (default 30, PLAN §4.6; `dev up` sets 2).
     #[serde(default)]
     pub poll_interval_secs: Option<u64>,
     /// How old the control cache may be before writes are refused (default 24 h).
@@ -158,6 +179,10 @@ pub struct Dev {
     /// (default 13 h, §4.9); the tests shorten it. Release builds never go below 13 h.
     #[serde(default)]
     pub generation_overlap_secs: Option<i64>,
+    /// How long s3d keeps a DNS answer before asking again (default 300 s, `util::dns`); the
+    /// dns-outage chaos scenario shortens it so its outage reaches the resolvers.
+    #[serde(default)]
+    pub dns_min_ttl_secs: Option<i64>,
 }
 
 /// The NTP servers `init` asks when `node.toml` names none: Hetzner's, then the public pool.
@@ -168,9 +193,18 @@ pub const DEFAULT_NTP: [&str; 4] = [
     "pool.ntp.org",
 ];
 
+/// The NTP servers asked by address after the named ones, for when DNS fails at boot (TLS needs the
+/// clock, the clock needs NTP): Cloudflare's and Google's anycast addresses.
+pub const FALLBACK_NTP: [&str; 4] = [
+    "162.159.200.1",
+    "162.159.200.123",
+    "216.239.35.0",
+    "216.239.35.4",
+];
+
 /// The NTP servers to ask for `node.toml`'s `ntp`: the list (blank entries dropped), else
-/// [`DEFAULT_NTP`]; `["off"]` asks none - a VM keeps its host's clock, and a node without a way
-/// out would otherwise wait for an answer at every boot.
+/// [`DEFAULT_NTP`], then [`FALLBACK_NTP`]; `["off"]` asks none - a VM keeps its host's clock, and
+/// a node without a way out would otherwise wait for an answer at every boot.
 pub fn ntp_servers(configured: &[String]) -> Vec<String> {
     if configured
         .iter()
@@ -183,11 +217,17 @@ pub fn ntp_servers(configured: &[String]) -> Vec<String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    if given.is_empty() {
+    let mut servers = if given.is_empty() {
         DEFAULT_NTP.iter().map(|s| s.to_string()).collect()
     } else {
         given
+    };
+    for ip in FALLBACK_NTP {
+        if !servers.iter().any(|s| s == ip) {
+            servers.push(ip.to_string());
+        }
     }
+    servers
 }
 
 impl NodeToml {
@@ -195,6 +235,8 @@ impl NodeToml {
         toml::from_str(s)
     }
 
+    // NodeToml derives Serialize with plain fields (no maps with non-string keys): it serializes
+    #[allow(clippy::expect_used)]
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).expect("node.toml serializes")
     }
@@ -231,6 +273,7 @@ mod tests {
                 ..Default::default()
             }],
             dns: vec!["185.12.64.1".into()],
+            dns_fallback: vec![],
             ntp: vec![],
             ports: Ports::default(),
             data_dirs: vec!["/tmp/d0".into()],
@@ -239,6 +282,7 @@ mod tests {
             iroh: Iroh {
                 relays: vec!["http://10.0.2.2:3340".into()],
                 address_lookup: Some("none".into()),
+                port: Some(0),
             },
             tls: Tls::default(),
         };
@@ -272,6 +316,7 @@ mod tests {
                 ..Default::default()
             }],
             dns: vec!["185.12.64.1".into()],
+            dns_fallback: vec![],
             ntp: vec![],
             ports: Ports::default(),
             data_dirs: vec![],
@@ -326,6 +371,7 @@ mod tests {
             master_keys: vec![],
             net: vec![],
             dns: vec![],
+            dns_fallback: vec![],
             ntp: vec![],
             ports: Ports::default(),
             data_dirs: vec![],
@@ -353,11 +399,47 @@ mod tests {
     fn ntp_off_asks_no_server_so_an_offline_vm_boots_without_waiting_for_one() {
         assert!(ntp_servers(&["off".to_string()]).is_empty());
         assert!(ntp_servers(&[" OFF ".to_string()]).is_empty());
+        let mut named = vec!["10.0.2.2".to_string()];
+        named.extend(FALLBACK_NTP.map(String::from));
         assert_eq!(
             ntp_servers(&["10.0.2.2".to_string(), " ".to_string()]),
-            vec!["10.0.2.2".to_string()],
-            "blank entries are dropped"
+            named,
+            "blank entries are dropped; the addresses come after the named ones"
         );
-        assert_eq!(ntp_servers(&[]), DEFAULT_NTP.map(String::from).to_vec());
+        let mut defaults = DEFAULT_NTP.map(String::from).to_vec();
+        defaults.extend(FALLBACK_NTP.map(String::from));
+        assert_eq!(ntp_servers(&[]), defaults);
+    }
+
+    #[test]
+    fn the_iroh_port_is_fixed_by_default_so_the_firewall_and_the_refresh_can_name_it() {
+        assert_eq!(Iroh::default().udp_port(), DEFAULT_IROH_PORT);
+        assert_eq!(DEFAULT_IROH_PORT, 7001);
+        let random = Iroh {
+            port: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(
+            random.udp_port(),
+            0,
+            "0: a random port (several nodes on one host)"
+        );
+        let other = Iroh {
+            port: Some(7101),
+            ..Default::default()
+        };
+        assert_eq!(other.udp_port(), 7101);
+    }
+
+    #[test]
+    fn ntp_has_addresses_to_ask_when_dns_fails_at_boot() {
+        let servers = ntp_servers(&[]);
+        assert!(FALLBACK_NTP
+            .iter()
+            .all(|ip| ip.parse::<std::net::IpAddr>().is_ok()));
+        assert!(
+            servers.ends_with(&FALLBACK_NTP.map(String::from)),
+            "{servers:?}"
+        );
     }
 }

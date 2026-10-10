@@ -2345,6 +2345,7 @@ azctl cert issue [OPTIONS]
 Options:
       --staging                Let's Encrypt's staging CA (nodes need its root in node.toml `[tls] extra_roots`)
       --directory <DIRECTORY>  Another ACME directory URL
+      --failover               The failover domain's certificate (D36): DNS-01 at Hetzner DNS, into tls_domain_certs
       --dry-run                
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -2354,7 +2355,9 @@ Options:
 
 Needs `<env>/cloudflare.token` (DNS edit) and `cloudflare.zone_id`; the ACME account key is made on
 the first run and kept in the keychain as `<env>/acme-account`. Let's Encrypt issues at most five
-certificates for the same names per week.
+certificates for the same names per week. `--failover` issues `*.<failover domain>` and the
+domain instead (DNS-01 at Hetzner DNS: `<env>/hetzner.dns_token`, `hetzner.failover_zone_id`) into
+`tls_domain_certs`; the nodes serve it to handshakes for `n<ID>.<failover domain>` (SNI).
 
 #### `azctl cert renew`
 
@@ -2364,6 +2367,7 @@ azctl cert renew [OPTIONS]
 Options:
       --staging                
       --directory <DIRECTORY>  
+      --failover               The failover domain's certificate (D36); not configured: nothing to do
       --force                  Issue even when nothing is due
       --dry-run                
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -2381,7 +2385,27 @@ order).
 azctl cert status [OPTIONS]
 ```
 
-Exits 1 when a block's certificate is due (or missing).
+Exits 1 when a block's certificate is due (or missing), the failover domain's included when its
+zone is configured.
+
+#### `azctl cert schedule`
+
+```
+azctl cert schedule [OPTIONS]
+
+Options:
+      --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+Writes a daily job for the environment that runs `cert renew` and then `cert renew --failover`
+(the second also when the first fails): `~/Library/LaunchAgents/io.azlin.cert-renew.<env>.plist`
+on macOS (log in `~/Library/Logs`), `~/.config/systemd/user/azlin-cert-renew-<env>.{service,timer}`
+elsewhere. The plan and the answer name the one command that loads it (`launchctl bootstrap ...` or
+`systemctl --user enable --now ...`).
 
 #### `azctl cert import`
 
@@ -2406,7 +2430,8 @@ DNS helpers (`dns rdns` sets reverse DNS for every node IP)
 azctl dns [OPTIONS] <COMMAND>
 
 Commands:
-  rdns  
+  rdns      
+  failover  The failover domain (D36, §7.12): `enable`, `disable`, `status`
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -2427,6 +2452,52 @@ Options:
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
+
+#### `azctl dns failover enable`
+
+```
+azctl dns failover enable [OPTIONS]
+
+Options:
+      --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+The node records `n<ID>.<failover domain>` at Hetzner DNS (`lb sync`'s failover part), the failover
+certificate when a block has none or it is due (`cert issue --failover`), then the signed
+`node_config` row `failover_domain`: from the next refresh on, every node in the answer has its
+`failover_url` and the `failover` list ends with those URLs. The plan (`--dry-run`) names what is
+missing: `<env>/hetzner.failover_zone_id`, `<env>/hetzner.dns_token`, `envs.<env>.failover_domain`
+(default `azlin-dns-failover.com`).
+
+#### `azctl dns failover disable`
+
+```
+azctl dns failover disable [OPTIONS]
+
+Options:
+      --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+Empties the signed `failover_domain` row: refreshes stop naming the domain. The records and the
+certificates stay (harmless; `enable` turns it on again at once).
+
+#### `azctl dns failover status`
+
+```
+azctl dns failover status [OPTIONS]
+```
+
+The domain, whether the zone and the token are set, whether it is on, the node records wanted and
+present at Hetzner DNS, and every block's failover certificate. Exits 1 when it is on and a
+certificate is due or missing.
 
 ### `azctl release`
 

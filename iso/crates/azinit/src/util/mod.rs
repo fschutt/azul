@@ -1,5 +1,6 @@
 //! Small shared helpers: time, logging, the HTTP transport for Hrana, hashing.
 
+pub mod dns;
 pub mod http;
 pub mod logging;
 pub mod logrec;

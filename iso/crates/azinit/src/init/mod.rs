@@ -23,6 +23,7 @@
 pub mod config;
 pub mod disks;
 pub mod health;
+pub mod liveness;
 pub mod log;
 pub mod logship;
 pub mod net;
@@ -373,8 +374,10 @@ pub fn main(args: &[String]) {
     }
     // a run before this one (this boot's, re-executed) may have left its panic in the tmpfs ring
     ring::report_panics(std::path::Path::new(ring::TMP_ROOT));
-    // before anything that can hang (I2): config, DHCP, the metadata service, SNTP, the disks
-    let wd = watchdog::start();
+    // before anything that can hang (I2): config, DHCP, the metadata service, SNTP, the disks.
+    // Held by the liveness probe when a killed s3d does not go: the machine resets.
+    let hold_wd = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wd = watchdog::start(hold_wd.clone());
     if let Err(e) = sys::set_hostname("azlin") {
         initwarn!("hostname: {e}");
     }
@@ -404,6 +407,8 @@ pub fn main(args: &[String]) {
             // the metadata path wrote the lease's resolvers; node.toml's come first
             net::write_resolv_conf(&dns);
         }
+        // the metadata path's leases renew too (DNSNODE17, gap 9)
+        net::renewal_thread(cfg.leases.clone());
         own_addresses(node, &cfg.leases, &cfg.resolvers)
     };
     log::keep_addresses(&addresses);
@@ -462,6 +467,13 @@ pub fn main(args: &[String]) {
     if let Some(n) = node {
         let mut s = supervisor::Supervisor::s3d(NODE_TOML, &data_dirs);
         s.start();
+        // a hung s3d is killed, one stuck in the kernel resets the machine (DNSNODE17, gap 9)
+        liveness::thread(
+            n.ports.admin,
+            s.started.clone(),
+            tx.clone(),
+            hold_wd.clone(),
+        );
         s3d = Some(s);
         status::set_phase(status::S3D_STARTED);
         health::start(n.ports.admin);
@@ -485,7 +497,8 @@ pub fn main(args: &[String]) {
     );
     // the main loop: reap children, restart them, act on shutdown requests
     let mut allow_read: Option<std::time::Instant> = None;
-    let power = loop {
+    let mut rolled_back = false;
+    let power = 'main: loop {
         watchdog::alive();
         // the block's node addresses logship found: the scrubber keeps them (every minute)
         if allow_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
@@ -505,6 +518,11 @@ pub fn main(args: &[String]) {
             .min(Duration::from_secs(5));
         match rx.recv_timeout(timeout.max(Duration::from_millis(100))) {
             Ok(Request::Power(p)) => break p,
+            Ok(Request::KillHung) => {
+                if let Some(s) = s3d.as_mut() {
+                    s.kill_hung();
+                }
+            }
             Ok(Request::Child) | Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(version) = upgrade::pending_handoff() {
                     match upgrade::stage_and_load(&version, &release_keys) {
@@ -536,6 +554,16 @@ pub fn main(args: &[String]) {
                 for (pid, status) in sys::reap() {
                     for s in [s3d.as_mut(), logship.as_mut()].into_iter().flatten() {
                         s.on_child_exit(pid, status);
+                    }
+                }
+                if let Some(s) = s3d.as_mut() {
+                    // a crash-looping release rolls back to the other slot (DNSNODE17, gap 9)
+                    let failures = s.crashes.count(liveness::mono());
+                    if !rolled_back && failures >= supervisor::CRASH_LOOP_STARTS {
+                        rolled_back = true;
+                        if let Some(p) = upgrade::crash_loop_rollback(failures) {
+                            break 'main p;
+                        }
                     }
                 }
                 for s in [s3d.as_mut(), logship.as_mut()].into_iter().flatten() {

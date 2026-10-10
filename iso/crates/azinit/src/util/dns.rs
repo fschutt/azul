@@ -1,0 +1,1149 @@
+//! The node's own DNS resolver (PLAN §4.8 "DNS").
+//!
+//! s3d resolves every name it dials through this, not through musl's `getaddrinfo`: Turso, the token
+//! server, the release mirror and iroh's relays. `getaddrinfo` asks only `/etc/resolv.conf`'s servers
+//! and keeps nothing: when Hetzner's recursive resolvers fail, every Turso poll fails, and after 24 h
+//! the block refuses writes. This resolver asks, in order:
+//!
+//! 1. the primary tier: node.toml `dns` (else the system's `/etc/resolv.conf`), plain DNS;
+//! 2. the encrypted fallback: Quad9 and Cloudflare over DNS-over-TLS and DNS-over-HTTPS;
+//! 3. the plain fallback: Quad9 and Cloudflare over UDP, the last resort.
+//!
+//! node.toml `dns_fallback` replaces tiers 2 and 3 (`["off"]`: none).
+//!
+//! A good answer is kept at least [`MIN_TTL_SECS`] (nothing is asked again before that) and served
+//! stale for up to [`SERVE_STALE_SECS`] when every tier fails (RFC 8767). The last good answers are
+//! written to `<first data disk>/dns-cache.json` ([`CACHE_FILE`]) and read back at boot, so a node
+//! that restarts during an outage still finds Turso.
+//!
+//! The tiers are `n0-dns-resolver` resolvers, the crate iroh resolves with (already in the lock,
+//! DoT and DoH compiled in). Unlike RFC 8767 a stale answer is served over an NXDOMAIN as well: the
+//! names a node dials are our own infrastructure, and an NXDOMAIN for one of them is a broken zone,
+//! not a decision.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+/// The file on the first data disk that keeps the last good answers across restarts.
+pub const CACHE_FILE: &str = "dns-cache.json";
+/// A good answer is used this long without asking again, whatever TTL it came with.
+pub const MIN_TTL_SECS: i64 = 300;
+/// How long a last good answer is served when every resolver fails.
+pub const SERVE_STALE_SECS: i64 = 7 * 86_400;
+/// After every tier failed for a name, its stale answer is served without asking for this long.
+pub const STALE_RETRY_SECS: i64 = 30;
+/// The most names the cache (and [`CACHE_FILE`]) keeps; the oldest answer goes first. A node dials a
+/// handful of names; the cap bounds the file and the memory whatever asks.
+pub const MAX_NAMES: usize = 256;
+/// The longest [`CACHE_FILE`] that is read at boot (a full cache is about 30 KiB).
+const MAX_CACHE_FILE_BYTES: u64 = 1024 * 1024;
+/// The file is rewritten when an answer changes, else at most this often.
+const PERSIST_EVERY_SECS: i64 = 3600;
+
+/// What a tier answers.
+pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
+
+/// One tier of nameservers: the real ones are `n0-dns-resolver` resolvers, the tests' are fakes.
+pub trait Upstream: Send + Sync {
+    /// `primary`, `encrypted fallback`, `plain fallback`: in the log and in `/admin/status`.
+    fn label(&self) -> &str;
+    /// The addresses of `host` (IPv4 first).
+    fn lookup_ip<'a>(&'a self, host: &'a str) -> Answer<'a, Vec<IpAddr>>;
+    /// The TXT records of `host` (iroh's address lookup), each a list of character strings.
+    fn lookup_txt<'a>(&'a self, host: &'a str) -> Answer<'a, Vec<Vec<Box<[u8]>>>> {
+        let _ = host;
+        Box::pin(async { Err("this tier answers no TXT lookups".to_string()) })
+    }
+}
+
+/// A last good answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub addrs: Vec<IpAddr>,
+    /// When a tier last gave this answer (unix seconds).
+    pub at: i64,
+    /// Read from [`CACHE_FILE`] at boot and not answered since: asked for before it is used.
+    #[serde(skip)]
+    pub seeded: bool,
+}
+
+/// [`CACHE_FILE`]'s shape.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct CacheFile {
+    #[serde(default)]
+    names: BTreeMap<String, Entry>,
+}
+
+/// [`NodeResolver::with_options`]'s knobs; the defaults are the production values.
+#[derive(Clone)]
+pub struct Options {
+    pub min_ttl_secs: i64,
+    pub serve_stale_secs: i64,
+    /// How long one tier may take before the next one is asked.
+    pub tier_timeout: Duration,
+    /// Unix seconds (the tests' clock).
+    pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(crate::util::now);
+        Options {
+            min_ttl_secs: MIN_TTL_SECS,
+            serve_stale_secs: SERVE_STALE_SECS,
+            tier_timeout: Duration::from_secs(5),
+            clock,
+        }
+    }
+}
+
+/// How a nameserver is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Proto {
+    Udp,
+    Tcp,
+    /// DNS-over-TLS (RFC 7858).
+    Tls,
+    /// DNS-over-HTTPS (RFC 8484).
+    Https,
+}
+
+impl Proto {
+    pub fn port(self) -> u16 {
+        match self {
+            Proto::Udp | Proto::Tcp => 53,
+            Proto::Tls => 853,
+            Proto::Https => 443,
+        }
+    }
+    pub fn encrypted(self) -> bool {
+        matches!(self, Proto::Tls | Proto::Https)
+    }
+}
+
+/// One nameserver: always an address (a resolver named by a name would need a resolver).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server {
+    pub proto: Proto,
+    pub addr: SocketAddr,
+    /// The name the TLS certificate is checked against (DoT, DoH); none: the address.
+    pub tls_name: Option<String>,
+}
+
+/// A node.toml `dns` / `dns_fallback` entry: `9.9.9.9`, `127.0.0.1:5353`, `udp://`, `tcp://`,
+/// `tls://9.9.9.9#dns.quad9.net`, `https://1.1.1.1#cloudflare-dns.com`.
+pub fn parse_server(s: &str) -> Result<Server, String> {
+    let s = s.trim();
+    let (proto, rest) = match s.split_once("://") {
+        Some(("udp", r)) => (Proto::Udp, r),
+        Some(("tcp", r)) => (Proto::Tcp, r),
+        Some(("tls", r)) => (Proto::Tls, r),
+        Some(("https", r)) => (Proto::Https, r),
+        Some((other, _)) => {
+            return Err(format!(
+                "{s}: unknown scheme {other}:// (udp, tcp, tls or https)"
+            ))
+        }
+        None => (Proto::Udp, s),
+    };
+    let (addr, tls_name) = match rest.split_once('#') {
+        Some((a, n)) => (a, Some(n.trim().to_string()).filter(|n| !n.is_empty())),
+        None => (rest, None),
+    };
+    let addr = addr.trim().trim_end_matches('/');
+    let addr = if let Ok(sa) = addr.parse::<SocketAddr>() {
+        sa
+    } else if let Ok(ip) = addr
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>()
+    {
+        SocketAddr::new(ip, proto.port())
+    } else {
+        return Err(format!(
+            "{s}: not an IP address (a resolver is named by its address)"
+        ));
+    };
+    Ok(Server {
+        proto,
+        addr,
+        tls_name,
+    })
+}
+
+/// node.toml `dns_fallback` as the encrypted and the plain fallback tier: none named = Quad9 and
+/// Cloudflare ([`default_fallback`]), `["off"]` = none.
+pub fn fallback_servers(configured: &[String]) -> Result<(Vec<Server>, Vec<Server>), String> {
+    let given: Vec<&str> = configured
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if given.iter().any(|s| s.eq_ignore_ascii_case("off")) {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    if given.is_empty() {
+        return Ok(default_fallback());
+    }
+    let mut encrypted = Vec::new();
+    let mut plain = Vec::new();
+    for s in given {
+        let server = parse_server(s)?;
+        if server.proto.encrypted() {
+            encrypted.push(server);
+        } else {
+            plain.push(server);
+        }
+    }
+    Ok((encrypted, plain))
+}
+
+/// The public resolvers of the default fallback: Quad9 first (no logging, Swiss), then Cloudflare.
+/// Each with the name its certificate carries.
+const PUBLIC: [(&str, [Ipv4Addr; 2]); 2] = [
+    (
+        "dns.quad9.net",
+        [Ipv4Addr::new(9, 9, 9, 9), Ipv4Addr::new(149, 112, 112, 112)],
+    ),
+    (
+        "cloudflare-dns.com",
+        [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(1, 0, 0, 1)],
+    ),
+];
+
+/// Quad9 and Cloudflare: DoT and DoH first, plain UDP last. IPv4 only: the nodes reach the
+/// internet over IPv4 (they listen on IPv4 only, PLAN §4.8).
+pub fn default_fallback() -> (Vec<Server>, Vec<Server>) {
+    let server = |proto: Proto, ip: Ipv4Addr, name: Option<&str>| Server {
+        proto,
+        addr: SocketAddr::new(IpAddr::V4(ip), proto.port()),
+        tls_name: name.map(String::from),
+    };
+    let mut encrypted = Vec::new();
+    // the first round: each provider's first address over DoT, then over DoH; the second
+    // addresses over DoT after that
+    for (name, [first, _]) in PUBLIC {
+        encrypted.push(server(Proto::Tls, first, Some(name)));
+    }
+    for (name, [first, _]) in PUBLIC {
+        encrypted.push(server(Proto::Https, first, Some(name)));
+    }
+    for (name, [_, second]) in PUBLIC {
+        encrypted.push(server(Proto::Tls, second, Some(name)));
+    }
+    let mut plain = Vec::new();
+    for (_, [first, _]) in PUBLIC {
+        plain.push(server(Proto::Udp, first, None));
+    }
+    for (_, [_, second]) in PUBLIC {
+        plain.push(server(Proto::Udp, second, None));
+    }
+    (encrypted, plain)
+}
+
+/// One tier on `n0-dns-resolver`.
+struct N0Tier {
+    label: String,
+    resolver: n0_dns_resolver::DnsResolver,
+}
+
+impl N0Tier {
+    /// `servers`, or the system's configuration (`/etc/resolv.conf`) when `system`.
+    fn new(label: &str, servers: &[Server], system: bool, min_ttl_secs: i64) -> N0Tier {
+        let mut b = n0_dns_resolver::DnsResolver::builder()
+            .nameservers(servers.iter().map(to_n0))
+            .cache_min_ttl(Duration::from_secs(min_ttl_secs.max(0) as u64));
+        if system {
+            b = b.use_system_config();
+        }
+        if let Some(tls) = tls_client_config() {
+            b = b.tls_client_config(tls);
+        }
+        N0Tier {
+            label: label.to_string(),
+            resolver: b.build(),
+        }
+    }
+}
+
+fn to_n0(s: &Server) -> n0_dns_resolver::Nameserver {
+    use n0_dns_resolver::{DnsProtocol, Nameserver};
+    let proto = match s.proto {
+        Proto::Udp => DnsProtocol::Udp,
+        Proto::Tcp => DnsProtocol::Tcp,
+        Proto::Tls => DnsProtocol::Tls,
+        Proto::Https => DnsProtocol::Https,
+    };
+    match &s.tls_name {
+        Some(name) if s.proto.encrypted() => {
+            Nameserver::with_server_name(s.addr, proto, name.clone())
+        }
+        _ => Nameserver::new(s.addr, proto),
+    }
+}
+
+/// DoT and DoH trust the public web PKI, with the node's crypto provider (aws-lc-rs).
+fn tls_client_config() -> Option<rustls::ClientConfig> {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    match rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    {
+        Ok(b) => Some(b.with_root_certificates(roots).with_no_client_auth()),
+        Err(e) => {
+            log::warn!(target: "azlin::dns", "no TLS for DNS-over-TLS/HTTPS: {e}");
+            None
+        }
+    }
+}
+
+impl Upstream for N0Tier {
+    fn label(&self) -> &str {
+        &self.label
+    }
+
+    fn lookup_ip<'a>(&'a self, host: &'a str) -> Answer<'a, Vec<IpAddr>> {
+        Box::pin(async move {
+            let (v4, v6) = tokio::join!(
+                self.resolver.lookup_ipv4(host),
+                self.resolver.lookup_ipv6(host)
+            );
+            // IPv4 first, and only IPv4 when there is any: the nodes reach the internet over IPv4
+            match (v4, v6) {
+                (Ok(a), _) if !a.is_empty() => Ok(a.into_iter().map(IpAddr::V4).collect()),
+                (_, Ok(a)) if !a.is_empty() => Ok(a.into_iter().map(IpAddr::V6).collect()),
+                (Err(e), _) => Err(e.to_string()),
+                (Ok(_), Err(e)) => Err(e.to_string()),
+                (Ok(_), Ok(_)) => Err("no address".to_string()),
+            }
+        })
+    }
+
+    fn lookup_txt<'a>(&'a self, host: &'a str) -> Answer<'a, Vec<Vec<Box<[u8]>>>> {
+        Box::pin(async move {
+            let records = self
+                .resolver
+                .lookup_txt(host)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(records
+                .into_iter()
+                .map(|r| r.into_boxed_slices().into_vec())
+                .collect())
+        })
+    }
+}
+
+#[derive(Default)]
+struct State {
+    names: BTreeMap<String, Entry>,
+    failed_at: BTreeMap<String, i64>,
+    /// When [`CACHE_FILE`] was last written.
+    persisted_at: i64,
+}
+
+struct Inner {
+    tiers: Vec<Box<dyn Upstream>>,
+    answered_by: Vec<AtomicU64>,
+    state: Mutex<State>,
+    path: Option<PathBuf>,
+    opts: Options,
+    lookups: AtomicU64,
+    cached: AtomicU64,
+    stale: AtomicU64,
+    failed: AtomicU64,
+    last_error: Mutex<Option<String>>,
+}
+
+impl Inner {
+    fn state(&self) -> MutexGuard<'_, State> {
+        // a panic while holding the lock leaves plain data behind: keep using it
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// The node's resolver; clones share one cache.
+#[derive(Clone)]
+pub struct NodeResolver {
+    inner: Arc<Inner>,
+}
+
+impl fmt::Debug for NodeResolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let tiers: Vec<&str> = self.inner.tiers.iter().map(|t| t.label()).collect();
+        f.debug_struct("NodeResolver")
+            .field("tiers", &tiers)
+            .finish()
+    }
+}
+
+/// `host` as the cache keys it: lower case, no trailing dot, no IPv6 brackets.
+fn normalize(host: &str) -> String {
+    host.trim()
+        .trim_end_matches('.')
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase()
+}
+
+/// The last good answers in `path` younger than `stale_for`, each marked as seeded.
+fn load(path: &Path, now: i64, stale_for: i64) -> BTreeMap<String, Entry> {
+    let too_big = std::fs::metadata(path)
+        .map(|m| m.len() > MAX_CACHE_FILE_BYTES)
+        .unwrap_or(false);
+    if too_big {
+        log::warn!(target: "azlin::dns", "{}: larger than {MAX_CACHE_FILE_BYTES} bytes; starting with an empty cache", path.display());
+        return BTreeMap::new();
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return BTreeMap::new(),
+        Err(e) => {
+            log::warn!(target: "azlin::dns", "{}: {e}; starting with an empty cache", path.display());
+            return BTreeMap::new();
+        }
+    };
+    match serde_json::from_slice::<CacheFile>(&bytes) {
+        Ok(f) => f
+            .names
+            .into_iter()
+            .filter(|(_, e)| !e.addrs.is_empty() && now.saturating_sub(e.at) <= stale_for)
+            .take(MAX_NAMES)
+            .map(|(name, mut e)| {
+                e.seeded = true;
+                (normalize(&name), e)
+            })
+            .collect(),
+        Err(e) => {
+            log::warn!(target: "azlin::dns", "{}: {e}; starting with an empty cache", path.display());
+            BTreeMap::new()
+        }
+    }
+}
+
+/// Writes `names` to `path` through a temporary file, so a crash leaves the old file or the new one.
+fn save(path: &Path, names: &BTreeMap<String, Entry>) -> Result<(), String> {
+    let file = CacheFile {
+        names: names.clone(),
+    };
+    let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+impl NodeResolver {
+    /// The node's resolver from node.toml: `dns` the primary tier (none: the system's
+    /// configuration), `dns_fallback` the fallback tiers ([`fallback_servers`]), the last good
+    /// answers in `cache` (the first data disk's [`CACHE_FILE`]). `min_ttl_secs`: the dev knob.
+    pub fn for_node(
+        dns: &[String],
+        fallback: &[String],
+        cache: Option<PathBuf>,
+        min_ttl_secs: Option<i64>,
+    ) -> NodeResolver {
+        let mut opts = Options::default();
+        if let Some(t) = min_ttl_secs {
+            opts.min_ttl_secs = t.max(0);
+        }
+        let mut primary = Vec::new();
+        for s in dns {
+            match parse_server(s) {
+                Ok(server) => primary.push(server),
+                Err(e) => log::warn!(target: "azlin::dns", "node.toml dns: {e}; skipped"),
+            }
+        }
+        let (encrypted, plain) = match fallback_servers(fallback) {
+            Ok(f) => f,
+            Err(e) => {
+                log::warn!(target: "azlin::dns", "node.toml dns_fallback: {e}; Quad9 and Cloudflare instead");
+                default_fallback()
+            }
+        };
+        let mut tiers: Vec<Box<dyn Upstream>> = vec![Box::new(N0Tier::new(
+            "primary",
+            &primary,
+            primary.is_empty(),
+            opts.min_ttl_secs,
+        ))];
+        if !encrypted.is_empty() {
+            tiers.push(Box::new(N0Tier::new(
+                "encrypted fallback",
+                &encrypted,
+                false,
+                opts.min_ttl_secs,
+            )));
+        }
+        if !plain.is_empty() {
+            tiers.push(Box::new(N0Tier::new(
+                "plain fallback",
+                &plain,
+                false,
+                opts.min_ttl_secs,
+            )));
+        }
+        NodeResolver::with_options(tiers, cache, opts)
+    }
+
+    /// A resolver over `tiers` (asked in order), its last good answers kept in `path` and read
+    /// from it now.
+    pub fn with_options(
+        tiers: Vec<Box<dyn Upstream>>,
+        path: Option<PathBuf>,
+        opts: Options,
+    ) -> NodeResolver {
+        let answered_by = tiers.iter().map(|_| AtomicU64::new(0)).collect();
+        let now = (opts.clock)();
+        let names = path
+            .as_deref()
+            .map(|p| load(p, now, opts.serve_stale_secs))
+            .unwrap_or_default();
+        if !names.is_empty() {
+            log::info!(target: "azlin::dns", "{} last good answer(s) from {CACHE_FILE}", names.len());
+        }
+        NodeResolver {
+            inner: Arc::new(Inner {
+                tiers,
+                answered_by,
+                state: Mutex::new(State {
+                    names,
+                    failed_at: BTreeMap::new(),
+                    persisted_at: now,
+                }),
+                path,
+                opts,
+                lookups: AtomicU64::new(0),
+                cached: AtomicU64::new(0),
+                stale: AtomicU64::new(0),
+                failed: AtomicU64::new(0),
+                last_error: Mutex::new(None),
+            }),
+        }
+    }
+
+    /// The addresses of `host`: from the cache inside the minimum TTL, else the first tier that
+    /// answers, else the last good answer up to [`SERVE_STALE_SECS`] old.
+    pub async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, String> {
+        let i = &self.inner;
+        let host = normalize(host);
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(vec![ip]);
+        }
+        if host == "localhost" || host.ends_with(".localhost") {
+            return Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        }
+        i.lookups.fetch_add(1, Ordering::Relaxed);
+        let now = (i.opts.clock)();
+        let (cached, failed_at) = {
+            let st = i.state();
+            (
+                st.names.get(&host).cloned(),
+                st.failed_at.get(&host).copied(),
+            )
+        };
+        if let Some(e) = &cached {
+            let age = now.saturating_sub(e.at);
+            if !e.seeded && age < i.opts.min_ttl_secs {
+                i.cached.fetch_add(1, Ordering::Relaxed);
+                return Ok(e.addrs.clone());
+            }
+            let failed_recently =
+                failed_at.is_some_and(|f| now.saturating_sub(f) < STALE_RETRY_SECS);
+            if failed_recently && age <= i.opts.serve_stale_secs {
+                i.stale.fetch_add(1, Ordering::Relaxed);
+                return Ok(e.addrs.clone());
+            }
+        }
+        let mut errors = Vec::new();
+        for (tier, count) in i.tiers.iter().zip(&i.answered_by) {
+            match tokio::time::timeout(i.opts.tier_timeout, tier.lookup_ip(&host)).await {
+                Ok(Ok(addrs)) if !addrs.is_empty() => {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    if !errors.is_empty() {
+                        log::warn!(target: "azlin::dns", "{host}: answered by the {} ({})", tier.label(), errors.join("; "));
+                    }
+                    self.remember(&host, &addrs, now);
+                    return Ok(addrs);
+                }
+                Ok(Ok(_)) => errors.push(format!("{}: no address", tier.label())),
+                Ok(Err(e)) => errors.push(format!("{}: {e}", tier.label())),
+                Err(_) => errors.push(format!(
+                    "{}: no answer within {} ms",
+                    tier.label(),
+                    i.opts.tier_timeout.as_millis()
+                )),
+            }
+        }
+        let error = if errors.is_empty() {
+            format!("{host}: no resolver configured")
+        } else {
+            format!("{host}: {}", errors.join("; "))
+        };
+        *i.last_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(error.clone());
+        {
+            let mut st = i.state();
+            st.failed_at.insert(host.clone(), now);
+            // bounded like the answers: a name nobody resolved for a while goes first
+            while st.failed_at.len() > MAX_NAMES {
+                let oldest = st
+                    .failed_at
+                    .iter()
+                    .min_by_key(|(_, at)| **at)
+                    .map(|(n, _)| n.clone());
+                match oldest {
+                    Some(n) => st.failed_at.remove(&n),
+                    None => break,
+                };
+            }
+        }
+        if let Some(e) = cached {
+            let age = now.saturating_sub(e.at);
+            if age <= i.opts.serve_stale_secs {
+                i.stale.fetch_add(1, Ordering::Relaxed);
+                log::warn!(target: "azlin::dns", "every resolver failed ({error}); serving the answer from {age} s ago");
+                return Ok(e.addrs);
+            }
+        }
+        i.failed.fetch_add(1, Ordering::Relaxed);
+        log::warn!(target: "azlin::dns", "{error}");
+        Err(error)
+    }
+
+    /// Keeps a good answer, and writes [`CACHE_FILE`] when it changed (else at most hourly).
+    fn remember(&self, host: &str, addrs: &[IpAddr], now: i64) {
+        let i = &self.inner;
+        let snapshot = {
+            let mut st = i.state();
+            st.failed_at.remove(host);
+            let changed = st.names.get(host).map(|e| e.addrs != addrs).unwrap_or(true);
+            st.names.insert(
+                host.to_string(),
+                Entry {
+                    addrs: addrs.to_vec(),
+                    at: now,
+                    seeded: false,
+                },
+            );
+            while st.names.len() > MAX_NAMES {
+                let oldest = st
+                    .names
+                    .iter()
+                    .min_by_key(|(_, e)| e.at)
+                    .map(|(n, _)| n.clone());
+                match oldest {
+                    Some(n) => st.names.remove(&n),
+                    None => break,
+                };
+            }
+            if i.path.is_none()
+                || !(changed || now.saturating_sub(st.persisted_at) >= PERSIST_EVERY_SECS)
+            {
+                return;
+            }
+            st.persisted_at = now;
+            st.names.clone()
+        };
+        if let Some(p) = &i.path {
+            if let Err(e) = save(p, &snapshot) {
+                log::warn!(target: "azlin::dns", "{CACHE_FILE}: {e}");
+            }
+        }
+    }
+
+    /// The TXT records of `host` from the first tier that answers (iroh's address lookup; not
+    /// cached here, `n0-dns-resolver` caches them by their TTL).
+    pub async fn lookup_txt(&self, host: &str) -> Result<Vec<Vec<Box<[u8]>>>, String> {
+        let i = &self.inner;
+        let host = normalize(host);
+        let mut errors = Vec::new();
+        for tier in &i.tiers {
+            match tokio::time::timeout(i.opts.tier_timeout, tier.lookup_txt(&host)).await {
+                Ok(Ok(records)) => return Ok(records),
+                Ok(Err(e)) => errors.push(format!("{}: {e}", tier.label())),
+                Err(_) => errors.push(format!("{}: no answer", tier.label())),
+            }
+        }
+        Err(format!("{host} TXT: {}", errors.join("; ")))
+    }
+
+    /// `/admin/status.dns`.
+    pub fn status(&self) -> serde_json::Value {
+        let i = &self.inner;
+        let mut by = serde_json::Map::new();
+        for (t, n) in i.tiers.iter().zip(&i.answered_by) {
+            by.insert(t.label().to_string(), json!(n.load(Ordering::Relaxed)));
+        }
+        json!({
+            "tiers": i.tiers.iter().map(|t| t.label()).collect::<Vec<_>>(),
+            "lookups": i.lookups.load(Ordering::Relaxed),
+            "cached": i.cached.load(Ordering::Relaxed),
+            "stale": i.stale.load(Ordering::Relaxed),
+            "failed": i.failed.load(Ordering::Relaxed),
+            "answered_by": by,
+            "names": i.state().names.len(),
+            "last_error": i.last_error.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+        })
+    }
+}
+
+/// reqwest asks the node's resolver (`util::http::build_client_with`): port 0 is the URL's port.
+impl reqwest::dns::Resolve for NodeResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let this = self.clone();
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            type BoxError = Box<dyn std::error::Error + Send + Sync>;
+            let addrs = this
+                .lookup(&host)
+                .await
+                .map_err(|e| -> BoxError { e.into() })?;
+            let addrs: reqwest::dns::Addrs =
+                Box::new(addrs.into_iter().map(|ip| SocketAddr::new(ip, 0)));
+            Ok::<reqwest::dns::Addrs, BoxError>(addrs)
+        })
+    }
+}
+
+/// iroh asks the node's resolver too (relay names, n0's address lookup): the same tiers, the same
+/// cache.
+#[cfg(feature = "iroh")]
+mod for_iroh {
+    use std::future::Future;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::pin::Pin;
+
+    use iroh::dns::{BoxIter, DnsError, Resolver, TxtRecordData};
+
+    use super::NodeResolver;
+
+    type Lookup<T> = Pin<Box<dyn Future<Output = Result<BoxIter<T>, DnsError>> + Send + 'static>>;
+
+    fn dns_error(e: String) -> DnsError {
+        DnsError::from(n0_error::AnyError::from(e))
+    }
+
+    #[derive(Debug, Clone)]
+    struct ForIroh(NodeResolver);
+
+    impl Resolver for ForIroh {
+        fn lookup_ipv4(&self, host: String) -> Lookup<Ipv4Addr> {
+            let r = self.0.clone();
+            Box::pin(async move {
+                let addrs = r.lookup(&host).await.map_err(dns_error)?;
+                let v4: Vec<Ipv4Addr> = addrs
+                    .into_iter()
+                    .filter_map(|a| match a {
+                        IpAddr::V4(v) => Some(v),
+                        IpAddr::V6(_) => None,
+                    })
+                    .collect();
+                let it: BoxIter<Ipv4Addr> = Box::new(v4.into_iter());
+                Ok(it)
+            })
+        }
+
+        fn lookup_ipv6(&self, host: String) -> Lookup<Ipv6Addr> {
+            let r = self.0.clone();
+            Box::pin(async move {
+                let addrs = r.lookup(&host).await.map_err(dns_error)?;
+                let v6: Vec<Ipv6Addr> = addrs
+                    .into_iter()
+                    .filter_map(|a| match a {
+                        IpAddr::V6(v) => Some(v),
+                        IpAddr::V4(_) => None,
+                    })
+                    .collect();
+                let it: BoxIter<Ipv6Addr> = Box::new(v6.into_iter());
+                Ok(it)
+            })
+        }
+
+        fn lookup_txt(&self, host: String) -> Lookup<TxtRecordData> {
+            let r = self.0.clone();
+            Box::pin(async move {
+                let records = r.lookup_txt(&host).await.map_err(dns_error)?;
+                let out: Vec<TxtRecordData> =
+                    records.into_iter().map(TxtRecordData::from).collect();
+                let it: BoxIter<TxtRecordData> = Box::new(out.into_iter());
+                Ok(it)
+            })
+        }
+
+        /// Nothing: the node's cache is its insurance against an outage, a network change keeps it.
+        fn clear_cache(&self) {}
+
+        fn reset(&self) -> Box<dyn Resolver> {
+            Box::new(self.clone())
+        }
+    }
+
+    impl NodeResolver {
+        /// This resolver as iroh's (`iroh::endpoint::Builder::dns_resolver`).
+        pub fn for_iroh(&self) -> iroh::dns::DnsResolver {
+            iroh::dns::DnsResolver::custom(ForIroh(self.clone()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI64, AtomicUsize};
+
+    /// What a fake tier does.
+    #[derive(Clone)]
+    enum Mode {
+        Answer(Vec<IpAddr>),
+        Fail,
+        /// A black hole: never answers.
+        Hang,
+    }
+
+    struct Fake {
+        label: &'static str,
+        mode: Arc<Mutex<Mode>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Upstream for Fake {
+        fn label(&self) -> &str {
+            self.label
+        }
+        fn lookup_ip<'a>(&'a self, _host: &'a str) -> Answer<'a, Vec<IpAddr>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let mode = self.mode.lock().unwrap().clone();
+            Box::pin(async move {
+                match mode {
+                    Mode::Answer(a) => Ok(a),
+                    Mode::Fail => Err("SERVFAIL".to_string()),
+                    Mode::Hang => std::future::pending::<Result<Vec<IpAddr>, String>>().await,
+                }
+            })
+        }
+    }
+
+    /// The test's handle on a fake tier.
+    struct Tier {
+        mode: Arc<Mutex<Mode>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Tier {
+        fn set(&self, m: Mode) {
+            *self.mode.lock().unwrap() = m;
+        }
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    fn tier(label: &'static str, mode: Mode) -> (Box<dyn Upstream>, Tier) {
+        let mode = Arc::new(Mutex::new(mode));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let fake = Fake {
+            label,
+            mode: mode.clone(),
+            calls: calls.clone(),
+        };
+        (Box::new(fake), Tier { mode, calls })
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    struct Clock(Arc<AtomicI64>);
+
+    impl Clock {
+        fn at(&self, t: i64) {
+            self.0.store(t, Ordering::SeqCst);
+        }
+    }
+
+    fn resolver(
+        tiers: Vec<Box<dyn Upstream>>,
+        path: Option<PathBuf>,
+        t0: i64,
+    ) -> (NodeResolver, Clock) {
+        let now = Arc::new(AtomicI64::new(t0));
+        let n = now.clone();
+        let opts = Options {
+            tier_timeout: Duration::from_millis(100),
+            clock: Arc::new(move || n.load(Ordering::SeqCst)),
+            ..Options::default()
+        };
+        (NodeResolver::with_options(tiers, path, opts), Clock(now))
+    }
+
+    #[tokio::test]
+    async fn a_failing_primary_hands_the_lookup_to_the_fallback() {
+        let (p, primary) = tier("primary", Mode::Fail);
+        let (f, fallback) = tier("encrypted fallback", Mode::Answer(vec![ip("10.0.0.7")]));
+        let (r, _) = resolver(vec![p, f], None, 1_000);
+        assert_eq!(r.lookup("turso.example").await, Ok(vec![ip("10.0.0.7")]));
+        assert_eq!((primary.calls(), fallback.calls()), (1, 1));
+        assert_eq!(r.status()["answered_by"]["encrypted fallback"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_primary_that_never_answers_times_out_and_the_next_tier_answers() {
+        let (p, _) = tier("primary", Mode::Hang);
+        let (e, _) = tier("encrypted fallback", Mode::Fail);
+        let (u, plain) = tier("plain fallback", Mode::Answer(vec![ip("10.0.0.7")]));
+        let (r, _) = resolver(vec![p, e, u], None, 1_000);
+        assert_eq!(r.lookup("turso.example").await, Ok(vec![ip("10.0.0.7")]));
+        assert_eq!(plain.calls(), 1);
+        assert_eq!(r.status()["answered_by"]["plain fallback"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_working_primary_answers_and_no_fallback_is_asked() {
+        let (p, _) = tier("primary", Mode::Answer(vec![ip("10.0.0.7")]));
+        let (f, fallback) = tier("encrypted fallback", Mode::Answer(vec![ip("10.0.0.8")]));
+        let (r, _) = resolver(vec![p, f], None, 1_000);
+        assert_eq!(r.lookup("turso.example").await, Ok(vec![ip("10.0.0.7")]));
+        assert_eq!(fallback.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_kept_for_the_minimum_ttl_then_asked_for_again() {
+        let (p, primary) = tier("primary", Mode::Answer(vec![ip("10.0.0.7")]));
+        let (r, clock) = resolver(vec![p], None, 1_000);
+        r.lookup("turso.example").await.unwrap();
+        clock.at(1_000 + MIN_TTL_SECS - 1);
+        r.lookup("turso.example").await.unwrap();
+        assert_eq!(
+            primary.calls(),
+            1,
+            "inside the minimum TTL the cache answers"
+        );
+        assert_eq!(r.status()["cached"], 1);
+        clock.at(1_000 + MIN_TTL_SECS);
+        r.lookup("turso.example").await.unwrap();
+        assert_eq!(primary.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn every_resolver_down_serves_the_last_good_answer_for_seven_days_then_fails() {
+        let (p, primary) = tier("primary", Mode::Answer(vec![ip("10.0.0.7")]));
+        let (f, _) = tier("plain fallback", Mode::Fail);
+        let (r, clock) = resolver(vec![p, f], None, 1_000);
+        r.lookup("turso.example").await.unwrap();
+        primary.set(Mode::Hang);
+        clock.at(1_000 + 3_600);
+        assert_eq!(r.lookup("turso.example").await, Ok(vec![ip("10.0.0.7")]));
+        assert_eq!(r.status()["stale"], 1);
+        clock.at(1_000 + SERVE_STALE_SECS);
+        assert_eq!(
+            r.lookup("turso.example").await,
+            Ok(vec![ip("10.0.0.7")]),
+            "still inside the seven days"
+        );
+        clock.at(1_000 + SERVE_STALE_SECS + 1);
+        assert!(
+            r.lookup("turso.example").await.is_err(),
+            "past seven days the stale answer is gone"
+        );
+        assert_eq!(r.status()["failed"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_name_never_answered_fails_when_every_resolver_is_down() {
+        let (p, _) = tier("primary", Mode::Fail);
+        let (r, _) = resolver(vec![p], None, 1_000);
+        let e = r.lookup("turso.example").await.unwrap_err();
+        assert!(e.contains("turso.example") && e.contains("primary"), "{e}");
+        assert!(r.status()["last_error"]
+            .as_str()
+            .unwrap()
+            .contains("turso.example"));
+    }
+
+    #[tokio::test]
+    async fn during_an_outage_the_tiers_are_asked_again_only_every_half_minute() {
+        let (p, primary) = tier("primary", Mode::Answer(vec![ip("10.0.0.7")]));
+        let (r, clock) = resolver(vec![p], None, 1_000);
+        r.lookup("turso.example").await.unwrap();
+        primary.set(Mode::Fail);
+        clock.at(1_400);
+        r.lookup("turso.example").await.unwrap();
+        assert_eq!(primary.calls(), 2);
+        clock.at(1_401);
+        r.lookup("turso.example").await.unwrap();
+        assert_eq!(
+            primary.calls(),
+            2,
+            "the stale answer without asking right after a failure"
+        );
+        clock.at(1_400 + STALE_RETRY_SECS);
+        r.lookup("turso.example").await.unwrap();
+        assert_eq!(primary.calls(), 3);
+    }
+
+    #[tokio::test]
+    async fn the_last_good_answers_are_kept_in_dns_cache_json_and_seed_the_next_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        {
+            let (p, _) = tier("primary", Mode::Answer(vec![ip("10.0.0.7")]));
+            let (r, _) = resolver(vec![p], Some(path.clone()), 1_000);
+            r.lookup("Turso.Example.").await.unwrap();
+        }
+        assert!(
+            path.exists(),
+            "the answer is written to the first data disk"
+        );
+        // the next boot, a day later, during an outage
+        let (p, primary) = tier("primary", Mode::Fail);
+        let (r, _) = resolver(vec![p], Some(path.clone()), 1_000 + 86_400);
+        assert_eq!(r.lookup("turso.example").await, Ok(vec![ip("10.0.0.7")]));
+        assert_eq!(
+            primary.calls(),
+            1,
+            "a seeded answer is asked for again before it is used"
+        );
+        assert_eq!(r.status()["stale"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_seeded_answer_gives_way_to_a_live_one_at_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        std::fs::write(
+            &path,
+            r#"{"names":{"turso.example":{"addrs":["10.0.0.7"],"at":1000}}}"#,
+        )
+        .unwrap();
+        let (p, primary) = tier("primary", Mode::Answer(vec![ip("10.0.0.8")]));
+        let (r, _) = resolver(vec![p], Some(path), 1_010);
+        assert_eq!(r.lookup("turso.example").await, Ok(vec![ip("10.0.0.8")]));
+        assert_eq!(primary.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_cache_file_past_the_serve_stale_window_seeds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        std::fs::write(
+            &path,
+            r#"{"names":{"turso.example":{"addrs":["10.0.0.7"],"at":1000}}}"#,
+        )
+        .unwrap();
+        let (p, _) = tier("primary", Mode::Fail);
+        let (r, _) = resolver(vec![p], Some(path), 1_000 + SERVE_STALE_SECS + 1);
+        assert!(r.lookup("turso.example").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_broken_cache_file_is_ignored_and_written_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        std::fs::write(&path, "not json").unwrap();
+        let (p, _) = tier("primary", Mode::Answer(vec![ip("10.0.0.7")]));
+        let (r, _) = resolver(vec![p], Some(path.clone()), 1_000);
+        assert_eq!(r.lookup("turso.example").await, Ok(vec![ip("10.0.0.7")]));
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(v["names"]["turso.example"]["addrs"][0], "10.0.0.7");
+    }
+
+    #[tokio::test]
+    async fn an_ip_literal_or_localhost_is_never_sent_to_a_resolver() {
+        let (p, primary) = tier("primary", Mode::Fail);
+        let (r, _) = resolver(vec![p], None, 1_000);
+        assert_eq!(r.lookup("127.0.0.1").await, Ok(vec![ip("127.0.0.1")]));
+        assert_eq!(r.lookup("[::1]").await, Ok(vec![ip("::1")]));
+        assert_eq!(r.lookup("localhost").await, Ok(vec![ip("127.0.0.1")]));
+        assert_eq!(primary.calls(), 0);
+    }
+
+    #[test]
+    fn a_nameserver_is_named_by_address_with_an_optional_scheme_port_and_tls_name() {
+        assert_eq!(
+            parse_server("185.12.64.1"),
+            Ok(Server {
+                proto: Proto::Udp,
+                addr: "185.12.64.1:53".parse().unwrap(),
+                tls_name: None
+            })
+        );
+        assert_eq!(
+            parse_server("127.0.0.1:5353").unwrap().addr,
+            "127.0.0.1:5353".parse().unwrap()
+        );
+        assert_eq!(
+            parse_server("tls://9.9.9.9#dns.quad9.net"),
+            Ok(Server {
+                proto: Proto::Tls,
+                addr: "9.9.9.9:853".parse().unwrap(),
+                tls_name: Some("dns.quad9.net".into())
+            })
+        );
+        assert_eq!(
+            parse_server("https://1.1.1.1#cloudflare-dns.com")
+                .unwrap()
+                .addr
+                .port(),
+            443
+        );
+        assert_eq!(
+            parse_server("2620:fe::fe").unwrap().addr,
+            "[2620:fe::fe]:53".parse().unwrap()
+        );
+        assert!(
+            parse_server("dns.quad9.net").is_err(),
+            "a resolver named by a name would need a resolver"
+        );
+        assert!(parse_server("quic://9.9.9.9").is_err());
+    }
+
+    #[test]
+    fn the_default_fallback_is_quad9_and_cloudflare_encrypted_first_and_plain_udp_last() {
+        let (enc, plain) = fallback_servers(&[]).unwrap();
+        assert!(enc
+            .iter()
+            .all(|s| s.proto.encrypted() && s.tls_name.is_some()));
+        assert!(enc.iter().any(|s| s.proto == Proto::Tls));
+        assert!(enc.iter().any(|s| s.proto == Proto::Https));
+        assert!(plain.iter().all(|s| s.proto == Proto::Udp));
+        for list in [&enc, &plain] {
+            let ips: Vec<String> = list.iter().map(|s| s.addr.ip().to_string()).collect();
+            assert!(
+                ips.contains(&"9.9.9.9".to_string()) && ips.contains(&"1.1.1.1".to_string()),
+                "{ips:?}"
+            );
+        }
+        assert_eq!(enc[0].addr.ip().to_string(), "9.9.9.9");
+        assert_eq!(default_fallback(), (enc, plain));
+    }
+
+    #[test]
+    fn a_configured_fallback_replaces_the_default_and_off_turns_it_off() {
+        let (enc, plain) = fallback_servers(&strings(&[
+            "udp://127.0.0.1:5353",
+            "tls://9.9.9.9#dns.quad9.net",
+        ]))
+        .unwrap();
+        assert_eq!((enc.len(), plain.len()), (1, 1));
+        assert_eq!(plain[0].addr, "127.0.0.1:5353".parse().unwrap());
+        let (enc, plain) = fallback_servers(&strings(&["off"])).unwrap();
+        assert!(enc.is_empty() && plain.is_empty());
+        assert!(fallback_servers(&strings(&["nonsense"])).is_err());
+    }
+}

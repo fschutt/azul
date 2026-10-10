@@ -1,5 +1,6 @@
 //! S3 over TLS (D13, §7.1, §4.7): one certificate per block, issued centrally (`azctl cert issue`,
-//! ACME DNS-01) and stored in `tls_certs` with its key sealed to the block key. The node unseals and
+//! ACME DNS-01) and stored in `tls_certs` with its key sealed to the block key; one more per extra
+//! domain (D36: the failover domain's, `tls_domain_certs`), served by SNI. The node unseals and
 //! checks it on every control poll and swaps it into the TLS listener's resolver: the next handshake
 //! serves the new certificate, without a restart.
 //!
@@ -12,10 +13,11 @@
 //! node.toml `[tls] plain_port` is the first boot's fallback: plain HTTP S3 on that port too, until
 //! the first certificate is loaded ([`plain_allowed`]).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use azlin_proto::control::TlsCert;
+use azlin_proto::control::{TlsCert, TlsDomainCert};
 use azlin_proto::keys::BoxKey;
 use azlin_proto::node_toml::Tls as TlsConfig;
 use rustls::client::danger::ServerCertVerifier;
@@ -26,9 +28,39 @@ use rustls::sign::CertifiedKey;
 use rustls::RootCertStore;
 use serde_json::json;
 
+use crate::util::http::host_of;
+
 /// A certificate this close to its end is reported every day (§7.8: the daily report's backstop;
 /// renewal happens at two thirds of its life, `azctl cert renew`).
-pub const EXPIRY_WARN_SECS: i64 = 14 * 86_400;
+pub const EXPIRY_WARN_SECS: i64 = 30 * 86_400;
+
+/// What a node says about a certificate it serves (AZINITREVIEW gap 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpiryNotice {
+    /// Fresh: nothing to say.
+    Fine,
+    /// Ends within [`EXPIRY_WARN_SECS`]: a `tls` warning a day.
+    Soon { days: i64 },
+    /// Expired and still served (clients refuse every handshake): a `tls_expired` error an hour,
+    /// which the watcher pages on.
+    Expired { days: i64 },
+}
+
+/// The notice for a certificate ending at `not_after`, at `now`.
+pub fn expiry_notice(not_after: i64, now: i64) -> ExpiryNotice {
+    let left = not_after.saturating_sub(now);
+    if left <= 0 {
+        ExpiryNotice::Expired {
+            days: now.saturating_sub(not_after).div_euclid(86_400),
+        }
+    } else if left < EXPIRY_WARN_SECS {
+        ExpiryNotice::Soon {
+            days: left.div_euclid(86_400),
+        }
+    } else {
+        ExpiryNotice::Fine
+    }
+}
 
 /// A certificate that passed [`check`]: what the listener serves.
 #[derive(Debug, Clone)]
@@ -118,21 +150,6 @@ pub fn roots(extra_pem: &[String]) -> RootCertStore {
         }
     }
     roots
-}
-
-/// The host of a URL (`https://n1.s3.example:443/x` -> `n1.s3.example`; IPv6 without brackets).
-fn host_of(url: &str) -> Option<String> {
-    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let authority = authority
-        .rsplit_once('@')
-        .map(|(_, h)| h)
-        .unwrap_or(authority);
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => authority.split(':').next().unwrap_or(""),
-    };
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
 /// The host names a node's certificate must cover: the host of its own public URL (clients that
@@ -227,7 +244,13 @@ pub fn plain_allowed(cfg: &TlsConfig, cert_loaded: bool) -> bool {
     !cfg.enabled || !cert_loaded || cfg.plain_after_cert
 }
 
-/// The listener's certificate: replaced whole when a poll brings a new `tls_certs` row.
+/// The most extra domains a node serves certificates for (D36 needs one: the failover domain); a
+/// Turso writer cannot grow the node's memory with rows.
+pub const MAX_DOMAINS: usize = 8;
+
+/// The listener's certificates: the block's (`tls_certs`) for every name, and one per extra domain
+/// (`tls_domain_certs`, D36) for a handshake whose SNI is in that domain; each replaced whole when a
+/// poll brings a new row.
 #[derive(Debug, Default)]
 pub struct BlockCert {
     current: RwLock<Option<Loaded>>,
@@ -235,6 +258,10 @@ pub struct BlockCert {
     seen: Mutex<Option<String>>,
     /// Why the last row was refused (for `/admin/status`).
     refused: Mutex<Option<String>>,
+    /// The extra domains' certificates, by domain (lower case).
+    domains: RwLock<BTreeMap<String, Loaded>>,
+    domains_seen: Mutex<BTreeMap<String, String>>,
+    domains_refused: Mutex<BTreeMap<String, String>>,
 }
 
 impl BlockCert {
@@ -284,6 +311,115 @@ impl BlockCert {
         }
     }
 
+    /// A poll's `tls_domain_certs` row (D36: the failover domain's certificate): like [`install`],
+    /// served to a handshake whose SNI is in `row.domain`; the block's certificate serves every
+    /// other name.
+    ///
+    /// [`install`]: BlockCert::install
+    pub fn install_domain(
+        &self,
+        row: &TlsDomainCert,
+        block_key: &BoxKey,
+        names: &[String],
+        roots: &RootCertStore,
+        now: i64,
+    ) -> Result<bool, String> {
+        let domain = row.domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        if !azlin_proto::control::valid_domain(&domain) {
+            return Err(format!("{}: not a domain", row.domain));
+        }
+        let judged = format!(
+            "{}:{}:{}",
+            fingerprint(row.cert_pem.as_bytes()),
+            fingerprint(row.key_sealed.as_bytes()),
+            names.join(",")
+        );
+        {
+            let mut seen = self.domains_seen.lock().unwrap_or_else(|p| p.into_inner());
+            if seen.get(&domain).map(String::as_str) == Some(judged.as_str()) {
+                return Ok(false);
+            }
+            if seen.len() >= MAX_DOMAINS && !seen.contains_key(&domain) {
+                return Err(format!("{domain}: more than {MAX_DOMAINS} extra domains"));
+            }
+            seen.insert(domain.clone(), judged);
+        }
+        let checked = block_key
+            .unseal_b64(&row.key_sealed)
+            .map_err(|e| format!("the key does not unseal with this block's key: {e}"))
+            .and_then(|key| check(&row.cert_pem, &key, names, roots, now));
+        let mut refused = self
+            .domains_refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match checked {
+            Ok(loaded) => {
+                self.domains
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(domain.clone(), loaded);
+                refused.remove(&domain);
+                Ok(true)
+            }
+            Err(e) => {
+                refused.insert(domain, e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// Stops serving the extra domains `keep` does not name (their rows are gone).
+    pub fn keep_domains(&self, keep: &[String]) {
+        let keep: Vec<String> = keep
+            .iter()
+            .map(|d| d.trim().trim_end_matches('.').to_ascii_lowercase())
+            .collect();
+        let gone = |d: &String| !keep.contains(d);
+        self.domains
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|d, _| !gone(d));
+        self.domains_seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|d, _| !gone(d));
+        self.domains_refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|d, _| !gone(d));
+    }
+
+    /// The extra domains' certificates served now.
+    pub fn loaded_domains(&self) -> Vec<(String, Loaded)> {
+        self.domains
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(d, l)| (d.clone(), l.clone()))
+            .collect()
+    }
+
+    /// The certificate for a handshake's SNI: the extra domain's (the longest that holds the name),
+    /// else the block's - also without SNI (a client dialling an address).
+    pub fn pick(&self, sni: Option<&str>) -> Option<Arc<CertifiedKey>> {
+        if let Some(name) = sni {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            let domains = self.domains.read().unwrap_or_else(|p| p.into_inner());
+            let found = domains
+                .iter()
+                .filter(|(d, _)| name == **d || name.ends_with(&format!(".{d}")))
+                .max_by_key(|(d, _)| d.len());
+            if let Some((_, l)) = found {
+                return Some(l.key.clone());
+            }
+        }
+        self.current
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|l| l.key.clone())
+    }
+
     /// The certificate served now.
     pub fn loaded(&self) -> Option<Loaded> {
         self.current
@@ -300,9 +436,10 @@ impl BlockCert {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        match self.loaded() {
+        let one = |l: Option<&Loaded>, refused: Option<String>| match l {
             Some(l) => json!({
                 "loaded": true,
+                "expired": l.not_after <= now,
                 "not_after": l.not_after,
                 "expires_in_days": (l.not_after - now).div_euclid(86_400),
                 "fingerprint": l.fingerprint,
@@ -310,17 +447,27 @@ impl BlockCert {
                 "refused": refused,
             }),
             None => json!({ "loaded": false, "refused": refused }),
+        };
+        let mut v = one(self.loaded().as_ref(), refused);
+        let loaded = self.loaded_domains();
+        let refused = self
+            .domains_refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let mut domains = serde_json::Map::new();
+        for d in loaded.iter().map(|(d, _)| d).chain(refused.keys()) {
+            let l = loaded.iter().find(|(x, _)| x == d).map(|(_, l)| l);
+            domains.insert(d.clone(), one(l, refused.get(d).cloned()));
         }
+        v["domains"] = serde_json::Value::Object(domains);
+        v
     }
 }
 
 impl ResolvesServerCert for BlockCert {
-    fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        self.current
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(|l| l.key.clone())
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.pick(hello.server_name())
     }
 }
 
@@ -496,6 +643,100 @@ mod tests {
             azlin_proto::hex(&azlin_proto::sha256(&second.der))
         );
         assert_eq!(certs.status(now())["loaded"], true);
+    }
+
+    #[test]
+    fn a_node_warns_a_month_before_the_end_and_alerts_while_it_serves_an_expired_certificate() {
+        let day = 86_400;
+        let end = 2_000_000_000;
+        assert_eq!(
+            EXPIRY_WARN_SECS,
+            30 * day,
+            "a month: two renewal attempts fit"
+        );
+        assert_eq!(expiry_notice(end, end - 31 * day), ExpiryNotice::Fine);
+        assert_eq!(
+            expiry_notice(end, end - 29 * day - 1),
+            ExpiryNotice::Soon { days: 29 }
+        );
+        assert_eq!(expiry_notice(end, end - 1), ExpiryNotice::Soon { days: 0 });
+        assert_eq!(
+            expiry_notice(end, end),
+            ExpiryNotice::Expired { days: 0 },
+            "at notAfter clients refuse it"
+        );
+        assert_eq!(
+            expiry_notice(end, end + 3 * day + 5),
+            ExpiryNotice::Expired { days: 3 }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_handshake_for_the_failover_domain_gets_its_certificate_and_every_other_the_block_s()
+    {
+        let ca = ca("azlin test CA");
+        let roots = roots_of(&ca);
+        let block_key = BoxKey::generate();
+        let block = leaf(&ca, &["*.s3.test", "s3.test"], later());
+        let failover = leaf(&ca, &["*.failover.test", "failover.test"], later());
+        let certs = BlockCert::new();
+        let cfg = server_config(certs.clone());
+        let ok = certs.install(
+            &row(&block_key, &block),
+            &block_key,
+            &names(),
+            &roots,
+            now(),
+        );
+        assert_eq!(ok, Ok(true));
+        let base = row(&block_key, &failover);
+        let domain_row = TlsDomainCert {
+            block_id: 1,
+            domain: "failover.test".into(),
+            cert_pem: base.cert_pem,
+            key_sealed: base.key_sealed,
+            not_after: base.not_after,
+        };
+        let ok = certs.install_domain(
+            &domain_row,
+            &block_key,
+            &["n1.failover.test".to_string()],
+            &roots,
+            now(),
+        );
+        assert_eq!(ok, Ok(true));
+        assert_eq!(
+            handshake(cfg.clone(), &ca, "n1.failover.test").await,
+            failover.der,
+            "SNI in the failover domain: its certificate"
+        );
+        assert_eq!(handshake(cfg.clone(), &ca, "n1.s3.test").await, block.der);
+        assert_eq!(handshake(cfg.clone(), &ca, "b1.s3.test").await, block.der);
+        assert_eq!(
+            certs.status(now())["domains"]["failover.test"]["loaded"],
+            true
+        );
+        // a failover certificate that does not cover the node's name there is refused
+        let wrong = leaf(&ca, &["*.elsewhere.test"], later());
+        let base = row(&block_key, &wrong);
+        let wrong_row = TlsDomainCert {
+            cert_pem: base.cert_pem,
+            key_sealed: base.key_sealed,
+            ..domain_row.clone()
+        };
+        let refused = certs.install_domain(
+            &wrong_row,
+            &block_key,
+            &["n1.failover.test".to_string()],
+            &roots,
+            now(),
+        );
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(
+            handshake(cfg.clone(), &ca, "n1.failover.test").await,
+            failover.der,
+            "the one served so far stays"
+        );
     }
 
     #[tokio::test]

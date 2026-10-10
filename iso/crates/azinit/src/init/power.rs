@@ -1,6 +1,7 @@
 //! Shutdown requests: the power button over evdev (Hetzner Cloud's "shutdown" is an ACPI press, QEMU's
 //! `system_powerdown` too; gpio-keys on arm64 virt), and the signals PID 1 receives (SIGTERM and
 //! SIGPWR power off, SIGINT from ctrl-alt-del and SIGUSR1 reboot, SIGUSR2 kexecs, SIGCHLD reaps).
+//! SIGHUP asks for nothing (DNSNODE17, gap 9: it used to power the node off).
 //! PID 1 ignores a signal it has no handler for, so each one is installed here, and a failure to
 //! install one is logged (REVIEW-INIT-2026-10.md I14). The kernel's own orderly power-off (thermal,
 //! hardware protection) runs `kernel.poweroff_cmd`, which init points at `/init poweroff`
@@ -20,6 +21,8 @@ use crate::{initlog, initwarn};
 pub enum Request {
     Power(Power),
     Child,
+    /// The liveness probe found s3d hung ([`super::liveness`]): kill it, the supervisor restarts it.
+    KillHung,
 }
 
 /// What signal `sig` asks of init (none: nothing).
@@ -28,8 +31,8 @@ pub fn request_of(sig: libc::c_int) -> Option<Request> {
         libc::SIGCHLD => Some(Request::Child),
         libc::SIGINT | libc::SIGUSR1 => Some(Request::Power(Power::Reboot)),
         libc::SIGUSR2 => Some(Request::Power(Power::Kexec)),
-        // SIGHUP's power-off is DNSNODE17's to change (review D4)
-        libc::SIGTERM | libc::SIGPWR | libc::SIGHUP => Some(Request::Power(Power::Off)),
+        libc::SIGTERM | libc::SIGPWR => Some(Request::Power(Power::Off)),
+        // SIGHUP (a console hangup) and anything else: nothing to do, PID 1 reloads nothing
         _ => None,
     }
 }
@@ -106,7 +109,9 @@ pub fn install_signals(tx: Sender<Request>) {
                     Ok(n) if n > 0 => {
                         failing = false;
                         for &b in buf.get(..n).unwrap_or(&[]) {
-                            let Some(req) = request_of(b as libc::c_int) else {
+                            let sig = b as libc::c_int;
+                            let Some(req) = request_of(sig) else {
+                                initlog!("signal {sig}: nothing to do (PID 1 reloads nothing)");
                                 continue;
                             };
                             if tx.send(req).is_err() {
@@ -245,6 +250,30 @@ mod tests {
         assert_eq!(request_of(0), None);
         assert_eq!(request_of(99), None);
         assert_eq!(request_of(libc::SIGWINCH), None);
+    }
+
+    #[test]
+    fn sighup_asks_pid_1_for_nothing_and_sigterm_powers_off() {
+        assert_eq!(
+            request_of(libc::SIGHUP),
+            None,
+            "a hangup must not power the node off"
+        );
+        assert_eq!(request_of(libc::SIGTERM), Some(Request::Power(Power::Off)));
+        assert_eq!(
+            request_of(libc::SIGINT),
+            Some(Request::Power(Power::Reboot))
+        );
+        assert_eq!(
+            request_of(libc::SIGUSR1),
+            Some(Request::Power(Power::Reboot))
+        );
+        assert_eq!(
+            request_of(libc::SIGUSR2),
+            Some(Request::Power(Power::Kexec))
+        );
+        assert_eq!(request_of(libc::SIGCHLD), Some(Request::Child));
+        assert_eq!(request_of(libc::SIGPIPE), None);
     }
 
     #[test]

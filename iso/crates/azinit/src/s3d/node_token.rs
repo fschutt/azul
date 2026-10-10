@@ -77,7 +77,11 @@ async fn look(node: &Node) -> Result<Option<i64>, String> {
         return Ok(None);
     }
     // it must answer before the node relies on it
-    let probe = crate::util::http::control_client(client.base_url(), Some(candidate.clone()));
+    let probe = azlin_proto::hrana::Client::new(
+        client.http().clone(),
+        client.base_url(),
+        Some(candidate.clone()),
+    );
     probe
         .query("select 1", vec![])
         .await
@@ -179,6 +183,7 @@ mod tests {
             master_keys: vec!["g0:AAAA".into()],
             net: vec![],
             dns: vec![],
+            dns_fallback: vec![],
             ntp: vec![],
             ports: Default::default(),
             data_dirs: vec![],

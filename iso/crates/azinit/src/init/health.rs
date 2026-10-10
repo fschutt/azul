@@ -8,32 +8,42 @@ use std::time::{Duration, Instant};
 
 use super::status;
 
-/// The health answer init reads from s3d's admin port.
-const HEALTH_CAP: u64 = 4096;
+/// What init reads of s3d's health answer: its status line.
+const STATUS_LINE_CAP: usize = 64;
 /// /health failures in a row before a serving node counts as not serving any more.
 const FAILS_TO_DROP: u32 = 3;
 
 /// Since when /health has answered 200 without a failure (none: not now).
 static HEALTHY_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// One `GET /health` on `127.0.0.1:<admin_port>` (3 s to connect, 5 s per read, 4 KiB at most).
-pub fn health_ok(admin_port: u16) -> bool {
+/// The status of one `GET /health` on `127.0.0.1:<admin_port>` (none: no HTTP answer: 3 s to
+/// connect, 5 s per read); only the status line is read (at most 64 bytes). The liveness probe
+/// (any answer: alive) and the health poller (200: serving) both ask through this.
+pub fn http_status(admin_port: u16) -> Option<u16> {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], admin_port));
-    let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)) else {
-        return false;
-    };
-    if s.set_read_timeout(Some(Duration::from_secs(5))).is_err() {
-        return false;
+    let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    s.write_all(b"GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n")
+        .ok()?;
+    let mut buf = [0u8; STATUS_LINE_CAP];
+    let mut got = 0;
+    while got < 12 {
+        match s.read(buf.get_mut(got..)?) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => got += n,
+        }
     }
-    if s.write_all(b"GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n")
-        .is_err()
-    {
-        return false;
+    let line = String::from_utf8_lossy(buf.get(..got)?).to_string();
+    let mut parts = line.split_whitespace();
+    if !parts.next()?.starts_with("HTTP/") {
+        return None;
     }
-    let mut buf = Vec::new();
-    // a short or cut answer is judged by what arrived (a timeout after the status line is fine)
-    let _ = (&mut s).take(HEALTH_CAP).read_to_end(&mut buf);
-    buf.starts_with(b"HTTP/1.1 200") || buf.starts_with(b"HTTP/1.0 200")
+    parts.next()?.parse().ok()
+}
+
+/// Whether s3d answers /health with 200.
+pub fn health_ok(admin_port: u16) -> bool {
+    http_status(admin_port) == Some(200)
 }
 
 /// How long s3d has been healthy without a break (none: it is not healthy now).

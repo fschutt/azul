@@ -5,7 +5,7 @@
 #![allow(unsafe_code, clippy::unnecessary_cast)]
 
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
 
 use azlin_proto::node_toml::Net;
@@ -485,14 +485,86 @@ pub fn apply_lease(iface: &str, lease: &Lease) -> io::Result<()> {
     Ok(())
 }
 
-pub fn write_resolv_conf(dns: &[String]) {
+/// The resolver `/etc/resolv.conf` starts with when node.toml and the DHCP lease name none: Hetzner's
+/// (it answers inside Hetzner's network only; Quad9 and Cloudflare follow it).
+const DEFAULT_RESOLVER: Ipv4Addr = Ipv4Addr::new(185, 12, 64, 1);
+/// The public resolvers after it: Quad9 and Cloudflare, as s3d's fallback (`util::dns`).
+const PUBLIC_RESOLVERS: [Ipv4Addr; 2] = [Ipv4Addr::new(9, 9, 9, 9), Ipv4Addr::new(1, 1, 1, 1)];
+/// musl reads at most three `nameserver` lines (MAXNS) and asks them in parallel.
+const MAX_NAMESERVERS: usize = 3;
+
+/// Who runs a resolver: the public ones by name, any other by its /24 (IPv6: its /48), so the
+/// two addresses of one operator count once.
+fn operator(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v)
+            if [Ipv4Addr::new(9, 9, 9, 9), Ipv4Addr::new(149, 112, 112, 112)].contains(&v) =>
+        {
+            "quad9".into()
+        }
+        IpAddr::V4(v) if [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(1, 0, 0, 1)].contains(&v) => {
+            "cloudflare".into()
+        }
+        IpAddr::V4(v) => {
+            let [a, b, c, _] = v.octets();
+            format!("{a}.{b}.{c}")
+        }
+        IpAddr::V6(v) => {
+            let [a, b, c, ..] = v.segments();
+            format!("{a:x}:{b:x}:{c:x}")
+        }
+    }
+}
+
+/// The three servers `/etc/resolv.conf` names for musl's `getaddrinfo` (init's own lookups: SNTP,
+/// the metadata path): node.toml `dns` (or the DHCP lease's) first, then Quad9 and Cloudflare, one
+/// server per operator, so one operator's outage leaves two. Entries musl cannot read (a port, a
+/// scheme: s3d's own resolver reads those, `util::dns`) are left out.
+pub fn resolv_conf_servers(dns: &[String]) -> Vec<String> {
+    let named: Vec<IpAddr> = dns
+        .iter()
+        .filter_map(|d| d.trim().parse::<IpAddr>().ok())
+        .collect();
+    let first = named
+        .first()
+        .copied()
+        .unwrap_or(IpAddr::V4(DEFAULT_RESOLVER));
+    let mut out = vec![first];
+    let mut operators = vec![operator(first)];
+    let rest = named
+        .iter()
+        .skip(1)
+        .copied()
+        .chain(PUBLIC_RESOLVERS.iter().map(|p| IpAddr::V4(*p)));
+    for ip in rest {
+        if out.len() >= MAX_NAMESERVERS {
+            break;
+        }
+        let op = operator(ip);
+        if !operators.contains(&op) {
+            operators.push(op);
+            out.push(ip);
+        }
+    }
+    out.iter().map(|ip| ip.to_string()).collect()
+}
+
+/// Writes `/etc/resolv.conf` with [`resolv_conf_servers`] of `dns`; returns the servers it names.
+pub fn write_resolv_conf(dns: &[String]) -> Vec<String> {
+    let servers = resolv_conf_servers(dns);
     let mut s = String::new();
-    for d in dns {
+    for d in &servers {
         s.push_str(&format!("nameserver {d}\n"));
     }
     s.push_str("options timeout:2 attempts:3\n");
-    let _ = std::fs::create_dir_all("/etc");
-    let _ = std::fs::write("/etc/resolv.conf", s);
+    if let Err(e) =
+        std::fs::create_dir_all("/etc").and_then(|()| std::fs::write("/etc/resolv.conf", s))
+    {
+        initwarn!("/etc/resolv.conf: {e}");
+    } else {
+        initlog!("resolv.conf: {}", servers.join(", "));
+    }
+    servers
 }
 
 /// Configures every `[[net]]` of node.toml; with none, DHCP on the first interface (Hetzner Cloud, QEMU).
@@ -615,10 +687,7 @@ pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lea
             }
         }
     }
-    if resolvers.is_empty() {
-        resolvers = vec!["185.12.64.1".into(), "185.12.64.2".into()];
-    }
-    write_resolv_conf(&resolvers);
+    let resolvers = write_resolv_conf(&resolvers);
     (resolvers, leases)
 }
 
@@ -654,4 +723,55 @@ pub fn renewal_thread(leases: Vec<(String, Lease)>) {
             }
         })
         .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn resolv_conf_names_three_operators_so_one_outage_leaves_two() {
+        let mixed = s(&["185.12.64.1", "9.9.9.9", "1.1.1.1"]);
+        assert_eq!(
+            resolv_conf_servers(&s(&["185.12.64.1", "185.12.64.2"])),
+            mixed
+        );
+        assert_eq!(resolv_conf_servers(&mixed), mixed);
+        assert_eq!(
+            resolv_conf_servers(&[]),
+            mixed,
+            "nothing named: Hetzner's resolver first"
+        );
+        // a DHCP lease's resolver (QEMU's) first
+        assert_eq!(
+            resolv_conf_servers(&s(&["10.0.2.3"])),
+            s(&["10.0.2.3", "9.9.9.9", "1.1.1.1"])
+        );
+        // one operator's three servers count as one operator
+        assert_eq!(
+            resolv_conf_servers(&s(&["10.1.1.1", "10.1.1.2", "10.1.1.3"])),
+            s(&["10.1.1.1", "9.9.9.9", "1.1.1.1"])
+        );
+        // two operators named: both kept, Quad9 third
+        assert_eq!(
+            resolv_conf_servers(&s(&["185.12.64.1", "8.8.8.8"])),
+            s(&["185.12.64.1", "8.8.8.8", "9.9.9.9"])
+        );
+    }
+
+    #[test]
+    fn resolv_conf_leaves_out_what_musl_cannot_read() {
+        assert_eq!(
+            resolv_conf_servers(&s(&[
+                "127.0.0.1:5353",
+                "tls://9.9.9.9#dns.quad9.net",
+                "8.8.8.8"
+            ])),
+            s(&["8.8.8.8", "9.9.9.9", "1.1.1.1"])
+        );
+    }
 }

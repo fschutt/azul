@@ -12,12 +12,15 @@
 //!   The kernel command line carries `watchdog.stop_on_reboot=0` (image/build.sh) so the watchdog
 //!   core does not stop it on the way into the kexec.
 //!
+//! - held by the liveness probe (`liveness.rs`, DNSNODE17): an s3d that was killed and is still there
+//!   two minutes later means a kernel in trouble, so the kicks stop and the hardware resets.
+//!
 //! Assumption, to verify on the SX65 and in QEMU: the timer keeps counting across a kexec and the
 //! driver's probe in the new kernel does not stop it; a full reset (a restart) resets the timer.
 
 use std::io::Write;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -120,7 +123,8 @@ pub struct Handle {
 }
 
 /// Registers the calling thread as init's main thread and opens the watchdog, if there is one.
-pub fn start() -> Option<Handle> {
+/// While `hold` is set (the liveness probe) the watchdog is not kicked.
+pub fn start(hold: Arc<AtomicBool>) -> Option<Handle> {
     let live = LIVE.get_or_init(|| Liveness::new(std::thread::current().id()));
     live.beat();
     let file = match std::fs::OpenOptions::new()
@@ -146,7 +150,7 @@ pub fn start() -> Option<Handle> {
     let spawned = std::thread::Builder::new()
         .name("watchdog".into())
         .spawn(move || {
-            run(live);
+            run(live, &hold);
             let _ = tx.send(()); // the receiver may have given up waiting: nothing to tell then
         });
     match spawned {
@@ -160,14 +164,17 @@ pub fn start() -> Option<Handle> {
     }
 }
 
-fn run(live: &Liveness) {
+fn run(live: &Liveness, hold: &AtomicBool) {
     let mut last_kick: Option<u64> = None;
     let mut stalled = false;
     let mut failing = false;
     while FINISH.load(Ordering::Relaxed) == 0 {
         let now = live.secs();
         if last_kick.is_none_or(|k| now >= k.saturating_add(KICK_EVERY_SECS)) {
-            if live.should_kick(now) {
+            // the liveness probe's hold: it said so when it set it
+            if hold.load(Ordering::Relaxed) {
+                last_kick = Some(now);
+            } else if live.should_kick(now) {
                 let kicked = with_file(|f| match f.as_mut() {
                     Some(f) => f.write_all(b"\n"),
                     None => Ok(()),
