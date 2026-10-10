@@ -110,13 +110,6 @@ pub fn set_time(unix: i64) -> io::Result<()> {
     Ok(())
 }
 
-pub fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 /// Microseconds since the kernel started (`CLOCK_BOOTTIME`, the clock of the kernel's own lines).
 pub fn boottime_us() -> u64 {
     let mut ts = libc::timespec {

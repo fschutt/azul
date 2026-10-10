@@ -339,7 +339,7 @@ pub fn dhcp(iface: &str, timeout: Duration) -> io::Result<Lease> {
     let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68))?;
     sock.set_broadcast(true)?;
     bind_to_device(&sock, iface)?;
-    let xid = (sys::now() as u32).wrapping_mul(2_654_435_761);
+    let xid = (crate::util::now() as u32).wrapping_mul(2_654_435_761);
     exchange(&mut Udp(sock), mac, xid, deadline)
 }
 
