@@ -430,9 +430,15 @@ pub(crate) fn complete_list_ok(n: usize) -> bool {
 
 /// Whether the object `parts` would stitch from upload `up` is over [`MAX_OBJECT_SIZE`] (5 TB): 10,000
 /// parts of 5 GiB could make 50 TB. Parts not uploaded count nothing (the state machine refuses
-/// them). Today: never.
-pub(crate) fn complete_too_large(_up: &UploadMeta, _parts: &[(u32, String)]) -> bool {
-    false
+/// them).
+pub(crate) fn complete_too_large(up: &UploadMeta, parts: &[(u32, String)]) -> bool {
+    let sizes: std::collections::BTreeMap<u32, u64> =
+        up.parts.iter().map(|p| (p.number, p.size)).collect();
+    let total = parts
+        .iter()
+        .filter_map(|(n, _)| sizes.get(n))
+        .fold(0u64, |sum, size| sum.saturating_add(*size));
+    total > MAX_OBJECT_SIZE
 }
 
 /// The bytes a GET answers for `range` of an object of `size`: `(start, end exclusive, partial)`, or
