@@ -180,6 +180,15 @@ pub const DEFAULT_NTP: [&str; 4] = [
     "pool.ntp.org",
 ];
 
+/// The NTP servers asked by address after the named ones, for when DNS fails at boot (TLS needs the
+/// clock, the clock needs NTP): Cloudflare's and Google's anycast addresses.
+pub const FALLBACK_NTP: [&str; 4] = [
+    "162.159.200.1",
+    "162.159.200.123",
+    "216.239.35.0",
+    "216.239.35.4",
+];
+
 /// The NTP servers to ask for `node.toml`'s `ntp`: the list (blank entries dropped), else
 /// [`DEFAULT_NTP`]; `["off"]` asks none - a VM keeps its host's clock, and a node without a way
 /// out would otherwise wait for an answer at every boot.
@@ -368,11 +377,27 @@ mod tests {
     fn ntp_off_asks_no_server_so_an_offline_vm_boots_without_waiting_for_one() {
         assert!(ntp_servers(&["off".to_string()]).is_empty());
         assert!(ntp_servers(&[" OFF ".to_string()]).is_empty());
+        let mut named = vec!["10.0.2.2".to_string()];
+        named.extend(FALLBACK_NTP.map(String::from));
         assert_eq!(
             ntp_servers(&["10.0.2.2".to_string(), " ".to_string()]),
-            vec!["10.0.2.2".to_string()],
-            "blank entries are dropped"
+            named,
+            "blank entries are dropped; the addresses come after the named ones"
         );
-        assert_eq!(ntp_servers(&[]), DEFAULT_NTP.map(String::from).to_vec());
+        let mut defaults = DEFAULT_NTP.map(String::from).to_vec();
+        defaults.extend(FALLBACK_NTP.map(String::from));
+        assert_eq!(ntp_servers(&[]), defaults);
+    }
+
+    #[test]
+    fn ntp_has_addresses_to_ask_when_dns_fails_at_boot() {
+        let servers = ntp_servers(&[]);
+        assert!(FALLBACK_NTP
+            .iter()
+            .all(|ip| ip.parse::<std::net::IpAddr>().is_ok()));
+        assert!(
+            servers.ends_with(&FALLBACK_NTP.map(String::from)),
+            "{servers:?}"
+        );
     }
 }

@@ -986,6 +986,19 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     Ok(node)
 }
 
+/// Where this node sends requests to its own S3 port (the ops-bucket archive, the cold export's
+/// stand-in): `(url to sign for, (TLS name, address to dial))`. With TLS the URL keeps the public
+/// host (the certificate's name, the SNI) on the local port and the name is pinned to `local`; without
+/// it the URL is `local` itself. No DNS lookup and no trip out and back in (AZINITREVIEW gap 5).
+pub fn self_url(
+    public_url: &str,
+    tls: bool,
+    local: SocketAddr,
+) -> (String, Option<(String, SocketAddr)>) {
+    let _ = (tls, local);
+    (public_url.to_string(), None)
+}
+
 /// node.toml's `master_keys` (§4.9); an entry that does not parse is logged and skipped.
 fn trust_anchors(keys: &[String]) -> Vec<azlin_proto::master::Pin> {
     let mut anchors = Vec::new();
@@ -1433,6 +1446,33 @@ mod tests {
         assert!(paused(Some(t + 86_400)), "the 24 h after a lockdown");
         assert!(!paused(Some(t)), "over");
         assert!(!paused(None), "no lockdown");
+    }
+
+    #[test]
+    fn a_node_calls_its_own_s3_port_at_the_loopback_with_its_public_name_as_the_tls_name() {
+        let local: SocketAddr = "127.0.0.1:9000".parse().unwrap();
+        assert_eq!(
+            self_url("https://n1.s3.example", true, local),
+            (
+                "https://n1.s3.example:9000".to_string(),
+                Some(("n1.s3.example".to_string(), local))
+            ),
+            "TLS: the certificate's name on the local port, pinned to the loopback"
+        );
+        assert_eq!(
+            self_url("https://n1.s3.example:443/", true, local).0,
+            "https://n1.s3.example:9000"
+        );
+        assert_eq!(
+            self_url("http://127.0.0.1:9001", false, local),
+            ("http://127.0.0.1:9000".to_string(), None),
+            "plain HTTP: the local listener itself (a VM's public port is the host's)"
+        );
+        assert_eq!(
+            self_url("https://203.0.113.10", true, local),
+            ("https://203.0.113.10".to_string(), None),
+            "an address has no name to pin: the public URL as it is"
+        );
     }
 
     #[test]

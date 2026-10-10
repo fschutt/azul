@@ -26,6 +26,8 @@ use rustls::sign::CertifiedKey;
 use rustls::RootCertStore;
 use serde_json::json;
 
+use crate::util::http::host_of;
+
 /// A certificate this close to its end is reported every day (§7.8: the daily report's backstop;
 /// renewal happens at two thirds of its life, `azctl cert renew`).
 pub const EXPIRY_WARN_SECS: i64 = 14 * 86_400;
@@ -118,21 +120,6 @@ pub fn roots(extra_pem: &[String]) -> RootCertStore {
         }
     }
     roots
-}
-
-/// The host of a URL (`https://n1.s3.example:443/x` -> `n1.s3.example`; IPv6 without brackets).
-fn host_of(url: &str) -> Option<String> {
-    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let authority = authority
-        .rsplit_once('@')
-        .map(|(_, h)| h)
-        .unwrap_or(authority);
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => authority.split(':').next().unwrap_or(""),
-    };
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
 /// The host names a node's certificate must cover: the host of its own public URL (clients that

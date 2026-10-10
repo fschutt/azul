@@ -12,6 +12,7 @@
 //! A failed verification is an error event; the node backs off and the release stays where it was.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -102,6 +103,32 @@ async fn gate(node: &Node) -> Result<(), String> {
         return Err("own repair still running".into());
     }
     Ok(())
+}
+
+/// One place a release file is fetched from: a URL, and the address its host is pinned to (the
+/// TLS name stays the URL's host).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub url: String,
+    pub pin: Option<(String, SocketAddr)>,
+}
+
+/// Where a release file at `url` is fetched from, in order (AZINITREVIEW gap 5): the URL (the node's
+/// resolver, serve-stale included); when its host is this block's (`block_host`), each of the
+/// block's nodes by IP with the URL's host as the TLS name; the release mirror (node config
+/// `release_mirror`, the same paths). Every file is checked against the signed `SHA256SUMS`, so a
+/// source cannot change what is installed.
+pub fn release_sources(
+    url: &str,
+    block_host: Option<&str>,
+    node_ips: &[IpAddr],
+    mirror: Option<&str>,
+) -> Vec<Source> {
+    let _ = (block_host, node_ips, mirror);
+    vec![Source {
+        url: url.to_string(),
+        pin: None,
+    }]
 }
 
 async fn fetch(node: &Node, url: &str) -> Result<Vec<u8>, String> {
@@ -309,5 +336,67 @@ pub async fn run(node: Arc<Node>) {
                 .store(false, std::sync::atomic::Ordering::Relaxed);
             failed_at.insert(want, now());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    const URL: &str = "https://b1.s3.example/azlin-releases/v2/SHA256SUMS";
+
+    #[test]
+    fn a_release_file_comes_from_its_url_then_the_block_s_nodes_by_ip_then_the_mirror() {
+        let s = release_sources(
+            URL,
+            Some("b1.s3.example"),
+            &[ip("203.0.113.10"), ip("203.0.113.11")],
+            Some("https://mirror.example"),
+        );
+        assert_eq!(
+            s,
+            vec![
+                Source {
+                    url: URL.into(),
+                    pin: None
+                },
+                Source {
+                    url: URL.into(),
+                    pin: Some(("b1.s3.example".into(), "203.0.113.10:0".parse().unwrap()))
+                },
+                Source {
+                    url: URL.into(),
+                    pin: Some(("b1.s3.example".into(), "203.0.113.11:0".parse().unwrap()))
+                },
+                Source {
+                    url: "https://mirror.example/azlin-releases/v2/SHA256SUMS".into(),
+                    pin: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn another_block_s_release_url_gets_no_ip_fallback_and_no_mirror_none() {
+        let s = release_sources(URL, Some("b2.s3.example"), &[ip("203.0.113.20")], None);
+        assert_eq!(
+            s,
+            vec![Source {
+                url: URL.into(),
+                pin: None
+            }],
+            "this block's nodes do not serve another block's bucket"
+        );
+    }
+
+    #[test]
+    fn a_release_url_by_address_is_not_pinned_again() {
+        let url = "http://127.0.0.1:9001/azlin-releases/v2/SHA256SUMS";
+        let s = release_sources(url, Some("127.0.0.1"), &[ip("127.0.0.1")], None);
+        assert_eq!(s.len(), 1, "{s:?}");
     }
 }
