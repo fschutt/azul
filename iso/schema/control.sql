@@ -254,6 +254,28 @@ create table if not exists token_rate_limits ( -- per-IP windows for signups (S1
   bucket text primary key, window_start integer not null, count integer not null);
 create table if not exists webhook_events (    -- the provider's webhook event ids of the last 8 days: each counts once
   event_id text primary key, day integer not null);   -- day = unix seconds / 86400 (retention only)
+-- REVIEW-INIT-2026-10.md I6: what init and `azinit logship` report before and besides s3d. Each node
+-- writes only its own rows and deletes them after their retention (`node_logs` 7 days, `node_boot`
+-- 90 days); `azctl node logs` reads them.
+create table if not exists node_boot (         -- one row per node and boot: how far it got
+  node_id integer not null, boot_id text not null,  -- the kernel's boot id; ".<n>" after init re-executed
+  started_at integer not null, updated_at integer not null,
+  phase text not null,                         -- kernel | net | time | disks | s3d-started | serving | stopping
+  release text not null, slot text,            -- slot a / b; null on a direct kernel boot
+  upgrade text,                                -- null | pending:<v> | handover:<v> | rollback:<v> | promoted:<v>
+  last_error text,                             -- init's newest warning (scrubbed)
+  clock_ok integer not null default 0,         -- 1 once the clock was set (earlier times are the RTC's)
+  lines integer not null default 0, dropped integer not null default 0,
+  primary key (node_id, boot_id));
+create index if not exists node_boot_updated on node_boot(node_id, updated_at);
+create table if not exists node_logs (         -- the node's log ring (kernel, init, s3d, logship) in chunks
+  node_id integer not null, boot_id text not null,
+  seq integer not null, last_seq integer not null,  -- the chunk's first and last line number in the boot
+  at integer not null, last_at integer not null,    -- unix seconds of its first and last line
+  level text not null,                         -- the worst line in it: error | warn | info | debug
+  lines text not null,                         -- NDJSON {"s","t","k","src","l","m"}, scrubbed (init/scrub.rs)
+  primary key (node_id, boot_id, seq));
+create index if not exists node_logs_at on node_logs(at);
 
 -- RCONTROL17 RC11: an index for every query that runs often (Turso bills the rows a query reads).
 -- `schema apply` creates them after the tables and their newer columns (hrana::apply_schema).

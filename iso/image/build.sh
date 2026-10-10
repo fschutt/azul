@@ -121,11 +121,13 @@ build_kernel() { # target
 }
 
 cmdline() { # target
+  # watchdog.stop_on_reboot=0: the watchdog core leaves the hardware timer running into a kexec, so a
+  # new kernel that hangs is reset into the cold-boot default slot (REVIEW-INIT-2026-10.md I2)
   case "$1" in
-    qemu-arm64) echo "console=ttyAMA0 panic=10 loglevel=5 init=/init azlin.target=qemu-arm64" ;;
-    cloud-x86)  echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86" ;;
+    qemu-arm64) echo "console=ttyAMA0 panic=10 loglevel=5 init=/init watchdog.stop_on_reboot=0 azlin.target=qemu-arm64" ;;
+    cloud-x86)  echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init watchdog.stop_on_reboot=0 azlin.target=cloud-x86" ;;
     # the console on Hetzner's VGA KVM last: the last console= is /dev/console, where init writes
-    sx65)       echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init mitigations=off azlin.target=sx65 console=tty0" ;;
+    sx65)       echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init mitigations=off watchdog.stop_on_reboot=0 azlin.target=sx65 console=tty0" ;;
   esac
 }
 

@@ -2,6 +2,19 @@
 //! (and what `azctl dev up` starts as plain processes).
 
 #![deny(unsafe_code)]
+// PID 1 enters here (REVIEW-INIT-2026-10.md I1): no panic paths
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -10,11 +23,21 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "linux")]
     if std::process::id() == 1 || args.get(1).map(String::as_str) == Some("init") {
-        azinit::init::main(&args[1.min(args.len())..]);
+        azinit::init::main(args.get(1..).unwrap_or_default());
         return;
     }
+    let rest = args.get(2..).map(<[String]>::to_vec).unwrap_or_default();
     let code = match args.get(1).map(String::as_str) {
-        Some("s3d") => run(azinit::s3d::main(args[2..].to_vec())),
+        Some("s3d") => run(azinit::s3d::main(rest)),
+        // init's log shipper (a child of init, REVIEW-INIT-2026-10.md I6): one thread is plenty
+        #[cfg(target_os = "linux")]
+        Some("logship") => run_on(
+            tokio::runtime::Builder::new_current_thread(),
+            azinit::init::logship::main(rest),
+        ),
+        // the kernel's `poweroff_cmd` (init sets it): PID 1 powers off in order
+        #[cfg(target_os = "linux")]
+        Some("poweroff") => azinit::init::power::request_poweroff(),
         Some("version") | Some("--version") | Some("-V") => {
             println!("azinit {}", azlin_proto::version());
             0
@@ -31,11 +54,15 @@ fn main() {
 }
 
 fn run<F: std::future::Future<Output = anyhow::Result<i32>>>(f: F) -> i32 {
+    run_on(tokio::runtime::Builder::new_multi_thread(), f)
+}
+
+fn run_on<F: std::future::Future<Output = anyhow::Result<i32>>>(
+    mut builder: tokio::runtime::Builder,
+    f: F,
+) -> i32 {
     azinit::util::install_crypto_provider();
-    let rt = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
+    let rt = match builder.enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("tokio runtime: {e}");

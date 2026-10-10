@@ -43,6 +43,13 @@ pub struct Plan {
 }
 
 fn trusted_pubkeys(node: &Node) -> Vec<String> {
+    trusted_release_keys(&node.cfg.dev.release_pubkeys)
+}
+
+/// The release keys a node trusts: the compiled-in ones (`AZLIN_RELEASE_PUBKEY`, comma-separated)
+/// and, in a dev build only, node.toml's `[dev] release_pubkeys` (a release build drops `[dev]`,
+/// F27). init checks a hand-over against the same list (REVIEW-INIT-2026-10.md I3).
+pub fn trusted_release_keys(dev_keys: &[String]) -> Vec<String> {
     let mut v: Vec<String> = option_env!("AZLIN_RELEASE_PUBKEY")
         .map(|s| {
             s.split(',')
@@ -51,7 +58,9 @@ fn trusted_pubkeys(node: &Node) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
-    v.extend(node.cfg.dev.release_pubkeys.iter().cloned());
+    if super::dev_build() {
+        v.extend(dev_keys.iter().cloned());
+    }
     v
 }
 
@@ -299,6 +308,16 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &kernel).map_err(|e| e.to_string())?;
     std::fs::write(PathBuf::from(NEXT_DIR).join("version"), version).map_err(|e| e.to_string())?;
+    // init checks the hand-over again before it kexecs (REVIEW-INIT-2026-10.md I3): the signed
+    // list, its signature and which file of it the kernel is
+    for (name, bytes) in [
+        ("SHA256SUMS", sums.as_slice()),
+        ("SHA256SUMS.sig", first.sig.as_bytes()),
+        ("file", file.as_bytes()),
+    ] {
+        std::fs::write(PathBuf::from(NEXT_DIR).join(name), bytes)
+            .map_err(|e| format!("{NEXT_DIR}/{name}: {e}"))?;
+    }
     Ok(Plan {
         version: version.to_string(),
         kernel: Some(kernel),

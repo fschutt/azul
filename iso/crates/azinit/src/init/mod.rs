@@ -3,23 +3,43 @@
 //! hardware watchdog, then `s3d` under supervision until a power button, a signal or a kexec request.
 //!
 //! It never panics: the binary is built with `panic = "abort"`, so every step here returns a `Result`
-//! that is logged and retried or skipped. With nothing to run it still reaps and answers the button.
+//! that is logged and retried or skipped, and the lints below keep panic paths out (a panic that
+//! still happens re-executes init, `panic.rs`). With nothing to run it still reaps and answers the
+//! button.
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 pub mod config;
 pub mod disks;
+pub mod health;
 pub mod liveness;
 pub mod log;
+pub mod logship;
 pub mod net;
+pub mod panic;
+pub mod parse;
 pub mod power;
+pub mod ring;
+pub mod scrub;
 pub mod sntp;
+pub mod status;
 pub mod supervisor;
 pub mod sys;
 pub mod upgrade;
 mod watchdog;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_proto::node_toml::NodeToml;
@@ -30,277 +50,514 @@ use crate::{initlog, initwarn};
 
 pub const RUN_DIR: &str = "/run/azlin";
 pub const NODE_TOML: &str = "/run/azlin/node.toml";
+/// s3d's HOME: its own directory, since `/run/azlin` itself is root's.
+pub const S3D_HOME: &str = "/run/azlin/home";
+/// logship's directory: what it shipped (`ring::SHIPPED_FILE`) and the block's addresses.
+pub const LOGSHIP_DIR: &str = "/run/azlin/logship";
 
-fn early_mounts() {
-    let _ = std::fs::create_dir_all("/proc");
-    let _ = std::fs::create_dir_all("/sys");
-    let _ = std::fs::create_dir_all("/dev");
-    let _ = std::fs::create_dir_all("/run");
-    let _ = std::fs::create_dir_all("/tmp");
-    let _ = sys::mount(
-        "proc",
-        "/proc",
-        "proc",
-        libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV,
-        "",
-    );
-    let _ = sys::mount(
-        "sysfs",
-        "/sys",
-        "sysfs",
-        libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV,
-        "",
-    );
-    let _ = sys::mount("devtmpfs", "/dev", "devtmpfs", libc::MS_NOSUID, "mode=0755");
-    let _ = sys::mount(
-        "tmpfs",
-        "/run",
-        "tmpfs",
-        libc::MS_NOSUID | libc::MS_NODEV,
-        "mode=0755",
-    );
-    let _ = sys::mount(
-        "tmpfs",
-        "/tmp",
-        "tmpfs",
-        libc::MS_NOSUID | libc::MS_NODEV,
-        "mode=1777",
-    );
-    let _ = std::fs::create_dir_all("/dev/pts");
-    let _ = std::fs::create_dir_all("/dev/shm");
-    let _ = sys::mount(
-        "tmpfs",
-        "/dev/shm",
-        "tmpfs",
-        libc::MS_NOSUID | libc::MS_NODEV,
-        "mode=1777",
-    );
+/// The directories under `/run/azlin` that s3d writes, each its own (uid 1000, 0700); `/run/azlin`
+/// itself stays root's (0755), so s3d cannot replace node.toml, the ESP mount points or the log
+/// ring with a symlink, and init reads what s3d leaves only through `util::safe_fs` (I4).
+pub const S3D_DIRS: [&str; 5] = [
+    crate::s3d::upgrade::NEXT_DIR,
+    crate::s3d::disks::REQUEST_DIR,
+    crate::s3d::admin::CONFIG_DIR,
+    S3D_HOME,
+    LOGSHIP_DIR,
+];
+
+/// `path` as a directory owned by `uid` with `mode`; an existing one is checked to be a directory
+/// (not a symlink) first.
+pub fn make_dir(path: &str, uid: u32, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path)?;
+    if !std::fs::symlink_metadata(path)?.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{path}: not a directory"),
+        ));
+    }
+    sys::chown(path, uid, uid)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
-fn sysctls() {
-    for (k, v) in [
-        ("vm.dirty_background_bytes", "67108864"),
-        ("vm.dirty_bytes", "536870912"),
-        ("net.core.default_qdisc", "fq"),
-        ("net.ipv4.tcp_congestion_control", "bbr"),
-        ("net.core.rmem_max", "16777216"),
-        ("net.core.wmem_max", "16777216"),
-        ("net.ipv4.tcp_rmem", "4096 262144 16777216"),
-        ("net.ipv4.tcp_wmem", "4096 262144 16777216"),
-        ("net.ipv4.tcp_notsent_lowat", "131072"),
-        ("net.ipv4.ip_unprivileged_port_start", "1024"),
-        ("kernel.panic", "10"),
-        // console gets emerg..warning (init logs at warning), the ring keeps everything
-        ("kernel.printk", "5 4 1 7"),
-        ("fs.file-max", "1048576"),
-    ] {
-        if let Err(e) = sys::sysctl(k, v) {
-            initwarn!("sysctl {k}: {e}");
+fn prepare_run_dirs() {
+    if let Err(e) = make_dir(RUN_DIR, 0, 0o755) {
+        initwarn!("{RUN_DIR}: {e}");
+    }
+    for d in S3D_DIRS {
+        if let Err(e) = make_dir(d, supervisor::S3D_UID, 0o700) {
+            initwarn!("{d}: {e}");
         }
     }
 }
 
-/// Where node.toml came from, and what the metadata path's DHCP left (its leases: they renew).
-struct Loaded {
+/// `/run/azlin/node.toml` for s3d: written atomically (0600, root's directory), then s3d's, 0400.
+fn install_node_toml(text: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    crate::util::safe_fs::write_atomic_mode(
+        std::path::Path::new(NODE_TOML),
+        text.as_bytes(),
+        0o600,
+    )?;
+    sys::chown(NODE_TOML, supervisor::S3D_UID, supervisor::S3D_UID)?;
+    std::fs::set_permissions(NODE_TOML, std::fs::Permissions::from_mode(0o400))
+}
+
+/// One of the mounts init makes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EarlyMount {
+    pub source: &'static str,
+    pub target: &'static str,
+    pub fstype: &'static str,
+    pub flags: libc::c_ulong,
+    pub data: &'static str,
+}
+
+pub const EARLY_MOUNTS: [EarlyMount; 6] = [
+    EarlyMount {
+        source: "proc",
+        target: "/proc",
+        fstype: "proc",
+        flags: libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV,
+        data: "",
+    },
+    EarlyMount {
+        source: "sysfs",
+        target: "/sys",
+        fstype: "sysfs",
+        flags: libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV,
+        data: "",
+    },
+    EarlyMount {
+        source: "devtmpfs",
+        target: "/dev",
+        fstype: "devtmpfs",
+        flags: libc::MS_NOSUID,
+        data: "mode=0755",
+    },
+    EarlyMount {
+        source: "tmpfs",
+        target: "/run",
+        fstype: "tmpfs",
+        flags: libc::MS_NOSUID | libc::MS_NODEV,
+        data: "mode=0755",
+    },
+    EarlyMount {
+        source: "tmpfs",
+        target: "/tmp",
+        fstype: "tmpfs",
+        flags: libc::MS_NOSUID | libc::MS_NODEV,
+        data: "mode=1777",
+    },
+    EarlyMount {
+        source: "tmpfs",
+        target: "/dev/shm",
+        fstype: "tmpfs",
+        flags: libc::MS_NOSUID | libc::MS_NODEV,
+        data: "mode=1777",
+    },
+];
+
+/// The early mounts still to make, given `/proc/self/mounts` (`None`: not readable, /proc is not
+/// mounted yet): a second run of init (I1's re-execution, `azinit init` by hand) must not mount a
+/// new tmpfs over `/run`, which would hide node.toml, s3d's directories and the log ring (I18).
+pub fn mounts_to_do(mounts: Option<&str>) -> Vec<EarlyMount> {
+    EARLY_MOUNTS
+        .iter()
+        .filter(|m| !mounts.is_some_and(|t| parse::mounts_lists(t, m.target, Some(m.fstype))))
+        .copied()
+        .collect()
+}
+
+/// Re-executions of init in one boot before a panic is left to reboot the node.
+pub const MAX_RUNS: u32 = 3;
+
+/// The arguments init re-executes itself with after a panic in run `run` (I1), or none when the
+/// runs of this boot are used up (the abort then panics the kernel, which reboots the node).
+pub fn next_run_argv(exe: &str, run: u32) -> Option<Vec<String>> {
+    let next = run.checked_add(1)?;
+    (next <= MAX_RUNS).then(|| vec![exe.to_string(), format!("--run={next}")])
+}
+
+/// The first mounts, each only when it is not there yet (I18). Returns what went wrong, for the log
+/// (which needs `/dev` first).
+fn early_mounts() -> Vec<String> {
+    let mut problems = Vec::new();
+    let mounted = std::fs::read_to_string("/proc/self/mounts").ok();
+    for m in mounts_to_do(mounted.as_deref()) {
+        if let Err(e) = std::fs::create_dir_all(m.target) {
+            problems.push(format!("{}: {e}", m.target));
+        }
+        if let Err(e) = sys::mount(m.source, m.target, m.fstype, m.flags, m.data) {
+            problems.push(format!("mount {} at {}: {e}", m.fstype, m.target));
+        }
+    }
+    problems
+}
+
+/// The kernel settings init makes at boot.
+pub const SYSCTLS: [(&str, &str); 17] = [
+    ("vm.dirty_background_bytes", "67108864"),
+    ("vm.dirty_bytes", "536870912"),
+    ("net.core.default_qdisc", "fq"),
+    ("net.ipv4.tcp_congestion_control", "bbr"),
+    ("net.core.rmem_max", "16777216"),
+    ("net.core.wmem_max", "16777216"),
+    ("net.ipv4.tcp_rmem", "4096 262144 16777216"),
+    ("net.ipv4.tcp_wmem", "4096 262144 16777216"),
+    ("net.ipv4.tcp_notsent_lowat", "131072"),
+    ("net.ipv4.ip_unprivileged_port_start", "1024"),
+    ("kernel.panic", "10"),
+    // an oops leaves a half-dead kernel serving: reboot instead (an upgrade then falls back)
+    ("kernel.panic_on_oops", "1"),
+    // init's boot burst into /dev/kmsg is not cut by the rate limit
+    ("kernel.printk_devkmsg", "on"),
+    // console gets emerg..warning (init logs at warning), the ring keeps everything
+    ("kernel.printk", "5 4 1 7"),
+    ("fs.file-max", "1048576"),
+    // root never follows a symlink or a hard link s3d planted in its own directories (I4)
+    ("fs.protected_symlinks", "1"),
+    ("fs.protected_hardlinks", "1"),
+];
+
+fn sysctls() {
+    for (k, v) in SYSCTLS {
+        if let Err(e) = sys::sysctl(k, v) {
+            initwarn!("sysctl {k}: {e}");
+        }
+    }
+    // the kernel's orderly power-off (thermal, hardware protection) asks init (power.rs) instead of
+    // running a /sbin/poweroff the image does not have and then forcing the power off unsynced
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "/init".into());
+    if let Err(e) = sys::sysctl("kernel.poweroff_cmd", &format!("{exe} poweroff")) {
+        initwarn!("sysctl kernel.poweroff_cmd: {e}");
+    }
+}
+
+/// Where node.toml came from and what came with it.
+struct Config {
     node: Option<NodeToml>,
+    /// The text as it came (also when it does not parse: logship reads what it can of it, I6).
     text: String,
-    /// The network is up already (the metadata path ran DHCP).
+    /// The network is configured already (the metadata path).
     net_done: bool,
     source: Option<config::Source>,
+    /// The metadata path's leases and resolvers.
     leases: Vec<(String, net::Lease)>,
+    resolvers: Vec<String>,
 }
 
 /// node.toml: the local sources first; otherwise DHCP on the first interface, then the metadata service.
 /// Also says where it came from (only an ESP's can change at runtime, §4.8).
-fn load_config() -> Loaded {
+fn load_config() -> Config {
+    let parsed = |text: &str, what: &str| match NodeToml::parse(text) {
+        Ok(n) => Some(n),
+        Err(e) => {
+            initwarn!("node.toml ({what}): {e}");
+            None
+        }
+    };
     if let Some((src, text)) = config::local() {
         initlog!("node.toml from {src:?}");
-        let node = match NodeToml::parse(&text) {
-            Ok(n) => Some(n),
-            Err(e) => {
-                initwarn!("node.toml: {e}");
-                None
-            }
-        };
-        return Loaded {
-            node,
+        return Config {
+            node: parsed(&text, "local"),
             text,
             net_done: false,
             source: Some(src),
             leases: Vec::new(),
+            resolvers: Vec::new(),
         };
     }
     initlog!("no local node.toml; trying DHCP and the metadata service");
-    // the leases renew like the ones of a configured network (AZINITREVIEW gap 9: they did not)
-    let (_, leases) = net::configure(&[], &[]);
+    let (resolvers, leases) = net::configure(&[], &[]);
     for attempt in 1..=10 {
+        watchdog::alive();
         if let Some((src, text)) = config::metadata() {
             initlog!("node.toml from {src:?}");
-            let node = match NodeToml::parse(&text) {
-                Ok(n) => Some(n),
-                Err(e) => {
-                    initwarn!("node.toml (metadata): {e}");
-                    None
-                }
-            };
-            return Loaded {
-                node,
+            return Config {
+                node: parsed(&text, "metadata"),
                 text,
                 net_done: true,
                 source: Some(src),
                 leases,
+                resolvers,
             };
         }
         std::thread::sleep(Duration::from_secs(attempt.min(5)));
     }
     initwarn!("no node.toml anywhere: s3d cannot start; waiting for a shutdown request");
-    Loaded {
+    Config {
         node: None,
         text: String::new(),
         net_done: true,
         source: None,
         leases,
+        resolvers,
     }
 }
 
-pub fn main(_args: &[String]) {
-    early_mounts();
+/// The kernel's boot id (`/proc/sys/kernel/random/boot_id`), with `.<run>` after init re-executed
+/// itself (I1): the key of this run's lines in the ring and in Turso.
+fn boot_key(run: u32) -> String {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map(|s| s.trim().to_string())
+        .ok()
+        .filter(|s| {
+            !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        })
+        .unwrap_or_else(|| format!("t{}", crate::util::now()));
+    if run == 0 {
+        id
+    } else {
+        format!("{id}.{run}")
+    }
+}
+
+/// The node's own addresses (node.toml's, its gateways and resolvers, the leases'): the log
+/// scrubber keeps them.
+fn own_addresses(
+    node: Option<&NodeToml>,
+    leases: &[(String, net::Lease)],
+    resolvers: &[String],
+) -> Vec<std::net::IpAddr> {
+    use std::net::IpAddr;
+    let mut v: Vec<IpAddr> = Vec::new();
+    if let Some(n) = node {
+        for net in &n.net {
+            for a in &net.addr {
+                if let Ok(ip) = a.split('/').next().unwrap_or("").parse() {
+                    v.push(ip);
+                }
+            }
+            for g in [&net.gateway4, &net.gateway6].into_iter().flatten() {
+                if let Ok(ip) = g.parse() {
+                    v.push(ip);
+                }
+            }
+        }
+        v.extend(n.dns.iter().filter_map(|d| d.parse::<IpAddr>().ok()));
+    }
+    for (_, l) in leases {
+        v.push(IpAddr::V4(l.addr));
+        v.extend(l.router.map(IpAddr::V4));
+        v.extend(l.server.map(IpAddr::V4));
+        v.extend(l.dns.iter().map(|d| IpAddr::V4(*d)));
+    }
+    v.extend(resolvers.iter().filter_map(|r| r.parse::<IpAddr>().ok()));
+    v
+}
+
+pub fn main(args: &[String]) {
+    let run = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--run="))
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(0);
+    let mount_problems = early_mounts();
     log::open();
+    let boot = boot_key(run);
+    panic::install(run);
+    status::init(&boot, crate::s3d::upgrade::cmdline_value("azlin.slot"));
+    // the ring and the kernel's lines before anything else can go wrong (I6)
+    ring::start(boot.clone());
+    log::start_kmsg_reader();
     initlog!(
-        "azlin init {} starting (pid {})",
+        "azlin init {} starting (pid {}, boot {boot})",
         azlin_proto::version(),
         std::process::id()
     );
-    let _ = sys::set_hostname("azlin");
+    for p in &mount_problems {
+        initwarn!("{p}");
+    }
+    // a run before this one (this boot's, re-executed) may have left its panic in the tmpfs ring
+    ring::report_panics(std::path::Path::new(ring::TMP_ROOT));
+    // before anything that can hang (I2): config, DHCP, the metadata service, SNTP, the disks.
+    // Held by the liveness probe when a killed s3d does not go: the machine resets.
+    let hold_wd = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wd = watchdog::start(hold_wd.clone());
+    if let Err(e) = sys::set_hostname("azlin") {
+        initwarn!("hostname: {e}");
+    }
     sysctls();
-    let _ = std::fs::create_dir_all(RUN_DIR);
+    prepare_run_dirs();
 
     let (tx, rx) = mpsc::channel::<Request>();
     power::install_signals(tx.clone());
     power::watch_power_button(tx.clone());
 
-    let Loaded {
-        node,
-        text,
-        net_done,
-        source,
-        leases,
-    } = load_config();
+    let cfg = load_config();
+    let node = cfg.node.as_ref();
+    if let Some(n) = node {
+        status::set_node(n.node_id);
+    }
     let (dns, ntp) = node
-        .as_ref()
         .map(|n| (n.dns.clone(), n.ntp.clone()))
         .unwrap_or_default();
-    if !net_done {
-        let (_, leases) =
-            net::configure(node.as_ref().map(|n| n.net.as_slice()).unwrap_or(&[]), &dns);
+    let addresses = if !cfg.net_done {
+        let (resolvers, leases) =
+            net::configure(node.map(|n| n.net.as_slice()).unwrap_or(&[]), &dns);
+        let addresses = own_addresses(node, &leases, &resolvers);
         net::renewal_thread(leases);
+        addresses
     } else {
         if !dns.is_empty() {
             // the metadata path wrote the lease's resolvers; node.toml's come first
             net::write_resolv_conf(&dns);
         }
-        net::renewal_thread(leases);
+        // the metadata path's leases renew too (DNSNODE17, gap 9)
+        net::renewal_thread(cfg.leases.clone());
+        own_addresses(node, &cfg.leases, &cfg.resolvers)
+    };
+    log::keep_addresses(&addresses);
+    status::set_phase(status::NET);
+    if let Some(name) = node.map(|n| format!("n{}", n.node_id)) {
+        if let Err(e) = sys::set_hostname(&name) {
+            initwarn!("hostname {name}: {e}");
+        }
     }
-    if let Some(name) = node.as_ref().map(|n| format!("n{}", n.node_id)) {
-        let _ = sys::set_hostname(&name);
+
+    // node.toml for s3d and logship; one that does not parse too, so logship can still report it
+    let have_text = !cfg.text.trim().is_empty();
+    if have_text {
+        if let Err(e) = install_node_toml(&cfg.text) {
+            initwarn!("{NODE_TOML}: {e}: s3d and logship cannot read their configuration");
+        }
     }
+    // logship ships the ring as soon as the network and the token allow, before SNTP and the disks
+    let mut logship: Option<supervisor::Supervisor> = None;
+    if have_text {
+        let mut l = supervisor::Supervisor::logship(NODE_TOML);
+        l.start();
+        logship = Some(l);
+    }
+
     // node.toml's `ntp`, else the defaults; `["off"]`: none (a VM keeps its host's clock).
     let ntp = azlin_proto::node_toml::ntp_servers(&ntp);
     if ntp.is_empty() {
         initlog!("sntp: off (node.toml); keeping the hardware clock");
+        status::set_clock_ok();
     } else {
-        if !sntp::sync(&ntp, Duration::from_secs(90)) {
+        if sntp::sync(&ntp, Duration::from_secs(90)) {
+            status::set_clock_ok();
+        } else {
             initwarn!("sntp: no server answered; continuing with the hardware clock");
         }
         sntp::thread(ntp.clone());
     }
+    status::set_phase(status::TIME);
 
-    let mut data_dirs = disks::mount_data(supervisor::S3D_UID);
-    if data_dirs.is_empty() {
+    disks::mount_data(supervisor::S3D_UID);
+    // every data disk mounted now, also the ones a run before this one mounted (I1)
+    let mut data_dirs = std::fs::read_to_string("/proc/self/mounts")
+        .map(|m| parse::data_mounts(&m))
+        .unwrap_or_default();
+    if let Some(first) = data_dirs.first() {
+        ring::attach(first);
+        // a panic of an earlier boot's init (the abort after its third run) sits in the disk ring
+        ring::report_panics(&std::path::Path::new(first).join(ring::DISK_DIR));
+    } else {
         initwarn!("no azlin-data* filesystem found; s3d will run without disks");
     }
-    let _ = std::fs::create_dir_all(crate::s3d::disks::REQUEST_DIR);
-    let _ = sys::chown(
-        crate::s3d::disks::REQUEST_DIR,
-        supervisor::S3D_UID,
-        supervisor::S3D_UID,
-    );
-    // s3d's node.toml changes (the admin token, the token-master anchors, §4.8)
-    let _ = std::fs::create_dir_all(crate::s3d::admin::CONFIG_DIR);
-    let _ = sys::chown(
-        crate::s3d::admin::CONFIG_DIR,
-        supervisor::S3D_UID,
-        supervisor::S3D_UID,
-    );
-    let stop_wd = Arc::new(AtomicBool::new(false));
-    // held by the liveness probe when a killed s3d does not go: the machine resets
-    let hold_wd = Arc::new(AtomicBool::new(false));
-    let wd = watchdog::start(stop_wd.clone(), hold_wd.clone());
+    status::set_phase(status::DISKS);
 
-    let mut sup = None;
-    if node.is_some() {
-        let _ = std::fs::write(NODE_TOML, &text);
-        let _ = sys::chown(NODE_TOML, supervisor::S3D_UID, supervisor::S3D_UID);
-        let _ = std::fs::set_permissions(
-            NODE_TOML,
-            std::os::unix::fs::PermissionsExt::from_mode(0o400),
-        );
-        let _ = sys::chown(RUN_DIR, supervisor::S3D_UID, supervisor::S3D_UID);
-        let mut s = supervisor::Supervisor::new(NODE_TOML, &data_dirs);
+    let mut s3d: Option<supervisor::Supervisor> = None;
+    if let Some(n) = node {
+        let mut s = supervisor::Supervisor::s3d(NODE_TOML, &data_dirs);
         s.start();
-        let admin_port = node.as_ref().map(|n| n.ports.admin).unwrap_or(9100);
-        liveness::thread(admin_port, s.started.clone(), tx.clone(), hold_wd.clone());
-        sup = Some(s);
-        upgrade::after_boot(admin_port);
+        // a hung s3d is killed, one stuck in the kernel resets the machine (DNSNODE17, gap 9)
+        liveness::thread(
+            n.ports.admin,
+            s.started.clone(),
+            tx.clone(),
+            hold_wd.clone(),
+        );
+        s3d = Some(s);
+        status::set_phase(status::S3D_STARTED);
+        health::start(n.ports.admin);
+        upgrade::after_boot();
     }
     initlog!(
         "ready: {} data dir(s), s3d {}",
         data_dirs.len(),
-        if sup.is_some() {
+        if s3d.is_some() {
             "supervised"
         } else {
             "not started"
         }
     );
 
-    // the main loop: reap children, restart s3d, act on shutdown requests
-    let mut restart_at: Option<std::time::Instant> = None;
+    // the release keys a hand-over must be signed with (I3): the image's, and node.toml's `[dev]`
+    // ones only in a dev build (as s3d, F27)
+    let release_keys = crate::s3d::upgrade::trusted_release_keys(
+        node.map(|n| n.dev.release_pubkeys.as_slice())
+            .unwrap_or(&[]),
+    );
+    // the main loop: reap children, restart them, act on shutdown requests
+    let mut allow_read: Option<std::time::Instant> = None;
     let mut rolled_back = false;
     let power = 'main: loop {
-        let timeout = restart_at
-            .map(|t| t.saturating_duration_since(std::time::Instant::now()))
-            .unwrap_or(Duration::from_secs(5));
+        watchdog::alive();
+        // the block's node addresses logship found: the scrubber keeps them (every minute)
+        if allow_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            allow_read = Some(std::time::Instant::now());
+            log::keep_allow_file(
+                &std::path::Path::new(LOGSHIP_DIR).join(self::logship::ALLOW_FILE),
+            );
+        }
+        let now = std::time::Instant::now();
+        let timeout = [s3d.as_ref(), logship.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(supervisor::Supervisor::next_due)
+            .min()
+            .map(|t| t.saturating_duration_since(now))
+            .unwrap_or(Duration::from_secs(5))
+            .min(Duration::from_secs(5));
         match rx.recv_timeout(timeout.max(Duration::from_millis(100))) {
             Ok(Request::Power(p)) => break p,
             Ok(Request::KillHung) => {
-                if let Some(s) = sup.as_mut() {
+                if let Some(s) = s3d.as_mut() {
                     s.kill_hung();
                 }
             }
             Ok(Request::Child) | Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(version) = upgrade::pending_handoff() {
-                    match upgrade::stage_and_load(&version) {
-                        Ok(()) => break Power::Kexec,
+                    match upgrade::stage_and_load(&version, &release_keys) {
+                        Ok(()) => {
+                            status::set_upgrade(Some(format!("handover:{version}")));
+                            // the old release's last lines reach Turso before the kexec (I6)
+                            ring::sync();
+                            if !ring::wait_shipped(ring::counters().0, Duration::from_secs(20)) {
+                                initwarn!(
+                                    "upgrade: logship did not confirm the last lines within 20 s; kexec anyway"
+                                );
+                            }
+                            break Power::Kexec;
+                        }
                         Err(e) => {
                             initwarn!("upgrade to {version}: {e}");
                             upgrade::record_failure(&e);
                         }
                     }
                 }
-                config::answer_node_toml_changes(source);
+                config::answer_node_toml_changes(cfg.source);
                 let new_disks = disks::handle_requests(supervisor::S3D_UID, &mut data_dirs);
-                if let (false, Some(s)) = (new_disks.is_empty(), sup.as_mut()) {
-                    s.set_data_dirs(&data_dirs);
-                }
-                for (pid, status) in sys::reap() {
-                    if let Some(s) = sup.as_mut() {
-                        if s.on_child_exit(pid, status) {
-                            restart_at = Some(std::time::Instant::now() + s.backoff());
-                        }
+                if !new_disks.is_empty() {
+                    if let Some(s) = s3d.as_mut() {
+                        s.set_data_dirs(&data_dirs);
                     }
                 }
-                if let Some(s) = sup.as_mut() {
-                    // a crash-looping release rolls back to the other slot (AZINITREVIEW gap 9)
+                // every exited child is reaped here: ours, and orphans the kernel gave to init
+                for (pid, status) in sys::reap() {
+                    for s in [s3d.as_mut(), logship.as_mut()].into_iter().flatten() {
+                        s.on_child_exit(pid, status);
+                    }
+                }
+                if let Some(s) = s3d.as_mut() {
+                    // a crash-looping release rolls back to the other slot (DNSNODE17, gap 9)
                     let failures = s.crashes.count(liveness::mono());
                     if !rolled_back && failures >= supervisor::CRASH_LOOP_STARTS {
                         rolled_back = true;
@@ -308,12 +565,9 @@ pub fn main(_args: &[String]) {
                             break 'main p;
                         }
                     }
-                    // a failed spawn leaves nothing to reap: schedule the next try
-                    restart_at = s.restart_at(restart_at, std::time::Instant::now());
                 }
-                if let (Some(at), Some(s)) = (restart_at, sup.as_mut()) {
-                    if std::time::Instant::now() >= at && s.child.is_none() {
-                        restart_at = None;
+                for s in [s3d.as_mut(), logship.as_mut()].into_iter().flatten() {
+                    if s.due() {
                         s.start();
                     }
                 }
@@ -321,23 +575,111 @@ pub fn main(_args: &[String]) {
             Err(mpsc::RecvTimeoutError::Disconnected) => break Power::Off,
         }
     };
+    shutdown(power, s3d, logship, &data_dirs, wd);
+}
 
+/// The way down: s3d drained, logship's last lines out, the ring off the disks, a bounded sync, the
+/// unmounts, the watchdog finished as `power` needs, then the reboot call. Never returns.
+fn shutdown(
+    power: Power,
+    mut s3d: Option<supervisor::Supervisor>,
+    mut logship: Option<supervisor::Supervisor>,
+    data_dirs: &[String],
+    wd: Option<watchdog::Handle>,
+) -> ! {
     initlog!("shutdown requested: {power:?}");
-    if let Some(s) = sup.as_mut() {
+    status::set_phase(status::STOPPING);
+    // the drain (40 s), the last lines, sync and the unmounts, bounded; a shutdown that hangs past
+    // this is reset by the watchdog
+    watchdog::shutting_down(Duration::from_secs(150));
+    if let Some(s) = s3d.as_mut() {
         s.stop(Duration::from_secs(40));
     }
-    stop_wd.store(true, Ordering::Relaxed);
-    if let Some(h) = wd {
-        let _ = h.join();
+    ring::sync();
+    if let Some(l) = logship.as_mut() {
+        if !ring::wait_shipped(ring::counters().0, Duration::from_secs(10)) {
+            initwarn!("shutdown: logship did not confirm the last lines within 10 s");
+        }
+        l.stop(Duration::from_secs(5));
     }
-    sys::sync();
-    disks::unmount_all(&data_dirs);
-    let _ = sys::umount(config::ESP_MOUNT);
+    for d in data_dirs {
+        ring::detach(d);
+    }
+    if sys::run_bounded("sync", Duration::from_secs(30), sys::sync).is_none() {
+        initwarn!("shutdown: sync did not finish within 30 s; going on");
+    }
+    disks::unmount_all(data_dirs);
+    match sys::umount(config::ESP_MOUNT) {
+        Ok(()) => {}
+        // not mounted (a direct kernel boot, QEMU's fw_cfg)
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL) | Some(libc::ENOENT)) => {}
+        Err(e) => initwarn!("umount {}: {e}", config::ESP_MOUNT),
+    }
+    if let Some(h) = wd {
+        h.finish(power);
+    }
     if let Err(e) = sys::reboot(power) {
         initwarn!("reboot({power:?}): {e}");
         if power == Power::Kexec {
-            let _ = sys::reboot(Power::Reboot);
+            if let Err(e) = sys::reboot(Power::Reboot) {
+                initwarn!("reboot(Reboot): {e}");
+            }
         }
     }
     sys::sleep_forever();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_run_of_init_mounts_nothing_twice() {
+        let all: Vec<&str> = mounts_to_do(None).iter().map(|m| m.target).collect();
+        assert_eq!(
+            all,
+            vec!["/proc", "/sys", "/dev", "/run", "/tmp", "/dev/shm"]
+        );
+        let mounted =
+            "proc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n\
+                       tmpfs /run tmpfs rw 0 0\n/dev/vdb /data/azlin-data0 xfs rw 0 0\n";
+        let left: Vec<&str> = mounts_to_do(Some(mounted))
+            .iter()
+            .map(|m| m.target)
+            .collect();
+        assert_eq!(left, vec!["/tmp", "/dev/shm"]);
+        // another file system at a target is not the one init wants there
+        let other = "none /tmp ramfs rw 0 0\n";
+        assert!(mounts_to_do(Some(other)).iter().any(|m| m.target == "/tmp"));
+    }
+
+    #[test]
+    fn an_oops_reboots_the_node_and_inits_kmsg_lines_are_not_rate_limited() {
+        let has = |k: &str, v: &str| SYSCTLS.iter().any(|(sk, sv)| *sk == k && *sv == v);
+        assert!(
+            has("kernel.panic_on_oops", "1"),
+            "an oops leaves a half-dead kernel serving"
+        );
+        assert!(has("kernel.panic", "10"));
+        assert!(
+            has("kernel.printk_devkmsg", "on"),
+            "init's boot burst into /dev/kmsg"
+        );
+        assert!(has("fs.protected_symlinks", "1"));
+        assert!(has("fs.protected_hardlinks", "1"));
+    }
+
+    #[test]
+    fn a_panicking_init_runs_again_three_times_a_boot_then_lets_the_kernel_reboot() {
+        assert_eq!(
+            next_run_argv("/init", 0),
+            Some(vec!["/init".to_string(), "--run=1".to_string()])
+        );
+        assert_eq!(
+            next_run_argv("/init", 2),
+            Some(vec!["/init".to_string(), "--run=3".to_string()])
+        );
+        assert_eq!(next_run_argv("/init", 3), None);
+        assert_eq!(next_run_argv("/init", u32::MAX), None);
+    }
 }

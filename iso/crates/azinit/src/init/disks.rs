@@ -5,7 +5,7 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use super::sys;
+use super::{parse, sys};
 use crate::{initlog, initwarn};
 
 pub const DATA_ROOT: &str = "/data";
@@ -39,31 +39,42 @@ fn read_at(dev: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
 
 /// The XFS label (`sb_fname`, 12 bytes at offset 108 of the superblock) of a device, if it holds XFS.
 pub fn xfs_label(dev: &str) -> Option<String> {
-    let sb = read_at(dev, 0, 512)?;
-    if &sb[0..4] != b"XFSB" {
-        return None;
-    }
-    let name: Vec<u8> = sb[108..120]
-        .iter()
-        .copied()
-        .take_while(|b| *b != 0)
-        .collect();
-    Some(String::from_utf8_lossy(&name).to_string())
+    parse::xfs_label(&read_at(dev, 0, 512)?)
 }
 
 /// The FAT volume label from the boot sector (FAT12/16 at 43, FAT32 at 71), trimmed.
 pub fn fat_label(dev: &str) -> Option<String> {
-    let bs = read_at(dev, 0, 512)?;
-    if bs[510] != 0x55 || bs[511] != 0xAA {
-        return None;
-    }
-    let fat32 = bs[0x0e..0x10] != [0, 0] && u16::from_le_bytes([bs[0x16], bs[0x17]]) == 0;
-    let off = if fat32 { 71 } else { 43 };
-    let label = String::from_utf8_lossy(&bs[off..off + 11])
-        .trim()
-        .to_string();
-    (!label.is_empty() && bs[off - 5] == 0x29).then_some(label)
+    parse::fat_label(&read_at(dev, 0, 512)?)
 }
+
+/// The labels `probe` reads from `devs`, in order: (device, label).
+/// Each read is bounded by `limit` (REVIEW-INIT I11): a device that does not answer in time (a
+/// dying disk whose read sleeps in the kernel) is skipped with a warning.
+pub fn probe_labels(
+    devs: &[String],
+    probe: fn(&str) -> Option<String>,
+    limit: std::time::Duration,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for d in devs {
+        super::watchdog::alive();
+        let dev = d.clone();
+        match sys::run_bounded("probe", limit, move || probe(&dev)) {
+            Some(Some(label)) => out.push((d.clone(), label)),
+            Some(None) => {}
+            None => initwarn!(
+                "/dev/{d} did not answer within {} s (a dying disk?); skipped",
+                limit.as_secs()
+            ),
+        }
+    }
+    out
+}
+
+/// How long one superblock read may take.
+const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long one XFS mount (log recovery included) may take.
+const MOUNT_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 pub fn find_fat_label(label: &str) -> Option<String> {
     find_fat_labels(label).into_iter().next()
@@ -71,21 +82,17 @@ pub fn find_fat_label(label: &str) -> Option<String> {
 
 /// Every FAT volume labelled `label` (the ESP is copied to every disk, §4.5).
 pub fn find_fat_labels(label: &str) -> Vec<String> {
-    block_devices()
+    probe_labels(&block_devices(), fat_label, PROBE_LIMIT)
         .into_iter()
-        .filter(|d| fat_label(d).as_deref() == Some(label))
-        .map(|d| format!("/dev/{d}"))
+        .filter(|(_, l)| l == label)
+        .map(|(d, _)| format!("/dev/{d}"))
         .collect()
 }
 
-/// The device mounted at `target`, from `/proc/mounts`.
+/// The device mounted at `target`, from `/proc/self/mounts`.
 pub fn mounted_source(target: &str) -> Option<String> {
-    let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
-    mounts.lines().find_map(|l| {
-        let mut parts = l.split_whitespace();
-        let (src, at) = (parts.next()?, parts.next()?);
-        (at == target).then(|| src.to_string())
-    })
+    let mounts = std::fs::read_to_string("/proc/self/mounts").ok()?;
+    parse::mount_source(&mounts, target).map(String::from)
 }
 
 /// The whole disk of a partition (`sda1` -> `sda`, `vda` -> `vda`, `nvme0n1p1` -> `nvme0n1`).
@@ -103,17 +110,21 @@ fn parent_disk(dev: &str) -> String {
 }
 
 fn tune(disk: &str) {
-    let _ = sys::write_file(&format!("/sys/block/{disk}/queue/scheduler"), "mq-deadline");
-    let _ = sys::write_file(&format!("/sys/block/{disk}/queue/read_ahead_kb"), "4096");
+    for (knob, value) in [("scheduler", "mq-deadline"), ("read_ahead_kb", "4096")] {
+        if let Err(e) = sys::write_file(&format!("/sys/block/{disk}/queue/{knob}"), value) {
+            initwarn!("{disk}: {knob} {value}: {e}");
+        }
+    }
 }
 
-/// Whether `target` is a mount point according to `/proc/mounts`.
+/// Whether `target` is a mount point (of type `fstype`, if given) according to `/proc/self/mounts`.
 pub fn is_mounted(target: &str) -> bool {
-    std::fs::read_to_string("/proc/mounts")
-        .map(|m| {
-            m.lines()
-                .any(|l| l.split_whitespace().nth(1) == Some(target))
-        })
+    mounted_as(target, None)
+}
+
+pub fn mounted_as(target: &str, fstype: Option<&str>) -> bool {
+    std::fs::read_to_string("/proc/self/mounts")
+        .map(|m| parse::mounts_lists(&m, target, fstype))
         .unwrap_or(false)
 }
 
@@ -121,13 +132,20 @@ pub fn is_mounted(target: &str) -> bool {
 /// label order (all of them at boot; the hot-added ones on a rescan request, §7.14).
 pub fn mount_data(uid: u32) -> Vec<String> {
     let mut mounts = Vec::new();
-    let _ = std::fs::create_dir_all(DATA_ROOT);
-    let mut found: Vec<(String, String)> = block_devices()
+    if let Err(e) = std::fs::create_dir_all(DATA_ROOT) {
+        initwarn!("{DATA_ROOT}: {e}");
+    }
+    let mut found: Vec<(String, String)> = probe_labels(&block_devices(), xfs_label, PROBE_LIMIT)
         .into_iter()
-        .filter_map(|d| {
-            xfs_label(&d)
-                .filter(|l| l.starts_with("azlin-data"))
-                .map(|l| (l, d))
+        .filter_map(|(d, label)| {
+            if !label.starts_with("azlin-data") {
+                return None;
+            }
+            if !parse::valid_data_label(&label) {
+                initwarn!("/dev/{d}: XFS label {label:?} is not a data disk's (azlin-data and up to 2 of A-Z a-z 0-9 _ -); not mounted");
+                return None;
+            }
+            Some((label, d))
         })
         .collect();
     found.sort();
@@ -140,20 +158,25 @@ pub fn mount_data(uid: u32) -> Vec<String> {
             initwarn!("{target}: {e}");
             continue;
         }
-        match sys::mount(
-            &format!("/dev/{dev}"),
-            &target,
-            "xfs",
-            libc::MS_NOATIME,
-            "logbsize=256k",
-        ) {
-            Ok(()) => {
-                let _ = sys::chown(&target, uid, uid);
+        super::watchdog::alive();
+        let (src, at) = (format!("/dev/{dev}"), target.clone());
+        let mounted = sys::run_bounded("mount", MOUNT_LIMIT, move || {
+            sys::mount(&src, &at, "xfs", libc::MS_NOATIME, "logbsize=256k")
+        });
+        match mounted {
+            Some(Ok(())) => {
+                if let Err(e) = sys::chown(&target, uid, uid) {
+                    initwarn!("{target}: chown to s3d: {e}");
+                }
                 tune(&parent_disk(&dev));
                 initlog!("mounted /dev/{dev} ({label}) at {target}");
                 mounts.push(target);
             }
-            Err(e) => initwarn!("mount /dev/{dev} ({label}): {e}"),
+            Some(Err(e)) => initwarn!("mount /dev/{dev} ({label}): {e}"),
+            None => initwarn!(
+                "mount /dev/{dev} ({label}) did not finish within {} s; going on without it (it may still finish)",
+                MOUNT_LIMIT.as_secs()
+            ),
         }
     }
     mounts
@@ -167,9 +190,13 @@ pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
         return vec![];
     };
     let mut added = Vec::new();
-    for e in rd.flatten() {
+    // s3d makes these files: a few a tick at most
+    for e in rd.flatten().take(64) {
         let name = e.file_name().to_string_lossy().to_string();
-        let _ = std::fs::remove_file(e.path());
+        if let Err(err) = std::fs::remove_file(e.path()) {
+            initwarn!("{}: {err}; not acted on", e.path().display());
+            continue;
+        }
         if name == "rescan" {
             let new = mount_data(uid);
             initlog!("rescan: {} new disk(s)", new.len());
@@ -179,10 +206,17 @@ pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
         }
         if let Some(label) = name.strip_prefix("umount-") {
             let target = format!("{DATA_ROOT}/{label}");
+            if !parse::valid_data_label(label) || !mounts.contains(&target) {
+                initwarn!("refused s3d's request {name:?}: not a data disk init mounted");
+                continue;
+            }
+            // the log ring leaves the disk first (an open segment would keep it busy)
+            super::ring::detach(&target);
             match sys::umount(&target) {
                 Ok(()) => {
                     initlog!("unmounted {target} (evacuated; the disk can be pulled)");
                     mounts.retain(|m| m != &target);
+                    // an empty mount point left behind is harmless (the next rescan reuses it)
                     let _ = std::fs::remove_dir(&target);
                 }
                 Err(e) => initwarn!("umount {target}: {e}"),
@@ -198,5 +232,41 @@ pub fn unmount_all(mounts: &[String]) {
             Ok(()) => initlog!("unmounted {m}"),
             Err(e) => initwarn!("umount {m}: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn slow(dev: &str) -> Option<String> {
+        if dev == "sdb" {
+            // a dying disk: the read sleeps in the kernel
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        (dev != "sdd").then(|| format!("label-{dev}"))
+    }
+
+    #[test]
+    fn a_device_that_never_answers_is_skipped_and_the_others_are_read() {
+        let devs: Vec<String> = ["sda", "sdb", "sdc", "sdd"]
+            .iter()
+            .map(|d| d.to_string())
+            .collect();
+        let start = Instant::now();
+        let got = probe_labels(&devs, slow, Duration::from_millis(300));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "waited {:?} for a disk that never answers",
+            start.elapsed()
+        );
+        assert_eq!(
+            got,
+            vec![
+                ("sda".to_string(), "label-sda".to_string()),
+                ("sdc".to_string(), "label-sdc".to_string())
+            ]
+        );
     }
 }
