@@ -76,9 +76,19 @@ pub async fn load_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive
     let row = r
         .first()
         .ok_or_else(|| Response::error(404, "no_such_drive", "unknown drive"))?;
+    // the bucket is the drive's by name (`d_<x>` -> `d-<x>`, the only naming the token server
+    // uses): a row a Turso writer pointed at another drive's bucket opens nothing (RCONTROL17 RC5)
+    let bucket = row.str("bucket");
+    if azlin_proto::control::drive_bucket(id).as_deref() != Some(bucket.as_str()) {
+        crate::log_err(&format!(
+            "drive {id}: its row names bucket {bucket:?}, not its own; refused"
+        ));
+        let why = "the drive's record is inconsistent";
+        return Err(Response::error(500, "internal", why));
+    }
     Ok(Drive {
         id: row.str("id"),
-        bucket: row.str("bucket"),
+        bucket,
         // the bucket row's block (AZLINSEC17 F30): `bucket move` switches that one
         block_id: row
             .opt_i64("bucket_block_id")
@@ -545,18 +555,10 @@ pub async fn signup_response<H: HttpPost>(
     now: i64,
 ) -> Result<J, Response> {
     let cfg = svc.config();
-    let blocks = svc
-        .db
-        .query(
-            "select endpoint, box_pubkey from blocks where id = ?",
-            args![drive.block_id],
-        )
-        .await
-        .map_err(db_err)?;
-    let b = blocks
-        .first()
-        .ok_or_else(|| Response::error(500, "internal", "the drive's block is gone"))?;
-    let endpoint = b.str("endpoint");
+    // the endpoint clients go to and the box key long-lived secrets are sealed to: a block row a
+    // master signed (RCONTROL17 RC1, RC5)
+    let block = verified_block(svc, drive.block_id, now).await?;
+    let endpoint = block.endpoint.clone();
     let canary = svc
         .db
         .query(
@@ -579,8 +581,6 @@ pub async fn signup_response<H: HttpPost>(
             azlin_proto::b32(&azlin_proto::random_vec(10)).to_ascii_uppercase()
         );
         let secret = azlin_proto::b64url(&azlin_proto::random_vec(30));
-        // sealed only to a block row a master signed (RCONTROL17 RC1)
-        let block = verified_block(svc, drive.block_id, now).await?;
         let sealed = keys::seal_to_b64(&block.box_pubkey, secret.as_bytes())
             .map_err(|e| Response::error(500, "internal", e.to_string()))?;
         let expires_at = now + 366 * 86_400;
@@ -747,6 +747,9 @@ pub async fn refresh<H: HttpPost>(
     if let Some(b) = drive.ban.as_ref().filter(|b| b.locked(now)) {
         return Err(crate::ban::drive_banned(b));
     }
+    // the block the answer names, checked before the token is spent (RCONTROL17 RC5): a refusal
+    // after the rotation would cost the device its token
+    verified_block(svc, drive.block_id, now).await?;
     let token = rotate(svc, &family, now).await?;
     let mut d = drive.clone();
     // a pool drive's first refresh is its first use (pool.rs): from now on it counts as active
@@ -1025,6 +1028,9 @@ pub async fn lockdown<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
+    // the answer names the block: checked before a nonce or anything else is spent (RCONTROL17
+    // RC5); a read, so it may come before the caller is known
+    verified_block(svc, drive.block_id, now).await?;
     let body = req.json();
     let by_recovery = body.get("signature").is_some();
     let member = if by_recovery {
