@@ -152,6 +152,7 @@ fn fixture() -> Tables {
             &["service", "reported_at", "token_until"],
             vec![args!["token-server", NOW - 600, NOW + 60 * DAY]],
         ),
+        missing: vec![],
     }
 }
 

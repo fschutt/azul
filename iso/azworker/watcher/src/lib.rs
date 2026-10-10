@@ -160,7 +160,8 @@ async fn send_mail(env: &Env, from: &str, to: &str, n: &Notice) -> bool {
     }
 }
 
-/// One run: the rules, the notices, what went out. `Ok(true)` when every due notice went out.
+/// One run: the rules, the notices, what went out. `Ok(true)` when every due notice went out and
+/// every rule could look.
 async fn run(env: &Env) -> std::result::Result<bool, String> {
     let db = db(env)?;
     let down_secs = setting(env, "DOWN_SECS").and_then(|v| v.parse().ok());
@@ -198,11 +199,12 @@ async fn run(env: &Env) -> std::result::Result<bool, String> {
     watcher::mark_sent(&db, &sent, now())
         .await
         .map_err(|e| format!("marking what was sent: {e}"))?;
-    Ok(sent.len() == out.notices.len())
+    Ok(out.healthy(sent.len()))
 }
 
 /// The dead-man switch: healthchecks.io notifies through its own channels when the pings stop
-/// (the cron, the Worker or Turso is gone) or a run reports `/fail` (no channel took a notice).
+/// (the cron, the Worker or Turso is gone) or a run reports `/fail` (no channel took a notice, or
+/// a table the rules read is missing).
 async fn ping(env: &Env, ok: bool) {
     let Some(url) = secret(env, "HEALTHCHECKS_PING") else {
         return;

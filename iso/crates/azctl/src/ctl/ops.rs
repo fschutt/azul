@@ -1211,7 +1211,7 @@ impl Ops {
             }
         }
         watcher::mark_sent(&self.ctl.client, &sent, now()).await?;
-        super::alerts::ping(&self.http, &ch, sent.len() == out.notices.len()).await;
+        super::alerts::ping(&self.http, &ch, out.healthy(sent.len())).await;
         Ok(out)
     }
 }

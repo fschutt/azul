@@ -31,8 +31,9 @@ pub struct Outcome {
     pub notices: Vec<Notice>,
     /// Notices that wait for a later run (the rate limit).
     pub held: usize,
-    /// What went wrong without stopping the run (the marks, the watcher's own status row); the
-    /// host logs each.
+    /// What went wrong without stopping the run: a table or column the database lacks, the marks,
+    /// the watcher's own status row. Each may leave a rule blind, so the host logs each and the
+    /// dead-man switch hears "failed" ([`Self::healthy`]).
     pub problems: Vec<String>,
     /// The status page's document (`/status.json`).
     pub status: Value,
@@ -40,9 +41,10 @@ pub struct Outcome {
 
 impl Outcome {
     /// Whether the dead-man switch hears "fine" (its ping) rather than "failed" (`/fail`), after
-    /// the host delivered `sent` of [`Self::notices`].
+    /// the host delivered `sent` of [`Self::notices`]: every due notice went out and every rule
+    /// could look.
     pub fn healthy(&self, sent: usize) -> bool {
-        sent == self.notices.len()
+        sent == self.notices.len() && self.problems.is_empty()
     }
 }
 
@@ -64,14 +66,20 @@ const CRASHES_SQL: &str = "select node_id, max(updated_at) as at from node_boot 
 const PAGES_SQL: &str = "select * from pages where resolved_at is null or resolved_at > ?";
 
 /// The rows of `sql`, none when the table or a column does not exist yet (an older database).
+/// The run goes on, but the rules that read those rows are blind, so `missing` gets SQLite's
+/// message (it names the table or column) for the run's problems.
 async fn rows_or_none<H: HttpPost>(
     db: &Client<H>,
     sql: &str,
     args: Vec<crate::hrana::Value>,
+    missing: &mut Vec<String>,
 ) -> Result<Rows, HranaError> {
     match db.query(sql, args).await {
         Ok(r) => Ok(r),
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => Ok(Default::default()),
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => {
+            missing.push(format!("{msg}: the rules that read it see nothing (`azctl schema apply`)"));
+            Ok(Default::default())
+        }
         Err(e) => Err(e),
     }
 }
@@ -129,10 +137,20 @@ pub struct Tables {
     pub errors: Rows,
     /// `service, reported_at, token_until` of the control plane's services.
     pub service: Rows,
+    /// The reads that found a table or column missing; [`run_once`] reports them as problems.
+    pub missing: Vec<String>,
 }
 
 /// What the block health and the status page need.
 async fn read_health_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables, HranaError> {
+    let mut missing = Vec::new();
+    let events = rows_or_none(
+        db,
+        EVENTS_SQL,
+        args![now - alerts::EVENT_WINDOW_SECS],
+        &mut missing,
+    )
+    .await?;
     Ok(Tables {
         blocks: db.query("select * from blocks order by id", vec![]).await?,
         nodes: db
@@ -146,7 +164,8 @@ async fn read_health_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tab
                 args![now - 3 * 3600],
             )
             .await?,
-        events: rows_or_none(db, EVENTS_SQL, args![now - alerts::EVENT_WINDOW_SECS]).await?,
+        events,
+        missing,
         ..Default::default()
     })
 }
@@ -154,25 +173,26 @@ async fn read_health_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tab
 /// Everything the rules read at `now`.
 pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables, HranaError> {
     let mut t = read_health_tables(db, now).await?;
-    t.boots = rows_or_none(db, BOOTS_SQL, vec![]).await?;
-    t.crashes = rows_or_none(db, CRASHES_SQL, args![now - alerts::EVENT_WINDOW_SECS]).await?;
-    t.certs = rows_or_none(db, "select block_id, not_after from tls_certs", vec![]).await?;
+    let m = &mut t.missing;
+    t.boots = rows_or_none(db, BOOTS_SQL, vec![], m).await?;
+    t.crashes = rows_or_none(db, CRASHES_SQL, args![now - alerts::EVENT_WINDOW_SECS], m).await?;
+    t.certs = rows_or_none(db, "select block_id, not_after from tls_certs", vec![], m).await?;
     let sql = "select b.id as block_id, s.epoch as epoch from blocks b left join block_secrets s on s.block_id = b.id and s.not_after > ? order by b.id";
-    t.sealed = rows_or_none(db, sql, args![now]).await?;
+    t.sealed = rows_or_none(db, sql, args![now], m).await?;
     // the node's own report of its token (node_status.token_until), else the newest delivered
     let sql = "select n.id as id, s.token_until as token_until, (select max(t.not_after) from node_tokens t where t.node_id = n.id) as delivered from nodes n left join node_status s on s.node_id = n.id";
-    t.tokens = match rows_or_none(db, sql, vec![]).await? {
+    t.tokens = match rows_or_none(db, sql, vec![], m).await? {
         r if r.cols.is_empty() => {
             let older = "select n.id as id, (select max(t.not_after) from node_tokens t where t.node_id = n.id) as delivered from nodes n";
-            rows_or_none(db, older, vec![]).await?
+            rows_or_none(db, older, vec![], m).await?
         }
         r => r,
     };
     let sql =
         "select count(*) as n from node_events where node_id = 0 and level = 'error' and at > ?";
-    t.errors = rows_or_none(db, sql, args![now - alerts::SERVER_ERRORS_SECS]).await?;
+    t.errors = rows_or_none(db, sql, args![now - alerts::SERVER_ERRORS_SECS], m).await?;
     let sql = "select service, reported_at, token_until from service_status";
-    t.service = rows_or_none(db, sql, vec![]).await?;
+    t.service = rows_or_none(db, sql, vec![], m).await?;
     Ok(t)
 }
 
@@ -497,10 +517,11 @@ pub async fn run_once<H: HttpPost>(
     let down_secs = down_secs.unwrap_or(HEARTBEAT_DOWN_SECS);
     let mut out = Outcome::default();
     let tables = read_tables(db, now).await?;
+    out.problems.extend(tables.missing.iter().cloned());
     let own_token = db.token().as_deref().and_then(crate::hrana::jwt_exp);
     let mut facts = facts_from(&tables, now, down_secs, own_token);
     let sql = "select key, tag, value, at from alert_marks";
-    let marks = marks_from(&rows_or_none(db, sql, vec![]).await?);
+    let marks = marks_from(&rows_or_none(db, sql, vec![], &mut out.problems).await?);
     let new_marks = alerts::advance_marks(&mut facts, &marks);
     let wanted = alerts::evaluate(&facts);
     let mut rows = page_rows(&db.query(PAGES_SQL, args![now - PAGES_LOOKBACK_SECS]).await?);
@@ -566,7 +587,7 @@ pub async fn run_once<H: HttpPost>(
         })
         .collect();
     let sql = "select class, node_id, block_id, until from alert_mutes where until > ?";
-    let mutes = mutes_from(&rows_or_none(db, sql, args![now]).await?);
+    let mutes = mutes_from(&rows_or_none(db, sql, args![now], &mut out.problems).await?);
     let last_more = marks
         .iter()
         .find(|m| m.key == alerts::MORE_MARK)
