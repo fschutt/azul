@@ -9,6 +9,7 @@ pub mod config;
 pub mod disks;
 pub mod log;
 pub mod net;
+pub mod parse;
 pub mod power;
 pub mod sntp;
 pub mod supervisor;
