@@ -268,6 +268,11 @@ impl<H: HttpPost> Service<H> {
             .apply_schema(SCHEMA_SQL)
             .await
             .map(|_| ())
+            .map_err(|e| e.to_string())?;
+        // TAX-PLAN §13: the tax tables
+        tax::ensure_tables(&self.db)
+            .await
+            .map(|_| ())
             .map_err(|e| e.to_string())
     }
 
@@ -297,6 +302,8 @@ impl<H: HttpPost> Service<H> {
         if let Err(e) = drives::finish_pending_lockdowns(self, now).await {
             log_err(&format!("lockdowns: {}", String::from_utf8_lossy(&e.body)));
         }
+        // TAX-PLAN §11: the payment events into the journal, at most a tick behind
+        tax::post_logged(&self.db, now).await;
     }
 
     /// Signup rate limit per client IP (S1): 20 per 10 minutes.

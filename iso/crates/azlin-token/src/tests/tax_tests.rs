@@ -118,3 +118,20 @@ fn a_countrys_setting_overrides_the_launch_default() {
     assert_eq!(policy_from(Some("block"), c("CH")), Policy::Block);
     assert_eq!(policy_from(Some("nonsense"), c("CH")), Policy::Sell);
 }
+
+#[test]
+fn the_tax_schema_splits_into_whole_statements_with_its_triggers_intact() {
+    let stmts = azlin_proto::hrana::split_sql(TAX_SQL);
+    let created = |what: &str| stmts.iter().filter(|s| s.starts_with(what)).count();
+    assert_eq!(created("create table if not exists"), 4);
+    assert_eq!(created("create trigger if not exists"), 3);
+    assert_eq!(stmts.len(), 4 + 3 + 3, "and three indexes");
+    for s in stmts.iter().filter(|s| s.starts_with("create trigger")) {
+        assert!(s.ends_with("end"), "{s}");
+        assert!(s.contains("raise(abort"), "{s}");
+    }
+    let journal = stmts.iter().find(|s| s.contains("tax_journal (")).expect("the journal");
+    for column in JOURNAL_COLUMNS {
+        assert!(journal.contains(&format!("{column} ")), "{column}");
+    }
+}

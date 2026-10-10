@@ -130,6 +130,8 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         .and_then(|c| c.as_str())
         .map(String::from);
     let amount = tiers::price_cents(&tier, months);
+    // TAX-PLAN §3: the evidence and the VAT the order screen shows; a blocked country stops here
+    let vat = crate::tax::provisional(&svc.db, req, &body, tier.id, months, amount, now).await?;
     let id = azlin_proto::random_id("ck_");
     svc.db
         .execute(
@@ -138,6 +140,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         )
         .await
         .map_err(db_err)?;
+    crate::tax::record_checkout(&svc.db, &id, &vat, now).await?;
     let cfg = svc.config();
     let pay_url = format!("{}/v1/pay/{id}", cfg.base_url.trim_end_matches('/'));
     Ok(Response::json(
@@ -151,6 +154,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
             "amount_cents": amount,
             "currency": "EUR",
             "vat_country": vat_country,
+            "vat": crate::tax::vat_view(&vat),
             "first_month_free": true,
             "withdrawal_consent_required": true,
             "mock": cfg.dev,
@@ -208,6 +212,7 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
         return Ok(Response::json(200, json!({"status": row.str("status")})));
     }
     let body = req.json();
+    crate::tax::on_mock_payment(&svc.db, id, &body, now).await;
     if body.get("withdrawal_consent").and_then(|c| c.as_bool()) == Some(false) {
         return Err(Response::error(
             400,
@@ -405,6 +410,10 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
             out["signup"] = signup;
         }
     }
+    // TAX-PLAN §7: the receipt's fields once the sale is booked
+    if let Some(receipt) = crate::tax::receipt(&svc.db, id).await {
+        out["receipt"] = receipt;
+    }
     Ok(Response::json(200, out))
 }
 
@@ -440,6 +449,7 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         )
         .await
         .map_err(db_err)?;
+    crate::tax::on_webhook(&svc.db, checkout, &body, now).await;
     if event == "paid" {
         approve(svc, checkout, now).await?;
         return Ok(Response::json(200, json!({"ok": true})));

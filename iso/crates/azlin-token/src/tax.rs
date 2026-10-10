@@ -3,15 +3,19 @@
 //! the append-only journal (`tick`). Payment side only, never joined with the drive side (D37):
 //! country codes, amounts, rates, days and provider references.
 
+use std::collections::BTreeMap;
+
 use azlin_proto::args;
-use azlin_proto::hrana::{Row, Value};
-use azlin_tax::evidence::Evidence;
-use azlin_tax::foreign::Policy;
-use azlin_tax::journal::Entry;
-use azlin_tax::Country;
+use azlin_proto::hrana::{Client, HranaError, HttpPost, Row, Rows, Stmt, Value};
+use azlin_tax::booking::{self, Context, SaleInput};
+use azlin_tax::evidence::{Evidence, Rule};
+use azlin_tax::foreign::{self, Policy};
+use azlin_tax::journal::{self, Entry, Kind, Scheme, GENESIS};
+use azlin_tax::threshold::YearTotals;
+use azlin_tax::{Country, Day, Month, Quarter};
 use serde_json::{json, Value as Json};
 
-use crate::Request;
+use crate::{db_err, log_err, Request, Response};
 
 /// The tax tables (`iso/schema/tax.sql`), applied after `control.sql`.
 pub const TAX_SQL: &str = include_str!("../../../schema/tax.sql");
@@ -62,45 +66,419 @@ pub struct Provisional {
 /// The declared country (the app's `country`, else its `vat_country`) and the request's IP
 /// country (`CF-IPCountry`; Cloudflare's `XX` and `T1` mean unknown and Tor).
 pub fn checkout_evidence(req: &Request, body: &Json) -> Evidence {
-    let _ = (req, body);
-    Evidence::default()
+    let declared = ["country", "vat_country"]
+        .iter()
+        .filter_map(|k| body.get(*k).and_then(Json::as_str))
+        .find_map(Country::parse);
+    let ip = req
+        .header("cf-ipcountry")
+        .map(str::trim)
+        .filter(|c| !matches!(*c, "XX" | "T1" | ""))
+        .and_then(Country::parse);
+    Evidence {
+        declared,
+        ip,
+        instrument: None,
+    }
 }
 
 /// The fake provider's instrument country: the test IBAN's two letters (dev only).
 pub fn mock_instrument(body: &Json) -> Option<Country> {
-    let _ = body;
-    None
+    let iban = body.get("iban").and_then(Json::as_str)?;
+    let code: String = iban.chars().filter(|c| !c.is_whitespace()).take(2).collect();
+    Country::parse(&code)
 }
 
 /// The order screen's VAT: `POST /v1/checkout`'s `vat`.
 pub fn vat_view(p: &Provisional) -> Json {
-    let _ = p;
-    json!({})
+    let e = &p.entry;
+    json!({
+        "country": e.country.as_str(),
+        "scheme": e.scheme.as_str(),
+        "rate_permille": e.rate_permille,
+        "gross_cents": e.gross,
+        "net_cents": e.net,
+        "vat_cents": e.vat,
+        "rule": e.rule.as_str(),
+    })
 }
 
 /// The values of a journal row, in [`JOURNAL_COLUMNS`] order.
 pub fn entry_args(e: &Entry, booked_day: i64) -> Vec<Value> {
-    let _ = (e, booked_day);
-    args![]
+    args![
+        e.seq,
+        e.day.0,
+        e.kind.as_str(),
+        e.checkout_id.clone(),
+        e.event_id,
+        e.provider.clone(),
+        e.method.clone(),
+        e.provider_ref.clone(),
+        e.country.as_str(),
+        e.scheme.as_str(),
+        e.rate_permille,
+        e.gross,
+        e.net,
+        e.vat,
+        e.month.to_string(),
+        e.quarter.to_string(),
+        e.corrects_period.map(|q| q.to_string()),
+        e.evidence.encode(),
+        e.rule.as_str(),
+        e.conflict,
+        e.service.clone(),
+        e.vat_id.clone(),
+        e.prev_hash.clone(),
+        e.hash.clone(),
+        booked_day,
+    ]
 }
 
 /// A journal row as an entry; `None` when a column does not parse.
 pub fn entry_of(r: Row<'_>) -> Option<Entry> {
-    let _ = r;
-    None
+    Some(Entry {
+        seq: r.i64("seq"),
+        day: Day(r.i64("day")),
+        kind: Kind::parse(&r.str("kind"))?,
+        checkout_id: r.str("checkout_id"),
+        event_id: r.opt_i64("event_id"),
+        provider: r.opt_str("provider"),
+        method: r.opt_str("method"),
+        provider_ref: r.opt_str("provider_ref"),
+        country: Country::parse(&r.str("country"))?,
+        scheme: Scheme::parse(&r.str("scheme"))?,
+        rate_permille: u32::try_from(r.i64("rate_permille")).ok()?,
+        gross: r.i64("gross_cents"),
+        net: r.i64("net_cents"),
+        vat: r.i64("vat_cents"),
+        month: Month::parse(&r.str("month"))?,
+        quarter: Quarter::parse(&r.str("quarter"))?,
+        corrects_period: r.opt_str("corrects_period").and_then(|q| Quarter::parse(&q)),
+        evidence: Evidence::decode(&r.str("evidence"))?,
+        rule: Rule::parse(&r.str("rule"))?,
+        conflict: r.bool("conflict"),
+        service: r.str("service"),
+        vat_id: r.opt_str("vat_id"),
+        prev_hash: r.str("prev_hash"),
+        hash: r.str("hash"),
+    })
 }
 
 /// The first day of `year` and of the year after, as day numbers.
 pub fn year_bounds(year: i64) -> (i64, i64) {
-    let _ = year;
-    (0, 0)
+    (Day::from_ymd(year, 1, 1).0, Day::from_ymd(year + 1, 1, 1).0)
 }
 
 /// A country's checkout policy: the setting's value (`sell` | `block`), else the launch default
 /// (TAX-PLAN.md §8).
 pub fn policy_from(setting: Option<&str>, country: Country) -> Policy {
-    let _ = (setting, country);
-    Policy::Sell
+    match setting.map(str::trim) {
+        Some("sell") => Policy::Sell,
+        Some("block") => Policy::Block,
+        _ => foreign::default_policy(country),
+    }
+}
+
+// ---- the database --------------------------------------------------------------------------
+
+/// Creates the tax tables (`schema apply` does it too; this covers a database it has not reached).
+pub async fn ensure_tables<H: HttpPost>(db: &Client<H>) -> Result<usize, HranaError> {
+    db.apply_schema(TAX_SQL).await
+}
+
+/// `sql`, creating the tax tables first when the database has none yet.
+async fn query<H: HttpPost>(
+    db: &Client<H>,
+    sql: &str,
+    args: Vec<Value>,
+) -> Result<Rows, HranaError> {
+    match db.query(sql, args.clone()).await {
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
+            ensure_tables(db).await?;
+            db.query(sql, args).await
+        }
+        other => other,
+    }
+}
+
+/// A `tax_settings` value.
+pub async fn setting<H: HttpPost>(db: &Client<H>, key: &str) -> Result<Option<String>, HranaError> {
+    let sql = "select value from tax_settings where key = ?";
+    let rows = query(db, sql, args![key]).await?;
+    Ok(rows.first().map(|r| r.str("value")))
+}
+
+/// The cross-border EU consumer sales (net) of the year before `year` and of `year`: what the
+/// thresholds count ([`booking::cross_border_net`]; a German VAT sale abroad is one under the
+/// threshold).
+const TOTALS_SQL: &str = "select \
+    coalesce(sum(case when day >= ? and day < ? then net_cents else 0 end), 0) as previous, \
+    coalesce(sum(case when day >= ? and day < ? then net_cents else 0 end), 0) as current \
+    from tax_journal where scheme in ('domestic', 'oss') and country != 'DE'";
+
+async fn year_totals<H: HttpPost>(db: &Client<H>, year: i64) -> Result<YearTotals, HranaError> {
+    let (previous_from, from) = year_bounds(year - 1);
+    let to = year_bounds(year).1;
+    let rows = query(db, TOTALS_SQL, args![previous_from, from, from, to]).await?;
+    let row = rows.first();
+    Ok(YearTotals {
+        previous: row.map_or(0, |r| r.i64("previous")),
+        current: row.map_or(0, |r| r.i64("current")),
+    })
+}
+
+/// What a booking on `day` depends on: the OSS's first day and the year's totals.
+pub async fn context<H: HttpPost>(db: &Client<H>, day: Day) -> Result<Context, HranaError> {
+    let oss_since = setting(db, OSS_SINCE).await?.and_then(|v| Day::parse(&v));
+    let totals = year_totals(db, day.year()).await?;
+    Ok(Context { oss_since, totals })
+}
+
+const INSERT_EVIDENCE: &str =
+    "insert or ignore into tax_evidence(checkout_id, item, country, day) values(?, ?, ?, ?)";
+
+const UPDATE_CHECKOUT: &str =
+    "update checkouts set vat_country = ?, vat_rate_permille = ? where id = ?";
+
+/// `POST /v1/checkout`, before the checkout is stored: the evidence of the request and the
+/// booking it would get (TAX-PLAN.md §3, §5); 403 `blocked_country` for a country we don't sell
+/// to (§8).
+pub async fn provisional<H: HttpPost>(
+    db: &Client<H>,
+    req: &Request,
+    body: &Json,
+    tier: &str,
+    months: i64,
+    gross: i64,
+    now: i64,
+) -> Result<Provisional, Response> {
+    let evidence = checkout_evidence(req, body);
+    let day = Day::from_unix(now);
+    let ctx = context(db, day).await.map_err(db_err)?;
+    let business_vat_id = body.get("business_vat_id").and_then(Json::as_str);
+    let input = SaleInput {
+        day,
+        kind: Kind::Sale,
+        checkout_id: String::new(),
+        event_id: None,
+        provider: None,
+        method: None,
+        provider_ref: None,
+        gross,
+        tier: tier.to_string(),
+        months,
+        evidence,
+        business_vat_id: business_vat_id.map(String::from),
+    };
+    let entry = booking::book_sale(&input, &ctx);
+    if entry.scheme == Scheme::NonEu {
+        let key = format!("{POLICY_PREFIX}{}", entry.country);
+        let set = setting(db, &key).await.map_err(db_err)?;
+        if policy_from(set.as_deref(), entry.country) == Policy::Block {
+            let why = format!("Azlin Storage is not sold to {} yet", entry.country);
+            return Err(Response::error(403, "blocked_country", why));
+        }
+    }
+    Ok(Provisional { evidence, entry })
+}
+
+/// `POST /v1/checkout`, after the checkout is stored: its evidence rows, and its provisional
+/// country and rate in the checkout's `vat_country` / `vat_rate_permille`.
+pub async fn record_checkout<H: HttpPost>(
+    db: &Client<H>,
+    checkout_id: &str,
+    p: &Provisional,
+    now: i64,
+) -> Result<(), Response> {
+    let day = Day::from_unix(now).0;
+    let mut stmts = Vec::new();
+    for (item, c) in [("declared", p.evidence.declared), ("ip", p.evidence.ip)] {
+        if let Some(c) = c {
+            let row = args![checkout_id, item, c.as_str(), day];
+            stmts.push(Stmt::new(INSERT_EVIDENCE, row));
+        }
+    }
+    let e = &p.entry;
+    let update = args![e.country.as_str(), e.rate_permille, checkout_id];
+    stmts.push(Stmt::new(UPDATE_CHECKOUT, update));
+    db.execute_many(&stmts).await.map(|_| ()).map_err(db_err)
+}
+
+/// The provider's webhook: the instrument's country (`instrument_country`, the typed field of the
+/// provider adapters, CHECKOUT-PLAN.md §3.9). A failure is logged, never the webhook's.
+pub async fn on_webhook<H: HttpPost>(db: &Client<H>, checkout_id: &str, body: &Json, now: i64) {
+    let country = body
+        .get("instrument_country")
+        .and_then(Json::as_str)
+        .and_then(Country::parse);
+    if let Some(c) = country {
+        record_instrument(db, checkout_id, c, now).await;
+    }
+}
+
+/// The fake provider's payment (dev): the test IBAN's country as the instrument.
+pub async fn on_mock_payment<H: HttpPost>(
+    db: &Client<H>,
+    checkout_id: &str,
+    body: &Json,
+    now: i64,
+) {
+    if let Some(c) = mock_instrument(body) {
+        record_instrument(db, checkout_id, c, now).await;
+    }
+}
+
+async fn record_instrument<H: HttpPost>(db: &Client<H>, checkout_id: &str, c: Country, now: i64) {
+    let day = Day::from_unix(now).0;
+    let row = args![checkout_id, "instrument", c.as_str(), day];
+    if let Err(e) = query(db, INSERT_EVIDENCE, row).await {
+        log_err(&format!("tax evidence of {checkout_id}: {e}"));
+    }
+}
+
+/// The tax-relevant payment events after event `?`, with their checkout's facts.
+const EVENTS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amount_cents, \
+    pe.provider_ref, c.tier, c.method, c.months, c.business_vat_id, c.provider_ref as checkout_ref \
+    from payment_events pe left join checkouts c on c.id = pe.checkout_id \
+    where pe.id > ? and pe.kind in ('paid', 'sepa_return', 'chargeback', 'refund') \
+    order by pe.id limit 500";
+
+/// `insert into tax_journal(...)` with [`JOURNAL_COLUMNS`].
+fn insert_sql() -> String {
+    let marks = vec!["?"; JOURNAL_COLUMNS.len()].join(", ");
+    format!(
+        "insert into tax_journal({}) values({marks})",
+        JOURNAL_COLUMNS.join(", ")
+    )
+}
+
+/// Posts every `paid` and reversal event not yet in the journal, in event order (TAX-PLAN.md
+/// §11: the books at most a tick behind); the number of entries booked. Events are posted in
+/// order and the first failure stops the run, so the journal never skips one; a concurrent run
+/// fails on the gapless `seq` and the next tick goes on.
+pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaError> {
+    let max_sql = "select coalesce(max(event_id), 0) as n from tax_journal";
+    let max = query(db, max_sql, vec![]).await?;
+    let after = max.first().map_or(0, |r| r.i64("n"));
+    let events = db.query(EVENTS_SQL, args![after]).await?;
+    if events.is_empty() {
+        return Ok(0);
+    }
+    let tail_sql = "select seq, hash from tax_journal order by seq desc limit 1";
+    let tail = db.query(tail_sql, vec![]).await?;
+    let (mut seq, mut prev) = tail
+        .first()
+        .map_or((0, GENESIS.to_string()), |r| (r.i64("seq"), r.str("hash")));
+    let oss_since = setting(db, OSS_SINCE).await?.and_then(|v| Day::parse(&v));
+    let mut totals: BTreeMap<i64, YearTotals> = BTreeMap::new();
+    let booked_day = Day::from_unix(now).0;
+    let insert = insert_sql();
+    let mut posted = 0;
+    for ev in events.iter() {
+        let day = Day::from_unix(ev.i64("at"));
+        let year = day.year();
+        if !totals.contains_key(&year) {
+            totals.insert(year, year_totals(db, year).await?);
+        }
+        let ctx = Context {
+            oss_since,
+            totals: totals[&year],
+        };
+        let draft = if ev.str("kind") == "paid" {
+            booking::book_sale(&sale_input(db, ev, day).await?, &ctx)
+        } else {
+            let sale = match last_sale(db, &ev.str("checkout_id")).await? {
+                Some(sale) => sale,
+                // a sale from before the journal existed: reversed as it would have been booked
+                None => booking::book_sale(&sale_input(db, ev, day).await?, &ctx),
+            };
+            let (amount, event) = (ev.i64("amount_cents"), Some(ev.i64("id")));
+            booking::book_reversal(&sale, day, amount, event, ev.opt_str("provider_ref"))
+        };
+        let entry = journal::seal(draft, seq + 1, &prev);
+        db.execute(&insert, entry_args(&entry, booked_day)).await?;
+        let added = booking::cross_border_net(&entry);
+        if let Some(t) = totals.get_mut(&year) {
+            t.current += added;
+        }
+        if let Some(t) = totals.get_mut(&(year + 1)) {
+            t.previous += added;
+        }
+        seq = entry.seq;
+        prev = entry.hash;
+        posted += 1;
+    }
+    Ok(posted)
+}
+
+/// [`post`] for `tick`: errors are logged.
+pub async fn post_logged<H: HttpPost>(db: &Client<H>, now: i64) {
+    if let Err(e) = post(db, now).await {
+        log_err(&format!("tax journal: {e}"));
+    }
+}
+
+/// A paid event as a sale: its checkout's facts and evidence.
+async fn sale_input<H: HttpPost>(
+    db: &Client<H>,
+    ev: Row<'_>,
+    day: Day,
+) -> Result<SaleInput, HranaError> {
+    let checkout_id = ev.str("checkout_id");
+    let sql = "select item, country from tax_evidence where checkout_id = ?";
+    let rows = query(db, sql, args![checkout_id.clone()]).await?;
+    let mut evidence = Evidence::default();
+    for r in rows.iter() {
+        let country = Country::parse(&r.str("country"));
+        match r.str("item").as_str() {
+            "declared" => evidence.declared = country,
+            "ip" => evidence.ip = country,
+            "instrument" => evidence.instrument = country,
+            _ => {}
+        }
+    }
+    Ok(SaleInput {
+        day,
+        kind: Kind::Sale,
+        checkout_id,
+        event_id: Some(ev.i64("id")),
+        provider: None,
+        method: ev.opt_str("method"),
+        provider_ref: ev.opt_str("provider_ref").or_else(|| ev.opt_str("checkout_ref")),
+        gross: ev.i64("amount_cents"),
+        tier: ev.opt_str("tier").unwrap_or_default(),
+        months: ev.i64("months"),
+        evidence,
+        business_vat_id: ev.opt_str("business_vat_id"),
+    })
+}
+
+/// The newest sale entry of a checkout.
+async fn last_sale<H: HttpPost>(
+    db: &Client<H>,
+    checkout_id: &str,
+) -> Result<Option<Entry>, HranaError> {
+    let sql = "select * from tax_journal where checkout_id = ? and kind != 'reversal' \
+               order by seq desc limit 1";
+    let rows = db.query(sql, args![checkout_id]).await?;
+    Ok(rows.first().and_then(entry_of))
+}
+
+/// The receipt's fields of an approved checkout (TAX-PLAN.md §7), once its sale is booked: the
+/// small-amount invoice's content without a VAT amount, or a payment receipt above EUR 250.
+pub async fn receipt<H: HttpPost>(db: &Client<H>, checkout_id: &str) -> Option<Json> {
+    let e = last_sale(db, checkout_id).await.ok()??;
+    Some(json!({
+        "issue_day": e.day.to_string(),
+        "service": e.service,
+        "gross_cents": e.gross,
+        "currency": "EUR",
+        "rate_permille": e.rate_permille,
+        "country": e.country.as_str(),
+        "scheme": e.scheme.as_str(),
+        "checkout_id": e.checkout_id,
+        "kind": if e.gross <= 25_000 { "small_amount_invoice" } else { "payment_receipt" },
+    }))
 }
 
 #[cfg(test)]

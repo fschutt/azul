@@ -21,6 +21,9 @@ use azlin_proto::control::rows::row_status;
 
 pub const SCHEMA_SQL: &str = include_str!("../../../../schema/control.sql");
 
+/// Azlin's own VAT records (iso/docs/TAX-PLAN.md §13), applied after [`SCHEMA_SQL`].
+pub const TAX_SQL: &str = include_str!("../../../../schema/tax.sql");
+
 /// `(table, column, type)` added since the first schema; `schema apply` adds the missing ones.
 pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("nodes", "site", "text"),
@@ -78,7 +81,8 @@ impl Ctl {
     }
 
     pub async fn apply_schema(&self) -> anyhow::Result<usize> {
-        Ok(self.client.apply_schema(SCHEMA_SQL).await?)
+        let control = self.client.apply_schema(SCHEMA_SQL).await?;
+        Ok(control + self.client.apply_schema(TAX_SQL).await?)
     }
 
     /// Columns added after the first release (§7.7 rule 1: only additions). Each `alter table` runs on
