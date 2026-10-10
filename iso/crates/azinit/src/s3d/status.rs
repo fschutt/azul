@@ -185,14 +185,26 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "clock_offset": node.cfg.dev.clock_offset_secs,
         "master_trust": node.control.trust_json(),
     });
-    v["tls"] = node.tls_status();
+    // the object json! made: insert, never index (a Value index is IndexMut)
+    let mut extra: Vec<(&str, serde_json::Value)> = vec![("tls", node.tls_status())];
     // where this block's pieces live and whether it survives the loss of one datacenter
     if let Some(b) = st.block() {
-        v["placement"] = json!(azlin_proto::control::placement(b, &st.snap.nodes));
+        extra.push((
+            "placement",
+            json!(azlin_proto::control::placement(b, &st.snap.nodes)),
+        ));
     }
-    v["dns"] = node.dns.status();
+    extra.push(("dns", node.dns.status()));
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    v["release_floor"] = json!({ "highest": floor.highest, "allow": floor.allow });
+    extra.push((
+        "release_floor",
+        json!({ "highest": floor.highest, "allow": floor.allow }),
+    ));
+    if let Some(o) = v.as_object_mut() {
+        for (k, x) in extra {
+            o.insert(k.to_string(), x);
+        }
+    }
     v
 }
 
@@ -231,7 +243,13 @@ fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
 fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
     let v: serde_json::Value =
         serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
-    let version = v["version"].as_str().unwrap_or("").trim().to_string();
+    let version = v
+        .get("version")
+        .unwrap_or(&serde_json::Value::Null)
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if azlin_proto::release::version_key(&version).is_none() {
         let why = "version: an ordered release version (v1, v1.2, v1.2.3)";
         return Err(AdminError::BadRequest(why.into()));
@@ -250,7 +268,9 @@ fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
 async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
     let v: serde_json::Value =
         serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
-    let keys: Vec<&str> = v["keys"]
+    let keys: Vec<&str> = v
+        .get("keys")
+        .unwrap_or(&serde_json::Value::Null)
         .as_array()
         .map(|a| a.iter().filter_map(|k| k.as_str()).collect())
         .unwrap_or_default();
@@ -331,7 +351,12 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
         ("POST", "/admin/admin-token") => {
             let hash = serde_json::from_slice::<serde_json::Value>(&body)
                 .ok()
-                .and_then(|v| v["sha256"].as_str().map(String::from))
+                .and_then(|v| {
+                    v.get("sha256")
+                        .unwrap_or(&serde_json::Value::Null)
+                        .as_str()
+                        .map(String::from)
+                })
                 .unwrap_or_default();
             match node.admin.rotate(&hash).await {
                 Ok(()) => {
@@ -368,7 +393,12 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
         ("POST", "/admin/disks/evacuate") => {
             let label = serde_json::from_slice::<serde_json::Value>(&body)
                 .ok()
-                .and_then(|v| v["label"].as_str().map(String::from))
+                .and_then(|v| {
+                    v.get("label")
+                        .unwrap_or(&serde_json::Value::Null)
+                        .as_str()
+                        .map(String::from)
+                })
                 .unwrap_or_default();
             match super::disks::evacuate(node.clone(), label.clone()) {
                 Ok(()) => reply(
@@ -406,8 +436,17 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
         ("POST", "/admin/purge-moved") => {
             // RC31: the old copy of a moved bucket, purged through Raft by this block's leader
             let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
-            let bucket = v["bucket"].as_str().unwrap_or("").to_string();
-            let early = v["early"].as_bool().unwrap_or(false);
+            let bucket = v
+                .get("bucket")
+                .unwrap_or(&serde_json::Value::Null)
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let early = v
+                .get("early")
+                .unwrap_or(&serde_json::Value::Null)
+                .as_bool()
+                .unwrap_or(false);
             if !node.raft.is_leader().await {
                 return reply(
                     StatusCode::SERVICE_UNAVAILABLE,
