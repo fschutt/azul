@@ -29,6 +29,14 @@ struct Ctx {
     op: &'static str,
 }
 
+/// What HeadBucket tells a client about its drive's quota (D28): the stored bytes the node counts
+/// (each object's size as it arrived, after the client's compression and encryption) and the
+/// quota they are held against, `x-azlin-used-bytes` / `x-azlin-quota-bytes`.
+pub fn usage_headers(used: u64, quota: i64) -> Vec<(&'static str, String)> {
+    let _ = (used, quota);
+    Vec::new()
+}
+
 impl AzlinS3 {
     fn ctx<T>(&self, req: &S3Request<T>, op: &'static str) -> S3Result<Ctx> {
         let rid = req

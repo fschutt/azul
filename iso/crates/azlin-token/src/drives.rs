@@ -650,6 +650,7 @@ pub async fn create_drive<H: HttpPost>(
         deleted_at: None,
         retention_days: 14,
         lockdown_until: None,
+        ban_until: None,
     };
     let mut stmts = vec![
         rowsig::bucket_insert(&master, &row),

@@ -1253,7 +1253,41 @@ mod tests {
             deleted_at: None,
             retention_days: 14,
             lockdown_until: None,
+            ban_until: None,
         }
+    }
+
+    #[test]
+    fn a_ban_is_signed_into_its_bucket_row_and_an_unbanned_row_signs_as_before() {
+        let b = bucket("d-x");
+        // the message from before the field: nodes from before it verify an unbanned row as ever
+        let before = Msg::new("buckets")
+            .text(&b.name)
+            .int(b.block_id)
+            .int(b.quota_bytes)
+            .int(b.read_only as i64)
+            .int(b.canary as i64)
+            .int(b.retention_days)
+            .opt_int(b.lockdown_until)
+            .int(b.created_at)
+            .opt_int(b.deleted_at)
+            .int(7)
+            .bytes();
+        assert_eq!(bucket_msg(&b, 7), before);
+        let banned = |until: i64| Bucket {
+            ban_until: Some(until),
+            ..bucket("d-x")
+        };
+        assert_ne!(
+            bucket_msg(&banned(T0 + 3600), 7),
+            before,
+            "the ban is signed"
+        );
+        assert_ne!(
+            bucket_msg(&banned(T0 + 3600), 7),
+            bucket_msg(&banned(T0 + 7200), 7),
+            "and its end"
+        );
     }
 
     fn revocation(drive: &str, not_before: i64) -> Revocation {

@@ -84,6 +84,10 @@ pub struct Bucket {
     /// Lockdown (§18.7): deletes and overwrites refused for everyone else until this time.
     #[serde(default)]
     pub lockdown_until: Option<i64>,
+    /// A ban (CONTRACT ban v1): from now on no writes and no presigned links, from this time on
+    /// nothing. Signed only when set (`rowsig::bucket_msg`), so an unbanned row signs as before.
+    #[serde(default)]
+    pub ban_until: Option<i64>,
 }
 
 fn default_retention() -> i64 {
@@ -508,6 +512,7 @@ mod tests {
             deleted_at: None,
             retention_days: 14,
             lockdown_until: None,
+            ban_until: None,
         }
     }
 
@@ -635,6 +640,7 @@ pub mod rows {
             deleted_at: r.opt_i64("deleted_at"),
             retention_days: r.opt_i64("retention_days").unwrap_or(14),
             lockdown_until: r.opt_i64("lockdown_until"),
+            ban_until: r.opt_i64("ban_until"),
         }
     }
 

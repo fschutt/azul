@@ -3138,6 +3138,7 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
             deleted_at: None,
             retention_days: 14,
             lockdown_until: None,
+            ban_until: None,
         };
         let insert = azlin_proto::rowsig::bucket_insert(master, &row);
         ctl.client

@@ -607,6 +607,7 @@ impl Ctl {
             deleted_at: None,
             retention_days,
             lockdown_until: None,
+            ban_until: None,
         };
         let insert = rowsig::bucket_insert(&master, &row);
         self.client.execute(&insert.sql, insert.args).await?;

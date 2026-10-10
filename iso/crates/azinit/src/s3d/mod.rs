@@ -1346,6 +1346,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_banned_drive_takes_no_write_and_no_presigned_link_at_once_and_reads_until_its_grace_ends()
+    {
+        let t = 1_791_255_600;
+        let until = Some(t + 48 * 3600);
+        let refused = |op: &str, presigned: bool, at: i64| {
+            s3::auth::ban_refusal(until, op, presigned, false, at).is_some()
+        };
+        for op in [
+            "PutObject",
+            "DeleteObject",
+            "CopyObject",
+            "CompleteMultipartUpload",
+        ] {
+            assert!(refused(op, false, t), "{op}: writes stop at once");
+        }
+        assert!(
+            refused("GetObject", true, t),
+            "a presigned link stops at once"
+        );
+        assert!(
+            !refused("GetObject", false, t),
+            "a read with the credentials goes on"
+        );
+        assert!(!refused("ListObjectsV2", false, t + 47 * 3600));
+        assert!(!refused("HeadBucket", false, t));
+        assert!(
+            refused("GetObject", false, t + 48 * 3600),
+            "the grace is over: nothing"
+        );
+        assert!(refused("ListObjectsV2", false, t + 49 * 3600));
+        // no ban: nothing changes
+        assert!(s3::auth::ban_refusal(None, "PutObject", true, false, t).is_none());
+    }
+
+    #[test]
+    fn the_operator_deletes_a_banned_drive_s_reported_objects() {
+        let t = 1_791_255_600;
+        let until = Some(t + 3600);
+        let op = |name: &str, at: i64| s3::auth::ban_refusal(until, name, false, true, at);
+        assert_eq!(op("DeleteObjects", t), None);
+        assert_eq!(op("GetObject", t + 7200), None, "after the grace too");
+        assert!(s3::auth::OPERATOR_PREFIX.starts_with("ctl"));
+    }
+
+    #[test]
+    fn a_presigned_request_is_told_by_its_query() {
+        let presigned = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a&X-Amz-Signature=ab12";
+        assert!(s3::auth::is_presigned(Some(presigned)));
+        assert!(
+            s3::auth::is_presigned(Some("x-amz-signature=ab")),
+            "any case"
+        );
+        assert!(!s3::auth::is_presigned(Some("list-type=2&prefix=a")));
+        assert!(!s3::auth::is_presigned(None));
+    }
+
+    #[test]
+    fn head_bucket_tells_the_stored_bytes_the_quota_counts() {
+        let h = s3::usage_headers(1_600, 100_000_000_000);
+        let get = |n: &str| h.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone());
+        assert_eq!(get("x-azlin-used-bytes").as_deref(), Some("1600"));
+        assert_eq!(get("x-azlin-quota-bytes").as_deref(), Some("100000000000"));
+        let none = s3::usage_headers(0, -1);
+        let quota = none.iter().find(|(k, _)| *k == "x-azlin-quota-bytes");
+        assert_eq!(quota.map(|(_, v)| v.as_str()), Some("0"), "no quota set");
+    }
+
+    #[test]
     fn a_bucket_in_a_lockdown_s_delete_pause_deletes_nothing_until_it_ends() {
         let t = 1_791_255_600;
         let paused = |until: Option<i64>| s3::auth::delete_paused(until, t);

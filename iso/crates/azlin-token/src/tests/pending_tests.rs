@@ -69,6 +69,7 @@ pub(crate) fn rows_of(member: &str, pending: bool, status: &str) -> Vec<(&'stati
         ("canary", json!(0)),
         ("created_at", json!(T - 86_400)),
         ("retention_days", json!(14)),
+        ("ban_until", json!(null)),
         ("version", json!(1)),
     ];
     vec![

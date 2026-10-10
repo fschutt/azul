@@ -243,3 +243,43 @@ fn a_rotation_macs_the_drives_bans_again() {
     let msg = rowsig::ban_msg("d_x", REASON, T + GRACE);
     assert!(rowsig::mac_ok(&[next], &msg, Some(mac)), "{update}");
 }
+
+/// The `ban_until` of the last bucket update that wrote one (the row the nodes act on).
+fn bucket_ban_until(sent: &std::sync::Mutex<Vec<J>>) -> Option<J> {
+    let sent = sent.lock().unwrap();
+    let update = sent.iter().rev().find(|s| {
+        let sql = s["sql"].as_str().unwrap_or("");
+        sql.starts_with("update buckets set") && sql.contains("ban_until = ?")
+    })?;
+    Some(update["args"][7].clone())
+}
+
+#[test]
+fn a_ban_is_signed_into_the_bucket_row_the_nodes_read_and_an_unban_lifts_it() {
+    let (svc, _, sent) = scripted_sent(rows("owner", false));
+    svc.cfg.lock().unwrap().dev = true;
+    let body = json!({"reason": REASON, "grace_secs": 3600}).to_string();
+    let r = ready(svc.handle(post("/v1/drives/d_x/ban", &body), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let until = bucket_ban_until(&sent).expect("the bucket row names the ban");
+    assert_eq!(until["value"], (T + 3600).to_string(), "{until}");
+    let r = ready(svc.handle(post("/v1/drives/d_x/unban", "{}"), T + 60));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let lifted = bucket_ban_until(&sent).expect("the bucket row again");
+    assert_eq!(lifted["type"], "null", "lifted: {lifted}");
+}
+
+#[test]
+fn the_end_of_the_grace_answers_its_reason_and_its_end() {
+    let until = T - 60;
+    let (svc, _) = scripted(answers("owner", until, true));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    let body = body_of(&r);
+    assert_eq!(r.status, 403, "{body}");
+    assert_eq!(body["error"], "drive_banned");
+    assert_eq!(body["ban_reason"], REASON);
+    let want = azlin_proto::time::rfc3339(until);
+    assert_eq!(body["ban_until"], want.as_str(), "{body}");
+    let message = body["message"].as_str().unwrap_or("");
+    assert!(message.contains(REASON), "{message}");
+}

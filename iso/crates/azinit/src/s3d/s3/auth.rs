@@ -79,6 +79,31 @@ pub fn delete_paused(lockdown_until: Option<i64>, now: i64) -> bool {
     lockdown_until.is_some_and(|until| until > now)
 }
 
+/// What the members of an operator's credential start with (`azctl` issues them, e.g. for
+/// `drives delete-objects`): a banned drive's deletes of reported objects come from these. A
+/// drive token's family never has such a member (the token server refuses the name).
+pub const OPERATOR_PREFIX: &str = "ctl:";
+
+/// Why a request to a banned bucket is refused (CONTRACT ban v1), if it is: from the ban on no
+/// writes and no presigned links (a link presigned during the grace dies too); from `ban_until` on
+/// nothing. An operator's credential (`operator`) is never refused.
+pub fn ban_refusal(
+    ban_until: Option<i64>,
+    op: &str,
+    presigned: bool,
+    operator: bool,
+    now: i64,
+) -> Option<&'static str> {
+    let _ = (ban_until, op, presigned, operator, now);
+    None
+}
+
+/// Whether a request is SigV4 query auth (a presigned URL): its query names `X-Amz-Signature`.
+pub fn is_presigned(query: Option<&str>) -> bool {
+    let _ = query;
+    false
+}
+
 /// Whether `AZLIN_TEST_HOOKS` (`env_set`) turns the test hooks on in this build.
 pub fn hooks_allowed(dev_build: bool, env_set: bool) -> bool {
     dev_build && env_set
