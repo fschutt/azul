@@ -136,6 +136,10 @@ pub fn url_host(url: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
+/// The most peers a node's firewall set holds (a block has 3 to 6 nodes, a public and a private
+/// address each).
+pub const MAX_PEERS: usize = 256;
+
 /// The most zones [`own_zones`] names.
 pub const MAX_OWN_ZONES: usize = 16;
 

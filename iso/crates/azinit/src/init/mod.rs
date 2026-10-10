@@ -22,11 +22,14 @@
 
 pub mod config;
 pub mod disks;
+pub mod firewall;
 pub mod health;
 pub mod liveness;
 pub mod log;
 pub mod logship;
 pub mod net;
+pub mod netx;
+pub mod nl;
 pub mod panic;
 pub mod parse;
 pub mod power;
@@ -37,6 +40,7 @@ pub mod status;
 pub mod supervisor;
 pub mod sys;
 pub mod upgrade;
+pub mod vlan;
 mod watchdog;
 
 use std::sync::mpsc;
@@ -58,12 +62,14 @@ pub const LOGSHIP_DIR: &str = "/run/azlin/logship";
 /// The directories under `/run/azlin` that s3d writes, each its own (uid 1000, 0700); `/run/azlin`
 /// itself stays root's (0755), so s3d cannot replace node.toml, the ESP mount points or the log
 /// ring with a symlink, and init reads what s3d leaves only through `util::safe_fs` (I4).
-pub const S3D_DIRS: [&str; 5] = [
+pub const S3D_DIRS: [&str; 6] = [
     crate::s3d::upgrade::NEXT_DIR,
     crate::s3d::disks::REQUEST_DIR,
     crate::s3d::admin::CONFIG_DIR,
     S3D_HOME,
     LOGSHIP_DIR,
+    // the block's peers for the node firewall (NETOPS17)
+    firewall::PEERS_DIR,
 ];
 
 /// `path` as a directory owned by `uid` with `mode`; an existing one is checked to be a directory
@@ -418,6 +424,9 @@ pub fn main(args: &[String]) {
             initwarn!("hostname {name}: {e}");
         }
     }
+    // NETOPS17: the vSwitch VLAN and the node firewall, before anything listens; both opt-in in
+    // node.toml, neither ever stops the boot (a failure is logged and tried again)
+    let mut extras = netx::NetExtras::boot(node);
 
     // node.toml for s3d and logship; one that does not parse too, so logship can still report it
     let have_text = !cfg.text.trim().is_empty();
@@ -544,6 +553,8 @@ pub fn main(args: &[String]) {
                     }
                 }
                 config::answer_node_toml_changes(cfg.source);
+                // the firewall's peers from s3d, retries of the firewall and the VLAN (NETOPS17)
+                extras.tick();
                 let new_disks = disks::handle_requests(supervisor::S3D_UID, &mut data_dirs);
                 if !new_disks.is_empty() {
                     if let Some(s) = s3d.as_mut() {

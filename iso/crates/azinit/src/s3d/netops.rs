@@ -9,6 +9,17 @@ use std::sync::Arc;
 
 use super::Node;
 
+/// Where s3d leaves the block's peers for init's node firewall (`{"peers": [...]}`): a directory
+/// s3d owns (init makes it, uid 1000, 0700) and reads only through `util::safe_fs`.
+pub const PEERS_DIR: &str = "/run/azlin/firewall";
+/// The peers file in [`PEERS_DIR`].
+pub const PEERS_FILE: &str = "/run/azlin/firewall/peers.json";
+/// init's status of the network extras (`{"firewall": {...}, "vswitch": {...}, "at": ...}`):
+/// root's, world-readable; s3d shows it in `/admin/status` `net` and turns changes into events.
+pub const STATUS_FILE: &str = "/run/azlin/netx.json";
+/// The largest status file s3d reads.
+pub const MAX_STATUS_BYTES: u64 = 64 * 1024;
+
 /// One pass over the latest control snapshot.
 pub fn tick(node: &Node) {
     let st = node.control.get();

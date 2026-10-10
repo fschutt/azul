@@ -28,14 +28,12 @@ pub const CHAIN: &str = "input";
 /// The set of the block's peers (IPv4) the cluster port is open to.
 pub const PEERS_SET: &str = "peers4";
 /// Where s3d leaves the peers for init (`{"peers": ["203.0.113.11", ...]}`), in a directory s3d
-/// owns.
-pub const PEERS_DIR: &str = "/run/azlin/firewall";
-/// The peers file in [`PEERS_DIR`].
-pub const PEERS_FILE: &str = "/run/azlin/firewall/peers.json";
+/// owns, and the peers file there (defined with s3d's writer).
+pub use crate::s3d::netops::{PEERS_DIR, PEERS_FILE};
 /// The largest peers file init reads.
 pub const MAX_PEERS_BYTES: u64 = 64 * 1024;
 /// The most peers the set holds (a block has 3 to 6 nodes; private and public addresses both).
-pub const MAX_PEERS: usize = 256;
+pub const MAX_PEERS: usize = azlin_proto::netops::MAX_PEERS;
 /// The most `admin_from` ranges.
 pub const MAX_ADMIN_FROM: usize = 16;
 /// How often a failed apply is tried again.
@@ -60,42 +58,487 @@ pub struct Plan {
 
 /// The plan from node.toml's ports, `[tls] plain_port`, `[iroh] port` and `[firewall]`.
 pub fn plan(node: &NodeToml) -> Plan {
-    let _ = node;
-    Plan {
-        tcp_any: Vec::new(),
-        udp_any: Vec::new(),
-        cluster_port: 0,
-        admin_port: 0,
-        admin_from: Vec::new(),
-        peers: Vec::new(),
-        warnings: Vec::new(),
+    let mut warnings = Vec::new();
+    let mut tcp_any = vec![node.ports.s3];
+    if let Some(p) = node.tls.plain_port.filter(|p| *p != 0 && !tcp_any.contains(p)) {
+        tcp_any.push(p);
     }
+    let mut udp_any = Vec::new();
+    match node.iroh.udp_port() {
+        0 => warnings.push(
+            "[iroh] port = 0 (a random port): the firewall cannot open it; S3 over iroh reaches \
+             this node only through a relay"
+                .to_string(),
+        ),
+        p => udp_any.push(p),
+    }
+    let mut admin_from = Vec::new();
+    for c in node.firewall.admin_from.iter().take(MAX_ADMIN_FROM) {
+        match parse_cidr4(c) {
+            Some(net) if !admin_from.contains(&net) => admin_from.push(net),
+            Some(_) => {}
+            None => warnings.push(format!(
+                "[firewall] admin_from {c:?} is no IPv4 range: left out"
+            )),
+        }
+    }
+    if node.firewall.admin_from.len() > MAX_ADMIN_FROM {
+        warnings.push(format!(
+            "[firewall] admin_from: only the first {MAX_ADMIN_FROM} ranges are used"
+        ));
+    }
+    let mut peers = Vec::new();
+    for p in node.firewall.peers.iter().take(MAX_PEERS) {
+        match p.trim().parse::<Ipv4Addr>() {
+            Ok(ip) if !ip.is_unspecified() && !ip.is_broadcast() => {
+                if !peers.contains(&ip) {
+                    peers.push(ip);
+                }
+            }
+            _ => warnings.push(format!(
+                "[firewall] peers {p:?} is no IPv4 address: left out"
+            )),
+        }
+    }
+    peers.sort();
+    Plan {
+        tcp_any,
+        udp_any,
+        cluster_port: node.ports.cluster,
+        admin_port: node.ports.admin,
+        admin_from,
+        peers,
+        warnings,
+    }
+}
+
+/// `a.b.c.d` or `a.b.c.d/len` as (network, len), the host bits cleared.
+fn parse_cidr4(s: &str) -> Option<(Ipv4Addr, u8)> {
+    let s = s.trim();
+    let (ip, len) = match s.split_once('/') {
+        Some((ip, len)) => (ip, len.parse::<u8>().ok().filter(|l| *l <= 32)?),
+        None => (s, 32),
+    };
+    let ip: Ipv4Addr = ip.parse().ok()?;
+    let mask = mask4(len);
+    Some((Ipv4Addr::from(u32::from(ip) & mask), len))
+}
+
+/// The netmask of a prefix length.
+fn mask4(len: u8) -> u32 {
+    u32::MAX
+        .checked_shl(32u32.saturating_sub(u32::from(len)))
+        .unwrap_or(0)
+}
+
+// ---- nf_tables (include/uapi/linux/netfilter/nf_tables.h) -------------------------------------
+
+const NFNL_SUBSYS_NFTABLES: u16 = 10;
+const BATCH_BEGIN: u16 = 0x10;
+const BATCH_END: u16 = 0x11;
+const NFPROTO_INET: u8 = 1;
+const NFPROTO_IPV4: u8 = 2;
+
+const MSG_NEWTABLE: u16 = 0;
+const MSG_DELTABLE: u16 = 2;
+const MSG_NEWCHAIN: u16 = 3;
+const MSG_NEWRULE: u16 = 6;
+const MSG_NEWSET: u16 = 9;
+const MSG_NEWSETELEM: u16 = 12;
+const MSG_DELSETELEM: u16 = 14;
+
+const TABLE_NAME: u16 = 1;
+const CHAIN_TABLE: u16 = 1;
+const CHAIN_NAME: u16 = 3;
+const CHAIN_HOOK: u16 = 4;
+const HOOK_HOOKNUM: u16 = 1;
+const HOOK_PRIORITY: u16 = 2;
+const CHAIN_POLICY: u16 = 5;
+const CHAIN_TYPE: u16 = 7;
+const RULE_TABLE: u16 = 1;
+const RULE_CHAIN: u16 = 2;
+const RULE_EXPRESSIONS: u16 = 4;
+const LIST_ELEM: u16 = 1;
+const EXPR_NAME: u16 = 1;
+const EXPR_DATA: u16 = 2;
+const DATA_VALUE: u16 = 1;
+const DATA_VERDICT: u16 = 2;
+const VERDICT_CODE: u16 = 1;
+const SET_TABLE: u16 = 1;
+const SET_NAME: u16 = 2;
+const SET_FLAGS: u16 = 3;
+const SET_KEY_TYPE: u16 = 4;
+const SET_KEY_LEN: u16 = 5;
+const SET_ID: u16 = 10;
+const SET_ELEM_LIST_TABLE: u16 = 1;
+const SET_ELEM_LIST_SET: u16 = 2;
+const SET_ELEM_LIST_ELEMENTS: u16 = 3;
+const SET_ELEM_LIST_SET_ID: u16 = 4;
+const SET_ELEM_KEY: u16 = 1;
+
+const NF_INET_LOCAL_IN: u32 = 1;
+const NF_DROP: u32 = 0;
+const NF_ACCEPT: u32 = 1;
+const REG_VERDICT: u32 = 0;
+const REG_1: u32 = 1;
+const CMP_EQ: u32 = 0;
+const CMP_NEQ: u32 = 1;
+const META_IIF: u32 = 4;
+const META_NFPROTO: u32 = 15;
+const META_L4PROTO: u32 = 16;
+const PAYLOAD_NETWORK: u32 = 1;
+const PAYLOAD_TRANSPORT: u32 = 2;
+const CT_STATE: u32 = 0;
+/// `NF_CT_STATE_BIT(IP_CT_ESTABLISHED) | NF_CT_STATE_BIT(IP_CT_RELATED)`.
+const CT_ESTABLISHED_RELATED: u32 = 0x2 | 0x4;
+const CT_INVALID: u32 = 0x1;
+/// nft's datatype id of `ipv4_addr` (the set's key type, for `nft list`).
+const TYPE_IPADDR: u32 = 7;
+/// The peers set's id inside a batch (the lookup names it, the set may be new in the same one).
+const PEERS_SET_ID: u32 = 1;
+const IPPROTO_ICMP: u8 = 1;
+const IPPROTO_TCP: u8 = 6;
+const IPPROTO_UDP: u8 = 17;
+const IPPROTO_ICMPV6: u8 = 58;
+
+/// One nf_tables expression.
+#[derive(Debug, Clone)]
+enum Expr {
+    Meta(u32),
+    Cmp(u32, Vec<u8>),
+    Payload { base: u32, offset: u32, len: u32 },
+    Bitwise { mask: Vec<u8>, xor: Vec<u8> },
+    Ct(u32),
+    Lookup(&'static str),
+    Verdict(u32),
+}
+
+fn data(m: super::nl::Msg, typ: u16, value: &[u8]) -> super::nl::Msg {
+    m.begin(typ).attr(DATA_VALUE, value).end()
+}
+
+/// `e` as an `NFTA_LIST_ELEM` of a rule's expressions.
+fn expr(m: super::nl::Msg, e: &Expr) -> super::nl::Msg {
+    let (name, m) = match e {
+        Expr::Meta(_) => ("meta", m),
+        Expr::Cmp(..) => ("cmp", m),
+        Expr::Payload { .. } => ("payload", m),
+        Expr::Bitwise { .. } => ("bitwise", m),
+        Expr::Ct(_) => ("ct", m),
+        Expr::Lookup(_) => ("lookup", m),
+        Expr::Verdict(_) => ("immediate", m),
+    };
+    let m = m.begin(LIST_ELEM).str(EXPR_NAME, name).begin(EXPR_DATA);
+    let m = match e {
+        // NFTA_META_DREG, NFTA_META_KEY
+        Expr::Meta(key) => m.be32(1, REG_1).be32(2, *key),
+        // NFTA_CMP_SREG, NFTA_CMP_OP, NFTA_CMP_DATA
+        Expr::Cmp(op, value) => data(m.be32(1, REG_1).be32(2, *op), 3, value),
+        // NFTA_PAYLOAD_DREG, _BASE, _OFFSET, _LEN
+        Expr::Payload { base, offset, len } => m
+            .be32(1, REG_1)
+            .be32(2, *base)
+            .be32(3, *offset)
+            .be32(4, *len),
+        // NFTA_BITWISE_SREG, _DREG, _LEN, _MASK, _XOR
+        Expr::Bitwise { mask, xor } => {
+            let len = u32::try_from(mask.len()).unwrap_or(4);
+            let m = m.be32(1, REG_1).be32(2, REG_1).be32(3, len);
+            data(data(m, 4, mask), 5, xor)
+        }
+        // NFTA_CT_DREG, NFTA_CT_KEY
+        Expr::Ct(key) => m.be32(1, REG_1).be32(2, *key),
+        // NFTA_LOOKUP_SET, _SREG, _SET_ID
+        Expr::Lookup(set) => m.str(1, set).be32(2, REG_1).be32(4, PEERS_SET_ID),
+        // NFTA_IMMEDIATE_DREG, NFTA_IMMEDIATE_DATA { NFTA_DATA_VERDICT { NFTA_VERDICT_CODE } }
+        Expr::Verdict(code) => m
+            .be32(1, REG_VERDICT)
+            .begin(2)
+            .begin(DATA_VERDICT)
+            .be32(VERDICT_CODE, *code)
+            .end()
+            .end(),
+    };
+    m.end().end()
+}
+
+fn l4(proto: u8) -> [Expr; 2] {
+    [Expr::Meta(META_L4PROTO), Expr::Cmp(CMP_EQ, vec![proto])]
+}
+
+fn dport(port: u16) -> [Expr; 2] {
+    [
+        Expr::Payload {
+            base: PAYLOAD_TRANSPORT,
+            offset: 2,
+            len: 2,
+        },
+        Expr::Cmp(CMP_EQ, port.to_be_bytes().to_vec()),
+    ]
+}
+
+fn ipv4() -> [Expr; 2] {
+    [Expr::Meta(META_NFPROTO), Expr::Cmp(CMP_EQ, vec![NFPROTO_IPV4])]
+}
+
+fn saddr4() -> Expr {
+    Expr::Payload {
+        base: PAYLOAD_NETWORK,
+        offset: 12,
+        len: 4,
+    }
+}
+
+/// The input chain's rules, in order (each ends in its verdict).
+fn rules(p: &Plan) -> Vec<Vec<Expr>> {
+    let accept = || Expr::Verdict(NF_ACCEPT);
+    let mut out: Vec<Vec<Expr>> = vec![
+        // iif lo accept (the loopback is always ifindex 1)
+        vec![
+            Expr::Meta(META_IIF),
+            Expr::Cmp(CMP_EQ, 1u32.to_ne_bytes().to_vec()),
+            accept(),
+        ],
+        // ct state established,related accept
+        vec![
+            Expr::Ct(CT_STATE),
+            Expr::Bitwise {
+                mask: CT_ESTABLISHED_RELATED.to_ne_bytes().to_vec(),
+                xor: vec![0; 4],
+            },
+            Expr::Cmp(CMP_NEQ, vec![0; 4]),
+            accept(),
+        ],
+        // ct state invalid drop
+        vec![
+            Expr::Ct(CT_STATE),
+            Expr::Bitwise {
+                mask: CT_INVALID.to_ne_bytes().to_vec(),
+                xor: vec![0; 4],
+            },
+            Expr::Cmp(CMP_NEQ, vec![0; 4]),
+            Expr::Verdict(NF_DROP),
+        ],
+    ];
+    for proto in [IPPROTO_ICMP, IPPROTO_ICMPV6] {
+        out.push([l4(proto).to_vec(), vec![accept()]].concat());
+    }
+    // DHCP replies: udp sport 67 dport 68
+    out.push(
+        [
+            l4(IPPROTO_UDP).to_vec(),
+            vec![
+                Expr::Payload {
+                    base: PAYLOAD_TRANSPORT,
+                    offset: 0,
+                    len: 2,
+                },
+                Expr::Cmp(CMP_EQ, 67u16.to_be_bytes().to_vec()),
+            ],
+            dport(68).to_vec(),
+            vec![accept()],
+        ]
+        .concat(),
+    );
+    for port in &p.tcp_any {
+        out.push([l4(IPPROTO_TCP).to_vec(), dport(*port).to_vec(), vec![accept()]].concat());
+    }
+    for port in &p.udp_any {
+        out.push([l4(IPPROTO_UDP).to_vec(), dport(*port).to_vec(), vec![accept()]].concat());
+    }
+    // the cluster port: ip saddr @peers4
+    out.push(
+        [
+            ipv4().to_vec(),
+            l4(IPPROTO_TCP).to_vec(),
+            dport(p.cluster_port).to_vec(),
+            vec![saddr4(), Expr::Lookup(PEERS_SET), accept()],
+        ]
+        .concat(),
+    );
+    // the admin port: from admin_from, else from anyone
+    if p.admin_from.is_empty() {
+        out.push(
+            [
+                l4(IPPROTO_TCP).to_vec(),
+                dport(p.admin_port).to_vec(),
+                vec![accept()],
+            ]
+            .concat(),
+        );
+    }
+    for (net, len) in &p.admin_from {
+        out.push(
+            [
+                ipv4().to_vec(),
+                l4(IPPROTO_TCP).to_vec(),
+                dport(p.admin_port).to_vec(),
+                vec![
+                    saddr4(),
+                    Expr::Bitwise {
+                        mask: mask4(*len).to_be_bytes().to_vec(),
+                        xor: vec![0; 4],
+                    },
+                    Expr::Cmp(CMP_EQ, net.octets().to_vec()),
+                    accept(),
+                ],
+            ]
+            .concat(),
+        );
+    }
+    out
+}
+
+/// Builds a batch: BATCH_BEGIN, the messages `parts` adds, BATCH_END. Returns the bytes and the
+/// sequence numbers to acknowledge (every message but the markers).
+fn batch(seq: u32, parts: impl FnOnce(&mut Vec<Vec<u8>>, &mut u32)) -> (Vec<u8>, Vec<u32>) {
+    use super::nl::{Msg, F_REQUEST};
+    let marker = |typ: u16, seq: u32| {
+        let mut h = vec![0u8, 0u8];
+        h.extend_from_slice(&NFNL_SUBSYS_NFTABLES.to_be_bytes());
+        Msg::new(typ, F_REQUEST, seq).raw(&h).finish()
+    };
+    let mut msgs = Vec::new();
+    let mut next = seq.wrapping_add(1);
+    parts(&mut msgs, &mut next);
+    let mut out = marker(BATCH_BEGIN, seq);
+    let acks: Vec<u32> = (seq.wrapping_add(1)..next).collect();
+    for m in msgs {
+        out.extend(m);
+    }
+    out.extend(marker(BATCH_END, next));
+    (out, acks)
+}
+
+/// An nf_tables message of `msg` in family inet.
+fn nft(msg: u16, flags: u16, seq: &mut u32) -> super::nl::Msg {
+    use super::nl::{Msg, F_ACK, F_REQUEST};
+    let m = Msg::new(
+        (NFNL_SUBSYS_NFTABLES << 8) | msg,
+        F_REQUEST | F_ACK | flags,
+        *seq,
+    )
+    .raw(&[NFPROTO_INET, 0, 0, 0]);
+    *seq = seq.wrapping_add(1);
+    m
+}
+
+fn elements(m: super::nl::Msg, peers: &[Ipv4Addr]) -> super::nl::Msg {
+    let mut m = m.begin(SET_ELEM_LIST_ELEMENTS);
+    for ip in peers.iter().take(MAX_PEERS) {
+        m = data(m.begin(LIST_ELEM), SET_ELEM_KEY, &ip.octets()).end();
+    }
+    m.end()
 }
 
 /// The batch that replaces the table with `plan`'s ruleset: one transaction, so the node is never
 /// half filtered. Sequence numbers start at `seq`; the second value lists those to acknowledge.
 pub fn ruleset_batch(plan: &Plan, seq: u32) -> (Vec<u8>, Vec<u32>) {
-    let _ = (plan, seq);
-    (Vec::new(), Vec::new())
+    use super::nl::{F_APPEND, F_CREATE};
+    batch(seq, |msgs, s| {
+        msgs.push(nft(MSG_NEWTABLE, F_CREATE, s).str(TABLE_NAME, TABLE).finish());
+        msgs.push(nft(MSG_DELTABLE, 0, s).str(TABLE_NAME, TABLE).finish());
+        msgs.push(nft(MSG_NEWTABLE, F_CREATE, s).str(TABLE_NAME, TABLE).finish());
+        msgs.push(
+            nft(MSG_NEWSET, F_CREATE, s)
+                .str(SET_TABLE, TABLE)
+                .str(SET_NAME, PEERS_SET)
+                .be32(SET_FLAGS, 0)
+                .be32(SET_KEY_TYPE, TYPE_IPADDR)
+                .be32(SET_KEY_LEN, 4)
+                .be32(SET_ID, PEERS_SET_ID)
+                .finish(),
+        );
+        if !plan.peers.is_empty() {
+            let m = nft(MSG_NEWSETELEM, F_CREATE, s)
+                .str(SET_ELEM_LIST_TABLE, TABLE)
+                .str(SET_ELEM_LIST_SET, PEERS_SET)
+                .be32(SET_ELEM_LIST_SET_ID, PEERS_SET_ID);
+            msgs.push(elements(m, &plan.peers).finish());
+        }
+        msgs.push(
+            nft(MSG_NEWCHAIN, F_CREATE, s)
+                .str(CHAIN_TABLE, TABLE)
+                .str(CHAIN_NAME, CHAIN)
+                .begin(CHAIN_HOOK)
+                .be32(HOOK_HOOKNUM, NF_INET_LOCAL_IN)
+                .be32(HOOK_PRIORITY, 0)
+                .end()
+                .be32(CHAIN_POLICY, NF_DROP)
+                .str(CHAIN_TYPE, "filter")
+                .finish(),
+        );
+        for r in rules(plan) {
+            let mut m = nft(MSG_NEWRULE, F_CREATE | F_APPEND, s)
+                .str(RULE_TABLE, TABLE)
+                .str(RULE_CHAIN, CHAIN)
+                .begin(RULE_EXPRESSIONS);
+            for e in &r {
+                m = expr(m, e);
+            }
+            msgs.push(m.end().finish());
+        }
+    })
 }
 
-/// The batch that removes the table (the firewall turned off).
+/// The batch that removes the table (the firewall turned off): made first, so the delete never
+/// fails on a table that is not there.
 pub fn remove_batch(seq: u32) -> (Vec<u8>, Vec<u32>) {
-    let _ = seq;
-    (Vec::new(), Vec::new())
+    use super::nl::F_CREATE;
+    batch(seq, |msgs, s| {
+        msgs.push(nft(MSG_NEWTABLE, F_CREATE, s).str(TABLE_NAME, TABLE).finish());
+        msgs.push(nft(MSG_DELTABLE, 0, s).str(TABLE_NAME, TABLE).finish());
+    })
 }
 
 /// The batch that replaces the peers set's elements (flush, then the new ones), atomically.
 pub fn peers_batch(peers: &[Ipv4Addr], seq: u32) -> (Vec<u8>, Vec<u32>) {
-    let _ = (peers, seq);
-    (Vec::new(), Vec::new())
+    use super::nl::F_CREATE;
+    batch(seq, |msgs, s| {
+        // a DELSETELEM without elements flushes the set
+        msgs.push(
+            nft(MSG_DELSETELEM, 0, s)
+                .str(SET_ELEM_LIST_TABLE, TABLE)
+                .str(SET_ELEM_LIST_SET, PEERS_SET)
+                .finish(),
+        );
+        if !peers.is_empty() {
+            let m = nft(MSG_NEWSETELEM, F_CREATE, s)
+                .str(SET_ELEM_LIST_TABLE, TABLE)
+                .str(SET_ELEM_LIST_SET, PEERS_SET);
+            msgs.push(elements(m, peers).finish());
+        }
+    })
 }
 
 /// The peers in a peers file s3d wrote: at most [`MAX_PEERS`] IPv4 addresses, sorted, without
 /// repeats; anything else is refused whole.
 pub fn parse_peers(bytes: &[u8]) -> Result<Vec<Ipv4Addr>, String> {
-    let _ = bytes;
-    Err("not built".into())
+    #[derive(serde::Deserialize)]
+    struct File {
+        peers: Vec<String>,
+    }
+    if bytes.len() as u64 > MAX_PEERS_BYTES {
+        return Err(format!("more than {MAX_PEERS_BYTES} bytes"));
+    }
+    let f: File = serde_json::from_slice(bytes).map_err(|e| format!("not a peers file: {e}"))?;
+    if f.peers.len() > MAX_PEERS {
+        return Err(format!("{} peers, more than {MAX_PEERS}", f.peers.len()));
+    }
+    let mut out = Vec::with_capacity(f.peers.len());
+    for p in &f.peers {
+        let ip: Ipv4Addr = p
+            .trim()
+            .parse()
+            .map_err(|_| format!("{p:?} is no IPv4 address"))?;
+        if ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() {
+            return Err(format!("{ip} is no peer"));
+        }
+        out.push(ip);
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 /// Where a batch goes: the kernel ([`Kernel`]), a fake in the tests.
@@ -145,9 +588,8 @@ impl Firewall {
     /// The firewall of `node` at boot: applied when enabled (a left-over table removed when not).
     /// Never fails: what went wrong is in [`Firewall::error`].
     pub fn boot(node: Option<&NodeToml>, nf: &mut dyn Netfilter, now: u64) -> Firewall {
-        let _ = (node, nf, now);
-        Firewall {
-            enabled: false,
+        let mut fw = Firewall {
+            enabled: node.is_some_and(|n| n.firewall.enabled),
             plan: None,
             applied: false,
             error: None,
@@ -155,19 +597,143 @@ impl Firewall {
             peers: Vec::new(),
             peers_seen: None,
             seq: 1,
+        };
+        match node.filter(|n| n.firewall.enabled) {
+            Some(n) => {
+                let p = plan(n);
+                for w in &p.warnings {
+                    crate::initwarn!("firewall: {w}");
+                }
+                fw.peers = p.peers.clone();
+                fw.plan = Some(p);
+                fw.apply(nf, now);
+            }
+            None => {
+                // a table an earlier run left (a re-executed init, a test kernel): gone; a kernel
+                // without nf_tables has none to remove, which is no news
+                let (b, acks) = remove_batch(fw.next_seq());
+                if nf.send(&b, &acks).is_ok() {
+                    crate::initlog!("firewall: off (node.toml [firewall] enabled = false)");
+                }
+            }
+        }
+        fw
+    }
+
+    /// The first sequence number of the next batch: each batch has its own range (a ruleset is
+    /// fewer than 64 messages).
+    fn next_seq(&mut self) -> u32 {
+        let s = self.seq;
+        self.seq = self.seq.wrapping_add(512);
+        s
+    }
+
+    /// Applies the whole ruleset with the current peers.
+    fn apply(&mut self, nf: &mut dyn Netfilter, now: u64) {
+        let Some(mut p) = self.plan.clone() else {
+            return;
+        };
+        p.peers = self.peers.clone();
+        self.tried_at = Some(now);
+        let (b, acks) = ruleset_batch(&p, self.next_seq());
+        match nf.send(&b, &acks) {
+            Ok(()) => {
+                if self.error.is_some() || !self.applied {
+                    crate::initlog!(
+                        "firewall: on (tcp {:?} and udp {:?} open, {} from {} peer(s), {} from {})",
+                        p.tcp_any,
+                        p.udp_any,
+                        p.cluster_port,
+                        p.peers.len(),
+                        p.admin_port,
+                        if p.admin_from.is_empty() {
+                            "anyone".to_string()
+                        } else {
+                            format!("{} range(s)", p.admin_from.len())
+                        }
+                    );
+                }
+                self.applied = true;
+                self.error = None;
+            }
+            Err(e) => {
+                let msg = format!(
+                    "firewall: not applied ({e}); the node serves without it, the cluster port \
+                     behind mutual TLS and the admin port behind its token; tried again in \
+                     {RETRY_SECS} s"
+                );
+                if self.error.as_deref() != Some(e.as_str()) {
+                    crate::initwarn!("{msg}");
+                    super::status::note_error(&msg);
+                }
+                self.applied = false;
+                self.error = Some(e);
+            }
         }
     }
 
     /// The peers s3d named (`peers`: from [`PEERS_FILE`]): the set updated when they changed. A
     /// failed apply is tried again every [`RETRY_SECS`].
     pub fn tick(&mut self, peers: Option<Vec<Ipv4Addr>>, nf: &mut dyn Netfilter, now: u64) {
-        let _ = (peers, nf, now);
+        if !self.enabled {
+            return;
+        }
+        if !self.applied {
+            if let Some(p) = peers {
+                self.peers = p;
+            }
+            let due = self
+                .tried_at
+                .is_none_or(|t| now.saturating_sub(t) >= RETRY_SECS);
+            if due {
+                self.apply(nf, now);
+            }
+            return;
+        }
+        let Some(new) = peers.filter(|p| *p != self.peers) else {
+            return;
+        };
+        let (b, acks) = peers_batch(&new, self.next_seq());
+        match nf.send(&b, &acks) {
+            Ok(()) => {
+                crate::initlog!("firewall: the cluster port is open to {} peer(s)", new.len());
+                self.peers = new;
+                self.error = None;
+            }
+            Err(e) => {
+                if self.error.as_deref() != Some(e.as_str()) {
+                    let msg = format!("firewall: the peers set was not updated ({e}); the ruleset is applied again");
+                    crate::initwarn!("{msg}");
+                    super::status::note_error(&msg);
+                }
+                // the whole ruleset with the new peers at the next retry
+                self.peers = new;
+                self.applied = false;
+                self.error = Some(e);
+                self.tried_at = Some(now);
+            }
+        }
     }
 
     /// `firewall` in the status file (`/admin/status` `net.firewall`): `state` is `off`, `on` or
     /// `failed`.
     pub fn status_json(&self) -> Value {
-        json!({})
+        let state = match (self.enabled, self.applied) {
+            (false, _) => "off",
+            (true, true) => "on",
+            (true, false) => "failed",
+        };
+        json!({
+            "state": state,
+            "enabled": self.enabled,
+            "applied": self.applied,
+            "error": self.error,
+            "peers": self.peers.len(),
+            "tcp_any": self.plan.as_ref().map(|p| p.tcp_any.clone()).unwrap_or_default(),
+            "udp_any": self.plan.as_ref().map(|p| p.udp_any.clone()).unwrap_or_default(),
+            "admin_from": self.plan.as_ref().map(|p| p.admin_from.iter().map(|(n, l)| format!("{n}/{l}")).collect::<Vec<_>>()).unwrap_or_default(),
+            "warnings": self.plan.as_ref().map(|p| p.warnings.clone()).unwrap_or_default(),
+        })
     }
 }
 
