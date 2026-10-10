@@ -256,7 +256,8 @@ pub fn placement_text(ps: &[Placement]) -> String {
     out
 }
 
-/// The pending bucket moves (`bucket_move:<bucket>` = `<old block id>:<moved at>`).
+/// The pending bucket moves (`bucket_move:<bucket>` = `<old block id>:<moved at>[:<new block id>]`,
+/// [`azlin_proto::control::parse_bucket_move`]).
 async fn pending_moves(ctl: &Ctl) -> anyhow::Result<BTreeMap<String, (i64, i64)>> {
     Ok(ctl
         .rows(
@@ -267,10 +268,7 @@ async fn pending_moves(ctl: &Ctl) -> anyhow::Result<BTreeMap<String, (i64, i64)>
         .into_iter()
         .filter_map(|r| {
             let key = r.get("key")?.strip_prefix("bucket_move:")?.to_string();
-            let v = r.get("value")?;
-            let mut it = v.split(':');
-            let old: i64 = it.next()?.parse().ok()?;
-            let at: i64 = it.next()?.parse().ok()?;
+            let (old, at, _) = azlin_proto::control::parse_bucket_move(r.get("value")?)?;
             Some((key, (old, at)))
         })
         .collect())

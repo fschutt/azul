@@ -324,6 +324,23 @@ pub fn verify_snapshot(
             snap.buckets.retain(|b| b.name != name);
         }
     }
+    // a bucket moving here (RC4) needs its own row and a signed knob naming this block as the
+    // destination; without them it is no bucket of this block either
+    let my_block = snap.block.as_ref().map(|b| b.id);
+    let incoming = std::mem::take(&mut snap.moving_in);
+    for name in incoming {
+        let row = snap.buckets.iter().any(|b| b.name == name);
+        let to_me = snap
+            .node_config
+            .get(&format!("bucket_move:{name}"))
+            .and_then(|v| crate::control::parse_bucket_move(v))
+            .is_some_and(|(_, _, dst)| dst.is_some() && dst == my_block);
+        if row && to_me {
+            snap.moving_in.push(name);
+        } else {
+            snap.buckets.retain(|b| b.name != name);
+        }
+    }
     j.revocations(&mut snap.revocations);
     j.revoked_keys(&mut snap.access_keys);
     j.link_blocks(&mut snap.link_blocks);

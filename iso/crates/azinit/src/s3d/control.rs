@@ -494,7 +494,20 @@ impl Control {
             }
             *self.sticky.write().expect("lock") = verified.sticky;
         }
-        let snap = verified.snap;
+        let mut snap = verified.snap;
+        // a bucket moving here takes the mover's copy whatever the source's flags say (RC4): the
+        // final pass's write freeze sets `read_only` on the row both blocks read, and before the
+        // switch only the mover holds credentials for this block's copy
+        let incoming = snap.moving_in.clone();
+        for b in snap
+            .buckets
+            .iter_mut()
+            .filter(|b| incoming.contains(&b.name))
+        {
+            b.read_only = false;
+            b.lockdown_until = None;
+            b.ban_until = None;
+        }
         let my_node = snap.node(self.node_id).cloned();
         let block_key = snap.block_key_sealed.as_deref().and_then(|s| {
             match self.box_secret.unseal_b64(s) {
@@ -651,6 +664,12 @@ impl Control {
                     "select buckets.* from buckets join node_config on node_config.key = 'bucket_move:' || buckets.name where node_config.value like ? and buckets.block_id != ?",
                     args![format!("{block_id}:%"), block_id],
                 ),
+                // buckets moving here: the mover copies into them before the switch (RC4); the
+                // knob's destination is checked again in `rowsig::verify_snapshot`
+                azlin_proto::hrana::Stmt::new(
+                    "select buckets.* from buckets join node_config on node_config.key = 'bucket_move:' || buckets.name where node_config.value like ? and buckets.block_id != ?",
+                    args![format!("%:%:{block_id}"), block_id],
+                ),
             ])
             .await?;
         // the generations once more, read after the rows: a row re-signed by a new generation right
@@ -673,7 +692,8 @@ impl Control {
             sigs.insert(rowsig::node_key(r.i64("id")), rows::row_sig(r));
         }
         let moved = results.get(10).into_iter().flat_map(|x| x.iter());
-        for r in results[4].iter().chain(moved) {
+        let incoming = results.get(11).into_iter().flat_map(|x| x.iter());
+        for r in results[4].iter().chain(moved).chain(incoming) {
             sigs.insert(rowsig::bucket_key(&r.str("name")), rows::row_sig(r));
         }
         for r in results[5].iter() {
@@ -712,6 +732,14 @@ impl Control {
             for b in moved.iter().map(row_bucket) {
                 snap.moved_away.push(b.name.clone());
                 snap.buckets.push(b);
+            }
+        }
+        if let Some(incoming) = results.get(11) {
+            for b in incoming.iter().map(row_bucket) {
+                if snap.bucket(&b.name).is_none() {
+                    snap.moving_in.push(b.name.clone());
+                    snap.buckets.push(b);
+                }
             }
         }
         snap.revocations = results[5].iter().map(rows::row_revocation).collect();

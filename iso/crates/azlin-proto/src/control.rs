@@ -395,6 +395,10 @@ pub struct ControlSnapshot {
     /// and lists keep working for the 7 days, writes answer `PermanentRedirect`.
     #[serde(default)]
     pub moved_away: Vec<String>,
+    /// Buckets moving here from another block (`bucket move`, RC4): before the switch the mover
+    /// copies into them; kept only with a signed `bucket_move` knob naming this block.
+    #[serde(default)]
+    pub moving_in: Vec<String>,
     /// `master_generations` (§4.9 "Generations"): the vouch chain of the token master.
     #[serde(default)]
     pub master_generations: Vec<crate::master::GenerationRow>,
@@ -402,6 +406,27 @@ pub struct ControlSnapshot {
     /// fix 5); none in a cache from before.
     #[serde(default)]
     pub sigs: std::collections::BTreeMap<String, crate::rowsig::RowSig>,
+}
+
+/// The value of a bucket move's `node_config` knob `bucket_move:<bucket>` (§7.14, RC4): the source
+/// block, the time (the switch, once done), the destination block.
+pub fn bucket_move_value(src: i64, at: i64, dst: i64) -> String {
+    format!("{src}:{at}:{dst}")
+}
+
+/// `(source, time, destination)` of a knob; a knob from before RC4 has no destination.
+pub fn parse_bucket_move(v: &str) -> Option<(i64, i64, Option<i64>)> {
+    let mut it = v.split(':');
+    let src = it.next()?.parse().ok()?;
+    let at = it.next()?.parse().ok()?;
+    let dst = match it.next() {
+        Some(d) => Some(d.parse().ok()?),
+        None => None,
+    };
+    if it.next().is_some() {
+        return None;
+    }
+    Some((src, at, dst))
 }
 
 /// The bucket of a drive: the token server names a drive `d_<x>` and its bucket `d-<x>`.
@@ -425,6 +450,10 @@ impl ControlSnapshot {
 
     pub fn moved_away(&self, name: &str) -> bool {
         self.moved_away.iter().any(|b| b == name)
+    }
+
+    pub fn moving_in(&self, name: &str) -> bool {
+        self.moving_in.iter().any(|b| b == name)
     }
 
     pub fn node(&self, id: i64) -> Option<&Node> {
