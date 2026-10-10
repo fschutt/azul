@@ -1,6 +1,7 @@
-//! What one node serves at once (§4 bounds): open connections per node and per client address,
-//! requests in flight per access key, and body-carrying requests (PUT, UploadPart) per node, sized
-//! to its memory. Each slot is a guard that frees itself when dropped, however its request ends.
+//! How much one node serves at once, so one client or one key cannot take all of it: open
+//! connections per node and per client address, requests in flight per access key, and
+//! body-carrying requests (PUT, UploadPart) per node, sized to its memory. Each slot is a guard
+//! that frees itself when dropped, however its request ends.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -16,15 +17,21 @@ pub const MAX_REQUESTS_PER_KEY: usize = 64;
 
 /// Open connections, counted per client address.
 pub struct ConnLimits {
+    /// The most open connections of the node.
     total: usize,
+    /// The most open connections of one client ([`client_of`]).
     per_addr: usize,
+    /// Open connections now. Changed only under the `by_addr` lock, so it never passes `total`.
     open: AtomicUsize,
+    /// Open connections per client. A client with none has no entry, so the map stays small.
     by_addr: Mutex<BTreeMap<IpAddr, usize>>,
 }
 
 /// One open connection; dropping it closes the count.
 pub struct ConnSlot<'a> {
+    /// The limits the slot gives itself back to.
     limits: &'a ConnLimits,
+    /// The client it counts against ([`client_of`]).
     addr: IpAddr,
 }
 
@@ -88,12 +95,16 @@ pub fn client_of(addr: IpAddr) -> IpAddr {
 
 /// Requests in flight per access key.
 pub struct KeyLimits {
+    /// The most requests in flight on one key.
     per_key: usize,
+    /// Requests in flight per key. A key with none has no entry.
     by_key: Mutex<BTreeMap<String, usize>>,
 }
 
 struct KeySlotInner {
+    /// The limits the slot gives itself back to.
     limits: &'static KeyLimits,
+    /// The access key it counts against.
     key: String,
 }
 
