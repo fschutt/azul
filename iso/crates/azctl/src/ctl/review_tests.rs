@@ -696,3 +696,43 @@ fn a_dash_reads_the_secret_from_stdin_and_a_value_on_the_command_line_is_flagged
     let mut empty = std::io::Cursor::new(b"\n".to_vec());
     assert!(secret_value("-", &mut empty).is_err(), "an empty secret");
 }
+
+// ---- M3: a secret survives the secrets file whatever characters it has --------------------------------
+
+#[test]
+fn a_secret_with_quotes_hashes_backslashes_or_newlines_survives_the_secrets_file() {
+    use super::secrets::{yaml_get, yaml_set};
+    let before = "robot_user: \"me\"\nrobot_password: \"\"\n";
+    for v in [
+        "ab#cd",
+        "with \"quotes\"",
+        "back\\slash",
+        "two\nlines",
+        "  spaced  ",
+        "",
+        "plain",
+    ] {
+        let text = yaml_set(before, "robot_password", v);
+        assert_eq!(
+            yaml_get(&text, "robot_password").as_deref(),
+            Some(v),
+            "{text}"
+        );
+        assert_eq!(yaml_get(&text, "robot_user").as_deref(), Some("me"));
+        assert_eq!(text.lines().count(), 2, "no line injected: {text}");
+    }
+}
+
+#[test]
+fn secrets_files_written_before_read_as_they_did_except_a_hash_inside_a_value() {
+    use super::secrets::yaml_get;
+    let get = |text: &str| yaml_get(text, "token");
+    assert_eq!(get("token: \"abc\" # a comment\n").as_deref(), Some("abc"));
+    assert_eq!(get("token: plain # a comment\n").as_deref(), Some("plain"));
+    assert_eq!(get("token: plain#x\n").as_deref(), Some("plain#x"));
+    assert_eq!(get("token: \"a#b\"\n").as_deref(), Some("a#b"));
+    assert_eq!(get("token: 'it''s'\n").as_deref(), Some("it's"));
+    assert_eq!(get("# token: no\ntoken: yes\n").as_deref(), Some("yes"));
+    assert_eq!(get("token: \"\"\n").as_deref(), Some(""));
+    assert_eq!(get("other: 1\n"), None);
+}
