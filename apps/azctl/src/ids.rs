@@ -171,6 +171,15 @@ pub const CASH_SHORT: &str = "cash-short";
 pub const CASH_ACTIVATE: &str = "cash-activate-plan";
 pub const CASH_REASON: &str = "cash-reason";
 pub const CASH_REJECT: &str = "cash-reject-plan";
+// ---- Customers, a drive's ban (CONTRACT ban v1) ----
+pub const BAN_REASON: &str = "ban-reason";
+pub const BAN_GRACE: &str = "ban-grace";
+pub const BAN_PLAN: &str = "ban-plan";
+pub const UNBAN_PLAN: &str = "unban-plan";
+pub const DELETE_SHARE: &str = "delete-share";
+pub const DELETE_KEYS: &str = "delete-keys";
+pub const DELETE_REASON: &str = "delete-reason";
+pub const DELETE_PLAN: &str = "delete-plan";
 pub const AUTHORITY_ALL: &str = "authority-all";
 pub const AUTHORITY: &str = "authority";
 pub const AUTHORITY_REQUEST: &str = "authority-request";

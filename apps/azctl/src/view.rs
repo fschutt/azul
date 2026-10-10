@@ -2033,7 +2033,7 @@ fn incidents(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     ));
     let mut drive = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::DRIVE));
     if let Some(Body::IncidentDrive(d)) = slot(s, "incident-drive", "the drive", &mut drive).map(|d| &d.body) {
-        drive_detail(&mut drive, app, d);
+        drive_detail(&mut drive, s, app, d);
         col.add_child(card(&format!("Drive {}", d.drive.id), drive));
     } else if s.slots.contains_key("incident-drive") {
         col.add_child(drive);
@@ -2158,8 +2158,18 @@ fn incident_tables(col: &mut Dom, app: &RefAny, i: &IncidentListDoc) {
     ));
 }
 
-fn drive_detail(col: &mut Dom, app: &RefAny, d: &IncidentDriveDoc) {
+fn drive_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &IncidentDriveDoc) {
     let x = &d.drive;
+    col.add_child(facts(vec![
+        (
+            "Ban",
+            match (&x.ban_reason, x.ban_until) {
+                (Some(r), Some(until)) => format!("until {} - {r}", format::utc(until)),
+                _ => "none".to_string(),
+            },
+        ),
+    ]));
+    drive_ban_forms(col, s, app, x.ban_until.is_some());
     col.add_child(facts(vec![
         ("Bucket", x.bucket.clone()),
         ("Block", x.block_id.to_string()),
@@ -2239,6 +2249,46 @@ fn drive_detail(col: &mut Dom, app: &RefAny, d: &IncidentDriveDoc) {
         events,
         app,
     ));
+}
+
+/// The drive's moderation (CONTRACT ban v1): Ban... or Unban, and Delete objects... Each is
+/// planned first; the plan - what stops working and when - shows in the confirm.
+fn drive_ban_forms(col: &mut Dom, s: &AzCtl, app: &RefAny, banned: bool) {
+    if banned {
+        col.add_child(form_row(vec![button("Plan: unban", ids::UNBAN_PLAN, app, Act::PlanUnban)]));
+    } else {
+        col.add_child(form_row(vec![
+            field(
+                "Reason the app shows",
+                Field::BanReason,
+                s,
+                app,
+                ids::BAN_REASON,
+                "repeated uploads of films reported as infringing",
+                360.0,
+            ),
+            field("Grace (hours)", Field::BanGrace, s, app, ids::BAN_GRACE, "48", 90.0),
+            button("Plan: ban...", ids::BAN_PLAN, app, Act::PlanBan),
+        ]));
+        col.add_child(quiet(
+            "A ban stops the share links, the presigned links and every write at once; the drive \
+             reads until the grace ends, then locks (the plan says what and when).",
+        ));
+    }
+    col.add_child(form_row(vec![
+        field(
+            "Reported share link (with its #k=...)",
+            Field::DeleteShare,
+            s,
+            app,
+            ids::DELETE_SHARE,
+            "https://.../#m=...&k=...",
+            320.0,
+        ),
+        field("or object keys", Field::DeleteKeys, s, app, ids::DELETE_KEYS, "data/ab/...", 200.0),
+        field("Reason (the drive's log)", Field::DeleteReason, s, app, ids::DELETE_REASON, "", 220.0),
+        button("Plan: delete objects...", ids::DELETE_PLAN, app, Act::PlanDeleteObjects),
+    ]));
 }
 
 fn link_blocks(col: &mut Dom, s: &AzCtl, app: &RefAny) {

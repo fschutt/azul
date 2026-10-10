@@ -500,6 +500,12 @@ pub enum Act {
     PlanCashActivate,
     /// `payments cash reject <code> --reason ..`, planned.
     PlanCashReject,
+    /// `drives ban <the shown drive> --reason .. --grace ..`, planned (CONTRACT ban v1).
+    PlanBan,
+    /// `drives unban <the shown drive>`, planned.
+    PlanUnban,
+    /// `drives delete-objects <the shown drive> ...`, planned.
+    PlanDeleteObjects,
     /// Finance: take the Returns and Projection fields and fetch again.
     FinanceApply,
     /// Finance: write the quarter's BZSt CSV.
@@ -714,6 +720,14 @@ fn refetched_with(key: &str) -> Option<Page> {
             Some(Page::Customers)
         }
         _ => None,
+    }
+}
+
+/// The drive the Incidents tab shows (`incident drive`), else the one typed.
+fn shown_drive(s: &AzCtl) -> String {
+    match s.doc("incident-drive").map(|d| &d.body) {
+        Some(Body::IncidentDrive(d)) if !d.drive.id.is_empty() => d.drive.id.clone(),
+        _ => s.forms.get(Field::DriveId).trim().to_string(),
     }
 }
 
@@ -1546,6 +1560,25 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         }
         Act::PlanCashReject => {
             let request = actions::cash_reject(s.forms.get(Field::CashCode), s.forms.get(Field::CashReason));
+            plan(app, s, info, request);
+        }
+        Act::PlanBan => {
+            let drive = shown_drive(s);
+            let request = actions::drives_ban(&drive, s.forms.get(Field::BanReason), s.forms.get(Field::BanGrace));
+            plan(app, s, info, request);
+        }
+        Act::PlanUnban => {
+            let drive = shown_drive(s);
+            plan(app, s, info, actions::drives_unban(&drive));
+        }
+        Act::PlanDeleteObjects => {
+            let drive = shown_drive(s);
+            let request = actions::drives_delete_objects(
+                &drive,
+                s.forms.get(Field::DeleteShare),
+                s.forms.get(Field::DeleteKeys),
+                s.forms.get(Field::DeleteReason),
+            );
             plan(app, s, info, request);
         }
         Act::ShowAuthority(id) => {

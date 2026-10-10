@@ -21,7 +21,8 @@ in a log), and the script checks that
        `payments accept 7` (Customers, Payments) run after Confirm; `authority respond 1` is
        planned and Cancel runs nothing; `authority add` (no confirm) runs at once; a cash-by-post
        code typed into the Cash by post tab is checked (`payments cash show`) and `payments cash
-       activate <code> --received 1188` runs only after Confirm;
+       activate <code> --received 1188` runs only after Confirm; a drive's ban (Incidents) is
+       planned with its reason and grace and Cancel runs nothing;
     6. the local environment: the status light in the sidebar says running (3 of 3 nodes) and
        opens the Local environment page; the access keys show with the test drive's secret
        masked, "Reveal secrets" fetches `dev keys --show-secrets` and shows it, a copy button
@@ -616,6 +617,25 @@ def fake_body(args, logs, out):
                       "--yes"):
             raise Failure("Confirm did not run `payments cash activate <code> --received 1188 --yes`")
         app.log("cash by post: the code checked, activated after Confirm")
+
+        # ---- 5d. a drive's ban (Customers, Incidents): planned, the plan read, Cancel runs nothing ----
+        app.click_within(P + "customers-tab", "Incidents")
+        app.text_input(P + "drive-id", "d_7f3a")
+        app.click(selector=P + "drive-show")
+        app.until("the drive", lambda: count(app, "LOADED incident-drive", "customers") > 0)
+        app.frame(2)
+        app.text_input(P + "ban-reason", "repeated uploads of films reported as infringing")
+        window = next_plan_window(app, "drives ban", lambda: app.click(selector=P + "ban-plan"))
+        must_show(app, "share manifest", "presigned links")
+        app.screenshot(os.path.join(out, "13g-plan-ban.png"))
+        app.click_exact("Cancel", window=window)
+        app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "drives ban")
+        banned = called(fake_log, "drives", "ban", "d_7f3a")
+        if not banned or any("--yes" in c for c in banned):
+            raise Failure("drives ban: expected only a plan, got %s" % banned)
+        if not any("--grace" in c and "48" in c for c in banned):
+            raise Failure("drives ban: the grace is not in %s" % banned)
+        app.log("a drive's ban: planned with its reason and 48 h, Cancel ran nothing")
         page(app, "releases", "LOADED rollout")
         must_show(app, "v0.2.0", "pending")
         app.screenshot(os.path.join(out, "14-releases.png"))

@@ -66,6 +66,17 @@ class FakeAzctl(unittest.TestCase):
                                  "--dry-run")
         self.assertTrue(rejected["destructive"])
 
+    def test_a_ban_and_a_deletion_plan_before_they_run(self):
+        plan = self.run_fake("drives", "ban", "d_7f3a", "--reason", "spam", "--grace", "48",
+                             "--dry-run")
+        self.assertEqual(plan["action"], "drives ban")
+        self.assertTrue(plan["destructive"])
+        gone = self.run_fake("drives", "delete-objects", "d_7f3a", "--key", "data/ab/1",
+                             "--reason", "reported", "--dry-run")
+        self.assertEqual(gone["action"], "drives delete-objects")
+        lifted = self.run_fake("drives", "unban", "d_7f3a", "--yes")
+        self.assertTrue(lifted["done"])
+
 
 if __name__ == "__main__":
     unittest.main()

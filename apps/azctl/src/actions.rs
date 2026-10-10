@@ -531,15 +531,21 @@ fn euro_cents(text: &str) -> Result<i64, String> {
 /// A missing code or reason, a reason too long or of more than one line.
 pub fn cash_reject(code: &str, reason: &str) -> Result<ActionRequest, String> {
     let code = required(code, "the activation code")?;
-    let reason = required(reason, "the reason the customer's app shows")?;
-    if reason.chars().count() > 300 {
-        return Err("the reason is longer than 300 characters".to_string());
-    }
-    if reason.chars().any(char::is_control) {
-        return Err("the reason is one line".to_string());
-    }
+    let reason = one_line(reason, "the reason the customer's app shows")?;
     let args = words(&["payments", "cash", "reject", code, "--reason", reason]);
     Ok(ActionRequest::new(ActionKind::CashReject, args))
+}
+
+/// A text a customer's app shows: trimmed, 1 to 300 characters, one line.
+fn one_line<'a>(value: &'a str, what: &str) -> Result<&'a str, String> {
+    let v = required(value, what)?;
+    if v.chars().count() > 300 {
+        return Err(format!("{what} is longer than 300 characters"));
+    }
+    if v.chars().any(char::is_control) {
+        return Err(format!("{what} is one line"));
+    }
+    Ok(v)
 }
 
 /// `drives ban <drive> --reason R --grace H` (CONTRACT ban v1): the reason the app shows (one
@@ -548,8 +554,18 @@ pub fn cash_reject(code: &str, reason: &str) -> Result<ActionRequest, String> {
 /// # Errors
 /// A missing drive or reason, a grace that is not whole hours from 0 to 720.
 pub fn drives_ban(drive: &str, reason: &str, grace_hours: &str) -> Result<ActionRequest, String> {
-    let _ = (drive, reason, grace_hours);
-    Err("not built yet".to_string())
+    let drive = required(drive, "the drive")?;
+    let reason = one_line(reason, "the reason the app shows")?;
+    let hours: i64 = grace_hours
+        .trim()
+        .parse()
+        .map_err(|_| format!("the grace {grace_hours:?} is not a whole number of hours"))?;
+    if !(0..=720).contains(&hours) {
+        return Err(format!("a grace of 0 to 720 hours, not {hours}"));
+    }
+    let mut args = words(&["drives", "ban", drive, "--reason", reason, "--grace"]);
+    args.push(hours.to_string());
+    Ok(ActionRequest::new(ActionKind::DrivesBan, args))
 }
 
 /// `drives unban <drive>`.
@@ -557,8 +573,8 @@ pub fn drives_ban(drive: &str, reason: &str, grace_hours: &str) -> Result<Action
 /// # Errors
 /// A missing drive.
 pub fn drives_unban(drive: &str) -> Result<ActionRequest, String> {
-    let _ = drive;
-    Err("not built yet".to_string())
+    let drive = required(drive, "the drive")?;
+    Ok(ActionRequest::new(ActionKind::DrivesUnban, words(&["drives", "unban", drive])))
 }
 
 /// `drives delete-objects <drive> (--share <link> | --key <k> ...) --reason R`: the reported
@@ -572,8 +588,33 @@ pub fn drives_delete_objects(
     keys: &str,
     reason: &str,
 ) -> Result<ActionRequest, String> {
-    let _ = (drive, share_link, keys, reason);
-    Err("not built yet".to_string())
+    let drive = required(drive, "the drive")?;
+    let reason = one_line(reason, "the reason (the drive's log keeps it)")?;
+    let link = share_link.trim();
+    let keys: Vec<&str> = keys
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|k| !k.is_empty())
+        .collect();
+    let mut args = words(&["drives", "delete-objects", drive]);
+    match (link.is_empty(), keys.is_empty()) {
+        (false, true) => {
+            args.push("--share".to_string());
+            args.push(link.to_string());
+        }
+        (true, false) => {
+            for k in keys {
+                args.push("--key".to_string());
+                args.push(k.to_string());
+            }
+        }
+        (false, false) => return Err("a share link or object keys, not both".to_string()),
+        (true, true) => {
+            return Err("the reported share link (or object keys) is missing".to_string())
+        }
+    }
+    args.push("--reason".to_string());
+    args.push(reason.to_string());
+    Ok(ActionRequest::new(ActionKind::DrivesDeleteObjects, args))
 }
 
 /// `finance post`: the payment events the token server has not posted yet.

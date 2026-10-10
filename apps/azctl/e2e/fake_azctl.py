@@ -44,6 +44,9 @@ ACTIONS = [
     # the longer prefix first: `secrets rotate node-admin` before `secrets rotate`
     (("secrets", "rotate", "node-admin"), "secrets-rotate-node-admin"),
     (("secrets", "anchor"), "secrets-anchor"),
+    (("drives", "ban"), "drives-ban"),
+    (("drives", "unban"), "drives-unban"),
+    (("drives", "delete-objects"), "drives-delete-objects"),
     (("payments", "cash", "activate"), "payments-cash-activate"),
     (("payments", "cash", "reject"), "payments-cash-reject"),
     (("payments", "accept"), "payments-accept"),

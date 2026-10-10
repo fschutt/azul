@@ -87,6 +87,16 @@ pub enum Field {
     CashReceived,
     /// `payments cash reject --reason`.
     CashReason,
+    /// `drives ban --reason` (CONTRACT ban v1).
+    BanReason,
+    /// `drives ban --grace`, hours.
+    BanGrace,
+    /// `drives delete-objects --share`: the reported link.
+    DeleteShare,
+    /// `drives delete-objects --key ...`: keys, spaces, commas or lines between them.
+    DeleteKeys,
+    /// `drives delete-objects --reason`.
+    DeleteReason,
 }
 
 /// Every on / off choice of the pages.
@@ -174,6 +184,7 @@ impl Default for Forms {
             (Field::ProjChurn, "2"),
             (Field::ProjYearly, "40"),
             (Field::ProjFill, "30"),
+            (Field::BanGrace, "48"),
         ] {
             f.set(field, value);
         }
