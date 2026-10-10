@@ -40,13 +40,15 @@ pub struct RecoveryKey {
     /// A day start (D37); none for a key from before.
     pub created_at: Option<i64>,
     pub mac: Option<String>,
+    /// A key from before (`drives.recovery_pubkey`), not a `recovery_keys` row.
+    pub legacy: bool,
 }
 
 impl RecoveryKey {
     /// What its MAC covers: [`rowsig::recovery_msg`] for a key from before, else
     /// [`rowsig::recovery_key_msg`].
     fn msg(&self) -> Vec<u8> {
-        if self.id == LEGACY_KEY_ID {
+        if self.legacy {
             rowsig::recovery_msg(&self.drive, Some(self.pubkey.as_str()))
         } else {
             rowsig::recovery_key_msg(&self.id, &self.drive, &self.pubkey, &self.label)
@@ -78,6 +80,7 @@ fn row_key(r: &Row<'_>) -> RecoveryKey {
         label: r.str("label"),
         created_at: r.opt_i64("created_at"),
         mac: r.opt_str("mac"),
+        legacy: false,
     }
 }
 
@@ -108,6 +111,7 @@ pub async fn keys_of<H: HttpPost>(
             label: KIT_LABEL.to_string(),
             created_at: None,
             mac: drive.recovery_mac.clone(),
+            legacy: true,
         });
     }
     let sql = "select * from recovery_keys where drive = ? order by id";
@@ -128,9 +132,14 @@ pub(crate) fn pubkey_of(body: &J) -> Result<String, Response> {
                 "recovery_pubkey (Ed25519, base64) required",
             )
         })?;
-    let vk = keys::ed::verifying_key_from_b64(pk)
-        .map_err(|_| Response::error(400, "bad_request", "not an Ed25519 public key"))?;
-    Ok(azlin_proto::b64(vk.as_bytes()))
+    canonical(pk).ok_or_else(|| Response::error(400, "bad_request", "not an Ed25519 public key"))
+}
+
+/// An Ed25519 public key `pk` as standard base64 with padding (a key from before is stored as its
+/// client sent it); none when it is not one.
+fn canonical(pk: &str) -> Option<String> {
+    let vk = keys::ed::verifying_key_from_b64(pk).ok()?;
+    Some(azlin_proto::b64(vk.as_bytes()))
 }
 
 /// The label of a request body: up to [`LABEL_MAX_CHARS`] characters without control characters,
@@ -157,6 +166,7 @@ fn new_key(drive: &str, pubkey: String, label: String, now: i64) -> RecoveryKey 
         label,
         created_at: Some(azlin_proto::time::day_start(now)),
         mac: None,
+        legacy: false,
     }
 }
 
@@ -207,8 +217,8 @@ async fn owner_call<H: HttpPost>(
 pub async fn list<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
     let drive = owner_call(svc, id, req, now, false).await?;
     let held = svc.config().masters();
-    let keys = keys_of(svc, &drive).await?;
-    let listed: Vec<J> = keys.iter().map(|k| k.json(&held)).collect();
+    let have = keys_of(svc, &drive).await?;
+    let listed: Vec<J> = have.iter().map(|k| k.json(&held)).collect();
     Ok(Response::json(200, json!({ "keys": listed })))
 }
 
@@ -220,7 +230,10 @@ pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
     let pubkey = pubkey_of(&body)?;
     let label = label_of(&body, "")?;
     let have = keys_of(svc, &drive).await?;
-    if have.iter().any(|k| k.pubkey == pubkey) {
+    if have
+        .iter()
+        .any(|k| canonical(&k.pubkey).as_deref() == Some(pubkey.as_str()))
+    {
         let why = "this key is a recovery key of the drive already";
         return Err(Response::error(409, "recovery_key_exists", why));
     }
@@ -253,13 +266,13 @@ pub async fn remove<H: HttpPost>(
         let why = "the drive's last recovery key stays; add another first";
         Response::error(409, "last_recovery_key", why)
     };
-    if !have.iter().any(|k| k.id == key_id) {
+    let Some(target) = have.iter().find(|k| k.id == key_id) else {
         return Err(unknown());
-    }
+    };
     if have.len() <= 1 {
         return Err(last());
     }
-    let removed = if key_id == LEGACY_KEY_ID {
+    let removed = if target.legacy {
         let sql = "update drives set recovery_pubkey = null, recovery_mac = null where id = ? and recovery_pubkey is not null and exists(select 1 from recovery_keys k where k.drive = ?)";
         svc.db.execute(sql, args![id, id]).await
     } else {
@@ -320,8 +333,8 @@ pub async fn lockdown_signer<H: HttpPost>(
     drive: &Drive,
     body: &J,
 ) -> Result<RecoveryKey, Response> {
-    let keys = keys_of(svc, drive).await?;
-    if keys.is_empty() {
+    let have = keys_of(svc, drive).await?;
+    if have.is_empty() {
         let why = "no recovery key registered";
         return Err(Response::error(400, "no_recovery_key", why));
     }
@@ -330,7 +343,7 @@ pub async fn lockdown_signer<H: HttpPost>(
     let wanted = body.get("key_id").and_then(|k| k.as_str());
     let msg = format!("lockdown:{}:{nonce}", drive.id);
     let signed = |k: &RecoveryKey| keys::ed::verify_b64(&k.pubkey, msg.as_bytes(), sig).is_ok();
-    let signer = keys
+    let signer = have
         .into_iter()
         .filter(|k| wanted.is_none_or(|w| w == k.id))
         .find(signed)
@@ -434,6 +447,7 @@ pub async fn lookup<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> A
             label: KIT_LABEL.to_string(),
             created_at: None,
             mac: r.opt_str("recovery_mac"),
+            legacy: true,
         });
     }
     if found.iter().any(|k| k.mac.is_none()) {
