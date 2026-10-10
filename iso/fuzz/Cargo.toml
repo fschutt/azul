@@ -62,3 +62,15 @@ name = "time_and_vouchers"
 path = "fuzz_targets/time_and_vouchers.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "init_parse"
+path = "fuzz_targets/init_parse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "init_scrub"
+path = "fuzz_targets/init_scrub.rs"
+test = false
+doc = false

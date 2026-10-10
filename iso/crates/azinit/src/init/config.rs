@@ -241,6 +241,7 @@ pub fn fetch_metadata(addr: std::net::SocketAddr, total: Duration) -> Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use azlin_proto::node_toml::NodeToml;
     use std::time::Instant;
 
     /// A metadata service on 127.0.0.1 that answers with `serve`.
@@ -261,6 +262,80 @@ mod tests {
             let _ = tx.send(fetch_metadata(addr, Duration::from_secs(2)));
         });
         rx.recv_timeout(Duration::from_secs(secs)).ok()
+    }
+
+    const NODE_TOML: &str = r#"node_id = 7
+seed = "base64:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+control_token = "eyJhbGciOiJFZERTQSJ9.eyJhIjoicncifQ.c2ln"
+admin_token_sha256 = "9f2c"
+master_keys = ["g0:AAAA"]
+dns = ["185.12.64.1", "9.9.9.9"]
+ntp = ["ntp1.hetzner.de"]
+
+[[net]]
+iface = "eth0"
+addr = ["203.0.113.10/32", "2a01:4f8::2/64"]
+gateway4 = "203.0.113.1"
+gateway6 = "fe80::1"
+
+[ports]
+s3 = 443
+cluster = 7000
+admin = 9100
+"#;
+
+    /// node.toml as it comes from the ESP, fw_cfg or the metadata service, mangled the ways a
+    /// half-written file, a hand edit or a hostile metadata service mangle it: neither the strict
+    /// parse (s3d's) nor logship's lenient reading panics, and where the strict one succeeds the
+    /// lenient one agrees with it.
+    #[test]
+    fn node_toml_and_its_lenient_reading_never_panic_on_mangled_files() {
+        assert!(NodeToml::parse(NODE_TOML).is_ok(), "the base file parses");
+        let mut x: u64 = 0x5DEE_CE66_D1CE_4E5B;
+        let mut next = move || {
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        let pool: Vec<char> = "=[]{}\"'#\n\t ,.0123456789abcxyz_-:\u{0}\u{FEFF}é😀"
+            .chars()
+            .collect();
+        for _ in 0..5_000 {
+            let mut text: Vec<char> = NODE_TOML.chars().collect();
+            for _ in 0..(1 + next() % 4) {
+                let at = (next() % (text.len() as u64 + 1)) as usize;
+                match next() % 4 {
+                    0 => {
+                        let end = (at + (next() % 40) as usize).min(text.len());
+                        let _cut: Vec<char> = text.drain(at..end).collect();
+                    }
+                    1 => {
+                        let c = pool[(next() % pool.len() as u64) as usize];
+                        text.insert(at.min(text.len()), c);
+                    }
+                    2 => text.truncate(at),
+                    _ => {
+                        let from = (next() % (text.len() as u64 + 1)) as usize;
+                        let piece: Vec<char> = text[from..(from + 30).min(text.len())].to_vec();
+                        let at = at.min(text.len());
+                        let _none: Vec<char> = text.splice(at..at, piece).collect();
+                    }
+                }
+            }
+            let text: String = text.into_iter().collect();
+            let strict = NodeToml::parse(&text);
+            let lenient = super::super::logship::ship_config(&text);
+            if let Ok(n) = strict {
+                if !n.control_token.trim().is_empty() {
+                    let l = lenient.expect("the lenient reading of a file the strict one took");
+                    assert_eq!(
+                        (l.node_id, l.token.as_str()),
+                        (n.node_id, n.control_token.trim())
+                    );
+                }
+            }
+        }
     }
 
     #[test]
