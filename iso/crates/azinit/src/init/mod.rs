@@ -14,6 +14,7 @@ pub mod power;
 pub mod ring;
 pub mod scrub;
 pub mod sntp;
+pub mod status;
 pub mod supervisor;
 pub mod sys;
 pub mod upgrade;
