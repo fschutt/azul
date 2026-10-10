@@ -642,8 +642,17 @@ pub struct JournalDoc {
 
 /// The entries between `from` and `to`, and the check of the whole chain `all`.
 pub fn journal_doc(all: &[Entry], from: Option<Day>, to: Option<Day>) -> JournalDoc {
-    let _ = (all, from, to);
-    JournalDoc::default()
+    let verdict = journal::verify(all);
+    let inside = |e: &&Entry| from.is_none_or(|f| e.day >= f) && to.is_none_or(|t| e.day <= t);
+    JournalDoc {
+        from: from.map(|d| d.to_string()),
+        to: to.map(|d| d.to_string()),
+        entries: all.iter().filter(inside).map(entry_row).collect(),
+        total: all.len(),
+        verified: verdict.is_ok(),
+        chain_error: verdict.clone().err(),
+        error: verdict.err().map(|e| e.to_string()),
+    }
 }
 
 // ---- finance evidence ------------------------------------------------------------------------
@@ -672,10 +681,38 @@ pub fn evidence_doc(
     days: i64,
     settings: &BTreeMap<String, String>,
 ) -> EvidenceDoc {
-    let _ = (entries, today, settings);
+    let from = today.plus(-days);
+    let sales: Vec<&Entry> = entries
+        .iter()
+        .filter(|e| e.kind != Kind::Reversal && within(e, from, today))
+        .collect();
+    let mut rules: BTreeMap<String, usize> = BTreeMap::new();
+    for e in &sales {
+        *rules.entry(e.rule.as_str().to_string()).or_default() += 1;
+    }
+    let pick = |keep: &dyn Fn(&Entry) -> bool| -> Vec<EntryRow> {
+        sales.iter().filter(|e| keep(***e)).map(|e| entry_row(e)).collect()
+    };
+    let blocked = |e: &Entry| {
+        e.scheme == Scheme::NonEu && policy_of(settings, e.country) == foreign::Policy::Block
+    };
     EvidenceDoc {
         days,
-        ..EvidenceDoc::default()
+        from: from.to_string(),
+        sales: sales.len(),
+        review: pick(&|e| e.rule.needs_review()),
+        conflicts: pick(&|e| e.conflict),
+        blocked: pick(&blocked),
+        rules,
+        notes: vec![
+            "Two of three country codes decide; under our uniform prices the declared country is \
+             the fallback when all differ (TAX-PLAN.md §3). Review these with the tax advisor \
+             periodically (§16 item 4)."
+                .to_string(),
+            "A sale in a blocked country means a manipulated checkout: refund it at the provider \
+             (TAX-PLAN.md §8)."
+                .to_string(),
+        ],
     }
 }
 
@@ -726,10 +763,53 @@ pub struct RatesDoc {
     pub check: Option<RatesCheck>,
 }
 
+/// `e` was booked between `from` and `to`.
+fn within(e: &Entry, from: Day, to: Day) -> bool {
+    from <= e.day && e.day <= to
+}
+
 /// The months of a receipt line (`Azlin Storage 1TB, 12 months` is 12).
 pub fn months_of(service: &str) -> i64 {
-    let _ = service;
-    0
+    let words: Vec<&str> = service.split_whitespace().collect();
+    words
+        .windows(2)
+        .find(|w| w[1].starts_with("month"))
+        .and_then(|w| w[0].parse().ok())
+        .unwrap_or(0)
+}
+
+/// The rate changes the service period of `e` straddles, at its own country's rate (an OSS sale,
+/// or a German one), with the VAT the new rate adds on the part after the change.
+fn straddles(e: &Entry) -> Vec<StraddleRow> {
+    let german = e.scheme == Scheme::Domestic && e.country == Country::DE;
+    let own_rate = e.scheme == Scheme::Oss || german;
+    let months = months_of(&e.service);
+    if e.kind == Kind::Reversal || !own_rate || months < 1 {
+        return Vec::new();
+    }
+    let ends = e.day.plus(money::div_round(i128::from(months) * 365, 12) as i64);
+    let total = i128::from((ends.0 - e.day.0).max(1));
+    rates::changes_within(e.country, e.day, ends)
+        .into_iter()
+        .filter(|ch| ch.from_permille == e.rate_permille)
+        .map(|ch| {
+            let more = money::vat_in_gross(e.gross, ch.to_permille)
+                - money::vat_in_gross(e.gross, ch.from_permille);
+            let after = i128::from(ends.0 - ch.day.0);
+            StraddleRow {
+                seq: e.seq,
+                checkout_id: e.checkout_id.clone(),
+                country: e.country.to_string(),
+                paid_day: e.day.to_string(),
+                months,
+                ends_day: ends.to_string(),
+                change_day: ch.day.to_string(),
+                from_permille: ch.from_permille,
+                to_permille: ch.to_permille,
+                extra_vat_cents: money::div_round(i128::from(more) * after, total) as Cents,
+            }
+        })
+        .collect()
 }
 
 /// The rates on `today`, the changes to come, the booked sales straddling a change, and the
@@ -739,10 +819,45 @@ pub fn rates_doc(
     today: Day,
     check: Option<Result<Vec<(Country, u32)>, String>>,
 ) -> RatesDoc {
-    let _ = (entries, check);
+    let rows = rates::rows();
+    let table = rates::table_on(today)
+        .into_iter()
+        .map(|(country, rate)| {
+            let row = rows
+                .iter()
+                .rev()
+                .find(|r| r.country == country && r.from <= today);
+            RateLine {
+                country: country.to_string(),
+                rate_permille: rate,
+                since: row.map(|r| r.from.to_string()).unwrap_or_default(),
+                source: row.map(|r| r.source.to_string()).unwrap_or_default(),
+            }
+        })
+        .collect();
+    let check = check.map(|answer| match answer {
+        Ok(tedb) => {
+            let differences = azlin_tax::tedb::compare(today, &tedb);
+            RatesCheck {
+                day: today.to_string(),
+                ok: differences.is_empty(),
+                differences,
+                error: None,
+            }
+        }
+        Err(why) => RatesCheck {
+            day: today.to_string(),
+            differences: Vec::new(),
+            error: Some(why),
+            ok: false,
+        },
+    });
     RatesDoc {
         day: today.to_string(),
-        ..RatesDoc::default()
+        table,
+        changes_after: rates::changes_after(today),
+        straddling: entries.iter().flat_map(straddles).collect(),
+        check,
     }
 }
 
@@ -787,14 +902,91 @@ pub fn hetzner_lines(
     cloud: &[Value],
     cloud_types: &BTreeMap<String, Cents>,
 ) -> Vec<CostLine> {
-    let _ = (robot, products, cloud, cloud_types);
-    Vec::new()
+    let mut out = Vec::new();
+    for s in robot {
+        let product = s["product"].as_str().unwrap_or("?");
+        let name = s["server_name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .map_or_else(|| s["server_number"].to_string(), String::from);
+        let price = robot_price(products, product);
+        out.push(CostLine {
+            name: format!("{name} ({product})"),
+            source: "hetzner-robot".into(),
+            monthly_cents: price.unwrap_or(0),
+            note: price
+                .is_none()
+                .then(|| format!("no price for {product} in Robot's product list")),
+        });
+    }
+    for s in cloud {
+        let kind = s["server_type"]["name"].as_str().unwrap_or("?");
+        let name = s["name"].as_str().unwrap_or("?");
+        let listed = s["server_type"]["prices"][0]["price_monthly"]["net"].as_str();
+        let price = cloud_types
+            .get(kind)
+            .copied()
+            .or_else(|| listed.and_then(euros_to_cents));
+        out.push(CostLine {
+            name: format!("{name} ({kind})"),
+            source: "hetzner-cloud".into(),
+            monthly_cents: price.unwrap_or(0),
+            note: price
+                .is_none()
+                .then(|| format!("no price for {kind} in finance.toml")),
+        });
+    }
+    out
+}
+
+/// A Robot product's monthly net price (`{"price": {"net": "104.00"}}`), by name or id.
+fn robot_price(products: &[Value], product: &str) -> Option<Cents> {
+    let norm = |s: &str| s.to_ascii_uppercase().replace(['-', ' '], "");
+    let want = norm(product);
+    let matches = |p: &&Value| {
+        let named = p["name"].as_str().map(norm) == Some(want.clone());
+        named || p["id"].as_str().map(norm) == Some(want.clone())
+    };
+    let p = products
+        .iter()
+        .map(|p| p.get("product").unwrap_or(p))
+        .find(matches)?;
+    let net = p["price"]["net"].as_str().or_else(|| p["price"].as_str())?;
+    euros_to_cents(net)
+}
+
+/// `104.00` as cents.
+fn euros_to_cents(s: &str) -> Option<Cents> {
+    let v: f64 = s.trim().parse().ok()?;
+    Some((v * 100.0).round() as Cents)
 }
 
 /// The costs of `cfg` and the Hetzner servers (`Err`: why the APIs could not be asked).
 pub fn costs_doc(cfg: &FinanceConfig, hetzner: Result<Vec<CostLine>, String>) -> CostsDoc {
-    let _ = (cfg, hetzner);
-    CostsDoc::default()
+    let mut items: Vec<CostLine> = Vec::new();
+    let hetzner_error = match hetzner {
+        Ok(lines) => {
+            items.extend(lines);
+            None
+        }
+        Err(why) => Some(why),
+    };
+    for i in &cfg.costs.items {
+        items.push(CostLine {
+            name: i.name.clone(),
+            source: "finance.toml".into(),
+            monthly_cents: i.monthly_cents,
+            note: None,
+        });
+    }
+    CostsDoc {
+        monthly_cents: items.iter().map(|i| i.monthly_cents).sum(),
+        items,
+        per_tb_month_cents: cfg.costs.per_tb_month_cents,
+        compliance_yearly_cents: cfg.costs.compliance_yearly_cents,
+        hetzner_error,
+        config_path: config_path().display().to_string(),
+    }
 }
 
 // ---- finance project -------------------------------------------------------------------------
@@ -837,8 +1029,17 @@ pub struct ProjectDoc {
 
 /// The country mix's VAT over the last 12 months of sales (net-weighted, per mille).
 pub fn journal_vat(entries: &[Entry], today: Day) -> Option<u32> {
-    let _ = (entries, today);
-    None
+    let from = today.plus(-364);
+    let rc = Scheme::ReverseCharge;
+    let (net, vat) = entries
+        .iter()
+        .filter(|e| within(e, from, today) && e.scheme != rc)
+        .fold((0, 0), |(n, v), e| (n + e.net, v + e.vat));
+    if net <= 0 {
+        return None;
+    }
+    let permille = money::div_round(1000 * i128::from(vat), i128::from(net));
+    Some(permille as u32)
 }
 
 /// The projection of `cfg.project` with `o` applied, against `monthly_costs` (servers and items)
@@ -849,27 +1050,77 @@ pub fn project_doc(
     monthly_costs: Cents,
     journal_vat: Option<u32>,
 ) -> ProjectDoc {
-    let _ = (o, journal_vat, monthly_costs);
+    let p = &cfg.project;
+    let tiers: Vec<TierPlan> = azlin_token::tiers::TIERS
+        .iter()
+        .map(|t| TierPlan {
+            id: t.id.to_string(),
+            month_cents: t.cents_month,
+            year_cents: t.cents_year,
+            quota_tb: t.quota_bytes as f64 / 1e12,
+            share: p.mix.get(t.id).copied().unwrap_or(0.0),
+        })
+        .collect();
+    let route = |name: &str, fallback: Route| Route::parse(name).unwrap_or(fallback);
+    let vat_permille = o.vat_permille.or(p.vat_permille).or(journal_vat).unwrap_or(200);
     let assumptions = Assumptions {
-        months: cfg.project.months,
-        start_subscribers: 0.0,
-        new_per_month: 0.0,
-        growth: 0.0,
-        churn: 0.0,
-        yearly_share: 0.0,
-        vat_permille: 200,
-        fill: 0.0,
-        tiers: Vec::new(),
-        route_monthly: Route::GocardlessSepa,
-        route_yearly: Route::StripeCard,
+        months: o.months.unwrap_or(p.months),
+        start_subscribers: o.start_subscribers.unwrap_or(p.start_subscribers),
+        new_per_month: o.new_per_month.unwrap_or(p.new_per_month),
+        growth: o.growth.unwrap_or(p.growth),
+        churn: o.churn.unwrap_or(p.churn),
+        yearly_share: o.yearly_share.unwrap_or(p.yearly_share),
+        vat_permille,
+        fill: o.fill.unwrap_or(p.fill),
+        tiers,
+        route_monthly: route(&p.route_monthly, Route::GocardlessSepa),
+        route_yearly: route(&p.route_yearly, Route::StripeCard),
     };
-    let costs = Costs::default();
+    let costs = Costs {
+        fixed_monthly_cents: monthly_costs,
+        per_tb_month_cents: cfg.costs.per_tb_month_cents,
+        compliance_yearly_cents: cfg.costs.compliance_yearly_cents,
+    };
+    let mut break_even = Vec::new();
+    for t in &assumptions.tiers {
+        let periods = [
+            ("month", t.month_cents, assumptions.route_monthly),
+            ("year", t.year_cents, assumptions.route_yearly),
+        ];
+        for (period, price, ours) in periods {
+            for mor in Route::MOR {
+                let yearly = costs.compliance_yearly_cents;
+                break_even.push(BreakEven {
+                    tier: t.id.clone(),
+                    period: period.to_string(),
+                    price_cents: price,
+                    mor: mor.as_str().to_string(),
+                    monthly_cents: fees::break_even_monthly(price, ours, mor, yearly),
+                });
+            }
+        }
+    }
+    let notes = vec![
+        "A model for decisions, not a forecast: every number comes from the assumptions."
+            .to_string(),
+        format!(
+            "Costs: EUR {} a month fixed (finance costs), EUR {} per stored TB a month beyond it, \
+             EUR {} a year for doing the VAT ourselves.",
+            money::euros(costs.fixed_monthly_cents),
+            money::euros(costs.per_tb_month_cents),
+            money::euros(costs.compliance_yearly_cents)
+        ),
+        "The merchant-of-record rows sell the same months through Stripe Managed Payments, \
+         Paddle, Polar or Creem: their fees instead of ours and no compliance cost (TAX-PLAN.md \
+         §14)."
+            .to_string(),
+    ];
     ProjectDoc {
         projection: project::project(&assumptions, &costs),
         assumptions,
         costs,
-        break_even: Vec::new(),
-        notes: Vec::new(),
+        break_even,
+        notes,
     }
 }
 
