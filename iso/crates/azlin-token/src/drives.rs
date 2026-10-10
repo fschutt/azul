@@ -1028,9 +1028,6 @@ pub async fn lockdown<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    // the answer names the block: checked before a nonce or anything else is spent (RCONTROL17
-    // RC5); a read, so it may come before the caller is known
-    verified_block(svc, drive.block_id, now).await?;
     let body = req.json();
     let by_recovery = body.get("signature").is_some();
     let member = if by_recovery {
@@ -1044,6 +1041,8 @@ pub async fn lockdown<H: HttpPost>(
         // the pending device's token locks nothing down: that would hand it the drive at once
         let (_, member) = authenticate(svc, id, req, now).await?;
         not_pending(&drive, &member)?;
+        // the answer names the block: checked before anything is written (RCONTROL17 RC5)
+        verified_block(svc, drive.block_id, now).await?;
         member
     };
     let new_member = if by_recovery {
