@@ -211,3 +211,29 @@ fn a_body_s_digests_are_checked_the_same_for_a_put_and_a_part() {
         "base64, but not 16 bytes"
     );
 }
+
+#[test]
+fn a_multipart_object_is_held_to_5_tb_like_any_other() {
+    let part = |number, size| azlin_proto::raft::PartMeta {
+        number,
+        size,
+        etag: format!("e{number}"),
+        chunks: Vec::new(),
+        at: 0,
+    };
+    let five_gib = 5u64 << 30;
+    let up = UploadMeta {
+        key: "big.bin".into(),
+        content_type: None,
+        user_meta: Vec::new(),
+        created_at: 0,
+        parts: (1..=MAX_PARTS).map(|n| part(n, five_gib)).collect(),
+    };
+    let named = |n: u32| -> Vec<(u32, String)> { (1..=n).map(|i| (i, format!("e{i}"))).collect() };
+    assert!(!complete_too_large(&up, &named(1000)), "1,000 x 5 GiB = 5,000 GiB");
+    assert!(complete_too_large(&up, &named(1025)), "past 5 TiB");
+    assert!(complete_too_large(&up, &named(MAX_PARTS)), "50 TB");
+    // a part that was never uploaded adds nothing
+    let missing = vec![(MAX_PARTS + 7, "x".to_string())];
+    assert!(!complete_too_large(&up, &missing));
+}

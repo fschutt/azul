@@ -428,6 +428,13 @@ pub(crate) fn complete_list_ok(n: usize) -> bool {
     n > 0 && n <= MAX_PARTS as usize
 }
 
+/// Whether the object `parts` would stitch from upload `up` is over [`MAX_OBJECT_SIZE`] (5 TB): 10,000
+/// parts of 5 GiB could make 50 TB. Parts not uploaded count nothing (the state machine refuses
+/// them). Today: never.
+pub(crate) fn complete_too_large(_up: &UploadMeta, _parts: &[(u32, String)]) -> bool {
+    false
+}
+
 /// The bytes a GET answers for `range` of an object of `size`: `(start, end exclusive, partial)`, or
 /// `None` when the range cannot be satisfied (416).
 pub(crate) fn read_range(range: Option<&Range>, size: u64) -> Option<(u64, u64, bool)> {
@@ -1341,7 +1348,8 @@ impl S3 for AzlinS3 {
         let cx = self.ctx(&req, "CompleteMultipartUpload")?;
         let r = async {
             let input = req.input;
-            self.upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
+            let up = self
+                .upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
                 .await?;
             let parts: Vec<(u32, String)> = input
                 .multipart_upload
@@ -1367,6 +1375,13 @@ impl S3 for AzlinS3 {
                     S3ErrorCode::MalformedXML,
                     "at most 10000 parts per upload",
                     &cx.rid,
+                ));
+            }
+            if complete_too_large(&up, &parts) {
+                return Err(self.azlin(
+                    &cx,
+                    AzlinError::ObjectTooLarge,
+                    "object too large (max 5 TB)",
                 ));
             }
             let r = self
