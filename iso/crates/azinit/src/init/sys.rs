@@ -1,8 +1,6 @@
 //! Thin, checked wrappers over the system calls init needs (mount, reboot, ioctl, sysctl). They
 //! report errors instead of panicking, because a panic in PID 1 brings the node down.
 
-#![allow(unsafe_code)]
-
 use std::ffi::CString;
 use std::io;
 
@@ -15,10 +13,6 @@ use rustix::termios::{InputModes, OptionalActions};
 use rustix::time::{ClockId, DynamicClockId, Timespec};
 
 pub use crate::util::sys_raw::{execv, watchdog_set_timeout};
-
-pub fn errno() -> io::Error {
-    io::Error::last_os_error()
-}
 
 fn cstr(s: &str) -> io::Result<CString> {
     CString::new(s).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in string"))
@@ -187,61 +181,6 @@ pub fn wait_writable(f: &std::fs::File, ms: i32) -> bool {
     let mut fds = [PollFd::new(f, PollFlags::OUT)];
     let r = rustix::event::poll(&mut fds, (ms >= 0).then_some(&limit));
     matches!(r, Ok(n) if n > 0) && fds.iter().any(|p| p.revents().contains(PollFlags::OUT))
-}
-
-/// A datagram socket of some address family, used only as a handle for interface ioctls. The
-/// file descriptor is closed on drop.
-pub struct IoctlSock(pub libc::c_int);
-
-impl IoctlSock {
-    pub fn new(family: libc::c_int) -> io::Result<IoctlSock> {
-        let fd = unsafe { libc::socket(family, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
-        if fd < 0 {
-            return Err(errno());
-        }
-        Ok(IoctlSock(fd))
-    }
-    /// Runs ioctl `req` with `arg`. `T` must be the type the kernel expects for `req`.
-    pub fn call<T>(&self, req: libc::c_ulong, arg: &mut T) -> io::Result<()> {
-        let r = unsafe { libc::ioctl(self.0, req as _, arg as *mut T) };
-        if r < 0 {
-            return Err(errno());
-        }
-        Ok(())
-    }
-}
-
-impl Drop for IoctlSock {
-    fn drop(&mut self) {
-        unsafe {
-            libc::close(self.0);
-        }
-    }
-}
-
-/// An `ifreq` for interface `name`, everything else zero.
-pub fn ifreq(name: &str) -> libc::ifreq {
-    let mut req: libc::ifreq = unsafe { std::mem::zeroed() };
-    // The name is cut to IFNAMSIZ - 1 bytes, so the last byte stays 0 and ends the string.
-    for (dst, b) in req
-        .ifr_name
-        .iter_mut()
-        .zip(name.bytes().take(libc::IFNAMSIZ - 1))
-    {
-        *dst = b as libc::c_char;
-    }
-    req
-}
-
-/// `addr` as a `sockaddr` for the interface ioctls. sockaddr_in and sockaddr are both 16 bytes on
-/// Linux, so the transmute below is sound.
-pub fn sockaddr_in(addr: std::net::Ipv4Addr) -> libc::sockaddr {
-    let mut sin: libc::sockaddr_in = unsafe { std::mem::zeroed() };
-    sin.sin_family = libc::AF_INET as libc::sa_family_t;
-    sin.sin_addr = libc::in_addr {
-        s_addr: u32::from(addr).to_be(),
-    };
-    unsafe { std::mem::transmute::<libc::sockaddr_in, libc::sockaddr>(sin) }
 }
 
 /// Sleeps forever. PID 1 must never exit, or the kernel panics, so this is the last resort when
