@@ -19,7 +19,7 @@ pub struct DiskFault {
     pub fail_reads: bool,
     /// Every write fails with "no space left on device".
     pub enospc: bool,
-    /// Each read of a needle waits this long first. Writes are not slowed.
+    /// Each needle read and each write batch waits this long first.
     pub slow_io_ms: Option<u64>,
     /// Flip one bit in the next N reads from this disk ([`Faults::take_bitflip`]).
     pub bitflip_reads: u64,
