@@ -46,7 +46,15 @@ pub fn usage_headers(used: u64, quota: i64) -> Vec<(&'static str, String)> {
 /// What s3s enforces in front of [`AzlinS3`] (body and form caps, signature rules): one place, so the
 /// listeners, the front tests and the fuzz target run the same front.
 pub fn s3_config() -> s3s::config::S3Config {
-    s3s::config::S3Config::default()
+    let mut c = s3s::config::S3Config::default();
+    // no presigned POST (§6): a signed browser form is refused before access, and an anonymous one -
+    // parsed before the access check refuses it - keeps a few small fields and no file
+    c.allow_post_signature = false;
+    c.post_object_max_file_size = 0;
+    c.form_max_field_size = 8 * 1024;
+    c.form_max_fields_size = 64 * 1024;
+    c.form_max_parts = 16;
+    c
 }
 
 impl AzlinS3 {
@@ -289,6 +297,24 @@ fn decode_token(t: &str) -> Option<String> {
 
 #[async_trait::async_trait]
 impl S3 for AzlinS3 {
+    /// No browser form uploads (§6 "presigned POST: no"). s3s's default would run `put_object` for
+    /// them, past the write checks of the access hook; `s3_config` already refuses signed forms.
+    async fn post_object(
+        &self,
+        req: S3Request<PostObjectInput>,
+    ) -> S3Result<S3Response<PostObjectOutput>> {
+        let rid = req
+            .extensions
+            .get::<RequestId>()
+            .map(|r| r.0.clone())
+            .unwrap_or_else(|| self.node.next_request_id());
+        Err(errors::plain(
+            S3ErrorCode::NotImplemented,
+            "browser form uploads are not supported",
+            &rid,
+        ))
+    }
+
     /// Test hooks only (s3-tests, §16.5): a bucket row on this block, then a control refresh.
     async fn create_bucket(
         &self,

@@ -135,6 +135,7 @@ pub fn is_write(op: &str) -> bool {
     matches!(
         op,
         "PutObject"
+            | "PostObject"
             | "DeleteObject"
             | "DeleteObjects"
             | "CopyObject"
