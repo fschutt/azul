@@ -44,8 +44,10 @@ E-mail as the second channel: Cloudflare Email Routing on the zone, the address 
 `[[env.live.send_email]]` binding `ALERT_MAIL` in `azworker/watcher/wrangler.toml`, and
 `watcher.alert_mail_from` / `watcher.alert_mail_to`. Give healthchecks.io an e-mail integration
 too: it notifies when the pings stop (the cron, the Worker or Turso is gone) or a run pinged
-`/fail` (no channel took a due notice), and a Discord outage must not silence both. Run `azctl
-schema apply` before deploying a watcher that knows new columns.
+`/fail` (no channel took a due notice, or a table or column the rules read is missing), and a
+Discord outage must not silence both. Run `azctl schema apply` before deploying a watcher that
+knows new columns; until then its runs ping `/fail`, and `azctl --env <env> watch --dry-run`
+prints which table or column is missing.
 
 ## Secrets (D26)
 

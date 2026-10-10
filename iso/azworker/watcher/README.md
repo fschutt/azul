@@ -16,8 +16,10 @@ and to the second channels (a plain JSON webhook, e-mail through the `send_email
 `ALERT_MAIL`) every time (`ALERT_SECOND=always`) or when Discord did not take one (the default).
 A notice names the node or block id and the problem in the text table's words, nothing else. A
 notice no channel took is sent again on the next run; at most 10 go out per run and 30 per hour.
-The run pings healthchecks.io when every due notice went out and its `/fail` when one did not; a
-run that does not happen pings nothing, and healthchecks.io notifies after its grace time.
+The run pings healthchecks.io when every due notice went out and every rule could look, and its
+`/fail` when a notice did not go out or a table or column the rules read is missing (the log says
+which; `azctl schema apply`). A run that does not happen pings nothing, and healthchecks.io
+notifies after its grace time.
 
 The secrets are Worker secrets only, never `[vars]` (azctl's tests check wrangler.toml).
 
