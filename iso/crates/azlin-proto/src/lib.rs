@@ -33,6 +33,10 @@ pub mod watcher;
 
 pub use errors::AzlinError;
 
+#[cfg(test)]
+#[path = "tests/retry_tests.rs"]
+mod retry_tests;
+
 /// The crate version, which is also the node release version in phase 0.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
