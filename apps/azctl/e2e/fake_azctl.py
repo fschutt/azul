@@ -242,6 +242,7 @@ def apps_config():
             "profile": "local" if local else "production",
             "token": "http://127.0.0.1:8081" if local else "https://token.azlin.io",
             "uses_local": local,
+            "names_local": local,
             "backup": "/Users/me/.azlin/config.json.before-local" if local else None,
             "problem": None}
 
