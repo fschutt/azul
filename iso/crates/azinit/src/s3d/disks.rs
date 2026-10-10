@@ -94,9 +94,9 @@ impl DiskOps {
 }
 
 /// Moves every piece of this node's slot off `from`, onto `to` or round-robin over the writable
-/// disks, at most `limit_bytes`, at the repair rate. Returns `(pieces, bytes, unreadable)`. A piece
-/// that does not read there is marked missing, so the repair rebuilds it from the peers before the
-/// disk is forgotten.
+/// disks, at most `limit_bytes`, throttled (100 MiB/s by default). Returns `(pieces, bytes,
+/// unreadable)`. A piece that does not read there is marked missing, so the repair rebuilds it from
+/// the peers before the disk is forgotten.
 async fn move_pieces(
     node: &Node,
     from: &str,
