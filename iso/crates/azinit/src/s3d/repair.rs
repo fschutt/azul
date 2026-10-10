@@ -854,6 +854,21 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_applied_once_is_not_applied_again_when_its_status_did_not_reach_turso() {
+        // RC26: the status update failed silently, the row stayed `queued`, and the leader
+        // applied the restore again every 3 s (a new version of every key each time)
+        let done = AppliedRestores::default();
+        assert!(!done.contains("r1"));
+        done.insert("r1".into());
+        assert!(done.contains("r1"));
+        for i in 0..APPLIED_RESTORES_MAX + 10 {
+            done.insert(format!("x{i}"));
+        }
+        assert!(done.len() <= APPLIED_RESTORES_MAX, "bounded");
+        assert!(!done.contains("r1"), "the oldest go first");
+    }
+
+    #[test]
     fn a_finished_repair_leaves_nothing_for_the_upgrade_gate_to_wait_for() {
         // chaos mixed-versions: n2 repaired 38 chunks after its re-exec, then waited "own repair
         // still running" for the rest of the run, because bytes_left kept the first pass's figure
