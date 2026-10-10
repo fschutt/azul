@@ -203,6 +203,9 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         ));
     }
     extra.push(("dns", node.dns.status()));
+    // the piece bytes this node's disks took and gave since s3d started
+    let (written, read) = node.store.io_bytes();
+    extra.push(("store_io", json!({ "written": written, "read": read })));
     // init's node firewall and vSwitch VLAN
     extra.push(("net", super::netops::status_json()));
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();

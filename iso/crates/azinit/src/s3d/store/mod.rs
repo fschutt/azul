@@ -103,9 +103,9 @@ pub struct Store {
     max_volume_bytes: u64,
     /// The round-robin position of [`Store::pick_disk`].
     next_disk: AtomicUsize,
-    /// Bytes written since start. Nothing reads it.
+    /// Piece bytes written since start ([`Store::io_bytes`], `/admin/status` `store_io`).
     pub bytes_written: AtomicU64,
-    /// Bytes read since start. Nothing reads it.
+    /// Piece bytes read and verified since start ([`Store::io_bytes`]).
     pub bytes_read: AtomicU64,
 }
 
@@ -438,7 +438,10 @@ impl Store {
 
     /// Piece bytes written and read since start, for `/admin/status` `store_io`.
     pub fn io_bytes(&self) -> (u64, u64) {
-        (0, 0)
+        (
+            self.bytes_written.load(Ordering::Relaxed),
+            self.bytes_read.load(Ordering::Relaxed),
+        )
     }
 
     pub fn garbage_bytes(&self) -> u64 {
