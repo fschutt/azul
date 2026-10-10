@@ -67,8 +67,10 @@ pub struct Light {
     pub state: LocalState,
     pub nodes_up: i64,
     pub nodes_total: i64,
-    /// "Local environment: running (3 of 3 nodes)".
+    /// "Local environment: running (3 of 3 nodes)" (the status bar, the Local environment page).
     pub text: String,
+    /// "Running, 3 of 3 nodes": the sidebar's words under its caption.
+    pub short: String,
     /// Why it failed, what is down.
     pub detail: Option<String>,
 }
@@ -120,6 +122,16 @@ pub fn light(
             (None, None) => (LocalState::Unknown, None),
         }
     };
+    let short = match state {
+        LocalState::Unknown => "Checking\u{2026}".to_string(),
+        LocalState::NoAzctl => "No azctl".to_string(),
+        LocalState::Stopped => "Stopped".to_string(),
+        LocalState::Starting => "Starting\u{2026}".to_string(),
+        LocalState::Stopping => "Stopping\u{2026}".to_string(),
+        LocalState::Running => format!("Running, {up} of {total} nodes"),
+        LocalState::Degraded => format!("{up} of {total} nodes up"),
+        LocalState::Failed => "Failed".to_string(),
+    };
     let text = match state {
         LocalState::Unknown => "Local environment: checking\u{2026}".to_string(),
         LocalState::NoAzctl => "Local environment: no azctl".to_string(),
@@ -135,6 +147,7 @@ pub fn light(
         nodes_up: up,
         nodes_total: total,
         text,
+        short,
         detail,
     }
 }
@@ -265,14 +278,15 @@ pub fn is_stop(label: &str) -> bool {
     label == "dev down" || label.starts_with("dev down ")
 }
 
-/// Whether "Use local everywhere" is on: AzCtl works on dev and the apps use the local
-/// environment.
+/// Whether "Use local everywhere" is on: AzCtl works on dev and the shared config names the local
+/// environment (the apps' built-in default being local is not enough: use-local still has
+/// something to write, and the way back nothing to undo).
 #[must_use]
 pub fn everywhere(env: Option<&str>, quick: Option<&DevStatusDoc>) -> bool {
     env == Some("dev")
         && quick
             .and_then(|d| d.apps_config.as_ref())
-            .is_some_and(|a| a.uses_local)
+            .is_some_and(|a| a.names_local)
 }
 
 #[cfg(test)]

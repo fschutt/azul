@@ -900,8 +900,12 @@ pub struct AppsConfig {
     pub profile: Option<String>,
     /// The token server the apps use after the file.
     pub token: String,
-    /// They use the local environment's token server.
+    /// They use the local environment's token server (with no `endpoints` section too: the apps'
+    /// built-in profile is `local`).
     pub uses_local: bool,
+    /// The file itself names the local environment's token server (what `dev use-local` writes):
+    /// "use local everywhere" is on.
+    pub names_local: bool,
     /// `dev use-local`'s copy of the file before it (what `dev use-default` puts back).
     pub backup: Option<String>,
     /// Why the file could not be read.
@@ -938,7 +942,12 @@ pub fn apps_config_of(
         .and_then(Value::as_str)
         .map(String::from);
     a.token = apps_token(section);
-    a.uses_local = a.token == local_token.trim_end_matches('/');
+    let local = local_token.trim_end_matches('/');
+    a.uses_local = a.token == local;
+    a.names_local = section
+        .and_then(|s| s.get("token"))
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.trim().trim_end_matches('/') == local);
     a
 }
 

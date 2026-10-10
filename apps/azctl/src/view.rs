@@ -2950,15 +2950,18 @@ fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     if let Some(d) = &light.detail {
         body.add_child(quiet(d.clone()));
     }
+    // plain lines, not facts: a facts row squeezed its label and its value to a letter or two
+    // on this card (the lead's screenshot of 2026-10-10)
     if let Some(q) = s.quick().filter(|q| !q.mode.is_empty()) {
-        body.add_child(facts(vec![
-            (
-                "Nodes",
-                format!("{} as {} (block {}, {})", q.nodes_total, q.mode, q.block, q.layout),
-            ),
-            ("State folder", q.state_dir.clone()),
-            ("Since", when(q.started_at)),
-        ]));
+        body.add_child(quiet(format!(
+            "{} nodes as {}, block {} ({}), since {}",
+            q.nodes_total,
+            q.mode,
+            q.block,
+            q.layout,
+            when(q.started_at)
+        )));
+        body.add_child(quiet(format!("State folder: {}", q.state_dir)));
     }
     let create = if light.state.startable() {
         primary("Create", ids::LOCAL_CREATE, app, Act::LocalUp)
@@ -3214,14 +3217,20 @@ fn local_apps(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_APPS));
     let apps = s.quick().and_then(|q| q.apps_config.as_ref());
     if let Some(a) = apps {
-        body.add_child(facts(vec![
-            ("Shared Azlin config", or_dash(a.path.as_deref())),
-            ("Its profile", or_dash(a.profile.as_deref())),
-            ("The apps' token server", a.token.clone()),
-            ("They use this environment", yes_no(a.uses_local)),
-            ("Copy of the file before", or_dash(a.backup.as_deref())),
-            ("AzCtl works on", s.env_or_dev().to_string()),
-        ]));
+        let uses = match (a.names_local, a.uses_local) {
+            (true, _) => "yes: the config names it".to_string(),
+            (false, true) => "yes, by their built-in profile (the config names none)".to_string(),
+            (false, false) => "no".to_string(),
+        };
+        let rows = vec![
+            Row::texts(vec!["Shared Azlin config".to_string(), or_dash(a.path.as_deref())]),
+            Row::texts(vec!["Its profile".to_string(), or_dash(a.profile.as_deref())]),
+            Row::texts(vec!["The apps' token server".to_string(), a.token.clone()]),
+            Row::texts(vec!["They use this environment".to_string(), uses]),
+            Row::texts(vec!["Copy of the file before".to_string(), or_dash(a.backup.as_deref())]),
+            Row::texts(vec!["AzCtl works on".to_string(), s.env_or_dev().to_string()]),
+        ];
+        body.add_child(table("local-apps-table", &[("What", 35.0), ("", 65.0)], rows, app));
         if let Some(p) = &a.problem {
             body.add_child(quiet(format!("The file cannot be read ({p}): AzCtl leaves it alone.")));
         }
