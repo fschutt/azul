@@ -2177,6 +2177,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 NodeCmd::SetSite { node, site, target } => {
+                    live_guard(&e, yes)?;
                     sites::node_set_site(&ctl, &node, site.as_deref(), target.as_deref()).await?;
                     let a = done(
                         "node set-site",
@@ -2354,6 +2355,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     quota,
                     retention_days,
                 } => {
+                    live_guard(&e, yes)?;
                     let q = quota.map(|q| control::parse_size(&q)).transpose()?;
                     ctl.bucket_set(&name, read_only, canary, q, retention_days)
                         .await?;
@@ -2420,6 +2422,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     )?;
                 }
                 KeyCmd::Revoke { id } => {
+                    live_guard(&e, yes)?;
                     ctl.key_revoke(&id).await?;
                     let a = done("key revoke", format!("revoked {id}"), json!({ "id": id }));
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
@@ -3648,6 +3651,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     location,
                     notes,
                 } => {
+                    live_guard(&e, yes)?;
                     let s = sites::set(
                         &ops.ctl,
                         &name,
@@ -3690,6 +3694,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     sites::drain(&ops, &name, do_move, finish, yes).await?;
                 }
                 SiteCmd::Undrain { name } => {
+                    live_guard(&e, yes)?;
                     sites::set_draining(&ops.ctl, &name, false).await?;
                     let a = done(
                         "site undrain",
@@ -3722,6 +3727,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     })?;
                 }
                 DiskCmd::Rebalance { node, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
                     let a = sites::disk_rebalance(&ops, &node, dry_run).await?;
                     out::emit(&a, |a| {
                         action_text(a, |a| {
@@ -4169,6 +4175,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::NodeConfig { key, value } => {
             let e = env_of(&cfg, &env);
+            // every node reads it on its next poll
+            live_guard(&e, yes)?;
             let ctl = ctl_for(&cfg, &e)?;
             ctl.node_config_set(&key, &value).await?;
             let a = done(
