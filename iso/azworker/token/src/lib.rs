@@ -128,7 +128,21 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
         headers.push((k, v));
     }
     let client_ip = req.headers().get("cf-connecting-ip").ok().flatten();
-    let body = req.bytes().await.unwrap_or_default();
+    // bounded before it is read (RCONTROL17 RC8): a declared length over the limit is refused
+    // unread; `Service::handle` checks what was read
+    let declared = req.headers().get("content-length").ok().flatten();
+    if declared.and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > azlin_token::MAX_BODY_BYTES) {
+        let r = azlin_token::Response::error(413, "body_too_large", "the request body is too large");
+        return respond(r);
+    }
+    let body = match req.bytes().await {
+        Ok(b) => b,
+        // a body that did not arrive is a bad request, not an empty one
+        Err(e) => {
+            console_sink(&format!("a request body could not be read: {e}"));
+            return respond(azlin_token::Response::error(400, "bad_request", "the request body could not be read"));
+        }
+    };
     let r = azlin_token::Request {
         method: req.method().to_string().to_ascii_uppercase(),
         path: url.path().to_string(),
@@ -137,7 +151,11 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
         body,
         client_ip,
     };
-    let out = svc.handle(r, now()).await;
+    respond(svc.handle(r, now()).await)
+}
+
+/// The Worker's answer for one of the server's.
+fn respond(out: azlin_token::Response) -> Result<Response> {
     let h = Headers::new();
     for (k, v) in &out.headers {
         h.set(k, v)?;

@@ -657,6 +657,11 @@ impl<H: HttpPost> Service<H> {
 
     /// The router (§10.1).
     pub async fn handle(&self, req: Request, now: i64) -> Response {
+        // bounded before anything else (RCONTROL17 RC8)
+        if req.body.len() > MAX_BODY_BYTES {
+            let why = format!("a request body is at most {MAX_BODY_BYTES} bytes");
+            return Response::error(413, "body_too_large", why);
+        }
         let segs: Vec<&str> = req.path.trim_matches('/').split('/').collect();
         let r: ApiResult = match (req.method.as_str(), segs.as_slice()) {
             ("GET", ["v1", "tiers"]) => {

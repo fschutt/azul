@@ -212,32 +212,44 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
                                 .map(|v| (k.as_str().to_string(), v.to_string()))
                         })
                         .collect();
-                    let body = req
-                        .into_body()
-                        .collect()
-                        .await
-                        .map(|b| b.to_bytes().to_vec())
-                        .unwrap_or_default();
-                    let resp = service
-                        .handle(
-                            TokRequest {
+                    // bounded while it is read (RCONTROL17 RC8)
+                    let limited =
+                        http_body_util::Limited::new(req.into_body(), azlin_token::MAX_BODY_BYTES);
+                    let resp = match limited.collect().await {
+                        Ok(b) => {
+                            let request = TokRequest {
                                 method,
                                 path,
                                 query,
                                 headers,
-                                body,
+                                body: b.to_bytes().to_vec(),
                                 client_ip: Some(peer.ip().to_string()),
-                            },
-                            azinit::util::now(),
-                        )
-                        .await;
+                            };
+                            service.handle(request, azinit::util::now()).await
+                        }
+                        Err(e) if e.is::<http_body_util::LengthLimitError>() => {
+                            let why = "the request body is too large";
+                            azlin_token::Response::error(413, "body_too_large", why)
+                        }
+                        Err(e) => {
+                            let why = format!("the request body could not be read: {e}");
+                            azlin_token::Response::error(400, "bad_request", why)
+                        }
+                    };
                     let mut b = Response::builder().status(resp.status);
                     for (k, v) in &resp.headers {
                         b = b.header(k, v);
                     }
-                    Ok::<_, std::convert::Infallible>(
-                        b.body(Full::new(Bytes::from(resp.body))).expect("response"),
-                    )
+                    let answer = b
+                        .body(Full::new(Bytes::from(resp.body)))
+                        .unwrap_or_else(|e| {
+                            log::error!("token server: an answer could not be built: {e}");
+                            let mut r =
+                                Response::new(Full::new(Bytes::from_static(b"internal error")));
+                            *r.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
+                            r
+                        });
+                    Ok::<_, std::convert::Infallible>(answer)
                 }
             });
             let _ = hyper::server::conn::http1::Builder::new()
