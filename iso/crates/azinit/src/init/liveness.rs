@@ -35,8 +35,93 @@ impl Liveness {
     /// One probe at `now` (monotonic seconds): `started` when the running s3d started (none: no
     /// s3d), `answered` whether its admin port answered HTTP.
     pub fn step(&mut self, now: u64, started: Option<u64>, answered: bool) -> Verdict {
-        let _ = (now, started, answered);
+        let Some(started) = started else {
+            self.last_ok = None;
+            self.killed_at = None;
+            return Verdict::Fine;
+        };
+        // a new s3d since the kill: the kill took, start counting afresh
+        if self.killed_at.is_some_and(|k| started > k) {
+            self.killed_at = None;
+            self.last_ok = None;
+        }
+        if answered {
+            self.last_ok = Some(now);
+            self.killed_at = None;
+            return Verdict::Fine;
+        }
+        if let Some(k) = self.killed_at {
+            return if now.saturating_sub(k) >= KILL_GRACE_SECS {
+                Verdict::StopKicking
+            } else {
+                Verdict::Fine
+            };
+        }
+        let since = self.last_ok.map_or(started, |t| t.max(started));
+        if now.saturating_sub(started) >= START_GRACE_SECS
+            && now.saturating_sub(since) >= HUNG_AFTER_SECS
+        {
+            self.killed_at = Some(now);
+            return Verdict::Kill;
+        }
         Verdict::Fine
+    }
+}
+
+/// Seconds since init started (monotonic), the clock of [`Liveness`] and the crash window.
+pub fn mono() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs()
+}
+
+/// The probe thread: every [`PROBE_EVERY_SECS`] asks s3d's admin port; on [`Verdict::Kill`] tells
+/// the main loop ([`Request::KillHung`]), on [`Verdict::StopKicking`] holds the watchdog (`hold`),
+/// and lets go again once s3d answers. `started`: [`mono`] + 1 of the running s3d's start, 0 for
+/// none (the supervisor keeps it).
+///
+/// [`Request::KillHung`]: super::power::Request::KillHung
+pub fn thread(
+    admin_port: u16,
+    started: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    tx: std::sync::mpsc::Sender<super::power::Request>,
+    hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::Ordering;
+    let spawned = std::thread::Builder::new()
+        .name("liveness".into())
+        .spawn(move || {
+            let mut l = Liveness::default();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(PROBE_EVERY_SECS));
+                let s = started.load(Ordering::Relaxed);
+                let running = (s > 0).then(|| s - 1);
+                let answered = super::upgrade::http_status(admin_port).is_some();
+                match l.step(mono(), running, answered) {
+                    Verdict::Fine => {
+                        if hold.swap(false, Ordering::Relaxed) {
+                            crate::initlog!("liveness: s3d answers again; kicking the watchdog");
+                        }
+                    }
+                    Verdict::Kill => {
+                        crate::initwarn!("liveness: s3d's admin port answered nothing for {HUNG_AFTER_SECS} s: killing it");
+                        if tx.send(super::power::Request::KillHung).is_err() {
+                            // the main loop is gone: init is shutting down
+                            return;
+                        }
+                    }
+                    Verdict::StopKicking => {
+                        if !hold.swap(true, Ordering::Relaxed) {
+                            crate::initwarn!("liveness: the killed s3d is still there after {KILL_GRACE_SECS} s: no more watchdog kicks, the machine resets");
+                        }
+                    }
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        crate::initwarn!("liveness: no thread: {e}");
     }
 }
 

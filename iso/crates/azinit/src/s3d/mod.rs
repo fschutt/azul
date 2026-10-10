@@ -1025,7 +1025,7 @@ pub fn self_url(
 
 /// How often a node polls Turso: `[dev] poll_interval_secs`, else 30 s (PLAN §4.6).
 pub fn poll_interval(knob: Option<u64>) -> Duration {
-    Duration::from_secs(knob.unwrap_or(10))
+    Duration::from_secs(knob.unwrap_or(30))
 }
 
 /// node.toml's `master_keys` (§4.9); an entry that does not parse is logged and skipped.

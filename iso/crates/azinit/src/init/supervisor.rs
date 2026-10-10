@@ -81,13 +81,18 @@ pub struct CrashWindow {
 
 impl CrashWindow {
     pub fn record(&mut self, at: u64) {
-        let _ = at;
+        self.failures.push_back(at);
+        while self.failures.len() > CRASH_LOOP_STARTS {
+            self.failures.pop_front();
+        }
     }
 
     /// The failures within [`CRASH_LOOP_WINDOW_SECS`] before `now`.
     pub fn count(&self, now: u64) -> usize {
-        let _ = now;
-        0
+        self.failures
+            .iter()
+            .filter(|t| now.saturating_sub(**t) <= CRASH_LOOP_WINDOW_SECS)
+            .count()
     }
 }
 
@@ -97,6 +102,10 @@ pub struct Supervisor {
     pub child: Option<Child>,
     failures: u32,
     last_start: Instant,
+    /// The failed starts of the last ten minutes (a crash loop rolls the release back).
+    pub crashes: CrashWindow,
+    /// [`super::liveness::mono`] + 1 of the running s3d's start, 0 for none (the liveness probe's).
+    pub started: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Supervisor {
@@ -130,6 +139,8 @@ impl Supervisor {
             child: None,
             failures: 0,
             last_start: Instant::now(),
+            crashes: CrashWindow::default(),
+            started: Default::default(),
         }
     }
 
@@ -152,11 +163,16 @@ impl Supervisor {
                 initlog!("s3d started (pid {})", c.id());
                 self.child = Some(c);
                 self.last_start = Instant::now();
+                self.started.store(
+                    super::liveness::mono().saturating_add(1),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 true
             }
             Err(e) => {
                 initwarn!("s3d: spawn: {e}");
                 self.failures += 1;
+                self.crashes.record(super::liveness::mono());
                 false
             }
         }
@@ -165,8 +181,18 @@ impl Supervisor {
     /// When the next start is due: `scheduled` as it is, or - with no s3d running and none
     /// scheduled (a spawn that failed) - after the backoff from `now`.
     pub fn restart_at(&self, scheduled: Option<Instant>, now: Instant) -> Option<Instant> {
-        let _ = now;
-        scheduled
+        match (scheduled, &self.child) {
+            (Some(at), _) => Some(at),
+            (None, None) => Some(now + self.backoff()),
+            (None, Some(_)) => None,
+        }
+    }
+
+    /// The liveness probe found s3d hung: SIGKILL; the reaper sees the exit and restarts it.
+    pub fn kill_hung(&mut self) {
+        if let Some(c) = self.child.as_ref() {
+            super::sys::kill(c.id() as i32, libc::SIGKILL);
+        }
     }
 
     /// Called on SIGCHLD: a dead s3d is restarted after a backoff (1 s, 2 s, ... 60 s; reset after 10
@@ -179,10 +205,12 @@ impl Supervisor {
             return false;
         }
         self.child = None;
+        self.started.store(0, std::sync::atomic::Ordering::Relaxed);
         if self.last_start.elapsed() > Duration::from_secs(600) {
             self.failures = 0;
         }
         self.failures += 1;
+        self.crashes.record(super::liveness::mono());
         let code = if libc::WIFEXITED(status) {
             format!("exit {}", libc::WEXITSTATUS(status))
         } else {

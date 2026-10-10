@@ -27,7 +27,8 @@ pub fn request_of(sig: libc::c_int) -> Option<Request> {
         libc::SIGCHLD => Some(Request::Child),
         libc::SIGINT | libc::SIGUSR1 => Some(Request::Power(Power::Reboot)),
         libc::SIGUSR2 => Some(Request::Power(Power::Kexec)),
-        _ => Some(Request::Power(Power::Off)),
+        libc::SIGTERM => Some(Request::Power(Power::Off)),
+        _ => None,
     }
 }
 
@@ -79,14 +80,16 @@ pub fn install_signals(tx: Sender<Request>) {
             loop {
                 match f.read(&mut buf) {
                     Ok(n) if n > 0 => {
-                        for &b in &buf[..n] {
-                            let req = match b as libc::c_int {
-                                libc::SIGCHLD => Request::Child,
-                                libc::SIGINT | libc::SIGUSR1 => Request::Power(Power::Reboot),
-                                libc::SIGUSR2 => Request::Power(Power::Kexec),
-                                _ => Request::Power(Power::Off),
+                        for &b in buf.get(..n).unwrap_or(&[]) {
+                            let sig = b as libc::c_int;
+                            let Some(req) = request_of(sig) else {
+                                initlog!("signal {sig}: nothing to do (PID 1 reloads nothing)");
+                                continue;
                             };
-                            let _ = tx.send(req);
+                            if tx.send(req).is_err() {
+                                // the main loop is gone: init is shutting down
+                                return;
+                            }
                         }
                     }
                     Ok(_) => std::thread::sleep(std::time::Duration::from_millis(50)),

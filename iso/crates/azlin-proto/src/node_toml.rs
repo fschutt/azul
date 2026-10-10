@@ -151,7 +151,7 @@ pub struct Dev {
     /// Seconds added to the node's clock (chaos: clock skew).
     #[serde(default)]
     pub clock_offset_secs: i64,
-    /// Poll interval for Turso in seconds (10 in phase 0, 30 in production).
+    /// Poll interval for Turso in seconds (default 30, PLAN §4.6; `dev up` sets 2).
     #[serde(default)]
     pub poll_interval_secs: Option<u64>,
     /// How old the control cache may be before writes are refused (default 24 h).
