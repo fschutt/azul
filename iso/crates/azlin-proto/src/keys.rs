@@ -142,7 +142,8 @@ pub fn seal_to_b64(pubkey_b64: &str, plaintext: &[u8]) -> Result<String, KeyErro
     seal_to(pubkey_b64, plaintext).map(|v| b64(&v))
 }
 
-fn bytes32(s: &str) -> Result<[u8; 32], KeyError> {
+/// 32 bytes of standard base64 (padding optional, surrounding white space ignored): every key.
+pub(crate) fn bytes32(s: &str) -> Result<[u8; 32], KeyError> {
     let v = b64_decode(s.trim()).ok_or(KeyError::Encoding)?;
     v.try_into().map_err(|v: Vec<u8>| KeyError::Length(v.len()))
 }

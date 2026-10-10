@@ -1341,7 +1341,7 @@ pub async fn restore<H: HttpPost>(
         return Err(Response::error(429, "too_many_restores", why));
     }
     svc.db
-        .execute("create table if not exists restore_requests(id text primary key, bucket text not null, prefix text not null, as_of integer not null, requested_at integer not null, status text not null default 'queued', done_at integer, objects integer, error text, sig text)", vec![])
+        .execute(&crate::schema_table("restore_requests"), vec![])
         .await
         .map_err(db_err)?;
     let rid = azlin_proto::random_id("r_");

@@ -158,6 +158,58 @@ impl MasterKey {
     }
 }
 
+/// One `block_secrets` row (§4.9), built in one place for `azctl` and the token server's upkeep
+/// (RCONTROL17 RC22): `master`'s secret of `(block, epoch)` sealed to the block's box key, valid
+/// from [`creds::EPOCH_LEAD_SECS`] before the epoch to [`creds::EPOCH_SECS`] after it (the
+/// previous epoch stays accepted), signed by the generation. The box key must come from a row a
+/// master signed or the keychain (RC1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockSecretRow {
+    pub block_id: u32,
+    /// The epoch word (epoch and generation).
+    pub word: u32,
+    pub sealed: String,
+    pub not_before: i64,
+    pub not_after: i64,
+    pub sig: String,
+}
+
+impl BlockSecretRow {
+    pub fn new(
+        master: &MasterKey,
+        block_id: u32,
+        box_pubkey: &str,
+        epoch: u32,
+    ) -> Result<BlockSecretRow, crate::keys::KeyError> {
+        let (start, end) = creds::epoch_window(epoch);
+        let (not_before, not_after) = (start - creds::EPOCH_LEAD_SECS, end + creds::EPOCH_SECS);
+        let word = master.word(epoch);
+        let secret = master.block_secret(block_id, epoch);
+        let sealed = crate::keys::seal_to_b64(box_pubkey, &secret)?;
+        let sig = master.sign_block_secret(block_id, word, not_before, not_after, &secret);
+        Ok(BlockSecretRow {
+            block_id,
+            word,
+            sealed,
+            not_before,
+            not_after,
+            sig,
+        })
+    }
+
+    /// The values of `(block_id, epoch, sealed, not_before, not_after, sig)`, in that order.
+    pub fn args(&self) -> Vec<crate::hrana::Value> {
+        crate::args![
+            self.block_id,
+            self.word,
+            self.sealed.as_str(),
+            self.not_before,
+            self.not_after,
+            self.sig.as_str()
+        ]
+    }
+}
+
 /// A long-lived key's row as it is signed: everything but `revoked_at`.
 #[derive(Debug, Clone, Copy)]
 pub struct AccessKeyFields<'a> {
@@ -602,7 +654,7 @@ fn split_gen(s: &str) -> Option<(u32, &str)> {
 }
 
 fn bytes32(s: &str) -> Option<[u8; 32]> {
-    b64_decode(s.trim())?.try_into().ok()
+    crate::keys::bytes32(s).ok()
 }
 
 #[cfg(test)]

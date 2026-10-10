@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use azlin_proto::args;
 use azlin_proto::control::rows::row_generation;
 use azlin_proto::control::*;
-use azlin_proto::creds::{self, Perms, EPOCH_LEAD_SECS, EPOCH_SECS};
+use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{HranaError, JwtClaims, Row, Stmt, Value};
 use azlin_proto::keys::{self, BoxKey, Seed};
 use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey};
@@ -359,14 +359,10 @@ impl Ctl {
         let id = block.id as u32;
         let mut out = Vec::new();
         for &epoch in epochs {
-            let (start, end) = creds::epoch_window(epoch);
-            let (nb, na) = (start - EPOCH_LEAD_SECS, end + EPOCH_SECS);
-            let word = master.word(epoch);
-            let secret = master.block_secret(id, epoch);
-            let sealed = keys::seal_to_b64(&block.box_pubkey, &secret)?;
-            let sig = master.sign_block_secret(id, word, nb, na, &secret);
-            let row = args![block.id, word as i64, sealed, nb, na, sig];
-            out.push(Stmt::new(sql.clone(), row));
+            // the row as the token server's upkeep builds it too (RCONTROL17 RC22)
+            let row =
+                azlin_proto::master::BlockSecretRow::new(master, id, &block.box_pubkey, epoch)?;
+            out.push(Stmt::new(sql.clone(), row.args()));
         }
         Ok(out)
     }

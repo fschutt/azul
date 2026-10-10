@@ -573,6 +573,11 @@ pub fn schema_columns(sql: &str) -> Vec<(String, String, String)> {
     out
 }
 
+/// The table a `create table` statement makes.
+pub fn table_of(stmt: &str) -> Option<String> {
+    create_table_parts(stmt).map(|(t, _)| t)
+}
+
 /// `(table, the text between its parentheses)` of a `create table` statement.
 fn create_table_parts(stmt: &str) -> Option<(String, &str)> {
     let words: Vec<&str> = stmt.split_whitespace().take(6).collect();

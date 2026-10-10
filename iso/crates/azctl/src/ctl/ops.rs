@@ -12,7 +12,6 @@ use azlin_proto::control::{
     rows, Block, Node, NodeStatus, CAPACITY_ORDER, CAPACITY_STOP_PLACING, CAPACITY_WARN,
     FILL_TARGET,
 };
-use azlin_proto::keys::ed;
 use azlin_proto::paging::{self, BlockVerdict, HEARTBEAT_DOWN_SECS};
 use azlin_proto::rowsig;
 use azlin_proto::time::{parse_duration_secs, rfc3339, ymd};
@@ -123,14 +122,10 @@ impl Ops {
         if gens.is_empty() {
             return Ok(self.admin_url(&row));
         }
-        let msg = rowsig::node_msg(&row, sig.version);
         let mut masters: Vec<_> = self.ctl.token_master().ok().into_iter().collect();
         masters.extend(self.ctl.token_master_next());
-        let signed_by = |m: &azlin_proto::master::MasterKey| {
-            let s = sig.sig.as_deref().unwrap_or("");
-            ed::verify_b64(&m.public_b64(), &msg, s).is_ok()
-        };
-        if !masters.iter().any(signed_by) {
+        // the one check of a signed node row outside the nodes (RCONTROL17 RC22)
+        if !rowsig::node_signed(&masters, &row, &sig) {
             return Err(format!(
                 "{}: its nodes row carries no signature of this keychain's token master (it may have been changed in Turso); the admin token is not sent there (`azctl secrets status`; RUNBOOKS.md \"Hard reset of a node\")",
                 n.name

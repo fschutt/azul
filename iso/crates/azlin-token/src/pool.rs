@@ -67,12 +67,6 @@ pub fn claim_fields(token: &str) -> serde_json::Value {
     })
 }
 
-/// The pick-ups' table (also in schema/control.sql; made here for a database `schema apply` has
-/// not reached): the drive, its ticket's hash, the pick-ups so far, their end, a master's MAC.
-pub(crate) const CLAIMS_TABLE: &str =
-    "create table if not exists drive_claims(drive text primary key, \
-    ticket_hash text not null, claims integer not null default 0, until integer, mac text)";
-
 /// The key a pool slot is sealed with: `blake3::derive_key("azlin drive pool v1", master)` of the
 /// slot's token-master generation. Only the token server (and `ctl`) hold a master.
 pub fn pool_key(master: &MasterKey) -> [u8; 32] {
@@ -112,11 +106,6 @@ pub fn random_rowid() -> i64 {
     azlin_proto::random_bytes(&mut b);
     (i64::from_be_bytes(b) & i64::MAX).max(1)
 }
-
-/// The pool's table (also in schema/control.sql; made here for a database `schema apply` has not
-/// reached).
-const POOL_TABLE: &str = "create table if not exists drive_pool(slot text primary key, \
-    tier text not null, gen integer not null, sealed text not null, day integer not null)";
 
 /// A ready slot.
 struct Slot {
@@ -160,7 +149,7 @@ pub async fn take<H: HttpPost>(
     let masters = svc.verifying_masters(now).await?;
     for round in 0..2 {
         let stmts = [
-            Stmt::new(POOL_TABLE, vec![]),
+            Stmt::new(crate::schema_table("drive_pool"), vec![]),
             Stmt::new(
                 "select slot, gen, sealed from drive_pool where tier = ? and day >= ?",
                 args![tier, oldest_ready_day(now)],
@@ -225,8 +214,8 @@ pub async fn provision<H: HttpPost>(
     let at = day * 86_400;
     let until = pool_period_until(day);
     let mut stmts = vec![
-        Stmt::new(POOL_TABLE, vec![]),
-        Stmt::new(CLAIMS_TABLE, vec![]),
+        Stmt::new(crate::schema_table("drive_pool"), vec![]),
+        Stmt::new(crate::schema_table("drive_claims"), vec![]),
     ];
     for _ in 0..n {
         let id = azlin_proto::random_id("d_");
@@ -327,7 +316,7 @@ pub async fn ensure_pools<H: HttpPost>(svc: &Service<H>, now: i64) {
 async fn refill<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     retire(svc, now).await?;
     let stmts = [
-        Stmt::new(POOL_TABLE, vec![]),
+        Stmt::new(crate::schema_table("drive_pool"), vec![]),
         Stmt::new(
             "select tier, count(*) as n from drive_pool where day >= ? group by tier",
             args![oldest_ready_day(now)],
@@ -349,7 +338,7 @@ async fn refill<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response>
 /// buckets are marked deleted (a day's start), so the nodes purge them with the deleted ones.
 async fn retire<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     let stmts = [
-        Stmt::new(POOL_TABLE, vec![]),
+        Stmt::new(crate::schema_table("drive_pool"), vec![]),
         Stmt::new(
             "select slot, gen, sealed from drive_pool where day < ?",
             args![oldest_ready_day(now)],

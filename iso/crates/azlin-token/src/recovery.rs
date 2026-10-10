@@ -23,12 +23,6 @@ pub const MAX_KEYS: usize = 10;
 /// A label's longest, in characters.
 pub const LABEL_MAX_CHARS: usize = 64;
 
-/// The table (also in schema/control.sql; made here for a database `schema apply` has not
-/// reached).
-const KEYS_TABLE: &str = "create table if not exists recovery_keys(id text primary key, \
-    drive text not null, pubkey text not null, label text not null default '', \
-    created_at integer not null, mac text)";
-
 /// One recovery key of a drive.
 #[derive(Debug, Clone)]
 pub struct RecoveryKey {
@@ -190,7 +184,10 @@ fn insert(master: &MasterKey, k: &RecoveryKey) -> Stmt {
 /// `recovery_pubkey`, already [`pubkey_of`]'s form), MAC'd by `master`.
 pub(crate) fn first_key(master: &MasterKey, drive: &str, pubkey: String, now: i64) -> [Stmt; 2] {
     let key = new_key(drive, pubkey, KIT_LABEL.to_string(), now);
-    [Stmt::new(KEYS_TABLE, vec![]), insert(master, &key)]
+    [
+        Stmt::new(crate::schema_table("recovery_keys"), vec![]),
+        insert(master, &key),
+    ]
 }
 
 /// The drive and the member of a call that changes or lists the keys: the strict token check for
@@ -247,7 +244,10 @@ pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
     key_consent(svc, &drive, &have, &body, &what, now).await?;
     let master = svc.current_master().await?;
     let mut key = new_key(id, pubkey, label, now);
-    let stmts = [Stmt::new(KEYS_TABLE, vec![]), insert(&master, &key)];
+    let stmts = [
+        Stmt::new(crate::schema_table("recovery_keys"), vec![]),
+        insert(&master, &key),
+    ];
     svc.db.execute_many(&stmts).await.map_err(db_err)?;
     key.mac = Some(rowsig::row_mac(&master, &key.msg()));
     Ok(Response::json(
@@ -325,7 +325,7 @@ pub async fn set_only<H: HttpPost>(
     let key = new_key(&drive.id, pubkey, label, now);
     let only = "update drives set recovery_pubkey = null, recovery_mac = null where id = ?";
     let stmts = [
-        Stmt::new(KEYS_TABLE, vec![]),
+        Stmt::new(crate::schema_table("recovery_keys"), vec![]),
         Stmt::new(
             "delete from recovery_keys where drive = ?",
             args![drive.id.as_str()],

@@ -116,7 +116,8 @@ pub fn missing_epochs(
     master: &MasterKey,
     now: i64,
 ) -> Result<Vec<Stmt>, String> {
-    use azlin_proto::creds::{epoch_of, epoch_window, EPOCH_LEAD_SECS, EPOCH_SECS};
+    use azlin_proto::creds::epoch_of;
+    use azlin_proto::master::BlockSecretRow;
     let current = epoch_of(now);
     let mut out = Vec::new();
     for (id, box_pubkey) in blocks {
@@ -125,15 +126,9 @@ pub fn missing_epochs(
             if existing.contains(&(*id, word as i64)) {
                 continue;
             }
-            let block = *id as u32;
-            let (start, end) = epoch_window(epoch);
-            let (nb, na) = (start - EPOCH_LEAD_SECS, end + EPOCH_SECS);
-            let secret = master.block_secret(block, epoch);
-            let sealed = azlin_proto::keys::seal_to_b64(box_pubkey, &secret)
+            let row = BlockSecretRow::new(master, *id as u32, box_pubkey, epoch)
                 .map_err(|e| format!("block {id}: {e}"))?;
-            let sig = master.sign_block_secret(block, word, nb, na, &secret);
-            let args = azlin_proto::args![*id, word as i64, sealed, nb, na, sig];
-            out.push(Stmt::new(INSERT_SECRET, args));
+            out.push(Stmt::new(INSERT_SECRET, row.args()));
         }
     }
     Ok(out)

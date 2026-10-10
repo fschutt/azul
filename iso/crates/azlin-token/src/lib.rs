@@ -45,6 +45,26 @@ use serde_json::{json, Value};
 
 pub const SCHEMA_SQL: &str = include_str!("../../../schema/control.sql");
 
+/// The `create table` statement of `table` as control.sql has it (RCONTROL17 RC22): the one
+/// definition of the token server's tables, for the calls that make one a database `schema
+/// apply` has not reached yet. A name control.sql lacks gives a statement that does nothing.
+pub fn schema_table(table: &str) -> String {
+    static TABLES: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    let tables = TABLES.get_or_init(|| {
+        azlin_proto::hrana::split_sql(SCHEMA_SQL)
+            .into_iter()
+            .filter_map(|s| Some((azlin_proto::hrana::table_of(&s)?, s)))
+            .collect()
+    });
+    match tables.iter().find(|(t, _)| t == table) {
+        Some((_, sql)) => sql.clone(),
+        None => {
+            log_err(&format!("schema_table: control.sql has no table {table}"));
+            "select 1".to_string()
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Request {
     pub method: String,
@@ -321,7 +341,7 @@ pub fn counting_masters(
         };
         held.iter()
             .filter(|h| h.gen > m.gen)
-            .filter_map(|h| listed(h))
+            .filter_map(listed)
             .filter(vouched)
             .map(|r| r.activated_at)
             .min()
