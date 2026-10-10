@@ -56,3 +56,16 @@ fn an_upload_id_names_one_key_and_another_key_finds_no_such_upload() {
     assert!(auth::upload_for_key("photos/a.mov", "photos/a.mov"));
     assert!(!auth::upload_for_key("docs/b.mov", "photos/a.mov"));
 }
+
+#[test]
+fn a_presigned_link_is_told_by_the_query_s3s_decodes_however_its_names_are_encoded() {
+    let q = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-%53ignature=ab12";
+    assert!(auth::is_presigned(Some(q)), "s3s decodes the name");
+    assert!(auth::is_presigned(Some("X%2DAmz%2DSignature=ab")));
+    assert!(auth::is_presigned(Some("Signature=ab&AWSAccessKeyId=x")), "SigV2 query auth");
+    assert!(
+        !auth::is_presigned(Some("list-type=2&prefix=X-Amz-Signature")),
+        "a value is not a name"
+    );
+    assert!(!auth::is_presigned(None));
+}

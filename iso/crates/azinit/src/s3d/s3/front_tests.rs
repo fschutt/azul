@@ -324,3 +324,24 @@ async fn a_signed_browser_form_upload_never_reaches_put_object() {
     assert_eq!(a.status, 403, "{a:?}");
     assert!(!seen.stored(), "{:?}", seen.all());
 }
+
+#[tokio::test]
+async fn a_presigned_link_with_an_encoded_signature_name_is_still_a_presigned_link() {
+    let date = now_amz();
+    let (svc, seen) = front(super::s3_config());
+    let link = presigned_get(&format!("/{BUCKET}/photo.jpg"), &date);
+    let a = send(&svc, plain("GET", &link)).await;
+    assert_eq!(a.status, 200, "{a:?}");
+    // the same link with its signature's name percent-encoded: s3s decodes it and verifies it
+    let encoded = link.replace("X-Amz-Signature=", "X-Amz-%53ignature=");
+    assert_ne!(encoded, link);
+    let a = send(&svc, plain("GET", &encoded)).await;
+    assert_eq!(a.status, 200, "s3s takes it as query auth: {a:?}");
+    let seen = seen.all();
+    let access: Vec<&String> = seen.iter().filter(|s| s.starts_with("access")).collect();
+    assert_eq!(access.len(), 2, "{seen:?}");
+    assert!(
+        access.iter().all(|s| s.ends_with("presigned=true")),
+        "the ban's link rule sees both: {seen:?}"
+    );
+}
