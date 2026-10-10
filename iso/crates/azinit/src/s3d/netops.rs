@@ -177,11 +177,51 @@ pub async fn set_vswitch(node: &Node, body: &[u8]) -> Result<serde_json::Value, 
 /// `enabled` is needed; without `admin_from` the node keeps its own, and an empty list opens the
 /// admin port to anyone (the token still guards it).
 pub fn firewall_change(v: &serde_json::Value) -> Result<FirewallChange, String> {
-    let _ = v;
+    let enabled = v
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or("enabled: true or false")?;
+    let admin_from = match v.get("admin_from") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Array(items)) => {
+            let mut list = Vec::new();
+            for item in items {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| format!("admin_from: {item} is no range"))?;
+                list.push(s.to_string());
+            }
+            Some(azlin_proto::netops::admin_from(&list)?)
+        }
+        Some(_) => return Err("admin_from: a list of IPv4 ranges".into()),
+    };
     Ok(FirewallChange {
-        enabled: false,
-        admin_from: None,
+        enabled,
+        admin_from,
     })
+}
+
+/// `POST /admin/firewall` (the admin token checked by the caller): node.toml's `[firewall]`
+/// changed as [`firewall_change`] reads the body. init applies the ruleset or removes it within
+/// seconds of writing node.toml, and `/admin/status` `net.firewall` says what it did.
+pub async fn set_firewall(node: &Node, body: &[u8]) -> Result<serde_json::Value, AdminError> {
+    let v: serde_json::Value =
+        serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
+    let change = firewall_change(&v).map_err(AdminError::BadRequest)?;
+    let req = ConfigRequest {
+        id: admin::request_id(),
+        firewall: Some(change.clone()),
+        ..Default::default()
+    };
+    admin::persist(&node.admin.persist, &req).await?;
+    let from = match &change.admin_from {
+        None => "its admin_from kept".to_string(),
+        Some(list) if list.is_empty() => "the admin port from anyone".to_string(),
+        Some(list) => format!("the admin port from {}", list.join(", ")),
+    };
+    let state = if change.enabled { "on" } else { "off" };
+    log::warn!(target: "azlin::firewall", "node.toml [firewall] {state}, {from} (the operator, through the admin port)");
+    Ok(serde_json::json!({ "firewall": change, "persisted": true }))
 }
 
 /// `/admin/status` `net`: init's status of the firewall and the vSwitch (`null` in process mode

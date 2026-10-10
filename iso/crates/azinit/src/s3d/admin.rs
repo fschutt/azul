@@ -84,6 +84,18 @@ impl ConfigRequest {
         if let Some(t) = &self.control_token {
             out = set_key(&out, "control_token", toml::Value::String(t.clone()))?;
         }
+        if let Some(fw) = &self.firewall {
+            // the section as node.toml has it, so the boot peers stay
+            let mut section = azlin_proto::node_toml::NodeToml::parse(&out)
+                .map_err(|e| e.to_string())?
+                .firewall;
+            section.enabled = fw.enabled;
+            if let Some(from) = &fw.admin_from {
+                section.admin_from = from.clone();
+            }
+            let value = toml::Value::try_from(&section).map_err(|e| e.to_string())?;
+            out = set_key(&out, "firewall", value)?;
+        }
         match &self.vswitch {
             Some(VswitchChange::Set(v)) => {
                 let value = toml::Value::try_from(v).map_err(|e| e.to_string())?;

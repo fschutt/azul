@@ -319,7 +319,20 @@ pub fn parse_cidr4(s: &str) -> Option<(std::net::Ipv4Addr, u8)> {
 /// `network/len` without repeats. Empty entries are skipped, so an empty list opens the admin
 /// port to anyone (its token still guards it).
 pub fn admin_from(list: &[String]) -> Result<Vec<String>, String> {
-    Ok(list.to_vec())
+    let mut out: Vec<String> = Vec::new();
+    for entry in list.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let (net, len) = parse_cidr4(entry)
+            .ok_or_else(|| format!("{entry:?} is no IPv4 range (a.b.c.d or a.b.c.d/len)"))?;
+        let range = format!("{net}/{len}");
+        if !out.contains(&range) {
+            out.push(range);
+        }
+    }
+    if out.len() > MAX_ADMIN_FROM {
+        let n = out.len();
+        return Err(format!("{n} ranges: at most {MAX_ADMIN_FROM}"));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

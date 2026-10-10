@@ -477,7 +477,7 @@ pub async fn vswitch_status(ops: &Ops, block: Option<&str>) -> anyhow::Result<Vs
 }
 
 /// The nodes of `block` (every node without one).
-async fn block_nodes(ops: &Ops, block: Option<&str>) -> anyhow::Result<Vec<Node>> {
+pub async fn block_nodes(ops: &Ops, block: Option<&str>) -> anyhow::Result<Vec<Node>> {
     let all = ops.ctl.nodes(None).await?;
     let Some(name) = block else {
         return Ok(all);
@@ -686,48 +686,75 @@ async fn post_vswitch(
 /// azctl's copy of node `name`'s node.toml (`<config dir>/nodes/<name>.toml`) with the same
 /// `[vswitch]` (no copy: nothing to do).
 fn copy_vswitch(name: &str, v: Option<&azlin_proto::node_toml::Vswitch>) -> anyhow::Result<()> {
+    let value = v
+        .map(toml::Value::try_from)
+        .transpose()
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    copy_key(name, "vswitch", value)
+}
+
+/// azctl's copy of node `name`'s node.toml (`<config dir>/nodes/<name>.toml`) with its
+/// top-level `key` set to `value`, or removed for none. Without a copy there is nothing to do:
+/// `firewall status` and the plans then say they do not know the node's settings.
+pub fn copy_key(name: &str, key: &str, value: Option<toml::Value>) -> anyhow::Result<()> {
     let p = super::config::config_dir()
         .join("nodes")
         .join(format!("{name}.toml"));
     let Ok(text) = std::fs::read_to_string(&p) else {
         return Ok(());
     };
-    let out = match v {
-        Some(v) => azlin_proto::node_toml::set_key(
-            &text,
-            "vswitch",
-            toml::Value::try_from(v).map_err(|e| anyhow::anyhow!(e.to_string()))?,
-        ),
-        None => azlin_proto::node_toml::remove_key(&text, "vswitch"),
+    let out = match value {
+        Some(v) => azlin_proto::node_toml::set_key(&text, key, v),
+        None => azlin_proto::node_toml::remove_key(&text, key),
     }
     .map_err(|e| anyhow::anyhow!(e))?;
     std::fs::write(&p, out)?;
     Ok(())
 }
 
-/// Until node `n` reports its VLAN up (60 s; a `failed` state that lasts 10 s ends it with the
-/// reason).
+/// Until node `n` reports its VLAN up.
 async fn wait_up(ops: &Ops, n: &Node) -> Result<(), String> {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    wait_net_state(ops, n, "vswitch", "up")
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("the VLAN did not come up: {e}"))
+}
+
+/// Until node `n`'s `/admin/status` says `net.<part>.state` is `want` (60 s at most; a `failed`
+/// state that lasts 10 s ends it with the node's reason). Answers `net.<part>` as the node said
+/// it last. A node without `net` (no init runs it, or a release before the network extras)
+/// ends it at once: nothing there applies node.toml's change.
+pub async fn wait_net_state(ops: &Ops, n: &Node, part: &str, want: &str) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    let mut failed_since: Option<std::time::Instant> = None;
+    let mut unanswered = String::new();
     loop {
-        let st = ops
-            .admin_get(n, "/admin/status")
-            .await
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
-        let row = vswitch_row(n, None, st.as_ref());
-        match row.state.as_deref() {
-            Some("up") => return Ok(()),
-            Some("failed") if std::time::Instant::now() + std::time::Duration::from_secs(50) > until => {
-                return Err(format!(
-                    "the VLAN did not come up: {}",
-                    row.error.unwrap_or_else(|| "no reason given".into())
-                ))
+        match ops.admin_get(n, "/admin/status").await {
+            Ok(text) => {
+                let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                if v["net"].is_null() {
+                    return Err("the node reports no network status: no init applies it".into());
+                }
+                let section = v["net"][part].clone();
+                match section["state"].as_str() {
+                    Some(s) if s == want => return Ok(section),
+                    Some("failed") => {
+                        let since = *failed_since.get_or_insert_with(std::time::Instant::now);
+                        if since.elapsed() >= std::time::Duration::from_secs(10) {
+                            let why = section["error"].as_str().unwrap_or("no reason given");
+                            return Err(format!("failed: {why}"));
+                        }
+                    }
+                    _ => failed_since = None,
+                }
             }
-            _ => {}
+            Err(e) => unanswered = e,
         }
-        if std::time::Instant::now() >= until {
-            return Err("the VLAN did not come up within 60 s".into());
+        if started.elapsed() >= std::time::Duration::from_secs(60) {
+            return Err(match unanswered.as_str() {
+                "" => format!("not {want} within 60 s"),
+                e => format!("not {want} within 60 s; the admin port did not answer: {e}"),
+            });
         }
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     }
