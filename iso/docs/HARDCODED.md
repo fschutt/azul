@@ -201,8 +201,6 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 - **Releases bucket quota**: 100 GB from `dev up`, 50 GB from `release publish`.
 - **Retention interval** is read once at start (repair.rs:200-206) although control.sql says
   `node_config` is read on each poll.
-- **`azctl creds`** picks the dev stack whenever a dev.json exists and no `--env` is given, unlike
-  every other command (mod.rs:1511).
 - **Docs vs code**: secrets.rs's doc says "repo first, then `AZLIN_SECRET_...`" but the variable
   wins; `build.cache_endpoint` beats `AZLIN_CACHE_ENDPOINT` while `AZLIN_BUILD_CACHE` beats
   `build.cache_dir`.

@@ -24,6 +24,9 @@ renaming or removing one, or changing its type, bumps the contract.
 - **Findings are not errors.** A command that ran and found problems (`verify`, `selftest`,
   `overflow drill`, `speed` with a failed target) prints its normal document and exits 1. Only a
   document with a top-level `error` means the command itself failed.
+- **Secrets from stdin.** `secrets set <path> -`, `block remote-set --secret-key -`, `overflow up
+  --secret-key -` and `node add --token -` read the secret from stdin for a person; under `--json`
+  a `-` is a `usage` error (see the next rule).
 - **No prompts.** Under `--json` azctl never reads stdin: a command that would ask
   ("costs money", "wipes its disks", the LIVE guard) fails with kind `needs_confirmation` unless
   `--yes` is given. `--dry-run` never asks.
@@ -194,6 +197,10 @@ them:
 
 An event line carries the fields of `events[]`, except that the event's own time is `event_at` (the
 envelope's `at` is when the line was printed).
+
+A read that fails does not end the follow (nor `watch --interval`, nor `verify --loop`): a
+`{"type":"gap","message":"...","retry_in_secs":4}` line says so, and the next read waits 2 s
+doubling up to a minute; 30 failures in a row end the stream with an error document.
 
 ### `report` (the daily report)
 
