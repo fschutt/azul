@@ -23,13 +23,55 @@
 //!
 //! Pure and std-only: the fuzz target `iso/fuzz/fuzz_targets/init_scrub.rs` includes this file.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+/// A key whose name contains one of these holds a secret.
+const SECRET_KEYS: [&str; 13] = [
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "seed",
+    "signature",
+    "credential",
+    "authorization",
+    "cookie",
+    "api_key",
+    "apikey",
+    "session",
+    "private_key",
+];
+/// A key named one of these holds a customer's object key.
+const OBJECT_KEYS: [&str; 3] = ["key", "object_key", "prefix"];
 
 /// Whether `ip` is an address that names no customer: loopback, private, link-local, unspecified,
-/// multicast, broadcast, or a documentation range.
+/// multicast, broadcast, 0/8, or a documentation range.
 pub fn special(ip: IpAddr) -> bool {
-    let _ = ip;
-    false
+    match ip {
+        IpAddr::V4(a) => {
+            let [o0, o1, o2, _] = a.octets();
+            a.is_unspecified()
+                || a.is_loopback()
+                || a.is_private()
+                || a.is_link_local()
+                || a.is_multicast()
+                || a.is_broadcast()
+                || o0 == 0
+                || (o0, o1, o2) == (192, 0, 2)
+                || (o0, o1, o2) == (198, 51, 100)
+                || (o0, o1, o2) == (203, 0, 113)
+        }
+        IpAddr::V6(a) => {
+            let [s0, s1, ..] = a.segments();
+            a.is_unspecified()
+                || a.is_loopback()
+                || a.is_multicast()
+                || (s0 & 0xffc0) == 0xfe80
+                || (s0 & 0xfe00) == 0xfc00
+                || (s0, s1) == (0x2001, 0x0db8)
+                || a.to_ipv4_mapped().is_some_and(|v4| special(IpAddr::V4(v4)))
+        }
+    }
 }
 
 /// `line` with secrets, object keys, e-mail addresses and customer IP addresses replaced.
@@ -38,8 +80,425 @@ pub fn scrub(
     keep_ip: &dyn Fn(IpAddr) -> bool,
     tag: &dyn Fn(&[u8]) -> String,
 ) -> String {
-    let _ = (keep_ip, tag);
-    line.to_string()
+    let s = key_values(line);
+    let s = credentials(&s);
+    let s = jwts(&s);
+    let s = base64_prefixed(&s);
+    let s = long_runs(&s);
+    let s = object_keys(&s);
+    let s = emails(&s);
+    ips(&s, keep_ip, tag)
+}
+
+fn at(b: &[u8], i: usize) -> u8 {
+    b.get(i).copied().unwrap_or(0)
+}
+
+fn is_ident(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'-'
+}
+
+fn is_word(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+fn is_value_end(c: u8) -> bool {
+    c.is_ascii_whitespace()
+        || matches!(
+            c,
+            b'"' | b'\'' | b'&' | b',' | b';' | b')' | b'}' | b']' | b'<' | b'>'
+        )
+}
+
+/// base64 and base64url, without the padding.
+fn is_b64(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'_' | b'-')
+}
+
+fn is_b64url(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'-'
+}
+
+/// `s` with the byte ranges of `edits` (in order, not overlapping; a later overlapping one is
+/// dropped) replaced. Every range starts and ends at an ASCII byte or an end of `s`, so the slices
+/// are on character boundaries; `get` keeps it that way if one were not.
+fn apply(s: &str, edits: &[(usize, usize, String)]) -> String {
+    if edits.is_empty() {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut done = 0;
+    for (a, b, text) in edits {
+        if *a < done || *b < *a {
+            continue;
+        }
+        out.push_str(s.get(done..*a).unwrap_or(""));
+        out.push_str(text);
+        done = *b;
+    }
+    out.push_str(s.get(done..).unwrap_or(""));
+    out
+}
+
+/// Spaces at `j` skipped.
+fn skip_spaces(b: &[u8], mut j: usize) -> usize {
+    while at(b, j) == b' ' {
+        j += 1;
+    }
+    j
+}
+
+/// The end of the value starting at `j`.
+fn value_end(b: &[u8], mut j: usize) -> usize {
+    while j < b.len() && !is_value_end(at(b, j)) {
+        j += 1;
+    }
+    j
+}
+
+/// `secret_name=value`, `secret_name: value`, `"secret_name":"value"`; `key=...` and friends.
+fn key_values(s: &str) -> String {
+    let b = s.as_bytes();
+    let n = b.len();
+    let mut edits = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if !is_ident(at(b, i)) || (i > 0 && is_ident(at(b, i - 1))) {
+            i += 1;
+            continue;
+        }
+        let mut end = i;
+        while end < n && is_ident(at(b, end)) {
+            end += 1;
+        }
+        let key = s.get(i..end).unwrap_or("").to_ascii_lowercase();
+        let rep = if SECRET_KEYS.iter().any(|k| key.contains(k)) {
+            "<redacted>"
+        } else if OBJECT_KEYS.contains(&key.as_str()) {
+            "<key>"
+        } else {
+            i = end;
+            continue;
+        };
+        let mut j = end;
+        if matches!(at(b, j), b'"' | b'\'') {
+            j += 1;
+        }
+        j = skip_spaces(b, j);
+        if !matches!(at(b, j), b'=' | b':') {
+            i = end;
+            continue;
+        }
+        j = skip_spaces(b, j + 1);
+        if matches!(at(b, j), b'"' | b'\'') {
+            j += 1;
+        }
+        let v0 = j;
+        let mut v1 = value_end(b, v0);
+        if v1 == v0 {
+            i = end;
+            continue;
+        }
+        let value = s.get(v0..v1).unwrap_or("");
+        if value.eq_ignore_ascii_case("bearer") || value.eq_ignore_ascii_case("basic") {
+            v1 = value_end(b, skip_spaces(b, v1));
+        }
+        edits.push((v0, v1, rep.to_string()));
+        i = v1;
+    }
+    apply(s, &edits)
+}
+
+/// `Bearer <x>`, `Basic <x>` anywhere.
+fn credentials(s: &str) -> String {
+    let b = s.as_bytes();
+    let lower = s.to_ascii_lowercase();
+    let mut edits = Vec::new();
+    for word in ["bearer ", "basic "] {
+        let mut from = 0;
+        while let Some(p) = lower.get(from..).and_then(|t| t.find(word)) {
+            let p = from + p;
+            from = p + word.len();
+            if p > 0 && is_ident(at(b, p - 1)) {
+                continue;
+            }
+            let v0 = skip_spaces(b, from);
+            let v1 = value_end(b, v0);
+            if v1 > v0 {
+                edits.push((v0, v1, "<redacted>".to_string()));
+                from = v1;
+            }
+        }
+    }
+    edits.sort();
+    apply(s, &edits)
+}
+
+/// `eyJ<10+>.<2+>[.<sig>]`.
+fn jwts(s: &str) -> String {
+    let b = s.as_bytes();
+    let n = b.len();
+    let segment = |mut j: usize| {
+        let from = j;
+        while j < n && is_b64url(at(b, j)) {
+            j += 1;
+        }
+        (j, j - from)
+    };
+    let mut edits = Vec::new();
+    let mut from = 0;
+    while let Some(p) = s.get(from..).and_then(|t| t.find("eyJ")) {
+        let p = from + p;
+        from = p + 3;
+        if p > 0 && is_b64url(at(b, p - 1)) {
+            continue;
+        }
+        let (e1, l1) = segment(p);
+        if l1 < 10 || at(b, e1) != b'.' {
+            continue;
+        }
+        let (e2, l2) = segment(e1 + 1);
+        if l2 < 2 {
+            continue;
+        }
+        let end = if at(b, e2) == b'.' {
+            segment(e2 + 1).0
+        } else {
+            e2
+        };
+        edits.push((p, end, "<jwt>".to_string()));
+        from = end;
+    }
+    apply(s, &edits)
+}
+
+/// `base64:<x>`.
+fn base64_prefixed(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut edits = Vec::new();
+    let mut from = 0;
+    while let Some(p) = s.get(from..).and_then(|t| t.find("base64:")) {
+        let v0 = from + p + "base64:".len();
+        let mut j = v0;
+        while is_b64(at(b, j)) || at(b, j) == b'=' {
+            j += 1;
+        }
+        if j > v0 {
+            edits.push((v0, j, "<redacted>".to_string()));
+        }
+        from = j;
+    }
+    apply(s, &edits)
+}
+
+/// 40+ hex digits keep 8; 20+ base64 characters of both cases and a digit or `+/_-` go.
+fn long_runs(s: &str) -> String {
+    let b = s.as_bytes();
+    let n = b.len();
+    let mut edits = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if !at(b, i).is_ascii_hexdigit() || (i > 0 && at(b, i - 1).is_ascii_alphanumeric()) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < n && at(b, j).is_ascii_hexdigit() {
+            j += 1;
+        }
+        if j - i >= 40 && !at(b, j).is_ascii_alphanumeric() {
+            edits.push((i + 8, j, "...".to_string()));
+        }
+        i = j;
+    }
+    let s = apply(s, &edits);
+    let b = s.as_bytes();
+    let n = b.len();
+    let mut edits = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if !is_b64(at(b, i)) {
+            i += 1;
+            continue;
+        }
+        let (mut upper, mut lower, mut other) = (0usize, 0usize, 0usize);
+        let mut j = i;
+        while j < n && is_b64(at(b, j)) {
+            let c = at(b, j);
+            if c.is_ascii_uppercase() {
+                upper += 1;
+            } else if c.is_ascii_lowercase() {
+                lower += 1;
+            } else {
+                other += 1;
+            }
+            j += 1;
+        }
+        let len = j - i;
+        if len >= 20
+            && upper >= 2
+            && lower >= 2
+            && other >= 1
+            && upper * 8 >= len
+            && lower * 8 >= len
+        {
+            // the padding goes with it
+            let mut end = j;
+            while at(b, end) == b'=' {
+                end += 1;
+            }
+            edits.push((i, end, "<b64>".to_string()));
+        }
+        i = j;
+    }
+    apply(&s, &edits)
+}
+
+fn is_key_end(c: u8) -> bool {
+    c.is_ascii_whitespace()
+        || matches!(
+            c,
+            b':' | b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}' | b'?' | b'#' | b'<' | b'>'
+        )
+}
+
+/// `d-<bucket>/<key>`: the key goes.
+fn object_keys(s: &str) -> String {
+    let b = s.as_bytes();
+    let n = b.len();
+    let mut edits = Vec::new();
+    let mut i = 0;
+    while i + 1 < n {
+        if at(b, i) != b'd' || at(b, i + 1) != b'-' || (i > 0 && is_ident(at(b, i - 1))) {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 2;
+        while j < n
+            && (at(b, j).is_ascii_lowercase() || at(b, j).is_ascii_digit() || at(b, j) == b'-')
+        {
+            j += 1;
+        }
+        if j == i + 2 || at(b, j) != b'/' {
+            i = j;
+            continue;
+        }
+        let k0 = j + 1;
+        let mut k = k0;
+        while k < n && !is_key_end(at(b, k)) {
+            k += 1;
+        }
+        if k > k0 {
+            edits.push((k0, k, "<key>".to_string()));
+        }
+        i = k;
+    }
+    apply(s, &edits)
+}
+
+/// `local@domain.tld`.
+fn emails(s: &str) -> String {
+    let b = s.as_bytes();
+    let n = b.len();
+    let local = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'%' | b'+' | b'-');
+    let domain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-');
+    let mut edits = Vec::new();
+    let mut done = 0;
+    for (p, _) in s.match_indices('@') {
+        if p < done {
+            continue;
+        }
+        let mut a = p;
+        while a > done && local(at(b, a - 1)) {
+            a -= 1;
+        }
+        let mut e = p + 1;
+        while e < n && domain(at(b, e)) {
+            e += 1;
+        }
+        while e > p + 1 && at(b, e - 1) == b'.' {
+            e -= 1;
+        }
+        let tld_ok = s
+            .get(p + 1..e)
+            .and_then(|d| d.rsplit_once('.'))
+            .is_some_and(|(host, tld)| {
+                !host.is_empty() && tld.len() >= 2 && tld.bytes().all(|c| c.is_ascii_alphabetic())
+            });
+        if a < p && tld_ok {
+            edits.push((a, e, "<email>".to_string()));
+            done = e;
+        }
+    }
+    apply(s, &edits)
+}
+
+fn ip_char(c: u8) -> bool {
+    c.is_ascii_hexdigit() || c == b':' || c == b'.'
+}
+
+/// The address at the start of `run` and its length in bytes (an IPv4 address's `:port` stays).
+fn parse_ip(run: &str) -> Option<(IpAddr, usize)> {
+    let t = if run.ends_with("::") {
+        run
+    } else {
+        run.strip_suffix('.')
+            .or_else(|| run.strip_suffix(':'))
+            .unwrap_or(run)
+    };
+    if t.contains('.') {
+        let host = match t.rsplit_once(':') {
+            Some((h, port))
+                if !h.contains(':')
+                    && !port.is_empty()
+                    && port.bytes().all(|c| c.is_ascii_digit()) =>
+            {
+                h
+            }
+            _ => t,
+        };
+        if let Ok(a) = host.parse::<Ipv4Addr>() {
+            return Some((IpAddr::V4(a), host.len()));
+        }
+        // ::ffff:1.2.3.4
+        return t.parse::<Ipv6Addr>().ok().map(|a| (IpAddr::V6(a), t.len()));
+    }
+    if t.matches(':').count() >= 2 {
+        return t.parse::<Ipv6Addr>().ok().map(|a| (IpAddr::V6(a), t.len()));
+    }
+    None
+}
+
+/// IP addresses that are not part of a longer word.
+fn ips(s: &str, keep: &dyn Fn(IpAddr) -> bool, tag: &dyn Fn(&[u8]) -> String) -> String {
+    let b = s.as_bytes();
+    let n = b.len();
+    let mut edits = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if !ip_char(at(b, i)) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < n && ip_char(at(b, j)) {
+            j += 1;
+        }
+        let bounded = (i == 0 || !is_word(at(b, i - 1))) && !is_word(at(b, j));
+        if bounded {
+            if let Some((ip, len)) = parse_ip(s.get(i..j).unwrap_or("")) {
+                if !special(ip) && !keep(ip) {
+                    let bytes = match ip {
+                        IpAddr::V4(a) => a.octets().to_vec(),
+                        IpAddr::V6(a) => a.octets().to_vec(),
+                    };
+                    edits.push((i, i + len, format!("ip:{}", tag(&bytes))));
+                }
+            }
+        }
+        i = j;
+    }
+    apply(s, &edits)
 }
 
 #[cfg(test)]
