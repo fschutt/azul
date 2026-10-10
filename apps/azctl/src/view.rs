@@ -21,9 +21,9 @@ use crate::{
     },
     pages::{Page, CUSTOMER_TABS, LOG_LEVELS, LOG_SINCE},
     ui::{
-        self, badge, big, button, card, card_row, card_with, data_table, facts, field, form_row,
-        hrow, icon_button, or_dash, para, primary, quiet, segmented, table, text, toggle, unable,
-        vcol, Row, Tone,
+        self, badge, big, button, card, card_row, card_with, data_table, div, facts, field,
+        form_row, hrow, icon_button, or_dash, para, primary, quiet, segmented, table, text, toggle,
+        unable, vcol, Row, Tone,
     },
     Act, AzCtl, Seg,
 };
