@@ -61,14 +61,33 @@ impl EspRw {
         }
     }
 
+    fn state(&self) -> std::sync::MutexGuard<'_, (u32, bool)> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The ESP read-write until the hold is dropped (remounted read-write by the first holder).
     pub fn hold(&self) -> std::io::Result<EspHold<'_>> {
-        (self.remount)(true)?;
+        let mut st = self.state();
+        let (holders, rw) = *st;
+        if holders == 0 && !rw {
+            (self.remount)(true)?;
+            st.1 = true;
+        }
+        st.0 = holders.saturating_add(1);
         Ok(EspHold { owner: self })
     }
 
     fn release(&self) {
-        if let Err(e) = (self.remount)(false) {
-            initwarn!("the ESP stays read-write: {e}");
+        let mut st = self.state();
+        st.0 = st.0.saturating_sub(1);
+        if st.0 > 0 || !st.1 {
+            return;
+        }
+        // the last holder: what was written goes to the disk, then read-only (FAT has no journal)
+        sys::sync();
+        match (self.remount)(false) {
+            Ok(()) => st.1 = false,
+            Err(e) => initwarn!("the ESP stays read-write (tried again at the next release): {e}"),
         }
     }
 }
@@ -79,8 +98,11 @@ impl Drop for EspHold<'_> {
     }
 }
 
-/// The mounted ESP read-write (`true`) or read-only again (`false`).
-pub(crate) fn remount(rw: bool) -> std::io::Result<()> {
+/// The ESP of this node (`/boot/esp`): hold it to write it.
+pub static ESP: EspRw = EspRw::new(remount);
+
+/// The mounted ESP read-write (`true`) or read-only again (`false`); only through [`ESP`].
+fn remount(rw: bool) -> std::io::Result<()> {
     let flags = libc::MS_REMOUNT | libc::MS_NOATIME | if rw { 0 } else { libc::MS_RDONLY };
     sys::mount("", ESP_MOUNT, "", flags, "")
 }
@@ -146,7 +168,7 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
     let cur = current_slot();
     let next = other_slot(&cur);
     if let Some(esp) = esp() {
-        remount(true).map_err(|e| format!("remount rw: {e}"))?;
+        let hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
         let slot_dir = esp.join(format!("slot-{next}"));
         let r = std::fs::create_dir_all(&slot_dir)
             .and_then(|_| safe_fs::write_atomic(&slot_dir.join("kernel"), &bytes))
@@ -156,8 +178,7 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
                     format!("{next}\n{version}\n").as_bytes(),
                 )
             });
-        sys::sync();
-        let _ = remount(false);
+        drop(hold);
         r.map_err(|e| format!("slot {next}: {e}"))?;
         initlog!("upgrade: {version} written to slot {next}, promotion pending");
     } else {
@@ -246,16 +267,11 @@ pub fn after_boot() {
             "upgrade: booted slot {cur} while slot {slot} ({version}) was pending: the new release did not come up; staying on {cur}"
         );
         super::status::set_upgrade(Some(format!("rollback:{version}")));
-        let removed = remount(true).and_then(|()| {
-            let r = std::fs::remove_file(esp.join("pending"));
-            sys::sync();
-            r
-        });
+        let removed = ESP
+            .hold()
+            .and_then(|_hold| std::fs::remove_file(esp.join("pending")));
         if let Err(e) = removed {
             initwarn!("upgrade: clearing the pending promotion: {e}");
-        }
-        if let Err(e) = remount(false) {
-            initwarn!("upgrade: the ESP stays read-write: {e}");
         }
         return;
     }
@@ -266,25 +282,40 @@ pub fn after_boot() {
     initlog!("upgrade: slot {cur} ({version}) is pending promotion after {soak} s of health");
     let spawned = std::thread::Builder::new()
         .name("promote".into())
-        .spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(10));
-            if super::health::healthy_for().is_none_or(|h| h < Duration::from_secs(soak)) {
-                continue;
-            }
-            // the new release's first-boot lines reach Turso before the slot counts as good
-            let upto = super::ring::counters().0;
-            if !super::ring::wait_shipped(upto, Duration::from_secs(30 * 60)) {
-                initwarn!(
-                    "upgrade: logship did not confirm this boot's lines within 30 minutes; promoting slot {cur} anyway"
-                );
-            }
-            match promote(&esp, &cur) {
-                Ok(()) => {
-                    initlog!("upgrade: slot {cur} ({version}) promoted to the default");
-                    super::status::set_upgrade(Some(format!("promoted:{version}")));
-                    return;
+        .spawn(move || {
+            let mut retry = Duration::from_secs(10);
+            let mut logs_checked = false;
+            loop {
+                std::thread::sleep(retry);
+                if super::health::healthy_for().is_none_or(|h| h < Duration::from_secs(soak)) {
+                    continue;
                 }
-                Err(e) => initwarn!("upgrade: promoting slot {cur}: {e}"),
+                // the new release's first-boot lines reach Turso before the slot counts as good
+                if !logs_checked {
+                    logs_checked = true;
+                    let upto = super::ring::counters().0;
+                    if !super::ring::wait_shipped(upto, Duration::from_secs(30 * 60)) {
+                        initwarn!(
+                            "upgrade: logship did not confirm this boot's lines within 30 minutes; promoting slot {cur} anyway"
+                        );
+                    }
+                }
+                match promote(&esp, &cur) {
+                    Ok(()) => {
+                        initlog!("upgrade: slot {cur} ({version}) promoted to the default");
+                        super::status::set_upgrade(Some(format!("promoted:{version}")));
+                        return;
+                    }
+                    Err(e) => {
+                        // tried again: 1 min, 2 min, ... at most every hour
+                        retry = (retry.max(Duration::from_secs(30)) * 2)
+                            .min(Duration::from_secs(3600));
+                        initwarn!(
+                            "upgrade: promoting slot {cur}: {e}; again in {} s",
+                            retry.as_secs()
+                        );
+                    }
+                }
             }
         });
     if let Err(e) = spawned {
@@ -308,11 +339,10 @@ fn promote(esp: &Path, slot: &str) -> Result<(), String> {
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
-    remount(true).map_err(|e| format!("remount rw: {e}"))?;
+    let hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
     let r = safe_fs::write_atomic(&conf, new.as_bytes())
         .and_then(|_| std::fs::remove_file(esp.join("pending")));
-    sys::sync();
-    let _ = remount(false);
+    drop(hold);
     r.map_err(|e| e.to_string())
 }
 

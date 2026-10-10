@@ -101,11 +101,14 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
         crate::s3d::admin::answer_requests(dir, &[], Some(why));
         return;
     }
-    if let Err(e) = super::upgrade::remount(true) {
-        let why = format!("the ESP could not be remounted read-write: {e}");
-        crate::s3d::admin::answer_requests(dir, &[], Some(&why));
-        return;
-    }
+    let hold = match super::upgrade::ESP.hold() {
+        Ok(h) => h,
+        Err(e) => {
+            let why = format!("the ESP could not be remounted read-write: {e}");
+            crate::s3d::admin::answer_requests(dir, &[], Some(&why));
+            return;
+        }
+    };
     let mut targets = vec![std::path::Path::new(ESP_MOUNT).join("azlin/node.toml")];
     let main = disks::mounted_source(ESP_MOUNT);
     let mut side = Vec::new();
@@ -140,9 +143,11 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
     }
     super::sys::sync();
     for at in side {
-        let _ = super::sys::umount(&at);
+        if let Err(e) = super::sys::umount(&at) {
+            crate::initwarn!("umount {at}: {e}");
+        }
     }
-    let _ = super::upgrade::remount(false);
+    drop(hold);
     crate::initlog!(
         "node.toml: {n} change(s) from s3d, {} file(s)",
         targets.len()
