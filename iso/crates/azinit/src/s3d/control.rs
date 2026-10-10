@@ -946,6 +946,18 @@ mod tests {
     }
 
     #[test]
+    fn a_node_whose_row_is_gone_says_it_left_the_block_and_serves_nothing() {
+        let f = fx();
+        let c = control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS);
+        assert!(!c.removed());
+        // `node replace` deleted this node's row: every poll finds no row for it
+        c.note_registration(false);
+        assert!(c.removed(), "drained and replaced: out of the block");
+        c.note_registration(true);
+        assert!(!c.removed(), "registered again");
+    }
+
+    #[test]
     fn a_bucket_moving_here_takes_the_mover_s_writes_while_the_source_is_frozen() {
         let f = fx();
         let m0 = master(0, 1);
