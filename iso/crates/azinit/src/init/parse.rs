@@ -323,6 +323,21 @@ pub fn power_key_pressed(ev: &[u8]) -> bool {
     typ == 1 && code == 116 && value == 1
 }
 
+/// A node.toml `[[net]] addr` entry: `203.0.113.10/32`, `2a01:4f8::2/64`, or an address alone.
+pub fn static_addr(entry: &str) -> Result<(std::net::IpAddr, u8), String> {
+    let (ip, prefix) = match entry.split_once('/') {
+        Some((ip, p)) => (ip, p.parse::<u8>().unwrap_or(32)),
+        None => (entry, 32),
+    };
+    let ip: std::net::IpAddr = ip.parse().map_err(|_| format!("{entry:?}"))?;
+    let prefix = if ip.is_ipv6() && prefix == 32 {
+        64
+    } else {
+        prefix
+    };
+    Ok((ip, prefix))
+}
+
 /// The body of an HTTP/1.x answer whose status is 200.
 pub fn http_ok_body(resp: &[u8]) -> Option<&[u8]> {
     let end = resp.windows(4).position(|w| w == b"\r\n\r\n")?;
@@ -691,6 +706,32 @@ mod tests {
             ]
         );
         assert!(data_mounts("").is_empty());
+    }
+
+    #[test]
+    fn a_static_address_keeps_its_prefix_and_a_bad_one_is_an_error() {
+        use std::net::IpAddr;
+        let v4: IpAddr = "203.0.113.10".parse().unwrap();
+        let v6: IpAddr = "2a01:4f8::2".parse().unwrap();
+        assert_eq!(static_addr("203.0.113.10/32"), Ok((v4, 32)));
+        assert_eq!(static_addr("203.0.113.10/26"), Ok((v4, 26)));
+        assert_eq!(static_addr("203.0.113.10"), Ok((v4, 32)));
+        assert_eq!(static_addr("2a01:4f8::2/64"), Ok((v6, 64)));
+        assert_eq!(
+            static_addr("2a01:4f8::2"),
+            Ok((v6, 64)),
+            "no prefix written: /64"
+        );
+        assert_eq!(
+            static_addr("2a01:4f8::2/32"),
+            Ok((v6, 32)),
+            "a /32 written is a /32"
+        );
+        assert!(static_addr("203.0.113.10/abc").is_err());
+        assert!(static_addr("203.0.113.10/33").is_err());
+        assert!(static_addr("2a01:4f8::2/129").is_err());
+        assert!(static_addr("nonsense").is_err());
+        assert!(static_addr("").is_err());
     }
 
     #[test]
