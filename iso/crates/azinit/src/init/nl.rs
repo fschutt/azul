@@ -268,7 +268,12 @@ impl Socket {
             ));
         }
         // Port id 0 is the kernel.
-        rustix::net::sendto(&self.fd, bytes, SendFlags::empty(), &SocketAddrNetlink::new(0, 0))?;
+        rustix::net::sendto(
+            &self.fd,
+            bytes,
+            SendFlags::empty(),
+            &SocketAddrNetlink::new(0, 0),
+        )?;
         let mut pending = acks.to_vec();
         let until = Instant::now() + DEADLINE;
         let mut buf = vec![0u8; 64 * 1024];
@@ -284,7 +289,9 @@ impl Socket {
                 Err(e) => {
                     let e = io::Error::from(e);
                     match e.kind() {
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted => continue,
+                        io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted => continue,
                         _ => return Err(e),
                     }
                 }

@@ -144,11 +144,7 @@ impl Ifreq {
             name: [0; IFNAMSIZ],
             ifru: [0; 24],
         };
-        for (dst, b) in req
-            .name
-            .iter_mut()
-            .zip(name.bytes().take(IFNAMSIZ - 1))
-        {
+        for (dst, b) in req.name.iter_mut().zip(name.bytes().take(IFNAMSIZ - 1)) {
             *dst = b;
         }
         req
@@ -711,6 +707,8 @@ mod tests {
         assert_eq!(offset_of!(Rtentry, mtu), 96);
         assert_eq!(offset_of!(Rtentry, window), 104);
         assert_eq!(offset_of!(Rtentry, irtt), 112);
+        // libc has `rtentry` only for musl among the Linux targets.
+        #[cfg(target_env = "musl")]
         assert_eq!(size_of::<Rtentry>(), size_of::<libc::rtentry>());
     }
 

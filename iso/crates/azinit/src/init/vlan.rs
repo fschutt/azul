@@ -119,8 +119,7 @@ impl Links for Kernel {
     }
     fn send(&mut self, msg: &[u8], seq: u32) -> Result<(), String> {
         // NETLINK_ROUTE is netlink's protocol 0, which rustix spells `None`.
-        let sock = super::nl::Socket::open(None)
-            .map_err(|e| format!("rtnetlink: {e}"))?;
+        let sock = super::nl::Socket::open(None).map_err(|e| format!("rtnetlink: {e}"))?;
         match sock.transact(msg, &[seq]) {
             Ok(super::nl::Reply::Acked) => Ok(()),
             Ok(super::nl::Reply::Refused { errno, .. }) => Err(format!(
