@@ -676,3 +676,23 @@ fn under_json_a_provider_sync_runs_only_as_a_plan_or_with_yes() {
         "a person answers at the terminal"
     );
 }
+
+// ---- M2: a secret can come from stdin instead of the command line --------------------------------------
+
+#[test]
+fn a_dash_reads_the_secret_from_stdin_and_a_value_on_the_command_line_is_flagged() {
+    use super::config::secret_value;
+    let mut stdin = std::io::Cursor::new(b"s3cr#et value\n".to_vec());
+    assert_eq!(
+        secret_value("-", &mut stdin).unwrap(),
+        ("s3cr#et value".to_string(), false)
+    );
+    let mut none = std::io::Cursor::new(Vec::new());
+    assert_eq!(
+        secret_value("abc", &mut none).unwrap(),
+        ("abc".to_string(), true),
+        "on the command line: shell history and ps"
+    );
+    let mut empty = std::io::Cursor::new(b"\n".to_vec());
+    assert!(secret_value("-", &mut empty).is_err(), "an empty secret");
+}
