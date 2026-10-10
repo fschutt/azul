@@ -74,6 +74,7 @@ pub mod ids;
 pub mod local;
 pub mod look;
 pub mod model;
+pub mod netops;
 pub mod pages;
 pub mod runner;
 pub mod ui;
