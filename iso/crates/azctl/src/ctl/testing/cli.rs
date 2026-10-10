@@ -1420,6 +1420,18 @@ async fn keys_and_tokens(s: &mut Suite, dev: &DevView) {
     )
     .await;
     let before = azctl_json(&["secrets", "status"]).1["token_master"]["generation"].as_i64();
+    // a long-lived key a Turso writer planted with a made-up signature (AZLINSEC17 F35): the nodes
+    // refuse it, and the rotation must not sign it for them
+    let ctl = dev::dev_ctl(&dev.dev);
+    let planted = format!("AZKFORGED{}", azlin_proto::random_id("").to_ascii_uppercase());
+    let plant = "insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?, ?, 'c2VhbGVk', 'rw', ?, ?, 'forged')";
+    let t = azinit::util::now();
+    let row = azlin_proto::args![planted.clone(), dev.dev.test_bucket.clone(), t, t + 86_400];
+    let planted_ok = ctl
+        .client
+        .execute(plant, row)
+        .await
+        .map_err(|e| e.to_string());
     check_json(
         s,
         "--json secrets rotate token-master --yes takes effect at once",
@@ -1434,6 +1446,21 @@ async fn keys_and_tokens(s: &mut Suite, dev: &DevView) {
             Ok(format!("generation {}", to.unwrap_or(0)))
         },
     )
+    .await;
+    let sql = "select sig from access_keys where id = ?";
+    let this = azlin_proto::args![planted.clone()];
+    let after = ctl.client.query(sql, this.clone()).await;
+    let gone = "delete from access_keys where id = ?";
+    let _ = ctl.client.execute(gone, this).await;
+    s.run("the rotation leaves a planted long-lived key unsigned for the nodes", || async {
+        planted_ok?;
+        let rows = after.map_err(|e| e.to_string())?;
+        let sig = rows.first().map(|r| r.str("sig")).unwrap_or_default();
+        match sig.as_str() {
+            "forged" => Ok(format!("{planted}: still the made-up signature")),
+            other => Err(format!("{planted} was signed by the rotation: {other}")),
+        }
+    })
     .await;
     check_json(
         s,
