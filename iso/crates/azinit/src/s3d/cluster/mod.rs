@@ -50,7 +50,8 @@ pub enum ClusterError {
     Decode(String),
 }
 
-/// What the node does with an RPC: `(path, headers, body) -> (status, body)`.
+/// What the node does with an RPC: `(path, headers, body) -> (status, body)`. `peer` is what the
+/// connection proved about the caller, so the node can refuse a request that speaks for another.
 pub trait RpcHandler: Send + Sync + 'static {
     fn handle(
         &self,
@@ -128,33 +129,44 @@ pub async fn serve(
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let service = hyper::service::service_fn(move |req: Request<Incoming>| {
-                let handler = handler.clone();
-                async move {
-                    let method = req.method().to_string();
-                    let path = req.uri().path().to_string();
-                    let headers = req.headers().clone();
-                    let body = match collect_capped(req.into_body(), RPC_BODY_MAX).await {
-                        Ok(b) => b,
-                        Err(e) => {
-                            return Ok::<_, std::convert::Infallible>(reply(
-                                StatusCode::PAYLOAD_TOO_LARGE,
-                                Bytes::from(e),
-                            ))
-                        }
-                    };
-                    let (status, body) = handler.handle(Peer::Plain, method, path, headers, body).await;
-                    Ok(reply(status, body))
-                }
-            });
+            // `who` is what the connection proved about the client: the handler checks every node
+            // a request names against it
+            let service = move |who: Peer| {
+                hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let handler = handler.clone();
+                    async move {
+                        let method = req.method().to_string();
+                        let path = req.uri().path().to_string();
+                        let headers = req.headers().clone();
+                        let body = match collect_capped(req.into_body(), RPC_BODY_MAX).await {
+                            Ok(b) => b,
+                            Err(e) => {
+                                return Ok::<_, std::convert::Infallible>(reply(
+                                    StatusCode::PAYLOAD_TOO_LARGE,
+                                    Bytes::from(e),
+                                ))
+                            }
+                        };
+                        let (status, body) = handler.handle(who, method, path, headers, body).await;
+                        Ok(reply(status, body))
+                    }
+                })
+            };
             let builder = super::serve_builder(Duration::from_secs(HEADER_READ_SECS));
             let handshake = Duration::from_secs(TLS_HANDSHAKE_SECS);
             let result = match acceptor {
                 Some(acc) => {
                     match tokio::time::timeout(handshake, acc.accept(stream)).await {
                         Ok(Ok(tls_stream)) => {
+                            let session = tls_stream.get_ref().1;
+                            let cert = session.peer_certificates().and_then(|c| c.first());
+                            let Some(key) = cert.and_then(|c| tls::ed25519_pubkey_of(c)) else {
+                                // the verifier takes only an Ed25519 certificate of the block
+                                log::warn!(target: "azlin::cluster", "cluster tls from {peer}: no client key after the handshake; dropped");
+                                return;
+                            };
                             builder
-                                .serve_connection(TokioIo::new(tls_stream), service)
+                                .serve_connection(TokioIo::new(tls_stream), service(Peer::Key(key)))
                                 .await
                         }
                         Ok(Err(e)) => {
@@ -169,7 +181,7 @@ pub async fn serve(
                 }
                 None => {
                     builder
-                        .serve_connection(TokioIo::new(stream), service)
+                        .serve_connection(TokioIo::new(stream), service(Peer::Plain))
                         .await
                 }
             };
@@ -362,7 +374,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_handler_learns_which_node_of_the_block_called_from_the_key_its_certificate_proved() {
+    async fn the_handler_learns_which_node_of_the_block_called_from_its_certificate_s_key() {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let seed = || azlin_proto::keys::Seed::generate().identity();
         let (server_id, caller_id) = (seed(), seed());
@@ -392,8 +404,8 @@ mod tests {
             .unwrap();
         assert_eq!(r.status(), 200);
         let peers = seen.0.lock().unwrap().clone();
-        assert_eq!(peers, vec![Peer::Key(caller_key)], "the key the handshake proved");
-        assert_eq!(pins.node_of(&caller_key), Some(2), "and the node it belongs to");
+        assert_eq!(peers, vec![Peer::Key(caller_key)], "the handshake's key");
+        assert_eq!(pins.node_of(&caller_key), Some(2), "and its node");
     }
 
     #[tokio::test]

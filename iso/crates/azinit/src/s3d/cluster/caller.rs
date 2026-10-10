@@ -46,8 +46,14 @@ impl std::fmt::Display for Mismatch {
 
 /// `Ok` when the node a request names (`claimed`) is the `caller` itself.
 pub fn check(rpc: &'static str, caller: Option<u64>, claimed: Option<u64>) -> Result<(), Mismatch> {
-    let _ = (rpc, caller, claimed);
-    Ok(())
+    match (caller, claimed) {
+        (Some(c), Some(n)) if c == n => Ok(()),
+        _ => Err(Mismatch {
+            rpc,
+            caller,
+            claimed,
+        }),
+    }
 }
 
 /// The slot whose own node alone may propose `req`. A rebuilt piece's new locator and cold moves
@@ -55,8 +61,15 @@ pub fn check(rpc: &'static str, caller: Option<u64>, claimed: Option<u64>) -> Re
 /// block forwards client writes to the leader, and any reader that finds a piece missing marks it
 /// (the leader keeps k locators per chunk, whoever asks).
 pub fn slot_claim(req: &RaftRequest) -> Option<u32> {
-    let _ = req;
-    None
+    match req {
+        RaftRequest::PieceRelocated {
+            slot,
+            locator: Some(_),
+            ..
+        }
+        | RaftRequest::ColdMoved { slot, .. } => Some(*slot),
+        _ => None,
+    }
 }
 
 /// How often one caller's refusals of one RPC become an event.
@@ -78,8 +91,27 @@ impl Refusals {
     /// Counts `m` at `now`. `Some(n)` when it is to be reported, `n` being the refusals since the
     /// last report; `None` while the last report of the pair is younger than a minute.
     pub fn note(&self, m: &Mismatch, now: Instant) -> Option<u64> {
-        let _ = (m, now, &self.seen, REPORT_EVERY, MAX_PAIRS);
-        Some(0)
+        let key = (m.rpc, m.caller);
+        let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        if seen.len() >= MAX_PAIRS && !seen.contains_key(&key) {
+            seen.clear();
+        }
+        match seen.get_mut(&key) {
+            Some((last, count)) if now.saturating_duration_since(*last) < REPORT_EVERY => {
+                *count = count.saturating_add(1);
+                None
+            }
+            Some((last, count)) => {
+                let since = *count;
+                *last = now;
+                *count = 0;
+                Some(since)
+            }
+            None => {
+                seen.insert(key, (now, 0));
+                Some(0)
+            }
+        }
     }
 
     /// Logs `m` as a `cluster_identity` error event when [`Refusals::note`] says so.

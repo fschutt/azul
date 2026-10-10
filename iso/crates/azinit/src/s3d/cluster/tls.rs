@@ -88,7 +88,10 @@ pub struct Pins {
 impl Pins {
     /// Nodes without addresses (tests): they pass inbound only.
     pub fn set(&self, keys: Vec<(u64, [u8; 32])>) {
-        let nodes = keys.into_iter().map(|(id, k)| (id, String::new(), k)).collect();
+        let nodes = keys
+            .into_iter()
+            .map(|(id, k)| (id, String::new(), k))
+            .collect();
         *self.nodes.write().unwrap_or_else(|p| p.into_inner()) = nodes;
     }
     /// Every node of the block: its id, its `cluster_addr` and its key.
@@ -116,8 +119,13 @@ impl Pins {
     /// The node whose key `key` is. None for a stranger, and for a key that two node rows share:
     /// then nobody can tell which of them calls.
     pub fn node_of(&self, key: &[u8; 32]) -> Option<u64> {
-        let _ = key;
-        None
+        let nodes = self.nodes.read().unwrap_or_else(|p| p.into_inner());
+        let mut ids = nodes
+            .iter()
+            .filter(|(_, _, k)| k == key)
+            .map(|(id, _, _)| *id);
+        let first = ids.next()?;
+        ids.all(|id| id == first).then_some(first)
     }
 }
 
@@ -373,7 +381,8 @@ mod tests {
             (3, "10.0.0.3:7000".into(), b),
         ]);
         assert_eq!(pins.node_of(&a), Some(1), "one node at two addresses");
-        assert_eq!(pins.node_of(&b), None, "two rows with one key: which of them calls?");
+        let shared = pins.node_of(&b);
+        assert_eq!(shared, None, "two rows with one key: which of them calls?");
         assert_eq!(pins.node_of(&stranger), None);
         pins.set(vec![(4, stranger)]);
         assert_eq!(pins.node_of(&stranger), Some(4));
@@ -437,7 +446,11 @@ mod tests {
         let (server_cert, server_key) = node_identity(&server_id, "n1").unwrap();
         let block = Arc::new(Pins::default());
         block.set_nodes(vec![
-            (1, "10.0.0.1:7000".into(), server_id.verifying_key().to_bytes()),
+            (
+                1,
+                "10.0.0.1:7000".into(),
+                server_id.verifying_key().to_bytes(),
+            ),
             (2, "10.0.0.2:7000".into(), member.verifying_key().to_bytes()),
         ]);
         let server_cfg = server_config(server_cert, server_key, block.clone()).unwrap();

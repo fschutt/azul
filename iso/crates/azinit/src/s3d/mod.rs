@@ -132,6 +132,9 @@ pub struct Node {
     pub floor: Mutex<release_floor::Floor>,
     /// Where [`Node::floor`] is kept (the first data disk).
     pub floor_path: PathBuf,
+    /// The cluster RPCs refused because they spoke for another node than their caller: turns
+    /// them into rate-limited `cluster_identity` events.
+    pub refusals: cluster::caller::Refusals,
 }
 
 impl Node {
@@ -395,6 +398,10 @@ impl Node {
                 Ok(ProposeReply::NotLeader { .. }) => continue,
                 Ok(ProposeReply::Unavailable(e)) => return Err(NodeError::Unavailable(e)),
                 Ok(ProposeReply::Error(e)) => return Err(NodeError::Internal(e)),
+                // the leader refused to let this node speak for another: no retry changes that
+                Err(cluster::ClusterError::Remote(403, why)) => {
+                    return Err(NodeError::Internal(format!("the leader refused it: {why}")))
+                }
                 Err(e) => last = e.to_string(),
             }
         }
@@ -641,14 +648,14 @@ impl Node {
 impl RpcHandler for Node {
     fn handle(
         &self,
-        _peer: cluster::Peer,
+        peer: cluster::Peer,
         method: String,
         path: String,
         headers: http::HeaderMap,
         body: Bytes,
     ) -> Pin<Box<dyn Future<Output = (StatusCode, Bytes)> + Send + '_>> {
         Box::pin(async move {
-            match self.dispatch(&method, &path, &headers, body).await {
+            match self.dispatch(peer, &method, &path, &headers, body).await {
                 Ok(b) => (StatusCode::OK, b),
                 Err((st, msg)) => (st, Bytes::from(msg)),
             }
@@ -682,8 +689,27 @@ fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
 }
 
 impl Node {
+    /// Refuses a request whose `claimed` node is not the node `peer` proved to be (403), with a
+    /// `cluster_identity` event.
+    fn speaks_for_itself(
+        &self,
+        peer: cluster::Peer,
+        rpc: &'static str,
+        claimed: Option<u64>,
+    ) -> Result<(), (StatusCode, String)> {
+        let caller = match peer {
+            cluster::Peer::Key(key) => self.pins.node_of(&key),
+            cluster::Peer::Plain => None,
+        };
+        cluster::caller::check(rpc, caller, claimed).map_err(|m| {
+            self.refusals.report(&m);
+            (StatusCode::FORBIDDEN, m.to_string())
+        })
+    }
+
     async fn dispatch(
         &self,
+        peer: cluster::Peer,
         method: &str,
         path: &str,
         headers: &http::HeaderMap,
@@ -691,17 +717,22 @@ impl Node {
     ) -> RpcResult {
         match (method, path) {
             ("POST", "/raft/append") => {
-                let req = rpc::decode(&body).map_err(bad)?;
+                let req: openraft::raft::AppendEntriesRequest<raft::TypeConfig> =
+                    rpc::decode(&body).map_err(bad)?;
+                self.speaks_for_itself(peer, "raft append", req.vote.leader_id.voted_for())?;
                 let r = self.raft.raft.append_entries(req).await.map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
             }
             ("POST", "/raft/vote") => {
-                let req = rpc::decode(&body).map_err(bad)?;
+                let req: openraft::raft::VoteRequest<u64> = rpc::decode(&body).map_err(bad)?;
+                self.speaks_for_itself(peer, "raft vote", req.vote.leader_id.voted_for())?;
                 let r = self.raft.raft.vote(req).await.map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
             }
             ("POST", "/raft/snapshot") => {
-                let req = rpc::decode(&body).map_err(bad)?;
+                let req: openraft::raft::InstallSnapshotRequest<raft::TypeConfig> =
+                    rpc::decode(&body).map_err(bad)?;
+                self.speaks_for_itself(peer, "raft snapshot", req.vote.leader_id.voted_for())?;
                 #[allow(deprecated)]
                 let r = self
                     .raft
@@ -743,6 +774,9 @@ impl Node {
             }
             ("POST", "/rpc/propose") => {
                 let p: rpc::Propose = rpc::decode(&body).map_err(bad)?;
+                if let Some(slot) = cluster::caller::slot_claim(&p.request) {
+                    self.speaks_for_itself(peer, "propose", self.node_for_slot(slot))?;
+                }
                 let reply = if self.raft.leader().await != Some(self.node_id) {
                     ProposeReply::NotLeader {
                         leader: self.raft.leader().await,
@@ -1113,6 +1147,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         tls: tls::BlockCert::new(),
         floor: Mutex::new(floor),
         floor_path,
+        refusals: Default::default(),
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
