@@ -1487,6 +1487,22 @@ pub enum DevCmd {
     /// One node of the running environment: `stop` (SIGTERM; a VM loses power), `kill` (SIGKILL),
     /// `start` (with the arguments `up` gave it), `restart`.
     Node { action: String, name: String },
+    /// `node replace` here: a fresh node (in VM mode a 4th VM) takes the slot of `name` and refills
+    /// it from the peers. `--keep-old`: a planned drain (the old node is drained, keeps running until
+    /// the newcomer is ready, then stops); without it the old node is stopped first (a dead node).
+    ReplaceNode {
+        name: String,
+        #[arg(long)]
+        keep_old: bool,
+    },
+    /// A second block next to the running one (scale-up is a new block, §7.3): `--layout 2+1`
+    /// (three more nodes) or `1+0` (one; a test layout without parity, for a 4th VM).
+    AddBlock {
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "2+1")]
+        layout: String,
+    },
     /// What a client needs: the token server, the S3 endpoint and each node, the relay, the
     /// control URL, the test drives (their secrets with --show-secrets).
     Keys {
@@ -2566,6 +2582,52 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             DevCmd::Logs { node, lines } => {
                 let d = dev::logs(node.as_deref(), lines)?;
                 out::emit(&d, dev::logs_text)?;
+            }
+            DevCmd::ReplaceNode { name, keep_old } => {
+                let nd = dev::replace_node(&name, keep_old).await?;
+                say!(
+                    "{}: registered in slot {} (s3 :{}, admin :{})",
+                    nd.name,
+                    nd.slot,
+                    nd.s3,
+                    nd.admin
+                );
+                let url = format!("http://127.0.0.1:{}/health", nd.admin);
+                // ready only after its slot audit (RC1); a VM boots first
+                let ok = dev::wait_http(&url, std::time::Duration::from_secs(900)).await;
+                if keep_old {
+                    dev::retire_node(&name)?;
+                    say!("{name}: stopped and forgotten (it had left the block)");
+                }
+                let a = done(
+                    "dev replace-node",
+                    format!(
+                        "{} replaced by {} in slot {}{}",
+                        name,
+                        nd.name,
+                        nd.slot,
+                        if ok {
+                            ""
+                        } else {
+                            " (not healthy yet: see its log)"
+                        }
+                    ),
+                    json!({"old": name, "new": nd.name, "slot": nd.slot, "healthy": ok, "kept_old": keep_old}),
+                );
+                out::emit(&a, |a| format!("{}\n", a.summary))?;
+                if !ok {
+                    return Ok(1);
+                }
+            }
+            DevCmd::AddBlock { name, layout } => {
+                let added = dev::add_block(&name, &layout, "local", None).await?;
+                let names: Vec<String> = added.iter().map(|n| n.name.clone()).collect();
+                let a = done(
+                    "dev add-block",
+                    format!("block {name} ({layout}): {}", names.join(", ")),
+                    json!({"block": name, "layout": layout, "nodes": names}),
+                );
+                out::emit(&a, |a| format!("{}\n", a.summary))?;
             }
             DevCmd::Node { action, name } => {
                 dev::node(&action, &name)?;

@@ -509,108 +509,19 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     );
     let mut nodes = Vec::new();
     for slot in 0..n {
-        let name = format!("n{}", slot + 1);
-        let ndir = dir.join("nodes").join(&name);
-        let data_dirs: Vec<String> = (0..opts.disks_per_node.max(1))
-            .map(|i| {
-                ndir.join(format!("azlin-data{i}"))
-                    .to_string_lossy()
-                    .to_string()
-            })
-            .collect();
-        std::fs::create_dir_all(&ndir)?;
-        let ports = Ports {
-            s3: 9001 + slot as u16,
-            cluster: 17001 + slot as u16,
-            admin: 9101 + slot as u16,
-        };
-        let proxy_port = opts.fault_proxy.then_some(PROXY_BASE_PORT + slot as u16);
-        // Peers reach this node through the proxy listener; the node itself binds the real port.
-        let advertised_cluster = proxy_port.unwrap_or(ports.cluster);
-        // VMs: peers and the control plane are host ports seen from the guest at 10.0.2.2
-        let (cluster_addr, ctl_url, node_ports, node_dirs) = if vm_target.is_some() {
-            (
-                format!("{}:{advertised_cluster}", super::vm::SLIRP_HOST),
-                control_url().replace("127.0.0.1", super::vm::SLIRP_HOST),
-                Ports::default(),
-                vec![],
-            )
-        } else {
-            (
-                format!("127.0.0.1:{advertised_cluster}"),
-                control_url(),
-                ports.clone(),
-                data_dirs,
-            )
-        };
-        let (node, mut toml) = ctl
-            .node_add(
-                &block,
-                &box_key,
-                slot,
-                &name,
-                &cluster_addr,
-                &format!("http://127.0.0.1:{}", ports.s3),
-                Some("127.0.0.1"),
-                None,
-                None,
-                node_ports,
-                node_dirs,
-                Some(ctl_url),
-                Dev {
-                    poll_interval_secs: Some(2),
-                    release_override: (slot + 1 == n)
-                        .then(|| opts.canary_release.clone())
-                        .flatten(),
-                    release_pubkeys: dev_release_pubkeys(),
-                    upgrade_poll_secs: Some(2),
-                    drain_secs: Some(1),
-                    generation_overlap_secs: Some(dev_generation_overlap()),
-                    ..Default::default()
-                },
-            )
-            .await?;
-        // several nodes on one host: each iroh endpoint on a random UDP port (production: 7001)
-        toml.iroh.port = Some(0);
-        if vm_target.is_none() {
-            toml.bind = Some("127.0.0.1".into());
-        } else {
-            // A QEMU guest keeps the host's clock (its RTC): no NTP, so a laptop without a way
-            // out boots without waiting for one.
-            toml.ntp = vec!["off".into()];
-        }
-        // a local relay (`AZLIN_DEV_IROH_RELAY`, as the host sees it): the nodes register there and
-        // stay out of n0's DNS; VMs reach the host's loopback at the slirp address
-        if let Some(relay) = std::env::var("AZLIN_DEV_IROH_RELAY")
-            .ok()
-            .filter(|s| !s.is_empty())
-        {
-            let relay = if vm_target.is_some() {
-                relay
-                    .replace("127.0.0.1", super::vm::SLIRP_HOST)
-                    .replace("localhost", super::vm::SLIRP_HOST)
-            } else {
-                relay
-            };
-            toml.iroh = azlin_proto::node_toml::Iroh {
-                relays: vec![relay],
-                address_lookup: Some("none".into()),
-                port: Some(0),
-            };
-        }
-        std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
-        nodes.push(DevNode {
-            id: node.id,
-            name: name.clone(),
+        // Peers reach a node through the proxy listener; the node itself binds the real port.
+        let spec = NodeSpec {
             slot,
-            s3: ports.s3,
-            cluster: ports.cluster,
-            admin: ports.admin,
-            dir: ndir.to_string_lossy().to_string(),
-            admin_token: ctl.node_admin_token(&name).unwrap_or_default(),
-            admin_token_next: None,
-            proxy_port,
-        });
+            name: format!("n{}", slot + 1),
+            idx: slot as u16,
+            proxy_port: opts.fault_proxy.then_some(PROXY_BASE_PORT + slot as u16),
+            release_override: (slot + 1 == n)
+                .then(|| opts.canary_release.clone())
+                .flatten(),
+            disks: opts.disks_per_node,
+            vm: vm_target.is_some(),
+        };
+        nodes.push(register_node(&ctl, &block, &box_key, spec).await?);
     }
     // test drives: one normal, one canary
     let quota = control::parse_size("100GB")?;
@@ -748,6 +659,124 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One node of the dev environment to register (`dev up`, `add_block`, `replace_node`).
+pub struct NodeSpec {
+    pub slot: u32,
+    pub name: String,
+    /// The port index: s3 9001+idx, cluster 17001+idx, admin 9101+idx.
+    pub idx: u16,
+    pub proxy_port: Option<u16>,
+    pub release_override: Option<String>,
+    pub disks: u32,
+    /// A QEMU VM (`dev up --vms`): peers and the control plane at the slirp host address.
+    pub vm: bool,
+}
+
+/// Registers one node (node row, sealed block key, admin token, node.toml in its directory) the
+/// way every dev path does it; the caller spawns it. One implementation for processes and VMs.
+pub async fn register_node(
+    ctl: &Ctl,
+    block: &azlin_proto::control::Block,
+    box_key: &azlin_proto::keys::BoxKey,
+    spec: NodeSpec,
+) -> anyhow::Result<DevNode> {
+    let ndir = state_dir().join("nodes").join(&spec.name);
+    std::fs::create_dir_all(&ndir)?;
+    let data_dirs: Vec<String> = (0..spec.disks.max(1))
+        .map(|i| {
+            ndir.join(format!("azlin-data{i}"))
+                .to_string_lossy()
+                .to_string()
+        })
+        .collect();
+    let ports = Ports {
+        s3: 9001 + spec.idx,
+        cluster: 17001 + spec.idx,
+        admin: 9101 + spec.idx,
+    };
+    // peers reach this node through the proxy listener when there is one
+    let advertised_cluster = spec.proxy_port.unwrap_or(ports.cluster);
+    // VMs: peers and the control plane are host ports seen from the guest at 10.0.2.2
+    let (cluster_addr, ctl_url, node_ports, node_dirs) = if spec.vm {
+        (
+            format!("{}:{advertised_cluster}", super::vm::SLIRP_HOST),
+            control_url().replace("127.0.0.1", super::vm::SLIRP_HOST),
+            Ports::default(),
+            vec![],
+        )
+    } else {
+        (
+            format!("127.0.0.1:{advertised_cluster}"),
+            control_url(),
+            ports.clone(),
+            data_dirs,
+        )
+    };
+    let (node, mut toml) = ctl
+        .node_add(
+            block,
+            box_key,
+            spec.slot,
+            &spec.name,
+            &cluster_addr,
+            &format!("http://127.0.0.1:{}", ports.s3),
+            Some("127.0.0.1"),
+            None,
+            None,
+            node_ports,
+            node_dirs,
+            Some(ctl_url),
+            Dev {
+                poll_interval_secs: Some(2),
+                release_override: spec.release_override.clone(),
+                release_pubkeys: dev_release_pubkeys(),
+                upgrade_poll_secs: Some(2),
+                drain_secs: Some(1),
+                generation_overlap_secs: Some(dev_generation_overlap()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    if spec.vm {
+        // A QEMU guest keeps the host's clock (its RTC): no NTP, so a laptop without a way out
+        // boots without waiting for one.
+        toml.ntp = vec!["off".into()];
+    } else {
+        toml.bind = Some("127.0.0.1".into());
+    }
+    // a local relay (`AZLIN_DEV_IROH_RELAY`, as the host sees it): the nodes register there and
+    // stay out of n0's DNS; VMs reach the host's loopback at the slirp address
+    if let Some(relay) = std::env::var("AZLIN_DEV_IROH_RELAY")
+        .ok()
+        .filter(|s| !s.is_empty())
+    {
+        let relay = if spec.vm {
+            relay
+                .replace("127.0.0.1", super::vm::SLIRP_HOST)
+                .replace("localhost", super::vm::SLIRP_HOST)
+        } else {
+            relay
+        };
+        toml.iroh = azlin_proto::node_toml::Iroh {
+            relays: vec![relay],
+            address_lookup: Some("none".into()),
+        };
+    }
+    std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
+    Ok(DevNode {
+        id: node.id,
+        name: spec.name.clone(),
+        slot: spec.slot,
+        s3: ports.s3,
+        cluster: ports.cluster,
+        admin: ports.admin,
+        dir: ndir.to_string_lossy().to_string(),
+        admin_token: ctl.node_admin_token(&spec.name).unwrap_or_default(),
+        admin_token_next: None,
+        proxy_port: spec.proxy_port,
+    })
+}
+
 /// Adds a block of `nodes` process-mode nodes to the running environment (the overflow block of §7.10
 /// in `azctl test overflow`): ports continue after the existing nodes; `remote` configures the
 /// remote-s3 backend (`endpoint, bucket, access key, secret`).
@@ -760,11 +789,11 @@ pub async fn add_block(
     let dir = state_dir();
     dev_secret_env(&dir);
     let mut dev = load_dev()?;
-    anyhow::ensure!(dev.mode == "processes", "add_block needs process mode");
+    let vm = dev.mode == "vms";
     let (k, m) = control::parse_layout(layout)?;
     let n = k + m;
     let ctl = dev_ctl(&dev);
-    let port_offset = dev.nodes.len() as u16;
+    let port_offset = next_port_index(&dev);
     let endpoint = format!("http://127.0.0.1:{}", 9001 + port_offset);
     let (block, box_key) = ctl.block_create(name, &endpoint, k, m, backend).await?;
     let master = ctl.token_master()?;
@@ -785,67 +814,24 @@ pub async fn add_block(
     let mut added = Vec::new();
     for slot in 0..n {
         let idx = port_offset + slot as u16;
-        let node_name = format!("n{}", idx + 1);
-        let ndir = dir.join("nodes").join(&node_name);
-        std::fs::create_dir_all(&ndir)?;
-        let data_dirs: Vec<String> = (0..dev.disks_per_node.max(1))
-            .map(|i| {
-                ndir.join(format!("azlin-data{i}"))
-                    .to_string_lossy()
-                    .to_string()
-            })
-            .collect();
-        let ports = Ports {
-            s3: 9001 + idx,
-            cluster: 17001 + idx,
-            admin: 9101 + idx,
-        };
-        let (node, mut toml) = ctl
-            .node_add(
-                &block,
-                &box_key,
-                slot,
-                &node_name,
-                &format!("127.0.0.1:{}", ports.cluster),
-                &format!("http://127.0.0.1:{}", ports.s3),
-                Some("127.0.0.1"),
-                None,
-                None,
-                ports.clone(),
-                data_dirs,
-                Some(control_url()),
-                Dev {
-                    poll_interval_secs: Some(2),
-                    release_pubkeys: dev_release_pubkeys(),
-                    upgrade_poll_secs: Some(2),
-                    drain_secs: Some(1),
-                    generation_overlap_secs: Some(dev_generation_overlap()),
-                    ..Default::default()
-                },
-            )
-            .await?;
-        toml.bind = Some("127.0.0.1".into());
-        toml.iroh.port = Some(0);
-        std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
-        let nd = DevNode {
-            id: node.id,
-            name: node_name.clone(),
+        let spec = NodeSpec {
             slot,
-            s3: ports.s3,
-            cluster: ports.cluster,
-            admin: ports.admin,
-            dir: ndir.to_string_lossy().to_string(),
-            admin_token: ctl.node_admin_token(&node_name).unwrap_or_default(),
-            admin_token_next: None,
+            name: format!("n{}", idx + 1),
+            idx,
             proxy_port: None,
+            release_override: None,
+            disks: dev.disks_per_node,
+            vm,
         };
+        let nd = register_node(&ctl, &block, &box_key, spec).await?;
         spawn_node(&dev, &nd)?;
         added.push(nd);
     }
+    let boot = Duration::from_secs(if vm { 600 } else { 120 });
     for nd in &added {
         let url = format!("http://127.0.0.1:{}/health", nd.admin);
         anyhow::ensure!(
-            wait_http(&url, Duration::from_secs(120)).await,
+            wait_http(&url, boot).await,
             "{} did not become healthy",
             nd.name
         );
@@ -855,13 +841,26 @@ pub async fn add_block(
     Ok(added)
 }
 
-/// `node replace` in process mode: the old node's rows go, a fresh node takes its slot (new id, dir
-/// and ports), the leader reconfigures Raft from the `nodes` rows and the newcomer refills its pieces.
-pub async fn replace_node(old_name: &str) -> anyhow::Result<DevNode> {
+/// The next free port index of the environment (after every node it has and had).
+fn next_port_index(dev: &DevJson) -> u16 {
+    dev.nodes
+        .iter()
+        .map(|n| n.s3.saturating_sub(9000))
+        .max()
+        .unwrap_or(0)
+}
+
+/// `node replace` in the dev environment (processes or VMs): the old node's rows go, a fresh node
+/// takes its slot (new id, dir and ports; in VM mode a 4th VM), the leader reconfigures Raft from the
+/// `nodes` rows, the newcomer audits its slot (not ready until then, RC1) and refills it from the
+/// peers. `keep_old`: a planned drain: the old node is drained first and keeps running (it reports
+/// itself out of the block, RC13) until the caller stops it; otherwise it is stopped first (a dead
+/// node).
+pub async fn replace_node(old_name: &str, keep_old: bool) -> anyhow::Result<DevNode> {
     let dir = state_dir();
     dev_secret_env(&dir);
     let mut dev = load_dev()?;
-    anyhow::ensure!(dev.mode == "processes", "replace_node needs process mode");
+    let vm = dev.mode == "vms";
     let ctl = dev_ctl(&dev);
     let old = dev
         .nodes
@@ -869,7 +868,16 @@ pub async fn replace_node(old_name: &str) -> anyhow::Result<DevNode> {
         .find(|n| n.name == old_name)
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("no node {old_name}"))?;
-    stop(Path::new(&old.dir), "s3d");
+    if keep_old {
+        if let Err(e) =
+            super::testing::dev_helpers::admin_post(&old, "/admin/drain", serde_json::json!({}))
+                .await
+        {
+            say!("  {old_name}: not drained ({e}); it is replaced anyway");
+        }
+    } else {
+        stop(Path::new(&old.dir), "s3d");
+    }
     let block = ctl.block_by_name(&dev.block).await?;
     let box_key = ctl.block_key(&block.name)?;
     ctl.client
@@ -881,67 +889,35 @@ pub async fn replace_node(old_name: &str) -> anyhow::Result<DevNode> {
     ctl.client
         .execute("delete from nodes where id = ?", azlin_proto::args![old.id])
         .await?;
-    let idx = dev.nodes.iter().map(|n| n.s3 - 9000).max().unwrap_or(0);
-    let node_name = format!("{old_name}r");
-    let ndir = dir.join("nodes").join(&node_name);
-    std::fs::create_dir_all(&ndir)?;
-    let data_dirs: Vec<String> = (0..dev.disks_per_node.max(1))
-        .map(|i| {
-            ndir.join(format!("azlin-data{i}"))
-                .to_string_lossy()
-                .to_string()
-        })
-        .collect();
-    let ports = Ports {
-        s3: 9001 + idx,
-        cluster: 17001 + idx,
-        admin: 9101 + idx,
-    };
-    let (node, mut toml) = ctl
-        .node_add(
-            &block,
-            &box_key,
-            old.slot,
-            &node_name,
-            &format!("127.0.0.1:{}", ports.cluster),
-            &format!("http://127.0.0.1:{}", ports.s3),
-            Some("127.0.0.1"),
-            None,
-            None,
-            ports.clone(),
-            data_dirs,
-            Some(control_url()),
-            Dev {
-                poll_interval_secs: Some(2),
-                release_pubkeys: dev_release_pubkeys(),
-                upgrade_poll_secs: Some(2),
-                drain_secs: Some(1),
-                generation_overlap_secs: Some(dev_generation_overlap()),
-                ..Default::default()
-            },
-        )
-        .await?;
-    toml.bind = Some("127.0.0.1".into());
-    toml.iroh.port = Some(0);
-    std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
-    let nd = DevNode {
-        id: node.id,
-        name: node_name.clone(),
+    let spec = NodeSpec {
         slot: old.slot,
-        s3: ports.s3,
-        cluster: ports.cluster,
-        admin: ports.admin,
-        dir: ndir.to_string_lossy().to_string(),
-        admin_token: ctl.node_admin_token(&node_name).unwrap_or_default(),
-        admin_token_next: None,
+        name: format!("{old_name}r"),
+        idx: next_port_index(&dev),
         proxy_port: None,
+        release_override: None,
+        disks: dev.disks_per_node,
+        vm,
     };
+    let nd = register_node(&ctl, &block, &box_key, spec).await?;
     spawn_node(&dev, &nd)?;
-    dev.nodes.retain(|n| n.name != old_name);
+    if !keep_old {
+        dev.nodes.retain(|n| n.name != old_name);
+    }
     dev.nodes.push(nd.clone());
     dev.nodes.sort_by_key(|n| n.slot);
     std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
     Ok(nd)
+}
+
+/// After a `replace_node(.., keep_old: true)`: stops the old node and forgets it.
+pub fn retire_node(old_name: &str) -> anyhow::Result<()> {
+    let mut dev = load_dev()?;
+    if let Some(old) = dev.nodes.iter().find(|n| n.name == old_name) {
+        stop(Path::new(&old.dir), "s3d");
+    }
+    dev.nodes.retain(|n| n.name != old_name);
+    std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
+    Ok(())
 }
 
 fn spawn_sqld_at(dir: &Path, sqld: &Path) -> anyhow::Result<()> {

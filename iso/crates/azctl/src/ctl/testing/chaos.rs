@@ -1857,7 +1857,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     || async {
                         dh::kill_node(&old, true);
                         tokio::time::sleep(Duration::from_secs(2)).await;
-                        let nd = dev::replace_node(&old.name)
+                        let nd = dev::replace_node(&old.name, false)
                             .await
                             .map_err(|e| e.to_string())?;
                         for _ in 0..90 {
@@ -1887,6 +1887,63 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 quick: cx.quick,
                 proxy: None,
             };
+            // RC1: the newcomer held none of the slot's older pieces; its audit marked them, the
+            // repair rebuilt them, and a second pass on every node finds nothing absent
+            suite
+                .run(
+                    "every node holds every piece of its slot after the refill (slot audit)",
+                    || async {
+                        let (ok, vals) =
+                            invariants::wait_repaired(&cx2.dev, Duration::from_secs(300)).await;
+                        expect(ok, format!("missing pieces after 300 s: {vals:?}"))?;
+                        let absent = audit_all(&cx2.dev, Duration::from_secs(300)).await?;
+                        let bad: Vec<_> = absent.iter().filter(|(_, a)| *a > 0).collect();
+                        expect(bad.is_empty(), format!("absent pieces: {bad:?}"))?;
+                        Ok(format!("{absent:?}"))
+                    },
+                )
+                .await;
+            // RC11: a block is one node per slot; a node beyond them is refused, never a voter
+            suite
+                .run(
+                    &format!(
+                        "a node in slot {} of the {}+{} block is refused",
+                        cx2.dev.k + cx2.dev.m,
+                        cx2.dev.k,
+                        cx2.dev.m
+                    ),
+                    || async {
+                        let ctl = cx2.dev.ctl();
+                        let block = ctl
+                            .block_by_name(&cx2.dev.block)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let key = ctl.block_key(&block.name).map_err(|e| e.to_string())?;
+                        let spec = dev::NodeSpec {
+                            slot: cx2.dev.k + cx2.dev.m,
+                            name: "nextra".into(),
+                            idx: 90,
+                            proxy_port: None,
+                            release_override: None,
+                            disks: 1,
+                            vm: false,
+                        };
+                        match dev::register_node(&ctl, &block, &key, spec).await {
+                            Err(e) => Ok(format!("{e:#}")),
+                            Ok(nd) => {
+                                let _ = ctl
+                                    .client
+                                    .execute(
+                                        "delete from nodes where id = ?",
+                                        azlin_proto::args![nd.id],
+                                    )
+                                    .await;
+                                Err("a 4th node was registered in a 3-slot block".into())
+                            }
+                        }
+                    },
+                )
+                .await;
             tokio::time::sleep(cx.hold(8)).await;
             finish(
                 &cx2,
@@ -3993,4 +4050,39 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
         },
     )
     .await;
+}
+
+/// Asks every node for a slot audit pass and waits for each to finish one: `(node, absent)` of
+/// that pass (RC1).
+async fn audit_all(dev: &DevView, timeout: Duration) -> Result<Vec<(String, u64)>, String> {
+    let passes = |v: &serde_json::Value| v["audit"]["passes"].as_u64().unwrap_or(0);
+    let mut before = Vec::new();
+    for n in &dev.nodes {
+        let v = dh::admin_json(n, "/admin/status").await;
+        before.push(passes(&v));
+        dh::admin_post(n, "/admin/audit", json!({})).await?;
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    let mut out = Vec::new();
+    for (n, p0) in dev.nodes.iter().zip(before) {
+        loop {
+            let v = dh::admin_json(n, "/admin/status").await;
+            if passes(&v) > p0 && !v["audit"]["running"].as_bool().unwrap_or(true) {
+                out.push((
+                    n.name.clone(),
+                    v["audit"]["last_absent"].as_u64().unwrap_or(0),
+                ));
+                break;
+            }
+            if std::time::Instant::now() > deadline {
+                return Err(format!(
+                    "{}: no audit pass within {} s",
+                    n.name,
+                    timeout.as_secs()
+                ));
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+    Ok(out)
 }
