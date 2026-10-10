@@ -112,18 +112,21 @@ pub fn request_id() -> String {
     azlin_proto::random_id("r")
 }
 
-/// Writes `text` to `path` through a temporary file next to it.
+/// node.toml and a request are small: read at most this much (RINIT17 O1).
+const SMALL_FILE: u64 = 64 * 1024;
+
+/// Writes `text` to `path` through a new file beside it (the shared `util::safe_fs::write_atomic`,
+/// RINIT17 O8): mode 0600, node.toml holds the seed.
 fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("toml.new");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+    crate::util::safe_fs::write_atomic_mode(path, text.as_bytes(), 0o600)
 }
 
 /// Every target with `req` applied: all texts are made before the first is written.
 fn apply_all(targets: &[PathBuf], req: &ConfigRequest) -> Result<usize, String> {
     let mut texts = Vec::new();
     for t in targets {
-        let text = std::fs::read_to_string(t).map_err(|e| format!("{}: {e}", t.display()))?;
+        let text = crate::util::safe_fs::read_regular_string(t, SMALL_FILE)
+            .map_err(|e| format!("{}: {e}", t.display()))?;
         texts.push((t, req.apply(&text)?));
     }
     if texts.is_empty() {
@@ -150,22 +153,26 @@ pub async fn persist(target: &Persist, req: &ConfigRequest) -> Result<(), AdminE
 async fn ask_init(dir: &Path, req: &ConfigRequest) -> Result<(), AdminError> {
     let cannot = AdminError::CannotPersist;
     let body = serde_json::to_vec(req).map_err(|e| cannot(e.to_string()))?;
-    let tmp = dir.join(format!("{}.tmp", req.id));
     let file = dir.join(format!("{}.json", req.id));
-    std::fs::write(&tmp, body)
-        .and_then(|_| std::fs::rename(&tmp, &file))
+    crate::util::safe_fs::write_atomic_mode(&file, &body, 0o600)
         .map_err(|e| cannot(format!("{}: {e}", file.display())))?;
     let done = dir.join(format!("{}.done", req.id));
     let failed = dir.join(format!("{}.failed", req.id));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(INIT_ANSWER_SECS);
+    let tidy = |p: &Path| {
+        if let Err(e) = std::fs::remove_file(p) {
+            log::warn!(target: "azlin::persist", "{}: {e}", p.display());
+        }
+    };
     loop {
         if done.exists() {
-            let _ = std::fs::remove_file(&done);
+            tidy(&done);
             return Ok(());
         }
         if failed.exists() {
-            let why = std::fs::read_to_string(&failed).unwrap_or_default();
-            let _ = std::fs::remove_file(&failed);
+            let why = crate::util::safe_fs::read_regular_string(&failed, SMALL_FILE)
+                .unwrap_or_else(|e| format!("(the answer does not read: {e})"));
+            tidy(&failed);
             return Err(cannot(why.trim().to_string()));
         }
         if tokio::time::Instant::now() >= deadline {
@@ -199,7 +206,11 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
-        let outcome = match (refuse, std::fs::read(path)) {
+        // RINIT17 O1: a request s3d left is read only as a small regular file (no link, no FIFO,
+        // no device), and the answer is a new file (a link planted there is unlinked, not
+        // written through)
+        let read = crate::util::safe_fs::read_regular(path, SMALL_FILE);
+        let outcome = match (refuse, read) {
             (Some(why), _) => Err(why.to_string()),
             (None, Err(e)) => Err(e.to_string()),
             (None, Ok(bytes)) => match serde_json::from_slice::<ConfigRequest>(&bytes) {
@@ -207,12 +218,17 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
                 Err(e) => Err(format!("not a request: {e}")),
             },
         };
-        let _ = std::fs::remove_file(path);
+        if let Err(e) = std::fs::remove_file(path) {
+            log::warn!(target: "azlin::persist", "{}: {e}", path.display());
+        }
         let (name, body) = match outcome {
             Ok(n) => (format!("{id}.done"), format!("{n} file(s)")),
             Err(why) => (format!("{id}.failed"), why),
         };
-        let _ = std::fs::write(dir.join(name), body);
+        let answer = dir.join(name);
+        if let Err(e) = crate::util::safe_fs::create_new(&answer, body.as_bytes()) {
+            log::error!(target: "azlin::persist", "{}: {e}", answer.display());
+        }
     }
     requests.len()
 }
@@ -282,6 +298,32 @@ impl AdminToken {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RINIT17 O1: init (root) answers requests s3d left in its directory; a symlink s3d planted
+    /// where the answer goes must not be written through, and a request that is a link is refused.
+    #[cfg(unix)]
+    #[test]
+    fn init_answers_requests_without_following_a_link_s3d_planted() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.path().join("r1.failed")).unwrap();
+        std::fs::write(dir.path().join("r1.json"), b"{}").unwrap();
+        assert_eq!(answer_requests(dir.path(), &[], Some("refused")), 1);
+        assert_eq!(
+            std::fs::read(&victim).unwrap(),
+            b"keep",
+            "written through the link"
+        );
+        let answer = std::fs::read_to_string(dir.path().join("r1.failed")).unwrap();
+        assert_eq!(answer, "refused");
+        // a request that is a link to a file elsewhere is not read
+        std::os::unix::fs::symlink(&victim, dir.path().join("r2.json")).unwrap();
+        assert_eq!(answer_requests(dir.path(), &[], None), 1);
+        let why = std::fs::read_to_string(dir.path().join("r2.failed")).unwrap();
+        assert!(!why.contains("keep") && !why.is_empty(), "{why}");
+    }
     use azlin_proto::keys::Seed;
     use azlin_proto::node_toml::{NodeToml, Ports};
 

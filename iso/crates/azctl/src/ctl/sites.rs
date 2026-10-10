@@ -152,6 +152,16 @@ pub async fn node_set_site(
     .await
 }
 
+/// Records the datacenter (building) a node stands in (`node set-site --datacenter`; providers'
+/// servers are synced by `node sync-datacenters`); an empty name clears it.
+pub async fn node_set_datacenter(ctl: &Ctl, node: &str, datacenter: &str) -> anyhow::Result<()> {
+    let n = ctl.node_by_name(node).await?;
+    let dc = Some(datacenter.trim().to_string()).filter(|d| !d.is_empty());
+    // signed (AZLINSEC17 fix 5)
+    ctl.node_change(n.id, |row| row.datacenter = dc.clone())
+        .await
+}
+
 /// One block's placement view: its sites, the lowest weight among them, whether any site drains, and
 /// the free bytes from the latest heartbeats.
 #[derive(Debug, Clone)]
@@ -256,7 +266,8 @@ pub fn placement_text(ps: &[Placement]) -> String {
     out
 }
 
-/// The pending bucket moves (`bucket_move:<bucket>` = `<old block id>:<moved at>`).
+/// The pending bucket moves (`bucket_move:<bucket>` = `<old block id>:<moved at>[:<new block id>]`,
+/// [`azlin_proto::control::parse_bucket_move`]).
 async fn pending_moves(ctl: &Ctl) -> anyhow::Result<BTreeMap<String, (i64, i64)>> {
     Ok(ctl
         .rows(
@@ -267,10 +278,7 @@ async fn pending_moves(ctl: &Ctl) -> anyhow::Result<BTreeMap<String, (i64, i64)>
         .into_iter()
         .filter_map(|r| {
             let key = r.get("key")?.strip_prefix("bucket_move:")?.to_string();
-            let v = r.get("value")?;
-            let mut it = v.split(':');
-            let old: i64 = it.next()?.parse().ok()?;
-            let at: i64 = it.next()?.parse().ok()?;
+            let (old, at, _) = azlin_proto::control::parse_bucket_move(r.get("value")?)?;
             Some((key, (old, at)))
         })
         .collect())
@@ -477,8 +485,10 @@ pub async fn drain(
                         .find(|p| p.block.id == x.block_id)
                         .map(|p| p.block.name.clone())
                 });
-            let Some(to) = to else { continue };
-            if let Err(e) = fleet::bucket_move(ctl, b, &to, true, yes).await {
+            if to.is_none() {
+                continue;
+            }
+            if let Err(e) = fleet::bucket_move_finish(ops, b, yes).await {
                 say!("  {b} (from block {old}): {e}");
             }
         }

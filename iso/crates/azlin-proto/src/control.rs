@@ -22,6 +22,18 @@ fn default_backend() -> String {
     "local".into()
 }
 
+impl Block {
+    /// One node per piece of a chunk: k + m slots (§4.2). A block never grows by a node: more
+    /// servers are a new block (§7.3, RC11).
+    pub fn slots(&self) -> u32 {
+        self.k.saturating_add(self.m)
+    }
+
+    pub fn has_slot(&self, slot: u32) -> bool {
+        slot < self.slots()
+    }
+}
+
 /// A place where servers stand (§7.14): a Hetzner location or our own rack. Placement of new buckets
 /// prefers sites by `weight`; `draining` sites take no new buckets and `site drain --move` empties them.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -59,6 +71,10 @@ pub struct Node {
     pub site: Option<String>,
     #[serde(default)]
     pub target: Option<String>,
+    /// The building the server stands in (Hetzner's `dc`, e.g. `FSN1-DC14`; a Cloud server's
+    /// datacenter): with the site, the failure domain of [`placement`].
+    #[serde(default)]
+    pub datacenter: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -472,6 +488,10 @@ pub struct ControlSnapshot {
     /// and lists keep working for the 7 days, writes answer `PermanentRedirect`.
     #[serde(default)]
     pub moved_away: Vec<String>,
+    /// Buckets moving here from another block (`bucket move`, RC4): before the switch the mover
+    /// copies into them; kept only with a signed `bucket_move` knob naming this block.
+    #[serde(default)]
+    pub moving_in: Vec<String>,
     /// `master_generations` (§4.9 "Generations"): the vouch chain of the token master.
     #[serde(default)]
     pub master_generations: Vec<crate::master::GenerationRow>,
@@ -479,6 +499,138 @@ pub struct ControlSnapshot {
     /// fix 5); none in a cache from before.
     #[serde(default)]
     pub sigs: std::collections::BTreeMap<String, crate::rowsig::RowSig>,
+}
+
+/// A node's failure domain: its site and its datacenter (`fsn1/FSN1-DC14`); `None` when no
+/// datacenter is recorded.
+pub fn failure_domain(n: &Node) -> Option<String> {
+    let dc = n.datacenter.as_deref().filter(|d| !d.is_empty())?;
+    Some(match n.site.as_deref() {
+        Some(site) if !site.is_empty() => format!("{site}/{dc}"),
+        _ => dc.to_string(),
+    })
+}
+
+/// One piece position of a block and where its node stands.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SlotPlace {
+    pub slot: u32,
+    pub node: Option<String>,
+    pub site: Option<String>,
+    pub datacenter: Option<String>,
+}
+
+/// Where a block's pieces live (`azctl block placement`): one piece of every chunk per slot, so the
+/// slots' datacenters decide whether a chunk survives the loss of one building.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Placement {
+    pub block: String,
+    pub k: u32,
+    pub m: u32,
+    pub slots: Vec<SlotPlace>,
+    /// Pieces of every chunk per failure domain (`unknown` for slots without a datacenter or a node).
+    pub per_datacenter: std::collections::BTreeMap<String, u32>,
+    pub max_per_datacenter: u32,
+    /// Losing any one datacenter leaves every complete chunk readable (k pieces outside it) and a
+    /// Raft majority of the block's voters.
+    pub survives_datacenter_loss: bool,
+    pub verdict: String,
+}
+
+/// The placement of `block` from its node rows (any order; rows of other blocks are ignored).
+pub fn placement(block: &Block, nodes: &[Node]) -> Placement {
+    let n = block.slots();
+    let mut slots = Vec::new();
+    let mut per: std::collections::BTreeMap<String, u32> = Default::default();
+    let mut unknown: Vec<String> = Vec::new();
+    for slot in 0..n {
+        let row = nodes
+            .iter()
+            .find(|r| r.block_id == block.id && r.slot == slot);
+        let domain = row.and_then(failure_domain);
+        match (&domain, row) {
+            (Some(d), _) => *per.entry(d.clone()).or_insert(0) += 1,
+            (None, Some(r)) => {
+                unknown.push(format!("slot {slot} ({})", r.name));
+                *per.entry("unknown".into()).or_insert(0) += 1;
+            }
+            (None, None) => {
+                unknown.push(format!("slot {slot} (no node)"));
+                *per.entry("unknown".into()).or_insert(0) += 1;
+            }
+        }
+        slots.push(SlotPlace {
+            slot,
+            node: row.map(|r| r.name.clone()),
+            site: row.and_then(|r| r.site.clone()),
+            datacenter: row.and_then(|r| r.datacenter.clone()),
+        });
+    }
+    let (worst, max) = per
+        .iter()
+        .filter(|(d, _)| d.as_str() != "unknown")
+        .max_by_key(|(_, c)| **c)
+        .map(|(d, c)| (d.clone(), *c))
+        .unwrap_or_default();
+    let left = n.saturating_sub(max);
+    let verdict = if block.m == 0 {
+        format!(
+            "a {}+0 block has no parity: losing any piece loses data",
+            block.k
+        )
+    } else if !unknown.is_empty() {
+        format!(
+            "datacenter unknown for {}: no claim of datacenter redundancy (`azctl node sync-datacenters`)",
+            unknown.join(", ")
+        )
+    } else if max > block.m {
+        format!(
+            "{worst} holds {max} of the {n} pieces of every chunk; losing it leaves {left}, fewer than the {} a chunk needs: unreadable until it is back, gone if the building is lost",
+            block.k
+        )
+    } else if left.saturating_mul(2) <= n {
+        format!(
+            "losing {worst} leaves {left} of {n} Raft voters, no majority: the pieces would do, the metadata would stop"
+        )
+    } else {
+        format!(
+            "every datacenter holds at most {max} of {n} pieces (m = {}): losing any one leaves {left}, at least the {} a chunk needs, and a Raft majority",
+            block.m, block.k
+        )
+    };
+    let survives =
+        block.m > 0 && unknown.is_empty() && max <= block.m && left.saturating_mul(2) > n;
+    Placement {
+        block: block.name.clone(),
+        k: block.k,
+        m: block.m,
+        slots,
+        per_datacenter: per,
+        max_per_datacenter: max,
+        survives_datacenter_loss: survives,
+        verdict,
+    }
+}
+
+/// The value of a bucket move's `node_config` knob `bucket_move:<bucket>` (§7.14, RC4): the source
+/// block, the time (the switch, once done), the destination block.
+pub fn bucket_move_value(src: i64, at: i64, dst: i64) -> String {
+    format!("{src}:{at}:{dst}")
+}
+
+/// `(source, time, destination)` of a knob; a knob from before RC4 has no destination.
+pub fn parse_bucket_move(v: &str) -> Option<(i64, i64, Option<i64>)> {
+    let mut it = v.split(':');
+    let src = it.next()?.parse().ok()?;
+    let at = it.next()?.parse().ok()?;
+    let dst = match it.next() {
+        Some(d) => Some(d.parse().ok()?),
+        None => None,
+    };
+    if it.next().is_some() {
+        return None;
+    }
+    Some((src, at, dst))
 }
 
 /// The bucket of a drive: the token server names a drive `d_<x>` and its bucket `d-<x>`.
@@ -502,6 +654,10 @@ impl ControlSnapshot {
 
     pub fn moved_away(&self, name: &str) -> bool {
         self.moved_away.iter().any(|b| b == name)
+    }
+
+    pub fn moving_in(&self, name: &str) -> bool {
+        self.moving_in.iter().any(|b| b == name)
     }
 
     pub fn node(&self, id: i64) -> Option<&Node> {
@@ -616,6 +772,7 @@ mod tests {
             ipv6: None,
             site: None,
             target: None,
+            datacenter: None,
         }
     }
 
@@ -660,6 +817,129 @@ mod tests {
         snap.scope_revocations();
         let kept: Vec<&str> = snap.revocations.iter().map(|r| r.drive.as_str()).collect();
         assert_eq!(kept, vec!["d_here", "d_moved"]);
+    }
+
+    fn block_kn(k: u32, m: u32) -> Block {
+        Block {
+            id: 1,
+            name: "b1".into(),
+            endpoint: String::new(),
+            box_pubkey: String::new(),
+            k,
+            m,
+            created_at: 0,
+            backend: "local".into(),
+        }
+    }
+
+    fn placed(slots: &[Option<&str>]) -> Vec<Node> {
+        slots
+            .iter()
+            .enumerate()
+            .map(|(i, dc)| Node {
+                site: Some("fsn1".into()),
+                datacenter: dc.map(String::from),
+                ..node(i as i64 + 1, i as u32)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_block_survives_a_datacenter_loss_only_with_at_most_m_pieces_in_each() {
+        // 2+1 over three buildings: any one may go
+        let p = placement(
+            &block_kn(2, 1),
+            &placed(&[Some("DC1"), Some("DC2"), Some("DC3")]),
+        );
+        assert!(p.survives_datacenter_loss, "{}", p.verdict);
+        assert_eq!(p.max_per_datacenter, 1);
+        // two of three in one building: losing it leaves one piece of a chunk that needs two
+        let p = placement(
+            &block_kn(2, 1),
+            &placed(&[Some("DC1"), Some("DC1"), Some("DC2")]),
+        );
+        assert!(!p.survives_datacenter_loss);
+        assert!(p.verdict.contains("fsn1/DC1"), "{}", p.verdict);
+        // 4+2 split 3+3 over two buildings: 3 left < 4 needed (the user's question)
+        let two = [
+            Some("A"),
+            Some("A"),
+            Some("A"),
+            Some("B"),
+            Some("B"),
+            Some("B"),
+        ];
+        let p = placement(&block_kn(4, 2), &placed(&two));
+        assert!(!p.survives_datacenter_loss, "{}", p.verdict);
+        assert_eq!(p.per_datacenter.get("fsn1/A"), Some(&3));
+        // 4+2 over three buildings, two each: 4 left, and 4 of 6 Raft voters
+        let three = [
+            Some("A"),
+            Some("A"),
+            Some("B"),
+            Some("B"),
+            Some("C"),
+            Some("C"),
+        ];
+        assert!(placement(&block_kn(4, 2), &placed(&three)).survives_datacenter_loss);
+        // 2+2 over two buildings: the pieces would do, but 2 of 4 voters are no majority
+        let p = placement(
+            &block_kn(2, 2),
+            &placed(&[Some("A"), Some("A"), Some("B"), Some("B")]),
+        );
+        assert!(
+            !p.survives_datacenter_loss && p.verdict.contains("Raft"),
+            "{}",
+            p.verdict
+        );
+        // a building nobody recorded is not a claim of redundancy
+        let p = placement(&block_kn(2, 1), &placed(&[Some("DC1"), None, Some("DC3")]));
+        assert!(
+            !p.survives_datacenter_loss && p.verdict.contains("unknown"),
+            "{}",
+            p.verdict
+        );
+        // a slot without a node, and a block without parity
+        let p = placement(&block_kn(2, 1), &placed(&[Some("DC1"), Some("DC2")]));
+        assert!(!p.survives_datacenter_loss);
+        assert!(!placement(&block_kn(1, 0), &placed(&[Some("DC1")])).survives_datacenter_loss);
+    }
+
+    #[test]
+    fn a_block_has_one_slot_per_piece_of_its_layout() {
+        let b = Block {
+            id: 1,
+            name: "b1".into(),
+            endpoint: String::new(),
+            box_pubkey: String::new(),
+            k: 2,
+            m: 1,
+            created_at: 0,
+            backend: "local".into(),
+        };
+        assert_eq!(b.slots(), 3);
+        assert!(b.has_slot(0) && b.has_slot(2));
+        assert!(!b.has_slot(3), "a 4th node in a 2+1 block has no slot");
+    }
+
+    #[test]
+    fn a_bucket_move_knob_names_source_time_and_destination() {
+        let v = bucket_move_value(1, 1_800_000_000, 2);
+        assert_eq!(v, "1:1800000000:2");
+        assert_eq!(parse_bucket_move(&v), Some((1, 1_800_000_000, Some(2))));
+        // a knob written before RC4 names no destination
+        assert_eq!(
+            parse_bucket_move("1:1800000000"),
+            Some((1, 1_800_000_000, None))
+        );
+        assert_eq!(parse_bucket_move("1:x:2"), None);
+        assert_eq!(parse_bucket_move("1:2:3:4"), None);
+        assert_eq!(parse_bucket_move(""), None);
+        let snap = ControlSnapshot {
+            moving_in: vec!["d-in".into()],
+            ..Default::default()
+        };
+        assert!(snap.moving_in("d-in") && !snap.moving_in("d-other"));
     }
 
     #[test]
@@ -729,6 +1009,7 @@ pub mod rows {
             ipv6: r.opt_str("ipv6"),
             site: r.opt_str("site"),
             target: r.opt_str("target"),
+            datacenter: r.opt_str("datacenter").filter(|d| !d.is_empty()),
         }
     }
 

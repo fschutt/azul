@@ -7,6 +7,18 @@
 //! carries it on every control request (no restart) and persists it into node.toml the way the
 //! admin token is (§4.8 "node.toml changes at runtime"), so a reboot starts with it. A token that
 //! ends within [`WARN_BEFORE_SECS`] is an `azlin::control_token` event once a day.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::sync::Arc;
 
@@ -19,6 +31,20 @@ use super::Node;
 pub const LOOK_EVERY_SECS: u64 = 600;
 /// A token this close to its end is reported every day.
 pub const WARN_BEFORE_SECS: i64 = 7 * 86_400;
+
+/// How loud a token ending at `ends` is at `now` (RC35): a warning within [`WARN_BEFORE_SECS`], an
+/// error on its last day (an expired token cannot read `node_tokens`: the node cannot take a
+/// renewal by itself any more, `azctl node token renew` must reach it before).
+pub fn expiry_level(ends: i64, now: i64) -> Option<log::Level> {
+    let left = ends.saturating_sub(now);
+    if left < 86_400 {
+        Some(log::Level::Error)
+    } else if left < WARN_BEFORE_SECS {
+        Some(log::Level::Warn)
+    } else {
+        None
+    }
+}
 
 /// Whether a token ending at `candidate_exp` replaces `current`: only one that lasts longer; a
 /// current token without an end (`expiration=never`) is kept.
@@ -120,10 +146,13 @@ pub async fn token_loop(node: Arc<Node>) {
             .and_then(|t| azlin_proto::hrana::jwt_exp(&t));
         if let Some(ends) = ends {
             let day = now.div_euclid(86_400);
-            if ends - now < WARN_BEFORE_SECS && day != warned_day {
-                warned_day = day;
-                let days = (ends - now).div_euclid(86_400);
-                log::warn!(target: "azlin::control_token", "the node's Turso token ends in {days} days and none newer is in node_tokens: `azctl node token renew`");
+            if let Some(level) = expiry_level(ends, now) {
+                // a warning once a day; the last day's error every pass (10 minutes)
+                if day != warned_day || level == log::Level::Error {
+                    warned_day = day;
+                    let days = ends.saturating_sub(now).div_euclid(86_400);
+                    log::log!(target: "azlin::control_token", level, "the node's Turso token ends in {days} days and none newer is in node_tokens: `azctl node token renew`");
+                }
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(LOOK_EVERY_SECS)).await;
@@ -143,6 +172,17 @@ mod tests {
             None => r#"{"iat":1,"id":"db"}"#.to_string(),
         };
         format!("h.{}.s", azlin_proto::b64url(claims.as_bytes()))
+    }
+
+    #[test]
+    fn a_token_near_its_end_is_a_warning_and_on_its_last_day_an_error() {
+        // RC35: an expired token cannot read node_tokens any more, so the node can never take a
+        // renewal by itself: the last day must page, not just warn
+        let day = 86_400;
+        assert_eq!(expiry_level(100 * day, 0), None);
+        assert_eq!(expiry_level(6 * day, 0), Some(log::Level::Warn));
+        assert_eq!(expiry_level(day - 1, 0), Some(log::Level::Error));
+        assert_eq!(expiry_level(-5, 0), Some(log::Level::Error), "ended");
     }
 
     #[test]

@@ -1,28 +1,54 @@
 //! Cold retention export (D58): buckets with a retention of a year or more send the pieces of their
-//! cold tombstones out in daily bundles per block to Glacier-class storage (OVHcloud Cold Archive first,
+//! cold tombstones out in bundles per block to Glacier-class storage (OVHcloud Cold Archive first,
 //! AWS Glacier Deep Archive second), already encrypted and erasure-coded. A bundle is one object
-//! (`cold/<block>/<day>/<seq>.bundle`: `AZCB` + records of chunk id, slot, length, bytes) plus its
-//! index (`.index.json`); `cold_bundles` in Turso records what went out. The target comes from
-//! `node_config`: `cold_export_endpoint`, `cold_export_bucket`, `cold_export_access_key` and a secret
-//! sealed to the block (`cold_export_secret_sealed`); without a target, the bucket's own block is used
-//! through its own S3 port (the test setup, and a stand-in until the archive account exists).
+//! (`cold/<block>/<day>/<pass start>-<seq>.bundle`: `AZCB` + records of chunk id, slot, length,
+//! bytes) plus its index (`.index.json`); `cold_bundles` in Turso records what went out. The target
+//! comes from `node_config`: `cold_export_endpoint`, `cold_export_bucket`, `cold_export_access_key`
+//! and a secret sealed to the block (`cold_export_secret_sealed`); without a target, the bucket's own
+//! block is used through its own S3 port (the test setup, and a stand-in until the archive account
+//! exists).
+//!
+//! The cursor (RC5) is a delete time: `cold_bundles.exported_until` of the newest bundle is the last
+//! tombstone it holds whole, read back with an hour's overlap; tombstones of all long-retention
+//! buckets come in one delete-time order. A bundle is uploaded as soon as it is full (at most
+//! [`BUNDLE_MAX`], RC7) and recorded only once its upload succeeded; a tombstone whose chunks did not
+//! come together with k pieces each holds the cursor before it (RC8).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::sync::atomic::Ordering;
 
 use azlin_proto::args;
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{Row, Stmt};
-use azlin_proto::raft::ChunkRef;
 use azlin_proto::s3req::S3Client;
 use azlin_proto::time::ymd;
 use serde::Serialize;
 
+use super::meta::db::ColdTombstone;
 use super::Node;
 use crate::util::now;
 
 pub const MAGIC: &[u8; 4] = b"AZCB";
-pub const BUNDLE_MAX: usize = 256 * 1024 * 1024;
+/// A bundle in memory and in one PUT (RC7).
+pub const BUNDLE_MAX: usize = 32 * 1024 * 1024;
 const LONG_RETENTION_DAYS: i64 = 365;
+/// The cursor is read back this far (clock skew between leaders, tombstones of one second).
+pub const CURSOR_OVERLAP_SECS: i64 = 3600;
+/// Tombstones read at once (their chunk lists are in memory), and rounds in one pass: a day of
+/// 2 M cold tombstones per block at most; more wait for the next day's pass.
+const TOMBSTONES_PER_ROUND: usize = 2_000;
+const ROUNDS_PER_PASS: usize = 1_000;
 
 #[derive(Debug, Default, Serialize)]
 pub struct Outcome {
@@ -31,6 +57,8 @@ pub struct Outcome {
     pub bytes: u64,
     pub buckets: Vec<String>,
     pub skipped: Vec<String>,
+    /// The delete time the next pass starts from (before the overlap).
+    pub cursor: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -42,6 +70,30 @@ struct IndexEntry {
     slot: u32,
     offset: u64,
     len: u32,
+}
+
+/// The object key of a pass's `seq`-th bundle: the pass start makes it unique (RC6).
+pub fn bundle_key(block: &str, day: &str, pass_start: i64, seq: u32) -> String {
+    format!("cold/{block}/{day}/{pass_start}-{seq:04}.bundle")
+}
+
+/// Where a pass starts reading: the cursor an hour back, or everything (`all`).
+pub fn export_since(cursor: i64, all: bool) -> i64 {
+    if all {
+        0
+    } else {
+        cursor.saturating_sub(CURSOR_OVERLAP_SECS).max(0)
+    }
+}
+
+/// The cursor a bundle records: the last tombstone it holds whole, never past one that was held
+/// back (`held`, a chunk without k pieces), never backwards.
+pub fn bundle_cursor(prev: i64, last_whole: Option<i64>, held: Option<i64>) -> i64 {
+    let mut c = last_whole.unwrap_or(prev);
+    if let Some(h) = held {
+        c = c.min(h.saturating_sub(1));
+    }
+    c.max(prev)
 }
 
 /// The export target: `(endpoint recorded, bucket, client, HTTP client)`; the stand-in is this
@@ -100,7 +152,114 @@ fn target(node: &Node) -> Option<(String, String, S3Client, reqwest::Client)> {
     }
 }
 
-/// One export pass: cold tombstones of long-retention buckets deleted since the last pass, bundled.
+/// Uploads a bundle and its index; `Err` when either is not stored.
+async fn upload(
+    http: &reqwest::Client,
+    s3: &S3Client,
+    key: &str,
+    body: Vec<u8>,
+    index: Vec<u8>,
+) -> Result<(), String> {
+    let put = s3.put_object(now(), key, body, "application/octet-stream", vec![]);
+    let (st1, _, b1) = crate::util::http::send_signed(http, put).await?;
+    if st1 != 200 {
+        return Err(format!(
+            "{key}: {st1} {}",
+            String::from_utf8_lossy(&b1)
+                .chars()
+                .take(200)
+                .collect::<String>()
+        ));
+    }
+    let idx_key = format!("{key}.index.json");
+    let put = s3.put_object(now(), &idx_key, index, "application/json", vec![]);
+    let (st2, _, b2) = crate::util::http::send_signed(http, put).await?;
+    if st2 != 200 {
+        return Err(format!(
+            "{idx_key}: {st2} {}",
+            String::from_utf8_lossy(&b2)
+                .chars()
+                .take(200)
+                .collect::<String>()
+        ));
+    }
+    Ok(())
+}
+
+/// Bundles staged in Turso by a release before RC7, uploaded one row at a time and then dropped.
+async fn drain_staged(
+    node: &Node,
+    s3: &S3Client,
+    http: &reqwest::Client,
+    out: &mut Outcome,
+) -> Result<(), String> {
+    let client = node.control.client().ok_or("no control plane")?;
+    let keys = match client
+        .query(
+            "select object_key from cold_bundle_bodies limit 100",
+            vec![],
+        )
+        .await
+    {
+        Ok(rows) => rows
+            .iter()
+            .map(|r: Row<'_>| r.str("object_key"))
+            .collect::<Vec<_>>(),
+        // a database without the staging table has nothing staged
+        Err(_) => return Ok(()),
+    };
+    for key in keys {
+        let rows = client
+            .query(
+                "select body, index_json from cold_bundle_bodies where object_key = ?",
+                args![key.clone()],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some(r) = rows.first() else { continue };
+        match upload(http, s3, &key, r.blob("body"), r.blob("index_json")).await {
+            Ok(()) => {
+                let done = vec![
+                    Stmt::new(
+                        "delete from cold_bundle_bodies where object_key = ?",
+                        args![key.clone()],
+                    ),
+                    Stmt::new(
+                        "update cold_bundles set uploaded_at = ? where object_key = ?",
+                        args![now(), key.clone()],
+                    ),
+                ];
+                client
+                    .execute_many(&done)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                out.bundles.push(key);
+            }
+            Err(e) => out.skipped.push(format!("staged {e}")),
+        }
+    }
+    Ok(())
+}
+
+/// One bundle being filled.
+struct Bundle {
+    body: Vec<u8>,
+    index: Vec<IndexEntry>,
+    /// The delete time of the last tombstone this bundle holds whole.
+    last_whole: Option<i64>,
+}
+
+impl Bundle {
+    fn new() -> Bundle {
+        Bundle {
+            body: MAGIC.to_vec(),
+            index: Vec::new(),
+            last_whole: None,
+        }
+    }
+}
+
+/// One export pass: cold tombstones of long-retention buckets from the cursor on, bundled.
 pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
     let client = node.control.client().ok_or("no control plane")?;
     let st = node.control.get();
@@ -118,175 +277,200 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
     }
     let (endpoint, target_bucket, s3, http) =
         target(node).ok_or("no export target and no epoch secret")?;
-    let since = if all {
-        0
-    } else {
-        client
-            .query(
-                "select max(exported_until) as t from cold_bundles where block_id = ?",
-                args![block.id],
-            )
-            .await
-            .map_err(|e| e.to_string())?
-            .first()
-            .and_then(|r: Row<'_>| r.opt_i64("t"))
-            .unwrap_or(0)
-    };
+    drain_staged(node, &s3, &mut out).await?;
+    let cursor = client
+        .query(
+            "select max(exported_until) as t from cold_bundles where block_id = ?",
+            args![block.id],
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .first()
+        .and_then(|r: Row<'_>| r.opt_i64("t"))
+        .unwrap_or(0);
+    let since = export_since(cursor, all);
     let t = now();
     let day = ymd(t);
-    let mut bundle: Vec<u8> = MAGIC.to_vec();
-    let mut index: Vec<IndexEntry> = Vec::new();
+    let k = node.layout().k;
+    let mut bundle = Bundle::new();
     let mut seq = 0u32;
-    let flush = |bundle: &mut Vec<u8>,
-                 index: &mut Vec<IndexEntry>,
-                 seq: &mut u32,
-                 out: &mut Outcome|
-     -> Result<Vec<Stmt>, String> {
-        if index.is_empty() {
-            return Ok(vec![]);
-        }
-        let key = format!("cold/{}/{day}/{seq:04}.bundle", block.name);
-        let body = std::mem::replace(bundle, MAGIC.to_vec());
-        let idx = std::mem::take(index);
-        let idx_json = serde_json::to_vec(&idx).map_err(|e| e.to_string())?;
-        *seq += 1;
-        out.bundles.push(key.clone());
-        out.pieces += idx.len() as u64;
-        out.bytes += body.len() as u64;
-        Ok(vec![
-            Stmt::new("insert or replace into cold_bundles(block_id, day, object_key, target, bytes, pieces, exported_until, created_at) values(?,?,?,?,?,?,?,?)", args![block.id, day.clone(), key.clone(), format!("{endpoint}/{target_bucket}"), body.len() as i64, idx.len() as i64, t, t]),
-            Stmt::new("insert into cold_bundle_bodies(object_key, body, index_json) values(?,?,?)", args![key, body, idx_json]),
-        ])
-    };
-    let mut pending: Vec<(Vec<u8>, Vec<u8>, String)> = Vec::new(); // (body, index, key) to upload
-    let tombstones: Vec<(String, String, u64, Vec<ChunkRef>)> = {
-        let db = node.sm.lock();
-        let mut v = Vec::new();
-        for b in &long {
-            v.extend(
-                db.cold_tombstones(b, since, 5000)
-                    .map_err(|e| e.to_string())?,
-            );
-        }
-        v
-    };
-    for (bucket, key, version, chunks) in tombstones {
-        if !out.buckets.contains(&bucket) {
-            out.buckets.push(bucket.clone());
-        }
-        for c in chunks {
-            for (slot, loc) in c.pieces.iter().enumerate() {
-                let Some(loc) = loc else { continue };
-                let data = if slot as u32 == node.my_slot() {
-                    node.store.get_piece(loc).await.map_err(|e| e.to_string())?
-                } else {
-                    let peer = st
-                        .snap
-                        .nodes
-                        .iter()
-                        .find(|n| n.slot == slot as u32)
-                        .map(|n| n.id as u64);
-                    match peer {
-                        Some(p) => match node.cluster.get_piece(p, loc).await {
-                            Ok(b) => b,
-                            Err(e) => {
-                                out.skipped
-                                    .push(format!("{}/{key}: slot {slot}: {e}", bucket));
-                                continue;
-                            }
-                        },
-                        None => continue,
-                    }
-                };
-                if bundle.len() + data.len() + 32 > BUNDLE_MAX {
-                    let stmts = flush(&mut bundle, &mut index, &mut seq, &mut out)?;
-                    if let Some(k) = out.bundles.last() {
-                        pending.push((Vec::new(), Vec::new(), k.clone()));
-                    }
-                    client
-                        .execute_many(&stmts)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                }
-                let offset = bundle.len() as u64;
-                bundle.extend_from_slice(&c.id);
-                bundle.push(slot as u8);
-                bundle.extend_from_slice(&(data.len() as u32).to_le_bytes());
-                bundle.extend_from_slice(&data);
-                index.push(IndexEntry {
-                    bucket: bucket.clone(),
-                    key: key.clone(),
-                    version,
-                    chunk: azlin_proto::hex(&c.id),
-                    slot: slot as u32,
-                    offset,
-                    len: data.len() as u32,
-                });
+    let mut done_cursor = cursor;
+    let mut held: Option<i64> = None;
+    // the last tombstone read in this call: rounds continue right after it (the overlap is for the
+    // next call only)
+    let mut after: Option<(i64, String, String, u64)> = None;
+    for _round in 0..ROUNDS_PER_PASS {
+        let page = {
+            let db = node.sm.lock();
+            match &after {
+                None => db.cold_tombstones(&long, since, TOMBSTONES_PER_ROUND),
+                Some((d, b, key, v)) => db.cold_tombstones_after(
+                    &long,
+                    *d,
+                    Some((b.as_str(), key.as_str(), *v)),
+                    TOMBSTONES_PER_ROUND,
+                ),
             }
+        };
+        let tombstones: Vec<ColdTombstone> = page.map_err(|e| e.to_string())?;
+        let full_page = tombstones.len() >= TOMBSTONES_PER_ROUND;
+        'rows: for tomb in tombstones {
+            if !out.buckets.contains(&tomb.bucket) {
+                out.buckets.push(tomb.bucket.clone());
+            }
+            for c in &tomb.chunks {
+                let mut got = 0usize;
+                for (slot, loc) in c.pieces.iter().enumerate() {
+                    let Some(loc) = loc else { continue };
+                    let fetched = if slot as u32 == node.my_slot() {
+                        node.store.get_piece(loc).await.map_err(|e| e.to_string())
+                    } else {
+                        match st.snap.node_by_slot(slot as u32).map(|n| n.id as u64) {
+                            None => Err("no node in the slot".to_string()),
+                            Some(p) => match node.cluster.get_piece(p, loc).await {
+                                Ok(b) if blake3::hash(&b).as_bytes() == &loc.blake3 => Ok(b),
+                                Ok(_) => Err("corrupt".to_string()),
+                                Err(e) => Err(e.to_string()),
+                            },
+                        }
+                    };
+                    let data = match fetched {
+                        Ok(d) => d,
+                        Err(e) => {
+                            out.skipped
+                                .push(format!("{}/{}: slot {slot}: {e}", tomb.bucket, tomb.key));
+                            continue;
+                        }
+                    };
+                    if bundle.body.len() + data.len() + 32 > BUNDLE_MAX && !bundle.index.is_empty()
+                    {
+                        flush(
+                            node,
+                            &s3,
+                            &http,
+                            &block,
+                            &day,
+                            t,
+                            &mut seq,
+                            &mut bundle,
+                            &mut done_cursor,
+                            held,
+                            &endpoint,
+                            &target_bucket,
+                            &mut out,
+                        )
+                        .await?;
+                    }
+                    let offset = bundle.body.len() as u64;
+                    bundle.body.extend_from_slice(&c.id);
+                    bundle.body.push(slot as u8);
+                    bundle
+                        .body
+                        .extend_from_slice(&(data.len() as u32).to_le_bytes());
+                    bundle.body.extend_from_slice(&data);
+                    bundle.index.push(IndexEntry {
+                        bucket: tomb.bucket.clone(),
+                        key: tomb.key.clone(),
+                        version: tomb.version,
+                        chunk: azlin_proto::hex(&c.id),
+                        slot: slot as u32,
+                        offset,
+                        len: data.len() as u32,
+                    });
+                    got += 1;
+                }
+                if got < k {
+                    // not restorable from what went out: this tombstone and everything after it
+                    // wait for the next pass (the cursor stops before it)
+                    log::warn!(target: "azlin::cold_export", "cold export: {}/{} v{}: chunk {} has {got} of the {k} pieces it needs; held for the next pass", tomb.bucket, tomb.key, tomb.version, azlin_proto::hex(&c.id));
+                    held = Some(tomb.deleted_at);
+                    break 'rows;
+                }
+            }
+            bundle.last_whole = Some(tomb.deleted_at);
+            after = Some((tomb.deleted_at, tomb.bucket, tomb.key, tomb.version));
+        }
+        if held.is_some() || !full_page {
+            break;
         }
     }
-    let stmts = flush(&mut bundle, &mut index, &mut seq, &mut out)?;
-    client
-        .execute_many(&stmts)
-        .await
-        .map_err(|e| e.to_string())?;
-    // upload every bundle recorded in this pass (the bodies are read back from the staging rows so a
-    // crash between the record and the upload is retried next time)
-    let rows = client
-        .query(
-            "select object_key, body, index_json from cold_bundle_bodies",
-            vec![],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut uploaded = Vec::new();
-    for r in rows.iter() {
-        let r: Row<'_> = r;
-        let key = r.str("object_key");
-        let (st1, _, _) = crate::util::http::send_signed(
-            &http,
-            s3.put_object(
-                now(),
-                &key,
-                r.blob("body"),
-                "application/octet-stream",
-                vec![],
-            ),
-        )
-        .await?;
-        let (st2, _, _) = crate::util::http::send_signed(
-            &http,
-            s3.put_object(
-                now(),
-                &format!("{key}.index.json"),
-                r.blob("index_json"),
-                "application/json",
-                vec![],
-            ),
-        )
-        .await?;
-        if st1 == 200 && st2 == 200 {
-            uploaded.push(Stmt::new(
-                "delete from cold_bundle_bodies where object_key = ?",
-                args![key.clone()],
-            ));
-            uploaded.push(Stmt::new(
-                "update cold_bundles set uploaded_at = ? where object_key = ?",
-                args![now(), key],
-            ));
-        } else {
-            out.skipped.push(format!("{key}: upload {st1}/{st2}"));
-        }
+    flush(
+        node,
+        &s3,
+        &http,
+        &block,
+        &day,
+        t,
+        &mut seq,
+        &mut bundle,
+        &mut done_cursor,
+        held,
+        &endpoint,
+        &target_bucket,
+        &mut out,
+    )
+    .await?;
+    out.cursor = done_cursor;
+    if !out.skipped.is_empty() {
+        log::warn!(target: "azlin::cold_export", "cold export: {} piece(s) or bundle(s) skipped, the first: {}", out.skipped.len(), out.skipped.first().map(String::as_str).unwrap_or(""));
     }
-    if !uploaded.is_empty() {
-        client
-            .execute_many(&uploaded)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    let _ = pending;
-    log::info!(target: "azlin::cold_export", "cold export: {} bundles, {} pieces, {} bytes to {endpoint}/{target_bucket}", out.bundles.len(), out.pieces, out.bytes);
+    super::status::status_event(
+        "cold_export",
+        format!(
+            "cold export: {} bundle(s), {} pieces, {} bytes to {endpoint}/{target_bucket}; cursor {}",
+            out.bundles.len(),
+            out.pieces,
+            out.bytes,
+            out.cursor
+        ),
+    );
     Ok(out)
+}
+
+/// Uploads the bundle (if it holds anything) and records it with its cursor; an upload that fails
+/// stops the pass before the record, so the cursor stays where the last stored bundle left it.
+#[allow(clippy::too_many_arguments)]
+async fn flush(
+    node: &Node,
+    s3: &S3Client,
+    http: &reqwest::Client,
+    block: &azlin_proto::control::Block,
+    day: &str,
+    pass_start: i64,
+    seq: &mut u32,
+    bundle: &mut Bundle,
+    done_cursor: &mut i64,
+    held: Option<i64>,
+    endpoint: &str,
+    target_bucket: &str,
+    out: &mut Outcome,
+) -> Result<(), String> {
+    if bundle.index.is_empty() {
+        return Ok(());
+    }
+    let client = node.control.client().ok_or("no control plane")?;
+    let full = std::mem::replace(bundle, Bundle::new());
+    // the row that continues in the next bundle starts it whole again: carry its time forward
+    bundle.last_whole = None;
+    let key = bundle_key(&block.name, day, pass_start, *seq);
+    *seq += 1;
+    let idx_json = serde_json::to_vec(&full.index).map_err(|e| e.to_string())?;
+    let (pieces, bytes) = (full.index.len(), full.body.len());
+    upload(http, s3, &key, full.body, idx_json).await?;
+    let cursor = bundle_cursor(*done_cursor, full.last_whole, held);
+    let row = Stmt::new(
+        "insert or replace into cold_bundles(block_id, day, object_key, target, bytes, pieces, exported_until, created_at, uploaded_at) values(?,?,?,?,?,?,?,?,?)",
+        args![block.id, day.to_string(), key.clone(), format!("{endpoint}/{target_bucket}"), bytes as i64, pieces as i64, cursor, pass_start, now()],
+    );
+    client
+        .execute_many(&[row])
+        .await
+        .map_err(|e| e.to_string())?;
+    *done_cursor = cursor;
+    out.bundles.push(key);
+    out.pieces += pieces as u64;
+    out.bytes += bytes as u64;
+    Ok(())
 }
 
 /// Daily, from the leader, after the compaction.
@@ -304,5 +488,42 @@ pub async fn export_loop(node: std::sync::Arc<Node>) {
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(86_400)).await;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_pass_writes_bundles_of_its_own_and_never_over_an_earlier_one() {
+        // a second pass the same day (a new leader, /admin/cold-export) used to write 0000 again
+        let a = bundle_key("b1", "2026-10-10", 1_800_000_000, 0);
+        let b = bundle_key("b1", "2026-10-10", 1_800_000_100, 0);
+        assert_ne!(a, b);
+        assert_eq!(a, "cold/b1/2026-10-10/1800000000-0000.bundle");
+        assert!(
+            BUNDLE_MAX <= 32 * 1024 * 1024,
+            "a bundle fits a 768 MB node's memory"
+        );
+    }
+
+    #[test]
+    fn the_cursor_reads_back_an_hour_and_never_runs_past_a_tombstone_that_did_not_go_out() {
+        // tombstones turn cold 72 h after their delete: the cursor is a delete time, not the
+        // pass's wall time, and it is read back with an hour's overlap (clock skew, ties)
+        assert_eq!(export_since(0, false), 0);
+        assert_eq!(export_since(10_000, false), 10_000 - 3600);
+        assert_eq!(export_since(10_000, true), 0, "all");
+        assert_eq!(export_since(100, false), 0);
+        // a bundle records the last tombstone it holds whole; one that is held back (a chunk
+        // with fewer than k pieces) stops the cursor before it
+        assert_eq!(bundle_cursor(500, Some(700), None), 700);
+        assert_eq!(bundle_cursor(500, None, None), 500);
+        assert_eq!(bundle_cursor(500, Some(700), Some(650)), 649);
+        assert_eq!(
+            bundle_cursor(500, Some(700), Some(400)),
+            500,
+            "never backwards"
+        );
     }
 }

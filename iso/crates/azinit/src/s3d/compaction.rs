@@ -3,6 +3,18 @@
 //! year) and a brotli NDJSON archive in the ops bucket, `block_stats` become hourly (90 days) and daily
 //! (forever) rollups, and `disk_health` becomes one row per disk and day. Nothing is deleted faster than
 //! the plan says, and a day's raw events leave Turso only after their archive is stored.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -121,6 +133,16 @@ async fn delete_archive(node: &Node, bucket: &str, key: &str) -> Result<(), Stri
     Ok(())
 }
 
+/// Whether a batch's events of `day` are folded now: not when the batch was full and `day` is its
+/// last day (it continues in the next batch), unless that is the batch's only day (RC22: a day with
+/// more events than a batch is folded in parts; `{day}-{first id}` keys hold several archives a day).
+pub fn fold_day_now(day: &str, last_day: &str, batch_full: bool, days_in_batch: usize) -> bool {
+    !batch_full || day != last_day || days_in_batch <= 1
+}
+
+/// Rows of `block_stats` / `disk_health` read at once (RC23).
+const PAGE: i64 = 4000;
+
 /// One compaction pass. `raw_secs` overrides the 3-day raw window (test hooks only).
 pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, String> {
     let client = node.control.client().ok_or("no control plane")?;
@@ -140,6 +162,10 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
     };
     let mut out = Outcome::default();
     let ops = ops_bucket(node);
+    if ops.is_none() {
+        // RC24: the raw events go into the rollups only (no archive)
+        log::warn!(target: "azlin::compaction", "compaction: no ops bucket on this block (node_config ops_bucket): raw events are folded into the rollups without an archive");
+    }
     let nodes_sql = ids_list(&my_nodes);
 
     // 1. events: fold per day, archive, delete
@@ -176,14 +202,14 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
         }
         let last_at = events.last().map(|e| e.2).unwrap_or(0);
         let batch_full = events.len() as i64 == BATCH;
+        let last_day = ymd(last_at);
+        let days_in_batch = by_day.len();
         let mut stmts = Vec::new();
         let mut ids_done: Vec<i64> = Vec::new();
         for (day, evs) in by_day {
-            // a day still continuing beyond this batch is finished in the next pass
-            if batch_full
-                && evs.last().map(|e| ymd(e.2)) == Some(ymd(last_at))
-                && day == ymd(last_at)
-            {
+            // a day still continuing beyond this batch is finished in the next pass, unless the
+            // batch holds nothing else (RC22: then it is folded in parts)
+            if !fold_day_now(&day, &last_day, batch_full, days_in_batch) {
                 continue;
             }
             if let Some(bucket) = &ops {
@@ -257,29 +283,33 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
         }
     }
 
-    // 2. block stats: hourly and daily rollups
-    let rows = client
-        .query(
-            "select at, stored_bytes, objects, garbage_bytes, requests, errors, p99_ms from block_stats where block_id = ? and at < ? order by at",
-            args![block_id, cutoff],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    let stats: Vec<(i64, i64, i64, i64, i64, i64, i64)> = rows
-        .iter()
-        .map(|r: Row<'_>| {
-            (
-                r.i64("at"),
-                r.i64("stored_bytes"),
-                r.i64("objects"),
-                r.i64("garbage_bytes"),
-                r.i64("requests"),
-                r.i64("errors"),
-                r.i64("p99_ms"),
+    // 2. block stats: hourly and daily rollups, a page at a time (RC23)
+    let mut after = i64::MIN;
+    loop {
+        let rows = client
+            .query(
+                &format!("select at, stored_bytes, objects, garbage_bytes, requests, errors, p99_ms from block_stats where block_id = ? and at < ? and at > ? order by at limit {PAGE}"),
+                args![block_id, cutoff, after],
             )
-        })
-        .collect();
-    if !stats.is_empty() {
+            .await
+            .map_err(|e| e.to_string())?;
+        let stats: Vec<(i64, i64, i64, i64, i64, i64, i64)> = rows
+            .iter()
+            .map(|r: Row<'_>| {
+                (
+                    r.i64("at"),
+                    r.i64("stored_bytes"),
+                    r.i64("objects"),
+                    r.i64("garbage_bytes"),
+                    r.i64("requests"),
+                    r.i64("errors"),
+                    r.i64("p99_ms"),
+                )
+            })
+            .collect();
+        let Some(page_last) = stats.last().map(|s| s.0) else {
+            break;
+        };
         let mut stmts = Vec::new();
         for (period, bucket_secs) in [("hour", 3600i64), ("day", DAY)] {
             let mut groups: BTreeMap<i64, Vec<&(i64, i64, i64, i64, i64, i64, i64)>> =
@@ -291,7 +321,7 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
                     .push(s);
             }
             for (at, g) in groups {
-                let n = g.len() as i64;
+                let n = (g.len() as i64).max(1);
                 let avg = |f: fn(&(i64, i64, i64, i64, i64, i64, i64)) -> i64| {
                     g.iter().map(|s| f(s)).sum::<i64>() / n
                 };
@@ -319,30 +349,42 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
             }
         }
         stmts.push(Stmt::new(
-            "delete from block_stats where block_id = ? and at < ?",
-            args![block_id, cutoff],
-        ));
-        stmts.push(Stmt::new(
-            "delete from stats_rollups where block_id = ? and period = 'hour' and at < ?",
-            args![block_id, t - HOURLY_DAYS * DAY],
+            "delete from block_stats where block_id = ? and at < ? and at <= ?",
+            args![block_id, cutoff, page_last],
         ));
         out.deleted_rows += stats.len() as u64;
         client
             .execute_many(&stmts)
             .await
             .map_err(|e| e.to_string())?;
+        if (stats.len() as i64) < PAGE {
+            break;
+        }
+        after = page_last;
     }
-
-    // 3. disk health: one row per disk and day
-    let rows = client
-        .query(
-            &format!("select node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors from disk_health where node_id in ({nodes_sql}) and at < ? order by at"),
-            args![cutoff],
-        )
+    client
+        .execute_many(&[Stmt::new(
+            "delete from stats_rollups where block_id = ? and period = 'hour' and at < ?",
+            args![block_id, t - HOURLY_DAYS * DAY],
+        )])
         .await
         .map_err(|e| e.to_string())?;
-    let disks: Vec<Row<'_>> = rows.iter().collect();
-    if !disks.is_empty() {
+
+    // 3. disk health: one row per disk and day, a page at a time (RC23; a day split over two pages
+    // folds into one row: the worst of both)
+    let mut after_rowid = 0i64;
+    loop {
+        let rows = client
+            .query(
+                &format!("select rowid as rid, node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors from disk_health where node_id in ({nodes_sql}) and at < ? and rowid > ? order by rowid limit {PAGE}"),
+                args![cutoff, after_rowid],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let disks: Vec<Row<'_>> = rows.iter().collect();
+        let Some(page_last) = disks.last().map(|r| r.i64("rid")) else {
+            break;
+        };
         let mut groups: BTreeMap<(String, i64, String), (bool, i64, i64, i64, i64, i64)> =
             BTreeMap::new();
         for r in &disks {
@@ -359,20 +401,28 @@ pub async fn compact(node: &Node, raw_secs: Option<i64>) -> Result<Outcome, Stri
         let mut stmts = Vec::new();
         for ((day, node_id, disk), g) in groups {
             stmts.push(Stmt::new(
-                "insert or replace into disk_health_daily(day, node_id, disk, healthy, reallocated, pending, temp_c_max, power_on_hours, io_errors) values(?,?,?,?,?,?,?,?,?)",
+                "insert into disk_health_daily(day, node_id, disk, healthy, reallocated, pending, temp_c_max, power_on_hours, io_errors) values(?,?,?,?,?,?,?,?,?) \
+                 on conflict(day, node_id, disk) do update set healthy = min(healthy, excluded.healthy), reallocated = max(reallocated, excluded.reallocated), pending = max(pending, excluded.pending), \
+                 temp_c_max = max(temp_c_max, excluded.temp_c_max), power_on_hours = max(power_on_hours, excluded.power_on_hours), io_errors = max(io_errors, excluded.io_errors)",
                 args![day, node_id, disk, g.0, g.1, g.2, g.3, g.4, g.5],
             ));
             out.disks_daily += 1;
         }
         stmts.push(Stmt::new(
-            format!("delete from disk_health where node_id in ({nodes_sql}) and at < ?"),
-            args![cutoff],
+            format!(
+                "delete from disk_health where node_id in ({nodes_sql}) and at < ? and rowid <= ?"
+            ),
+            args![cutoff, page_last],
         ));
         out.deleted_rows += disks.len() as u64;
         client
             .execute_many(&stmts)
             .await
             .map_err(|e| e.to_string())?;
+        if (disks.len() as i64) < PAGE {
+            break;
+        }
+        after_rowid = page_last;
     }
 
     // 4. a year: rollups and archives
@@ -436,5 +486,22 @@ pub async fn compaction_loop(node: std::sync::Arc<Node>) {
             }
         }
         tokio::time::sleep(Duration::from_secs(interval)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_day_with_more_events_than_a_batch_is_folded_in_parts_not_skipped_for_ever() {
+        // RC22: a full batch of one day was skipped as "continuing beyond this batch", and the
+        // next pass read the same rows: one busy day stopped all event compaction
+        assert!(fold_day_now("2026-10-09", "2026-10-09", true, 1));
+        // a batch that ends inside its last day leaves that day for the next pass
+        assert!(!fold_day_now("2026-10-10", "2026-10-10", true, 2));
+        assert!(fold_day_now("2026-10-09", "2026-10-10", true, 2));
+        // a batch that is not full holds whole days
+        assert!(fold_day_now("2026-10-10", "2026-10-10", false, 2));
     }
 }

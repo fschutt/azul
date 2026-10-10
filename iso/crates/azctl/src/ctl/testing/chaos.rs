@@ -325,6 +325,12 @@ pub const CATALOGUE: &[Scenario] = &[
         quick: false,
     },
     Scenario {
+        name: "datacenter-loss",
+        about: "nodes tagged with datacenters: losing every node of one keeps the data readable exactly when `block placement` says the layout survives it (round robin over ceil(n/m) datacenters), and the claim says no for a split over two (4+2 as 3+3)",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
         name: "lb-drain",
         about: "a draining node answers 503 with alternative endpoints and leaves the balancer",
         needs_proxy: false,
@@ -1851,7 +1857,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     || async {
                         dh::kill_node(&old, true);
                         tokio::time::sleep(Duration::from_secs(2)).await;
-                        let nd = dev::replace_node(&old.name)
+                        let nd = dev::replace_node(&old.name, false)
                             .await
                             .map_err(|e| e.to_string())?;
                         for _ in 0..90 {
@@ -1881,6 +1887,63 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 quick: cx.quick,
                 proxy: None,
             };
+            // RC1: the newcomer held none of the slot's older pieces; its audit marked them, the
+            // repair rebuilt them, and a second pass on every node finds nothing absent
+            suite
+                .run(
+                    "every node holds every piece of its slot after the refill (slot audit)",
+                    || async {
+                        let (ok, vals) =
+                            invariants::wait_repaired(&cx2.dev, Duration::from_secs(300)).await;
+                        expect(ok, format!("missing pieces after 300 s: {vals:?}"))?;
+                        let absent = audit_all(&cx2.dev, Duration::from_secs(300)).await?;
+                        let bad: Vec<_> = absent.iter().filter(|(_, a)| *a > 0).collect();
+                        expect(bad.is_empty(), format!("absent pieces: {bad:?}"))?;
+                        Ok(format!("{absent:?}"))
+                    },
+                )
+                .await;
+            // RC11: a block is one node per slot; a node beyond them is refused, never a voter
+            suite
+                .run(
+                    &format!(
+                        "a node in slot {} of the {}+{} block is refused",
+                        cx2.dev.k + cx2.dev.m,
+                        cx2.dev.k,
+                        cx2.dev.m
+                    ),
+                    || async {
+                        let ctl = cx2.dev.ctl();
+                        let block = ctl
+                            .block_by_name(&cx2.dev.block)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let key = ctl.block_key(&block.name).map_err(|e| e.to_string())?;
+                        let spec = dev::NodeSpec {
+                            slot: cx2.dev.k + cx2.dev.m,
+                            name: "nextra".into(),
+                            idx: 90,
+                            proxy_port: None,
+                            release_override: None,
+                            disks: 1,
+                            vm: false,
+                        };
+                        match dev::register_node(&ctl, &block, &key, spec).await {
+                            Err(e) => Ok(format!("{e:#}")),
+                            Ok(nd) => {
+                                let _ = ctl
+                                    .client
+                                    .execute(
+                                        "delete from nodes where id = ?",
+                                        azlin_proto::args![nd.id],
+                                    )
+                                    .await;
+                                Err("a 4th node was registered in a 3-slot block".into())
+                            }
+                        }
+                    },
+                )
+                .await;
             tokio::time::sleep(cx.hold(8)).await;
             finish(
                 &cx2,
@@ -2062,6 +2125,22 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     })
                     .await;
                 tokio::time::sleep(cx.hold(6)).await;
+                // RC28: nothing the node still references was on the pulled disk (a piece the
+                // evacuation could not read was marked missing and rebuilt from the peers)
+                suite
+                    .run(
+                        "after the pull every node holds every piece of its slot (slot audit)",
+                        || async {
+                            let (ok, vals) =
+                                invariants::wait_repaired(dev, Duration::from_secs(180)).await;
+                            expect(ok, format!("missing pieces: {vals:?}"))?;
+                            let absent = audit_all(dev, Duration::from_secs(180)).await?;
+                            let bad: Vec<_> = absent.iter().filter(|(_, a)| *a > 0).collect();
+                            expect(bad.is_empty(), format!("absent pieces: {bad:?}"))?;
+                            Ok(format!("{absent:?}"))
+                        },
+                    )
+                    .await;
             }
             finish(
                 cx,
@@ -2241,6 +2320,27 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     Ok(format!("{} nodes", added.len()))
                 })
                 .await;
+            // RC4: an object with its type and metadata, and a client that follows the bucket's
+            // row (overwrites and deletes on whichever block the row names) during the move
+            let meta_key = "chaos/moved-meta.txt";
+            let meta_put = cx.target.client.put_object(
+                (cx.target.now)(),
+                meta_key,
+                b"with metadata".to_vec(),
+                "text/plain",
+                vec![("x-amz-meta-azl1".into(), "v1".into())],
+            );
+            let meta_ok = send(&cx.target.http, meta_put)
+                .await
+                .map(|r| r.0 == 200)
+                .unwrap_or(false);
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let follower = follow_bucket(
+                cx.target.http.clone(),
+                cx.target.bucket.clone(),
+                "chaos/follow/".into(),
+                stop.clone(),
+            );
             suite
                 .run(
                     "bucket move --to b2 (copy), then --finish while writes continue",
@@ -2254,7 +2354,8 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         )
                         .await
                         .map_err(|e| e.to_string())?;
-                        super::super::fleet::bucket_move(&ctl, &cx.target.bucket, "b2", true, true)
+                        let ops = ops_for_dev().map_err(|e| e.to_string())?;
+                        super::super::fleet::bucket_move_finish(&ops, &cx.target.bucket, true)
                             .await
                             .map_err(|e| e.to_string())?;
                         Ok("moved".into())
@@ -2262,6 +2363,63 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 )
                 .await;
             tokio::time::sleep(cx.hold(4)).await;
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let followed = follower.await.unwrap_or_default();
+            suite
+                .run(
+                    "a client that followed the row: its last acknowledged write or delete of each key is what b2 holds (nothing overwritten by the copy, no delete undone)",
+                    || async {
+                        let d = dev::load_dev().map_err(|e| e.to_string())?;
+                        let b2 = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
+                        let creds =
+                            dev::dev_creds_on_block(&d, b2.id, &cx.target.bucket, "d_moved")
+                                .map_err(|e| e.to_string())?;
+                        let c = S3Client::new(&b2.endpoint, &cx.target.bucket, &creds);
+                        let mut bad = Vec::new();
+                        for (key, want) in &followed {
+                            let r = send(&cx.target.http, c.get_object((cx.target.now)(), key, None, vec![]))
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let fine = match want {
+                                Some(h) => r.0 == 200 && blake3::hash(&r.2).as_bytes() == h,
+                                None => r.0 == 404,
+                            };
+                            if !fine {
+                                bad.push(format!("{key}: {} (wanted {})", r.0, if want.is_some() { "the last write" } else { "deleted" }));
+                            }
+                        }
+                        expect(bad.is_empty(), format!("{bad:?} (a delete the old block took after the switch is RS3D17's: moved-away copies take operator deletes only)"))?;
+                        Ok(format!("{} keys", followed.len()))
+                    },
+                )
+                .await;
+            suite
+                .run(
+                    "the moved object keeps its content type and metadata",
+                    || async {
+                        expect(meta_ok, "the object with metadata was not written".into())?;
+                        let d = dev::load_dev().map_err(|e| e.to_string())?;
+                        let b2 = ctl.block_by_name("b2").await.map_err(|e| e.to_string())?;
+                        let creds =
+                            dev::dev_creds_on_block(&d, b2.id, &cx.target.bucket, "d_moved")
+                                .map_err(|e| e.to_string())?;
+                        let c = S3Client::new(&b2.endpoint, &cx.target.bucket, &creds);
+                        let r = send(
+                            &cx.target.http,
+                            c.get_object((cx.target.now)(), meta_key, None, vec![]),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        let ct = super::header(&r.1, "content-type").unwrap_or("");
+                        let m = super::header(&r.1, "x-amz-meta-azl1").unwrap_or("");
+                        expect(
+                            r.0 == 200 && ct.starts_with("text/plain") && m == "v1",
+                            format!("{} content-type {ct:?} meta {m:?}", r.0),
+                        )?;
+                        Ok("text/plain, azl1=v1".into())
+                    },
+                )
+                .await;
             let ledger = load.stop().await;
             suite
                 .run(
@@ -2868,6 +3026,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "compaction" => {
             compaction(cx, &mut suite).await;
         }
+        "datacenter-loss" => datacenter_loss(cx, &mut suite).await,
         other => {
             suite
                 .run("known scenario", || async {
@@ -3757,4 +3916,323 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
         },
     )
     .await;
+}
+
+/// Tags every node of the block with the datacenter `dcs[slot]` and returns the placement as
+/// `block placement` reads it from Turso.
+async fn tag_datacenters(
+    cx: &Ctx,
+    nodes: &[super::super::dev::DevNode],
+    dcs: &[String],
+) -> Result<azlin_proto::control::Placement, String> {
+    let ctl = cx.dev.ctl();
+    for (n, dc) in nodes.iter().zip(dcs) {
+        super::super::sites::node_set_datacenter(&ctl, &n.name, dc)
+            .await
+            .map_err(|e| format!("{}: {e:#}", n.name))?;
+    }
+    let block = ctl
+        .block_by_name(&cx.dev.block)
+        .await
+        .map_err(|e| e.to_string())?;
+    let rows = ctl.nodes(Some(block.id)).await.map_err(|e| e.to_string())?;
+    Ok(azlin_proto::control::placement(&block, &rows))
+}
+
+/// One acknowledged object, read through the balancer with a few retries (a dead backend until
+/// the balancer's next health pass): whether it came back with one of the hashes the ledger knew.
+async fn reads_back(cx: &Ctx, key: &str, hashes: &[[u8; 32]]) -> Result<(), String> {
+    let mut last = String::new();
+    for _ in 0..6 {
+        let req = cx
+            .target
+            .client
+            .get_object((cx.target.now)(), key, None, vec![]);
+        match tokio::time::timeout(Duration::from_secs(20), send(&cx.target.http, req)).await {
+            Ok(Ok(r)) if r.0 == 200 => {
+                let got = *blake3::hash(&r.2).as_bytes();
+                return if hashes.contains(&got) {
+                    Ok(())
+                } else {
+                    Err(format!("{key}: other bytes"))
+                };
+            }
+            Ok(Ok(r)) => last = format!("{key}: {}", r.0),
+            Ok(Err(e)) => last = format!("{key}: {e}"),
+            Err(_) => last = format!("{key}: timeout"),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Err(last)
+}
+
+/// `datacenter-loss`: the placement claim against what the loss of a datacenter does (the user:
+/// "verify that in the 4+2 setups blocks are replicated across two physically separate
+/// datacenters"; DECISIONS-2026-10-10: 4+2 over three, two pieces each).
+async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
+    let dev = &cx.dev;
+    let (k, m) = (dev.k as usize, dev.m as usize);
+    let n = k + m;
+    let mut nodes = dev.nodes.clone();
+    nodes.sort_by_key(|x| x.slot);
+    let load = cx.load("datacenter-loss");
+    tokio::time::sleep(cx.hold(4)).await;
+    // 1. round robin over ceil(n / m) datacenters: at most m pieces in each
+    let spread = n.div_ceil(m.max(1)).max(1);
+    let spread_dcs: Vec<String> = (0..n).map(|s| format!("dc-{}", s % spread + 1)).collect();
+    suite
+        .run(
+            &format!("{n} nodes round robin over {spread} datacenters: `block placement` says one may go"),
+            || async {
+                let p = tag_datacenters(cx, &nodes, &spread_dcs).await?;
+                expect(p.survives_datacenter_loss || m == 0, p.verdict.clone())?;
+                Ok(p.verdict)
+            },
+        )
+        .await;
+    let lost: Vec<_> = nodes
+        .iter()
+        .zip(&spread_dcs)
+        .filter(|(_, d)| d.as_str() == "dc-1")
+        .map(|(x, _)| x.clone())
+        .collect();
+    let snapshot = |ledger: &super::load::Ledger| -> Vec<(String, [u8; 32])> {
+        let deleted = ledger.deleted.lock().map(|d| d.clone()).unwrap_or_default();
+        ledger
+            .writes
+            .lock()
+            .map(|w| {
+                w.iter()
+                    .filter(|(key, _)| !deleted.contains(*key))
+                    .map(|(key, r)| (key.clone(), r.blake3))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let before = snapshot(load.ledger.as_ref());
+    let names = lost
+        .iter()
+        .map(|x| x.name.clone())
+        .collect::<Vec<_>>()
+        .join(", ");
+    suite
+        .run(&format!("dc-1 ({names}) loses power"), || async {
+            for x in &lost {
+                dh::kill_node(x, true);
+            }
+            Ok(format!("{} node(s) down", lost.len()))
+        })
+        .await;
+    tokio::time::sleep(cx.hold(8)).await;
+    suite
+        .run(
+            "every object acknowledged before the loss reads back with its bytes",
+            || async {
+                let mut bad = Vec::new();
+                for (key, h) in before.iter().take(200) {
+                    let now_h = load
+                        .ledger
+                        .writes
+                        .lock()
+                        .ok()
+                        .and_then(|w| w.get(key).map(|r| r.blake3));
+                    let hashes: Vec<[u8; 32]> = std::iter::once(*h).chain(now_h).collect();
+                    if let Err(e) = reads_back(cx, key, &hashes).await {
+                        bad.push(e);
+                    }
+                }
+                expect(bad.is_empty(), format!("{bad:?}"))?;
+                Ok(format!("{} objects", before.len().min(200)))
+            },
+        )
+        .await;
+    for x in &lost {
+        if let Err(e) = dh::restart_node(dev, x) {
+            say!("  restart {}: {e:#}", x.name);
+        }
+    }
+    let healthy = invariants::wait_healthy(dev, Duration::from_secs(180)).await;
+    suite
+        .run("dc-1 back: every node healthy", || async {
+            expect(healthy, "a node did not come back".into())?;
+            Ok("healthy".into())
+        })
+        .await;
+    // 2. a split over two datacenters (4+2 as 3+3, 2+1 as 2+1): the claim says no, and it is right
+    let first = n.div_ceil(2);
+    let split_dcs: Vec<String> = (0..n)
+        .map(|s| {
+            if s < first {
+                "dc-a".to_string()
+            } else {
+                "dc-b".to_string()
+            }
+        })
+        .collect();
+    let mut claim_survives = true;
+    suite
+        .run(
+            &format!("split {first}+{} over two datacenters: `block placement` says the block does NOT survive", n - first),
+            || async {
+                let p = tag_datacenters(cx, &nodes, &split_dcs).await?;
+                expect(!p.survives_datacenter_loss, p.verdict.clone())?;
+                Ok(p.verdict)
+            },
+        )
+        .await;
+    if let Ok(p) = tag_datacenters(cx, &nodes, &split_dcs).await {
+        claim_survives = p.survives_datacenter_loss;
+    }
+    let lost_a: Vec<_> = nodes.iter().take(first).cloned().collect();
+    let before = snapshot(load.ledger.as_ref());
+    suite
+        .run(&format!("dc-a ({first} node(s)) loses power"), || async {
+            for x in &lost_a {
+                dh::kill_node(x, true);
+            }
+            Ok("down".into())
+        })
+        .await;
+    tokio::time::sleep(cx.hold(8)).await;
+    suite
+        .run(
+            "reads fail while dc-a is down, as the claim says (the data is back with it)",
+            || async {
+                let Some((key, h)) = before.first() else {
+                    return Ok("nothing written to read".into());
+                };
+                let r = reads_back(cx, key, &[*h]).await;
+                expect(
+                    r.is_err() || claim_survives,
+                    format!("{key} read back with {first} of {n} pieces away: the claim was wrong"),
+                )?;
+                Ok(format!("{key}: {}", r.err().unwrap_or_default()))
+            },
+        )
+        .await;
+    for x in &lost_a {
+        if let Err(e) = dh::restart_node(dev, x) {
+            say!("  restart {}: {e:#}", x.name);
+        }
+    }
+    // the tags go again: the other scenarios run untagged
+    let none: Vec<String> = vec![String::new(); n];
+    if let Err(e) = tag_datacenters(cx, &nodes, &none).await {
+        say!("  datacenter tags stay: {e}");
+    }
+    tokio::time::sleep(cx.hold(6)).await;
+    finish(
+        cx,
+        suite,
+        load,
+        Expect {
+            nodes_down: first,
+            m,
+            expect_serving: false,
+            expect_page: false,
+            allowed_errors: [
+                "503",
+                "put-503",
+                "get-503",
+                "head-503",
+                "list-503",
+                "delete-503",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
+/// Asks every node for a slot audit pass and waits for each to finish one: `(node, absent)` of
+/// that pass (RC1).
+async fn audit_all(dev: &DevView, timeout: Duration) -> Result<Vec<(String, u64)>, String> {
+    let passes = |v: &serde_json::Value| v["audit"]["passes"].as_u64().unwrap_or(0);
+    let mut before = Vec::new();
+    for n in &dev.nodes {
+        let v = dh::admin_json(n, "/admin/status").await;
+        before.push(passes(&v));
+        dh::admin_post(n, "/admin/audit", json!({})).await?;
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    let mut out = Vec::new();
+    for (n, p0) in dev.nodes.iter().zip(before) {
+        loop {
+            let v = dh::admin_json(n, "/admin/status").await;
+            if passes(&v) > p0 && !v["audit"]["running"].as_bool().unwrap_or(true) {
+                out.push((
+                    n.name.clone(),
+                    v["audit"]["last_absent"].as_u64().unwrap_or(0),
+                ));
+                break;
+            }
+            if std::time::Instant::now() > deadline {
+                return Err(format!(
+                    "{}: no audit pass within {} s",
+                    n.name,
+                    timeout.as_secs()
+                ));
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+    Ok(out)
+}
+
+/// A client that follows the bucket's row (RC4): every 150 ms it overwrites or deletes one of 16 keys
+/// under `prefix` on the block the row names at that moment. Returns the last acknowledged state of
+/// each key (`None`: deleted) once `stop` is set.
+fn follow_bucket(
+    http: reqwest::Client,
+    bucket: String,
+    prefix: String,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) -> tokio::task::JoinHandle<std::collections::BTreeMap<String, Option<[u8; 32]>>> {
+    tokio::spawn(async move {
+        let mut state = std::collections::BTreeMap::new();
+        let Ok(dj) = dev::load_dev() else {
+            return state;
+        };
+        let ctl = dev::dev_ctl(&dj);
+        let mut i = 0u64;
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            i += 1;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let key = format!("{prefix}k{:02}", i % 16);
+            let row = ctl
+                .buckets(None)
+                .await
+                .ok()
+                .and_then(|bs| bs.into_iter().find(|b| b.name == bucket));
+            let blocks = ctl.blocks().await.unwrap_or_default();
+            let Some(block) = row.and_then(|r| blocks.into_iter().find(|b| b.id == r.block_id))
+            else {
+                continue;
+            };
+            let Ok(creds) = dev::dev_creds_on_block(&dj, block.id, &bucket, "d_follow") else {
+                continue;
+            };
+            let c = S3Client::new(&block.endpoint, &bucket, &creds);
+            let now = azinit::util::now();
+            if i % 5 == 0 {
+                if let Ok(r) = send(&http, c.delete_object(now, &key)).await {
+                    if r.0 == 204 || r.0 == 200 {
+                        state.insert(key, None);
+                    }
+                }
+            } else {
+                let body = format!("{key} {i}").into_bytes();
+                let h = *blake3::hash(&body).as_bytes();
+                if let Ok(r) = send(&http, c.put_object(now, &key, body, "", vec![])).await {
+                    if r.0 == 200 {
+                        state.insert(key, Some(h));
+                    }
+                }
+            }
+        }
+        state
+    })
 }

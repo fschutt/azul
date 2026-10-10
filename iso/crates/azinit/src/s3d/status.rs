@@ -1,6 +1,19 @@
 //! `/health`, `/admin/*` (§7.2) and the reports to Turso (§7.8): the heartbeat, warnings and errors,
 //! disk health and block stats.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,6 +30,51 @@ use serde_json::json;
 use super::admin::{self, AdminError, ConfigRequest};
 use super::Node;
 use crate::util::now;
+
+/// Status events (RC19): what a migration does - membership changes, the slot audit, repair,
+/// rebalances, upgrade gates - for `node_events` (level `info`), shipped by the heartbeat next to
+/// the warnings and errors. Bounded: past [`STATUS_EVENTS_MAX`] the oldest go, and the next batch
+/// says how many.
+static STATUS_EVENTS: Mutex<VecDeque<crate::util::logging::Event>> = Mutex::new(VecDeque::new());
+static STATUS_DROPPED: AtomicU64 = AtomicU64::new(0);
+pub const STATUS_EVENTS_MAX: usize = 1000;
+
+/// Records a status event of `kind` (`node_events.kind`) and logs it as an `info` line.
+pub fn status_event(kind: &str, message: String) {
+    log::info!(target: "azlin::status", "{kind}: {message}");
+    let mut q = STATUS_EVENTS.lock().unwrap_or_else(|p| p.into_inner());
+    if q.len() >= STATUS_EVENTS_MAX {
+        q.pop_front();
+        STATUS_DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
+    q.push_back(crate::util::logging::Event {
+        at: now(),
+        level: log::Level::Info,
+        kind: kind.to_string(),
+        message,
+    });
+}
+
+/// Takes the queued status events (the heartbeat; the log shipping may take them instead).
+pub fn take_status_events() -> Vec<crate::util::logging::Event> {
+    let mut v: Vec<crate::util::logging::Event> = STATUS_EVENTS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .drain(..)
+        .collect();
+    let dropped = STATUS_DROPPED.swap(0, Ordering::Relaxed);
+    if dropped > 0 {
+        v.push(crate::util::logging::Event {
+            at: now(),
+            level: log::Level::Warn,
+            kind: "events_dropped".into(),
+            message: format!(
+                "{dropped} status event(s) dropped: the queue holds {STATUS_EVENTS_MAX}"
+            ),
+        });
+    }
+    v
+}
 
 /// Request counters and a latency sample ring for `block_stats` (p50 / p99), and the S3 connections
 /// open right now (`/admin/status` `s3_connections`: `azctl connections`).
@@ -53,7 +111,7 @@ impl Stats {
             self.errors.fetch_add(1, Ordering::Relaxed);
             self.window_errors.fetch_add(1, Ordering::Relaxed);
         }
-        let mut l = self.latencies.lock().expect("lock");
+        let mut l = self.latencies.lock().unwrap_or_else(|p| p.into_inner());
         if l.len() >= 8192 {
             l.remove(0);
         }
@@ -64,14 +122,11 @@ impl Stats {
     pub fn take_window(&self) -> (u64, u64, u64, u64) {
         let req = self.window_requests.swap(0, Ordering::Relaxed);
         let err = self.window_errors.swap(0, Ordering::Relaxed);
-        let mut l = std::mem::take(&mut *self.latencies.lock().expect("lock"));
+        let mut l = std::mem::take(&mut *self.latencies.lock().unwrap_or_else(|p| p.into_inner()));
         l.sort_unstable();
         let pct = |p: f64| {
-            if l.is_empty() {
-                0
-            } else {
-                l[((l.len() - 1) as f64 * p) as usize]
-            }
+            let i = (l.len().saturating_sub(1) as f64 * p) as usize;
+            l.get(i).copied().unwrap_or(0)
         };
         (req, err, pct(0.5), pct(0.99))
     }
@@ -118,10 +173,11 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "missing_pieces": missing,
         "missing_pieces_block": missing_all,
         "repair_bytes_left": node.repair.bytes_left.load(Ordering::Relaxed),
+        "audit": node.repair.audit.json(),
         "repair_rate": node.repair.rate.load(Ordering::Relaxed),
         "control_fetched_at": st.snap.fetched_at,
         "control_fresh": node.control.is_fresh(),
-        "control_error": node.control.last_error.read().expect("lock").clone(),
+        "control_error": node.control.last_error.read().unwrap_or_else(|p| p.into_inner()).clone(),
         "requests": node.stats.requests.load(Ordering::Relaxed),
         "errors": node.stats.errors.load(Ordering::Relaxed),
         "s3_connections": node.stats.open_connections(),
@@ -129,12 +185,28 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "clock_offset": node.cfg.dev.clock_offset_secs,
         "master_trust": node.control.trust_json(),
     });
-    v["tls"] = node.tls_status();
-    v["dns"] = node.dns.status();
+    // the object json! made: insert, never index (a Value index is IndexMut)
+    let mut extra: Vec<(&str, serde_json::Value)> = vec![("tls", node.tls_status())];
+    // where this block's pieces live and whether it survives the loss of one datacenter
+    if let Some(b) = st.block() {
+        extra.push((
+            "placement",
+            json!(azlin_proto::control::placement(b, &st.snap.nodes)),
+        ));
+    }
+    extra.push(("dns", node.dns.status()));
     // init's node firewall and vSwitch VLAN
-    v["net"] = super::netops::status_json();
+    extra.push(("net", super::netops::status_json()));
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    v["release_floor"] = json!({ "highest": floor.highest, "allow": floor.allow });
+    extra.push((
+        "release_floor",
+        json!({ "highest": floor.highest, "allow": floor.allow }),
+    ));
+    if let Some(o) = v.as_object_mut() {
+        for (k, x) in extra {
+            o.insert(k.to_string(), x);
+        }
+    }
     v
 }
 
@@ -173,7 +245,13 @@ fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
 fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
     let v: serde_json::Value =
         serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
-    let version = v["version"].as_str().unwrap_or("").trim().to_string();
+    let version = v
+        .get("version")
+        .unwrap_or(&serde_json::Value::Null)
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if azlin_proto::release::version_key(&version).is_none() {
         let why = "version: an ordered release version (v1, v1.2, v1.2.3)";
         return Err(AdminError::BadRequest(why.into()));
@@ -192,7 +270,9 @@ fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
 async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
     let v: serde_json::Value =
         serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
-    let keys: Vec<&str> = v["keys"]
+    let keys: Vec<&str> = v
+        .get("keys")
+        .unwrap_or(&serde_json::Value::Null)
         .as_array()
         .map(|a| a.iter().filter_map(|k| k.as_str()).collect())
         .unwrap_or_default();
@@ -220,11 +300,12 @@ async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
 }
 
 fn reply(status: StatusCode, body: String, content_type: &str) -> Response<Full<Bytes>> {
-    Response::builder()
-        .status(status)
-        .header("content-type", content_type)
-        .body(Full::new(Bytes::from(body)))
-        .expect("response")
+    let mut r = Response::new(Full::new(Bytes::from(body)));
+    *r.status_mut() = status;
+    if let Ok(v) = http::HeaderValue::from_str(content_type) {
+        r.headers_mut().insert(http::header::CONTENT_TYPE, v);
+    }
+    r
 }
 
 async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>> {
@@ -252,12 +333,17 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             "text/plain",
         );
     }
-    let body = req
-        .into_body()
-        .collect()
-        .await
-        .map(|b| b.to_bytes())
-        .unwrap_or_default();
+    // an admin request's body is small (a token hash, a label, a version): 1 MiB at most
+    let body = match super::cluster::collect_capped(req.into_body(), 1024 * 1024).await {
+        Ok(b) => b,
+        Err(e) => {
+            return reply(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("{e}\n"),
+                "text/plain",
+            )
+        }
+    };
     match (method.as_str(), path.as_str()) {
         ("GET", "/admin/status") => reply(
             StatusCode::OK,
@@ -268,7 +354,12 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
         ("POST", "/admin/admin-token") => {
             let hash = serde_json::from_slice::<serde_json::Value>(&body)
                 .ok()
-                .and_then(|v| v["sha256"].as_str().map(String::from))
+                .and_then(|v| {
+                    v.get("sha256")
+                        .unwrap_or(&serde_json::Value::Null)
+                        .as_str()
+                        .map(String::from)
+                })
                 .unwrap_or_default();
             match node.admin.rotate(&hash).await {
                 Ok(()) => {
@@ -309,7 +400,12 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
         ("POST", "/admin/disks/evacuate") => {
             let label = serde_json::from_slice::<serde_json::Value>(&body)
                 .ok()
-                .and_then(|v| v["label"].as_str().map(String::from))
+                .and_then(|v| {
+                    v.get("label")
+                        .unwrap_or(&serde_json::Value::Null)
+                        .as_str()
+                        .map(String::from)
+                })
                 .unwrap_or_default();
             match super::disks::evacuate(node.clone(), label.clone()) {
                 Ok(()) => reply(
@@ -344,9 +440,72 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 "text/plain",
             ),
         },
+        ("POST", "/admin/purge-moved") => {
+            // RC31: the old copy of a moved bucket, purged through Raft by this block's leader
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let bucket = v
+                .get("bucket")
+                .unwrap_or(&serde_json::Value::Null)
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let early = v
+                .get("early")
+                .unwrap_or(&serde_json::Value::Null)
+                .as_bool()
+                .unwrap_or(false);
+            if !node.raft.is_leader().await {
+                return reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "not the leader\n".into(),
+                    "text/plain",
+                );
+            }
+            let st = node.control.get();
+            let switched = st
+                .config(&format!("bucket_move:{bucket}"))
+                .and_then(azlin_proto::control::parse_bucket_move)
+                .map(|(_, at, _)| at);
+            if let Err(why) =
+                purge_moved_allowed(st.snap.moved_away(&bucket), switched, now(), early)
+            {
+                return reply(StatusCode::CONFLICT, format!("{why}\n"), "text/plain");
+            }
+            let purge = azlin_proto::raft::RaftRequest::BucketPurge {
+                bucket: bucket.clone(),
+                at: now(),
+            };
+            match node.propose(purge).await {
+                Ok(azlin_proto::raft::RaftResponse::Purged { objects, bytes }) => {
+                    status_event(
+                        "bucket_move",
+                        format!("purged the moved-away copy of {bucket}: {objects} versions, {bytes} bytes"),
+                    );
+                    let body =
+                        json!({"bucket": bucket, "objects": objects, "bytes": bytes}).to_string();
+                    reply(StatusCode::OK, body, "application/json")
+                }
+                Ok(other) => reply(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("{other:?}\n"),
+                    "text/plain",
+                ),
+                Err(e) => reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("{e}\n"),
+                    "text/plain",
+                ),
+            }
+        }
         ("POST", "/admin/repair-now") => {
             node.repair.kick.notify_one();
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
+        }
+        ("POST", "/admin/audit") => {
+            // a slot audit pass now (RC1); `/admin/status` `audit.passes` counts it when it ends
+            node.repair.audit.requested.store(true, Ordering::Relaxed);
+            node.repair.audit.kick.notify_one();
+            reply(StatusCode::OK, "audit requested\n".into(), "text/plain")
         }
         ("POST", "/admin/compact") => {
             let raw_secs = if super::s3::auth::test_hooks() {
@@ -543,6 +702,9 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut last_disk = 0i64;
     let mut last_stats = 0i64;
     let mut events_this_minute = (0i64, 0u32);
+    let mut queue = EventQueue::default();
+    let mut failing_since: Option<i64> = None;
+    let mut token_column_warned = false;
     let mut last_role = "";
     loop {
         tokio::time::sleep(interval).await;
@@ -550,7 +712,10 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let role = role_of(&m);
         if role != last_role {
             if role == "leader" {
-                log::info!(target: "azlin::became_leader", "became leader in term {}", m.current_term);
+                status_event(
+                    "leader",
+                    format!("became leader in term {}", m.current_term),
+                );
             }
             last_role = role;
         }
@@ -561,13 +726,9 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let (ready, _) = node.is_ready();
         let (used, total) = node.store.usage();
         let slot = node.my_slot();
-        let (missing, bytes_left) = {
-            let db = node.sm.lock();
-            (
-                db.missing_count(Some(slot)).unwrap_or(0),
-                db.missing_bytes(slot).unwrap_or(0),
-            )
-        };
+        let missing = node.sm.lock().missing_count(Some(slot)).unwrap_or(0);
+        // the rebuildable bytes (RC10): a lost chunk is reported by its event, not as work left
+        let bytes_left = node.repair.bytes_left.load(Ordering::Relaxed) as i64;
         let rate = node.repair.rate.load(Ordering::Relaxed) as i64;
         let eta = if rate > 0 { bytes_left / rate } else { 0 };
         let failed = node.store.failed_disks().join(",");
@@ -595,33 +756,16 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 failed
             ],
         )];
-        // events: at most 60 per minute per node, repeats folded (§7.8)
-        let events = crate::util::logging::take_events();
+        // events: at most 60 per minute per node, repeats folded (§7.8); what does not go out now
+        // waits in the queue (RC18)
+        for e in crate::util::logging::take_events()
+            .into_iter()
+            .chain(take_status_events())
+        {
+            queue.push(e);
+        }
         if events_this_minute.0 != t / 60 {
             events_this_minute = (t / 60, 0);
-        }
-        let mut folded: Vec<(String, String, String, i64, i64)> = Vec::new();
-        for e in events {
-            let msg: String = e.message.chars().take(500).collect();
-            if let Some(f) = folded.iter_mut().find(|f| f.1 == e.kind && f.2 == msg) {
-                f.3 += 1;
-                continue;
-            }
-            folded.push((e.level.to_string().to_lowercase(), e.kind, msg, 1, e.at));
-        }
-        for (level, kind, msg, count, at) in folded {
-            if events_this_minute.1 >= 60 {
-                break;
-            }
-            events_this_minute.1 += 1;
-            stmts.push(azlin_proto::stmts::node_event(
-                node.node_id as i64,
-                at,
-                &level,
-                &kind,
-                &msg,
-                count,
-            ));
         }
         if t - last_disk >= 3600 {
             last_disk = t;
@@ -661,8 +805,194 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             ));
         }
         if let Err(e) = client.execute_many(&stmts).await {
-            log::debug!("heartbeat: {e}");
+            if failing_since.is_none() {
+                log::warn!(target: "azlin::heartbeat", "heartbeat to Turso failed: {e} (events wait in the queue)");
+                failing_since = Some(t);
+            }
+        } else {
+            failing_since = None;
+            // RCONTROL17 RC7: the token's end, in a statement of its own (a database before the
+            // column keeps the heartbeat above whole)
+            if let Some(until) = token_until(client.token().as_deref()) {
+                let set = Stmt::new(
+                    "update node_status set token_until = ?1 where node_id = ?2",
+                    args![until, node.node_id as i64],
+                );
+                if let Err(e) = client.execute_many(&[set]).await {
+                    if !token_column_warned {
+                        log::warn!(target: "azlin::heartbeat", "node_status.token_until not written: {e} (`azctl schema apply`)");
+                        token_column_warned = true;
+                    }
+                }
+            }
         }
+        let budget = 60usize.saturating_sub(events_this_minute.1 as usize);
+        let batch = queue.batch(budget);
+        if batch.is_empty() {
+            continue;
+        }
+        let rows: Vec<Stmt> = batch
+            .iter()
+            .map(|q| {
+                azlin_proto::stmts::node_event(
+                    node.node_id as i64,
+                    q.at,
+                    &q.level,
+                    &q.kind,
+                    &q.message,
+                    q.count,
+                )
+            })
+            .collect();
+        match client.execute_many(&rows).await {
+            Ok(_) => {
+                let n = queue.last_batch();
+                queue.sent(n);
+                events_this_minute.1 = events_this_minute.1.saturating_add(batch.len() as u32);
+            }
+            Err(e) => {
+                if queue.failed() {
+                    log::warn!(target: "azlin::heartbeat", "a batch of events was refused three times and dropped (counted): {e}");
+                }
+            }
+        }
+    }
+}
+
+/// When the node's Turso token ends (its `exp`), for `node_status.token_until` (RCONTROL17 RC7).
+pub fn token_until(token: Option<&str>) -> Option<i64> {
+    azlin_proto::hrana::jwt_exp(token?)
+}
+
+/// Whether `/admin/purge-moved` may purge a bucket's copy here (RC31): only a copy this block holds
+/// as moved away (a signed `bucket_move` knob, the row on another block), seven days after the
+/// switch, or earlier when the operator asked (`bucket move --finish --yes`). The data lives on the
+/// new block; this is not the early purge D48 rules out.
+pub fn purge_moved_allowed(
+    moved_away: bool,
+    switched_at: Option<i64>,
+    now: i64,
+    early: bool,
+) -> Result<(), String> {
+    if !moved_away {
+        return Err("not a moved-away copy on this block".into());
+    }
+    let Some(at) = switched_at else {
+        return Err("the move's knob names no switch time".into());
+    };
+    if early || now.saturating_sub(at) >= 7 * 86_400 {
+        Ok(())
+    } else {
+        Err(format!(
+            "the old copy is kept 7 days after the switch ({} s so far); `early` to purge now",
+            now.saturating_sub(at)
+        ))
+    }
+}
+
+/// How many events wait for Turso at most (RC18); past it the oldest go, counted.
+pub const EVENT_QUEUE_MAX: usize = 2000;
+/// Sends of one batch before it is dropped (a row Turso refuses must not stop every later event).
+const EVENT_SEND_TRIES: u32 = 3;
+
+/// One folded event on its way to `node_events`.
+#[derive(Debug, Clone)]
+pub struct QueuedEvent {
+    pub level: String,
+    pub kind: String,
+    pub message: String,
+    pub count: i64,
+    pub at: i64,
+}
+
+/// The events that did not reach Turso yet: repeats folded, bounded, the dropped ones counted and
+/// reported with the next batch (RC18).
+#[derive(Default)]
+pub struct EventQueue {
+    items: VecDeque<QueuedEvent>,
+    dropped: u64,
+    failures: u32,
+    last_batch: usize,
+}
+
+impl EventQueue {
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn push(&mut self, e: crate::util::logging::Event) {
+        let message: String = e.message.chars().take(500).collect();
+        if let Some(q) = self
+            .items
+            .iter_mut()
+            .find(|q| q.kind == e.kind && q.message == message)
+        {
+            q.count = q.count.saturating_add(1);
+            return;
+        }
+        if self.items.len() >= EVENT_QUEUE_MAX {
+            self.items.pop_front();
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        self.items.push_back(QueuedEvent {
+            level: e.level.to_string().to_lowercase(),
+            kind: e.kind,
+            message,
+            count: 1,
+            at: e.at,
+        });
+    }
+
+    /// The next `budget` events, and one that says how many were dropped since the last send.
+    pub fn batch(&mut self, budget: usize) -> Vec<QueuedEvent> {
+        let mut v: Vec<QueuedEvent> = self.items.iter().take(budget).cloned().collect();
+        self.last_batch = v.len();
+        if self.dropped > 0 && budget > 0 {
+            v.push(QueuedEvent {
+                level: "warn".into(),
+                kind: "events_dropped".into(),
+                message: format!(
+                    "{} event(s) dropped: the queue holds {EVENT_QUEUE_MAX} while Turso does not take them",
+                    self.dropped
+                ),
+                count: 1,
+                at: now(),
+            });
+        }
+        v
+    }
+
+    /// How many queued events the last batch held (the dropped summary not counted).
+    pub fn last_batch(&self) -> usize {
+        self.last_batch
+    }
+
+    /// The first `n` went out.
+    pub fn sent(&mut self, n: usize) {
+        for _ in 0..n.min(self.items.len()) {
+            self.items.pop_front();
+        }
+        self.dropped = 0;
+        self.failures = 0;
+    }
+
+    /// The last batch did not go out; `true` when it was dropped after [`EVENT_SEND_TRIES`].
+    pub fn failed(&mut self) -> bool {
+        self.failures = self.failures.saturating_add(1);
+        if self.failures < EVENT_SEND_TRIES {
+            return false;
+        }
+        let n = self.last_batch.min(self.items.len());
+        for _ in 0..n {
+            self.items.pop_front();
+        }
+        self.dropped = self.dropped.saturating_add(n as u64);
+        self.failures = 0;
+        true
     }
 }
 
@@ -684,6 +1014,83 @@ fn iroh_id(node: &Node) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ev(kind: &str, msg: &str) -> crate::util::logging::Event {
+        crate::util::logging::Event {
+            at: 100,
+            level: log::Level::Warn,
+            kind: kind.into(),
+            message: msg.into(),
+        }
+    }
+
+    #[test]
+    fn only_a_moved_away_copy_is_purged_and_not_before_its_seven_days_unless_asked() {
+        // RC31: `bucket move --finish` deleted the old copy through S3, as tombstones under the
+        // bucket's retention on a block that stops loading the row once the knob is gone: they
+        // stayed for ever
+        let day = 86_400;
+        assert!(
+            purge_moved_allowed(false, Some(0), 30 * day, true).is_err(),
+            "a bucket of this block"
+        );
+        assert!(
+            purge_moved_allowed(true, Some(0), day, false).is_err(),
+            "one day after the switch"
+        );
+        assert!(
+            purge_moved_allowed(true, Some(0), day, true).is_ok(),
+            "--finish --yes"
+        );
+        assert!(purge_moved_allowed(true, Some(0), 8 * day, false).is_ok());
+        assert!(
+            purge_moved_allowed(true, None, 8 * day, false).is_err(),
+            "no switch time"
+        );
+    }
+
+    #[test]
+    fn the_heartbeat_tells_when_the_node_s_turso_token_ends() {
+        // RCONTROL17 RC7: the watcher pages 5 days before `node_status.token_until`
+        let claims = azlin_proto::b64url(br#"{"iat":1,"exp":1900000000}"#);
+        let jwt = format!("h.{claims}.s");
+        assert_eq!(token_until(Some(&jwt)), Some(1_900_000_000));
+        assert_eq!(token_until(Some("not a jwt")), None);
+        assert_eq!(token_until(None), None);
+    }
+
+    #[test]
+    fn events_wait_for_turso_folded_and_bounded_and_say_what_they_dropped() {
+        // RC18: the heartbeat took the events and lost them when Turso did not answer
+        let mut q = EventQueue::default();
+        for _ in 0..3 {
+            q.push(ev("repair", "same"));
+        }
+        assert_eq!(q.len(), 1, "repeats fold");
+        assert_eq!(q.batch(10)[0].count, 3);
+        for i in 0..EVENT_QUEUE_MAX + 5 {
+            q.push(ev("x", &format!("m{i}")));
+        }
+        assert_eq!(q.len(), EVENT_QUEUE_MAX, "bounded");
+        let b = q.batch(10);
+        assert_eq!(b.len(), 11, "ten, and one that says how many were dropped");
+        assert_eq!(b[10].kind, "events_dropped");
+        assert!(b[10].message.contains("6"), "{}", b[10].message);
+        // Turso did not answer: everything stays for the next heartbeat
+        assert!(!q.failed());
+        assert_eq!(q.len(), EVENT_QUEUE_MAX);
+        q.sent(10);
+        assert_eq!(q.len(), EVENT_QUEUE_MAX - 10);
+        assert_eq!(
+            q.batch(1).len(),
+            1,
+            "the dropped count went out with the batch"
+        );
+        // a batch Turso refuses three times is dropped (counted), not retried for ever
+        assert!(!q.failed() && !q.failed());
+        assert!(q.failed(), "the third failure drops the head batch");
+        assert!(q.batch(100).iter().any(|e| e.kind == "events_dropped"));
+    }
 
     #[test]
     fn the_open_s3_connections_count_up_and_down_with_the_connections() {

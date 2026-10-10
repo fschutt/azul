@@ -1,5 +1,17 @@
 //! openraft's log storage (`raft.db` next to `meta.db`): vote, committed, purged, and the entries.
 //! Kept in its own file so a state-machine snapshot can replace `meta.db` without touching the log.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::ops::RangeBounds;
 use std::path::Path;
@@ -29,8 +41,8 @@ fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
     std::io::Error::other(e.to_string())
 }
 
-fn enc<T: serde::Serialize>(v: &T) -> Vec<u8> {
-    postcard::to_allocvec(v).expect("postcard")
+fn enc<T: serde::Serialize>(v: &T) -> std::io::Result<Vec<u8>> {
+    postcard::to_allocvec(v).map_err(io_err)
 }
 
 fn dec<T: for<'a> serde::Deserialize<'a>>(b: &[u8]) -> std::io::Result<T> {
@@ -67,7 +79,7 @@ impl LogStore {
     fn kv_set<T: serde::Serialize>(conn: &Connection, key: &str, v: &T) -> std::io::Result<()> {
         conn.execute(
             "insert or replace into kv(key, value) values(?1, ?2)",
-            params![key, enc(v)],
+            params![key, enc(v)?],
         )
         .map_err(io_err)?;
         Ok(())
@@ -87,14 +99,28 @@ impl LogStore {
     }
 }
 
-fn read_range(c: &Connection, start: u64, end: u64) -> std::io::Result<Vec<Entry>> {
+/// A log range as SQLite integers, saturated (RC29: `u64::MAX as i64` would be -1).
+pub fn index_range<RB: RangeBounds<u64>>(range: &RB) -> (i64, i64) {
+    let sat = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+    let start = match range.start_bound() {
+        std::ops::Bound::Included(s) => sat(*s),
+        std::ops::Bound::Excluded(s) => sat(*s).saturating_add(1),
+        std::ops::Bound::Unbounded => 0,
+    };
+    let end = match range.end_bound() {
+        std::ops::Bound::Included(e) => sat(*e).saturating_add(1),
+        std::ops::Bound::Excluded(e) => sat(*e),
+        std::ops::Bound::Unbounded => i64::MAX,
+    };
+    (start, end)
+}
+
+fn read_range(c: &Connection, start: i64, end: i64) -> std::io::Result<Vec<Entry>> {
     let mut st = c
         .prepare("select data from log where idx >= ?1 and idx < ?2 order by idx")
         .map_err(io_err)?;
     let rows = st
-        .query_map(params![start as i64, end as i64], |r| {
-            r.get::<_, Vec<u8>>(0)
-        })
+        .query_map(params![start, end], |r| r.get::<_, Vec<u8>>(0))
         .map_err(io_err)?;
     let mut out = Vec::new();
     for r in rows {
@@ -108,16 +134,7 @@ impl RaftLogReader<TypeConfig> for LogStore {
         &mut self,
         range: RB,
     ) -> Result<Vec<Entry>, StorageError<u64>> {
-        let start = match range.start_bound() {
-            std::ops::Bound::Included(s) => *s,
-            std::ops::Bound::Excluded(s) => s + 1,
-            std::ops::Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            std::ops::Bound::Included(e) => e + 1,
-            std::ops::Bound::Excluded(e) => *e,
-            std::ops::Bound::Unbounded => u64::MAX,
-        };
+        let (start, end) = index_range(&range);
         self.blocking(move |c| read_range(c, start, end))
             .await
             .map_err(|e| StorageIOError::read_logs(&e).into())
@@ -190,12 +207,13 @@ impl RaftLogStorage<TypeConfig> for LogStore {
         I: IntoIterator<Item = Entry> + Send,
         I::IntoIter: Send,
     {
-        let rows: Vec<(i64, Vec<u8>)> = entries
+        let rows: std::io::Result<Vec<(i64, Vec<u8>)>> = entries
             .into_iter()
-            .map(|e| (e.log_id.index as i64, enc(&e)))
+            .map(|e| Ok((i64::try_from(e.log_id.index).map_err(io_err)?, enc(&e)?)))
             .collect();
         let res = self
             .blocking(move |c| {
+                let rows = rows?;
                 let tx = c.unchecked_transaction().map_err(io_err)?;
                 for (idx, data) in rows {
                     tx.execute(
@@ -233,12 +251,29 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     async fn purge(&mut self, log_id: LogId<u64>) -> Result<(), StorageError<u64>> {
         let idx = log_id.index as i64;
         self.blocking(move |c| {
-            LogStore::kv_set(c, "purged", &log_id)?;
-            c.execute("delete from log where idx <= ?1", params![idx])
+            // RC30: the marker and the deletion in one transaction
+            let tx = c.unchecked_transaction().map_err(io_err)?;
+            LogStore::kv_set(&tx, "purged", &log_id)?;
+            tx.execute("delete from log where idx <= ?1", params![idx])
                 .map_err(io_err)?;
-            Ok(())
+            tx.commit().map_err(io_err)
         })
         .await
         .map_err(|e| StorageIOError::write_logs(&e).into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_ended_log_range_reads_to_the_end_not_nothing() {
+        // RC29: `u64::MAX as i64` is -1, so `idx < -1` matched no entry
+        assert_eq!(index_range(&(5..)), (5, i64::MAX));
+        assert_eq!(index_range(&(5..9)), (5, 9));
+        assert_eq!(index_range(&(5..=9)), (5, 10));
+        assert_eq!(index_range(&(..)), (0, i64::MAX));
+        assert_eq!(index_range(&(..=u64::MAX)), (0, i64::MAX), "saturates");
     }
 }

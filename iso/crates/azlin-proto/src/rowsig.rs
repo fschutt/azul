@@ -96,7 +96,7 @@ pub fn block_msg(b: &Block) -> Vec<u8> {
 
 /// A `nodes` row at `version`.
 pub fn node_msg(n: &Node, version: i64) -> Vec<u8> {
-    Msg::new("nodes")
+    let m = Msg::new("nodes")
         .int(n.id)
         .int(n.block_id)
         .int(n.slot as i64)
@@ -111,8 +111,13 @@ pub fn node_msg(n: &Node, version: i64) -> Vec<u8> {
         .opt_text(n.site.as_deref())
         .opt_text(n.target.as_deref())
         .int(n.created_at)
-        .int(version)
-        .bytes()
+        .int(version);
+    // the datacenter only when set: a row without one signs as before the field, so nodes from
+    // before verify it as ever (and refuse a row with one they cannot verify)
+    match n.datacenter.as_deref() {
+        Some(dc) => m.text("datacenter").text(dc).bytes(),
+        None => m.bytes(),
+    }
 }
 
 /// A `buckets` row at `version`.
@@ -207,6 +212,28 @@ pub fn tls_cert_msg(
         .bytes()
 }
 
+/// A `tls_domain_certs` row at `version` (D36's failover domain, RC25): as [`tls_cert_msg`], with the
+/// domain under the signature, so one domain's row cannot stand in for another's.
+pub fn tls_domain_cert_msg(
+    block_id: i64,
+    domain: &str,
+    cert_pem: &str,
+    key_sealed: &str,
+    not_after: i64,
+    version: i64,
+) -> Vec<u8> {
+    let chain = crate::hex(&crate::sha256(cert_pem.as_bytes()));
+    let key = crate::hex(&crate::sha256(key_sealed.as_bytes()));
+    Msg::new("tls_domain_certs")
+        .int(block_id)
+        .text(domain)
+        .int(version)
+        .text(&chain)
+        .text(&key)
+        .int(not_after)
+        .bytes()
+}
+
 /// A block's certificate row signed at `version` (`max(now, the stored version + 1)`, as for
 /// nodes): what `azctl cert issue | renew | import` writes (RC25).
 pub fn tls_cert_upsert(
@@ -292,6 +319,9 @@ pub fn link_block_key(id: i64) -> String {
 }
 pub fn tls_cert_key(block_id: i64) -> String {
     format!("tls_certs:{block_id}")
+}
+pub fn tls_domain_cert_key(block_id: i64, domain: &str) -> String {
+    format!("tls_domain_certs:{block_id}:{domain}")
 }
 
 /// A row's signature and version as stored (`sig`, `version`; `version` is 0 where the table has
@@ -406,6 +436,47 @@ pub fn verify_snapshot(
             snap.moved_away.push(name);
         } else {
             snap.buckets.retain(|b| b.name != name);
+        }
+    }
+    // a bucket moving here (RC4) needs its own row and a signed knob naming this block as the
+    // destination; without them it is no bucket of this block either
+    let my_block = snap.block.as_ref().map(|b| b.id);
+    let incoming = std::mem::take(&mut snap.moving_in);
+    for name in incoming {
+        let row = snap.buckets.iter().any(|b| b.name == name);
+        let to_me = snap
+            .node_config
+            .get(&format!("bucket_move:{name}"))
+            .and_then(|v| crate::control::parse_bucket_move(v))
+            .is_some_and(|(_, _, dst)| dst.is_some() && dst == my_block);
+        if row && to_me {
+            snap.moving_in.push(name);
+        } else {
+            snap.buckets.retain(|b| b.name != name);
+        }
+    }
+    // RC25 (RCONTROL17): a certificate counts only signed and not older than the newest taken
+    if let Some(c) = snap.tls_cert.take() {
+        let key = tls_cert_key(c.block_id);
+        let v = j.version(&key);
+        let msg = tls_cert_msg(c.block_id, &c.cert_pem, &c.key_sealed, c.not_after, v);
+        if j.grant(&key, &msg, true, &format!("tls_certs {}", c.block_id)) {
+            snap.tls_cert = Some(c);
+        }
+    }
+    for d in std::mem::take(&mut snap.tls_domain_certs) {
+        let key = tls_domain_cert_key(d.block_id, &d.domain);
+        let v = j.version(&key);
+        let msg = tls_domain_cert_msg(
+            d.block_id,
+            &d.domain,
+            &d.cert_pem,
+            &d.key_sealed,
+            d.not_after,
+            v,
+        );
+        if j.grant(&key, &msg, true, &format!("tls_domain_certs {}", d.domain)) {
+            snap.tls_domain_certs.push(d);
         }
     }
     j.revocations(&mut snap.revocations);
@@ -658,7 +729,7 @@ pub async fn update_node<H: HttpPost>(
     now: i64,
     change: impl Fn(&mut Node),
 ) -> Result<bool, HranaError> {
-    let sql = "update nodes set block_id = ?, slot = ?, name = ?, sign_pubkey = ?, box_pubkey = ?, cluster_addr = ?, public_url = ?, ipv4 = ?, ipv6 = ?, desired_release = ?, site = ?, target = ?, version = ?, sig = ? where id = ? and version = ?";
+    let sql = "update nodes set block_id = ?, slot = ?, name = ?, sign_pubkey = ?, box_pubkey = ?, cluster_addr = ?, public_url = ?, ipv4 = ?, ipv6 = ?, desired_release = ?, site = ?, target = ?, datacenter = ?, version = ?, sig = ? where id = ? and version = ?";
     for _ in 0..CAS_TRIES {
         let rows = db
             .query("select * from nodes where id = ?", args![id])
@@ -683,6 +754,7 @@ pub async fn update_node<H: HttpPost>(
             n.desired_release.clone(),
             n.site.clone(),
             n.target.clone(),
+            n.datacenter.clone(),
             next,
             sig,
             id,
@@ -1423,6 +1495,7 @@ mod tests {
             ipv6: None,
             site: None,
             target: None,
+            datacenter: None,
         }
     }
 
@@ -1614,6 +1687,171 @@ mod tests {
         snap.sigs.insert(block_key(1), signed_block);
         let v = verify_snapshot(snap, &t, &Sticky::default(), &policy(T0));
         assert_eq!(v.snap.block, None, "k changed under the signature");
+    }
+
+    #[test]
+    fn a_certificate_row_counts_only_signed_and_never_older_than_the_newest_taken() {
+        // RCONTROL17 RC25, the reader: a writer puts back an older certificate whose key leaked
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let snap_with = |version: i64, signed: bool, domain_signed: bool| {
+            let mut snap = ControlSnapshot {
+                tls_cert: Some(crate::control::TlsCert {
+                    block_id: 1,
+                    cert_pem: format!("chain{version}"),
+                    key_sealed: "sealed".into(),
+                    not_after: T0 + 86_400,
+                }),
+                tls_domain_certs: vec![crate::control::TlsDomainCert {
+                    block_id: 1,
+                    domain: "failover.example".into(),
+                    cert_pem: format!("chain{version}"),
+                    key_sealed: "sealed".into(),
+                    not_after: T0 + 86_400,
+                }],
+                ..Default::default()
+            };
+            let msg = tls_cert_msg(
+                1,
+                &format!("chain{version}"),
+                "sealed",
+                T0 + 86_400,
+                version,
+            );
+            let s = RowSig {
+                sig: signed.then(|| m0.sign_row(&msg)),
+                version,
+            };
+            snap.sigs.insert(tls_cert_key(1), s);
+            let dmsg = tls_domain_cert_msg(
+                1,
+                "failover.example",
+                &format!("chain{version}"),
+                "sealed",
+                T0 + 86_400,
+                version,
+            );
+            let d = RowSig {
+                sig: domain_signed.then(|| m0.sign_row(&dmsg)),
+                version,
+            };
+            snap.sigs
+                .insert(tls_domain_cert_key(1, "failover.example"), d);
+            snap
+        };
+        let v = verify_snapshot(
+            snap_with(5, true, true),
+            &t,
+            &Sticky::default(),
+            &policy(T0),
+        );
+        assert!(v.snap.tls_cert.is_some() && v.snap.tls_domain_certs.len() == 1);
+        let unsigned = verify_snapshot(
+            snap_with(5, false, false),
+            &t,
+            &Sticky::default(),
+            &policy(T0),
+        );
+        assert!(unsigned.snap.tls_cert.is_none(), "unsigned");
+        assert!(
+            unsigned.snap.tls_domain_certs.is_empty(),
+            "unsigned domain row"
+        );
+        // version 5 taken, then version 3 put back: refused
+        let older = verify_snapshot(snap_with(3, true, true), &t, &v.sticky, &policy(T0));
+        assert!(older.snap.tls_cert.is_none() && older.snap.tls_domain_certs.is_empty());
+        // the domain is under the domain row's signature
+        assert_ne!(
+            tls_domain_cert_msg(1, "a.example", "c", "k", 1, 1),
+            tls_domain_cert_msg(1, "b.example", "c", "k", 1, 1)
+        );
+    }
+
+    #[test]
+    fn a_node_s_datacenter_is_signed_when_set_and_an_old_row_signs_as_before() {
+        let n = node(1);
+        let placed = Node {
+            datacenter: Some("FSN1-DC14".into()),
+            ..n.clone()
+        };
+        assert_ne!(
+            node_msg(&n, 3),
+            node_msg(&placed, 3),
+            "the datacenter is under the signature"
+        );
+        let other = Node {
+            datacenter: Some("FSN1-DC15".into()),
+            ..n.clone()
+        };
+        assert_ne!(node_msg(&placed, 3), node_msg(&other, 3));
+        // a row without one signs the bytes it always did (nodes from before verify it)
+        let before = Msg::new("nodes")
+            .int(n.id)
+            .int(n.block_id)
+            .int(n.slot as i64)
+            .text(&n.name)
+            .text(&n.sign_pubkey)
+            .text(&n.box_pubkey)
+            .text(&n.cluster_addr)
+            .text(&n.public_url)
+            .opt_text(n.ipv4.as_deref())
+            .opt_text(n.ipv6.as_deref())
+            .opt_text(n.desired_release.as_deref())
+            .opt_text(n.site.as_deref())
+            .opt_text(n.target.as_deref())
+            .int(n.created_at)
+            .int(3)
+            .bytes();
+        assert_eq!(node_msg(&n, 3), before);
+    }
+
+    #[test]
+    fn a_bucket_moving_in_is_kept_only_with_a_signed_knob_naming_this_block() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        // block 1 is the destination; the rows are block 3's buckets
+        let row = |name: &str| Bucket {
+            block_id: 3,
+            ..bucket(name)
+        };
+        let mut snap = ControlSnapshot {
+            fetched_at: T0,
+            block: Some(block()),
+            buckets: vec![row("d-in"), row("d-elsewhere"), row("d-unsigned")],
+            moving_in: vec!["d-in".into(), "d-elsewhere".into(), "d-unsigned".into()],
+            ..Default::default()
+        };
+        let knobs = [
+            ("d-in", crate::control::bucket_move_value(3, T0, 1), true),
+            (
+                "d-elsewhere",
+                crate::control::bucket_move_value(3, T0, 2),
+                true,
+            ),
+            (
+                "d-unsigned",
+                crate::control::bucket_move_value(3, T0, 1),
+                false,
+            ),
+        ];
+        for (name, value, signed) in knobs {
+            let key = format!("bucket_move:{name}");
+            snap.node_config.insert(key.clone(), value.clone());
+            if signed {
+                let s = sig(&m0, config_msg(&key, &value, 1), 1);
+                snap.sigs.insert(config_key(&key), s);
+            }
+            let b = sig(&m0, bucket_msg(&row(name), 1), 1);
+            snap.sigs.insert(bucket_key(name), b);
+        }
+        let v = verify_snapshot(snap, &t, &Sticky::default(), &policy(T0));
+        let names: Vec<&str> = v.snap.buckets.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["d-in"],
+            "a move to another block, or an unsigned knob: no row"
+        );
+        assert_eq!(v.snap.moving_in, vec!["d-in".to_string()]);
     }
 
     #[test]

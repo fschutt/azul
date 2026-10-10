@@ -162,7 +162,9 @@ impl NetExtras {
             return;
         }
         let mut doc = now.clone();
-        doc["at"] = json!(crate::util::now());
+        if let Some(o) = doc.as_object_mut() {
+            o.insert("at".to_string(), json!(crate::util::now()));
+        }
         let body = doc.to_string();
         match crate::util::safe_fs::write_atomic_mode(Path::new(STATUS_FILE), body.as_bytes(), 0o644)
         {

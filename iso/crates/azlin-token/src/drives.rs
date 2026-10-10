@@ -1670,6 +1670,7 @@ mod tests {
             ipv6: None,
             site: None,
             target: None,
+            datacenter: None,
         }
     }
 

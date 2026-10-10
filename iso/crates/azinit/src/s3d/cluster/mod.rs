@@ -1,6 +1,18 @@
 //! Internal RPC between the nodes of a block (§4.1 `cluster`): HTTP/1.1 + h2 over mTLS with pinned keys.
 //! The server hands every request to the node's `RpcHandler`; the client resolves node IDs through the
 //! control snapshot and reuses pooled connections.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 pub mod tls;
 
@@ -16,7 +28,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
 use super::control::Control;
@@ -47,63 +59,111 @@ pub trait RpcHandler: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = (StatusCode, Bytes)> + Send + '_>>;
 }
 
-/// Serves RPCs on `addr` (mTLS when `tls` is given; plain for the turmoil simulation).
+/// The largest RPC body either way (RC14): an append of at most 64 entries of at most 2048 chunk
+/// refs each, a 3 MiB snapshot chunk, one piece.
+pub const RPC_BODY_MAX: usize = 96 * 1024 * 1024;
+/// Cluster connections at once: peers hold a few each; a flood of handshakes is bounded.
+const MAX_CONNECTIONS: usize = 256;
+/// How long a peer's TLS handshake and a request's head may take.
+const TLS_HANDSHAKE_SECS: u64 = 10;
+const HEADER_READ_SECS: u64 = 30;
+
+/// Reads a body up to `cap` bytes; past it, an error (RC14).
+pub async fn collect_capped<B>(body: B, cap: usize) -> Result<Bytes, String>
+where
+    B: http_body::Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    match http_body_util::Limited::new(body, cap).collect().await {
+        Ok(c) => Ok(c.to_bytes()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Reads a peer's answer up to `cap` bytes (RC14): the one implementation in util/http.rs.
+pub use crate::util::http::read_capped;
+
+fn reply(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
+    let mut r = Response::new(Full::new(body));
+    *r.status_mut() = status;
+    r.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/octet-stream"),
+    );
+    r
+}
+
+/// Serves RPCs on `addr` (mTLS when `tls` is given; plain for the turmoil simulation). At most
+/// [`MAX_CONNECTIONS`] at once, a handshake within [`TLS_HANDSHAKE_SECS`], bodies up to
+/// [`RPC_BODY_MAX`] (RC14).
 pub async fn serve(
     listener: TcpListener,
     tls: Option<Arc<rustls::ServerConfig>>,
     handler: Arc<dyn RpcHandler>,
 ) {
     let acceptor = tls.map(tokio_rustls::TlsAcceptor::from);
+    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let mut refused_at: Option<std::time::Instant> = None;
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(x) => x,
             Err(e) => {
-                log::warn!("cluster accept: {e}");
+                log::warn!(target: "azlin::cluster", "cluster accept: {e}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             }
         };
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            if refused_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                log::warn!(target: "azlin::cluster", "cluster port: {MAX_CONNECTIONS} connections open, refusing {peer} (and others for a minute)");
+                refused_at = Some(std::time::Instant::now());
+            }
+            drop(stream);
+            continue;
+        };
         let handler = handler.clone();
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             let service = hyper::service::service_fn(move |req: Request<Incoming>| {
                 let handler = handler.clone();
                 async move {
                     let method = req.method().to_string();
                     let path = req.uri().path().to_string();
                     let headers = req.headers().clone();
-                    let body = match req.into_body().collect().await {
-                        Ok(b) => b.to_bytes(),
+                    let body = match collect_capped(req.into_body(), RPC_BODY_MAX).await {
+                        Ok(b) => b,
                         Err(e) => {
-                            return Ok::<_, std::convert::Infallible>(
-                                Response::builder()
-                                    .status(400)
-                                    .body(Full::new(Bytes::from(e.to_string())))
-                                    .expect("response"),
-                            )
+                            return Ok::<_, std::convert::Infallible>(reply(
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                Bytes::from(e),
+                            ))
                         }
                     };
                     let (status, body) = handler.handle(method, path, headers, body).await;
-                    Ok(Response::builder()
-                        .status(status)
-                        .header("content-type", "application/octet-stream")
-                        .body(Full::new(body))
-                        .expect("response"))
+                    Ok(reply(status, body))
                 }
             });
-            let builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+            let builder = super::serve_builder(Duration::from_secs(HEADER_READ_SECS));
+            let handshake = Duration::from_secs(TLS_HANDSHAKE_SECS);
             let result = match acceptor {
-                Some(acc) => match acc.accept(stream).await {
-                    Ok(tls_stream) => {
-                        builder
-                            .serve_connection(TokioIo::new(tls_stream), service)
-                            .await
+                Some(acc) => {
+                    match tokio::time::timeout(handshake, acc.accept(stream)).await {
+                        Ok(Ok(tls_stream)) => {
+                            builder
+                                .serve_connection(TokioIo::new(tls_stream), service)
+                                .await
+                        }
+                        Ok(Err(e)) => {
+                            log::debug!("cluster tls from {peer}: {e}");
+                            return;
+                        }
+                        Err(_) => {
+                            log::debug!("cluster tls from {peer}: no handshake within {TLS_HANDSHAKE_SECS} s");
+                            return;
+                        }
                     }
-                    Err(e) => {
-                        log::debug!("cluster tls from {peer}: {e}");
-                        return;
-                    }
-                },
+                }
                 None => {
                     builder
                         .serve_connection(TokioIo::new(stream), service)
@@ -129,7 +189,10 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(control: Arc<Control>, tls: Option<Arc<rustls::ClientConfig>>) -> Client {
+    pub fn new(
+        control: Arc<Control>,
+        tls: Option<Arc<rustls::ClientConfig>>,
+    ) -> Result<Client, String> {
         let mut b = reqwest::Client::builder()
             .pool_idle_timeout(Duration::from_secs(90))
             .connect_timeout(Duration::from_secs(5))
@@ -141,19 +204,21 @@ impl Client {
             }
             None => "http",
         };
-        Client {
-            http: b.build().expect("reqwest"),
+        Ok(Client {
+            http: b.build().map_err(|e| e.to_string())?,
             control,
             scheme,
             addr_override: Default::default(),
             blackhole: std::sync::atomic::AtomicBool::new(false),
-        }
+        })
     }
 
     pub fn addr_of(&self, node: u64) -> Option<String> {
-        if let Some(a) = self.addr_override.read().expect("lock").get(&node) {
+        let overrides = self.addr_override.read().unwrap_or_else(|p| p.into_inner());
+        if let Some(a) = overrides.get(&node) {
             return Some(a.clone());
         }
+        drop(overrides);
         // the vSwitch address when both sides have one and it answers, else the public one
         let st = self.control.get();
         let peer = st.snap.node(i64::try_from(node).ok()?)?;
@@ -186,10 +251,9 @@ impl Client {
             Err(_) => return Err(ClusterError::Timeout("rpc".into())),
         };
         let status = resp.status().as_u16();
-        let body = resp
-            .bytes()
+        let body = read_capped(resp, RPC_BODY_MAX)
             .await
-            .map_err(|e| ClusterError::Unreachable(e.to_string()))?;
+            .map_err(ClusterError::Unreachable)?;
         if status != 200 {
             return Err(ClusterError::Remote(
                 status,
@@ -254,4 +318,32 @@ impl Client {
 /// Binds the cluster listener.
 pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::bind(addr).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_rpc_body_is_read_up_to_its_cap_and_refused_past_it() {
+        let small = Full::new(Bytes::from(vec![7u8; 100]));
+        assert_eq!(collect_capped(small, 100).await.unwrap().len(), 100);
+        let big = Full::new(Bytes::from(vec![7u8; 101]));
+        assert!(collect_capped(big, 100).await.is_err(), "one byte too many");
+        assert!(
+            RPC_BODY_MAX >= 64 * 1024 * 1024,
+            "a 64-entry append of big parts fits"
+        );
+        assert!(
+            RPC_BODY_MAX <= 128 * 1024 * 1024,
+            "a 768 MB node holds a few at once"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_peer_s_answer_is_read_up_to_the_cap() {
+        let resp = |n: usize| reqwest::Response::from(http::Response::new(vec![1u8; n]));
+        assert_eq!(read_capped(resp(10), 10).await.unwrap().len(), 10);
+        assert!(read_capped(resp(11), 10).await.is_err());
+    }
 }

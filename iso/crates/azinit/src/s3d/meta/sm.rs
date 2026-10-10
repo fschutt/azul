@@ -1,5 +1,17 @@
 //! openraft's `RaftStateMachine` over `MetaDb`: apply in log order, snapshots by `VACUUM INTO`,
 //! streamed as files (§4.4). A node with a lost `meta.db` rejoins by installing one.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -25,12 +37,30 @@ fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
     std::io::Error::other(e.to_string())
 }
 
-fn enc<T: serde::Serialize>(v: &T) -> Vec<u8> {
-    postcard::to_allocvec(v).expect("postcard")
+fn enc<T: serde::Serialize>(v: &T) -> std::io::Result<Vec<u8>> {
+    postcard::to_allocvec(v).map_err(io_err)
 }
 
 fn dec<T: for<'a> serde::Deserialize<'a>>(b: &[u8]) -> std::io::Result<T> {
     postcard::from_bytes(b).map_err(io_err)
+}
+
+/// A snapshot id as this code makes them (`<leader id>-<index>`, `empty`): letters, digits and
+/// dashes, at most 64, not starting with a dash. The id comes from the leader (O1): it is checked and
+/// kept in `current.json`, never used as a path.
+pub fn valid_snapshot_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('-')
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The file a snapshot is kept in, named from its last log index alone (O1).
+pub fn snapshot_file(meta: &SnapshotMeta<u64, openraft::BasicNode>) -> String {
+    match &meta.last_log_id {
+        Some(l) => format!("snap-{}.db", l.index),
+        None => "snap-empty.db".into(),
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
@@ -102,41 +132,50 @@ impl StateMachine {
 }
 
 impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
+    /// RC16: `VACUUM INTO` through a second connection (a consistent read of the WAL database; the
+    /// apply loop goes on), the snapshot's log id and membership read back from the copy itself.
     async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<u64>> {
         let me = self.clone();
-        let info = self
-            .blocking(move |db| {
-                let (last_log_id, last_membership) = StateMachine::read_applied(db)?;
-                let snapshot_id = match &last_log_id {
-                    Some(l) => format!("{}-{}", l.leader_id, l.index),
-                    None => "empty".into(),
-                };
-                let file = format!("snap-{snapshot_id}.db");
-                let path = me.snap_dir.join(&file);
-                db.vacuum_into(&path).map_err(io_err)?;
-                let info = SnapInfo {
-                    meta: SnapshotMeta {
-                        last_log_id,
-                        last_membership,
-                        snapshot_id,
-                    },
-                    file,
-                };
-                std::fs::write(
-                    me.snap_dir.join("current.json"),
-                    serde_json::to_vec(&info).map_err(io_err)?,
-                )?;
-                // keep only the current snapshot file
-                for e in std::fs::read_dir(&me.snap_dir)?.flatten() {
-                    let n = e.file_name().to_string_lossy().to_string();
-                    if n.starts_with("snap-") && n != info.file {
-                        let _ = std::fs::remove_file(e.path());
+        let info = tokio::task::spawn_blocking(move || -> std::io::Result<SnapInfo> {
+            let building = me.snap_dir.join("building.db");
+            {
+                let reader = MetaDb::open_reader(&me.db_path).map_err(io_err)?;
+                reader.vacuum_into(&building).map_err(io_err)?;
+            }
+            let (last_log_id, last_membership) = {
+                let copy = MetaDb::open_reader(&building).map_err(io_err)?;
+                StateMachine::read_applied(&copy)?
+            };
+            let snapshot_id = match &last_log_id {
+                Some(l) => format!("{}-{}", l.leader_id, l.index),
+                None => "empty".into(),
+            };
+            let meta = SnapshotMeta {
+                last_log_id,
+                last_membership,
+                snapshot_id,
+            };
+            let file = snapshot_file(&meta);
+            std::fs::rename(&building, me.snap_dir.join(&file))?;
+            let info = SnapInfo { meta, file };
+            std::fs::write(
+                me.snap_dir.join("current.json"),
+                serde_json::to_vec(&info).map_err(io_err)?,
+            )?;
+            // keep only the current snapshot file
+            for e in std::fs::read_dir(&me.snap_dir)?.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.starts_with("snap-") && n != info.file {
+                    if let Err(err) = std::fs::remove_file(e.path()) {
+                        log::warn!(target: "azlin::raft_snapshot", "an old snapshot {n} stays: {err}");
                     }
                 }
-                Ok(info)
-            })
-            .await
-            .map_err(|e| StorageIOError::write_snapshot(None, &e))?;
+            }
+            Ok(info)
+        })
+        .await
+        .map_err(|e| StorageIOError::write_snapshot(None, &io_err(e)))?
+        .map_err(|e| StorageIOError::write_snapshot(None, &e))?;
         let file = tokio::fs::File::open(self.snap_dir.join(&info.file))
             .await
             .map_err(|e| StorageIOError::read_snapshot(None, &e))?;
@@ -185,11 +224,11 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                     },
                     EntryPayload::Membership(m) => {
                         let sm = StoredMembership::new(Some(e.log_id), m.clone());
-                        tx.execute("insert or replace into sm_meta(key, value) values('membership', ?1)", params![enc(&sm)]).map_err(io_err)?;
+                        tx.execute("insert or replace into sm_meta(key, value) values('membership', ?1)", params![enc(&sm)?]).map_err(io_err)?;
                         RaftResponse::Ok
                     }
                 };
-                tx.execute("insert or replace into sm_meta(key, value) values('last_applied', ?1)", params![enc(&Some(e.log_id))]).map_err(io_err)?;
+                tx.execute("insert or replace into sm_meta(key, value) values('last_applied', ?1)", params![enc(&Some(e.log_id))?]).map_err(io_err)?;
                 tx.commit().map_err(io_err)?;
                 out.push(resp);
             }
@@ -224,26 +263,46 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         snapshot: Box<tokio::fs::File>,
     ) -> Result<(), StorageError<u64>> {
         drop(snapshot);
+        // O1: the id is the leader's; it never becomes a path, and a malformed one is refused
+        if !valid_snapshot_id(&meta.snapshot_id) {
+            let shown: String = meta.snapshot_id.chars().take(80).collect();
+            crate::event!(
+                log::Level::Error,
+                "raft_snapshot",
+                "a snapshot with a malformed id was refused: {shown:?}"
+            );
+            let e = std::io::Error::other("malformed snapshot id");
+            return Err(StorageError::from(StorageIOError::<u64>::write_snapshot(
+                None, &e,
+            )));
+        }
         let me = self.clone();
         let meta = meta.clone();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             let incoming = me.snap_dir.join("incoming.db");
-            let file = format!("snap-{}.db", meta.snapshot_id);
+            let file = snapshot_file(&meta);
             let kept = me.snap_dir.join(&file);
             std::fs::copy(&incoming, &kept)?;
-            // Replace the state machine under the lock: close, swap, reopen.
+            // Replace the state machine under the lock: close, drop the old WAL (it must never be
+            // replayed onto the new file), then one rename over meta.db (RC17: a crash leaves the
+            // old database or the new one, never none), reopen.
             let mut guard = me.db.lock().unwrap_or_else(|p| p.into_inner());
             let placeholder = MetaDb::open_memory().map_err(io_err)?;
             let old = std::mem::replace(&mut *guard, placeholder);
             drop(old);
-            for suffix in ["", "-wal", "-shm"] {
-                let _ = std::fs::remove_file(format!("{}{suffix}", me.db_path.display()));
+            for suffix in ["-wal", "-shm"] {
+                let path = format!("{}{suffix}", me.db_path.display());
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
             }
             std::fs::rename(&incoming, &me.db_path)?;
             let db = MetaDb::open(&me.db_path).map_err(io_err)?;
-            db.meta_set("last_applied", &enc(&meta.last_log_id))
+            db.meta_set("last_applied", &enc(&meta.last_log_id)?)
                 .map_err(io_err)?;
-            db.meta_set("membership", &enc(&meta.last_membership))
+            db.meta_set("membership", &enc(&meta.last_membership)?)
                 .map_err(io_err)?;
             *guard = db;
             let info = SnapInfo {
@@ -294,5 +353,128 @@ fn short(req: &RaftRequest) -> String {
         RaftRequest::Put { bucket, key, .. } => format!("Put {bucket}/{key}"),
         RaftRequest::Delete { bucket, key, .. } => format!("Delete {bucket}/{key}"),
         other => format!("{:?}", std::mem::discriminant(other)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::s3d::raft::RaftNode;
+    use std::time::Duration;
+
+    fn entry(index: u64, key: &str) -> Entry {
+        Entry {
+            log_id: LogId::new(openraft::CommittedLeaderId::new(1, 1), index),
+            payload: EntryPayload::Normal(RaftRequest::Put {
+                bucket: "b".into(),
+                key: key.into(),
+                meta: azlin_proto::raft::ObjectMeta {
+                    size: 1,
+                    etag: "e".into(),
+                    ..Default::default()
+                },
+                if_match: None,
+                if_none_match_any: false,
+                quota_bytes: 0,
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_is_built_while_the_state_machine_keeps_applying() {
+        // RC16: VACUUM INTO held the state machine's mutex for the whole copy: on a big meta.db the
+        // apply loop and every metadata read stopped for minutes, every 5000 entries
+        let dir = tempfile::tempdir().unwrap();
+        let mut sm =
+            StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snaps")).unwrap();
+        sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+            .await
+            .unwrap();
+        let busy = sm.db.clone();
+        let guard = busy.lock().unwrap();
+        let mut builder = sm.clone();
+        let built = tokio::time::timeout(Duration::from_secs(10), builder.build_snapshot()).await;
+        drop(guard);
+        let snap = built
+            .expect("built while the state machine was busy")
+            .unwrap();
+        assert_eq!(snap.meta.last_log_id.map(|l| l.index), Some(2));
+        assert!(dir.path().join("snaps").join("snap-2.db").exists());
+        let c = RaftNode::config(false);
+        let every = match c.snapshot_policy {
+            openraft::SnapshotPolicy::LogsSinceLast(n) => n,
+            _ => 0,
+        };
+        assert!(every >= 50_000, "a snapshot every {every} entries");
+        assert!(c.replication_lag_threshold > every);
+    }
+
+    #[tokio::test]
+    async fn an_installed_snapshot_replaces_meta_db_in_one_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut leader =
+            StateMachine::open(&dir.path().join("l.db"), &dir.path().join("ls")).unwrap();
+        leader
+            .apply(vec![entry(1, "k1"), entry(2, "k2")])
+            .await
+            .unwrap();
+        let snap = leader.build_snapshot().await.unwrap();
+        let mut follower =
+            StateMachine::open(&dir.path().join("f.db"), &dir.path().join("fs")).unwrap();
+        follower.apply(vec![entry(1, "old")]).await.unwrap();
+        let mut incoming = follower.begin_receiving_snapshot().await.unwrap();
+        let mut from = snap.snapshot;
+        tokio::io::copy(&mut from, &mut incoming).await.unwrap();
+        // what openraft does once the last chunk is in
+        tokio::io::AsyncWriteExt::shutdown(&mut incoming)
+            .await
+            .unwrap();
+        follower
+            .install_snapshot(&snap.meta, incoming)
+            .await
+            .unwrap();
+        let db = follower.lock();
+        assert!(
+            db.object("b", "k2", false).unwrap().is_some(),
+            "the leader's state"
+        );
+        assert!(db.object("b", "old", false).unwrap().is_none());
+        drop(db);
+        assert!(
+            !dir.path().join("fs").join("incoming.db").exists(),
+            "renamed, not copied"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_id_from_the_leader_never_names_a_path() {
+        // the ids this code makes (openraft's leader id, then the index) and the empty one
+        assert!(valid_snapshot_id("T5-N1-1234"));
+        assert!(valid_snapshot_id("5-1234"));
+        assert!(valid_snapshot_id("empty"));
+        for bad in [
+            "",
+            "../../meta",
+            "a/b",
+            "..",
+            "x\0y",
+            "C:\\x",
+            "snap.db",
+            "-1",
+            &"9".repeat(65),
+        ] {
+            assert!(!valid_snapshot_id(bad), "{bad:?}");
+        }
+        // the file is named from the log index alone, whatever the id says
+        let meta = |index: Option<u64>, id: &str| SnapshotMeta {
+            last_log_id: index.map(|i| LogId::new(openraft::CommittedLeaderId::new(5, 1), i)),
+            last_membership: Default::default(),
+            snapshot_id: id.into(),
+        };
+        assert_eq!(
+            snapshot_file(&meta(Some(1234), "T5-N1-1234")),
+            "snap-1234.db"
+        );
+        assert_eq!(snapshot_file(&meta(None, "empty")), "snap-empty.db");
     }
 }

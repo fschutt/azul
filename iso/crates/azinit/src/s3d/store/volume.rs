@@ -137,6 +137,41 @@ pub fn recover_tail(file: &mut File) -> io::Result<u64> {
     Ok(pos)
 }
 
+/// Whether the needle a locator names is there (the slot audit, RC1): the header at `offset`
+/// decodes and names this chunk, length and BLAKE3. One 64-byte read; the payload is not read. A
+/// volume that does not exist or ends before the needle does is "absent", not an error.
+pub fn needle_present(
+    path: &Path,
+    offset: u64,
+    len: u32,
+    chunk_id: &[u8; 16],
+    expect_blake3: &[u8; 32],
+) -> io::Result<bool> {
+    let mut f = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let size = f.metadata()?.len();
+    let Some(end) = offset.checked_add(needle_size(len)) else {
+        return Ok(false);
+    };
+    if end > size {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::Start(offset))?;
+    let mut header = [0u8; HEADER_LEN];
+    match f.read_exact(&mut header) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    Ok(match NeedleHeader::decode(&header) {
+        Some(h) => h.len == len && &h.chunk_id == chunk_id && &h.blake3 == expect_blake3,
+        None => false,
+    })
+}
+
 /// Reads and verifies one needle's payload.
 pub fn read_needle(
     path: &Path,
@@ -208,6 +243,31 @@ mod tests {
         assert!(read_needle(&link, o1, 5, blake3::hash(b"hello").as_bytes()).is_err());
         assert!(Volume::open_or_create(dir.path(), false, 1).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), before, "the target is untouched");
+    }
+
+    #[test]
+    fn a_needle_is_present_only_where_its_locator_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Volume::open_or_create(dir.path(), false, 3).unwrap();
+        let payload = vec![7u8; 5000];
+        let hash = *blake3::hash(&payload).as_bytes();
+        let o = v.append([4; 16], &payload, 0).unwrap();
+        v.sync().unwrap();
+        let path = volume_path(dir.path(), false, 3);
+        assert!(needle_present(&path, o, 5000, &[4; 16], &hash).unwrap());
+        let other = needle_present(&path, o, 5000, &[5; 16], &hash).unwrap();
+        assert!(!other, "another chunk's piece");
+        let len = needle_present(&path, o, 4999, &[4; 16], &hash).unwrap();
+        assert!(!len, "another length");
+        let h = needle_present(&path, o, 5000, &[4; 16], &[0; 32]).unwrap();
+        assert!(!h, "another hash");
+        let past = needle_present(&path, o + 4096 * 8, 5000, &[4; 16], &hash).unwrap();
+        assert!(!past, "past the end of the volume");
+        let inside = needle_present(&path, o + 1, 5000, &[4; 16], &hash).unwrap();
+        assert!(!inside, "no header at that offset");
+        let gone = volume_path(dir.path(), false, 9);
+        let missing = needle_present(&gone, o, 5000, &[4; 16], &hash).unwrap();
+        assert!(!missing, "no such volume (a replacement node's fresh disk)");
     }
 
     #[test]

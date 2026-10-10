@@ -1,6 +1,18 @@
 //! The control plane as a node sees it (§4.6): poll Turso, cache the snapshot on the first data disk,
 //! unseal the block key and the block secrets in memory, and keep serving from the cache when Turso is
 //! down. Writes are refused once the cache is older than 24 h (configurable).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -138,6 +150,33 @@ pub const PINS_FILE: &str = "master-trust.json";
 /// `control-cache.json`.
 pub const STICKY_FILE: &str = "control-sticky.json";
 
+/// The generation rows this node trusted (RCONTROL17 RC4), next to [`PINS_FILE`].
+pub const REMEMBERED_FILE: &str = "master-generations.json";
+
+fn load_remembered(p: &Path) -> Vec<GenerationRow> {
+    let Ok(bytes) = std::fs::read(p) else {
+        return Vec::new();
+    };
+    match serde_json::from_slice::<Vec<GenerationRow>>(&bytes) {
+        Ok(rows) => rows,
+        Err(e) => {
+            log::error!(target: "azlin::master_trust", "{}: {e}; the generations Turso lists count alone", p.display());
+            Vec::new()
+        }
+    }
+}
+
+fn save_remembered(p: &Path, rows: &[GenerationRow]) {
+    let tmp = p.with_extension("json.tmp");
+    let res = serde_json::to_vec_pretty(rows)
+        .map_err(std::io::Error::other)
+        .and_then(|b| std::fs::write(&tmp, b))
+        .and_then(|_| std::fs::rename(&tmp, p));
+    if let Err(e) = res {
+        log::error!(target: "azlin::master_trust", "{}: {e}", p.display());
+    }
+}
+
 /// The bucket prefix of the test hooks' own CreateBucket rows (s3-tests): no generation signs
 /// them.
 pub const TEST_BUCKET_PREFIX: &str = "s3t-";
@@ -154,8 +193,11 @@ fn load_sticky(p: &Path) -> Sticky {
 
 fn save_sticky(p: &Path, sticky: &Sticky) {
     let tmp = p.with_extension("json.tmp");
-    let bytes = serde_json::to_vec(sticky).expect("sticky serializes");
-    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, p)) {
+    let res = serde_json::to_vec(sticky)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| std::fs::write(&tmp, bytes))
+        .and_then(|_| std::fs::rename(&tmp, p));
+    if let Err(e) = res {
         log::warn!(target: "azlin::control_cache", "{}: {e}", p.display());
     }
 }
@@ -186,8 +228,11 @@ fn save_pins(p: &Path, pins: &[Pin]) {
         pins: pins.to_vec(),
     };
     let tmp = p.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(&file).expect("pins serialize");
-    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, p)) {
+    let res = serde_json::to_vec_pretty(&file)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| std::fs::write(&tmp, bytes))
+        .and_then(|_| std::fs::rename(&tmp, p));
+    if let Err(e) = res {
         log::warn!(target: "azlin::master_trust", "{}: {e}", p.display());
     }
 }
@@ -224,9 +269,14 @@ pub struct Control {
     trust_cfg: RwLock<TrustConfig>,
     /// Refusals logged already (each once, not on every poll).
     logged: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The generation rows this node trusted (RCONTROL17 RC4): evaluated with Turso's on every
+    /// poll, so deleting a newer row never undoes a rotation; [`REMEMBERED_FILE`] next to the pins.
+    remembered: RwLock<Vec<GenerationRow>>,
     /// What the node remembers of signed rows between polls ([`STICKY_FILE`]).
     sticky: RwLock<Sticky>,
     sticky_path: Option<PathBuf>,
+    /// The last poll found no `nodes` row for this node: replaced or drained out of the block (RC13).
+    removed: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -276,16 +326,57 @@ impl Control {
             last_forced: tokio::sync::Mutex::new(None),
             trust_cfg: RwLock::new(TrustConfig::default()),
             logged: std::sync::Mutex::new(Default::default()),
+            remembered: RwLock::new(Vec::new()),
             sticky: RwLock::new(sticky),
             sticky_path,
+            removed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Whether this node's `nodes` row is gone (RC13): it serves nothing, its peers no longer pin it.
+    pub fn removed(&self) -> bool {
+        self.removed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What a poll found of this node's own row; a change is an `azlin::membership` event.
+    pub fn note_registration(&self, found: bool) {
+        let now_removed = !found;
+        let was_removed = self
+            .removed
+            .swap(now_removed, std::sync::atomic::Ordering::Relaxed);
+        if was_removed == now_removed {
+            return;
+        }
+        if found {
+            crate::event!(
+                log::Level::Warn,
+                "membership",
+                "node {}: its nodes row is back: serving again",
+                self.node_id
+            );
+        } else {
+            crate::event!(
+                log::Level::Error,
+                "membership",
+                "node {}: its nodes row is gone (replaced or drained out of the block): it serves nothing now and can be shut down",
+                self.node_id
+            );
         }
     }
 
     /// The node's trust in the token-master generations: node.toml's anchors, the pinned file, the
     /// overlap (§4.9).
     pub fn with_trust(self, anchors: Vec<Pin>, pins_path: Option<PathBuf>, overlap: i64) -> Self {
-        let allow_tofu = self.trust_cfg.read().expect("lock").allow_tofu;
-        *self.trust_cfg.write().expect("lock") = TrustConfig {
+        if let Some(p) = &pins_path {
+            let rows = load_remembered(&p.with_file_name(REMEMBERED_FILE));
+            *self.remembered.write().unwrap_or_else(|e| e.into_inner()) = rows;
+        }
+        let allow_tofu = self
+            .trust_cfg
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .allow_tofu;
+        *self.trust_cfg.write().unwrap_or_else(|p| p.into_inner()) = TrustConfig {
             anchors,
             pins_path,
             overlap,
@@ -296,7 +387,10 @@ impl Control {
 
     /// Whether this node may trust on first use (dev builds; AZLINSEC17 fix 6).
     pub fn allow_tofu(self, allow: bool) -> Self {
-        self.trust_cfg.write().expect("lock").allow_tofu = allow;
+        self.trust_cfg
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .allow_tofu = allow;
         self
     }
 
@@ -304,7 +398,7 @@ impl Control {
     /// the chain), and the current snapshot is judged again.
     pub fn set_anchors(&self, anchors: Vec<Pin>) {
         let pins = {
-            let mut cfg = self.trust_cfg.write().expect("lock");
+            let mut cfg = self.trust_cfg.write().unwrap_or_else(|p| p.into_inner());
             cfg.anchors = anchors;
             cfg.pins_path.clone()
         };
@@ -356,12 +450,18 @@ impl Control {
     /// An out-of-cycle poll (a request for a bucket this node does not know yet: a fresh signup), at most
     /// once every 2 s so unknown bucket names cannot hammer the control plane.
     pub async fn refresh_now(&self) {
-        let mut last = self.last_forced.lock().await;
-        if let Some(t) = *last {
-            let spacing = Duration::from_secs(2);
-            if t.elapsed() < spacing {
-                tokio::time::sleep(spacing - t.elapsed()).await;
+        let spacing = Duration::from_secs(2);
+        // O2: one forced poll at a time. A caller that finds one running waits (3 s at most) for
+        // its result; within 2 s of the last one nobody polls again. No queue of polls.
+        let mut last = match self.last_forced.try_lock() {
+            Ok(g) => g,
+            Err(_) => {
+                let _ = tokio::time::timeout(Duration::from_secs(3), self.last_forced.lock()).await;
+                return;
             }
+        };
+        if (*last).is_some_and(|t| t.elapsed() < spacing) {
+            return;
         }
         *last = Some(std::time::Instant::now());
         if let Err(e) = self.poll_once().await {
@@ -400,21 +500,25 @@ impl Control {
         }
         if let Err(e) = self.poll_once().await {
             log::warn!(target: "azlin::control_poll", "control: initial poll failed: {e}; serving from cache");
-            *self.last_error.write().expect("lock") = Some(e.to_string());
+            *self.last_error.write().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
         }
         let me = self.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(me.poll_interval).await;
                 match me.poll_once().await {
-                    Ok(()) => *me.last_error.write().expect("lock") = None,
+                    Ok(()) => *me.last_error.write().unwrap_or_else(|p| p.into_inner()) = None,
                     Err(e) => {
                         let msg = e.to_string();
-                        let was = me.last_error.read().expect("lock").clone();
+                        let was = me
+                            .last_error
+                            .read()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .clone();
                         if was.as_deref() != Some(&msg) {
                             log::warn!(target: "azlin::control_poll", "control: poll failed: {msg}");
                         }
-                        *me.last_error.write().expect("lock") = Some(msg);
+                        *me.last_error.write().unwrap_or_else(|p| p.into_inner()) = Some(msg);
                     }
                 }
             }
@@ -438,8 +542,11 @@ impl Control {
     fn save_cache(&self, snap: &ControlSnapshot) {
         let Some(p) = &self.cache_path else { return };
         let tmp = p.with_extension("json.tmp");
-        let bytes = serde_json::to_vec(snap).expect("snapshot serializes");
-        if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, p)) {
+        let res = serde_json::to_vec(snap)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| std::fs::write(&tmp, bytes))
+            .and_then(|_| std::fs::rename(&tmp, p));
+        if let Err(e) = res {
             log::warn!(target: "azlin::control_cache", "control: cache write failed: {e}");
         }
     }
@@ -447,12 +554,31 @@ impl Control {
     /// The trust a snapshot's `master_generations` gives (§4.9): the anchors, else the pinned
     /// file, else trust on first use; with the configuration and the pins it started from.
     fn trust_of(&self, gens: &[GenerationRow]) -> (Trust, TrustConfig, Vec<Pin>) {
-        let cfg = self.trust_cfg.read().expect("lock").clone();
+        let cfg = self
+            .trust_cfg
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let pins = match (&cfg.pins_path, cfg.anchors.is_empty()) {
             (Some(p), true) => load_pins(p),
             _ => Vec::new(),
         };
-        let trust = master::evaluate_with(&cfg.anchors, &pins, gens, cfg.allow_tofu);
+        // RC4 (RCONTROL17): Turso's rows plus every row this node trusted before
+        let remembered = self
+            .remembered
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let merged = master::merge_remembered(&remembered, gens);
+        let trust = master::evaluate_with(&cfg.anchors, &pins, &merged, cfg.allow_tofu);
+        // what to remember from now on: the rows this evaluation trusted, anchored or not
+        let keep = trust.rows_to_remember(&merged);
+        if !keep.is_empty() && keep != remembered {
+            if let Some(p) = &cfg.pins_path {
+                save_remembered(&p.with_file_name(REMEMBERED_FILE), &keep);
+            }
+            *self.remembered.write().unwrap_or_else(|e| e.into_inner()) = keep;
+        }
         (trust, cfg, pins)
     }
 
@@ -476,7 +602,11 @@ impl Control {
         let t = now();
         // AZLINSEC17 fix 5: only signed rows grant; take-aways count anyway, the signed ones are
         // remembered; an older signed version is a replay
-        let before = self.sticky.read().expect("lock").clone();
+        let before = self
+            .sticky
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let hooks = super::s3::auth::test_hooks();
         let unsigned_bucket = |name: &str| hooks && name.starts_with(TEST_BUCKET_PREFIX);
         let policy = rowsig::Policy {
@@ -492,31 +622,62 @@ impl Control {
             if let Some(p) = &self.sticky_path {
                 save_sticky(p, &verified.sticky);
             }
-            *self.sticky.write().expect("lock") = verified.sticky;
+            *self.sticky.write().unwrap_or_else(|p| p.into_inner()) = verified.sticky;
         }
-        let snap = verified.snap;
+        let mut snap = verified.snap;
+        // a bucket moving here takes the mover's copy whatever the source's flags say (RC4): the
+        // final pass's write freeze sets `read_only` on the row both blocks read, and before the
+        // switch only the mover holds credentials for this block's copy
+        let incoming = snap.moving_in.clone();
+        for b in snap
+            .buckets
+            .iter_mut()
+            .filter(|b| incoming.contains(&b.name))
+        {
+            b.read_only = false;
+            b.lockdown_until = None;
+            b.ban_until = None;
+        }
         let my_node = snap.node(self.node_id).cloned();
-        let block_key = snap.block_key_sealed.as_deref().and_then(|s| {
+        let unsealed_key = snap.block_key_sealed.as_deref().and_then(|s| {
             match self.box_secret.unseal_b64(s) {
-                Ok(b) if b.len() == 32 => Some(BoxKey::from_bytes(b.try_into().expect("32"))),
-                Ok(_) => {
-                    log::error!(target: "azlin::unseal", "control: block key has the wrong length");
-                    None
-                }
+                Ok(b) => match <[u8; 32]>::try_from(b.as_slice()) {
+                    Ok(k) => Some(BoxKey::from_bytes(k)),
+                    Err(_) => {
+                        log::error!(target: "azlin::unseal", "control: block key has the wrong length");
+                        None
+                    }
+                },
                 Err(e) => {
                     log::error!(target: "azlin::unseal", "control: block key does not unseal: {e}");
                     None
                 }
             }
         });
+        // RCONTROL17 RC1 (the node half): the key must be the signed block's (`blocks.box_pubkey`);
+        // a key a Turso writer sealed to this node's public box key is refused
+        let block_key = match (unsealed_key, snap.block.as_ref()) {
+            (Some(k), Some(b)) if k.public_b64() != b.box_pubkey => {
+                self.log_once(format!(
+                    "block key refused: its public half is not the signed blocks.box_pubkey of block {}",
+                    b.id
+                ));
+                None
+            }
+            (k, _) => k,
+        };
         let mut epoch_secrets = Vec::new();
         let mut access_keys = HashMap::new();
         if let Some(bk) = &block_key {
             for s in &snap.block_secrets {
                 let word = s.epoch as u32;
-                let secret: [u8; 32] = match bk.unseal_b64(&s.sealed) {
-                    Ok(b) if b.len() == 32 => b.try_into().expect("32"),
-                    _ => {
+                let secret: [u8; 32] = match bk
+                    .unseal_b64(&s.sealed)
+                    .ok()
+                    .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+                {
+                    Some(k) => k,
+                    None => {
                         self.log_once(format!("block secret word {word} does not unseal"));
                         continue;
                     }
@@ -572,7 +733,7 @@ impl Control {
             trust,
             overlap: cfg.overlap,
         };
-        *self.state.write().expect("lock") = Arc::new(unsealed);
+        *self.state.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(unsealed);
     }
 
     /// The `releases` rows of one version (the node-side upgrade, §7.6); empty without a control plane.
@@ -615,9 +776,11 @@ impl Control {
         let me = c
             .query("select * from nodes where id = ?", args![self.node_id])
             .await?;
-        let me = me
-            .first()
-            .ok_or(ControlError::NotRegistered(self.node_id))?;
+        let Some(me) = me.first() else {
+            self.note_registration(false);
+            return Err(ControlError::NotRegistered(self.node_id));
+        };
+        self.note_registration(true);
         // AZLINSEC17 fix 5: a row no trusted generation signed never moves this node to another
         // block (it would load that block's rows and hand its own Raft group their membership)
         let block_id = self.own_block(&gens, row_node(me), rows::row_sig(me))?;
@@ -651,10 +814,18 @@ impl Control {
                     "select buckets.* from buckets join node_config on node_config.key = 'bucket_move:' || buckets.name where node_config.value like ? and buckets.block_id != ?",
                     args![format!("{block_id}:%"), block_id],
                 ),
+                // buckets moving here: the mover copies into them before the switch (RC4); the
+                // knob's destination is checked again in `rowsig::verify_snapshot`
+                azlin_proto::hrana::Stmt::new(
+                    "select buckets.* from buckets join node_config on node_config.key = 'bucket_move:' || buckets.name where node_config.value like ? and buckets.block_id != ?",
+                    args![format!("%:%:{block_id}"), block_id],
+                ),
             ])
             .await?;
         // the extra domains' certificates (D36: the failover domain's), asked on their own: a
         // database before the table keeps the poll whole, and what the last poll saw
+        // RC25: each row's signature and version go with it (verify_snapshot judges them)
+        let mut sigs_tls: Vec<(String, rowsig::RowSig)> = Vec::new();
         let domain_certs = match c
             .query(
                 "select * from tls_domain_certs where block_id = ?",
@@ -664,17 +835,29 @@ impl Control {
         {
             Ok(rows) => rows
                 .iter()
-                .map(|r| TlsDomainCert {
-                    block_id: r.i64("block_id"),
-                    domain: r.str("domain"),
-                    cert_pem: r.str("cert_pem"),
-                    key_sealed: r.str("key_sealed"),
-                    not_after: r.i64("not_after"),
+                .map(|r| {
+                    let d = TlsDomainCert {
+                        block_id: r.i64("block_id"),
+                        domain: r.str("domain"),
+                        cert_pem: r.str("cert_pem"),
+                        key_sealed: r.str("key_sealed"),
+                        not_after: r.i64("not_after"),
+                    };
+                    let key = rowsig::tls_domain_cert_key(d.block_id, &d.domain);
+                    sigs_tls.push((key, rows::row_sig(r)));
+                    d
                 })
                 .collect(),
             Err(e) => {
                 log::debug!("control: tls_domain_certs: {e}");
-                self.get().snap.tls_domain_certs.clone()
+                let last = self.get();
+                for d in &last.snap.tls_domain_certs {
+                    let key = rowsig::tls_domain_cert_key(d.block_id, &d.domain);
+                    if let Some(sig) = last.snap.sigs.get(&key) {
+                        sigs_tls.push((key, sig.clone()));
+                    }
+                }
+                last.snap.tls_domain_certs.clone()
             }
         };
         // the generations once more, read after the rows: a row re-signed by a new generation right
@@ -689,38 +872,42 @@ impl Control {
             fetched_at: t,
             ..Default::default()
         };
+        // the batch's answers by position; a missing one reads as no rows
+        let none = azlin_proto::hrana::Rows::default();
+        let res = |i: usize| results.get(i).unwrap_or(&none);
         let sigs = &mut snap.sigs;
-        if let Some(r) = results[0].first() {
+        if let Some(r) = res(0).first() {
             sigs.insert(rowsig::block_key(r.i64("id")), rows::row_sig(r));
         }
-        for r in results[1].iter() {
+        for r in res(1).iter() {
             sigs.insert(rowsig::node_key(r.i64("id")), rows::row_sig(r));
         }
-        let moved = results.get(10).into_iter().flat_map(|x| x.iter());
-        for r in results[4].iter().chain(moved) {
+        let moved = res(10).iter();
+        let incoming = res(11).iter();
+        for r in res(4).iter().chain(moved).chain(incoming) {
             sigs.insert(rowsig::bucket_key(&r.str("name")), rows::row_sig(r));
         }
-        for r in results[5].iter() {
+        for r in res(5).iter() {
             let key = rowsig::revocation_key(&rows::row_revocation(r));
             sigs.insert(key, rows::row_sig(r));
         }
-        for r in results[6].iter() {
+        for r in res(6).iter() {
             let row_sig = rowsig::RowSig {
                 sig: r.opt_str("revoked_sig"),
                 version: 0,
             };
             sigs.insert(rowsig::key_revocation_key(&r.str("id")), row_sig);
         }
-        for r in results[7].iter() {
+        for r in res(7).iter() {
             sigs.insert(rowsig::link_block_key(r.i64("id")), rows::row_sig(r));
         }
-        for r in results[9].iter() {
+        for r in res(9).iter() {
             sigs.insert(rowsig::config_key(&r.str("key")), rows::row_sig(r));
         }
-        snap.block = results[0].first().map(row_block);
-        snap.nodes = results[1].iter().map(row_node).collect();
-        snap.block_key_sealed = results[2].first().map(|r| r.str("sealed_key"));
-        snap.block_secrets = results[3]
+        snap.block = res(0).first().map(row_block);
+        snap.nodes = res(1).iter().map(row_node).collect();
+        snap.block_key_sealed = res(2).first().map(|r| r.str("sealed_key"));
+        snap.block_secrets = res(3)
             .iter()
             .map(|r| BlockSecret {
                 block_id: r.i64("block_id"),
@@ -731,16 +918,24 @@ impl Control {
                 sig: r.opt_str("sig"),
             })
             .collect();
-        snap.buckets = results[4].iter().map(row_bucket).collect();
+        snap.buckets = res(4).iter().map(row_bucket).collect();
         if let Some(moved) = results.get(10) {
             for b in moved.iter().map(row_bucket) {
                 snap.moved_away.push(b.name.clone());
                 snap.buckets.push(b);
             }
         }
-        snap.revocations = results[5].iter().map(rows::row_revocation).collect();
+        if let Some(incoming) = results.get(11) {
+            for b in incoming.iter().map(row_bucket) {
+                if snap.bucket(&b.name).is_none() {
+                    snap.moving_in.push(b.name.clone());
+                    snap.buckets.push(b);
+                }
+            }
+        }
+        snap.revocations = res(5).iter().map(rows::row_revocation).collect();
         snap.scope_revocations();
-        snap.access_keys = results[6]
+        snap.access_keys = res(6)
             .iter()
             .map(|r| AccessKey {
                 id: r.str("id"),
@@ -753,15 +948,19 @@ impl Control {
                 sig: r.opt_str("sig"),
             })
             .collect();
-        snap.link_blocks = results[7].iter().map(rows::row_link_block).collect();
-        snap.tls_cert = results[8].first().map(|r| TlsCert {
+        snap.link_blocks = res(7).iter().map(rows::row_link_block).collect();
+        if let Some(r) = res(8).first() {
+            sigs_tls.push((rowsig::tls_cert_key(r.i64("block_id")), rows::row_sig(r)));
+        }
+        snap.tls_cert = res(8).first().map(|r| TlsCert {
             block_id: r.i64("block_id"),
             cert_pem: r.str("cert_pem"),
             key_sealed: r.str("key_sealed"),
             not_after: r.i64("not_after"),
         });
         snap.tls_domain_certs = domain_certs;
-        snap.node_config = results[9]
+        snap.sigs.extend(sigs_tls);
+        snap.node_config = res(9)
             .iter()
             .map(|r| (r.str("key"), r.str("value")))
             .collect();
@@ -940,6 +1139,140 @@ mod tests {
         assert!(st.epoch_secret(w0, f.now).is_some(), "in the overlap");
         assert!(st.epoch_secret(w0, f.now + 15).is_none(), "after it");
         assert!(st.epoch_secret(m1.word(f.epoch), f.now + 15).is_some());
+    }
+
+    #[tokio::test]
+    async fn forced_polls_are_one_at_a_time_and_never_a_queue_of_callers() {
+        // O2: every caller waited for the lock, then 2 s, then its own poll: 50 requests for an
+        // unknown bucket waited 100 s in line
+        let f = fx();
+        let c = std::sync::Arc::new(control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS));
+        let calls = (0..50).map(|_| {
+            let c = c.clone();
+            async move { c.refresh_now().await }
+        });
+        let all = futures::future::join_all(calls);
+        let done = tokio::time::timeout(Duration::from_secs(5), all).await;
+        assert!(done.is_ok(), "50 forced polls took more than 5 s");
+    }
+
+    #[test]
+    fn a_deleted_newer_generation_row_does_not_undo_a_rotation() {
+        // RCONTROL17 RC4 (the node half): trust is evaluated over Turso's rows plus the rows this
+        // node trusted before, anchored or not
+        let f = fx();
+        let (m0, m1) = (master(0, 1), master(1, 2));
+        let overlap = 60;
+        let c = control(&f, vec![anchor(&m0)], None, overlap);
+        let rotated = vec![
+            GenerationRow::root(&m0, f.now - 7200),
+            GenerationRow::vouched(&m0, &m1, f.now - 3600),
+        ];
+        c.install(snapshot(&f, vec![], rotated));
+        assert!(c.get().trust.accepts(1, f.now, overlap));
+        assert!(
+            !c.get().trust.accepts(0, f.now, overlap),
+            "generation 0 retired"
+        );
+        // a Turso writer holding generation 0's leaked master deletes generation 1's row
+        let deleted = vec![GenerationRow::root(&m0, f.now - 7200)];
+        c.install(snapshot(&f, vec![], deleted));
+        let st = c.get();
+        assert!(st.trust.accepts(1, f.now, overlap), "remembered");
+        assert!(
+            !st.trust.accepts(0, f.now, overlap),
+            "generation 0 stays retired"
+        );
+    }
+
+    #[test]
+    fn a_block_key_that_is_not_the_signed_block_s_is_refused() {
+        // RCONTROL17: a Turso writer seals a key of its own to this node's public box key
+        let f = fx();
+        let m0 = master(0, 1);
+        let c = control(&f, vec![anchor(&m0)], None, master::DEFAULT_OVERLAP_SECS);
+        let gens = vec![GenerationRow::root(&m0, f.now - 7200)];
+        let signed_block = |snap: &mut ControlSnapshot| {
+            if let Some(b) = &snap.block {
+                let sig = rowsig::RowSig {
+                    sig: Some(m0.sign_row(&rowsig::block_msg(b))),
+                    version: 0,
+                };
+                snap.sigs.insert(rowsig::block_key(1), sig);
+            }
+        };
+        let mut good = snapshot(&f, vec![], gens.clone());
+        signed_block(&mut good);
+        c.install(good);
+        assert!(c.get().block_key.is_some(), "the block's own key");
+        let mut planted = snapshot(&f, vec![], gens);
+        signed_block(&mut planted);
+        let (_, node_box) = f.seed.public_keys();
+        let other = BoxKey::generate().0.to_bytes();
+        planted.block_key_sealed = Some(seal_to_b64(&node_box, &other).unwrap());
+        c.install(planted);
+        assert!(
+            c.get().block_key.is_none(),
+            "not the signed blocks.box_pubkey"
+        );
+    }
+
+    #[test]
+    fn a_node_whose_row_is_gone_says_it_left_the_block_and_serves_nothing() {
+        let f = fx();
+        let c = control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS);
+        assert!(!c.removed());
+        // `node replace` deleted this node's row: every poll finds no row for it
+        c.note_registration(false);
+        assert!(c.removed(), "drained and replaced: out of the block");
+        c.note_registration(true);
+        assert!(!c.removed(), "registered again");
+    }
+
+    #[test]
+    fn a_bucket_moving_here_takes_the_mover_s_writes_while_the_source_is_frozen() {
+        let f = fx();
+        let m0 = master(0, 1);
+        let c = control(&f, vec![anchor(&m0)], None, master::DEFAULT_OVERLAP_SECS);
+        let gens = vec![GenerationRow::root(&m0, f.now - 7200)];
+        let mut snap = snapshot(&f, vec![], gens);
+        let signed = |msg: Vec<u8>, version: i64| rowsig::RowSig {
+            sig: Some(m0.sign_row(&msg)),
+            version,
+        };
+        if let Some(b) = &snap.block {
+            let s = signed(rowsig::block_msg(b), 0);
+            snap.sigs.insert(rowsig::block_key(1), s);
+        }
+        // the source's row (block 3) during the final pass's write freeze; banned and locked down
+        // as well: none of it may stop the mover from filling the copy here (RC4)
+        let row = Bucket {
+            name: "d-in".into(),
+            block_id: 3,
+            quota_bytes: 0,
+            read_only: true,
+            canary: false,
+            created_at: 0,
+            deleted_at: None,
+            retention_days: 14,
+            lockdown_until: Some(f.now + 3600),
+            ban_until: Some(f.now + 3600),
+        };
+        let s = signed(rowsig::bucket_msg(&row, 1), 1);
+        snap.sigs.insert(rowsig::bucket_key("d-in"), s);
+        snap.buckets.push(row);
+        snap.moving_in.push("d-in".into());
+        let key = "bucket_move:d-in".to_string();
+        let value = azlin_proto::control::bucket_move_value(3, f.now, 1);
+        let s = signed(rowsig::config_msg(&key, &value, 1), 1);
+        snap.sigs.insert(rowsig::config_key(&key), s);
+        snap.node_config.insert(key, value);
+        c.install(snap);
+        let st = c.get();
+        let b = st.bucket("d-in").expect("the incoming bucket");
+        let free = !b.read_only && b.lockdown_until.is_none() && b.ban_until.is_none();
+        assert!(free, "{b:?}");
+        assert!(st.snap.moving_in("d-in"));
     }
 
     #[test]

@@ -17,6 +17,16 @@ pub struct MetaDb {
     pub conn: Connection,
 }
 
+/// One cold tombstone for the exporter (D58).
+#[derive(Debug, Clone)]
+pub struct ColdTombstone {
+    pub bucket: String,
+    pub key: String,
+    pub version: u64,
+    pub deleted_at: i64,
+    pub chunks: Vec<ChunkRef>,
+}
+
 const SCHEMA: &str = r#"
 pragma journal_mode = wal;
 pragma synchronous = normal;
@@ -91,6 +101,14 @@ impl MetaDb {
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.execute_batch(SCHEMA)?;
+        Ok(MetaDb { conn })
+    }
+
+    /// A second connection to a meta.db another one writes (WAL): the snapshot builder reads a
+    /// consistent copy through it without the state machine's mutex (RC16). No schema statements.
+    pub fn open_reader(path: &Path) -> Result<MetaDb> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(30))?;
         Ok(MetaDb { conn })
     }
 
@@ -661,13 +679,13 @@ impl MetaDb {
         })
     }
 
-    /// Pieces of `slot` that sit on `disk`, in chunk id order after `after`: the evacuator's and the
-    /// rebalancer's work list (§7.14). Returns the batch and the cursor for the next call (`None` at
-    /// the end of the table).
-    pub fn pieces_on_disk(
+    /// Pieces of `slot` (on `disk` only, when given), in chunk id order after `after`: the slot
+    /// audit's work list (RC1) and the evacuator's and the rebalancer's (§7.14). Returns the batch
+    /// and the cursor for the next call (`None` at the end of the table).
+    pub fn pieces_of_slot(
         &self,
         slot: u32,
-        disk: &str,
+        disk: Option<&str>,
         after: Option<[u8; 16]>,
         limit: usize,
     ) -> Result<(Vec<(ChunkRef, Locator)>, Option<[u8; 16]>)> {
@@ -693,7 +711,7 @@ impl MetaDb {
             let Some(loc) = pieces.get(slot as usize).and_then(|p| p.clone()) else {
                 continue;
             };
-            if loc.disk != disk {
+            if disk.is_some_and(|d| loc.disk != d) {
                 continue;
             }
             out.push((
@@ -710,15 +728,59 @@ impl MetaDb {
         Ok((out, next))
     }
 
-    pub fn missing_for_slot(&self, slot: u32, limit: usize) -> Result<Vec<[u8; 16]>> {
-        let mut st = self
-            .conn
-            .prepare("select chunk_id from missing where slot=?1 limit ?2")?;
-        let rows = st.query_map(params![slot, limit as i64], |r| r.get::<_, Vec<u8>>(0))?;
-        Ok(rows
-            .filter_map(|r| r.ok())
-            .filter_map(|v| v.try_into().ok())
-            .collect())
+    /// Missing pieces of `slot` in chunk id order after `after` (the repair loop's cursor, RC9),
+    /// and the cursor for the next page (`None` at the end of the table).
+    pub fn missing_for_slot(
+        &self,
+        slot: u32,
+        after: Option<[u8; 16]>,
+        limit: usize,
+    ) -> Result<(Vec<[u8; 16]>, Option<[u8; 16]>)> {
+        let start: Vec<u8> = after.map(|a| a.to_vec()).unwrap_or_default();
+        let mut st = self.conn.prepare(
+            "select chunk_id from missing where slot=?1 and chunk_id > ?2 order by chunk_id limit ?3",
+        )?;
+        let rows = st.query_map(params![slot, start, limit as i64], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })?;
+        let mut ids = Vec::new();
+        for r in rows {
+            if let Ok(id) = <[u8; 16]>::try_from(r?.as_slice()) {
+                ids.push(id);
+            }
+        }
+        let next = if ids.len() >= limit {
+            ids.last().copied()
+        } else {
+            None
+        };
+        Ok((ids, next))
+    }
+
+    /// Whether a missing piece anywhere in the block can be rebuilt (its chunk keeps k other
+    /// locators): the upgrade gate waits for those only (RC10). `Some(true)` at the first one,
+    /// `Some(false)` when every missing piece belongs to a lost chunk, `None` when more than `scan`
+    /// rows exist and none of those read was rebuildable (the gate keeps waiting).
+    pub fn missing_rebuildable(&self, k: usize, scan: usize) -> Result<Option<bool>> {
+        let mut st = self.conn.prepare(
+            "select missing.slot, chunks.pieces from missing join chunks on chunks.id = missing.chunk_id limit ?1",
+        )?;
+        let rows = st.query_map(params![(scan as i64).saturating_add(1)], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut n = 0usize;
+        for r in rows {
+            let (slot, pieces) = r?;
+            n += 1;
+            if n > scan {
+                return Ok(None);
+            }
+            let pieces: Vec<Option<Locator>> = dec(&pieces)?;
+            if crate::s3d::repair::rebuildable(&pieces, slot as u32, k) {
+                return Ok(Some(true));
+            }
+        }
+        Ok(Some(false))
     }
 
     pub fn missing_count(&self, slot: Option<u32>) -> Result<i64> {
@@ -777,61 +839,122 @@ impl MetaDb {
         )?)
     }
 
-    /// Chunks of cold tombstones whose piece for `slot` still sits in a hot volume: the cold mover's work.
-    pub fn cold_pending(&self, slot: u32, limit: usize) -> Result<Vec<(ChunkRef, Locator)>> {
+    /// Chunks of cold tombstones whose piece for `slot` still sits in a hot volume: the cold mover's
+    /// work, `rows` tombstones after `after` (their rowid, RC25) at a time, with the cursor for the
+    /// next call (`None` at the end). A chunk another object references too (`refs` > 1) moves
+    /// only when no live object holds it.
+    pub fn cold_pending(
+        &self,
+        slot: u32,
+        after: i64,
+        rows: usize,
+    ) -> Result<(Vec<(ChunkRef, Locator)>, Option<i64>)> {
         let mut st = self.conn.prepare(
-            "select chunks from objects where cold=1 and deleted_at is not null limit 2000",
+            "select rowid, chunks from objects where cold=1 and deleted_at is not null and rowid > ?1 order by rowid limit ?2",
         )?;
-        let blobs: Vec<Vec<u8>> = st
-            .query_map([], |r| r.get(0))?
+        let found: Vec<(i64, Vec<u8>)> = st
+            .query_map(params![after, rows as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
+        let next = if found.len() >= rows {
+            found.last().map(|(id, _)| *id)
+        } else {
+            None
+        };
         let mut out = Vec::new();
-        'outer: for b in blobs {
+        for (_, b) in found {
             for id in dec::<Vec<[u8; 16]>>(&b)? {
                 let Some(c) = self.chunk(&id)? else { continue };
-                // Only move pieces no live object still needs.
-                if c.pieces
-                    .get(slot as usize)
-                    .and_then(|p| p.as_ref())
-                    .map(|l| l.volume < COLD_BASE)
-                    .unwrap_or(false)
-                    && !self.chunk_has_live_ref(&id)?
-                {
-                    let loc = c.pieces[slot as usize].clone().expect("checked");
-                    out.push((c, loc));
-                    if out.len() >= limit {
-                        break 'outer;
-                    }
+                let Some(loc) = c.pieces.get(slot as usize).and_then(|p| p.clone()) else {
+                    continue;
+                };
+                if loc.volume >= COLD_BASE {
+                    continue;
                 }
+                if self.chunk_refs(&id)? > 1 && self.chunk_has_live_ref(&id)? {
+                    continue;
+                }
+                out.push((c, loc));
             }
         }
-        Ok(out)
+        Ok((out, next))
     }
 
-    /// Cold tombstones of a bucket deleted after `since`, with their chunks (the cold exporter, D58).
+    fn chunk_refs(&self, id: &[u8; 16]) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row(
+                "select refs from chunks where id=?1",
+                params![&id[..]],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    /// Cold tombstones of the given buckets deleted after `since`, in one delete-time order over all
+    /// of them, with their chunks (the cold exporter, D58, RC5).
     pub fn cold_tombstones(
         &self,
-        bucket: &str,
+        buckets: &[String],
         since: i64,
         limit: usize,
-    ) -> Result<Vec<(String, String, u64, Vec<ChunkRef>)>> {
-        let mut st = self.conn.prepare(
-            "select key, version, chunks from objects where bucket=?1 and cold=1 and deleted_at is not null and deleted_at > ?2 order by deleted_at limit ?3",
-        )?;
-        let rows: Vec<(String, i64, Vec<u8>)> = st
-            .query_map(params![bucket, since, limit as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+    ) -> Result<Vec<ColdTombstone>> {
+        self.cold_tombstones_after(buckets, since, None, limit)
+    }
+
+    /// As [`MetaDb::cold_tombstones`], continuing after one tombstone (`(deleted_at, bucket, key,
+    /// version)` order): `tie` names the last one read when it was deleted at `since`.
+    pub fn cold_tombstones_after(
+        &self,
+        buckets: &[String],
+        since: i64,
+        tie: Option<(&str, &str, u64)>,
+        limit: usize,
+    ) -> Result<Vec<ColdTombstone>> {
+        if buckets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let names =
+            serde_json::to_string(buckets).map_err(|e| MetaError::Encoding(e.to_string()))?;
+        const COLS: &str = "select bucket, key, version, chunks, deleted_at from objects where bucket in (select value from json_each(?1)) and cold=1 and deleted_at is not null";
+        let read =
+            |r: &rusqlite::Row<'_>| -> rusqlite::Result<(String, String, i64, Vec<u8>, i64)> {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            };
+        let rows: Vec<(String, String, i64, Vec<u8>, i64)> = match tie {
+            None => {
+                let sql = format!(
+                    "{COLS} and deleted_at > ?2 order by deleted_at, bucket, key, version limit ?3"
+                );
+                let mut st = self.conn.prepare(&sql)?;
+                let it = st.query_map(params![names, since, limit as i64], read)?;
+                it.collect::<std::result::Result<Vec<_>, _>>()?
+            }
+            Some((bucket, key, version)) => {
+                let sql = format!("{COLS} and (deleted_at, bucket, key, version) > (?2, ?3, ?4, ?5) order by deleted_at, bucket, key, version limit ?6");
+                let mut st = self.conn.prepare(&sql)?;
+                let it = st.query_map(
+                    params![names, since, bucket, key, version as i64, limit as i64],
+                    read,
+                )?;
+                it.collect::<std::result::Result<Vec<_>, _>>()?
+            }
+        };
         let mut out = Vec::new();
-        for (key, version, blob) in rows {
+        for (bucket, key, version, blob, deleted_at) in rows {
             let mut chunks = Vec::new();
             for id in dec::<Vec<[u8; 16]>>(&blob)? {
                 if let Some(c) = self.chunk(&id)? {
                     chunks.push(c);
                 }
             }
-            out.push((bucket.to_string(), key, version as u64, chunks));
+            out.push(ColdTombstone {
+                bucket,
+                key,
+                version: version as u64,
+                deleted_at,
+                chunks,
+            });
         }
         Ok(out)
     }
@@ -1273,6 +1396,200 @@ mod tests {
         let r = MetaDb::apply(&tx, index, &req).unwrap();
         tx.commit().unwrap();
         r
+    }
+
+    #[test]
+    fn the_cold_export_reads_the_tombstones_of_every_long_bucket_in_delete_order() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let mut index = 0;
+        let mut put_delete = |db: &mut MetaDb, bucket: &str, key: &str, seed: u8, at: i64| {
+            index += 1;
+            let put = RaftRequest::Put {
+                bucket: bucket.into(),
+                key: key.into(),
+                meta: meta("e", seed),
+                if_match: None,
+                if_none_match_any: false,
+                quota_bytes: 0,
+            };
+            apply(db, index, put);
+            index += 1;
+            let del = RaftRequest::Delete {
+                bucket: bucket.into(),
+                key: key.into(),
+                at,
+                if_match: None,
+            };
+            apply(db, index, del);
+        };
+        put_delete(&mut db, "long-a", "a1", 1, 100);
+        put_delete(&mut db, "short", "s1", 2, 150);
+        put_delete(&mut db, "long-b", "b1", 3, 200);
+        put_delete(&mut db, "long-a", "a2", 4, 300);
+        put_delete(&mut db, "long-b", "b2", 5, 900);
+        // the retention tick flags tombstones deleted before 500 cold (b2 is not cold yet)
+        let ret = RaftRequest::Retention {
+            at: 1000,
+            uploads_before: 0,
+            cold_before: 500,
+            purge: vec![],
+        };
+        apply(&mut db, 99, ret);
+        let long = vec!["long-a".to_string(), "long-b".to_string()];
+        let rows = db.cold_tombstones(&long, 0, 10).unwrap();
+        let keys: Vec<(&str, i64)> = rows
+            .iter()
+            .map(|t| (t.key.as_str(), t.deleted_at))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![("a1", 100), ("b1", 200), ("a2", 300)],
+            "one order over both buckets"
+        );
+        assert_eq!(rows[0].chunks.len(), 1);
+        let after = db.cold_tombstones(&long, 100, 10).unwrap();
+        let keys: Vec<&str> = after.iter().map(|t| t.key.as_str()).collect();
+        assert_eq!(keys, vec!["b1", "a2"], "after the cursor");
+        let first = db.cold_tombstones(&long, 0, 1).unwrap();
+        assert_eq!(first.len(), 1, "the limit");
+        assert!(db.cold_tombstones(&[], 0, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn repair_pages_through_the_missing_pieces_and_the_gate_waits_only_for_rebuildable_ones() {
+        let mut db = MetaDb::open_memory().unwrap();
+        // chunk(seed): slot 2 missing, two locators left: rebuildable in a 2+1 block
+        for seed in 1..=5u8 {
+            let put = RaftRequest::Put {
+                bucket: "b".into(),
+                key: format!("k{seed}"),
+                meta: meta("e", seed),
+                if_match: None,
+                if_none_match_any: false,
+                quota_bytes: 0,
+            };
+            apply(&mut db, seed as u64, put);
+        }
+        let (page, next) = db.missing_for_slot(2, None, 2).unwrap();
+        assert_eq!(page.iter().map(|id| id[0]).collect::<Vec<_>>(), vec![1, 2]);
+        let (rest, end) = db.missing_for_slot(2, next, 10).unwrap();
+        assert_eq!(
+            rest.iter().map(|id| id[0]).collect::<Vec<_>>(),
+            vec![3, 4, 5]
+        );
+        assert_eq!(end, None, "the end: the next pass starts over");
+        assert_eq!(db.missing_rebuildable(2, 100).unwrap(), Some(true));
+        // a block whose missing pieces all belong to chunks that kept one locator (lost)
+        let mut lost_db = MetaDb::open_memory().unwrap();
+        let mut lost = chunk(9);
+        lost.pieces = vec![lost.pieces[0].clone(), None, None];
+        let m = ObjectMeta {
+            chunks: vec![lost],
+            ..meta("e", 9)
+        };
+        let put = RaftRequest::Put {
+            bucket: "b".into(),
+            key: "lost".into(),
+            meta: m,
+            if_match: None,
+            if_none_match_any: false,
+            quota_bytes: 0,
+        };
+        apply(&mut lost_db, 1, put);
+        assert_eq!(lost_db.missing_count(None).unwrap(), 2);
+        let open = lost_db.missing_rebuildable(2, 100).unwrap();
+        assert_eq!(open, Some(false), "nothing the gate could wait for");
+        // more rows than the scan reads and none rebuildable among them: unknown, the gate waits
+        assert_eq!(lost_db.missing_rebuildable(2, 1).unwrap(), None);
+        assert_eq!(
+            MetaDb::open_memory()
+                .unwrap()
+                .missing_rebuildable(2, 1)
+                .unwrap(),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn the_cold_mover_pages_through_cold_tombstones_and_skips_chunks_a_live_object_shares() {
+        // RC25: the first 2000 cold tombstones were read again on every pass (nothing behind them
+        // moved once they were), and each chunk scanned every live object under the lock
+        let mut db = MetaDb::open_memory().unwrap();
+        let mut index = 0;
+        let mut apply_next = |db: &mut MetaDb, req: RaftRequest| {
+            index += 1;
+            apply(db, index, req)
+        };
+        let put = |key: &str, seed: u8| RaftRequest::Put {
+            bucket: "b".into(),
+            key: key.into(),
+            meta: meta("e", seed),
+            if_match: None,
+            if_none_match_any: false,
+            quota_bytes: 0,
+        };
+        let del = |key: &str| RaftRequest::Delete {
+            bucket: "b".into(),
+            key: key.into(),
+            at: 100,
+            if_match: None,
+        };
+        apply_next(&mut db, put("k1", 1));
+        apply_next(&mut db, del("k1"));
+        apply_next(&mut db, put("k2", 2));
+        apply_next(&mut db, del("k2"));
+        // k3 stays live; k4 is a copy of it (the same chunk), deleted
+        apply_next(&mut db, put("k3", 3));
+        apply_next(&mut db, put("k4", 3));
+        apply_next(&mut db, del("k4"));
+        let ret = RaftRequest::Retention {
+            at: 1000,
+            uploads_before: 0,
+            cold_before: 500,
+            purge: vec![],
+        };
+        apply_next(&mut db, ret);
+        let (all, end) = db.cold_pending(0, 0, 100).unwrap();
+        let ids: Vec<u8> = all.iter().map(|(c, _)| c.id[0]).collect();
+        assert_eq!(ids, vec![1, 2], "chunk 3 is k3's too");
+        assert_eq!(end, None);
+        let (first, next) = db.cold_pending(0, 0, 1).unwrap();
+        assert_eq!(first.len(), 1);
+        let (second, _) = db.cold_pending(0, next.unwrap_or(0), 1).unwrap();
+        assert_eq!(
+            second.iter().map(|(c, _)| c.id[0]).collect::<Vec<_>>(),
+            vec![2]
+        );
+    }
+
+    #[test]
+    fn the_slot_audit_walks_every_piece_of_a_slot_in_id_order() {
+        let mut db = MetaDb::open_memory().unwrap();
+        for seed in 1..=5u8 {
+            let put = RaftRequest::Put {
+                bucket: "b".into(),
+                key: format!("k{seed}"),
+                meta: meta("e", seed),
+                if_match: None,
+                if_none_match_any: false,
+                quota_bytes: 0,
+            };
+            apply(&mut db, seed as u64, put);
+        }
+        // chunk(seed): slot 0 on d0, slot 1 on d1, slot 2 missing
+        let (first, next) = db.pieces_of_slot(1, None, None, 2).unwrap();
+        let ids = |v: &[(ChunkRef, Locator)]| v.iter().map(|(c, _)| c.id[0]).collect::<Vec<_>>();
+        assert_eq!(ids(&first), vec![1, 2]);
+        let (rest, end) = db.pieces_of_slot(1, None, next, 10).unwrap();
+        assert_eq!(ids(&rest), vec![3, 4, 5]);
+        assert_eq!(end, None, "the end of the table");
+        assert!(rest.iter().all(|(_, l)| l.disk == "d1"));
+        let (none, _) = db.pieces_of_slot(2, None, None, 10).unwrap();
+        assert!(none.is_empty(), "slot 2 holds nothing");
+        let (on_d0, _) = db.pieces_of_slot(0, Some("d0"), None, 10).unwrap();
+        assert_eq!(on_d0.len(), 5, "the evacuator's filter by disk");
+        let (on_d1, _) = db.pieces_of_slot(0, Some("d1"), None, 10).unwrap();
+        assert!(on_d1.is_empty());
     }
 
     #[test]

@@ -1,26 +1,358 @@
 //! Repair (§5): this node rebuilds its missing or corrupt pieces from its peers, rate-capped (50 MB/s
-//! by default). Also the leader's retention tick (D48: flag -> cold -> purge, never early) and the cold
+//! by default). The slot audit (RC1) finds the pieces this node's slot should hold and does not (a
+//! replacement's fresh disks, a dead disk, an evacuation that could not read a piece) and marks them
+//! missing. Also the leader's retention tick (D48: flag -> cold -> purge, never early) and the cold
 //! mover that copies pieces of cold tombstones into cold volumes.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use azlin_proto::raft::{
-    RaftRequest, RaftResponse, CANCELLED_BUCKET_SECS, DELETE_FLAG_SECS, UPLOAD_EXPIRY_SECS,
+    Locator, RaftRequest, RaftResponse, CANCELLED_BUCKET_SECS, DELETE_FLAG_SECS, UPLOAD_EXPIRY_SECS,
 };
+use futures::StreamExt;
 
 use super::{datapath, Node, NodeError};
 use crate::util::now;
 
 #[derive(Default)]
 pub struct RepairState {
+    /// Bytes still to rebuild in this node's slot, lost chunks not counted (RC10).
     pub bytes_left: AtomicU64,
     pub rate: AtomicU64,
     pub running: AtomicBool,
+    /// Chunks of this slot that cannot be rebuilt (fewer than k pieces left, or every rebuild failed
+    /// with every peer up): each one an `azlin::piece_lost` error event.
+    pub lost: AtomicU64,
+    /// When the last slot audit pass ended (`node_status.last_scrub_at`).
     pub last_scrub_at: AtomicU64,
     pub repaired: AtomicU64,
     pub kick: tokio::sync::Notify,
+    pub audit: AuditState,
+    /// Where the cold mover goes on (the rowid of the last tombstone it read, RC25).
+    pub cold_cursor: std::sync::atomic::AtomicI64,
+    /// Restore requests applied here (RC26).
+    pub restores: AppliedRestores,
+}
+
+/// Pieces the audit checks per second at most (node_config `audit_rate_per_sec`): one 64-byte
+/// read each, so a fresh node's absent volumes cost no seek.
+pub const AUDIT_RATE: u64 = 2000;
+/// Days between passes on a node that is not new (node_config `audit_interval_secs`).
+pub const AUDIT_INTERVAL_SECS: u64 = 7 * 86_400;
+const AUDIT_BATCH: usize = 512;
+/// Missing marks proposed at once by one pass.
+const AUDIT_MARKS_IN_FLIGHT: usize = 32;
+/// When the last pass ended, on the first data disk: a restart does not start a pass at once.
+pub const AUDIT_FILE: &str = "audit.json";
+
+/// The slot audit's state (`/admin/status` `audit`).
+#[derive(Default)]
+pub struct AuditState {
+    /// This node started with an empty Raft log (a new block, a replacement, a wiped meta disk): it
+    /// is not ready until its first full pass marked what its slot misses (RC1).
+    pub newcomer: AtomicBool,
+    pub first_pass_done: AtomicBool,
+    pub running: AtomicBool,
+    /// A pass asked for (`/admin/audit`).
+    pub requested: AtomicBool,
+    pub passes: AtomicU64,
+    /// The pass in progress.
+    pub checked: AtomicU64,
+    pub absent: AtomicU64,
+    /// The last finished pass.
+    pub last_checked: AtomicU64,
+    pub last_absent: AtomicU64,
+    pub last_errors: AtomicU64,
+    pub last_pass_at: AtomicU64,
+    pub kick: tokio::sync::Notify,
+}
+
+impl AuditState {
+    /// A newcomer before its first full pass: it holds none of the slot's older pieces, and the
+    /// block does not know yet which ones it misses.
+    pub fn gating(&self) -> bool {
+        self.newcomer.load(Ordering::Relaxed) && !self.first_pass_done.load(Ordering::Relaxed)
+    }
+
+    pub fn pass_finished(&self, checked: u64, absent: u64, errors: u64, at: u64) {
+        self.last_checked.store(checked, Ordering::Relaxed);
+        self.last_absent.store(absent, Ordering::Relaxed);
+        self.last_errors.store(errors, Ordering::Relaxed);
+        self.last_pass_at.store(at, Ordering::Relaxed);
+        self.passes.fetch_add(1, Ordering::Relaxed);
+        self.first_pass_done.store(true, Ordering::Relaxed);
+        self.running.store(false, Ordering::Relaxed);
+    }
+
+    pub fn json(&self) -> serde_json::Value {
+        let r = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        serde_json::json!({
+            "newcomer": self.newcomer.load(Ordering::Relaxed),
+            "first_pass_done": self.first_pass_done.load(Ordering::Relaxed),
+            "running": self.running.load(Ordering::Relaxed),
+            "passes": r(&self.passes),
+            "checked": r(&self.checked),
+            "absent": r(&self.absent),
+            "last_checked": r(&self.last_checked),
+            "last_absent": r(&self.last_absent),
+            "last_errors": r(&self.last_errors),
+            "last_pass_at": r(&self.last_pass_at),
+        })
+    }
+}
+
+/// Whether marking `slot` missing leaves the chunk at least `k` other locators (RC1b). A mark
+/// forgets the locator; below k, a piece that only looked absent (a disk that did not mount) would
+/// make the chunk unreadable for good, so the locator stays. A slot that is missing already changes
+/// nothing.
+pub fn mark_keeps_k(pieces: &[Option<Locator>], slot: u32, k: usize) -> bool {
+    let Some(this) = pieces.get(slot as usize) else {
+        return false;
+    };
+    this.is_none() || rebuildable(pieces, slot, k)
+}
+
+/// Whether the piece of `slot` can be rebuilt: at least k other slots hold a locator. A chunk with
+/// fewer is lost (RC10): neither the repair nor the upgrade gate waits for it.
+pub fn rebuildable(pieces: &[Option<Locator>], slot: u32, k: usize) -> bool {
+    let others = pieces
+        .iter()
+        .enumerate()
+        .filter(|(s, p)| *s != slot as usize && p.is_some())
+        .count();
+    others >= k
+}
+
+fn config_u64(node: &Node, key: &str) -> Option<u64> {
+    node.control.get().config(key).and_then(|v| v.parse().ok())
+}
+
+/// This node knows a leader, is in its membership and applied about what the leader did: the state
+/// machine it audits against is the block's (a newcomer before its snapshot has an empty one).
+async fn caught_up_with_leader(node: &Node) -> bool {
+    let m = node.raft.metrics();
+    let Some(leader) = m.current_leader else {
+        return false;
+    };
+    if !m
+        .membership_config
+        .nodes()
+        .any(|(id, _)| *id == node.node_id)
+    {
+        return false;
+    }
+    if leader == node.node_id {
+        return true;
+    }
+    let mine = m.last_applied.map(|l| l.index).unwrap_or(0);
+    match node.cluster.ping(leader).await {
+        Ok(p) => p.applied <= mine.saturating_add(64),
+        Err(_) => false,
+    }
+}
+
+/// Seconds between slot audit passes (node_config `audit_interval_secs`, at least a minute).
+fn audit_interval(node: &Node) -> u64 {
+    config_u64(node, "audit_interval_secs")
+        .unwrap_or(if cfg!(feature = "dev") {
+            600
+        } else {
+            AUDIT_INTERVAL_SECS
+        })
+        .max(60)
+}
+
+fn audit_file(node: &Node) -> std::path::PathBuf {
+    node.floor_path.with_file_name(AUDIT_FILE)
+}
+
+fn load_last_pass(node: &Node) -> Option<u64> {
+    let bytes = std::fs::read(audit_file(node)).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    v.get("last_pass_at").and_then(|t| t.as_u64())
+}
+
+fn save_last_pass(node: &Node, at: u64) {
+    let body = serde_json::json!({ "last_pass_at": at }).to_string();
+    let path = audit_file(node);
+    let tmp = path.with_extension("json.tmp");
+    if let Err(e) = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &path)) {
+        log::warn!(target: "azlin::audit", "{}: {e}", path.display());
+    }
+}
+
+/// The slot audit (RC1): a pass at once on a newcomer, then every `audit_interval_secs`, or when
+/// `/admin/audit` asks. A pass reads every piece of this node's slot from the state machine in chunk
+/// id order and checks its needle header; an absent piece is marked missing (the leader keeps a
+/// chunk at k locators at least) and the repair loop rebuilds it.
+pub async fn audit_loop(node: Arc<Node>) {
+    let st = &node.repair.audit;
+    let last = match load_last_pass(&node) {
+        Some(t) => t,
+        // a node from before the audit: its first pass somewhere within one interval, so a
+        // rollout does not start every node's pass at once
+        None if !st.newcomer.load(Ordering::Relaxed) => {
+            let mut b = [0u8; 8];
+            azlin_proto::random_bytes(&mut b);
+            let spread = u64::from_le_bytes(b) % audit_interval(&node);
+            (now().max(0) as u64).saturating_sub(spread)
+        }
+        None => 0,
+    };
+    st.last_pass_at.store(last, Ordering::Relaxed);
+    node.repair.last_scrub_at.store(last, Ordering::Relaxed);
+    if super::remote::client(&node).is_some() {
+        // an overflow block keeps every chunk in the remote bucket: nothing local to audit
+        st.first_pass_done.store(true, Ordering::Relaxed);
+        return;
+    }
+    loop {
+        let t = now().max(0) as u64;
+        let due = st.gating()
+            || st.requested.swap(false, Ordering::Relaxed)
+            || t.saturating_sub(st.last_pass_at.load(Ordering::Relaxed)) >= audit_interval(&node);
+        if !due {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                _ = st.kick.notified() => {}
+            }
+            continue;
+        }
+        let (ready, _) = node.is_ready_to_work();
+        if !ready || node.control.get().my_slot.is_none() || !caught_up_with_leader(&node).await {
+            // asked for: keep the request until the node can do it
+            if !st.gating() {
+                st.requested.store(true, Ordering::Relaxed);
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        }
+        let started = Instant::now();
+        let slot = node.my_slot();
+        super::status::status_event(
+            "audit",
+            format!(
+                "slot audit pass started for slot {slot}{}",
+                if st.gating() {
+                    " (a newcomer: not ready until it ends)"
+                } else {
+                    ""
+                }
+            ),
+        );
+        let (checked, absent, errors) = audit_pass(&node, slot).await;
+        let at = now().max(0) as u64;
+        st.pass_finished(checked, absent, errors, at);
+        node.repair.last_scrub_at.store(at, Ordering::Relaxed);
+        save_last_pass(&node, at);
+        let msg = format!(
+            "slot audit pass for slot {slot} done in {} s: {checked} pieces checked, {absent} absent and marked for repair, {errors} unreadable",
+            started.elapsed().as_secs()
+        );
+        if errors > 0 {
+            log::warn!(target: "azlin::audit", "{msg}");
+        } else {
+            super::status::status_event("audit", msg);
+        }
+        if absent > 0 {
+            node.repair.kick.notify_one();
+        }
+    }
+}
+
+/// One pass over this node's slot: `(checked, absent, errors)`.
+async fn audit_pass(node: &Arc<Node>, slot: u32) -> (u64, u64, u64) {
+    let st = &node.repair.audit;
+    st.running.store(true, Ordering::Relaxed);
+    st.checked.store(0, Ordering::Relaxed);
+    st.absent.store(0, Ordering::Relaxed);
+    let rate = config_u64(node, "audit_rate_per_sec")
+        .unwrap_or(AUDIT_RATE)
+        .max(1);
+    let started = Instant::now();
+    let (mut checked, mut absent, mut errors) = (0u64, 0u64, 0u64);
+    let mut first_error: Option<String> = None;
+    let mut cursor: Option<[u8; 16]> = None;
+    loop {
+        let page = node
+            .sm
+            .lock()
+            .pieces_of_slot(slot, None, cursor, AUDIT_BATCH);
+        let (batch, next) = match page {
+            Ok(p) => p,
+            Err(e) => {
+                errors += 1;
+                log::error!(target: "azlin::audit", "slot audit: the state machine does not read: {e}");
+                break;
+            }
+        };
+        let mut gone = Vec::new();
+        for (chunk, loc) in batch {
+            if super::remote::is_remote(&chunk) {
+                continue;
+            }
+            checked += 1;
+            match node.store.has_piece(chunk.id, &loc).await {
+                Ok(true) => {}
+                Ok(false) => gone.push(chunk),
+                Err(e) => {
+                    errors += 1;
+                    if first_error.is_none() {
+                        first_error = Some(format!(
+                            "chunk {} on {} v{}@{}: {e}",
+                            azlin_proto::hex(&chunk.id),
+                            loc.disk,
+                            loc.volume,
+                            loc.offset
+                        ));
+                    }
+                }
+            }
+            let want = checked as f64 / rate as f64;
+            let elapsed = started.elapsed().as_secs_f64();
+            if want > elapsed {
+                tokio::time::sleep(Duration::from_secs_f64(want - elapsed)).await;
+            }
+        }
+        absent += gone.len() as u64;
+        let marked = futures::stream::iter(gone)
+            .map(|c| async move { node.mark_missing(&c, slot).await })
+            .buffer_unordered(AUDIT_MARKS_IN_FLIGHT)
+            .collect::<Vec<_>>()
+            .await;
+        for r in marked {
+            if let Err(e) = r {
+                errors += 1;
+                if first_error.is_none() {
+                    first_error = Some(format!("mark: {e}"));
+                }
+            }
+        }
+        st.checked.store(checked, Ordering::Relaxed);
+        st.absent.store(absent, Ordering::Relaxed);
+        match next {
+            Some(n) => cursor = Some(n),
+            None => break,
+        }
+    }
+    if let Some(e) = first_error {
+        log::warn!(target: "azlin::audit", "slot audit: {errors} piece(s) not checked or not marked, the first: {e}");
+    }
+    (checked, absent, errors)
 }
 
 impl RepairState {
@@ -43,6 +375,41 @@ impl RepairState {
         self.running.store(false, Ordering::Relaxed);
         self.bytes_left.store(0, Ordering::Relaxed);
     }
+
+    /// A pass over the slot's missing pieces ended with `left` rebuildable bytes still missing:
+    /// none left is a finished repair, whatever lost chunks remain (RC10).
+    pub fn pass_done(&self, left: u64) {
+        if left == 0 {
+            self.finished();
+        } else {
+            self.bytes_left.store(left, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Rebuild attempts of one chunk, with every peer up, before it counts as lost.
+const LOST_AFTER_FAILURES: u32 = 5;
+/// Chunks the repair loop remembers as lost or failing (memory).
+const REMEMBERED_CHUNKS: usize = 100_000;
+
+/// Every peer of the block answers its ping ready: a rebuild that fails then fails for good.
+async fn peers_all_ready(node: &Node) -> bool {
+    let peers: Vec<u64> = node
+        .control
+        .get()
+        .snap
+        .nodes
+        .iter()
+        .map(|n| n.id as u64)
+        .filter(|id| *id != node.node_id)
+        .collect();
+    for p in peers {
+        match node.cluster.ping(p).await {
+            Ok(ping) if ping.ready => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 pub async fn run(node: Arc<Node>) {
@@ -52,40 +419,78 @@ pub async fn run(node: Arc<Node>) {
         .repair_rate_bytes
         .unwrap_or(50 * 1024 * 1024)
         .max(1024);
+    // RC9: a cursor through the slot's missing rows (it wraps at the end of the table), so chunks
+    // that cannot be rebuilt now never hold the ones behind them
+    let mut cursor: Option<[u8; 16]> = None;
+    let mut failures: std::collections::HashMap<[u8; 16], u32> = Default::default();
+    let mut lost: std::collections::HashSet<[u8; 16]> = Default::default();
+    let mut lost_bytes = 0u64;
+    let mut reported = (Instant::now(), 0u64);
     loop {
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
             _ = node.repair.kick.notified() => {}
         }
-        let (ready, _) = node.is_ready();
+        let (ready, _) = node.is_ready_to_work();
         if !ready {
             continue;
         }
         let slot = node.my_slot();
-        let ids = match node.sm.lock().missing_for_slot(slot, 64) {
-            Ok(v) => v,
+        let k = node.layout().k;
+        let total = node.sm.lock().missing_bytes(slot).unwrap_or(0).max(0) as u64;
+        let left = total.saturating_sub(lost_bytes);
+        if left == 0 {
+            if node.repair.running.load(Ordering::Relaxed) {
+                log::warn!(target: "azlin::repair_finished", "repair finished for slot {slot}{}", lost_note(&lost));
+            }
+            node.repair.idle();
+            cursor = None;
+            continue;
+        }
+        let page = node.sm.lock().missing_for_slot(slot, cursor, 64);
+        let (ids, next) = match page {
+            Ok(p) => p,
             Err(e) => {
-                log::warn!("repair: {e}");
+                log::warn!(target: "azlin::repair", "repair: the missing pieces do not read: {e}");
                 continue;
             }
         };
-        if ids.is_empty() {
-            node.repair.idle();
-            continue;
-        }
-        let left = node.sm.lock().missing_bytes(slot).unwrap_or(0) as u64;
         if node.repair.busy(left) {
-            log::warn!(target: "azlin::repair_started", "repair started: {} chunks to rebuild for slot {slot}", ids.len());
+            log::warn!(target: "azlin::repair_started", "repair started: {} bytes to rebuild for slot {slot}", left);
+            reported = (Instant::now(), left);
         }
         let started = Instant::now();
         let mut done_bytes = 0u64;
         for id in ids {
+            if lost.contains(&id) {
+                continue;
+            }
             let chunk = match node.sm.lock().chunk(&id) {
                 Ok(Some(c)) => c,
-                _ => continue,
+                Ok(None) => continue,
+                Err(e) => {
+                    log::warn!(target: "azlin::repair", "repair: chunk {} does not read: {e}", azlin_proto::hex(&id));
+                    continue;
+                }
             };
+            if !rebuildable(&chunk.pieces, slot, k) {
+                let have = chunk.pieces.iter().filter(|p| p.is_some()).count();
+                crate::event!(
+                    log::Level::Error,
+                    "piece_lost",
+                    "chunk {} is lost: {have} piece(s) left, {k} needed to rebuild slot {slot}",
+                    azlin_proto::hex(&id)
+                );
+                if lost.len() < REMEMBERED_CHUNKS {
+                    lost.insert(id);
+                    lost_bytes += chunk.piece_len as u64;
+                }
+                node.repair.lost.store(lost.len() as u64, Ordering::Relaxed);
+                continue;
+            }
             match datapath::rebuild_piece(&node, &chunk, slot).await {
                 Ok(piece) => {
+                    failures.remove(&id);
                     let len = piece.len() as u64;
                     match node.store.put_piece(id, piece, false).await {
                         Ok(loc) => {
@@ -93,23 +498,42 @@ pub async fn run(node: Arc<Node>) {
                                 .propose(RaftRequest::PieceRelocated {
                                     chunk_id: id,
                                     slot,
-                                    locator: Some(loc),
+                                    locator: Some(loc.clone()),
                                 })
                                 .await
                             {
-                                log::warn!("repair: could not record piece: {e}");
+                                // RC27: the bytes written are garbage until a later pass
+                                node.store.add_garbage(&loc);
+                                log::warn!(target: "azlin::repair", "repair: could not record piece: {e}");
                             } else {
                                 node.repair.repaired.fetch_add(1, Ordering::Relaxed);
                                 done_bytes += len;
                             }
                         }
-                        Err(e) => log::warn!("repair: store: {e}"),
+                        Err(e) => log::warn!(target: "azlin::repair", "repair: store: {e}"),
                     }
                 }
-                Err(e) => log::debug!(
-                    "repair: chunk {} not rebuildable yet: {e}",
-                    azlin_proto::hex(&id)
-                ),
+                Err(e) => {
+                    let n = failures.entry(id).or_insert(0);
+                    *n += 1;
+                    let tries = *n;
+                    log::debug!(
+                        "repair: chunk {} not rebuildable yet ({tries}): {e}",
+                        azlin_proto::hex(&id)
+                    );
+                    if tries >= LOST_AFTER_FAILURES && peers_all_ready(&node).await {
+                        crate::event!(log::Level::Error, "piece_lost", "chunk {} is lost: {tries} rebuilds of slot {slot} failed with every peer up ({e})", azlin_proto::hex(&id));
+                        failures.remove(&id);
+                        if lost.len() < REMEMBERED_CHUNKS {
+                            lost.insert(id);
+                            lost_bytes += chunk.piece_len as u64;
+                        }
+                        node.repair.lost.store(lost.len() as u64, Ordering::Relaxed);
+                    }
+                    if failures.len() > REMEMBERED_CHUNKS {
+                        failures.clear();
+                    }
+                }
             }
             // rate cap
             let elapsed = started.elapsed().as_secs_f64().max(0.001);
@@ -122,10 +546,43 @@ pub async fn run(node: Arc<Node>) {
                 Ordering::Relaxed,
             );
         }
-        if node.sm.lock().missing_count(Some(slot)).unwrap_or(0) == 0 {
-            log::warn!(target: "azlin::repair_finished", "repair finished for slot {slot}");
-            node.repair.finished();
+        cursor = next;
+        let total = node.sm.lock().missing_bytes(slot).unwrap_or(0).max(0) as u64;
+        let left = total.saturating_sub(lost_bytes);
+        if cursor.is_none() {
+            // the end of the table: a pass is over
+            if left == 0 {
+                log::warn!(target: "azlin::repair_finished", "repair finished for slot {slot}{}", lost_note(&lost));
+            }
+            node.repair.pass_done(left);
+        } else {
+            node.repair.bytes_left.store(left, Ordering::Relaxed);
         }
+        // RC19: progress every 10 % of what was left at the last report, or every 10 minutes
+        let (at, then) = reported;
+        if left > 0
+            && (left.saturating_mul(10) < then.saturating_mul(9)
+                || at.elapsed() > Duration::from_secs(600))
+        {
+            super::status::status_event(
+                "repair",
+                format!(
+                    "repair of slot {slot}: {left} bytes left, {} B/s, {} pieces rebuilt so far, {} chunk(s) lost",
+                    node.repair.rate.load(Ordering::Relaxed),
+                    node.repair.repaired.load(Ordering::Relaxed),
+                    lost.len()
+                ),
+            );
+            reported = (Instant::now(), left);
+        }
+    }
+}
+
+fn lost_note(lost: &std::collections::HashSet<[u8; 16]>) -> String {
+    if lost.is_empty() {
+        String::new()
+    } else {
+        format!(" ({} chunk(s) lost: see the piece_lost events)", lost.len())
     }
 }
 
@@ -161,14 +618,73 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
             .map(|d| t - d > CANCELLED_BUCKET_SECS)
             .unwrap_or(false)
     }) {
-        let _ = node
+        if let Err(e) = node
             .propose(RaftRequest::BucketPurge {
                 bucket: b.name.clone(),
                 at: t,
             })
-            .await;
+            .await
+        {
+            log::warn!(target: "azlin::retention", "purging the cancelled bucket {}: {e} (the next tick tries again)", b.name);
+        }
     }
     Ok(r)
+}
+
+/// Restore requests this node applied (RC26): one whose status update did not reach Turso is not
+/// applied again, only its status is written again. Bounded; the oldest go first.
+#[derive(Default)]
+pub struct AppliedRestores {
+    ids: std::sync::Mutex<std::collections::VecDeque<String>>,
+}
+
+pub const APPLIED_RESTORES_MAX: usize = 1000;
+
+impl AppliedRestores {
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|x| x == id)
+    }
+
+    pub fn insert(&self, id: String) {
+        let mut ids = self.ids.lock().unwrap_or_else(|p| p.into_inner());
+        if ids.len() >= APPLIED_RESTORES_MAX {
+            ids.pop_front();
+        }
+        ids.push_back(id);
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// A restore request's status, written with three tries; a failure is logged (the request stays
+/// queued in Turso and is not applied again here: [`AppliedRestores`]).
+async fn set_restore_status(
+    client: &crate::util::http::ControlClient,
+    sql: &str,
+    args: Vec<azlin_proto::hrana::Value>,
+    id: &str,
+) {
+    let mut last = String::new();
+    for attempt in 0..3u64 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
+        }
+        match client.execute(sql, args.clone()).await {
+            Ok(_) => return,
+            Err(e) => last = e.to_string(),
+        }
+    }
+    log::warn!(target: "azlin::restore", "restore {id}: the status did not reach Turso: {last}");
 }
 
 /// Restore requests queued by the token server (D38, §18.7): the leader applies them through Raft.
@@ -189,7 +705,8 @@ pub async fn restore_requests(node: &Node) {
         .await
     {
         Ok(r) => r,
-        Err(_) => return, // the table only exists once a restore was requested
+        // the table only exists once a restore was requested: nothing to do, nothing to report
+        Err(_) => return,
     };
     for r in rows.iter() {
         let bucket = r.str("bucket");
@@ -198,6 +715,12 @@ pub async fn restore_requests(node: &Node) {
         }
         let id = r.str("id");
         let t = now();
+        if node.repair.restores.contains(&id) {
+            // applied here before; only its status did not reach Turso: write it again
+            let sql = "update restore_requests set status = 'done', done_at = coalesce(done_at, ?) where id = ? and status = 'queued'";
+            set_restore_status(client, sql, azlin_proto::args![t, id.clone()], &id).await;
+            continue;
+        }
         // AZLINSEC17 fix 5: only a request the token server signed (a Turso writer could otherwise
         // tombstone any prefix of any bucket of this block)
         let (prefix, as_of, at) = (r.str("prefix"), r.i64("as_of"), r.i64("requested_at"));
@@ -206,9 +729,7 @@ pub async fn restore_requests(node: &Node) {
         if let Err(why) = st.trust.check_row(&msg, sig.as_deref(), t, st.overlap) {
             let sql = "update restore_requests set status = 'refused', error = ? where id = ? and status = 'queued'";
             let error = format!("refused: {why}");
-            let _ = client
-                .execute(sql, azlin_proto::args![error, id.clone()])
-                .await;
+            set_restore_status(client, sql, azlin_proto::args![error, id.clone()], &id).await;
             log::warn!(target: "azlin::restore", "restore {id}: refused ({why})");
             continue;
         }
@@ -225,9 +746,12 @@ pub async fn restore_requests(node: &Node) {
             Ok(other) => ("failed", None, Some(format!("{other:?}"))),
             Err(e) => ("failed", None, Some(e.to_string())),
         };
-        let _ = client
-            .execute("update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?", azlin_proto::args![status, t, objects, error, id.clone()])
-            .await;
+        if status == "done" {
+            node.repair.restores.insert(id.clone());
+        }
+        let sql = "update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?";
+        let values = azlin_proto::args![status, t, objects, error, id.clone()];
+        set_restore_status(client, sql, values, &id).await;
         log::warn!(target: "azlin::restore", "restore {id}: {status} {}", objects.map(|o| format!("{o} objects")).unwrap_or_default());
     }
 }
@@ -266,13 +790,21 @@ pub async fn retention_loop(node: Arc<Node>) {
     }
 }
 
-/// Copies pieces of cold tombstones into cold volumes (D48: live volumes stay dense).
+/// Copies pieces of cold tombstones into cold volumes (D48: live volumes stay dense), 256
+/// tombstones a pass, continuing where the last pass ended (RC25; the cursor wraps at the end).
 pub async fn cold_move(node: &Node) {
     let slot = node.my_slot();
-    let pending = match node.sm.lock().cold_pending(slot, 256) {
-        Ok(p) => p,
+    let after = node.repair.cold_cursor.load(Ordering::Relaxed);
+    let page = node.sm.lock().cold_pending(slot, after, 256);
+    let pending = match page {
+        Ok((p, next)) => {
+            node.repair
+                .cold_cursor
+                .store(next.unwrap_or(0), Ordering::Relaxed);
+            p
+        }
         Err(e) => {
-            log::warn!("cold mover: {e}");
+            log::warn!(target: "azlin::cold_mover", "cold mover: {e}");
             return;
         }
     };
@@ -281,15 +813,21 @@ pub async fn cold_move(node: &Node) {
         match node.store.get_piece(&loc).await {
             Ok(data) => match node.store.put_piece(chunk.id, data, true).await {
                 Ok(new_loc) => moves.push((chunk.id, new_loc)),
-                Err(e) => log::warn!("cold mover: write: {e}"),
+                Err(e) => log::warn!(target: "azlin::cold_mover", "cold mover: write: {e}"),
             },
+            // an unreadable piece stays where it is; the slot audit and the repair look after it
             Err(e) => log::debug!("cold mover: read: {e}"),
         }
     }
     if !moves.is_empty() {
         let n = moves.len();
+        let moves_copy = moves.clone();
         if let Err(e) = node.propose(RaftRequest::ColdMoved { slot, moves }).await {
-            log::warn!("cold mover: record: {e}");
+            // RC27's twin: the copies are garbage until a later pass moves them again
+            for (_, loc) in &moves_copy {
+                node.store.add_garbage(loc);
+            }
+            log::warn!(target: "azlin::cold_mover", "cold mover: record: {e}");
         } else {
             log::info!("cold mover: moved {n} pieces to cold volumes");
         }
@@ -324,6 +862,94 @@ pub fn smart_snapshot(dir: &std::path::Path) -> Smart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn loc(disk: &str) -> Option<azlin_proto::raft::Locator> {
+        Some(azlin_proto::raft::Locator {
+            disk: disk.into(),
+            volume: 1,
+            offset: 0,
+            len: 64,
+            blake3: [1; 32],
+        })
+    }
+
+    #[test]
+    fn a_piece_is_marked_missing_only_while_the_chunk_keeps_k_other_pieces() {
+        // 2+1: three locators, one mark leaves two
+        let full = vec![loc("d0"), loc("d0"), loc("d0")];
+        assert!(mark_keeps_k(&full, 2, 2));
+        // one already missing: a second mark would leave one, below k, while the bytes may still
+        // be on a disk that did not mount: the locator stays
+        let one_gone = vec![loc("d0"), None, loc("d0")];
+        assert!(!mark_keeps_k(&one_gone, 2, 2));
+        assert!(
+            mark_keeps_k(&one_gone, 1, 2),
+            "the missing slot itself: nothing changes"
+        );
+        // 4+2: a third mark is refused
+        let two_gone = vec![loc("d"), loc("d"), None, None, loc("d"), loc("d")];
+        assert!(!mark_keeps_k(&two_gone, 0, 4));
+        let one_of_six_gone = vec![loc("d"), loc("d"), None, loc("d"), loc("d"), loc("d")];
+        assert!(mark_keeps_k(&one_of_six_gone, 0, 4));
+        assert!(!mark_keeps_k(&full, 7, 2), "a slot outside the chunk");
+    }
+
+    #[test]
+    fn a_newcomer_serves_only_after_its_first_slot_audit_and_an_old_node_at_once() {
+        let st = AuditState::default();
+        assert!(!st.gating(), "a node that had a Raft log serves at once");
+        st.newcomer.store(true, Ordering::Relaxed);
+        assert!(st.gating(), "a fresh node in a slot audits first");
+        st.pass_finished(10, 10, 0, 1_000);
+        assert!(!st.gating(), "after its first full pass");
+        assert_eq!(st.passes.load(Ordering::Relaxed), 1);
+        assert_eq!(st.last_absent.load(Ordering::Relaxed), 10);
+        assert_eq!(st.last_pass_at.load(Ordering::Relaxed), 1_000);
+    }
+
+    #[test]
+    fn a_chunk_without_k_other_pieces_is_lost_and_never_holds_the_repair_or_the_gate() {
+        // 2+1: slot 2 missing, two others: rebuildable
+        let one = vec![loc("d0"), loc("d0"), None];
+        assert!(rebuildable(&one, 2, 2));
+        // two missing: one piece left, lost for good
+        let two = vec![loc("d0"), None, None];
+        assert!(!rebuildable(&two, 2, 2) && !rebuildable(&two, 1, 2));
+        let st = RepairState::default();
+        assert!(st.busy(1000));
+        // a pass that ends with only lost chunks left is a finished repair (SRV17's gate: 0 left)
+        st.lost.store(3, Ordering::Relaxed);
+        st.pass_done(0);
+        assert!(!st.running.load(Ordering::Relaxed));
+        assert_eq!(st.bytes_left.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            st.lost.load(Ordering::Relaxed),
+            3,
+            "reported, not waited for"
+        );
+        assert!(st.busy(4096));
+        st.pass_done(4096);
+        assert!(
+            st.running.load(Ordering::Relaxed),
+            "rebuildable bytes left: still running"
+        );
+        assert_eq!(st.bytes_left.load(Ordering::Relaxed), 4096);
+    }
+
+    #[test]
+    fn a_restore_applied_once_is_not_applied_again_when_its_status_did_not_reach_turso() {
+        // RC26: the status update failed silently, the row stayed `queued`, and the leader
+        // applied the restore again every 3 s (a new version of every key each time)
+        let done = AppliedRestores::default();
+        assert!(!done.contains("r1"));
+        done.insert("r1".into());
+        assert!(done.contains("r1"));
+        for i in 0..APPLIED_RESTORES_MAX + 10 {
+            done.insert(format!("x{i}"));
+        }
+        assert!(done.len() <= APPLIED_RESTORES_MAX, "bounded");
+        assert!(!done.contains("r1"), "the oldest go first");
+    }
 
     #[test]
     fn a_finished_repair_leaves_nothing_for_the_upgrade_gate_to_wait_for() {

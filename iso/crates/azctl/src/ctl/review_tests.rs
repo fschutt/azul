@@ -99,6 +99,7 @@ fn node(id: i64, block_id: i64, slot: u32, name: &str) -> azlin_proto::control::
         ipv6: None,
         site: None,
         target: None,
+        datacenter: None,
     }
 }
 

@@ -112,18 +112,20 @@ fn push_ring(line: String) {
 /// network errors next to our own lines (§4.8); kernel warnings and errors also become `node_events`
 /// of kind `kernel`. `/dev/kmsg` records read `<prio>,<seq>,<usec>,<flags>;<message>`.
 pub fn tail_kmsg() {
-    #[cfg(not(target_os = "linux"))]
-    {
-        return;
-    }
     #[cfg(target_os = "linux")]
+    tail_kmsg_linux();
+}
+
+/// [`tail_kmsg`] on Linux: one record parser, init's (`init::parse::kmsg_record`, RINIT17 O7).
+#[cfg(target_os = "linux")]
+fn tail_kmsg_linux() {
     if std::os::unix::process::parent_id() != 1 {
         return;
     }
     let Ok(f) = std::fs::File::open("/dev/kmsg") else {
         return;
     };
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("kmsg".into())
         .spawn(move || {
             use std::io::BufRead;
@@ -138,20 +140,18 @@ pub fn tail_kmsg() {
                     Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => continue,
                     Err(_) => break,
                 }
-                let Some((head, msg)) = buf.trim_end().split_once(';') else {
+                let Some(rec) = crate::init::parse::kmsg_record(buf.trim_end()) else {
                     continue;
                 };
-                let mut parts = head.split(',');
-                let prio: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(6);
-                let usec: u64 = parts.nth(1).and_then(|p| p.parse().ok()).unwrap_or(0);
-                let level = match prio & 7 {
+                let msg = rec.message;
+                let level = match rec.level {
                     0..=3 => Level::Error,
                     4 => Level::Warn,
                     _ => Level::Info,
                 };
                 push_ring(format!(
                     "[{:>8.3}] {:<5} kernel: {msg}\n",
-                    usec as f64 / 1e6,
+                    rec.usec as f64 / 1e6,
                     level
                 ));
                 if level <= Level::Warn && !msg.starts_with("azlin-init:") {
@@ -169,8 +169,10 @@ pub fn tail_kmsg() {
                     }
                 }
             }
-        })
-        .ok();
+        });
+    if let Err(e) = spawned {
+        log::error!(target: "azlin::kmsg", "the kernel log reader did not start: {e}");
+    }
 }
 
 /// The ring's contents, oldest first.

@@ -58,6 +58,18 @@ pub fn dev_build() -> bool {
     cfg!(feature = "dev") || CONTROL_URL.is_none()
 }
 
+/// The control URL a node uses (s3d and init's log shipping, RINIT17 O6): the compiled-in one; in a
+/// dev build ([`dev_build`]) node.toml's `control_url` first.
+pub fn control_url(configured: Option<&str>) -> Option<String> {
+    if dev_build() {
+        configured
+            .map(String::from)
+            .or_else(|| CONTROL_URL.map(String::from))
+    } else {
+        CONTROL_URL.map(String::from)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
     #[error("unavailable: {0}")]
@@ -95,6 +107,9 @@ pub struct Node {
     pub cluster: Arc<ClusterClient>,
     pub pins: Arc<Pins>,
     pub draining: AtomicBool,
+    /// Between the upgrade gate and the handover (RC20): peers see this node not ready, so no two
+    /// nodes of a block prepare and drain at once.
+    pub preparing: AtomicBool,
     pub started_at: i64,
     pub req_seq: AtomicU64,
     pub stats: status::Stats,
@@ -102,6 +117,8 @@ pub struct Node {
     pub disks: disks::DiskOps,
     me: OnceLock<Weak<Node>>,
     repair_queued: Mutex<HashSet<([u8; 16], u32)>>,
+    /// Chunks with a "missing" mark in flight at this node as leader (RC1b: one at a time per chunk).
+    marking: Mutex<HashSet<[u8; 16]>>,
     delete_window: Mutex<(i64, std::collections::HashMap<String, u32>)>,
     pub s3_addr: SocketAddr,
     /// Outgoing HTTP (the ops-bucket archive through our own S3 port, webhooks), resolving
@@ -118,6 +135,10 @@ pub struct Node {
 }
 
 impl Node {
+    /// The node's own `Arc`. Holds: `start` builds the node in an `Arc` and sets `me` before any
+    /// task or request can reach it, and a request holds an `Arc` while it runs, so the upgrade
+    /// succeeds. (RCLUSTER17 for RS3D17: an `Option` here would need datapath's caller to change.)
+    #[allow(clippy::expect_used)]
     pub fn self_arc(&self) -> Arc<Node> {
         self.me
             .get()
@@ -213,7 +234,7 @@ impl Node {
             .config("delete_rate_per_10s")
             .and_then(|v| v.parse().ok())
             .unwrap_or(2000);
-        let mut w = self.delete_window.lock().expect("lock");
+        let mut w = self.delete_window.lock().unwrap_or_else(|p| p.into_inner());
         let t = now() / 10;
         if w.0 != t {
             *w = (t, Default::default());
@@ -240,6 +261,14 @@ impl Node {
 
     /// Stamps the time and the quota, then proposes locally (this node must be the leader).
     pub async fn propose_local(&self, mut req: RaftRequest) -> Result<RaftResponse, ProposeError> {
+        if !raft::entry_fits(&req) {
+            // a forwarded entry from a node before RC15
+            return Err(ProposeError::Throttled(format!(
+                "an entry of {} chunk refs, over {}",
+                raft::entry_chunks(&req),
+                raft::MAX_CHUNKS_PER_ENTRY
+            )));
+        }
         // the delete throttle counts at the leader, so the limit holds per bucket across the block;
         // a lockdown's delete pause holds here too, whatever the forwarding node's snapshot said
         if let RaftRequest::Delete { bucket, .. } = &req {
@@ -256,6 +285,15 @@ impl Node {
                 .await
                 .map_err(|e| ProposeError::Throttled(e.to_string()))?;
         }
+        // RC1b: a "missing" mark never leaves a chunk below k locators, one mark per chunk at a time
+        let _mark = match &req {
+            RaftRequest::PieceRelocated {
+                chunk_id,
+                slot,
+                locator: None,
+            } => Some(self.guard_mark(*chunk_id, *slot)?),
+            _ => None,
+        };
         req.stamp(now());
         let st = self.control.get();
         match &mut req {
@@ -279,8 +317,51 @@ impl Node {
         self.raft.propose(req).await
     }
 
+    /// At the leader, before a `PieceRelocated { locator: None }` (RC1b): no other mark of the chunk
+    /// in flight, and the chunk keeps at least k other locators. The guard ends the in-flight entry.
+    fn guard_mark(&self, chunk_id: [u8; 16], slot: u32) -> Result<MarkGuard<'_>, ProposeError> {
+        {
+            let mut set = self.marking.lock().unwrap_or_else(|p| p.into_inner());
+            if !set.insert(chunk_id) {
+                return Err(ProposeError::Throttled(
+                    "another missing mark of this chunk is in flight".into(),
+                ));
+            }
+        }
+        let guard = MarkGuard {
+            set: &self.marking,
+            id: chunk_id,
+        };
+        let chunk = self
+            .sm
+            .lock()
+            .chunk(&chunk_id)
+            .map_err(|e| ProposeError::Fatal(e.to_string()))?;
+        if let Some(c) = chunk {
+            let k = self.layout().k;
+            if !repair::mark_keeps_k(&c.pieces, slot, k) {
+                let left = c.pieces.iter().filter(|p| p.is_some()).count();
+                crate::event!(
+                    log::Level::Error,
+                    "piece_lost",
+                    "chunk {}: the piece in slot {slot} reads absent and the chunk has {left} locator(s) for k = {k}; the locator stays (a disk may come back)",
+                    azlin_proto::hex(&chunk_id)
+                );
+                return Err(ProposeError::Throttled(format!(
+                    "chunk {} would keep fewer than {k} pieces",
+                    azlin_proto::hex(&chunk_id)
+                )));
+            }
+        }
+        Ok(guard)
+    }
+
     /// Proposes here when leader, else forwards to the leader; retries once over an election.
     pub async fn propose(&self, req: RaftRequest) -> Result<RaftResponse, NodeError> {
+        // RC15: an entry Raft could not replicate in time is refused before it is sent
+        if !raft::entry_fits(&req) {
+            return Err(NodeError::TooLarge);
+        }
         let mut last = String::new();
         for attempt in 0..4 {
             if attempt > 0 {
@@ -466,17 +547,22 @@ impl Node {
             return;
         }
         if let Some(n) = self.node_for_slot(slot) {
-            let _ = self
+            // garbage is only bytes counted for a later compaction: a lost note costs space, not
+            // data; logged at debug
+            if let Err(e) = self
                 .cluster
                 .post::<_, ()>(n, "/rpc/piece/garbage", loc, Duration::from_secs(5))
-                .await;
+                .await
+            {
+                log::debug!("garbage note to node {n}: {e}");
+            }
         }
     }
 
     /// A piece was found missing or corrupt while reading: record it for repair (§5), once.
     pub async fn queue_repair(&self, chunk: &ChunkRef, slot: u32) {
         {
-            let mut q = self.repair_queued.lock().expect("lock");
+            let mut q = self.repair_queued.lock().unwrap_or_else(|p| p.into_inner());
             if q.len() > 100_000 {
                 q.clear();
             }
@@ -485,16 +571,48 @@ impl Node {
             }
         }
         log::warn!(target: "azlin::piece_lost", "piece of chunk {} in slot {slot} missing or corrupt; queued for repair", azlin_proto::hex(&chunk.id));
-        let _ = self
-            .propose(RaftRequest::PieceRelocated {
-                chunk_id: chunk.id,
-                slot,
-                locator: None,
-            })
-            .await;
+        if let Err(e) = self.mark_missing(chunk, slot).await {
+            log::warn!(target: "azlin::piece_lost", "chunk {}: the missing mark for slot {slot} was not recorded: {e}", azlin_proto::hex(&chunk.id));
+        }
     }
 
+    /// Marks the piece of `slot` missing through Raft (the repair loop rebuilds it). The leader
+    /// refuses a mark that would leave the chunk fewer than k locators (RC1b).
+    pub async fn mark_missing(&self, chunk: &ChunkRef, slot: u32) -> Result<(), NodeError> {
+        self.propose(RaftRequest::PieceRelocated {
+            chunk_id: chunk.id,
+            slot,
+            locator: None,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// Whether this node serves clients (`/health`, `ping.ready`): ready to work, and a newcomer
+    /// only once its first slot audit marked what its slot misses (RC1).
     pub fn is_ready(&self) -> (bool, String) {
+        let (ok, why) = self.is_ready_to_work();
+        if !ok {
+            return (false, why);
+        }
+        if self.repair.audit.gating() {
+            return (
+                false,
+                "refilling the slot: the first slot audit is running".into(),
+            );
+        }
+        (true, why)
+    }
+
+    /// What the background work needs (repair, the slot audit): the control plane, a leader, the
+    /// log caught up, not draining.
+    pub fn is_ready_to_work(&self) -> (bool, String) {
+        if self.control.removed() {
+            return (
+                false,
+                "not in the block any more: this node's nodes row is gone".into(),
+            );
+        }
         if !self.control.is_loaded() {
             return (false, "control plane not loaded".into());
         }
@@ -538,6 +656,21 @@ impl RpcHandler for Node {
 }
 
 type RpcResult = Result<Bytes, (StatusCode, String)>;
+
+/// Ends a chunk's in-flight missing mark at the leader (RC1b), however the proposal ends.
+struct MarkGuard<'a> {
+    set: &'a Mutex<HashSet<[u8; 16]>>,
+    id: [u8; 16],
+}
+
+impl Drop for MarkGuard<'_> {
+    fn drop(&mut self) {
+        self.set
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.id);
+    }
+}
 
 fn bad(e: impl std::fmt::Display) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, e.to_string())
@@ -651,13 +784,14 @@ impl Node {
             ("GET", "/rpc/ping") => {
                 let m = self.raft.metrics();
                 let (ready, _) = self.is_ready();
+                let preparing = self.preparing.load(Ordering::Relaxed);
                 let p = rpc::Ping {
                     node_id: self.node_id,
                     release: self.release.clone(),
                     leader: m.current_leader,
                     term: m.current_term,
                     applied: m.last_applied.map(|l| l.index).unwrap_or(0),
-                    ready,
+                    ready: upgrade::ping_ready(ready, preparing),
                     draining: self.draining.load(Ordering::Relaxed),
                 };
                 Ok(Bytes::from(rpc::encode(&p)))
@@ -775,11 +909,21 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
 async fn wait_for_shutdown() {
     #[cfg(unix)]
     {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("signal");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            Err(e) => {
+                // without SIGTERM handling init's stop still ends the process (SIGKILL after it)
+                log::error!(target: "azlin::shutdown", "SIGTERM handler: {e}; waiting for ctrl-c only");
+                if let Err(e) = tokio::signal::ctrl_c().await {
+                    log::error!(target: "azlin::shutdown", "ctrl-c handler: {e}");
+                    std::future::pending::<()>().await;
+                }
+            }
         }
     }
     #[cfg(not(unix))]
@@ -819,13 +963,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // control plane: the compiled-in URL (a release build always has one); node.toml's `control_url`
     // counts in dev builds and in test builds without a compiled-in URL (the VM suites, X12)
-    let control_url = if cfg!(feature = "dev") || CONTROL_URL.is_none() {
-        cfg.control_url
-            .clone()
-            .or_else(|| CONTROL_URL.map(String::from))
-    } else {
-        CONTROL_URL.map(String::from)
-    };
+    let control_url = control_url(cfg.control_url.as_deref());
     // the node's resolver (PLAN §4.8 "DNS"): node.toml `dns`, then Quad9 and Cloudflare over
     // DoT/DoH and UDP; the last good answers on the first disk, served for 7 days in an outage
     let dns = crate::util::dns::NodeResolver::for_node(
@@ -904,7 +1042,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         .map_err(|e| anyhow::anyhow!("tls server: {e}"))?;
     let client_tls = cluster::tls::client_config(cert, key, pins.clone())
         .map_err(|e| anyhow::anyhow!("tls client: {e}"))?;
-    let cluster_client = Arc::new(ClusterClient::new(control.clone(), Some(client_tls)));
+    let cluster_client = Arc::new(
+        ClusterClient::new(control.clone(), Some(client_tls))
+            .map_err(|e| anyhow::anyhow!("cluster client: {e}"))?,
+    );
     let cluster_listener =
         cluster::bind(format!("{bind_ip}:{}", cfg.ports.cluster).parse()?).await?;
     let s3_listener = tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.s3)).await?;
@@ -917,8 +1058,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         _ => None,
     };
 
-    // raft
+    // raft; a node without a Raft log yet is a newcomer in its slot (RC1: it audits before serving)
     let meta_dir = dirs[0].join("meta");
+    let fresh_log = !meta_dir.join("raft.db").exists();
     let log = meta::LogStore::open(&meta_dir.join("raft.db"))?;
     let sm = meta::StateMachine::open(&meta_dir.join("meta.db"), &meta_dir.join("snapshots"))?;
     let raft = RaftNode::start(
@@ -950,6 +1092,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         cluster: cluster_client,
         pins: pins.clone(),
         draining: AtomicBool::new(false),
+        preparing: AtomicBool::new(false),
         started_at: now(),
         req_seq: AtomicU64::new(1),
         stats: status::Stats::default(),
@@ -957,9 +1100,14 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         disks: disks::DiskOps::default(),
         me: OnceLock::new(),
         repair_queued: Mutex::new(HashSet::new()),
+        marking: Mutex::new(HashSet::new()),
         delete_window: Mutex::new((0, Default::default())),
         s3_addr,
-        http: crate::util::http::build_client_with(std::time::Duration::from_secs(60), Some(&dns)),
+        http: crate::util::http::try_build_client_with(
+            std::time::Duration::from_secs(60),
+            Some(&dns),
+        )
+        .map_err(|e| anyhow::anyhow!("HTTP client: {e}"))?,
         dns,
         tls: tls::BlockCert::new(),
         floor: Mutex::new(floor),
@@ -967,6 +1115,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
+    node.repair
+        .audit
+        .newcomer
+        .store(fresh_log, Ordering::Relaxed);
 
     // serve
     let handler: Arc<dyn RpcHandler> = node.clone();
@@ -985,10 +1137,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(s3_serve_iroh(node.clone()));
     tokio::spawn(status::serve(node.clone(), admin_listener));
 
-    // membership: every node of the block is a voter (§4.4)
-    if let Err(e) = raft.initialize(members_of(&control)).await {
-        log::warn!("raft initialize: {e}");
-    }
+    // membership: every node of the block is a voter (§4.4); a node with an empty log forms a new
+    // block only with a pristine majority, else the running block's leader adds it (RC3)
+    tokio::spawn(bootstrap_loop(node.clone()));
 
     // background work
     tokio::spawn(membership_loop(node.clone()));
@@ -996,6 +1147,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // own DNS zones, forget requests, the firewall's peers, init's network status
     tokio::spawn(netops::netops_loop(node.clone()));
     tokio::spawn(repair::run(node.clone()));
+    tokio::spawn(repair::audit_loop(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));
     tokio::spawn(repair::retention_loop(node.clone()));
     tokio::spawn(compaction::compaction_loop(node.clone()));
@@ -1076,30 +1228,119 @@ fn persist_target(node_toml: &std::path::Path) -> admin::Persist {
     }
 }
 
-fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
-    control
-        .get()
-        .snap
-        .nodes
+/// The block's voters: one node per slot 0..n-1 of the layout, or `None` while a slot has no node
+/// (a `node replace` between its two steps, RC12). A row in a slot the layout does not have is no
+/// voter (RC11).
+fn voters_of(nodes: &[azlin_proto::control::Node], n: u32) -> Option<BTreeMap<u64, BasicNode>> {
+    let voters: BTreeMap<u64, BasicNode> = nodes
         .iter()
-        .map(|n| {
+        .filter(|row| row.slot < n)
+        .map(|row| {
             (
-                n.id as u64,
+                row.id as u64,
                 BasicNode {
-                    addr: n.cluster_addr.clone(),
+                    addr: row.cluster_addr.clone(),
                 },
             )
         })
-        .collect()
+        .collect();
+    let slots: HashSet<u32> = nodes
+        .iter()
+        .filter(|r| r.slot < n)
+        .map(|r| r.slot)
+        .collect();
+    (n > 0 && slots.len() == n as usize && voters.len() == n as usize).then_some(voters)
+}
+
+/// The voters the control snapshot names (empty while the layout is not full).
+fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
+    let st = control.get();
+    let (k, m) = st.layout();
+    voters_of(&st.snap.nodes, k.saturating_add(m)).unwrap_or_default()
+}
+
+/// RC3: a node whose Raft log is empty (a new block, a replacement, a wiped meta disk) asks its peers
+/// before it initializes: only when every peer that answers is pristine and a majority answered
+/// does it form the block; when one runs it already, the leader adds this node and its log fills.
+async fn bootstrap_loop(node: Arc<Node>) {
+    let mut said: Option<raft::Bootstrap> = None;
+    loop {
+        match node.raft.is_initialized().await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => {
+                crate::event!(log::Level::Error, "bootstrap", "raft state unreadable: {e}");
+                return;
+            }
+        }
+        let members = members_of(&node.control);
+        let me_in = members.contains_key(&node.node_id);
+        let peers: Vec<u64> = members
+            .keys()
+            .copied()
+            .filter(|id| *id != node.node_id)
+            .collect();
+        let pings = futures::future::join_all(peers.iter().map(|p| node.cluster.ping(*p))).await;
+        let answers: Vec<Option<raft::PeerRaft>> = pings
+            .into_iter()
+            .map(|r| {
+                r.ok().map(|p| raft::PeerRaft {
+                    term: p.term,
+                    applied: p.applied,
+                    has_leader: p.leader.is_some(),
+                })
+            })
+            .collect();
+        // rows that do not fill the layout yet (a block being registered): nothing to decide
+        let decision = if members.is_empty() {
+            raft::Bootstrap::Wait
+        } else {
+            raft::bootstrap_decision(members.len(), me_in, &answers)
+        };
+        match decision {
+            raft::Bootstrap::Initialize => match node.raft.initialize(members.clone()).await {
+                Ok(()) => {
+                    let ids: Vec<u64> = members.keys().copied().collect();
+                    crate::event!(
+                        log::Level::Warn,
+                        "bootstrap",
+                        "formed the block's Raft group with {ids:?} ({} of {} answered, all without a log)",
+                        1 + answers.iter().flatten().count(),
+                        members.len()
+                    );
+                    return;
+                }
+                Err(e) => crate::event!(log::Level::Error, "bootstrap", "raft initialize: {e}"),
+            },
+            raft::Bootstrap::Join if said != Some(decision) => crate::event!(
+                log::Level::Warn,
+                "bootstrap",
+                "node {} has no Raft log and the block runs: waiting for its leader to add this node",
+                node.node_id
+            ),
+            raft::Bootstrap::Wait if said != Some(decision) => crate::event!(
+                log::Level::Warn,
+                "bootstrap",
+                "node {} has no Raft log: waiting for a majority of the block's {} nodes to answer",
+                node.node_id,
+                members.len()
+            ),
+            _ => {}
+        }
+        said = Some(decision);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 
 /// The leader keeps the Raft membership equal to the block's `nodes` rows (§7.4: `node replace` puts
 /// the new node into the slot; the nodes re-read `nodes` on their next poll and reconfigure).
 async fn membership_loop(node: Arc<Node>) {
     let every = Duration::from_secs(if cfg!(feature = "dev") { 5 } else { 60 });
+    let mut waiting: Option<String> = None;
     loop {
         tokio::time::sleep(every).await;
         if !node.raft.is_leader().await {
+            waiting = None;
             continue;
         }
         let want = members_of(&node.control);
@@ -1110,14 +1351,44 @@ async fn membership_loop(node: Arc<Node>) {
             .nodes()
             .map(|(id, n)| (*id, n.clone()))
             .collect();
-        if want.is_empty() || want == have {
+        if want.is_empty() {
+            // RC12: a slot without a node; the voters stay as they are until the layout is full
+            let st = node.control.get();
+            let (k, m) = st.layout();
+            let rows: Vec<String> = st
+                .snap
+                .nodes
+                .iter()
+                .map(|n| format!("{} in slot {}", n.name, n.slot))
+                .collect();
+            let why = format!(
+                "the node rows ({}) do not fill the {k}+{m} layout: the Raft voters stay {:?}",
+                rows.join(", "),
+                have.keys().collect::<Vec<_>>()
+            );
+            if waiting.as_deref() != Some(why.as_str()) {
+                status::status_event("membership", why.clone());
+                waiting = Some(why);
+            }
             continue;
         }
+        waiting = None;
+        if want == have {
+            continue;
+        }
+        let (from, to) = (
+            have.keys().copied().collect::<Vec<_>>(),
+            want.keys().copied().collect::<Vec<_>>(),
+        );
+        status::status_event(
+            "membership",
+            format!("changing the Raft voters {from:?} -> {to:?}"),
+        );
         match node.raft.change_membership(want.clone()).await {
-            Ok(()) => {
-                log::info!(target: "azlin::raft", "membership now {:?}", want.keys().collect::<Vec<_>>())
+            Ok(()) => status::status_event("membership", format!("the Raft voters are {to:?}")),
+            Err(e) => {
+                log::warn!(target: "azlin::membership", "changing the Raft voters {from:?} -> {to:?}: {e}")
             }
-            Err(e) => log::warn!(target: "azlin::raft", "membership change: {e}"),
         }
     }
 }
@@ -1505,6 +1776,44 @@ async fn tls_loop(node: Arc<Node>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(id: i64, slot: u32) -> azlin_proto::control::Node {
+        azlin_proto::control::Node {
+            id,
+            block_id: 1,
+            slot,
+            name: format!("n{id}"),
+            sign_pubkey: String::new(),
+            box_pubkey: String::new(),
+            cluster_addr: format!("10.0.0.{id}:7000"),
+            public_url: String::new(),
+            desired_release: None,
+            created_at: 0,
+            ipv4: None,
+            ipv6: None,
+            site: None,
+            target: None,
+            datacenter: None,
+        }
+    }
+
+    #[test]
+    fn the_raft_group_is_one_node_per_slot_of_the_layout_and_nothing_else() {
+        let full = vec![row(1, 0), row(2, 1), row(3, 2)];
+        let ids =
+            |m: Option<BTreeMap<u64, BasicNode>>| m.map(|m| m.keys().copied().collect::<Vec<_>>());
+        assert_eq!(ids(voters_of(&full, 3)), Some(vec![1, 2, 3]));
+        // `node replace` deleted the old row and has not added the new one: the block keeps its
+        // three voters instead of running on two (RC12)
+        assert_eq!(ids(voters_of(&full[..2], 3)), None);
+        // a 4th row in a slot the layout does not have is no voter (RC11)
+        let four = vec![row(1, 0), row(2, 1), row(3, 2), row(4, 3)];
+        assert_eq!(ids(voters_of(&four, 3)), Some(vec![1, 2, 3]));
+        // the replacement in the old slot: a full layout again
+        let replaced = vec![row(1, 0), row(2, 1), row(5, 2)];
+        assert_eq!(ids(voters_of(&replaced, 3)), Some(vec![1, 2, 5]));
+        assert_eq!(ids(voters_of(&[], 3)), None);
+    }
 
     #[test]
     fn a_banned_drive_takes_no_write_and_no_presigned_link_at_once_and_reads_until_its_grace_ends()

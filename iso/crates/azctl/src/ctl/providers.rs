@@ -1576,6 +1576,7 @@ mod tests {
             ipv6: ipv6.map(String::from),
             site: None,
             target: None,
+            datacenter: None,
         }
     }
 

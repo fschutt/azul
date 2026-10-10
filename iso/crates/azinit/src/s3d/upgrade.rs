@@ -10,6 +10,18 @@
 //!   is what makes the rolling-upgrade scenario testable without a kernel.
 //!
 //! A failed verification is an error event; the node backs off and the release stays where it was.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -79,8 +91,9 @@ pub(crate) fn under_init() -> bool {
     }
 }
 
-/// Every peer answers its ping ready and not draining, the block has no missing piece, and this node's
-/// own repair is done.
+/// Every peer answers its ping ready and not draining (a newcomer is not ready until its first slot
+/// audit ended, RC1), the block has no missing piece that could be rebuilt (a lost chunk holds no
+/// rollout, RC10), and this node's own repair is done.
 async fn gate(node: &Node) -> Result<(), String> {
     let st = node.control.get();
     if node.raft.leader().await.is_none() {
@@ -99,9 +112,18 @@ async fn gate(node: &Node) -> Result<(), String> {
             Err(e) => return Err(format!("{} does not answer: {e}", n.name)),
         }
     }
-    let missing = node.sm.lock().missing_count(None).unwrap_or(-1);
-    if missing != 0 {
-        return Err(format!("{missing} missing piece(s) in the block"));
+    let k = node.layout().k;
+    let rebuildable = node.sm.lock().missing_rebuildable(k, 10_000);
+    match rebuildable {
+        Ok(Some(false)) => {}
+        Ok(Some(true)) => {
+            let n = node.sm.lock().missing_count(None).unwrap_or(-1);
+            return Err(format!(
+                "{n} missing piece(s) in the block, rebuildable ones among them"
+            ));
+        }
+        Ok(None) => return Err("more than 10000 missing pieces in the block".into()),
+        Err(e) => return Err(format!("the missing pieces do not read: {e}")),
     }
     if node
         .repair
@@ -112,6 +134,20 @@ async fn gate(node: &Node) -> Result<(), String> {
         return Err("own repair still running".into());
     }
     Ok(())
+}
+
+/// `SHA256SUMS` and the kernel are read up to these sizes (RC21: the URLs come from Turso).
+pub const SUMS_MAX: usize = 1024 * 1024;
+pub const KERNEL_MAX: usize = MAX_RELEASE_FILE_BYTES;
+
+/// What a node tells its peers in `ping.ready` (RC20): ready, and not preparing an upgrade.
+pub fn ping_ready(ready: bool, preparing: bool) -> bool {
+    ready && !preparing
+}
+
+/// 0-5 s, from random bytes: two nodes that prepared at once do not re-check in step.
+pub fn jitter(random: [u8; 8]) -> Duration {
+    Duration::from_millis(u64::from_le_bytes(random) % 5001)
 }
 
 /// One place a release file is fetched from: a URL, and the address its host is pinned to (the
@@ -160,7 +196,7 @@ pub fn release_sources(
 const MAX_RELEASE_FILE_BYTES: usize = 512 * 1024 * 1024;
 
 /// A release file from the first of [`release_sources`] that serves it.
-async fn fetch(node: &Node, url: &str) -> Result<Vec<u8>, String> {
+async fn fetch(node: &Node, url: &str, cap: usize) -> Result<Vec<u8>, String> {
     let (block_host, ips, mirror) = {
         let st = node.control.get();
         let ips: Vec<IpAddr> = st
@@ -186,7 +222,7 @@ async fn fetch(node: &Node, url: &str) -> Result<Vec<u8>, String> {
                 std::slice::from_ref(pin),
             ),
         };
-        match get_capped(&http, &src.url).await {
+        match get_capped(&http, &src.url, cap).await {
             Ok(bytes) => {
                 if !errors.is_empty() {
                     let from = match &src.pin {
@@ -203,9 +239,9 @@ async fn fetch(node: &Node, url: &str) -> Result<Vec<u8>, String> {
     Err(errors.join("; "))
 }
 
-/// GET `url`, at most [`MAX_RELEASE_FILE_BYTES`].
-async fn get_capped(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
-    let mut r = http
+/// GET `url`, at most `cap` bytes ([`SUMS_MAX`], [`KERNEL_MAX`]).
+async fn get_capped(http: &reqwest::Client, url: &str, cap: usize) -> Result<Vec<u8>, String> {
+    let r = http
         .get(url)
         .send()
         .await
@@ -213,20 +249,10 @@ async fn get_capped(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String
     if !r.status().is_success() {
         return Err(format!("{url}: {}", r.status()));
     }
-    let too_big = || format!("{url}: larger than {MAX_RELEASE_FILE_BYTES} bytes");
-    if r.content_length()
-        .is_some_and(|n| n > MAX_RELEASE_FILE_BYTES as u64)
-    {
-        return Err(too_big());
-    }
-    let mut out = Vec::new();
-    while let Some(chunk) = r.chunk().await.map_err(|e| format!("{url}: {e}"))? {
-        if out.len().saturating_add(chunk.len()) > MAX_RELEASE_FILE_BYTES {
-            return Err(too_big());
-        }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
+    crate::util::http::read_capped(r, cap)
+        .await
+        .map(|b| b.to_vec())
+        .map_err(|e| format!("{url}: {e}"))
 }
 
 /// Fetches and verifies the release; downloads this target's kernel when running from the image.
@@ -244,7 +270,7 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
         .rsplit_once('/')
         .map(|(b, _)| b.to_string())
         .ok_or_else(|| format!("bad release url {}", first.url))?;
-    let sums = fetch(node, &format!("{base}/SHA256SUMS")).await?;
+    let sums = fetch(node, &format!("{base}/SHA256SUMS"), SUMS_MAX).await?;
     // the signature names the version (F17): old bytes cannot pass as `version`
     release::verify_release(&trusted_pubkeys(node), version, &sums, &first.sig)
         .map_err(|e| format!("SHA256SUMS signature for {version}: {e}"))?;
@@ -271,7 +297,7 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     if listed.sha256 != row.sha256 {
         return Err(format!("{file}: the release row and SHA256SUMS disagree"));
     }
-    let bytes = fetch(node, &row.url).await?;
+    let bytes = fetch(node, &row.url, KERNEL_MAX).await?;
     let got = azlin_proto::hex(&sha2::Sha256::digest(&bytes));
     if got != row.sha256 {
         return Err(format!("{file}: SHA-256 {got} != {}", row.sha256));
@@ -318,11 +344,9 @@ async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
     if under_init() {
         let ready = PathBuf::from(NEXT_DIR).join("ready");
         std::fs::write(&ready, &plan.version).map_err(|e| format!("{}: {e}", ready.display()))?;
-        crate::event!(
-            log::Level::Info,
+        super::status::status_event(
             "upgrade",
-            "handing over to init for {}",
-            plan.version
+            format!("handing over to init for {}", plan.version),
         );
         // init stages slot B and kexecs; if it cannot, it leaves `failed` and the loop retries later
         let failed = PathBuf::from(NEXT_DIR).join("failed");
@@ -340,11 +364,9 @@ async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
     {
         use std::os::unix::process::CommandExt;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        crate::event!(
-            log::Level::Info,
+        super::status::status_event(
             "upgrade",
-            "re-executing as release {} (process mode)",
-            plan.version
+            format!("re-executing as release {} (process mode)", plan.version),
         );
         let err = std::process::Command::new(exe)
             .args(std::env::args().skip(1))
@@ -371,6 +393,10 @@ pub async fn run(node: Arc<Node>) {
     tokio::time::sleep(poll).await;
     loop {
         tokio::time::sleep(poll).await;
+        if node.control.removed() {
+            // out of the block (RC13): nothing to upgrade into
+            continue;
+        }
         let want = {
             let st = node.control.get();
             if st.config("rollout_halt") == Some("1") {
@@ -405,19 +431,51 @@ pub async fn run(node: Arc<Node>) {
                 .as_ref()
                 .is_some_and(|(w, at)| w == &why && now() - at < 300);
             if !repeat {
-                log::warn!(target: "azlin::upgrade", "upgrade to {want} waits: {why}");
+                super::status::status_event("upgrade", format!("upgrade to {want} waits: {why}"));
                 last_wait = Some((why, now()));
             }
             continue;
         }
-        log::info!(target: "azlin::upgrade", "upgrade {} -> {want}: gate open, verifying the release", node.release);
+        // RC20: from here on the peers see this node not ready; after the download the gate is
+        // checked again (a peer that prepared at the same time is not ready either: both back off)
+        node.preparing
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        super::status::status_event(
+            "upgrade",
+            format!(
+                "upgrade {} -> {want}: gate open, verifying the release",
+                node.release
+            ),
+        );
         let outcome = match prepare(&node, &want).await {
             Ok(plan) => {
-                drain(&node).await;
-                apply(&node, plan).await
+                let mut r = [0u8; 8];
+                azlin_proto::random_bytes(&mut r);
+                tokio::time::sleep(jitter(r)).await;
+                match gate(&node).await {
+                    Ok(()) => {
+                        super::status::status_event(
+                            "upgrade",
+                            format!("upgrade to {want}: verified, draining and handing over"),
+                        );
+                        drain(&node).await;
+                        apply(&node, plan).await
+                    }
+                    Err(why) => {
+                        super::status::status_event(
+                            "upgrade",
+                            format!("upgrade to {want}: the gate closed while the release was fetched ({why}); later"),
+                        );
+                        node.preparing
+                            .store(false, std::sync::atomic::Ordering::Relaxed);
+                        continue;
+                    }
+                }
             }
             Err(e) => Err(e),
         };
+        node.preparing
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         if let Err(e) = outcome {
             crate::event!(
                 log::Level::Error,
@@ -434,6 +492,21 @@ pub async fn run(node: Arc<Node>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_node_preparing_an_upgrade_tells_its_peers_it_is_not_ready() {
+        // RC20: two nodes passed the gate while each fetched the release, then drained together
+        assert!(ping_ready(true, false));
+        assert!(!ping_ready(true, true), "preparing: the peers' gates wait");
+        assert!(!ping_ready(false, false));
+        for seed in [0u8, 1, 200, 255] {
+            assert!(jitter([seed; 8]) <= Duration::from_secs(5));
+        }
+        assert!(
+            SUMS_MAX <= 1024 * 1024 && KERNEL_MAX <= 512 * 1024 * 1024,
+            "RC21"
+        );
+    }
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()

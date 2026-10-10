@@ -69,8 +69,37 @@ fn builder(timeout: Duration, dns: Option<&NodeResolver>) -> reqwest::ClientBuil
 
 fn finish(b: reqwest::ClientBuilder) -> reqwest::Client {
     // `build` fails only when the TLS backend cannot be set up: rustls with the bundled webpki roots
-    // and the process-wide aws-lc-rs provider (`install_crypto_provider`, first thing in main)
-    b.build().expect("reqwest client")
+    // and the process-wide aws-lc-rs provider (`install_crypto_provider`, first thing in main). Then
+    // the error is logged and reqwest's default client stands in (RINIT17 O3: no `expect`); s3d uses
+    // the `try_` builders and fails its start instead.
+    match b.build() {
+        Ok(c) => c,
+        Err(e) => {
+            log::error!(target: "azlin::http", "the HTTP client does not build: {e}; using reqwest's default");
+            reqwest::Client::new()
+        }
+    }
+}
+
+/// [`build_client_with`] that returns the builder's error (s3d's start).
+pub fn try_build_client_with(
+    timeout: Duration,
+    dns: Option<&NodeResolver>,
+) -> Result<reqwest::Client, String> {
+    builder(timeout, dns).build().map_err(|e| e.to_string())
+}
+
+/// [`build_client_pinned`] that returns the builder's error.
+pub fn try_build_client_pinned(
+    timeout: Duration,
+    dns: Option<&NodeResolver>,
+    pins: &[(String, SocketAddr)],
+) -> Result<reqwest::Client, String> {
+    let mut b = builder(timeout, dns);
+    for (host, addr) in pins {
+        b = b.resolve(host, *addr);
+    }
+    b.build().map_err(|e| e.to_string())
 }
 
 impl HttpPost for Reqwest {
@@ -91,10 +120,33 @@ impl HttpPost for Reqwest {
             }
             let resp = req.send().await.map_err(|e| e.to_string())?;
             let status = resp.status().as_u16();
-            let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+            let bytes = read_capped(resp, HRANA_BODY_MAX).await?;
             Ok((status, bytes.to_vec()))
         })
     }
+}
+
+/// The largest answer of Turso a node or azctl reads (RCLUSTER17 RC14's twin: a control-plane
+/// answer is bounded too); the control poll's batch is far below it.
+pub const HRANA_BODY_MAX: usize = 64 * 1024 * 1024;
+/// The largest S3 answer `send_signed` reads (a cold bundle is 32 MiB, a remote chunk 4 MiB).
+pub const S3_BODY_MAX: usize = 128 * 1024 * 1024;
+
+/// Reads an answer up to `cap` bytes; past it an error (the `Content-Length` checked first).
+pub async fn read_capped(mut resp: reqwest::Response, cap: usize) -> Result<bytes::Bytes, String> {
+    if let Some(n) = resp.content_length() {
+        if n > cap as u64 {
+            return Err(format!("an answer of {n} bytes, over {cap}"));
+        }
+    }
+    let mut buf = bytes::BytesMut::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if buf.len().saturating_add(chunk.len()) > cap {
+            return Err(format!("an answer over {cap} bytes"));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf.freeze())
 }
 
 pub type ControlClient = Client<Reqwest>;
@@ -116,19 +168,34 @@ pub fn control_client_with(
     )
 }
 
-/// Sends a SigV4-signed request (`azlin_proto::s3req`) and returns `(status, headers, body)`.
+/// Sends a SigV4-signed request (`azlin_proto::s3req`) and returns `(status, headers, body)`; the
+/// node's sender: an answer is read up to [`S3_BODY_MAX`].
 pub async fn send_signed(
     http: &reqwest::Client,
     r: azlin_proto::s3req::SignedRequest,
 ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
-    send_signed_any(http, r).await.map_err(|e| e.to_string())
+    send_signed_capped(http, r, S3_BODY_MAX)
+        .await
+        .map_err(|e| e.to_string())
 }
 
+/// The largest answer azctl's suites read in one request (a test object of 150 MiB and more).
+pub const SUITE_BODY_MAX: usize = 4 * 1024 * 1024 * 1024;
+
 /// [`send_signed`] with its cause kept (the `reqwest::Error` tells an unreachable node from a
-/// refusal): the one implementation, azctl's suites send through it too (REVIEW-AZCTL D1).
+/// refusal): azctl's suites send through it too (REVIEW-AZCTL D1), up to [`SUITE_BODY_MAX`].
 pub async fn send_signed_any(
     http: &reqwest::Client,
     r: azlin_proto::s3req::SignedRequest,
+) -> anyhow::Result<(u16, Vec<(String, String)>, Vec<u8>)> {
+    send_signed_capped(http, r, SUITE_BODY_MAX).await
+}
+
+/// The one implementation of [`send_signed`] and [`send_signed_any`]: the answer read up to `cap`.
+pub async fn send_signed_capped(
+    http: &reqwest::Client,
+    r: azlin_proto::s3req::SignedRequest,
+    cap: usize,
 ) -> anyhow::Result<(u16, Vec<(String, String)>, Vec<u8>)> {
     let method = reqwest::Method::from_bytes(r.method.as_bytes())?;
     let mut req = http.request(method, &r.url);
@@ -145,7 +212,10 @@ pub async fn send_signed_any(
         .iter()
         .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
-    let body = resp.bytes().await?.to_vec();
+    let body = read_capped(resp, cap)
+        .await
+        .map_err(anyhow::Error::msg)?
+        .to_vec();
     Ok((status, headers, body))
 }
 

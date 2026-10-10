@@ -23,6 +23,7 @@ create table if not exists nodes (
   desired_release text,                 -- M7
   site text,                            -- §7.14: where the server is (a sites row); null = unknown
   target text,                          -- the image this hardware boots (sx65, cloud-x86, generic-x86, ...)
+  datacenter text,                      -- the building (Hetzner `dc`, e.g. FSN1-DC14): the failure domain
   created_at integer not null,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
   sig text,                             -- a token-master generation's signature (rowsig.rs)

@@ -875,6 +875,16 @@ async fn provision_steps(
     p: &mut Progress,
 ) -> anyhow::Result<Action> {
     let block = ctl.block_by_name(&o.block).await?;
+    // RC11: refused before anything is ordered or wiped
+    anyhow::ensure!(
+        block.has_slot(o.slot),
+        "block {} is {}+{}: slot {} does not exist (its slots are 0..{}); more servers are a new block (`block create`)",
+        block.name,
+        block.k,
+        block.m,
+        o.slot,
+        block.slots().saturating_sub(1)
+    );
     let name = o.name.clone().unwrap_or_else(|| match o.cloud {
         Some(_) => o.server.clone(),
         None => format!("n{}", o.server),
@@ -1195,10 +1205,19 @@ async fn provision_steps(
         peers,
     };
     toml.ntp = env_cfg.ntp;
+    // the building the server stands in, from the provider (the failure domain of `block
+    // placement`); a provider that does not answer leaves it for `node sync-datacenters`
+    let robot = providers::robot_servers(api).await.unwrap_or_default();
+    let cloud = providers::cloud_servers(api).await.unwrap_or_default();
+    let datacenter = datacenter_of(&robot, &cloud, &ip);
+    if datacenter.is_none() {
+        say!("  {name}: no datacenter known for {ip} yet: `azctl node sync-datacenters` later");
+    }
     // signed (AZLINSEC17 fix 5)
     ctl.node_change(node.id, |row| {
         row.site = o.site.clone();
         row.target = Some(target.clone());
+        row.datacenter = datacenter.clone();
     })
     .await?;
     let toml_path = super::config::config_dir()
@@ -1395,8 +1414,17 @@ pub async fn replace(
     }
     anyhow::ensure!(confirm(&format!("replace {old} (block {}, slot {}) with server #{new_server}? The new node rebuilds every piece of the slot from its peers", block.name, o.slot), yes)?, "cancelled");
     let mut p = Progress::new();
+    // RC32: a live old node is drained first (the balancer stops sending it clients); a dead one
+    // does not answer, which is fine
+    match super::ops::Ops::new(cfg.clone(), env.to_string()) {
+        Ok(ops) => match super::sites::admin_post(&ops, &o, "/admin/drain", json!({})).await {
+            Ok(_) => say!("{old}: drained"),
+            Err(e) => say!("{old}: not drained ({e:#}); replaced anyway"),
+        },
+        Err(e) => say!("{old}: not drained ({e:#}); replaced anyway"),
+    }
     // the old rows leave together so the slot is free; the nodes' poll turns this into a Raft
-    // membership change (old out, new in)
+    // membership change (old out, new in) once the new row fills the slot again (RC12)
     ctl.client.transaction(&remove_node_stmts(o.id)).await?;
     p.did(format!(
         "removed {old} from block {} slot {} (the peers drop it from Raft on their next poll)",
@@ -1441,9 +1469,639 @@ pub async fn replace(
     Ok(a)
 }
 
-/// `bucket move <bucket> --to b3` (§7.10): copy the objects in the background, switch `block_id`,
-/// let clients learn the new endpoint at their next refresh (the old block answers
-/// `PermanentRedirect`), delete the old copy after 7 days (`bucket move --finish`).
+/// The datacenter of the server at `ip`: Robot's `dc` (`FSN1-DC14`), a Cloud server's datacenter
+/// name (`hel1-dc2`); `None` for an address that is no server of ours.
+pub fn datacenter_of(robot: &[Value], cloud: &[Value], ip: &str) -> Option<String> {
+    let robot_dc = robot
+        .iter()
+        .find(|s| s["server_ip"].as_str() == Some(ip))
+        .and_then(|s| s["dc"].as_str());
+    let cloud_dc = || {
+        cloud
+            .iter()
+            .find(|s| s["public_net"]["ipv4"]["ip"].as_str() == Some(ip))
+            .and_then(|s| s["datacenter"]["name"].as_str())
+    };
+    robot_dc
+        .or_else(cloud_dc)
+        .filter(|d| !d.is_empty())
+        .map(String::from)
+}
+
+/// `node sync-datacenters`: every node's datacenter from the providers' server lists, by its IPv4.
+/// Returns `(node, old, new)` for every node whose datacenter changes.
+pub async fn sync_datacenters(
+    ctl: &Ctl,
+    api: &Api,
+    dry_run: bool,
+) -> anyhow::Result<Vec<(String, Option<String>, Option<String>)>> {
+    let robot = providers::robot_servers(api).await?;
+    let cloud = providers::cloud_servers(api).await.unwrap_or_default();
+    let mut changed = Vec::new();
+    for n in ctl.nodes(None).await? {
+        let Some(ip) = n.ipv4.as_deref() else {
+            continue;
+        };
+        let Some(dc) = datacenter_of(&robot, &cloud, ip) else {
+            continue;
+        };
+        if n.datacenter.as_deref() == Some(dc.as_str()) {
+            continue;
+        }
+        if !dry_run {
+            let set = Some(dc.clone());
+            ctl.node_change(n.id, |row| row.datacenter = set.clone())
+                .await?;
+        }
+        changed.push((n.name.clone(), n.datacenter.clone(), Some(dc)));
+    }
+    Ok(changed)
+}
+
+/// The production placement (DECISIONS-2026-10-10): 4+2 over 3 datacenters, 2 pieces each.
+pub const PRODUCTION_LAYOUT: &str = "4+2 over 3 datacenters, 2 pieces each (FSN / NBG / HEL)";
+
+/// `block placement <block>`: the placement and the loud warnings (wrong layout, unknown
+/// datacenters, too many pieces in one).
+pub fn placement_doc(p: &azlin_proto::control::Placement, trial: bool) -> (Value, Vec<String>) {
+    let mut warnings = Vec::new();
+    if !p.survives_datacenter_loss {
+        warnings.push(format!(
+            "block {} does NOT survive the loss of one datacenter: {}",
+            p.block, p.verdict
+        ));
+    }
+    let domains = p
+        .per_datacenter
+        .keys()
+        .filter(|d| d.as_str() != "unknown")
+        .count();
+    let production = p.k == 4 && p.m == 2 && domains == 3 && p.max_per_datacenter == 2;
+    if !production && !trial {
+        warnings.push(format!(
+            "block {} is {}+{} over {domains} datacenter(s): the production rule is {PRODUCTION_LAYOUT}",
+            p.block, p.k, p.m
+        ));
+    }
+    let doc = json!({
+        "block": p.block,
+        "k": p.k,
+        "m": p.m,
+        "slots": p.slots,
+        "per_datacenter": p.per_datacenter,
+        "max_per_datacenter": p.max_per_datacenter,
+        "survives_datacenter_loss": p.survives_datacenter_loss,
+        "verdict": p.verdict,
+        "production_rule": PRODUCTION_LAYOUT,
+        "follows_production_rule": production,
+        "warnings": warnings,
+    });
+    (doc, warnings)
+}
+
+/// The text of `block placement`.
+pub fn placement_text(p: &azlin_proto::control::Placement, warnings: &[String]) -> String {
+    let mut t = format!(
+        "block {} ({}+{}): one piece of every chunk per slot\n",
+        p.block, p.k, p.m
+    );
+    for s in &p.slots {
+        t.push_str(&format!(
+            "  slot {:<2} {:<10} site {:<10} datacenter {}\n",
+            s.slot,
+            s.node.as_deref().unwrap_or("(no node)"),
+            s.site.as_deref().unwrap_or("?"),
+            s.datacenter.as_deref().unwrap_or("UNKNOWN")
+        ));
+    }
+    t.push_str("pieces per datacenter:\n");
+    for (d, c) in &p.per_datacenter {
+        t.push_str(&format!("  {d:<24} {c}\n"));
+    }
+    t.push_str(&format!(
+        "survives the loss of one datacenter: {}\n  {}\n",
+        if p.survives_datacenter_loss {
+            "yes"
+        } else {
+            "NO"
+        },
+        p.verdict
+    ));
+    for w in warnings {
+        t.push_str(&format!("WARNING: {w}\n"));
+    }
+    t
+}
+
+/// `bucket move <bucket> --finish` with the node admin tokens at hand (RC31): the old block's leader
+/// purges its moved-away copy through Raft (`/admin/purge-moved`; tombstones under the retention would
+/// stay for ever on a block that stops loading the row), then [`bucket_move`]'s finish deletes what
+/// is left through S3 and removes the knob.
+pub async fn bucket_move_finish(
+    ops: &super::ops::Ops,
+    bucket: &str,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let ctl = &ops.ctl;
+    let knob = format!("bucket_move:{bucket}");
+    let pending = ctl
+        .rows("select value from node_config where key = ?", args![knob])
+        .await?
+        .first()
+        .and_then(|r| r.get("value"))
+        .and_then(|v| azlin_proto::control::parse_bucket_move(v));
+    let row = ctl
+        .buckets(None)
+        .await?
+        .into_iter()
+        .find(|x| x.name == bucket)
+        .ok_or_else(|| anyhow::anyhow!("no bucket {bucket}"))?;
+    let old_block = match pending {
+        Some((old, _, _)) if old != row.block_id => old,
+        _ => anyhow::bail!("no finished move of {bucket} to clean up"),
+    };
+    let mut last = String::from("no node of the old block");
+    let mut purged = None;
+    for n in ctl.nodes(Some(old_block)).await? {
+        let body = json!({ "bucket": bucket, "early": yes });
+        match super::sites::admin_post(ops, &n, "/admin/purge-moved", body).await {
+            Ok(text) => {
+                purged = Some(text);
+                break;
+            }
+            // a follower answers 503 "not the leader": the next node
+            Err(e) => last = format!("{e:#}"),
+        }
+    }
+    match purged {
+        Some(t) => say!("  the old block purged its copy of {bucket}: {}", t.trim()),
+        None => say!("  the old block's leader did not purge the copy of {bucket} ({last}); it is deleted through S3 (its tombstones stay under the retention there)"),
+    }
+    bucket_move(ctl, bucket, "", true, yes).await
+}
+
+/// One object as a listing names it (the move's copy passes, RC4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub key: String,
+    pub etag: String,
+    pub size: u64,
+    /// The source node's clock (`LastModified`); `i64::MAX` when it does not parse (copied again).
+    pub last_modified: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveStep {
+    Copy,
+    Delete,
+}
+
+/// What a copy pass does with one key (RC4): `src` / `dst` = the key in each block's listing,
+/// `since` = the source's time when the previous pass began (`None` on the first pass). Before the
+/// switch only the mover writes to the destination, so it follows the source: a key the source
+/// lost is deleted there.
+pub fn move_step(
+    src: Option<&Listed>,
+    dst: Option<&Listed>,
+    since: Option<i64>,
+) -> Option<MoveStep> {
+    match (src, dst) {
+        (Some(_), None) => Some(MoveStep::Copy),
+        (None, Some(_)) => Some(MoveStep::Delete),
+        (None, None) => None,
+        (Some(s), Some(d)) => match since {
+            Some(t) if s.last_modified >= t => Some(MoveStep::Copy),
+            Some(_) => None,
+            None if s.etag == d.etag => None,
+            None => Some(MoveStep::Copy),
+        },
+    }
+}
+
+/// The headers a moved object keeps (RC4): its content type (returned apart), and
+/// `x-amz-meta-*`, `cache-control`, `content-disposition`, `content-encoding` as extra `PUT`
+/// headers, lower case.
+pub fn copied_headers(got: &[(String, String)]) -> (String, Vec<(String, String)>) {
+    let mut ct = String::new();
+    let mut extra = Vec::new();
+    for (k, v) in got {
+        let k = k.to_ascii_lowercase();
+        if k == "content-type" {
+            ct = v.clone();
+        } else if k.starts_with("x-amz-meta-")
+            || k == "cache-control"
+            || k == "content-disposition"
+            || k == "content-encoding"
+        {
+            extra.push((k, v.clone()));
+        }
+    }
+    (ct, extra)
+}
+
+/// How long the source stays read-only before the final pass (RC4): past two control polls of its
+/// nodes (2 s in the dev environment, 10 s elsewhere), so every node refuses writes, plus the time
+/// a write that began before may take to commit.
+pub fn freeze_secs(env: &str) -> u64 {
+    if super::dev::is_dev(env) {
+        6
+    } else {
+        30
+    }
+}
+
+/// Objects up to this size are copied in one request; bigger ones as a multipart of such parts
+/// (the mover's memory).
+const MOVE_PART: u64 = 64 * 1024 * 1024;
+/// Copy passes while the source stays writable; a pass that changes at most
+/// [`MOVE_SMALL_DELTA`] objects lets the final, frozen pass begin.
+const MOVE_MAX_PASSES: usize = 6;
+const MOVE_SMALL_DELTA: u64 = 200;
+/// Objects copied at once.
+const MOVE_PARALLEL: usize = 8;
+
+/// One block's listing of the bucket, page by page.
+struct Lister<'a> {
+    http: &'a reqwest::Client,
+    c: &'a S3Client,
+    token: Option<String>,
+    buf: std::collections::VecDeque<Listed>,
+    done: bool,
+}
+
+impl<'a> Lister<'a> {
+    fn new(http: &'a reqwest::Client, c: &'a S3Client) -> Self {
+        Lister {
+            http,
+            c,
+            token: None,
+            buf: Default::default(),
+            done: false,
+        }
+    }
+
+    /// Fetches the next page when the buffer ran empty.
+    async fn ensure(&mut self) -> anyhow::Result<()> {
+        if !self.buf.is_empty() || self.done {
+            return Ok(());
+        }
+        let req = self.c.list_v2(
+            azinit::util::now(),
+            "",
+            None,
+            1000,
+            self.token.as_deref(),
+            None,
+        );
+        let (st, _, body) = super::testing::send(self.http, req).await?;
+        anyhow::ensure!(st == 200, "list on {}: {st}", self.c.endpoint);
+        let page = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&body));
+        for o in page.contents {
+            self.buf.push_back(Listed {
+                last_modified: azlin_proto::time::parse_iso(&o.last_modified).unwrap_or(i64::MAX),
+                key: o.key,
+                etag: o.etag,
+                size: o.size,
+            });
+        }
+        self.done = !page.is_truncated || page.next_token.is_none();
+        self.token = page.next_token;
+        Ok(())
+    }
+}
+
+/// The source's own clock (its `Date` header): `LastModified` comes from it, not from this machine.
+async fn server_time(http: &reqwest::Client, c: &S3Client) -> i64 {
+    let local = azinit::util::now();
+    let req = c.list_v2(local, "", None, 1, None, None);
+    match super::testing::send(http, req).await {
+        Ok((_, h, _)) => super::testing::header(&h, "date")
+            .and_then(azlin_proto::time::parse_http_date)
+            .unwrap_or(local - 300),
+        Err(_) => local - 300,
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct PassStats {
+    copied: u64,
+    bytes: u64,
+    deleted: u64,
+    /// Gone from the source (or changed) while copied: the next pass looks again.
+    skipped: u64,
+    /// After the switch: the destination already held a newer write (kept).
+    conflicts: u64,
+}
+
+enum Copied {
+    Bytes(u64),
+    /// Deleted on the destination (the source no longer has it).
+    Deleted,
+    /// Deleted or overwritten on the source meanwhile.
+    Changed,
+    /// The destination refused a conditional write: it holds a newer one.
+    Conflict,
+}
+
+fn snippet(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).chars().take(200).collect()
+}
+
+/// Copies one object from `src` to `dst` with its headers; `cond` are the destination's
+/// conditions (`If-None-Match: *` / `If-Match`), empty before the switch. Memory: one part.
+async fn copy_object(
+    http: &reqwest::Client,
+    src: &S3Client,
+    dst: &S3Client,
+    o: &Listed,
+    cond: Vec<(String, String)>,
+) -> anyhow::Result<Copied> {
+    use super::testing::{header, send};
+    let now = azinit::util::now;
+    if o.size <= MOVE_PART {
+        let (st, h, data) = send(http, src.get_object(now(), &o.key, None, vec![])).await?;
+        if st == 404 {
+            return Ok(Copied::Changed);
+        }
+        anyhow::ensure!(
+            st == 200,
+            "{}: GET on the source answered {st}: {}",
+            o.key,
+            snippet(&data)
+        );
+        let (ct, mut extra) = copied_headers(&h);
+        if data.is_empty() && !ct.is_empty() {
+            extra.push(("content-type".into(), ct.clone()));
+        }
+        extra.extend(cond);
+        let len = data.len() as u64;
+        let (pst, _, body) = send(http, dst.put_object(now(), &o.key, data, &ct, extra)).await?;
+        if pst == 412 {
+            return Ok(Copied::Conflict);
+        }
+        anyhow::ensure!(
+            pst == 200,
+            "{}: PUT on the destination answered {pst}: {}",
+            o.key,
+            snippet(&body)
+        );
+        return Ok(Copied::Bytes(len));
+    }
+    // a big object: its headers, then 64 MiB ranges of this one version (If-Match) as parts
+    let (hst, h, _) = send(http, src.head_object(now(), &o.key)).await?;
+    if hst == 404 {
+        return Ok(Copied::Changed);
+    }
+    anyhow::ensure!(hst == 200, "{}: HEAD on the source answered {hst}", o.key);
+    let version = header(&h, "etag").unwrap_or("").to_string();
+    let (ct, mut extra) = copied_headers(&h);
+    if !ct.is_empty() {
+        extra.push(("content-type".into(), ct));
+    }
+    let create = dst.build(
+        now(),
+        "POST",
+        dst.object_path(&o.key),
+        vec![("uploads".into(), String::new())],
+        extra,
+        vec![],
+        "",
+    );
+    let (cst, _, body) = send(http, create).await?;
+    anyhow::ensure!(
+        cst == 200,
+        "{}: CreateMultipartUpload answered {cst}: {}",
+        o.key,
+        snippet(&body)
+    );
+    let text = String::from_utf8_lossy(&body).to_string();
+    let upload_id = azlin_proto::s3req::xml_text(&text, "UploadId")
+        .map(String::from)
+        .ok_or_else(|| anyhow::anyhow!("{}: no UploadId", o.key))?;
+    let parts: anyhow::Result<Option<Vec<(u32, String)>>> = async {
+        let mut parts = Vec::new();
+        let (mut off, mut n) = (0u64, 1u32);
+        while off < o.size {
+            let end = (off + MOVE_PART).min(o.size) - 1;
+            let same = vec![("if-match".to_string(), version.clone())];
+            let get = src.get_object(now(), &o.key, Some((off, Some(end))), same);
+            let (gst, _, data) = send(http, get).await?;
+            if gst == 404 || gst == 412 {
+                return Ok(None);
+            }
+            anyhow::ensure!(
+                gst == 206 || gst == 200,
+                "{}: range GET answered {gst}",
+                o.key
+            );
+            anyhow::ensure!(
+                data.len() as u64 == end - off + 1,
+                "{}: a short range",
+                o.key
+            );
+            let (ust, uh, ubody) =
+                send(http, dst.upload_part(now(), &o.key, &upload_id, n, data)).await?;
+            anyhow::ensure!(
+                ust == 200,
+                "{}: UploadPart answered {ust}: {}",
+                o.key,
+                snippet(&ubody)
+            );
+            parts.push((
+                n,
+                header(&uh, "etag")
+                    .unwrap_or("")
+                    .trim_matches('"')
+                    .to_string(),
+            ));
+            off = end + 1;
+            n += 1;
+        }
+        Ok(Some(parts))
+    }
+    .await;
+    let abort = |why: &str| {
+        let why = why.to_string();
+        let req = dst.abort_multipart(now(), &o.key, &upload_id);
+        async move {
+            if let Err(e) = send(http, req).await {
+                say!("  {}: aborting the upload after {why}: {e}", o.key);
+            }
+        }
+    };
+    match parts {
+        Ok(Some(parts)) => {
+            let complete = dst.complete_multipart(now(), &o.key, &upload_id, &parts, cond);
+            let (st, _, body) = send(http, complete).await?;
+            if st == 412 {
+                abort("a newer write on the destination").await;
+                return Ok(Copied::Conflict);
+            }
+            anyhow::ensure!(
+                st == 200,
+                "{}: CompleteMultipartUpload answered {st}: {}",
+                o.key,
+                snippet(&body)
+            );
+            Ok(Copied::Bytes(o.size))
+        }
+        Ok(None) => {
+            abort("a change on the source").await;
+            Ok(Copied::Changed)
+        }
+        Err(e) => {
+            abort("an error").await;
+            Err(e)
+        }
+    }
+}
+
+/// One merge of both listings (key order on both sides). Before the switch (`sweep` none) the
+/// destination follows the source per [`move_step`]. After it, `sweep` = (the freeze on the
+/// source's clock, the switch on the destination's): only writes the source committed after the
+/// freeze are carried over, and only over the mover's own copy (`If-Match`) or where the
+/// destination has nothing (`If-None-Match: *`); a client's write on the destination always stays,
+/// nothing is deleted.
+async fn copy_pass(
+    http: &reqwest::Client,
+    src: &S3Client,
+    dst: &S3Client,
+    since: Option<i64>,
+    sweep: Option<(i64, i64)>,
+) -> anyhow::Result<PassStats> {
+    use futures::StreamExt;
+    let mut a = Lister::new(http, src);
+    let mut b = Lister::new(http, dst);
+    let mut stats = PassStats::default();
+    let mut batch: Vec<(MoveStep, Listed, Vec<(String, String)>)> = Vec::new();
+    loop {
+        a.ensure().await?;
+        b.ensure().await?;
+        let order = match (a.buf.front(), b.buf.front()) {
+            (None, None) => None,
+            (Some(_), None) => Some(std::cmp::Ordering::Less),
+            (None, Some(_)) => Some(std::cmp::Ordering::Greater),
+            (Some(x), Some(y)) => Some(x.key.cmp(&y.key)),
+        };
+        if let Some(order) = order {
+            let (s, d) = match order {
+                std::cmp::Ordering::Less => (a.buf.pop_front(), None),
+                std::cmp::Ordering::Greater => (None, b.buf.pop_front()),
+                std::cmp::Ordering::Equal => (a.buf.pop_front(), b.buf.pop_front()),
+            };
+            let step = match sweep {
+                None => move_step(s.as_ref(), d.as_ref(), since).map(|st| (st, vec![])),
+                Some((frozen, switched)) => match (&s, &d) {
+                    (Some(x), None) if x.last_modified >= frozen => Some((
+                        MoveStep::Copy,
+                        vec![("if-none-match".to_string(), "*".to_string())],
+                    )),
+                    (Some(x), Some(y))
+                        if x.last_modified >= frozen && y.last_modified < switched =>
+                    {
+                        Some((
+                            MoveStep::Copy,
+                            vec![("if-match".to_string(), format!("\"{}\"", y.etag))],
+                        ))
+                    }
+                    _ => None,
+                },
+            };
+            if let Some((st, cond)) = step {
+                let o = match (s, d) {
+                    (Some(o), _) | (None, Some(o)) => o,
+                    (None, None) => continue,
+                };
+                batch.push((st, o, cond));
+            }
+        }
+        if batch.len() >= 64 || (order.is_none() && !batch.is_empty()) {
+            let work = std::mem::take(&mut batch);
+            let results = futures::stream::iter(work)
+                .map(|(st, o, cond)| async move {
+                    match st {
+                        MoveStep::Copy => copy_object(http, src, dst, &o, cond).await,
+                        MoveStep::Delete => {
+                            let req = dst.delete_object(azinit::util::now(), &o.key);
+                            let (code, _, body) = super::testing::send(http, req).await?;
+                            anyhow::ensure!(
+                                code == 204 || code == 200 || code == 404,
+                                "{}: DELETE on the destination answered {code}: {}",
+                                o.key,
+                                snippet(&body)
+                            );
+                            Ok(Copied::Deleted)
+                        }
+                    }
+                })
+                .buffer_unordered(MOVE_PARALLEL)
+                .collect::<Vec<_>>()
+                .await;
+            for r in results {
+                match r? {
+                    Copied::Deleted => stats.deleted += 1,
+                    Copied::Bytes(n) => {
+                        stats.copied += 1;
+                        stats.bytes += n;
+                    }
+                    Copied::Changed => stats.skipped += 1,
+                    Copied::Conflict => stats.conflicts += 1,
+                }
+            }
+        }
+        if order.is_none() {
+            return Ok(stats);
+        }
+    }
+}
+
+/// The operator credentials of a move on one block (`ctl:move`: a moved-away copy takes deletes
+/// from operators only, RS3D17).
+fn move_client(
+    ctl: &Ctl,
+    master: &azlin_proto::master::MasterKey,
+    block: &Block,
+    bucket: &str,
+) -> S3Client {
+    let creds = ctl.issue_creds(
+        master,
+        block.id as u32,
+        bucket,
+        "d_move",
+        azlin_proto::creds::Perms::Rw,
+        Some("ctl:move".into()),
+    );
+    S3Client::new(&block.endpoint, bucket, &creds)
+}
+
+/// Waits until the destination takes the incoming bucket (its nodes polled the knob, RC4).
+async fn wait_incoming(http: &reqwest::Client, dst: &S3Client, secs: u64) -> anyhow::Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        let req = dst.list_v2(azinit::util::now(), "", None, 1, None, None);
+        let st = super::testing::send(http, req)
+            .await
+            .map(|r| r.0)
+            .unwrap_or(0);
+        if st == 200 {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "the destination does not take the bucket yet (answered {st}): are its nodes on a release with RC4?"
+        );
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+}
+
+/// `bucket move <bucket> --to b3` (§7.10, §7.14, RC4). The source stays authoritative while copy
+/// passes fill the destination (its nodes take the incoming bucket from the signed knob
+/// `bucket_move:<b>` = `<src>:<time>:<dst>`); then a short write freeze on the source (`read_only`
+/// for [`freeze_secs`]), the final pass, the switch (`block_id`, the flag restored), and a sweep
+/// for writes the source committed late (conditional: never over a newer write). Clients learn
+/// the new endpoint at their next refresh; the old block serves reads for 7 days and answers
+/// writes with `PermanentRedirect`; `--finish` deletes the old copy. A failure before the switch
+/// leaves the source as it was and deletes the partial copy.
 pub async fn bucket_move(
     ctl: &Ctl,
     bucket: &str,
@@ -1463,63 +2121,38 @@ pub async fn bucket_move(
         .find(|x| x.id == b.block_id)
         .ok_or_else(|| anyhow::anyhow!("source block"))?
         .clone();
-    let dst = blocks
-        .iter()
-        .find(|x| x.name == to)
-        .ok_or_else(|| anyhow::anyhow!("no block {to}"))?
-        .clone();
     let master = ctl.token_master()?;
     let http = super::testing::http_client();
     let now = azinit::util::now;
+    let knob = format!("bucket_move:{bucket}");
+    let pending = ctl
+        .rows(
+            "select value from node_config where key = ?",
+            args![knob.clone()],
+        )
+        .await?
+        .first()
+        .and_then(|r| r.get("value"))
+        .and_then(|v| azlin_proto::control::parse_bucket_move(v));
     if finish {
         // the old copy, 7 days after the switch
-        let moved_at: i64 = ctl
-            .rows(
-                "select value from node_config where key = ?",
-                args![format!("bucket_move:{bucket}")],
-            )
-            .await?
-            .first()
-            .and_then(|r| r.get("value"))
-            .and_then(|v| v.split(':').nth(1))
-            .and_then(|t| t.parse().ok())
-            .unwrap_or(0);
-        anyhow::ensure!(moved_at > 0, "no pending move for {bucket}");
+        let (old_block_id, moved_at) = match pending {
+            Some((old, at, _)) if old != b.block_id => (old, at),
+            _ => anyhow::bail!("no finished move of {bucket} to clean up"),
+        };
         anyhow::ensure!(
             now() - moved_at >= 7 * 86_400 || yes,
             "the old copy is kept for 7 days (moved {} ago); --yes to delete it now",
             azinit::util::human_secs(now() - moved_at)
         );
-        let old_block_id: i64 = ctl
-            .rows(
-                "select value from node_config where key = ?",
-                args![format!("bucket_move:{bucket}")],
-            )
-            .await?
-            .first()
-            .and_then(|r| r.get("value"))
-            .and_then(|v| v.split(':').next())
-            .and_then(|t| t.parse().ok())
-            .unwrap_or(0);
         let old = blocks
             .iter()
             .find(|x| x.id == old_block_id)
             .ok_or_else(|| anyhow::anyhow!("old block"))?;
-        let creds = ctl.issue_creds(
-            &master,
-            old.id as u32,
-            bucket,
-            "d_move",
-            azlin_proto::creds::Perms::Rw,
-            Some("ctl".into()),
-        );
-        let c = S3Client::new(&old.endpoint, bucket, &creds);
+        let c = move_client(ctl, &master, old, bucket);
         let n = delete_all(&http, &c, now).await?;
         ctl.client
-            .execute(
-                "delete from node_config where key = ?",
-                args![format!("bucket_move:{bucket}")],
-            )
+            .execute("delete from node_config where key = ?", args![knob])
             .await?;
         ctl.log_done(
             "ctl",
@@ -1533,105 +2166,167 @@ pub async fn bucket_move(
         );
         return Ok(());
     }
+    let dst = blocks
+        .iter()
+        .find(|x| x.name == to)
+        .ok_or_else(|| anyhow::anyhow!("no block {to}"))?
+        .clone();
     anyhow::ensure!(src.id != dst.id, "{bucket} is already on {to}");
-    anyhow::ensure!(confirm(&format!("move {bucket} from {} to {}? Clients switch at their next credential refresh (within 12 h)", src.name, dst.name), yes)?, "cancelled");
-    // 1. the bucket exists on the destination (same quota and flags), 2. copy, 3. switch
-    let exists_dst = ctl
-        .rows(
-            "select name from buckets where name = ? and block_id = ?",
-            args![bucket, dst.id],
-        )
-        .await?;
-    if exists_dst.is_empty() {
-        // the row is the same row; the destination nodes see it after the switch. Copy with a staging
-        // principal bound to the destination block: nodes accept any bucket name of their block, and the
-        // row moves to them in step 3.
-    }
-    let sc = S3Client::new(
-        &src.endpoint,
-        bucket,
-        &ctl.issue_creds(
-            &master,
-            src.id as u32,
-            bucket,
-            "d_move",
-            azlin_proto::creds::Perms::Ro,
-            Some("ctl".into()),
+    // one knob per bucket: a move in progress may be resumed, a finished one's old copy must be
+    // finished first, unless the bucket moves back onto it (the copy passes bring it up to date)
+    match pending {
+        Some((from, _, towards)) if from == src.id => anyhow::ensure!(
+            towards.is_none() || towards == Some(dst.id),
+            "a move of {bucket} to block {} is in progress; resume it or undo it first",
+            towards.unwrap_or_default()
         ),
-    );
-    // the knob first (the old block keeps serving reads of a moved bucket while it names it, §7.10),
-    // then the switch (the destination block must own the bucket row to accept writes), then the copy:
-    // writes made meanwhile on the old block go through the redirect to the new one, so nothing is lost
-    // both signed (AZLINSEC17 fix 5): nodes refuse the knob and the row otherwise
-    let knob = format!("bucket_move:{bucket}");
-    ctl.node_config_set(&knob, &format!("{}:{}", src.id, now()))
-        .await?;
-    ctl.bucket_change(bucket, |b| b.block_id = dst.id).await?;
-    // and the drive's own note of it (AZLINSEC17 F30; the token server reads the bucket row's)
+        Some((from, _, _)) => anyhow::ensure!(
+            from == dst.id,
+            "the old copy of {bucket}'s last move is still on block {from}: `bucket move {bucket} --to {} --finish` first",
+            src.name
+        ),
+        None => {}
+    }
+    anyhow::ensure!(confirm(&format!("move {bucket} from {} to {}? Writes pause for about {} s at the switch; clients switch at their next credential refresh (within 12 h)", src.name, dst.name, freeze_secs(&ctl.env)), yes)?, "cancelled");
+    let sc = move_client(ctl, &master, &src, bucket);
+    let dc = move_client(ctl, &master, &dst, bucket);
+    // 1. the destination takes the bucket for the mover only (its nodes read the signed knob)
+    let started = now();
+    ctl.node_config_set(
+        &knob,
+        &azlin_proto::control::bucket_move_value(src.id, started, dst.id),
+    )
+    .await?;
+    let orig_read_only = b.read_only;
+    let mut frozen = false;
+    let result: anyhow::Result<(PassStats, i64, i64)> = async {
+        wait_incoming(&http, &dc, 120).await?;
+        // 2. passes while the source takes writes
+        let mut total = PassStats::default();
+        let mut since: Option<i64> = None;
+        for pass in 1..=MOVE_MAX_PASSES {
+            let began = server_time(&http, &sc).await;
+            let p = copy_pass(&http, &sc, &dc, since, None).await?;
+            say!(
+                "  pass {pass}: {} copied ({}), {} deleted, {} changed meanwhile",
+                p.copied,
+                azinit::util::human_bytes(p.bytes),
+                p.deleted,
+                p.skipped
+            );
+            total.copied += p.copied;
+            total.bytes += p.bytes;
+            total.deleted += p.deleted;
+            since = Some(began);
+            if p.copied + p.deleted + p.skipped <= MOVE_SMALL_DELTA {
+                break;
+            }
+        }
+        // 3. the freeze: every source node refuses writes, the last pass catches up exactly
+        ctl.bucket_change(bucket, |x| x.read_only = true).await?;
+        frozen = true;
+        let freeze_at = server_time(&http, &sc).await;
+        tokio::time::sleep(std::time::Duration::from_secs(freeze_secs(&ctl.env))).await;
+        let p = copy_pass(&http, &sc, &dc, since, None).await?;
+        say!(
+            "  final pass (writes paused): {} copied, {} deleted",
+            p.copied,
+            p.deleted
+        );
+        anyhow::ensure!(
+            p.skipped == 0,
+            "{} object(s) changed while writes were paused",
+            p.skipped
+        );
+        total.copied += p.copied;
+        total.bytes += p.bytes;
+        total.deleted += p.deleted;
+        Ok((total, freeze_at, now()))
+    }
+    .await;
+    let (mut total, freeze_at, _) = match result {
+        Ok(r) => r,
+        Err(e) => {
+            // nothing switched: the source stays as it was, the partial copy goes
+            if frozen {
+                if let Err(u) = ctl
+                    .bucket_change(bucket, |x| x.read_only = orig_read_only)
+                    .await
+                {
+                    say!("  could not end the write pause of {bucket}: {u:#} (bucket set {bucket} --read-only false)");
+                }
+            }
+            match delete_all(&http, &dc, now).await {
+                Ok(n) => say!("  deleted the partial copy on {} ({n} objects)", dst.name),
+                Err(d) => say!("  the partial copy on {} stays: {d:#}", dst.name),
+            }
+            if let Err(k) = ctl
+                .client
+                .execute("delete from node_config where key = ?", args![knob.clone()])
+                .await
+            {
+                say!("  the knob {knob} stays: {k}");
+            }
+            let detail = format!("{bucket}: {} -> {}: {e:#}", src.name, dst.name);
+            if let Some(w) = ctl
+                .log_done("ctl", "bucket-move-failed", Some(&detail))
+                .await
+            {
+                say!("  {w}");
+            }
+            return Err(e.context(format!(
+                "bucket move {bucket}: nothing switched, {} is unchanged",
+                src.name
+            )));
+        }
+    };
+    // 4. the switch: the row names the destination, writable as before; the drive follows
+    // (AZLINSEC17 F30); the knob's time becomes the switch (the 7 days count from here)
+    let dst_id = dst.id;
+    ctl.bucket_change(bucket, |x| {
+        x.block_id = dst_id;
+        x.read_only = orig_read_only;
+    })
+    .await?;
     let drive = "update drives set block_id = ? where bucket = ?";
     ctl.client.execute(drive, args![dst.id, bucket]).await?;
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    let dc = S3Client::new(
-        &dst.endpoint,
-        bucket,
-        &ctl.issue_creds(
-            &master,
-            dst.id as u32,
-            bucket,
-            "d_move",
-            azlin_proto::creds::Perms::Rw,
-            Some("ctl".into()),
-        ),
-    );
-    let mut token: Option<String> = None;
-    let (mut copied, mut bytes) = (0u64, 0u64);
-    loop {
-        let (st, _, body) = super::testing::send(
-            &http,
-            sc.list_v2(now(), "", None, 1000, token.as_deref(), None),
-        )
-        .await?;
-        anyhow::ensure!(st == 200, "list on {}: {st}", src.name);
-        let page = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&body));
-        for o in &page.contents {
-            let (gst, _, data) =
-                super::testing::send(&http, sc.get_object(now(), &o.key, None, vec![])).await?;
-            if gst != 200 {
-                say!("  {}: get {gst} (skipped)", o.key);
-                continue;
-            }
-            let (pst, _, _) = super::testing::send(
-                &http,
-                dc.put_object(
-                    now(),
-                    &o.key,
-                    data.clone(),
-                    "application/octet-stream",
-                    vec![],
-                ),
-            )
-            .await?;
-            anyhow::ensure!(pst == 200, "put {} on {}: {pst}", o.key, dst.name);
-            copied += 1;
-            bytes += data.len() as u64;
-        }
-        if !page.is_truncated {
-            break;
-        }
-        token = page.next_token.clone();
-    }
-    ctl.log_done(
-        "ctl",
-        "bucket-move",
-        Some(&format!(
-            "{bucket}: {} -> {} ({copied} objects, {})",
-            src.name,
-            dst.name,
-            azinit::util::human_bytes(bytes)
-        )),
+    let switched = now();
+    let switched_dst = server_time(&http, &dc).await;
+    ctl.node_config_set(
+        &knob,
+        &azlin_proto::control::bucket_move_value(src.id, switched, dst.id),
     )
-    .await;
-    say!("moved {bucket}: {copied} objects ({}) copied to {}; the old copy stays 7 days (`azctl bucket move {bucket} --to {} --finish`)", azinit::util::human_bytes(bytes), dst.name, dst.name);
+    .await?;
+    // 5. writes the source committed after the freeze began (they started before it)
+    tokio::time::sleep(std::time::Duration::from_secs(freeze_secs(&ctl.env))).await;
+    match copy_pass(&http, &sc, &dc, None, Some((freeze_at, switched_dst))).await {
+        Ok(p) => {
+            total.copied += p.copied;
+            total.bytes += p.bytes;
+            if p.copied + p.conflicts > 0 {
+                say!(
+                    "  after the switch: {} late write(s) carried over, {} kept as the newer write on {}",
+                    p.copied,
+                    p.conflicts,
+                    dst.name
+                );
+            }
+        }
+        Err(e) => say!("  the sweep for late writes failed: {e:#}; writes the old block took in the last seconds before the switch may be missing on {}", dst.name),
+    }
+    let detail = format!(
+        "{bucket}: {} -> {} ({} objects, {}; {} deleted on the way; {} s since the start)",
+        src.name,
+        dst.name,
+        total.copied,
+        azinit::util::human_bytes(total.bytes),
+        total.deleted,
+        switched - started
+    );
+    if let Some(w) = ctl.log_done("ctl", "bucket-move", Some(&detail)).await {
+        say!("  {w}");
+    }
+    say!("moved {bucket}: {} objects ({}) copied to {}; the old copy stays 7 days (`azctl bucket move {bucket} --to {} --finish`)", total.copied, azinit::util::human_bytes(total.bytes), dst.name, dst.name);
     Ok(())
 }
 
@@ -1649,5 +2344,103 @@ async fn delete_all(http: &reqwest::Client, c: &S3Client, now: fn() -> i64) -> a
         let (dst, _, _) = super::testing::send(http, c.delete_objects(now(), &keys)).await?;
         anyhow::ensure!(dst == 200, "delete: {dst}");
         n += keys.len() as u64;
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+
+    #[test]
+    fn a_server_s_datacenter_comes_from_the_provider_by_its_address() {
+        let robot = vec![
+            json!({"server_ip": "203.0.113.10", "dc": "FSN1-DC14"}),
+            json!({"server_ip": "203.0.113.11", "dc": "NBG1-DC3"}),
+        ];
+        let cloud = vec![
+            json!({"public_net": {"ipv4": {"ip": "198.51.100.7"}}, "datacenter": {"name": "hel1-dc2"}}),
+        ];
+        let dc = |ip| datacenter_of(&robot, &cloud, ip);
+        assert_eq!(dc("203.0.113.11").as_deref(), Some("NBG1-DC3"));
+        assert_eq!(dc("198.51.100.7").as_deref(), Some("hel1-dc2"));
+        assert_eq!(dc("192.0.2.1"), None, "not a server of ours");
+        let empty = vec![json!({"server_ip": "203.0.113.12", "dc": ""})];
+        assert_eq!(datacenter_of(&empty, &[], "203.0.113.12"), None);
+    }
+
+    fn obj(key: &str, etag: &str, at: i64) -> Listed {
+        Listed {
+            key: key.into(),
+            etag: etag.into(),
+            size: 1,
+            last_modified: at,
+        }
+    }
+
+    #[test]
+    fn a_copy_pass_copies_what_is_new_or_changed_and_deletes_what_the_source_deleted() {
+        let s = obj("k", "e1", 100);
+        // the first pass: everything the destination does not hold the same
+        assert_eq!(move_step(Some(&s), None, None), Some(MoveStep::Copy));
+        let same = obj("k", "e1", 50);
+        assert_eq!(
+            move_step(Some(&s), Some(&same), None),
+            None,
+            "a resumed move"
+        );
+        let other = obj("k", "e0", 50);
+        assert_eq!(
+            move_step(Some(&s), Some(&other), None),
+            Some(MoveStep::Copy)
+        );
+        // later passes: written on the source since the previous pass began (its own clock)
+        assert_eq!(
+            move_step(Some(&s), Some(&other), Some(100)),
+            Some(MoveStep::Copy)
+        );
+        assert_eq!(
+            move_step(Some(&s), Some(&other), Some(101)),
+            None,
+            "copied before"
+        );
+        assert_eq!(move_step(Some(&s), None, Some(500)), Some(MoveStep::Copy));
+        // deleted on the source while the copy ran
+        assert_eq!(
+            move_step(None, Some(&other), Some(500)),
+            Some(MoveStep::Delete)
+        );
+        assert_eq!(move_step(None, None, Some(500)), None);
+    }
+
+    #[test]
+    fn a_moved_object_keeps_its_type_and_metadata() {
+        let got = vec![
+            ("Content-Type".to_string(), "text/plain".to_string()),
+            ("x-amz-meta-azl1-size".to_string(), "42".to_string()),
+            ("Cache-Control".to_string(), "no-cache".to_string()),
+            ("content-disposition".to_string(), "attachment".to_string()),
+            ("content-encoding".to_string(), "br".to_string()),
+            ("etag".to_string(), "\"x\"".to_string()),
+            ("x-azlin-request-id".to_string(), "r".to_string()),
+            ("content-length".to_string(), "1".to_string()),
+        ];
+        let (ct, extra) = copied_headers(&got);
+        assert_eq!(ct, "text/plain");
+        let names: Vec<&str> = extra.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "x-amz-meta-azl1-size",
+                "cache-control",
+                "content-disposition",
+                "content-encoding"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_write_freeze_outlasts_two_control_polls() {
+        assert!(freeze_secs("dev") >= 2 * 2 + 1, "dev nodes poll every 2 s");
+        assert!(freeze_secs("live") >= 2 * 10 + 5, "a node polls every 10 s");
     }
 }
