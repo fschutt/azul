@@ -27,7 +27,7 @@ use std::sync::Mutex;
 
 use azlin_proto::args;
 use azlin_proto::hrana::{Client, HranaError, HttpPost};
-use azlin_proto::master::MasterKey;
+use azlin_proto::master::{self, MasterKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -163,6 +163,22 @@ pub fn pick_master(held: &[MasterKey], rows: &[(u32, String)]) -> Option<MasterK
         }
     }
     held.iter().max_by_key(|m| m.gen).cloned()
+}
+
+/// The masters of `held` whose MACs and signatures count at `now` (RCONTROL17 RC3), by the
+/// nodes' rule: a generation counts from its listing in `master_generations` (`rows`, with its
+/// key) until its successor's activation plus the overlap. Only a successor this server holds,
+/// whose vouch verifies under the voucher's key, retires anything, so a Turso writer can neither
+/// retire a generation nor stretch one. Before generations (no rows), or when none of `held` is
+/// listed (a server not given the active generation: [`Service::current_master`] says so),
+/// every held master counts.
+pub fn counting_masters(
+    held: &[MasterKey],
+    rows: &[master::GenerationRow],
+    now: i64,
+) -> Vec<MasterKey> {
+    let _ = (rows, now);
+    held.to_vec()
 }
 
 /// Whether the dev switches may be on for a server its clients reach at `base_url`

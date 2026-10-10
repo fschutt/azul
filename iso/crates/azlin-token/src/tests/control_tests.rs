@@ -7,6 +7,9 @@ use azlin_proto::master::MasterKey;
 use azlin_proto::rowsig;
 use serde_json::{json, Value as J};
 
+use azlin_proto::master::{GenerationRow, DEFAULT_OVERLAP_SECS};
+
+use crate::counting_masters;
 use crate::drives::pending_tests::{body_of, call, rows, writes, T};
 use crate::tests::{ready, scripted_sent, Row};
 
@@ -124,4 +127,106 @@ fn a_long_lived_key_is_not_sealed_to_a_block_row_no_master_signed() {
         .filter(|s| s.contains("into access_keys"))
         .collect();
     assert!(inserted.is_empty(), "{inserted:#?}");
+}
+
+/// Generation 0 (the scripted server's master, root since `T` - 10 days) and generation 1
+/// (`[8; 32]`), vouched for by 0 and activated `ago` seconds before `T`.
+fn rotated(ago: i64) -> (MasterKey, MasterKey, Vec<GenerationRow>) {
+    let (g0, g1) = (master(), MasterKey::new(1, [8; 32]));
+    let rows = vec![
+        GenerationRow::root(&g0, T - 10 * 86_400),
+        GenerationRow::vouched(&g0, &g1, T - ago),
+    ];
+    (g0, g1, rows)
+}
+
+fn gens(m: &[MasterKey]) -> Vec<u32> {
+    m.iter().map(|m| m.gen).collect()
+}
+
+#[test]
+fn a_generation_counts_until_its_successors_activation_and_the_overlap() {
+    let (g0, g1, rows) = rotated(3600);
+    let held = vec![g1.clone(), g0.clone()];
+    assert_eq!(
+        gens(&counting_masters(&held, &rows, T)),
+        vec![1, 0],
+        "inside the overlap"
+    );
+    let after = T - 3600 + DEFAULT_OVERLAP_SECS;
+    assert_eq!(
+        gens(&counting_masters(&held, &rows, after)),
+        vec![1],
+        "retired"
+    );
+    assert_eq!(
+        gens(&counting_masters(&held, &[], after)),
+        vec![1, 0],
+        "before generations"
+    );
+}
+
+#[test]
+fn a_writer_cannot_retire_a_generation_or_bring_in_one_the_server_does_not_hold() {
+    let (g0, g1, mut rows) = rotated(2 * DEFAULT_OVERLAP_SECS);
+    // generation 1's vouch made up: it retires nothing, and it is not listed with its key either
+    let forged = GenerationRow {
+        vouch: Some(g1.sign_row(b"not a vouch")),
+        ..rows[1].clone()
+    };
+    rows[1] = forged;
+    let held = vec![g1.clone(), g0.clone()];
+    assert_eq!(gens(&counting_masters(&held, &rows, T)), vec![1, 0]);
+    // a generation 2 nobody gave the server retires nothing
+    let g2 = MasterKey::new(2, [9; 32]);
+    let (_, _, mut rows) = rotated(3600);
+    rows.push(GenerationRow::vouched(
+        &g1,
+        &g2,
+        T - 2 * DEFAULT_OVERLAP_SECS,
+    ));
+    assert_eq!(gens(&counting_masters(&held, &rows, T)), vec![1, 0]);
+    // a held generation listed with another key counts not
+    let (_, _, mut rows) = rotated(3600);
+    rows[1].pubkey = MasterKey::new(1, [1; 32]).public_b64();
+    assert_eq!(gens(&counting_masters(&held, &rows, T)), vec![0]);
+}
+
+/// The scripted drive `d_x` with its family MAC'd by generation 0, on a server holding 1 and 0
+/// whose generation 1 was activated `ago` seconds before `T`.
+fn refresh_after_rotation(ago: i64) -> crate::Response {
+    let (g0, g1, gens_rows) = rotated(ago);
+    let generation = |g: &GenerationRow| -> Row {
+        vec![
+            ("gen", json!(g.gen)),
+            ("pubkey", json!(g.pubkey)),
+            ("vouched_by", json!(g.vouched_by)),
+            ("vouch", json!(g.vouch)),
+            ("activated_at", json!(g.activated_at)),
+            ("created_at", json!(g.activated_at)),
+        ]
+    };
+    let mut answers = vec![(
+        "from master_generations",
+        gens_rows.iter().map(generation).collect(),
+    )];
+    answers.extend(rows("owner", false));
+    let (svc, _, _) = scripted_sent(answers);
+    svc.cfg.lock().unwrap().token_masters = vec![g1.entry(), g0.entry()];
+    ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T))
+}
+
+#[test]
+fn a_family_macd_by_a_retired_generation_opens_nothing() {
+    let r = refresh_after_rotation(2 * DEFAULT_OVERLAP_SECS);
+    let body = body_of(&r);
+    assert_eq!(r.status, 401, "{body}");
+    assert!(body.get("credentials").is_none(), "{body}");
+}
+
+#[test]
+fn a_family_macd_by_the_previous_generation_still_refreshes_inside_the_overlap() {
+    let r = refresh_after_rotation(3600);
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
 }
