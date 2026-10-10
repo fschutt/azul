@@ -8,6 +8,8 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use rustix::mount::MountFlags;
+
 use super::{parse, sys};
 use crate::{initlog, initwarn};
 
@@ -169,7 +171,7 @@ pub fn mount_data(uid: u32) -> Vec<String> {
         // noatime: reads cause no metadata writes. logbsize=256k: larger XFS log buffers, for the
         // many small metadata updates of an object store.
         let mounted = sys::run_bounded("mount", MOUNT_LIMIT, move || {
-            sys::mount(&src, &at, "xfs", libc::MS_NOATIME, "logbsize=256k")
+            sys::mount(&src, &at, "xfs", MountFlags::NOATIME, "logbsize=256k")
         });
         match mounted {
             Some(Ok(())) => {

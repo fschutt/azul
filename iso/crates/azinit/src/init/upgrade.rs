@@ -14,6 +14,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rustix::mount::MountFlags;
+
 use super::config::ESP_MOUNT;
 use super::sys;
 use crate::s3d::upgrade::{cmdline_value, NEXT_DIR};
@@ -116,8 +118,12 @@ pub static ESP: EspRw = EspRw::new(remount);
 
 /// The mounted ESP read-write (`true`) or read-only again (`false`); only through [`ESP`].
 fn remount(rw: bool) -> std::io::Result<()> {
-    let flags = libc::MS_REMOUNT | libc::MS_NOATIME | if rw { 0 } else { libc::MS_RDONLY };
-    sys::mount("", ESP_MOUNT, "", flags, "")
+    let flags = if rw {
+        MountFlags::NOATIME
+    } else {
+        MountFlags::NOATIME | MountFlags::RDONLY
+    };
+    sys::remount(ESP_MOUNT, flags, "")
 }
 
 /// The version s3d handed over in `/run/azlin/next/ready`, if any. The directory is s3d's, so the

@@ -52,6 +52,9 @@ mod watchdog;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use rustix::io::Errno;
+use rustix::mount::MountFlags;
+
 use azlin_proto::node_toml::NodeToml;
 
 use self::power::Request;
@@ -131,7 +134,7 @@ pub struct EarlyMount {
     /// The file system type.
     pub fstype: &'static str,
     /// The `MS_*` mount flags.
-    pub flags: libc::c_ulong,
+    pub flags: MountFlags,
     /// File system options, like `mode=0755`.
     pub data: &'static str,
 }
@@ -142,42 +145,42 @@ pub const EARLY_MOUNTS: [EarlyMount; 6] = [
         source: "proc",
         target: "/proc",
         fstype: "proc",
-        flags: libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV,
+        flags: MountFlags::NOSUID | MountFlags::NOEXEC | MountFlags::NODEV,
         data: "",
     },
     EarlyMount {
         source: "sysfs",
         target: "/sys",
         fstype: "sysfs",
-        flags: libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV,
+        flags: MountFlags::NOSUID | MountFlags::NOEXEC | MountFlags::NODEV,
         data: "",
     },
     EarlyMount {
         source: "devtmpfs",
         target: "/dev",
         fstype: "devtmpfs",
-        flags: libc::MS_NOSUID,
+        flags: MountFlags::NOSUID,
         data: "mode=0755",
     },
     EarlyMount {
         source: "tmpfs",
         target: "/run",
         fstype: "tmpfs",
-        flags: libc::MS_NOSUID | libc::MS_NODEV,
+        flags: MountFlags::NOSUID | MountFlags::NODEV,
         data: "mode=0755",
     },
     EarlyMount {
         source: "tmpfs",
         target: "/tmp",
         fstype: "tmpfs",
-        flags: libc::MS_NOSUID | libc::MS_NODEV,
+        flags: MountFlags::NOSUID | MountFlags::NODEV,
         data: "mode=1777",
     },
     EarlyMount {
         source: "tmpfs",
         target: "/dev/shm",
         fstype: "tmpfs",
-        flags: libc::MS_NOSUID | libc::MS_NODEV,
+        flags: MountFlags::NOSUID | MountFlags::NODEV,
         data: "mode=1777",
     },
 ];
@@ -654,7 +657,7 @@ fn shutdown(
     match sys::umount(config::ESP_MOUNT) {
         Ok(()) => {}
         // Not mounted (a direct kernel boot, QEMU's fw_cfg).
-        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL) | Some(libc::ENOENT)) => {}
+        Err(e) if matches!(Errno::from_io_error(&e), Some(Errno::INVAL | Errno::NOENT)) => {}
         Err(e) => initwarn!("umount {}: {e}", config::ESP_MOUNT),
     }
     if let Some(h) = wd {

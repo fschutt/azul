@@ -153,7 +153,7 @@ pub fn install_signals(tx: Sender<Request>) {
 /// `azinit poweroff`, run by the kernel's `poweroff_cmd` or by hand. It sends SIGPWR, which asks
 /// PID 1 for an orderly power-off.
 pub fn request_poweroff() -> i32 {
-    match super::sys::kill(1, libc::SIGPWR) {
+    match super::sys::kill(1, rustix::process::Signal::POWER) {
         Ok(()) => 0,
         Err(_) => 1,
     }

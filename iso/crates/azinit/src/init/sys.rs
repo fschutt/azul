@@ -6,6 +6,16 @@
 use std::ffi::CString;
 use std::io;
 
+use rustix::event::{PollFd, PollFlags};
+use rustix::io::Errno;
+use rustix::mount::{MountFlags, UnmountFlags};
+use rustix::process::{Gid, Pid, Signal, Uid, WaitOptions};
+use rustix::system::RebootCommand;
+use rustix::termios::{InputModes, OptionalActions};
+use rustix::time::{ClockId, DynamicClockId, Timespec};
+
+pub use crate::util::sys_raw::{execv, watchdog_set_timeout};
+
 pub fn errno() -> io::Error {
     io::Error::last_os_error()
 }
@@ -18,38 +28,31 @@ pub fn mount(
     src: &str,
     target: &str,
     fstype: &str,
-    flags: libc::c_ulong,
+    flags: MountFlags,
     data: &str,
 ) -> io::Result<()> {
-    let (s, t, f, d) = (cstr(src)?, cstr(target)?, cstr(fstype)?, cstr(data)?);
-    let r = unsafe {
-        libc::mount(
-            s.as_ptr(),
-            t.as_ptr(),
-            f.as_ptr(),
-            flags,
-            d.as_ptr() as *const libc::c_void,
-        )
-    };
-    if r != 0 {
-        return Err(errno());
-    }
+    // The options go in as a C string even when empty, so the kernel gets "" and not a null
+    // pointer, the same as for the other three strings.
+    let d = cstr(data)?;
+    rustix::mount::mount(src, target, fstype, flags, Some(d.as_c_str()))?;
+    Ok(())
+}
+
+/// Mounts `target` again with `flags` (`MS_REMOUNT`), for example read-only or read-write.
+pub fn remount(target: &str, flags: MountFlags, data: &str) -> io::Result<()> {
+    rustix::mount::mount_remount(target, flags, data)?;
     Ok(())
 }
 
 /// Unmounts lazily (`MNT_DETACH`): the mount disappears at once, and the kernel lets go of the file
 /// system when its last user is gone. A file still open somewhere cannot make the call fail.
 pub fn umount(target: &str) -> io::Result<()> {
-    let t = cstr(target)?;
-    let r = unsafe { libc::umount2(t.as_ptr(), libc::MNT_DETACH) };
-    if r != 0 {
-        return Err(errno());
-    }
+    rustix::mount::unmount(target, UnmountFlags::DETACH)?;
     Ok(())
 }
 
 pub fn sync() {
-    unsafe { libc::sync() };
+    rustix::fs::sync();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,14 +69,11 @@ pub enum Power {
 /// `sync` here could wait for a dead disk forever.
 pub fn reboot(what: Power) -> io::Result<()> {
     let cmd = match what {
-        Power::Off => libc::LINUX_REBOOT_CMD_POWER_OFF,
-        Power::Reboot => libc::LINUX_REBOOT_CMD_RESTART,
-        Power::Kexec => libc::LINUX_REBOOT_CMD_KEXEC,
+        Power::Off => RebootCommand::PowerOff,
+        Power::Reboot => RebootCommand::Restart,
+        Power::Kexec => RebootCommand::Kexec,
     };
-    let r = unsafe { libc::reboot(cmd) };
-    if r != 0 {
-        return Err(errno());
-    }
+    rustix::system::reboot(cmd)?;
     Ok(())
 }
 
@@ -87,67 +87,56 @@ pub fn write_file(path: &str, value: &str) -> io::Result<()> {
 }
 
 pub fn set_hostname(name: &str) -> io::Result<()> {
-    let r = unsafe { libc::sethostname(name.as_ptr() as *const libc::c_char, name.len()) };
-    if r != 0 {
-        return Err(errno());
-    }
+    rustix::system::sethostname(name.as_bytes())?;
     Ok(())
 }
 
 pub fn chown(path: &str, uid: u32, gid: u32) -> io::Result<()> {
-    let p = cstr(path)?;
-    let r = unsafe { libc::chown(p.as_ptr(), uid, gid) };
-    if r != 0 {
-        return Err(errno());
-    }
+    // `from_raw_unchecked` passes any id through as the kernel reads it, like chown(2) does.
+    let (u, g) = (Uid::from_raw_unchecked(uid), Gid::from_raw_unchecked(gid));
+    rustix::fs::chown(path, Some(u), Some(g))?;
     Ok(())
 }
 
 pub fn set_time(unix: i64) -> io::Result<()> {
-    let ts = libc::timespec {
-        tv_sec: unix as _,
+    let ts = Timespec {
+        tv_sec: unix,
         tv_nsec: 0,
     };
-    let r = unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) };
-    if r != 0 {
-        return Err(errno());
-    }
+    rustix::time::clock_settime(ClockId::Realtime, ts)?;
     Ok(())
 }
 
 /// Microseconds since the kernel started (`CLOCK_BOOTTIME`, the clock of the kernel's own lines).
 pub fn boottime_us() -> u64 {
-    let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    let r = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
-    if r != 0 {
+    let Ok(ts) = rustix::time::clock_gettime_dynamic(DynamicClockId::Known(ClockId::Boottime))
+    else {
         return 0;
-    }
+    };
     (ts.tv_sec.max(0) as u64)
         .saturating_mul(1_000_000)
         .saturating_add((ts.tv_nsec.max(0) as u64) / 1000)
 }
 
-/// Reaps every exited child without blocking; returns the (pid, status) pairs.
+/// Reaps every exited child without blocking; returns the (pid, status) pairs. The status is the
+/// raw wait status, as `waitpid(2)` writes it.
 pub fn reap() -> Vec<(i32, i32)> {
     let mut out = Vec::new();
-    loop {
-        let mut status: libc::c_int = 0;
-        let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
-        if pid <= 0 {
-            break;
-        }
-        out.push((pid, status));
+    // Ok(None) means no child has exited yet; an error (ECHILD: no children) ends it too.
+    while let Ok(Some((pid, status))) = rustix::process::waitpid(None, WaitOptions::NOHANG) {
+        out.push((pid.as_raw_nonzero().get(), status.as_raw()));
     }
     out
 }
 
-pub fn kill(pid: i32, sig: libc::c_int) -> io::Result<()> {
-    if unsafe { libc::kill(pid, sig) } != 0 {
-        return Err(errno());
-    }
+/// Sends `sig` to process `pid`. Pid 0 or below would mean a process group, which no caller
+/// wants, so it is refused with EINVAL.
+pub fn kill(pid: i32, sig: Signal) -> io::Result<()> {
+    let pid = Pid::from_raw(pid).filter(|p| p.as_raw_nonzero().get() > 0);
+    let Some(pid) = pid else {
+        return Err(Errno::INVAL.into());
+    };
+    rustix::process::kill_process(pid, sig)?;
     Ok(())
 }
 
@@ -181,51 +170,24 @@ pub fn run_bounded<T: Send + 'static>(
     rx.recv_timeout(limit).ok()
 }
 
-/// `WDIOC_SETTIMEOUT` (`_IOWR('W', 6, int)`, the same number on x86-64 and arm64): asks the watchdog
-/// behind `f` for a timeout of `secs`; returns the one it set.
-pub fn watchdog_set_timeout(f: &std::fs::File, secs: i32) -> io::Result<i32> {
-    use std::os::unix::io::AsRawFd;
-    const WDIOC_SETTIMEOUT: libc::c_ulong = 0xC004_5706;
-    let mut v: libc::c_int = secs;
-    let r = unsafe {
-        libc::ioctl(
-            f.as_raw_fd(),
-            WDIOC_SETTIMEOUT as _,
-            &mut v as *mut libc::c_int,
-        )
-    };
-    if r < 0 {
-        return Err(errno());
-    }
-    Ok(v)
-}
-
 /// Turns XON/XOFF flow control off on a terminal (`IXON`), so a Ctrl-S on the console cannot stop
 /// init's writes. Anything that is not a terminal answers ENOTTY.
 pub fn console_no_flow_control(f: &std::fs::File) -> io::Result<()> {
-    use std::os::unix::io::AsRawFd;
-    let fd = f.as_raw_fd();
-    let mut t: libc::termios = unsafe { std::mem::zeroed() };
-    if unsafe { libc::tcgetattr(fd, &mut t) } != 0 {
-        return Err(errno());
-    }
-    t.c_iflag &= !libc::IXON;
-    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &t) } != 0 {
-        return Err(errno());
-    }
+    let mut t = rustix::termios::tcgetattr(f)?;
+    t.input_modes.remove(InputModes::IXON);
+    rustix::termios::tcsetattr(f, OptionalActions::Now, &t)?;
     Ok(())
 }
 
-/// Waits at most `ms` milliseconds for `f` to take a write.
+/// Waits at most `ms` milliseconds for `f` to take a write; a negative `ms` waits without a limit.
 pub fn wait_writable(f: &std::fs::File, ms: i32) -> bool {
-    use std::os::unix::io::AsRawFd;
-    let mut p = libc::pollfd {
-        fd: f.as_raw_fd(),
-        events: libc::POLLOUT,
-        revents: 0,
+    let limit = Timespec {
+        tv_sec: i64::from(ms / 1000),
+        tv_nsec: i64::from(ms % 1000) * 1_000_000,
     };
-    let r = unsafe { libc::poll(&mut p, 1, ms) };
-    r > 0 && (p.revents & libc::POLLOUT) != 0
+    let mut fds = [PollFd::new(f, PollFlags::OUT)];
+    let r = rustix::event::poll(&mut fds, (ms >= 0).then_some(&limit));
+    matches!(r, Ok(n) if n > 0) && fds.iter().any(|p| p.revents().contains(PollFlags::OUT))
 }
 
 /// A datagram socket of some address family, used only as a handle for interface ioctls. The
@@ -281,14 +243,6 @@ pub fn sockaddr_in(addr: std::net::Ipv4Addr) -> libc::sockaddr {
         s_addr: u32::from(addr).to_be(),
     };
     unsafe { std::mem::transmute::<libc::sockaddr_in, libc::sockaddr>(sin) }
-}
-
-/// `execv(path, argv)`: replaces this process; returns only the error.
-pub fn execv(path: &std::ffi::CStr, argv: &[std::ffi::CString]) -> io::Error {
-    let mut ptrs: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
-    ptrs.push(std::ptr::null());
-    unsafe { libc::execv(path.as_ptr(), ptrs.as_ptr()) };
-    errno()
 }
 
 /// Sleeps forever. PID 1 must never exit, or the kernel panics, so this is the last resort when

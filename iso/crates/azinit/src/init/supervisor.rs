@@ -15,6 +15,8 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use rustix::process::Signal;
+
 use super::ring::Source;
 use crate::{initlog, initwarn};
 
@@ -282,7 +284,7 @@ impl Supervisor {
     /// The liveness probe found the child hung: SIGKILL; the reaper sees the exit and restarts it.
     pub fn kill_hung(&mut self) {
         if let Some(c) = self.child.as_ref() {
-            if let Err(e) = super::sys::kill(c.id() as i32, libc::SIGKILL) {
+            if let Err(e) = super::sys::kill(c.id() as i32, Signal::KILL) {
                 initwarn!("{}: SIGKILL: {e}", self.name);
             }
         }
@@ -345,7 +347,7 @@ impl Supervisor {
             return;
         };
         super::panic::set_child(self.slot, None);
-        if let Err(e) = super::sys::kill(c.id() as i32, libc::SIGTERM) {
+        if let Err(e) = super::sys::kill(c.id() as i32, Signal::TERM) {
             initwarn!("{}: SIGTERM: {e}", self.name);
         }
         if wait_for(&mut c, grace) {

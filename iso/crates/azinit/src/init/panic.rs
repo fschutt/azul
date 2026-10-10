@@ -77,7 +77,7 @@ fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
     for c in &CHILDREN {
         let pid = c.load(Ordering::Relaxed);
         if pid > 0 {
-            let _ = super::sys::kill(pid, libc::SIGKILL); // gone already: fine
+            let _ = super::sys::kill(pid, rustix::process::Signal::KILL); // gone already: fine
         }
     }
     match NEXT.get() {
