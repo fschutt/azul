@@ -222,8 +222,10 @@ pub async fn list<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
     Ok(Response::json(200, json!({ "keys": listed })))
 }
 
-/// `POST /v1/drives/{id}/recovery_keys {"recovery_pubkey", "label"}` (a grant): one more key, up
-/// to [`MAX_KEYS`]; 201 with the key as [`list`] shows it.
+/// `POST /v1/drives/{id}/recovery_keys {"recovery_pubkey", "label", "nonce", "signature",
+/// "key_id"?}` (a grant, and once the drive has a key a current key's signature over
+/// `recovery-add:<drive>:<recovery_pubkey>:<nonce>`, F12): one more key, up to [`MAX_KEYS`]; 201
+/// with the key as [`list`] shows it.
 pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
     let drive = owner_call(svc, id, req, now, true).await?;
     let body = req.json();
@@ -241,6 +243,8 @@ pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
         let why = "a drive has at most 10 recovery keys; remove one first";
         return Err(Response::error(409, "too_many_recovery_keys", why));
     }
+    let what = format!("recovery-add:{}:{}", drive.id, given_key(&body));
+    key_consent(svc, &drive, &have, &body, &what).await?;
     let master = svc.current_master().await?;
     let mut key = new_key(id, pubkey, label, now);
     let stmts = [Stmt::new(KEYS_TABLE, vec![]), insert(&master, &key)];
@@ -249,9 +253,11 @@ pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
     Ok(Response::json(201, key.json(&svc.config().masters())))
 }
 
-/// `DELETE /v1/drives/{id}/recovery_keys/{key_id}` (a grant): never the drive's last key (409
-/// `last_recovery_key`), so it keeps a way to lock it down without a device. The delete itself is
-/// conditional on another key being left: two removals at once cannot take both.
+/// `DELETE /v1/drives/{id}/recovery_keys/{key_id} {"nonce", "signature", "key_id"?}` (a grant,
+/// and a current key's signature over `recovery-remove:<drive>:<key_id>:<nonce>`, F12): never the
+/// drive's last key (409 `last_recovery_key`), so it keeps a way to lock it down without a device.
+/// The delete itself is conditional on another key being left: two removals at once cannot take
+/// both.
 pub async fn remove<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
@@ -272,6 +278,8 @@ pub async fn remove<H: HttpPost>(
     if have.len() <= 1 {
         return Err(last());
     }
+    let what = format!("recovery-remove:{}:{key_id}", drive.id);
+    key_consent(svc, &drive, &have, &req.json(), &what).await?;
     let removed = if target.legacy {
         let sql = "update drives set recovery_pubkey = null, recovery_mac = null where id = ? and recovery_pubkey is not null and exists(select 1 from recovery_keys k where k.drive = ?)";
         svc.db.execute(sql, args![id, id]).await
@@ -292,9 +300,11 @@ pub async fn remove<H: HttpPost>(
     Ok(Response::json(200, json!({ "removed": key_id })))
 }
 
-/// `POST /v1/drives/{id}/recovery {"recovery_pubkey", "label"?}` (a grant, the route from before
-/// several keys): the drive's only recovery key from now on - a new recovery code replaces the
-/// old one, which stops working (§18.7 step 3). 200 `{"ok": true, "key_id", "label"}`.
+/// `POST /v1/drives/{id}/recovery {"recovery_pubkey", "label"?, "nonce", "signature",
+/// "key_id"?}` (a grant, the route from before several keys; once the drive has a key, a current
+/// key's signature over `recovery:<drive>:<recovery_pubkey>:<nonce>`, F12 option C): the drive's
+/// only recovery key from now on - a new recovery code replaces the old one, which stops working
+/// (§18.7 step 3). 200 `{"ok": true, "key_id", "label"}`.
 pub async fn set_only<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
@@ -305,6 +315,9 @@ pub async fn set_only<H: HttpPost>(
     let body = req.json();
     let pubkey = pubkey_of(&body)?;
     let label = label_of(&body, KIT_LABEL)?;
+    let have = keys_of(svc, &drive).await?;
+    let what = format!("recovery:{}:{}", drive.id, given_key(&body));
+    key_consent(svc, &drive, &have, &body, &what).await?;
     let master = svc.current_master().await?;
     let key = new_key(&drive.id, pubkey, label, now);
     let only = "update drives set recovery_pubkey = null, recovery_mac = null where id = ?";
@@ -325,13 +338,24 @@ pub async fn set_only<H: HttpPost>(
 }
 
 /// The key a recovery-key lockdown request (`{"nonce", "signature", "key_id"?}`, the signature
-/// over `lockdown:<drive>:<nonce>`) is signed by: any of the drive's keys, the one `key_id` names
-/// when given. 400 `no_recovery_key` without any, 401 when none of them signed it; only a key a
-/// token master MAC'd for this drive counts (AZLINSEC17 F25: 401 a wrong MAC, 503 none yet).
+/// over `lockdown:<drive>:<nonce>`) is signed by ([`find_signer`]).
 pub async fn lockdown_signer<H: HttpPost>(
     svc: &Service<H>,
     drive: &Drive,
     body: &J,
+) -> Result<RecoveryKey, Response> {
+    find_signer(svc, drive, body, &format!("lockdown:{}", drive.id)).await
+}
+
+/// The drive's key that signed `<what>:<nonce>` (`{"nonce", "signature", "key_id"?}` of `body`):
+/// any of its keys, the one `key_id` names when given. 400 `no_recovery_key` without any, 401
+/// when none of them signed it; only a key a token master MAC'd for this drive counts
+/// (AZLINSEC17 F25: 401 a wrong MAC, 503 none yet). The nonce is not counted here.
+pub async fn find_signer<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+    body: &J,
+    what: &str,
 ) -> Result<RecoveryKey, Response> {
     let have = keys_of(svc, drive).await?;
     if have.is_empty() {
@@ -341,7 +365,7 @@ pub async fn lockdown_signer<H: HttpPost>(
     let nonce = body.get("nonce").and_then(|n| n.as_str()).unwrap_or("");
     let sig = body.get("signature").and_then(|n| n.as_str()).unwrap_or("");
     let wanted = body.get("key_id").and_then(|k| k.as_str());
-    let msg = format!("lockdown:{}:{nonce}", drive.id);
+    let msg = format!("{what}:{nonce}");
     let signed = |k: &RecoveryKey| keys::ed::verify_b64(&k.pubkey, msg.as_bytes(), sig).is_ok();
     let signer = have
         .into_iter()
@@ -352,6 +376,49 @@ pub async fn lockdown_signer<H: HttpPost>(
         return Err(drives::unverified("recovery key", signer.mac.is_none()));
     }
     Ok(signer)
+}
+
+/// What only the holder of a recovery key may do (F12, option 1 + C: the recovery code always
+/// wins over a device): the key that signed `<what>:<nonce>`, its nonce counted once per drive
+/// (as a lockdown's, AZLINSEC17 F14). 403 `recovery_key_required` without a signature.
+pub async fn signed_by<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+    body: &J,
+    what: &str,
+) -> Result<RecoveryKey, Response> {
+    if body.get("signature").is_none() {
+        let why = "this takes a signature by one of the drive's recovery keys";
+        return Err(Response::error(403, "recovery_key_required", why));
+    }
+    let signer = find_signer(svc, drive, body, what).await?;
+    let nonce = body.get("nonce").and_then(|n| n.as_str()).unwrap_or("");
+    drives::recovery_nonce_once(svc, &drive.id, nonce).await?;
+    Ok(signer)
+}
+
+/// A change of the recovery keys of a drive that `have`s some (F12, option C): besides the drive
+/// token, a current key's signature over `<what>:<nonce>` ([`signed_by`]). A drive without any
+/// key takes its first on the token alone. Called after every other check, so a request refused
+/// anyway spends no nonce.
+async fn key_consent<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+    have: &[RecoveryKey],
+    body: &J,
+    what: &str,
+) -> Result<(), Response> {
+    if have.is_empty() {
+        return Ok(());
+    }
+    signed_by(svc, drive, body, what).await.map(|_| ())
+}
+
+/// The `recovery_pubkey` of a request as sent: what its signature covers.
+fn given_key(body: &J) -> &str {
+    body.get("recovery_pubkey")
+        .and_then(|p| p.as_str())
+        .unwrap_or("")
 }
 
 // ---- the lookup by recovery key (§18.8: the kit leaves the drive id out on purpose) ----------

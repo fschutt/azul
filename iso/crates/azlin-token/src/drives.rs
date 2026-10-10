@@ -597,6 +597,9 @@ pub async fn signup_response<H: HttpPost>(
         "quota_bytes": drive.quota_bytes,
         "read_only": read_only || drive.status == "read_only",
         "period_until": drive.period_until.map(azlin_proto::time::rfc3339),
+        // every device sees a pending recovery-key lockdown at its refresh (F12): the owner's
+        // other devices say so at once
+        "lockdown_pending_until": drive.lockdown_pending_until.map(azlin_proto::time::rfc3339),
         "drive_token": drive_token,
         "tier": drive.tier,
     }))
@@ -948,16 +951,21 @@ pub async fn lockdown<H: HttpPost>(
         stmts.push(Stmt::new("update drives set lockdown_at = ?, lockdown_by = 'recovery', lockdown_pending_until = ? where id = ?", args![now, now + LOCKDOWN_PENDING_SECS, id]));
         stmts.push(Stmt::new("insert into node_events(node_id, at, level, kind, message, count) values(0, ?, 'warn', 'lockdown_pending', ?, 1)", args![now, format!("drive {id}: recovery-key lockdown pending 48 h")]));
     } else {
-        // every other family, the one that asked included (it gets the new one)
+        // every other family, the one that asked included (it gets the new one) - but not a
+        // pending recovery-key lockdown's: the recovery key wins (F12, option 1), so a thief's
+        // device lockdown cannot end the owner's recovery; its 48 h and its freeze stay too
         let others = args![id, new_family_id.clone()];
-        let filter = "drive = ? and family != ?";
+        let filter = "drive = ? and family != ? and member != 'recovery-pending'";
         stmts.push(rowsig::family_revoke(filter, others, now, "lockdown"));
         stmts.push(Stmt::new(
             "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
             args![now, drive.bucket.clone()],
         ));
         stmts.push(revocation(&master, id, None, now));
-        stmts.push(Stmt::new("update drives set lockdown_at = ?, lockdown_by = ?, lockdown_pending_until = null where id = ?", args![now, member.clone(), id]));
+        stmts.push(Stmt::new(
+            "update drives set lockdown_at = ?, lockdown_by = ? where id = ?",
+            args![now, member.clone(), id],
+        ));
     }
     svc.db.execute_many(&stmts).await.map_err(db_err)?;
     // the families just revoked, MAC'd as revoked (AZLINSEC17 F25)
@@ -977,15 +985,10 @@ pub async fn lockdown<H: HttpPost>(
         rowsig::revoke_keys(&svc.db, &master, "bucket = ?", bucket, now)
             .await
             .map_err(db_err)?;
+        // the delete pause, never shorter than a pending recovery lockdown's
         let until = now + LOCKDOWN_DELETE_PAUSE_SECS;
-        // it ends a pending recovery-key lockdown, and with it that one's freeze (unless unpaid)
-        let thaw = drive.lockdown_pending_until.is_some();
-        let unpaid = drive.status == "read_only";
         change_bucket(svc, &drive.bucket, |b| {
-            b.lockdown_until = Some(until);
-            if thaw {
-                b.read_only = unpaid;
-            }
+            b.lockdown_until = Some(b.lockdown_until.map_or(until, |u| u.max(until)));
         })
         .await?;
     }
@@ -1005,7 +1008,7 @@ pub async fn lockdown<H: HttpPost>(
 
 /// A recovery-key lockdown's nonce counts once per drive (AZLINSEC17 F14): a captured request,
 /// replayed, gets nothing. Only its hash is kept, without a time (D37). 16 to 128 characters.
-async fn recovery_nonce_once<H: HttpPost>(
+pub(crate) async fn recovery_nonce_once<H: HttpPost>(
     svc: &Service<H>,
     drive: &str,
     nonce: &str,
@@ -1042,14 +1045,12 @@ pub async fn lockdown_cancel<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    let (_, member) = authenticate(svc, id, req, now).await?;
-    if member == RECOVERY_PENDING {
-        return Err(Response::error(
-            403,
-            "forbidden",
-            "the pending device cannot cancel its own lockdown",
-        ));
-    }
+    // F12 (option 1 + C): the recovery code always wins. Only one of the drive's recovery keys
+    // calls a recovery-key lockdown off (`lockdown-cancel:<drive>:<nonce>`), never a device's
+    // token: a stolen device would keep the drive.
+    let what = format!("lockdown-cancel:{id}");
+    let signer = recovery::signed_by(svc, &drive, &req.json(), &what).await?;
+    let member = format!("recovery:{}", signer.id);
     if drive.lockdown_pending_until.is_none() {
         return Err(Response::error(
             409,
