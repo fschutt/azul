@@ -129,7 +129,8 @@ console (on request) shows the VGA screen the sx65 kernel writes to (`kernel/pro
    the delivery mail; `azctl hetzner status` shows the server.
 3. `azctl build --all` (Linux, or the Debian container on macOS; it has clang, lld and llvm for
    Limine): `out/sx65.img.zst`, `out/SHA256SUMS`.
-4. `azctl release prepare v1 && azctl release sign --dev && azctl release publish v1`. With no block
+4. `azctl release prepare v1 && azctl release sign v1 --dev && azctl release publish v1` (the
+   signature names `v1`: nodes take those bytes for no other version, F17). With no block
    serving yet the files go to R2 only and the release rows point there (`sx65` for upgrades,
    `sx65.img` for `node provision`); `node provision` presigns the R2 URL for the rescue system and
    checks the image's SHA-256 from the row. Any other HTTPS URL works with `--image-url URL

@@ -130,6 +130,8 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "master_trust": node.control.trust_json(),
     });
     v["tls"] = node.tls_status();
+    let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    v["release_floor"] = json!({ "highest": floor.highest, "allow": floor.allow });
     v
 }
 
@@ -161,6 +163,25 @@ fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
     };
     let body = json!({ "error": e.to_string() }).to_string();
     reply(status, body, "application/json")
+}
+
+/// `POST /admin/allow-downgrade {"version": "v1"}` (`azctl rollback`, F17): the node may go to this
+/// one version below its floor; kept on its first data disk until it runs it.
+fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
+    let v: serde_json::Value =
+        serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
+    let version = v["version"].as_str().unwrap_or("").trim().to_string();
+    if azlin_proto::release::version_key(&version).is_none() {
+        let why = "version: an ordered release version (v1, v1.2, v1.2.3)";
+        return Err(AdminError::BadRequest(why.into()));
+    }
+    let mut floor = node.floor.lock().unwrap_or_else(|p| p.into_inner());
+    floor.allow(&version);
+    floor
+        .save(&node.floor_path)
+        .map_err(|e| AdminError::CannotPersist(e.to_string()))?;
+    log::warn!(target: "azlin::upgrade", "the operator allows a downgrade to {version}");
+    Ok(version)
 }
 
 /// `POST /admin/master-keys {"keys": ["g<N>:<public key>"]}`: the anchors are persisted in
@@ -257,6 +278,13 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
         ("POST", "/admin/master-keys") => match master_keys(&node, &body).await {
             Ok(gens) => {
                 let body = json!({ "anchored": gens }).to_string();
+                reply(StatusCode::OK, body, "application/json")
+            }
+            Err(e) => admin_error(&e),
+        },
+        ("POST", "/admin/allow-downgrade") => match allow_downgrade(&node, &body) {
+            Ok(v) => {
+                let body = json!({ "allowed": v }).to_string();
                 reply(StatusCode::OK, body, "application/json")
             }
             Err(e) => admin_error(&e),

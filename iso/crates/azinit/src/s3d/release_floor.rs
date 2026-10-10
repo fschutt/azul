@@ -9,6 +9,7 @@
 
 use std::path::Path;
 
+use azlin_proto::release;
 use serde::{Deserialize, Serialize};
 
 /// The floor's file, next to `control-cache.json`.
@@ -27,28 +28,55 @@ pub struct Floor {
 impl Floor {
     /// The floor in `path`; none yet (or unreadable): no floor.
     pub fn load(path: &Path) -> Floor {
-        todo!("Floor::load({})", path.display())
+        std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        todo!("Floor::save({})", path.display())
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).expect("json"))?;
+        std::fs::rename(&tmp, path)
     }
 
     /// The node runs `release`: the floor rises to it; an allowed downgrade that now runs becomes
     /// the floor and the permission is used up. Whether anything changed.
     pub fn ran(&mut self, release: &str) -> bool {
-        todo!("Floor::ran({release})")
+        if self.allow.as_deref() == Some(release) {
+            self.highest = Some(release.to_string());
+            self.allow = None;
+            return true;
+        }
+        if release::version_key(release).is_none() {
+            return false;
+        }
+        let higher = match &self.highest {
+            Some(h) => release::is_downgrade(h, release),
+            None => true,
+        };
+        if higher {
+            self.highest = Some(release.to_string());
+        }
+        higher
     }
 
     /// Why an upgrade to `want` is refused: an ordered version below the floor that the operator
     /// did not allow.
     pub fn refuses(&self, want: &str) -> Option<String> {
-        todo!("Floor::refuses({want})")
+        let floor = self.highest.as_deref()?;
+        if !release::is_downgrade(want, floor) || self.allow.as_deref() == Some(want) {
+            return None;
+        }
+        Some(format!(
+            "{want} is below {floor}, the highest release this node ran: a downgrade needs \
+             `azctl rollback {want}` (the admin port allows it), never Turso alone"
+        ))
     }
 
     /// The operator allows `version` once (it may be below the floor).
     pub fn allow(&mut self, version: &str) {
-        todo!("Floor::allow({version})")
+        self.allow = Some(version.to_string());
     }
 }
 

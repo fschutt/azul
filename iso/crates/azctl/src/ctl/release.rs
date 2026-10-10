@@ -1,5 +1,5 @@
 //! The release pipeline from the laptop's side (§16.2, D34, D59, D60): `release prepare` commits the
-//! local build's `SHA256SUMS` with the tag, `release sign [--offline]` signs them (CI's key from the
+//! local build's `SHA256SUMS` with the tag, `release sign <tag> [--offline]` signs them for that tag (CI's key from the
 //! `release` environment, or its copy in the secrets repo), `release publish` uploads the artifacts and
 //! writes the Turso release record, `test release <tag>` verifies a published release against the local
 //! build and runs the suites, and `rollout` sets `desired_release` node by node (a stub until M7 makes
@@ -26,7 +26,7 @@ use super::secrets;
 pub const RELEASE_PUBKEYS: Option<&str> = option_env!("AZLIN_RELEASE_PUBKEY");
 
 /// Phase 0's throwaway dev key pair (public half); the private half is generated into the dev state by
-/// `release sign --dev` and never committed.
+/// `release sign <tag> --dev` and never committed.
 pub fn trusted_pubkeys() -> Vec<String> {
     let mut v: Vec<String> = RELEASE_PUBKEYS
         .map(|s| {
@@ -98,6 +98,7 @@ fn git(iso: &Path, args: &[&str]) -> anyhow::Result<String> {
 /// `release prepare v2`: `releases/<tag>/SHA256SUMS` + `manifest.json` of the local build, committed and
 /// tagged. CI rebuilds the commit and publishes only if its bytes match (D59).
 pub fn prepare(tag: &str, yes: bool) -> anyhow::Result<()> {
+    ordered_tag(tag)?;
     let iso = iso_dir()?;
     let out = out_dir()?;
     let sums = out.join("SHA256SUMS");
@@ -136,14 +137,32 @@ pub fn prepare(tag: &str, yes: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `release sign [--offline|--dev]`: `SHA256SUMS.sig` next to the local build and `signer_key_id` in
-/// the manifest.
-pub fn sign(cfg: &CtlConfig, env: &str, offline: bool, dev: bool) -> anyhow::Result<String> {
+/// A release tag the nodes can order (F17: their downgrade guard compares versions).
+fn ordered_tag(tag: &str) -> anyhow::Result<()> {
+    if release::version_key(tag).is_none() {
+        return Err(out::err(
+            out::USAGE,
+            format!("release tag {tag}: an ordered version (v1, v1.2, v1.2.3), so nodes can refuse a downgrade"),
+        ));
+    }
+    Ok(())
+}
+
+/// `release sign <tag> [--offline|--dev]`: `SHA256SUMS.sig` for release `tag` next to the local
+/// build (the signature names the version, F17) and `signer_key_id` in the manifest.
+pub fn sign(
+    cfg: &CtlConfig,
+    env: &str,
+    tag: &str,
+    offline: bool,
+    dev: bool,
+) -> anyhow::Result<String> {
+    ordered_tag(tag)?;
     let out = out_dir()?;
     let sums =
         std::fs::read(out.join("SHA256SUMS")).map_err(|_| anyhow::anyhow!("no local build"))?;
     let key = signing_key(cfg, env, offline, dev)?;
-    let sig = release::sign_sums(&key, &sums);
+    let sig = release::sign_release(&key, tag, &sums);
     std::fs::write(out.join("SHA256SUMS.sig"), &sig)?;
     let kid = release::key_id(&azlin_proto::b64(key.verifying_key().as_bytes()));
     if let Ok(m) = std::fs::read(out.join("manifest.json")) {
@@ -153,7 +172,7 @@ pub fn sign(cfg: &CtlConfig, env: &str, offline: bool, dev: bool) -> anyhow::Res
         }
     }
     // the signature verifies against the keys this build trusts
-    release::verify_sums(&trusted_pubkeys(), &sums, &sig).map_err(|e| anyhow::anyhow!("the signature does not verify against the compiled-in keys ({e}); set AZLIN_RELEASE_PUBKEY at build time"))?;
+    release::verify_release(&trusted_pubkeys(), tag, &sums, &sig).map_err(|e| anyhow::anyhow!("the signature does not verify against the compiled-in keys ({e}); set AZLIN_RELEASE_PUBKEY at build time"))?;
     if offline {
         say!("signed offline (D60): the emergency path; CI re-verifies the bytes once GitHub is back");
     }
@@ -219,8 +238,15 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
     let sig = std::fs::read_to_string(out.join("SHA256SUMS.sig"))
         .map_err(|_| anyhow::anyhow!("not signed: `azctl release sign`"))?;
     if !o.allow_unverified {
-        release::verify_sums(&trusted_pubkeys(), sums_text.as_bytes(), &sig)
-            .map_err(|e| anyhow::anyhow!("signature: {e}"))?;
+        release::verify_release(&trusted_pubkeys(), &o.tag, sums_text.as_bytes(), &sig).map_err(
+            |e| {
+                anyhow::anyhow!(
+                    "signature for {}: {e} (`azctl release sign {}`)",
+                    o.tag,
+                    o.tag
+                )
+            },
+        )?;
     }
     let entries = release::parse_sums(&sums_text);
     let targets: Vec<(String, String)> = vec![
@@ -412,7 +438,7 @@ pub async fn publish_test_release(
     };
     std::fs::write(
         dir.path().join("SHA256SUMS.sig"),
-        release::sign_sums(&key, sums.as_bytes()),
+        release::sign_release(&key, version, sums.as_bytes()),
     )?;
     std::fs::write(
         dir.path().join("manifest.json"),
@@ -491,7 +517,7 @@ pub async fn test_release(ctl: &Ctl, tag: &str, run_suites: bool) -> anyhow::Res
             String::from_utf8_lossy(&body).to_string()
         }
     };
-    let kid = release::verify_sums(&trusted_pubkeys(), remote_sums.as_bytes(), &sig)
+    let kid = release::verify_release(&trusted_pubkeys(), tag, remote_sums.as_bytes(), &sig)
         .map_err(|e| anyhow::anyhow!("signature of {tag}: {e}"))?;
     say!("{tag}: signature ok (key {kid})");
     let local = out_dir()?.join("SHA256SUMS");
@@ -802,12 +828,15 @@ async fn known_release(ctl: &Ctl, version: &str) -> anyhow::Result<bool> {
 /// `rollback <version>`: every node (of one block) gets `desired_release = version` at once; a node that
 /// already runs it does nothing. The halt flag stays as it is: a rollback is the way out of a halt.
 pub async fn rollback(
-    ctl: &Ctl,
+    ops: &super::ops::Ops,
     version: &str,
     block: Option<&str>,
     dry_run: bool,
     yes: bool,
 ) -> anyhow::Result<Action> {
+    let ctl = &ops.ctl;
+    // nodes refuse a version below the highest they ran unless the admin port allowed it (F17)
+    let ordered = release::version_key(version).is_some();
     if !known_release(ctl, version).await? {
         return Err(out::err(
             out::NOT_FOUND,
@@ -840,6 +869,13 @@ pub async fn rollback(
     );
     a.destructive = true;
     for n in &targets {
+        if ordered {
+            a.steps.push(format!(
+                "{}/{}: POST /admin/allow-downgrade {version} (the admin token)",
+                block_of(n),
+                n.name
+            ));
+        }
         a.steps.push(format!(
             "{}/{}: desired_release -> {version}",
             block_of(n),
@@ -869,6 +905,18 @@ pub async fn rollback(
         )?,
         "cancelled"
     );
+    if ordered {
+        for n in &targets {
+            let body = json!({ "version": version });
+            match super::sites::admin_post(ops, n, "/admin/allow-downgrade", body).await {
+                Ok(_) => say!("{}: allows {version}", n.name),
+                Err(e) => a.warnings.push(format!(
+                    "{}: the downgrade was not allowed ({e:#}); it stays where it is",
+                    n.name
+                )),
+            }
+        }
+    }
     let mut set = Vec::new();
     for n in &targets {
         ctl.client

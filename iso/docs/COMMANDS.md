@@ -2291,7 +2291,10 @@ Options:
 Sign the local build (`AZLIN_RELEASE_KEY` in CI; `--offline` from the secrets repo; `--dev`)
 
 ```
-azctl release sign [OPTIONS]
+azctl release sign [OPTIONS] <TAG>
+
+Arguments:
+  <TAG>  The release the signature is for (F17: nodes take it for this version only)
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)

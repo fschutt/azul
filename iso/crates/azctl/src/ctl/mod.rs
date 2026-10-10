@@ -537,6 +537,8 @@ pub enum ReleaseCmd {
     Prepare { tag: String },
     /// Sign the local build (`AZLIN_RELEASE_KEY` in CI; `--offline` from the secrets repo; `--dev`).
     Sign {
+        /// The release the signature is for (F17: nodes take it for this version only).
+        tag: String,
         #[arg(long)]
         offline: bool,
         #[arg(long)]
@@ -2879,8 +2881,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let e = env_of(&cfg, &env);
             match cmd {
                 ReleaseCmd::Prepare { tag } => release::prepare(&tag, yes)?,
-                ReleaseCmd::Sign { offline, dev } => {
-                    let kid = release::sign(&cfg, &e, offline, dev)?;
+                ReleaseCmd::Sign { tag, offline, dev } => {
+                    let kid = release::sign(&cfg, &e, &tag, offline, dev)?;
                     let a = done(
                         "release sign",
                         format!("signed with key {kid}"),
@@ -2979,8 +2981,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         } => {
             let e = env_of(&cfg, &env);
             live_guard_unless(dry_run, &e, yes)?;
-            let ctl = ctl_for(&cfg, &e)?;
-            let a = release::rollback(&ctl, &version, block.as_deref(), dry_run, yes).await?;
+            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            let a = release::rollback(&ops, &version, block.as_deref(), dry_run, yes).await?;
             out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
         }
         Cmd::Incident { cmd } => {

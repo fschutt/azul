@@ -97,6 +97,10 @@ pub struct Node {
     pub http: reqwest::Client,
     /// The block's certificate the S3 port serves with node.toml `[tls] enabled` (D13).
     pub tls: Arc<tls::BlockCert>,
+    /// The highest release this node ran, and a downgrade the operator allowed (F17).
+    pub floor: Mutex<release_floor::Floor>,
+    /// Where [`Node::floor`] is kept (the first data disk).
+    pub floor_path: PathBuf,
 }
 
 impl Node {
@@ -822,6 +826,15 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         Err(_) => tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.admin)).await?,
     };
 
+    // the release floor (F17): what runs now raises it
+    let floor_path = dirs[0].join(release_floor::FILE);
+    let mut floor = release_floor::Floor::load(&floor_path);
+    if floor.ran(&release) {
+        if let Err(e) = floor.save(&floor_path) {
+            log::warn!(target: "azlin::upgrade", "{}: {e}", floor_path.display());
+        }
+    }
+
     // store
     let store = Arc::new(Store::open(&dirs, a.max_volume_bytes)?);
 
@@ -889,6 +902,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         s3_addr,
         http: crate::util::http::build_client(std::time::Duration::from_secs(60)),
         tls: tls::BlockCert::new(),
+        floor: Mutex::new(floor),
+        floor_path,
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));

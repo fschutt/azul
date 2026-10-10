@@ -99,16 +99,16 @@ pub fn verify_sums(trusted_pubkeys: &[String], sums: &[u8], sig: &str) -> Result
 
 /// What a release signature covers: the version and the sums (`azlin-release-v2`).
 pub fn release_message(version: &str, sums: &[u8]) -> Vec<u8> {
-    todo!("release_message({version}, {})", sums.len())
+    let mut m = format!("azlin-release-v2\n{version}\n").into_bytes();
+    m.extend_from_slice(sums);
+    m
 }
 
 /// `SHA256SUMS.sig` for release `version`.
 pub fn sign_release(signing_key: &ed25519_dalek::SigningKey, version: &str, sums: &[u8]) -> String {
-    todo!(
-        "sign_release({}, {version}, {})",
-        signing_key.verifying_key().as_bytes().len(),
-        sums.len()
-    )
+    let pubkey = crate::b64(signing_key.verifying_key().as_bytes());
+    let sig = ed::sign_b64(signing_key, &release_message(version, sums));
+    format!("azlin-sig-v2 {} {version} {sig}\n", key_id(&pubkey))
 }
 
 /// Verifies a `SHA256SUMS.sig` for release `version` against any of the trusted public keys
@@ -119,23 +119,48 @@ pub fn verify_release(
     sums: &[u8],
     sig: &str,
 ) -> Result<String, KeyError> {
-    todo!(
-        "verify_release({}, {version}, {}, {})",
-        trusted_pubkeys.len(),
-        sums.len(),
-        sig.len()
-    )
+    let mut parts = sig.split_whitespace();
+    if parts.next() != Some("azlin-sig-v2") {
+        return Err(KeyError::Encoding);
+    }
+    let kid = parts.next().ok_or(KeyError::Encoding)?;
+    let named = parts.next().ok_or(KeyError::Encoding)?;
+    let sig_b64 = parts.next().ok_or(KeyError::Encoding)?;
+    if named != version {
+        return Err(KeyError::Signature);
+    }
+    let key = trusted_pubkeys
+        .iter()
+        .find(|k| key_id(k) == kid)
+        .ok_or(KeyError::Signature)?;
+    ed::verify_b64(key, &release_message(version, sums), sig_b64)?;
+    Ok(kid.to_string())
 }
 
 /// A release version as numbers: `v1`, `v1.2`, `v1.2.3`, `1.2.3`. Anything else (a test label like
 /// `v-chaos-12`, a pre-release suffix) is not ordered and never counts as a downgrade.
 pub fn version_key(v: &str) -> Option<(u64, u64, u64)> {
-    todo!("version_key({v})")
+    let digits = v.strip_prefix('v').unwrap_or(v);
+    let parts: Vec<&str> = digits.split('.').collect();
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let mut n = [0u64; 3];
+    for (i, p) in parts.iter().enumerate() {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        n[i] = p.parse().ok()?;
+    }
+    Some((n[0], n[1], n[2]))
 }
 
 /// Whether `want` is below `floor` (both ordered versions).
 pub fn is_downgrade(want: &str, floor: &str) -> bool {
-    todo!("is_downgrade({want}, {floor})")
+    match (version_key(want), version_key(floor)) {
+        (Some(w), Some(f)) => w < f,
+        _ => false,
+    }
 }
 
 /// `manifest.json` next to the artifacts: what `ctl test release` and the nodes (M7) read.
