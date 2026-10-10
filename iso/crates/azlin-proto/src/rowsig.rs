@@ -1500,6 +1500,55 @@ mod tests {
     }
 
     #[test]
+    fn a_bucket_moving_in_is_kept_only_with_a_signed_knob_naming_this_block() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        // block 1 is the destination; the rows are block 3's buckets
+        let row = |name: &str| Bucket {
+            block_id: 3,
+            ..bucket(name)
+        };
+        let mut snap = ControlSnapshot {
+            fetched_at: T0,
+            block: Some(block()),
+            buckets: vec![row("d-in"), row("d-elsewhere"), row("d-unsigned")],
+            moving_in: vec!["d-in".into(), "d-elsewhere".into(), "d-unsigned".into()],
+            ..Default::default()
+        };
+        let knobs = [
+            ("d-in", crate::control::bucket_move_value(3, T0, 1), true),
+            (
+                "d-elsewhere",
+                crate::control::bucket_move_value(3, T0, 2),
+                true,
+            ),
+            (
+                "d-unsigned",
+                crate::control::bucket_move_value(3, T0, 1),
+                false,
+            ),
+        ];
+        for (name, value, signed) in knobs {
+            let key = format!("bucket_move:{name}");
+            snap.node_config.insert(key.clone(), value.clone());
+            if signed {
+                let s = sig(&m0, config_msg(&key, &value, 1), 1);
+                snap.sigs.insert(config_key(&key), s);
+            }
+            let b = sig(&m0, bucket_msg(&row(name), 1), 1);
+            snap.sigs.insert(bucket_key(name), b);
+        }
+        let v = verify_snapshot(snap, &t, &Sticky::default(), &policy(T0));
+        let names: Vec<&str> = v.snap.buckets.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["d-in"],
+            "a move to another block, or an unsigned knob: no row"
+        );
+        assert_eq!(v.snap.moving_in, vec!["d-in".to_string()]);
+    }
+
+    #[test]
     fn an_older_signed_version_of_a_row_is_a_replay() {
         let m0 = master(0, 1);
         let t = trust(&m0);

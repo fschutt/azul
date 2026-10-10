@@ -1416,3 +1416,84 @@ async fn delete_all(http: &reqwest::Client, c: &S3Client, now: fn() -> i64) -> a
         n += keys.len() as u64;
     }
 }
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+
+    fn obj(key: &str, etag: &str, at: i64) -> Listed {
+        Listed {
+            key: key.into(),
+            etag: etag.into(),
+            size: 1,
+            last_modified: at,
+        }
+    }
+
+    #[test]
+    fn a_copy_pass_copies_what_is_new_or_changed_and_deletes_what_the_source_deleted() {
+        let s = obj("k", "e1", 100);
+        // the first pass: everything the destination does not hold the same
+        assert_eq!(move_step(Some(&s), None, None), Some(MoveStep::Copy));
+        let same = obj("k", "e1", 50);
+        assert_eq!(
+            move_step(Some(&s), Some(&same), None),
+            None,
+            "a resumed move"
+        );
+        let other = obj("k", "e0", 50);
+        assert_eq!(
+            move_step(Some(&s), Some(&other), None),
+            Some(MoveStep::Copy)
+        );
+        // later passes: written on the source since the previous pass began (its own clock)
+        assert_eq!(
+            move_step(Some(&s), Some(&other), Some(100)),
+            Some(MoveStep::Copy)
+        );
+        assert_eq!(
+            move_step(Some(&s), Some(&other), Some(101)),
+            None,
+            "copied before"
+        );
+        assert_eq!(move_step(Some(&s), None, Some(500)), Some(MoveStep::Copy));
+        // deleted on the source while the copy ran
+        assert_eq!(
+            move_step(None, Some(&other), Some(500)),
+            Some(MoveStep::Delete)
+        );
+        assert_eq!(move_step(None, None, Some(500)), None);
+    }
+
+    #[test]
+    fn a_moved_object_keeps_its_type_and_metadata() {
+        let got = vec![
+            ("Content-Type".to_string(), "text/plain".to_string()),
+            ("x-amz-meta-azl1-size".to_string(), "42".to_string()),
+            ("Cache-Control".to_string(), "no-cache".to_string()),
+            ("content-disposition".to_string(), "attachment".to_string()),
+            ("content-encoding".to_string(), "br".to_string()),
+            ("etag".to_string(), "\"x\"".to_string()),
+            ("x-azlin-request-id".to_string(), "r".to_string()),
+            ("content-length".to_string(), "1".to_string()),
+        ];
+        let (ct, extra) = copied_headers(&got);
+        assert_eq!(ct, "text/plain");
+        let names: Vec<&str> = extra.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "x-amz-meta-azl1-size",
+                "cache-control",
+                "content-disposition",
+                "content-encoding"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_write_freeze_outlasts_two_control_polls() {
+        assert!(freeze_secs("dev") >= 2 * 2 + 1, "dev nodes poll every 2 s");
+        assert!(freeze_secs("live") >= 2 * 10 + 5, "a node polls every 10 s");
+    }
+}

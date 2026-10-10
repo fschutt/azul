@@ -545,6 +545,26 @@ mod tests {
     }
 
     #[test]
+    fn a_bucket_move_knob_names_source_time_and_destination() {
+        let v = bucket_move_value(1, 1_800_000_000, 2);
+        assert_eq!(v, "1:1800000000:2");
+        assert_eq!(parse_bucket_move(&v), Some((1, 1_800_000_000, Some(2))));
+        // a knob written before RC4 names no destination
+        assert_eq!(
+            parse_bucket_move("1:1800000000"),
+            Some((1, 1_800_000_000, None))
+        );
+        assert_eq!(parse_bucket_move("1:x:2"), None);
+        assert_eq!(parse_bucket_move("1:2:3:4"), None);
+        assert_eq!(parse_bucket_move(""), None);
+        let snap = ControlSnapshot {
+            moving_in: vec!["d-in".into()],
+            ..Default::default()
+        };
+        assert!(snap.moving_in("d-in") && !snap.moving_in("d-other"));
+    }
+
+    #[test]
     fn a_cache_from_before_generations_still_loads() {
         let old = r#"{"fetched_at":1,"block":null,"nodes":[],"block_key_sealed":null,
             "block_secrets":[{"block_id":1,"epoch":9,"sealed":"x","not_before":0,"not_after":2}],
