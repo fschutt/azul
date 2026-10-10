@@ -102,6 +102,40 @@ pub async fn health<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Vec<BlockHe
         .collect())
 }
 
+/// A certificate pages this long before it ends (RCONTROL17 RC7): two weeks to renew it.
+pub const CERT_PAGE_SECS: i64 = 14 * 86_400;
+/// A block without the next epoch's sealed secret pages this long before that epoch starts.
+pub const EPOCH_PAGE_SECS: i64 = 3 * 86_400;
+/// A node's Turso token pages this long before it ends (the upkeep renews 10 days ahead).
+pub const NODE_TOKEN_PAGE_SECS: i64 = 5 * 86_400;
+/// The token server's error events of this last stretch page.
+pub const SERVER_ERRORS_SECS: i64 = 3600;
+
+/// The control plane's clocks (RCONTROL17 RC7): what runs out unless someone or something
+/// renews it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlClocks {
+    /// Per block with a certificate: `(block name, its not_after)`. A block without one (plain
+    /// HTTP, process mode) is not listed and pages nothing.
+    pub certs: Vec<(String, i64)>,
+    /// Per block: `(block name, the epoch numbers it has sealed secrets for)`.
+    pub sealed: Vec<(String, Vec<u32>)>,
+    /// Per node whose token end is known: `(node name, block name, when its newest token ends)`.
+    pub node_tokens: Vec<(String, String, i64)>,
+    /// The token server's error events (node 0) of the last [`SERVER_ERRORS_SECS`].
+    pub server_errors: i64,
+}
+
+/// The pages the control plane's clocks call for at `now` (RCONTROL17 RC7): a certificate
+/// within [`CERT_PAGE_SECS`] of its end, a block without the current epoch's sealed secret or,
+/// within [`EPOCH_PAGE_SECS`] of the next epoch, without the next one's (credentials stop
+/// verifying), a node token within [`NODE_TOKEN_PAGE_SECS`] of its end, and any error of the
+/// token server in the last hour.
+pub fn control_pages(c: &ControlClocks, now: i64) -> Vec<Page> {
+    let _ = (c, now);
+    Vec::new()
+}
+
 /// `status.json` for the status page: per block, can it serve and is it degraded; per node, up or down.
 pub fn status_json(health: &[BlockHealth], now: i64, down_secs: i64) -> Value {
     let blocks: Vec<Value> = health
@@ -217,4 +251,94 @@ pub fn discord_body(page: &Page, cleared: bool) -> Value {
         format!("🚨 {}", page.message)
     };
     json!({"content": text, "username": "azlin watcher"})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::creds::{epoch_of, epoch_window};
+
+    const NOW: i64 = 1_791_590_400;
+    const DAY: i64 = 86_400;
+
+    fn keys(pages: &[Page]) -> Vec<String> {
+        pages.iter().map(|p| p.key.clone()).collect()
+    }
+
+    #[test]
+    fn a_certificate_pages_two_weeks_before_it_ends_and_a_block_without_one_never() {
+        let c = ControlClocks {
+            certs: vec![("b1".into(), NOW + 10 * DAY), ("b2".into(), NOW + 30 * DAY)],
+            ..Default::default()
+        };
+        let pages = control_pages(&c, NOW);
+        assert_eq!(keys(&pages), vec!["cert:b1:expiring".to_string()]);
+        assert_eq!(pages[0].block, "b1");
+        assert_eq!(pages[0].severity, Severity::Page);
+        let ended = ControlClocks {
+            certs: vec![("b1".into(), NOW - DAY)],
+            ..Default::default()
+        };
+        assert_eq!(
+            keys(&control_pages(&ended, NOW)),
+            vec!["cert:b1:expiring".to_string()]
+        );
+        assert!(control_pages(&ControlClocks::default(), NOW).is_empty());
+    }
+
+    #[test]
+    fn a_block_pages_when_the_current_epoch_or_soon_the_next_has_no_sealed_secret() {
+        let current = epoch_of(NOW);
+        let (_, end) = epoch_window(current);
+        let both = ControlClocks {
+            sealed: vec![("b1".into(), vec![current, current + 1])],
+            ..Default::default()
+        };
+        assert!(control_pages(&both, NOW).is_empty());
+        let only_now = ControlClocks {
+            sealed: vec![("b1".into(), vec![current])],
+            ..Default::default()
+        };
+        assert!(
+            control_pages(&only_now, end - 4 * DAY).is_empty(),
+            "early yet"
+        );
+        let late = control_pages(&only_now, end - 2 * DAY);
+        assert_eq!(keys(&late), vec!["secrets:b1:ending".to_string()]);
+        let none = ControlClocks {
+            sealed: vec![("b1".into(), vec![])],
+            ..Default::default()
+        };
+        assert_eq!(
+            keys(&control_pages(&none, NOW)),
+            vec!["secrets:b1:ending".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_node_token_pages_five_days_before_it_ends_on_its_blocks_page() {
+        let c = ControlClocks {
+            node_tokens: vec![
+                ("n1".into(), "b1".into(), NOW + 3 * DAY),
+                ("n2".into(), "b1".into(), NOW + 20 * DAY),
+            ],
+            ..Default::default()
+        };
+        let pages = control_pages(&c, NOW);
+        assert_eq!(keys(&pages), vec!["token:n1:ending".to_string()]);
+        assert_eq!(pages[0].block, "b1");
+    }
+
+    #[test]
+    fn the_token_servers_errors_page_and_none_page_nothing() {
+        let c = ControlClocks {
+            server_errors: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            keys(&control_pages(&c, NOW)),
+            vec!["token-server:errors".to_string()]
+        );
+        assert!(control_pages(&ControlClocks::default(), NOW).is_empty());
+    }
 }
