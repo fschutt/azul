@@ -36,7 +36,11 @@ disk-hot-add, disk-evacuate.
 The long ones (run one at a time, `--scenario`): restart-loop, delete-meta-and-log, partition-leader,
 latency, packet-loss, bandwidth, disk-slow, delete-cooloff, compaction, no-dns (VM mode), upgrade-panic,
 upgrade-hang, mixed-versions, node-replace, secret-rotation, master-rotation, bucket-move-under-load,
-list-under-churn, big-object-kill, multipart-leader-kill, lockdown-under-load, site-drain.
+list-under-churn, big-object-kill, multipart-leader-kill, lockdown-under-load, site-drain, dns-outage
+(process mode: one node reaches Turso by a name only a fake DNS server on the loopback knows; its
+primary resolver is a black hole, so the fallback answers; then every resolver goes silent and sqld
+restarts, so the next connection takes the last good answer; then the node restarts and finds Turso
+through `dns-cache.json`; PLAN §4.8 "DNS").
 `master-rotation` needs an environment `dev up` by this azctl (the nodes' 30 s `[dev]
 generation_overlap_secs`); it waits out the overlap and checks that the old generation is refused.
 
