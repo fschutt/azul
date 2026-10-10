@@ -31,7 +31,11 @@ fn it_reproduces_the_supervisors_restart_wait() {
     let b = Backoff::doubling(Duration::from_secs(1), Duration::from_secs(60), u32::MAX);
     for failures in 0..20u32 {
         let by_hand = Duration::from_secs((1u64 << failures.min(6)).min(60));
-        assert_eq!(b.after_failures(failures), by_hand, "after {failures} failures");
+        assert_eq!(
+            b.after_failures(failures),
+            by_hand,
+            "after {failures} failures"
+        );
     }
 }
 
