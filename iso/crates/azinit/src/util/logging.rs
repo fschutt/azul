@@ -1,5 +1,7 @@
-//! A `log` implementation with a RAM ring (served at `/admin/logs`, §4.8) and an event tap for the
-//! warnings and errors that go to Turso (`node_events`, §7.8). Lines go to stderr (the serial console).
+//! The logger of s3d and of azctl's long-running services, for the `log` crate. Every line goes
+//! into a RAM ring, which s3d serves at `/admin/logs`, and to stderr when asked. On the image,
+//! s3d's stderr is a pipe that init copies into its log ring and onto the console. Warnings and
+//! errors are also kept as events, which s3d reports to Turso's `node_events` table.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -7,21 +9,33 @@ use std::sync::{Mutex, OnceLock};
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
-/// 4 MiB of recent log lines (§4.8).
+/// The RAM ring keeps the most recent 4 MiB of log lines.
 const RING_BYTES: usize = 4 * 1024 * 1024;
 
+/// A warning or an error, waiting to be reported to `node_events`.
 #[derive(Debug, Clone)]
 pub struct Event {
+    /// Unix seconds, with the dev clock offset.
     pub at: i64,
+    /// Warn or Error.
     pub level: Level,
+    /// The `node_events.kind` column: the `<kind>` of an `azlin::<kind>` log target, `kernel` for
+    /// kernel lines, or `log` for any other target.
     pub kind: String,
+    /// The log line's text.
     pub message: String,
 }
 
 struct Logger {
+    /// Printed before every line, like `[n1] `, so the lines of several processes in one terminal
+    /// can be told apart.
     prefix: String,
+    /// The recent lines and their total bytes, at most [`RING_BYTES`]. Read by [`ring`].
     ring: Mutex<(VecDeque<String>, usize)>,
+    /// Warnings and errors not yet taken by [`take_events`]. At most 10 000, so a flood while
+    /// Turso is unreachable cannot grow it without bound.
     events: Mutex<Vec<Event>>,
+    /// Whether lines also go to stderr.
     to_stderr: bool,
 }
 
@@ -108,15 +122,17 @@ fn push_ring(line: String) {
     }
 }
 
-/// On the image (s3d's parent is init), the kernel log joins the ring so `/admin/logs` shows disk and
-/// network errors next to our own lines (§4.8); kernel warnings and errors also become `node_events`
-/// of kind `kernel`. `/dev/kmsg` records read `<prio>,<seq>,<usec>,<flags>;<message>`.
+/// On the image, where s3d's parent is init, the kernel log joins the ring, so `/admin/logs` shows
+/// disk and network errors next to s3d's own lines. Kernel warnings and errors also become
+/// `node_events` of kind `kernel`. `/dev/kmsg` records look like
+/// `<prio>,<seq>,<usec>,<flags>;<message>`.
 pub fn tail_kmsg() {
     #[cfg(target_os = "linux")]
     tail_kmsg_linux();
 }
 
-/// [`tail_kmsg`] on Linux: one record parser, init's (`init::parse::kmsg_record`, RINIT17 O7).
+/// [`tail_kmsg`] on Linux. It uses init's record parser (`init::parse::kmsg_record`), so there is
+/// only one.
 #[cfg(target_os = "linux")]
 fn tail_kmsg_linux() {
     if std::os::unix::process::parent_id() != 1 {
@@ -199,6 +215,7 @@ macro_rules! event {
     };
 }
 
+/// The level from `AZLIN_LOG` (`trace`, `debug`, `warn`, `error`); info when unset or unknown.
 pub fn level_from_env() -> LevelFilter {
     match std::env::var("AZLIN_LOG").as_deref() {
         Ok("trace") => LevelFilter::Trace,
