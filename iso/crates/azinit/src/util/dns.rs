@@ -866,6 +866,15 @@ impl NodeResolver {
         had
     }
 
+    /// A forget request of the operator (`node_config` `dns_forget:<name>`, made at `at`): applied
+    /// once - the request's time is kept with the cache in [`CACHE_FILE`], so a poll or a restart
+    /// that sees it again does nothing. `Some(was cached)` when applied now, none when it was
+    /// applied before.
+    pub fn forget_request(&self, host: &str, at: i64) -> Option<bool> {
+        let _ = (host, at);
+        None
+    }
+
     /// The names served stale now, oldest first.
     pub fn stale_names(&self) -> Vec<StaleName> {
         let st = self.inner.state();
@@ -1380,6 +1389,31 @@ mod tests {
         assert_eq!(cached_names(&path), vec!["n4.s3.azlin.io".to_string()], "the file at once");
         clock.at(1_000 + 3_600 + STALE_RETRY_SECS);
         assert!(r.lookup("n3.s3.azlin.io").await.is_err(), "the tiers decide again");
+    }
+
+    #[tokio::test]
+    async fn a_forget_request_is_applied_once_even_across_a_restart_and_a_newer_one_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        let (p, _) = tier("primary", Mode::Answer(vec![ip("203.0.113.12")]));
+        let (r, clock) = resolver(vec![p], Some(path.clone()), 1_000);
+        r.lookup("n3.s3.azlin.io").await.unwrap();
+        assert_eq!(r.forget_request("n3.s3.azlin.io", 900), Some(true), "applied, it was cached");
+        assert_eq!(r.forget_request("n3.s3.azlin.io", 900), None, "the next poll sees it again");
+        clock.at(1_000 + MIN_TTL_SECS);
+        r.lookup("n3.s3.azlin.io").await.unwrap();
+        drop(r);
+        // the node restarts: the request is still in node_config, the answer is cached again
+        let (p, primary) = tier("primary", Mode::Fail);
+        let (r, _) = resolver(vec![p], Some(path.clone()), 2_000);
+        assert_eq!(r.forget_request("n3.s3.azlin.io", 900), None, "applied before the restart");
+        assert_eq!(
+            r.lookup("n3.s3.azlin.io").await,
+            Ok(vec![ip("203.0.113.12")]),
+            "the answer cached after the request stays"
+        );
+        assert_eq!(primary.calls(), 1);
+        assert_eq!(r.forget_request("n3.s3.azlin.io", 1_900), Some(true), "a newer request applies");
     }
 
     #[test]

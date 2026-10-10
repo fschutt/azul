@@ -18,6 +18,7 @@ pub mod hrana;
 pub mod keys;
 pub mod master;
 pub mod needle;
+pub mod netops;
 pub mod node_toml;
 pub mod paging;
 pub mod raft;

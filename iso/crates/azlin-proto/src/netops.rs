@@ -1,0 +1,236 @@
+//! The node's network operations the operator steers through Turso (NETOPS17). Nodes poll Turso
+//! and take no commands over ssh; the operator's channel is the signed `node_config` table
+//! (`Ctl::node_config_set` signs a row, every node verifies it at its poll):
+//!
+//! - `dns_forget:<name>` = `<unix seconds> all` or `<unix seconds> <node id>,<node id>`: "this
+//!   name really does not exist any more - forget it" (`azctl dns forget`): the nodes it names drop
+//!   the name's stale answer from their resolver's cache and `dns-cache.json` ([`DnsForget`]);
+//!
+//! and the pure rules both sides share: which zones a node calls its own (an NXDOMAIN there keeps
+//! the stale answer, [`own_zones`]).
+
+use std::collections::BTreeMap;
+
+use crate::control::ControlSnapshot;
+
+/// The `node_config` key prefix of a forget request: `dns_forget:<name>`.
+pub const DNS_FORGET_PREFIX: &str = "dns_forget:";
+/// The most forget requests a node reads per poll (the newest).
+pub const MAX_FORGETS: usize = 64;
+/// A forget request older than this is ignored: a stale answer is served 7 days at most
+/// (`azinit::util::dns::SERVE_STALE_SECS`), after that the name is gone anyway.
+pub const FORGET_MAX_AGE_SECS: i64 = 7 * 86_400;
+
+/// `s` as a DNS name compares: trimmed, lower case, no trailing dot.
+pub fn normalize_name(s: &str) -> String {
+    s.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Whether `name` (normalized) can be a host name a node resolves: 1-253 bytes of labels of 1-63
+/// letters, digits, hyphens and underscores, not starting or ending with a hyphen.
+pub fn valid_dns_name(name: &str) -> bool {
+    let _ = name;
+    true
+}
+
+/// A forget request (`azctl dns forget <name> [--node <id>|--all]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsForget {
+    /// The name, normalized.
+    pub name: String,
+    /// When the operator asked (unix seconds): a node applies each request once.
+    pub at: i64,
+    /// The nodes it is for; none: every node.
+    pub nodes: Option<Vec<i64>>,
+}
+
+impl DnsForget {
+    /// The `node_config` key.
+    pub fn key(&self) -> String {
+        format!("{DNS_FORGET_PREFIX}{}", self.name)
+    }
+
+    /// The `node_config` value: `<at> all` or `<at> <id>,<id>`.
+    pub fn value(&self) -> String {
+        String::new()
+    }
+
+    /// A request from its row; none when the key or the value is not one.
+    pub fn parse(key: &str, value: &str) -> Option<DnsForget> {
+        let _ = (key, value);
+        None
+    }
+
+    /// Whether node `node_id` is to forget the name.
+    pub fn applies_to(&self, node_id: i64) -> bool {
+        let _ = node_id;
+        false
+    }
+}
+
+/// The forget requests in `config` (the `node_config` rows) for node `node_id`, at most
+/// [`FORGET_MAX_AGE_SECS`] old at `now`: the newest [`MAX_FORGETS`], oldest first.
+pub fn forgets_for(config: &BTreeMap<String, String>, node_id: i64, now: i64) -> Vec<DnsForget> {
+    let _ = (config, node_id, now);
+    Vec::new()
+}
+
+/// The host of a URL (`https://b1.s3.azlin.io:8443/x` -> `b1.s3.azlin.io`), lower case; none
+/// without `://` or for an empty host.
+pub fn url_host(url: &str) -> Option<String> {
+    let _ = url;
+    None
+}
+
+/// The most zones [`own_zones`] names.
+pub const MAX_OWN_ZONES: usize = 16;
+
+/// The zones a node calls its own (an NXDOMAIN for a name in them keeps its stale answer, RFC 8767
+/// for every other name): the parent domain of the block endpoint's host and of every node's
+/// public URL host (`b1.s3.azlin.io` -> `s3.azlin.io`: every node and block name), and the
+/// failover domain (`node_config` `failover_domain`, D36). No IP address, no single label, no
+/// top-level domain alone; at most [`MAX_OWN_ZONES`].
+pub fn own_zones(snap: &ControlSnapshot) -> Vec<String> {
+    let _ = snap;
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::{Block, Node};
+
+    fn config(rows: &[(&str, &str)]) -> BTreeMap<String, String> {
+        rows.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_forget_request_names_its_nodes_or_all_and_round_trips_through_its_row() {
+        let all = DnsForget {
+            name: "n3.s3.azlin.io".into(),
+            at: 1_760_000_000,
+            nodes: None,
+        };
+        assert_eq!(all.key(), "dns_forget:n3.s3.azlin.io");
+        assert_eq!(all.value(), "1760000000 all");
+        assert_eq!(DnsForget::parse(&all.key(), &all.value()), Some(all.clone()));
+        assert!(all.applies_to(1) && all.applies_to(7));
+        let some = DnsForget {
+            name: "n3.s3.azlin.io".into(),
+            at: 1_760_000_000,
+            nodes: Some(vec![2, 5]),
+        };
+        assert_eq!(some.value(), "1760000000 2,5");
+        assert_eq!(DnsForget::parse(&some.key(), &some.value()), Some(some.clone()));
+        assert!(some.applies_to(5) && !some.applies_to(1));
+        // what is not a request
+        assert_eq!(DnsForget::parse("failover_domain", "1760000000 all"), None);
+        assert_eq!(DnsForget::parse("dns_forget:", "1760000000 all"), None);
+        assert_eq!(DnsForget::parse("dns_forget:n3..azlin.io", "1 all"), None);
+        assert_eq!(DnsForget::parse("dns_forget:n3.s3.azlin.io", "soon all"), None);
+        assert_eq!(DnsForget::parse("dns_forget:n3.s3.azlin.io", "1760000000"), None);
+        assert_eq!(DnsForget::parse("dns_forget:n3.s3.azlin.io", "1760000000 x,2"), None);
+        assert_eq!(DnsForget::parse("dns_forget:n3.s3.azlin.io", ""), None, "an emptied row: withdrawn");
+        assert_eq!(
+            DnsForget::parse("dns_forget:N3.S3.Azlin.io.", "1760000000 all").map(|f| f.name),
+            Some("n3.s3.azlin.io".to_string()),
+            "the name compares normalized"
+        );
+    }
+
+    #[test]
+    fn a_node_reads_the_requests_for_it_younger_than_a_week_and_at_most_sixty_four() {
+        let now = 1_760_000_000;
+        let cfg = config(&[
+            ("dns_forget:n3.s3.azlin.io", "1759999000 all"),
+            ("dns_forget:n4.s3.azlin.io", "1759999500 2"),
+            ("dns_forget:old.s3.azlin.io", "1759000000 all"),
+            ("dns_forget:bad", "garbage"),
+            ("failover_domain", "azlin-dns-failover.com"),
+        ]);
+        let mine = forgets_for(&cfg, 1, now);
+        assert_eq!(
+            mine.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            vec!["n3.s3.azlin.io"],
+            "not node 2's, not one older than a week, not a broken row"
+        );
+        let many: BTreeMap<String, String> = (0..100)
+            .map(|i| (format!("dns_forget:n{i}.s3.azlin.io"), format!("{} all", now - 100 + i)))
+            .collect();
+        let got = forgets_for(&many, 1, now);
+        assert_eq!(got.len(), MAX_FORGETS);
+        assert_eq!(got.first().map(|f| f.at), Some(now - 100 + 36), "the newest 64, oldest first");
+        assert_eq!(got.last().map(|f| f.at), Some(now - 1));
+    }
+
+    #[test]
+    fn a_dns_name_is_labels_of_letters_digits_hyphens_and_underscores() {
+        assert!(valid_dns_name("n3.s3.azlin.io"));
+        assert!(valid_dns_name("_acme-challenge.azlin-dns-failover.com"));
+        assert!(valid_dns_name("localhost"));
+        assert!(!valid_dns_name(""));
+        assert!(!valid_dns_name("a..b"));
+        assert!(!valid_dns_name("-a.b"));
+        assert!(!valid_dns_name("a b.c"));
+        assert!(!valid_dns_name("a/b"));
+        assert!(!valid_dns_name(&"a".repeat(64)));
+        assert!(!valid_dns_name(&format!("{}.io", "a.".repeat(130))));
+    }
+
+    fn node(id: i64, url: &str) -> Node {
+        Node {
+            id,
+            block_id: 1,
+            slot: id as u32,
+            name: format!("n{id}"),
+            sign_pubkey: String::new(),
+            box_pubkey: String::new(),
+            cluster_addr: format!("203.0.113.{id}:7000"),
+            public_url: url.into(),
+            desired_release: None,
+            created_at: 0,
+            ipv4: None,
+            ipv6: None,
+            site: None,
+            target: None,
+        }
+    }
+
+    #[test]
+    fn a_node_calls_the_block_domain_and_the_failover_domain_its_own() {
+        let mut snap = ControlSnapshot::default();
+        snap.block = Some(Block {
+            id: 1,
+            name: "b1".into(),
+            endpoint: "https://b1.s3.azlin.io".into(),
+            box_pubkey: String::new(),
+            k: 2,
+            m: 1,
+            backend: "local".into(),
+            created_at: 0,
+        });
+        snap.nodes = vec![
+            node(1, "https://n1.s3.azlin.io"),
+            node(2, "https://N2.S3.azlin.io:8443/"),
+            node(3, "http://203.0.113.3:9000"),
+        ];
+        snap.node_config
+            .insert("failover_domain".into(), "Azlin-DNS-Failover.com.".into());
+        assert_eq!(
+            own_zones(&snap),
+            vec!["s3.azlin.io".to_string(), "azlin-dns-failover.com".to_string()]
+        );
+        // a dev block addressed by IP: no zone; a bare top-level domain never
+        let mut dev = ControlSnapshot::default();
+        dev.nodes = vec![node(1, "http://127.0.0.1:9001"), node(2, "http://localhost:9002")];
+        assert!(own_zones(&dev).is_empty());
+        let mut short = ControlSnapshot::default();
+        short.nodes = vec![node(1, "https://azlin.io")];
+        assert!(own_zones(&short).is_empty(), "the parent of azlin.io is io");
+        assert_eq!(url_host("https://b1.s3.azlin.io:8443/x").as_deref(), Some("b1.s3.azlin.io"));
+        assert_eq!(url_host("http://[2001:db8::1]:9000").as_deref(), Some("2001:db8::1"));
+        assert_eq!(url_host("b1.s3.azlin.io"), None);
+    }
+}

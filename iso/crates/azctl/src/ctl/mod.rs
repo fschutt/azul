@@ -33,6 +33,7 @@ pub mod incident;
 pub mod inputs;
 pub mod keychain;
 pub mod net;
+pub mod netops;
 pub mod node_admin;
 pub mod ops;
 pub mod out;
