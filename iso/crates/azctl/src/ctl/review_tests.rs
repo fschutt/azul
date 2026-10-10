@@ -884,3 +884,128 @@ fn adding_a_recipient_opens_every_file_before_it_writes_anything() {
     let first_write = f.find("std::fs::write(").expect("writes");
     assert!(first_open < first_write, "{f}");
 }
+
+// ---- coverage: the views an operator needs (REVIEW-AZCTL-2026-10 "Coverage") --------------------------
+
+fn rows(cols: &[&str], data: Vec<Vec<azlin_proto::hrana::Value>>) -> azlin_proto::hrana::Rows {
+    azlin_proto::hrana::Rows {
+        cols: cols.iter().map(|c| c.to_string()).collect(),
+        rows: data,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_audit_trail_reads_every_operator_action_of_its_window_newest_first() {
+    use azlin_proto::hrana::Value;
+    let q = super::audit::audit_query(30, Some("rollout_"), 10_000_000);
+    assert_eq!(
+        q.sql,
+        "select at, actor, action, detail from rollout_log where at >= ? and action like ? escape '\\' order by at desc, id desc limit 1001"
+    );
+    assert_eq!(q.args[0], Value::Integer(10_000_000 - 30 * 86_400));
+    assert_eq!(
+        q.args[1],
+        Value::from("rollout\\_%"),
+        "the prefix taken literally"
+    );
+    let all = super::audit::audit_query(7, None, 1_000_000);
+    assert!(!all.sql.contains("like"), "{}", all.sql);
+    let r = rows(
+        &["at", "actor", "action", "detail"],
+        vec![
+            vec![
+                Value::Integer(20),
+                "ctl".into(),
+                "lb-sync".into(),
+                "1 creates".into(),
+            ],
+            vec![
+                Value::Integer(10),
+                "ctl".into(),
+                "drives-ban".into(),
+                Value::Null,
+            ],
+        ],
+    );
+    let d = super::audit::audit_doc(&r, 30, None);
+    assert_eq!(d.entries.len(), 2);
+    assert_eq!(d.entries[0].action, "lb-sync");
+    assert_eq!(d.entries[1].detail, None);
+    assert!(!d.truncated);
+    let many: Vec<Vec<Value>> = (0..1001)
+        .map(|i| vec![Value::Integer(i), "ctl".into(), "x".into(), Value::Null])
+        .collect();
+    let d = super::audit::audit_doc(&rows(&["at", "actor", "action", "detail"], many), 30, None);
+    assert_eq!(d.entries.len(), super::audit::AUDIT_CAP);
+    assert!(d.truncated);
+}
+
+#[test]
+fn every_banned_drive_shows_its_reason_and_its_graces_end_or_that_it_is_locked() {
+    use azlin_proto::hrana::Value;
+    let r = rows(
+        &[
+            "id",
+            "bucket",
+            "ban_reason",
+            "ban_until",
+            "bucket_ban_until",
+        ],
+        vec![
+            vec![
+                "d_a".into(),
+                "d-a".into(),
+                "spam".into(),
+                Value::Integer(1_000),
+                Value::Integer(1_000),
+            ],
+            vec![
+                "d_b".into(),
+                "d-b".into(),
+                Value::Null,
+                Value::Integer(100_000),
+                Value::Null,
+            ],
+        ],
+    );
+    let d = super::drives::bans_doc(&r, 50_000);
+    assert_eq!(d.bans.len(), 2);
+    let a = &d.bans[0];
+    assert!(a.locked, "its grace is over");
+    assert_eq!(a.hours_left, None);
+    assert_eq!(a.bucket_ban_until, Some(1_000));
+    let b = &d.bans[1];
+    assert!(!b.locked);
+    assert_eq!(b.hours_left, Some(14), "50 000 s left, rounded up to hours");
+    assert_eq!(b.reason, None);
+    assert!(super::drives::BANS_SQL.contains("where d.ban_until is not null"));
+}
+
+#[test]
+fn the_cash_checkouts_waiting_for_their_money_are_listed_and_the_expired_apart() {
+    use super::cash::{cash_list, CheckoutFacts};
+    let f = |id: &str, created_at: i64| CheckoutFacts {
+        id: id.into(),
+        status: "awaiting_cash".into(),
+        method: "cash".into(),
+        tier: "1TB".into(),
+        months: 12,
+        amount_cents: 1188,
+        created_at,
+        vat_country: Some("DE".into()),
+    };
+    let now = 100 * 86_400;
+    let d = cash_list(vec![f("ck_old", 0), f("ck_new", 90 * 86_400)], now);
+    assert_eq!(d.waiting.len(), 1);
+    assert_eq!(d.waiting[0].checkout_id, "ck_new");
+    assert_eq!(
+        d.waiting[0].expires_at,
+        150 * 86_400,
+        "60 days after it was made"
+    );
+    assert_eq!(d.expired.len(), 1);
+    assert_eq!(d.expired[0].status, "expired");
+    assert_eq!(d.waiting_cents, 1188, "only what may still arrive");
+    assert!(super::cash::CASH_LIST_SQL.contains("method = 'cash' and status = 'awaiting_cash'"));
+}
