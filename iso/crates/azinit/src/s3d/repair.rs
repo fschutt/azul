@@ -1,5 +1,7 @@
 //! Repair (§5): this node rebuilds its missing or corrupt pieces from its peers, rate-capped (50 MB/s
-//! by default). Also the leader's retention tick (D48: flag -> cold -> purge, never early) and the cold
+//! by default). The slot audit (RC1) finds the pieces this node's slot should hold and does not (a
+//! replacement's fresh disks, a dead disk, an evacuation that could not read a piece) and marks them
+//! missing. Also the leader's retention tick (D48: flag -> cold -> purge, never early) and the cold
 //! mover that copies pieces of cold tombstones into cold volumes.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -7,8 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use azlin_proto::raft::{
-    RaftRequest, RaftResponse, CANCELLED_BUCKET_SECS, DELETE_FLAG_SECS, UPLOAD_EXPIRY_SECS,
+    Locator, RaftRequest, RaftResponse, CANCELLED_BUCKET_SECS, DELETE_FLAG_SECS, UPLOAD_EXPIRY_SECS,
 };
+use futures::StreamExt;
 
 use super::{datapath, Node, NodeError};
 use crate::util::now;
@@ -18,9 +21,313 @@ pub struct RepairState {
     pub bytes_left: AtomicU64,
     pub rate: AtomicU64,
     pub running: AtomicBool,
+    /// When the last slot audit pass ended (`node_status.last_scrub_at`).
     pub last_scrub_at: AtomicU64,
     pub repaired: AtomicU64,
     pub kick: tokio::sync::Notify,
+    pub audit: AuditState,
+}
+
+/// Pieces the audit checks per second at most (node_config `audit_rate_per_sec`): one 64-byte
+/// read each, so a fresh node's absent volumes cost no seek.
+pub const AUDIT_RATE: u64 = 2000;
+/// Days between passes on a node that is not new (node_config `audit_interval_secs`).
+pub const AUDIT_INTERVAL_SECS: u64 = 7 * 86_400;
+const AUDIT_BATCH: usize = 512;
+/// Missing marks proposed at once by one pass.
+const AUDIT_MARKS_IN_FLIGHT: usize = 32;
+/// When the last pass ended, on the first data disk: a restart does not start a pass at once.
+pub const AUDIT_FILE: &str = "audit.json";
+
+/// The slot audit's state (`/admin/status` `audit`).
+#[derive(Default)]
+pub struct AuditState {
+    /// This node started with an empty Raft log (a new block, a replacement, a wiped meta disk): it
+    /// is not ready until its first full pass marked what its slot misses (RC1).
+    pub newcomer: AtomicBool,
+    pub first_pass_done: AtomicBool,
+    pub running: AtomicBool,
+    /// A pass asked for (`/admin/audit`).
+    pub requested: AtomicBool,
+    pub passes: AtomicU64,
+    /// The pass in progress.
+    pub checked: AtomicU64,
+    pub absent: AtomicU64,
+    /// The last finished pass.
+    pub last_checked: AtomicU64,
+    pub last_absent: AtomicU64,
+    pub last_errors: AtomicU64,
+    pub last_pass_at: AtomicU64,
+    pub kick: tokio::sync::Notify,
+}
+
+impl AuditState {
+    /// A newcomer before its first full pass: it holds none of the slot's older pieces, and the
+    /// block does not know yet which ones it misses.
+    pub fn gating(&self) -> bool {
+        self.newcomer.load(Ordering::Relaxed) && !self.first_pass_done.load(Ordering::Relaxed)
+    }
+
+    pub fn pass_finished(&self, checked: u64, absent: u64, errors: u64, at: u64) {
+        self.last_checked.store(checked, Ordering::Relaxed);
+        self.last_absent.store(absent, Ordering::Relaxed);
+        self.last_errors.store(errors, Ordering::Relaxed);
+        self.last_pass_at.store(at, Ordering::Relaxed);
+        self.passes.fetch_add(1, Ordering::Relaxed);
+        self.first_pass_done.store(true, Ordering::Relaxed);
+        self.running.store(false, Ordering::Relaxed);
+    }
+
+    pub fn json(&self) -> serde_json::Value {
+        let r = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        serde_json::json!({
+            "newcomer": self.newcomer.load(Ordering::Relaxed),
+            "first_pass_done": self.first_pass_done.load(Ordering::Relaxed),
+            "running": self.running.load(Ordering::Relaxed),
+            "passes": r(&self.passes),
+            "checked": r(&self.checked),
+            "absent": r(&self.absent),
+            "last_checked": r(&self.last_checked),
+            "last_absent": r(&self.last_absent),
+            "last_errors": r(&self.last_errors),
+            "last_pass_at": r(&self.last_pass_at),
+        })
+    }
+}
+
+/// Whether marking `slot` missing leaves the chunk at least `k` other locators (RC1b). A mark
+/// forgets the locator; below k, a piece that only looked absent (a disk that did not mount) would
+/// make the chunk unreadable for good, so the locator stays. A slot that is missing already changes
+/// nothing.
+pub fn mark_keeps_k(pieces: &[Option<Locator>], slot: u32, k: usize) -> bool {
+    let Some(this) = pieces.get(slot as usize) else {
+        return false;
+    };
+    if this.is_none() {
+        return true;
+    }
+    let others = pieces
+        .iter()
+        .enumerate()
+        .filter(|(s, p)| *s != slot as usize && p.is_some())
+        .count();
+    others >= k
+}
+
+fn config_u64(node: &Node, key: &str) -> Option<u64> {
+    node.control.get().config(key).and_then(|v| v.parse().ok())
+}
+
+/// This node knows a leader, is in its membership and applied about what the leader did: the state
+/// machine it audits against is the block's (a newcomer before its snapshot has an empty one).
+async fn caught_up_with_leader(node: &Node) -> bool {
+    let m = node.raft.metrics();
+    let Some(leader) = m.current_leader else {
+        return false;
+    };
+    if !m
+        .membership_config
+        .nodes()
+        .any(|(id, _)| *id == node.node_id)
+    {
+        return false;
+    }
+    if leader == node.node_id {
+        return true;
+    }
+    let mine = m.last_applied.map(|l| l.index).unwrap_or(0);
+    match node.cluster.ping(leader).await {
+        Ok(p) => p.applied <= mine.saturating_add(64),
+        Err(_) => false,
+    }
+}
+
+fn audit_file(node: &Node) -> std::path::PathBuf {
+    node.floor_path.with_file_name(AUDIT_FILE)
+}
+
+fn load_last_pass(node: &Node) -> Option<u64> {
+    let bytes = std::fs::read(audit_file(node)).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    v.get("last_pass_at").and_then(|t| t.as_u64())
+}
+
+fn save_last_pass(node: &Node, at: u64) {
+    let body = serde_json::json!({ "last_pass_at": at }).to_string();
+    let path = audit_file(node);
+    let tmp = path.with_extension("json.tmp");
+    if let Err(e) = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &path)) {
+        log::warn!(target: "azlin::audit", "{}: {e}", path.display());
+    }
+}
+
+/// The slot audit (RC1): a pass at once on a newcomer, then every `audit_interval_secs`, or when
+/// `/admin/audit` asks. A pass reads every piece of this node's slot from the state machine in chunk
+/// id order and checks its needle header; an absent piece is marked missing (the leader keeps a
+/// chunk at k locators at least) and the repair loop rebuilds it.
+pub async fn audit_loop(node: Arc<Node>) {
+    let st = &node.repair.audit;
+    let interval = |node: &Node| {
+        config_u64(node, "audit_interval_secs")
+            .unwrap_or(if cfg!(feature = "dev") {
+                600
+            } else {
+                AUDIT_INTERVAL_SECS
+            })
+            .max(60)
+    };
+    let last = match load_last_pass(&node) {
+        Some(t) => t,
+        // a node from before the audit: its first pass somewhere within one interval, so a
+        // rollout does not start every node's pass at once
+        None if !st.newcomer.load(Ordering::Relaxed) => {
+            let mut b = [0u8; 8];
+            azlin_proto::random_bytes(&mut b);
+            let spread = u64::from_le_bytes(b) % interval(&node);
+            (now().max(0) as u64).saturating_sub(spread)
+        }
+        None => 0,
+    };
+    st.last_pass_at.store(last, Ordering::Relaxed);
+    node.repair.last_scrub_at.store(last, Ordering::Relaxed);
+    if super::remote::client(&node).is_some() {
+        // an overflow block keeps every chunk in the remote bucket: nothing local to audit
+        st.first_pass_done.store(true, Ordering::Relaxed);
+        return;
+    }
+    loop {
+        let t = now().max(0) as u64;
+        let due = st.gating()
+            || st.requested.swap(false, Ordering::Relaxed)
+            || t.saturating_sub(st.last_pass_at.load(Ordering::Relaxed)) >= interval(&node);
+        if !due {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                _ = st.kick.notified() => {}
+            }
+            continue;
+        }
+        let (ready, _) = node.is_ready_to_work();
+        if !ready || node.control.get().my_slot.is_none() || !caught_up_with_leader(&node).await {
+            // asked for: keep the request until the node can do it
+            if !st.gating() {
+                st.requested.store(true, Ordering::Relaxed);
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        }
+        let started = Instant::now();
+        let slot = node.my_slot();
+        super::status::status_event(
+            "audit",
+            format!(
+                "slot audit pass started for slot {slot}{}",
+                if st.gating() {
+                    " (a newcomer: not ready until it ends)"
+                } else {
+                    ""
+                }
+            ),
+        );
+        let (checked, absent, errors) = audit_pass(&node, slot).await;
+        let at = now().max(0) as u64;
+        st.pass_finished(checked, absent, errors, at);
+        node.repair.last_scrub_at.store(at, Ordering::Relaxed);
+        save_last_pass(&node, at);
+        let msg = format!(
+            "slot audit pass for slot {slot} done in {} s: {checked} pieces checked, {absent} absent and marked for repair, {errors} unreadable",
+            started.elapsed().as_secs()
+        );
+        if errors > 0 {
+            log::warn!(target: "azlin::audit", "{msg}");
+        } else {
+            super::status::status_event("audit", msg);
+        }
+        if absent > 0 {
+            node.repair.kick.notify_one();
+        }
+    }
+}
+
+/// One pass over this node's slot: `(checked, absent, errors)`.
+async fn audit_pass(node: &Arc<Node>, slot: u32) -> (u64, u64, u64) {
+    let st = &node.repair.audit;
+    st.running.store(true, Ordering::Relaxed);
+    st.checked.store(0, Ordering::Relaxed);
+    st.absent.store(0, Ordering::Relaxed);
+    let rate = config_u64(node, "audit_rate_per_sec")
+        .unwrap_or(AUDIT_RATE)
+        .max(1);
+    let started = Instant::now();
+    let (mut checked, mut absent, mut errors) = (0u64, 0u64, 0u64);
+    let mut first_error: Option<String> = None;
+    let mut cursor: Option<[u8; 16]> = None;
+    loop {
+        let page = node
+            .sm
+            .lock()
+            .pieces_of_slot(slot, None, cursor, AUDIT_BATCH);
+        let (batch, next) = match page {
+            Ok(p) => p,
+            Err(e) => {
+                errors += 1;
+                log::error!(target: "azlin::audit", "slot audit: the state machine does not read: {e}");
+                break;
+            }
+        };
+        let mut gone = Vec::new();
+        for (chunk, loc) in batch {
+            if super::remote::is_remote(&chunk) {
+                continue;
+            }
+            checked += 1;
+            match node.store.has_piece(chunk.id, &loc).await {
+                Ok(true) => {}
+                Ok(false) => gone.push(chunk),
+                Err(e) => {
+                    errors += 1;
+                    if first_error.is_none() {
+                        first_error = Some(format!(
+                            "chunk {} on {} v{}@{}: {e}",
+                            azlin_proto::hex(&chunk.id),
+                            loc.disk,
+                            loc.volume,
+                            loc.offset
+                        ));
+                    }
+                }
+            }
+            let want = checked as f64 / rate as f64;
+            let elapsed = started.elapsed().as_secs_f64();
+            if want > elapsed {
+                tokio::time::sleep(Duration::from_secs_f64(want - elapsed)).await;
+            }
+        }
+        absent += gone.len() as u64;
+        let marked = futures::stream::iter(gone)
+            .map(|c| async move { node.mark_missing(&c, slot).await })
+            .buffer_unordered(AUDIT_MARKS_IN_FLIGHT)
+            .collect::<Vec<_>>()
+            .await;
+        for r in marked {
+            if let Err(e) = r {
+                errors += 1;
+                if first_error.is_none() {
+                    first_error = Some(format!("mark: {e}"));
+                }
+            }
+        }
+        st.checked.store(checked, Ordering::Relaxed);
+        st.absent.store(absent, Ordering::Relaxed);
+        match next {
+            Some(n) => cursor = Some(n),
+            None => break,
+        }
+    }
+    if let Some(e) = first_error {
+        log::warn!(target: "azlin::audit", "slot audit: {errors} piece(s) not checked or not marked, the first: {e}");
+    }
+    (checked, absent, errors)
 }
 
 impl RepairState {
@@ -57,7 +364,7 @@ pub async fn run(node: Arc<Node>) {
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
             _ = node.repair.kick.notified() => {}
         }
-        let (ready, _) = node.is_ready();
+        let (ready, _) = node.is_ready_to_work();
         if !ready {
             continue;
         }

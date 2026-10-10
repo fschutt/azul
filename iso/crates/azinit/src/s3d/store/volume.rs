@@ -127,6 +127,41 @@ pub fn recover_tail(file: &mut File) -> io::Result<u64> {
     Ok(pos)
 }
 
+/// Whether the needle a locator names is there (the slot audit, RC1): the header at `offset`
+/// decodes and names this chunk, length and BLAKE3. One 64-byte read; the payload is not read. A
+/// volume that does not exist or ends before the needle does is "absent", not an error.
+pub fn needle_present(
+    path: &Path,
+    offset: u64,
+    len: u32,
+    chunk_id: &[u8; 16],
+    expect_blake3: &[u8; 32],
+) -> io::Result<bool> {
+    let mut f = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let size = f.metadata()?.len();
+    let Some(end) = offset.checked_add(needle_size(len)) else {
+        return Ok(false);
+    };
+    if end > size {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::Start(offset))?;
+    let mut header = [0u8; HEADER_LEN];
+    match f.read_exact(&mut header) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    Ok(match NeedleHeader::decode(&header) {
+        Some(h) => h.len == len && &h.chunk_id == chunk_id && &h.blake3 == expect_blake3,
+        None => false,
+    })
+}
+
 /// Reads and verifies one needle's payload.
 pub fn read_needle(
     path: &Path,

@@ -98,6 +98,8 @@ pub struct Node {
     pub disks: disks::DiskOps,
     me: OnceLock<Weak<Node>>,
     repair_queued: Mutex<HashSet<([u8; 16], u32)>>,
+    /// Chunks with a "missing" mark in flight at this node as leader (RC1b: one at a time per chunk).
+    marking: Mutex<HashSet<[u8; 16]>>,
     delete_window: Mutex<(i64, std::collections::HashMap<String, u32>)>,
     pub s3_addr: SocketAddr,
     /// Outgoing HTTP (the ops-bucket archive through our own S3 port, webhooks).
@@ -233,6 +235,15 @@ impl Node {
                 .await
                 .map_err(|e| ProposeError::Throttled(e.to_string()))?;
         }
+        // RC1b: a "missing" mark never leaves a chunk below k locators, one mark per chunk at a time
+        let _mark = match &req {
+            RaftRequest::PieceRelocated {
+                chunk_id,
+                slot,
+                locator: None,
+            } => Some(self.guard_mark(*chunk_id, *slot)?),
+            _ => None,
+        };
         req.stamp(now());
         let st = self.control.get();
         match &mut req {
@@ -254,6 +265,45 @@ impl Node {
             _ => {}
         }
         self.raft.propose(req).await
+    }
+
+    /// At the leader, before a `PieceRelocated { locator: None }` (RC1b): no other mark of the chunk
+    /// in flight, and the chunk keeps at least k other locators. The guard ends the in-flight entry.
+    fn guard_mark(&self, chunk_id: [u8; 16], slot: u32) -> Result<MarkGuard<'_>, ProposeError> {
+        {
+            let mut set = self.marking.lock().unwrap_or_else(|p| p.into_inner());
+            if !set.insert(chunk_id) {
+                return Err(ProposeError::Throttled(
+                    "another missing mark of this chunk is in flight".into(),
+                ));
+            }
+        }
+        let guard = MarkGuard {
+            set: &self.marking,
+            id: chunk_id,
+        };
+        let chunk = self
+            .sm
+            .lock()
+            .chunk(&chunk_id)
+            .map_err(|e| ProposeError::Fatal(e.to_string()))?;
+        if let Some(c) = chunk {
+            let k = self.layout().k;
+            if !repair::mark_keeps_k(&c.pieces, slot, k) {
+                let left = c.pieces.iter().filter(|p| p.is_some()).count();
+                crate::event!(
+                    log::Level::Error,
+                    "piece_lost",
+                    "chunk {}: the piece in slot {slot} reads absent and the chunk has {left} locator(s) for k = {k}; the locator stays (a disk may come back)",
+                    azlin_proto::hex(&chunk_id)
+                );
+                return Err(ProposeError::Throttled(format!(
+                    "chunk {} would keep fewer than {k} pieces",
+                    azlin_proto::hex(&chunk_id)
+                )));
+            }
+        }
+        Ok(guard)
     }
 
     /// Proposes here when leader, else forwards to the leader; retries once over an election.
@@ -453,7 +503,7 @@ impl Node {
     /// A piece was found missing or corrupt while reading: record it for repair (§5), once.
     pub async fn queue_repair(&self, chunk: &ChunkRef, slot: u32) {
         {
-            let mut q = self.repair_queued.lock().expect("lock");
+            let mut q = self.repair_queued.lock().unwrap_or_else(|p| p.into_inner());
             if q.len() > 100_000 {
                 q.clear();
             }
@@ -462,16 +512,42 @@ impl Node {
             }
         }
         log::warn!(target: "azlin::piece_lost", "piece of chunk {} in slot {slot} missing or corrupt; queued for repair", azlin_proto::hex(&chunk.id));
-        let _ = self
-            .propose(RaftRequest::PieceRelocated {
-                chunk_id: chunk.id,
-                slot,
-                locator: None,
-            })
-            .await;
+        if let Err(e) = self.mark_missing(chunk, slot).await {
+            log::warn!(target: "azlin::piece_lost", "chunk {}: the missing mark for slot {slot} was not recorded: {e}", azlin_proto::hex(&chunk.id));
+        }
     }
 
+    /// Marks the piece of `slot` missing through Raft (the repair loop rebuilds it). The leader
+    /// refuses a mark that would leave the chunk fewer than k locators (RC1b).
+    pub async fn mark_missing(&self, chunk: &ChunkRef, slot: u32) -> Result<(), NodeError> {
+        self.propose(RaftRequest::PieceRelocated {
+            chunk_id: chunk.id,
+            slot,
+            locator: None,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// Whether this node serves clients (`/health`, `ping.ready`): ready to work, and a newcomer
+    /// only once its first slot audit marked what its slot misses (RC1).
     pub fn is_ready(&self) -> (bool, String) {
+        let (ok, why) = self.is_ready_to_work();
+        if !ok {
+            return (false, why);
+        }
+        if self.repair.audit.gating() {
+            return (
+                false,
+                "refilling the slot: the first slot audit is running".into(),
+            );
+        }
+        (true, why)
+    }
+
+    /// What the background work needs (repair, the slot audit): the control plane, a leader, the
+    /// log caught up, not draining.
+    pub fn is_ready_to_work(&self) -> (bool, String) {
         if !self.control.is_loaded() {
             return (false, "control plane not loaded".into());
         }
@@ -515,6 +591,21 @@ impl RpcHandler for Node {
 }
 
 type RpcResult = Result<Bytes, (StatusCode, String)>;
+
+/// Ends a chunk's in-flight missing mark at the leader (RC1b), however the proposal ends.
+struct MarkGuard<'a> {
+    set: &'a Mutex<HashSet<[u8; 16]>>,
+    id: [u8; 16],
+}
+
+impl Drop for MarkGuard<'_> {
+    fn drop(&mut self) {
+        self.set
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.id);
+    }
+}
 
 fn bad(e: impl std::fmt::Display) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, e.to_string())
@@ -886,8 +977,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         _ => None,
     };
 
-    // raft
+    // raft; a node without a Raft log yet is a newcomer in its slot (RC1: it audits before serving)
     let meta_dir = dirs[0].join("meta");
+    let fresh_log = !meta_dir.join("raft.db").exists();
     let log = meta::LogStore::open(&meta_dir.join("raft.db"))?;
     let sm = meta::StateMachine::open(&meta_dir.join("meta.db"), &meta_dir.join("snapshots"))?;
     let raft = RaftNode::start(
@@ -926,6 +1018,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         disks: disks::DiskOps::default(),
         me: OnceLock::new(),
         repair_queued: Mutex::new(HashSet::new()),
+        marking: Mutex::new(HashSet::new()),
         delete_window: Mutex::new((0, Default::default())),
         s3_addr,
         http: crate::util::http::build_client(std::time::Duration::from_secs(60)),
@@ -935,6 +1028,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
+    node.repair
+        .audit
+        .newcomer
+        .store(fresh_log, Ordering::Relaxed);
 
     // serve
     let handler: Arc<dyn RpcHandler> = node.clone();
@@ -961,6 +1058,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(membership_loop(node.clone()));
     tokio::spawn(pins_loop(node.clone()));
     tokio::spawn(repair::run(node.clone()));
+    tokio::spawn(repair::audit_loop(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));
     tokio::spawn(repair::retention_loop(node.clone()));
     tokio::spawn(compaction::compaction_loop(node.clone()));

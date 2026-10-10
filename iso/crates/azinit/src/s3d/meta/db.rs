@@ -658,13 +658,13 @@ impl MetaDb {
         })
     }
 
-    /// Pieces of `slot` that sit on `disk`, in chunk id order after `after`: the evacuator's and the
-    /// rebalancer's work list (§7.14). Returns the batch and the cursor for the next call (`None` at
-    /// the end of the table).
-    pub fn pieces_on_disk(
+    /// Pieces of `slot` (on `disk` only, when given), in chunk id order after `after`: the slot
+    /// audit's work list (RC1) and the evacuator's and the rebalancer's (§7.14). Returns the batch
+    /// and the cursor for the next call (`None` at the end of the table).
+    pub fn pieces_of_slot(
         &self,
         slot: u32,
-        disk: &str,
+        disk: Option<&str>,
         after: Option<[u8; 16]>,
         limit: usize,
     ) -> Result<(Vec<(ChunkRef, Locator)>, Option<[u8; 16]>)> {
@@ -690,7 +690,7 @@ impl MetaDb {
             let Some(loc) = pieces.get(slot as usize).and_then(|p| p.clone()) else {
                 continue;
             };
-            if loc.disk != disk {
+            if disk.is_some_and(|d| loc.disk != d) {
                 continue;
             }
             out.push((

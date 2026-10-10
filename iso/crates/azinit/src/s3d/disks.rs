@@ -90,7 +90,7 @@ async fn move_pieces(
         let (batch, next) = node
             .sm
             .lock()
-            .pieces_on_disk(slot, from, cursor, SCAN)
+            .pieces_of_slot(slot, Some(from), cursor, SCAN)
             .map_err(|e| e.to_string())?;
         let mut moves: Vec<([u8; 16], Locator)> = Vec::new();
         for (chunk, loc) in batch {

@@ -335,6 +335,43 @@ impl Store {
         }
     }
 
+    /// Whether the piece a locator names is on this node (the slot audit, RC1): its needle header is
+    /// at the locator's place. `false` for a disk this node does not have, a volume that does not
+    /// exist, or another needle there (a replacement's fresh disks). A read error is an error, except
+    /// on a disk marked failed: its pieces count as absent, they need the peers.
+    pub async fn has_piece(&self, chunk_id: [u8; 16], loc: &Locator) -> Result<bool, StoreError> {
+        let Some(disk) = self.disk(&loc.disk) else {
+            return Ok(false);
+        };
+        let failed = disk.failed.load(Ordering::Relaxed);
+        if let Some(e) = self.faults.read_error(&disk.label) {
+            // a removed disk (the `disk-removed` fault) reads as a missing volume does
+            return if failed || e.kind() == io::ErrorKind::NotFound {
+                Ok(false)
+            } else {
+                Err(StoreError::Io(e))
+            };
+        }
+        let _permit = disk
+            .reads
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| StoreError::NoDisk)?;
+        let path = volume::volume_path(&disk.dir, volume::is_cold(loc.volume), loc.volume);
+        let (offset, len, blake3) = (loc.offset, loc.len, loc.blake3);
+        let res = tokio::task::spawn_blocking(move || {
+            volume::needle_present(&path, offset, len, &chunk_id, &blake3)
+        })
+        .await
+        .map_err(|e| StoreError::Io(io::Error::other(e.to_string())))?;
+        match res {
+            Ok(present) => Ok(present),
+            Err(_) if failed => Ok(false),
+            Err(e) => Err(StoreError::Io(e)),
+        }
+    }
+
     /// Records bytes that became garbage (overwritten, deleted, or never committed) on a volume.
     pub fn add_garbage(&self, loc: &Locator) {
         if let Some(d) = self.disk(&loc.disk) {

@@ -1,6 +1,7 @@
 //! `/health`, `/admin/*` (§7.2) and the reports to Turso (§7.8): the heartbeat, warnings and errors,
 //! disk health and block stats.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,6 +18,51 @@ use serde_json::json;
 use super::admin::{self, AdminError, ConfigRequest};
 use super::Node;
 use crate::util::now;
+
+/// Status events (RC19): what a migration does - membership changes, the slot audit, repair,
+/// rebalances, upgrade gates - for `node_events` (level `info`), shipped by the heartbeat next to
+/// the warnings and errors. Bounded: past [`STATUS_EVENTS_MAX`] the oldest go, and the next batch
+/// says how many.
+static STATUS_EVENTS: Mutex<VecDeque<crate::util::logging::Event>> = Mutex::new(VecDeque::new());
+static STATUS_DROPPED: AtomicU64 = AtomicU64::new(0);
+pub const STATUS_EVENTS_MAX: usize = 1000;
+
+/// Records a status event of `kind` (`node_events.kind`) and logs it as an `info` line.
+pub fn status_event(kind: &str, message: String) {
+    log::info!(target: "azlin::status", "{kind}: {message}");
+    let mut q = STATUS_EVENTS.lock().unwrap_or_else(|p| p.into_inner());
+    if q.len() >= STATUS_EVENTS_MAX {
+        q.pop_front();
+        STATUS_DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
+    q.push_back(crate::util::logging::Event {
+        at: now(),
+        level: log::Level::Info,
+        kind: kind.to_string(),
+        message,
+    });
+}
+
+/// Takes the queued status events (the heartbeat; the log shipping may take them instead).
+pub fn take_status_events() -> Vec<crate::util::logging::Event> {
+    let mut v: Vec<crate::util::logging::Event> = STATUS_EVENTS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .drain(..)
+        .collect();
+    let dropped = STATUS_DROPPED.swap(0, Ordering::Relaxed);
+    if dropped > 0 {
+        v.push(crate::util::logging::Event {
+            at: now(),
+            level: log::Level::Warn,
+            kind: "events_dropped".into(),
+            message: format!(
+                "{dropped} status event(s) dropped: the queue holds {STATUS_EVENTS_MAX}"
+            ),
+        });
+    }
+    v
+}
 
 /// Request counters and a latency sample ring for `block_stats` (p50 / p99), and the S3 connections
 /// open right now (`/admin/status` `s3_connections`: `azctl connections`).
@@ -118,6 +164,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "missing_pieces": missing,
         "missing_pieces_block": missing_all,
         "repair_bytes_left": node.repair.bytes_left.load(Ordering::Relaxed),
+        "audit": node.repair.audit.json(),
         "repair_rate": node.repair.rate.load(Ordering::Relaxed),
         "control_fetched_at": st.snap.fetched_at,
         "control_fresh": node.control.is_fresh(),
@@ -339,6 +386,12 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
         ("POST", "/admin/repair-now") => {
             node.repair.kick.notify_one();
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
+        }
+        ("POST", "/admin/audit") => {
+            // a slot audit pass now (RC1); `/admin/status` `audit.passes` counts it when it ends
+            node.repair.audit.requested.store(true, Ordering::Relaxed);
+            node.repair.audit.kick.notify_one();
+            reply(StatusCode::OK, "audit requested\n".into(), "text/plain")
         }
         ("POST", "/admin/compact") => {
             let raw_secs = if super::s3::auth::test_hooks() {
@@ -588,7 +641,8 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             ],
         )];
         // events: at most 60 per minute per node, repeats folded (§7.8)
-        let events = crate::util::logging::take_events();
+        let mut events = crate::util::logging::take_events();
+        events.extend(take_status_events());
         if events_this_minute.0 != t / 60 {
             events_this_minute = (t / 60, 0);
         }
