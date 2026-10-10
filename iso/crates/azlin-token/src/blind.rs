@@ -232,7 +232,8 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
     // counted and kept in one transaction: the count only while the months allow it, the answer
     // only when the count happened; an identical request that won a race left its answer
     let n = sigs.len() as i64;
-    let kept = serde_json::to_string(&sigs).expect("json");
+    let kept = serde_json::to_string(&sigs)
+        .map_err(|e| Response::error(500, "internal", e.to_string()))?;
     let day = now.div_euclid(86_400);
     let stmts = [
         Stmt::new(TOKEN_ISSUES_TABLE, vec![]),

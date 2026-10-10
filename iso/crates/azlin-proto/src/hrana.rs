@@ -219,13 +219,10 @@ impl<'a> Row<'a> {
     pub fn opt_str(&self, name: &str) -> Option<String> {
         match self.get(name) {
             Value::Null => None,
-            v => Some(match v {
-                Value::Text(s) => s.clone(),
-                Value::Integer(i) => i.to_string(),
-                Value::Float(f) => f.to_string(),
-                Value::Blob(b) => b64(b),
-                Value::Null => unreachable!(),
-            }),
+            Value::Text(s) => Some(s.clone()),
+            Value::Integer(i) => Some(i.to_string()),
+            Value::Float(f) => Some(f.to_string()),
+            Value::Blob(b) => Some(b64(b)),
         }
     }
     pub fn bool(&self, name: &str) -> bool {
@@ -340,7 +337,8 @@ impl<H: HttpPost> Client<H> {
     ) -> Result<Vec<serde_json::Value>, HranaError> {
         let mut requests = requests;
         requests.push(json!({"type": "close"}));
-        let body = serde_json::to_vec(&json!({"baton": null, "requests": requests})).expect("json");
+        let body = serde_json::to_vec(&json!({"baton": null, "requests": requests}))
+            .map_err(|e| HranaError::Protocol(e.to_string()))?;
         let url = format!("{}/v2/pipeline", self.base);
         let token = self.token();
         let (status, bytes) = self

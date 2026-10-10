@@ -5,6 +5,18 @@
 //! The HTTP layer is abstract (`Request` / `Response`); the host maps hyper or `worker::Request` to it.
 
 #![forbid(unsafe_code)]
+// RCONTROL17 RC20: no request may panic (the Worker answers 500 and drops the isolate)
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 #![allow(
     clippy::type_complexity,
     clippy::too_many_arguments,
@@ -85,7 +97,8 @@ impl Response {
                 ("content-type".into(), "application/json".into()),
                 ("cache-control".into(), "no-store".into()),
             ],
-            body: serde_json::to_vec(&v).expect("json"),
+            // a Value always serializes (string keys); the fallback is still a JSON body
+            body: serde_json::to_vec(&v).unwrap_or_else(|_| br#"{"error":"internal"}"#.to_vec()),
         }
     }
     pub fn error(status: u16, code: &str, message: impl Into<String>) -> Response {

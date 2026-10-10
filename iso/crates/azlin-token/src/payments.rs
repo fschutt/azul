@@ -565,7 +565,8 @@ pub async fn approve_paid<H: HttpPost>(
     signup["period_tokens"] = json!({"checkout_id": id, "months": months, "issue_key": issue_key});
     // each computer that opens it claims a token family of its own (CASHBAN17)
     signup["claim"] = pool::claim_fields(&token);
-    let plain = serde_json::to_vec(&signup).expect("json");
+    let plain =
+        serde_json::to_vec(&signup).map_err(|e| Response::error(500, "internal", e.to_string()))?;
     let sealed = claim::seal(&claim_key, id, &plain)
         .map_err(|e| Response::error(500, "internal", e.to_string()))?;
     let handoff_day = now.div_euclid(86_400);

@@ -4,6 +4,19 @@
 //! Callers pass the time in (`now`, unix seconds) and the HTTP transport (`HttpPost`).
 
 #![forbid(unsafe_code)]
+// RCONTROL17 RC20: no panic in production code (the node, the token server and the Workers run
+// it); the few invariants that stay carry an `allow` with their proof
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 #![allow(
     clippy::type_complexity,
     clippy::too_many_arguments,
@@ -38,7 +51,10 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Fills `buf` from the OS random source (on wasm32: `crypto.getRandomValues`).
+/// Fills `buf` from the OS random source (on wasm32: `crypto.getRandomValues`). It does not fail
+/// on our targets (Linux getrandom(2) blocks until seeded; the Workers' crypto does not fail), and
+/// a process without randomness must not make keys, so the one panic stays.
+#[allow(clippy::expect_used)]
 pub fn random_bytes(buf: &mut [u8]) {
     getrandom::fill(buf).expect("the OS random source is required");
 }
@@ -103,7 +119,9 @@ pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
     hex::decode(s).ok()
 }
 
-/// `HMAC-SHA256(key, data)`.
+/// `HMAC-SHA256(key, data)`. HMAC takes a key of any length (`new_from_slice` never fails for
+/// it), and a made-up MAC must never stand in for a real one, so the one invariant stays.
+#[allow(clippy::expect_used)]
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     use hmac::{Hmac, KeyInit, Mac};
     let mut mac = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(key).expect("any key length");

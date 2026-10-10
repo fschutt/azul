@@ -174,10 +174,11 @@ pub fn activation_code(
     let mac = mac_of(key, &bytes);
     bytes.extend_from_slice(&mac);
     let text = BASE32_NOPAD.encode(&bytes);
-    let blocks: Vec<&str> = text
+    // base32 is ASCII, so the lossy form is the text itself
+    let blocks: Vec<String> = text
         .as_bytes()
         .chunks(4)
-        .map(|c| std::str::from_utf8(c).expect("base32 is ASCII"))
+        .map(|c| String::from_utf8_lossy(c).into_owned())
         .collect();
     Some(format!("{CODE_PREFIX}{}", blocks.join("-")))
 }

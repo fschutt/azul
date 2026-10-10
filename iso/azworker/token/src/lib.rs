@@ -63,9 +63,14 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
     let masters_text = var(env, "TOKEN_MASTER").ok_or_else(|| worker::Error::RustError("TOKEN_MASTER missing".into()))?;
     // every generation it was given; it mints with the newest one master_generations lists (§4.9)
     let masters = MasterKey::parse_list(&masters_text).map_err(|e| worker::Error::RustError(format!("TOKEN_MASTER: {e}")))?;
-    let token_master = masters[0].key;
+    // parse_list answers at least one master (else an error), newest first
+    let token_master = masters.first().map(|m| m.key).ok_or_else(|| worker::Error::RustError("TOKEN_MASTER: no master".into()))?;
     let token_masters: Vec<String> = masters.iter().map(MasterKey::entry).collect();
-    let issuer_keys: BTreeMap<String, String> = var(env, "ISSUER_KEYS").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+    // a malformed ISSUER_KEYS says so (RCONTROL17 RC24), not "no key for <tier>"
+    let issuer_keys: BTreeMap<String, String> = match var(env, "ISSUER_KEYS") {
+        Some(j) => serde_json::from_str(&j).map_err(|e| worker::Error::RustError(format!("ISSUER_KEYS is not the JSON of `azctl token keys`: {e}")))?,
+        None => BTreeMap::new(),
+    };
     let flag = |name: &str| var(env, name).map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
     // 0 or unset: the clock's year (AZLINSEC17 F31); a number pins it
     let year = var(env, "ISSUER_YEAR").and_then(|y| y.parse().ok()).unwrap_or(0);

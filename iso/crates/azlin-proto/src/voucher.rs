@@ -17,10 +17,11 @@ pub fn encode(raw: &[u8; 16]) -> String {
     let body = b32(raw);
     let check = checksum(&body);
     let full: String = format!("{body}{check}");
-    let groups: Vec<&str> = full
+    // base32 and its checksum are ASCII, so the lossy form is the text itself
+    let groups: Vec<String> = full
         .as_bytes()
         .chunks(5)
-        .map(|c| std::str::from_utf8(c).expect("ascii"))
+        .map(|c| String::from_utf8_lossy(c).into_owned())
         .collect();
     format!("AZ-{}", groups.join("-")).to_ascii_uppercase()
 }
