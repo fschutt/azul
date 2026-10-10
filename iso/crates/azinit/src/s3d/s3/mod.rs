@@ -55,6 +55,17 @@ pub fn s3_config() -> s3s::config::S3Config {
     c.form_max_field_size = 8 * 1024;
     c.form_max_fields_size = 64 * 1024;
     c.form_max_parts = 16;
+    // XML bodies (DeleteObjects, CompleteMultipartUpload) are held whole while s3s parses them: 1,000
+    // keys of 1 KiB or 10,000 parts with checksums fit in 4 MiB
+    c.xml_max_body_size = 4 << 20;
+    // a signed aws-chunked chunk is buffered whole until its signature is checked (SDKs send 64 KiB)
+    c.aws_chunked_stream_max_chunk_size = 16 << 20;
+    // what s3s's defaults already are, stated so a new s3s cannot loosen them
+    c.put_object_max_size = Some(5 << 30);
+    c.enable_sig_v2 = false;
+    c.presigned_url_max_skew_time_secs = 900;
+    c.presigned_url_max_expires_secs = 7 * 86_400;
+    c.unsigned_amz_header_allowlist = Vec::new();
     c
 }
 
@@ -326,14 +337,15 @@ fn check_read_conditions(
 /// At most this many keys in one DeleteObjects (AWS's limit).
 pub const MAX_DELETE_KEYS: usize = 1000;
 
-/// Whether a DeleteObjects of `n` keys is taken. Today: any number.
-pub(crate) fn delete_batch_ok(_n: usize) -> bool {
-    true
+/// Whether a DeleteObjects of `n` keys is taken (each key is a raft proposal).
+pub(crate) fn delete_batch_ok(n: usize) -> bool {
+    n <= MAX_DELETE_KEYS
 }
 
-/// Whether a CompleteMultipartUpload naming `n` parts is taken. Today: any number but none.
+/// Whether a CompleteMultipartUpload naming `n` parts is taken (the list is one raft entry, matched
+/// part by part in every node's apply).
 pub(crate) fn complete_list_ok(n: usize) -> bool {
-    n > 0
+    n > 0 && n <= MAX_PARTS as usize
 }
 
 /// The bytes a GET answers for `range` of an object of `size`: `(start, end exclusive, partial)`, or
