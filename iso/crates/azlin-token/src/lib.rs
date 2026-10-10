@@ -450,11 +450,12 @@ impl<H: HttpPost> Service<H> {
         self.upkeep(now).await;
     }
 
-    /// Signup rate limit per client IP (S1): 20 per 10 minutes.
-    fn rate_limited(&self, ip: Option<&str>, now: i64) -> bool {
+    /// The rate limit per client IP (S1) and `scope`, each its own window: 20 per 10 minutes. The
+    /// routes anyone may call without a token: the signups, the recovery-key lookup.
+    fn rate_limited(&self, scope: &str, ip: Option<&str>, now: i64) -> bool {
         let Some(ip) = ip else { return false };
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let e = st.rate.entry(ip.to_string()).or_insert((now, 0));
+        let e = st.rate.entry(format!("{scope}:{ip}")).or_insert((now, 0));
         if now - e.0 > 600 {
             *e = (now, 0);
         }
@@ -471,7 +472,7 @@ impl<H: HttpPost> Service<H> {
                 Ok(Response::text(200, "ok\n", "text/plain"))
             }
             ("POST", ["v1", "drives"]) => {
-                if self.rate_limited(req.client_ip.as_deref(), now) {
+                if self.rate_limited("signup", req.client_ip.as_deref(), now) {
                     Err(Response::error(
                         429,
                         "rate_limited",
@@ -479,6 +480,20 @@ impl<H: HttpPost> Service<H> {
                     ))
                 } else {
                     drives::create_dev(self, &req, now).await
+                }
+            }
+            ("POST", ["v1", "recovery", "challenge"]) => {
+                if self.rate_limited("recovery", req.client_ip.as_deref(), now) {
+                    Err(recovery_limited())
+                } else {
+                    recovery::challenge(self, now)
+                }
+            }
+            ("POST", ["v1", "recovery", "lookup"]) => {
+                if self.rate_limited("recovery", req.client_ip.as_deref(), now) {
+                    Err(recovery_limited())
+                } else {
+                    recovery::lookup(self, &req, now).await
                 }
             }
             ("POST", ["v1", "checkout"]) => payments::create_checkout(self, &req, now).await,
@@ -558,6 +573,11 @@ impl<H: HttpPost> Service<H> {
             Err(e) => e,
         }
     }
+}
+
+fn recovery_limited() -> Response {
+    let why = "too many recovery requests from this address";
+    Response::error(429, "rate_limited", why)
 }
 
 pub fn log_err(msg: &str) {

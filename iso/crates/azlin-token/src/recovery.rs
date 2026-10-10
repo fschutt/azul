@@ -340,3 +340,115 @@ pub async fn lockdown_signer<H: HttpPost>(
     }
     Ok(signer)
 }
+
+// ---- the lookup by recovery key (§18.8: the kit leaves the drive id out on purpose) ----------
+
+/// How long a lookup challenge is good for.
+pub const CHALLENGE_SECS: i64 = 300;
+
+/// What a lookup challenge's MAC covers: its expiry and its random part (no table of that name:
+/// no row's MAC is one).
+fn challenge_msg(expires: i64, nonce: &str) -> Vec<u8> {
+    rowsig::Msg::new("recovery_challenge")
+        .int(expires)
+        .text(nonce)
+        .bytes()
+}
+
+/// `POST /v1/recovery/challenge`: a challenge for [`lookup`], `rc1.<expires>.<random>.<mac>`
+/// (opaque to the client), good for [`CHALLENGE_SECS`]. Stateless: the MAC of a token master
+/// this server holds makes it this server's; nothing is stored, the database is not asked.
+pub fn challenge<H: HttpPost>(svc: &Service<H>, now: i64) -> ApiResult {
+    let held = svc.config().masters();
+    let master = crate::pick_master(&held, &[])
+        .ok_or_else(|| Response::error(500, "internal", "no token master"))?;
+    let expires = now + CHALLENGE_SECS;
+    let nonce = azlin_proto::b64url(&azlin_proto::random_vec(18));
+    let mac = rowsig::row_mac(&master, &challenge_msg(expires, &nonce));
+    Ok(Response::json(
+        200,
+        json!({
+            "challenge": format!("rc1.{expires}.{nonce}.{mac}"),
+            "expires_at": azlin_proto::time::rfc3339(expires),
+        }),
+    ))
+}
+
+/// Whether `c` is a [`challenge`] of this server still good at `now`.
+fn challenge_ok(held: &[MasterKey], c: &str, now: i64) -> bool {
+    let mut parts = c.splitn(4, '.');
+    let (Some("rc1"), Some(expires), Some(nonce), Some(mac)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let Ok(expires) = expires.parse::<i64>() else {
+        return false;
+    };
+    if expires <= now || expires > now + CHALLENGE_SECS {
+        return false;
+    }
+    rowsig::mac_ok(held, &challenge_msg(expires, nonce), Some(mac))
+}
+
+/// `POST /v1/recovery/lookup {"recovery_pubkey", "challenge", "signature"}`: the drives the key
+/// is a recovery key of, for a computer that never had them. The caller proves it holds the key:
+/// an Ed25519 signature over `recovery-lookup:<challenge>`. The challenge and the signature are
+/// checked before the database is asked, so without the key's private half a registered key and
+/// a random one get the same 401 (`bad_challenge`, or `unauthorized` for the signature and a
+/// malformed key alike); with it, 200 `{"drives": [{"drive_id", "key_id"}]}`, empty when the key
+/// is nobody's. Only keys a token master MAC'd for their drive count (503 `not_verified` while
+/// one is not MAC'd yet). The caller rate limits it per address.
+pub async fn lookup<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
+    let body = req.json();
+    let held = svc.config().masters();
+    let c = body.get("challenge").and_then(|c| c.as_str()).unwrap_or("");
+    if !challenge_ok(&held, c, now) {
+        let why = "a challenge of POST /v1/recovery/challenge, at most 5 minutes old";
+        return Err(Response::error(401, "bad_challenge", why));
+    }
+    let bad = || Response::error(401, "unauthorized", "bad recovery signature");
+    let given = body
+        .get("recovery_pubkey")
+        .and_then(|p| p.as_str())
+        .unwrap_or("");
+    let pubkey = pubkey_of(&body).map_err(|_| bad())?;
+    let sig = body.get("signature").and_then(|s| s.as_str()).unwrap_or("");
+    let msg = format!("recovery-lookup:{c}");
+    keys::ed::verify_b64(&pubkey, msg.as_bytes(), sig).map_err(|_| bad())?;
+    // the key's holder: now the database (the keys of drives not deleted)
+    let sql = "select k.id, k.drive, k.pubkey, k.label, k.mac from recovery_keys k join drives d on d.id = k.drive where k.pubkey = ? and d.deleted_at is null";
+    let mut found = table_keys(svc, sql, args![pubkey.as_str()]).await?;
+    // a key from before, stored as its client sent it
+    let sql = "select id, recovery_pubkey, recovery_mac from drives where recovery_pubkey in (?, ?) and deleted_at is null";
+    let legacy = svc
+        .db
+        .query(sql, args![pubkey.as_str(), given])
+        .await
+        .map_err(db_err)?;
+    for r in legacy.iter() {
+        found.push(RecoveryKey {
+            id: LEGACY_KEY_ID.to_string(),
+            drive: r.str("id"),
+            pubkey: r.str("recovery_pubkey"),
+            label: KIT_LABEL.to_string(),
+            created_at: None,
+            mac: r.opt_str("recovery_mac"),
+        });
+    }
+    if found.iter().any(|k| k.mac.is_none()) {
+        return Err(drives::unverified("recovery key", true));
+    }
+    let mut named: Vec<(String, String)> = found
+        .into_iter()
+        .filter(|k| k.verified(&held))
+        .map(|k| (k.drive, k.id))
+        .collect();
+    named.sort();
+    named.dedup();
+    let listed: Vec<J> = named
+        .iter()
+        .map(|(drive, key)| json!({"drive_id": drive, "key_id": key}))
+        .collect();
+    Ok(Response::json(200, json!({ "drives": listed })))
+}
