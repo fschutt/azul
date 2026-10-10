@@ -94,14 +94,31 @@ pub fn ban_refusal(
     operator: bool,
     now: i64,
 ) -> Option<&'static str> {
-    let _ = (ban_until, op, presigned, operator, now);
+    let until = ban_until?;
+    if operator {
+        return None;
+    }
+    if now >= until {
+        return Some("this drive is banned and its grace is over");
+    }
+    if presigned {
+        return Some("this drive is banned: its links are disabled");
+    }
+    if is_write(op) {
+        return Some("this drive is banned: it takes no writes");
+    }
     None
 }
 
 /// Whether a request is SigV4 query auth (a presigned URL): its query names `X-Amz-Signature`.
 pub fn is_presigned(query: Option<&str>) -> bool {
-    let _ = query;
-    false
+    query.is_some_and(|q| {
+        q.split('&').any(|kv| {
+            kv.split('=')
+                .next()
+                .is_some_and(|k| k.eq_ignore_ascii_case("X-Amz-Signature"))
+        })
+    })
 }
 
 /// Whether `AZLIN_TEST_HOOKS` (`env_set`) turns the test hooks on in this build.
@@ -277,6 +294,17 @@ impl S3Access for Auth {
                     "bucket was deleted",
                     &rid,
                 ));
+            }
+            // a banned drive (CONTRACT ban v1): no writes and no presigned links from the ban on,
+            // nothing after its grace; an operator's credential deletes reported objects
+            let operator = caller
+                .principal
+                .as_ref()
+                .and_then(|p| p.member.as_deref())
+                .is_some_and(|m| m.starts_with(OPERATOR_PREFIX));
+            let presigned = is_presigned(cx.uri().query());
+            if let Some(why) = ban_refusal(row.ban_until, &op, presigned, operator, now()) {
+                return Err(errors::azlin(AzlinError::DriveBanned, why, &alt, &rid));
             }
             // the old copy of a moved bucket: reads, lists and the clean-up deletes, nothing new
             if is_write(&op)

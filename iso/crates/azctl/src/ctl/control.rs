@@ -53,6 +53,7 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("drives", "ban_reason", "text"),
     ("drives", "ban_until", "integer"),
     ("drives", "ban_mac", "text"),
+    ("buckets", "ban_until", "integer"),
 ];
 
 /// How long a rotation waits after the activation before it signs every row once more (AZLINSEC17

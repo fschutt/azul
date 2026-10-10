@@ -33,8 +33,10 @@ struct Ctx {
 /// (each object's size as it arrived, after the client's compression and encryption) and the
 /// quota they are held against, `x-azlin-used-bytes` / `x-azlin-quota-bytes`.
 pub fn usage_headers(used: u64, quota: i64) -> Vec<(&'static str, String)> {
-    let _ = (used, quota);
-    Vec::new()
+    vec![
+        ("x-azlin-used-bytes", used.to_string()),
+        ("x-azlin-quota-bytes", quota.max(0).to_string()),
+    ]
 }
 
 impl AzlinS3 {
@@ -957,11 +959,21 @@ impl S3 for AzlinS3 {
         req: S3Request<HeadBucketInput>,
     ) -> S3Result<S3Response<HeadBucketOutput>> {
         let cx = self.ctx(&req, "HeadBucket")?;
-        let r = Ok(S3Response::new(HeadBucketOutput {
+        let mut resp = S3Response::new(HeadBucketOutput {
             bucket_region: Some("us-east-1".into()),
             ..Default::default()
-        }));
-        self.done(&cx, r)
+        });
+        // what the quota counts (D28): the stored bytes that arrived, and the quota
+        let bucket = req.input.bucket.to_string();
+        let (used, _) = self.node.usage(&bucket);
+        let st = self.node.control.get();
+        let quota = st.bucket(&bucket).map(|b| b.quota_bytes).unwrap_or(0);
+        for (name, value) in usage_headers(used, quota) {
+            if let Ok(v) = http::HeaderValue::from_str(&value) {
+                resp.headers.insert(name, v);
+            }
+        }
+        self.done(&cx, Ok(resp))
     }
 
     async fn create_multipart_upload(

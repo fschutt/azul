@@ -117,7 +117,7 @@ pub fn node_msg(n: &Node, version: i64) -> Vec<u8> {
 
 /// A `buckets` row at `version`.
 pub fn bucket_msg(b: &Bucket, version: i64) -> Vec<u8> {
-    Msg::new("buckets")
+    let m = Msg::new("buckets")
         .text(&b.name)
         .int(b.block_id)
         .int(b.quota_bytes)
@@ -127,8 +127,13 @@ pub fn bucket_msg(b: &Bucket, version: i64) -> Vec<u8> {
         .opt_int(b.lockdown_until)
         .int(b.created_at)
         .opt_int(b.deleted_at)
-        .int(version)
-        .bytes()
+        .int(version);
+    // a ban (CONTRACT ban v1) only when set: an unbanned row signs as before the field, so nodes
+    // from before verify it as ever (and refuse a banned row they cannot verify)
+    match b.ban_until {
+        Some(until) => m.text("ban_until").int(until).bytes(),
+        None => m.bytes(),
+    }
 }
 
 /// A `node_config` row at `version`.
@@ -457,6 +462,24 @@ fn conflict(what: &str) -> HranaError {
 /// A new bucket row, signed at version 1.
 pub fn bucket_insert(master: &MasterKey, b: &Bucket) -> Stmt {
     let sig = master.sign_row(&bucket_msg(b, 1));
+    if let Some(until) = b.ban_until {
+        return Stmt::new(
+            "insert into buckets(name, block_id, quota_bytes, read_only, canary, retention_days, lockdown_until, created_at, deleted_at, ban_until, version, sig) values(?,?,?,?,?,?,?,?,?,?,1,?)",
+            args![
+                b.name.clone(),
+                b.block_id,
+                b.quota_bytes,
+                b.read_only,
+                b.canary,
+                b.retention_days,
+                b.lockdown_until,
+                b.created_at,
+                b.deleted_at,
+                until,
+                sig
+            ],
+        );
+    }
     Stmt::new(
         "insert into buckets(name, block_id, quota_bytes, read_only, canary, retention_days, lockdown_until, created_at, deleted_at, version, sig) values(?,?,?,?,?,?,?,?,?,1,?)",
         args![
@@ -484,6 +507,7 @@ pub async fn update_bucket<H: HttpPost>(
     change: impl Fn(&mut Bucket),
 ) -> Result<bool, HranaError> {
     let sql = "update buckets set block_id = ?, quota_bytes = ?, read_only = ?, canary = ?, retention_days = ?, lockdown_until = ?, deleted_at = ?, version = ?, sig = ? where name = ? and version = ?";
+    let with_ban = "update buckets set block_id = ?, quota_bytes = ?, read_only = ?, canary = ?, retention_days = ?, lockdown_until = ?, deleted_at = ?, ban_until = ?, version = ?, sig = ? where name = ? and version = ?";
     for _ in 0..CAS_TRIES {
         let rows = db
             .query("select * from buckets where name = ?", args![name])
@@ -491,24 +515,49 @@ pub async fn update_bucket<H: HttpPost>(
         let Some(r) = rows.first() else {
             return Ok(false);
         };
+        // a database before `buckets.ban_until` (CONTRACT ban v1) keeps unbanned rows as before
+        let has_ban = r.cols.iter().any(|c| c == "ban_until");
         let (mut b, version) = (row_bucket(r), r.i64("version"));
         change(&mut b);
+        if b.ban_until.is_some() && !has_ban {
+            let why = "buckets has no ban_until column yet: `azctl schema apply`";
+            return Err(HranaError::Protocol(why.to_string()));
+        }
         let next = version + 1;
         let sig = master.sign_row(&bucket_msg(&b, next));
-        let values = args![
-            b.block_id,
-            b.quota_bytes,
-            b.read_only,
-            b.canary,
-            b.retention_days,
-            b.lockdown_until,
-            b.deleted_at,
-            next,
-            sig,
-            name,
-            version
-        ];
-        if db.execute(sql, values).await? == 1 {
+        let (statement, values) = if has_ban {
+            let values = args![
+                b.block_id,
+                b.quota_bytes,
+                b.read_only,
+                b.canary,
+                b.retention_days,
+                b.lockdown_until,
+                b.deleted_at,
+                b.ban_until,
+                next,
+                sig,
+                name,
+                version
+            ];
+            (with_ban, values)
+        } else {
+            let values = args![
+                b.block_id,
+                b.quota_bytes,
+                b.read_only,
+                b.canary,
+                b.retention_days,
+                b.lockdown_until,
+                b.deleted_at,
+                next,
+                sig,
+                name,
+                version
+            ];
+            (sql, values)
+        };
+        if db.execute(statement, values).await? == 1 {
             return Ok(true);
         }
     }

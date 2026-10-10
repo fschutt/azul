@@ -22,6 +22,8 @@ pub enum AzlinError {
     /// A bucket on another block: `PermanentRedirect` with the right endpoint.
     WrongBlock,
     Internal,
+    /// A banned drive (CONTRACT ban v1): no writes and no presigned links, nothing after its grace.
+    DriveBanned,
 }
 
 impl AzlinError {
@@ -39,6 +41,7 @@ impl AzlinError {
             AzlinError::DeletePaused => "delete_paused",
             AzlinError::WrongBlock => "wrong_block",
             AzlinError::Internal => "internal",
+            AzlinError::DriveBanned => "drive_banned",
         }
     }
 
@@ -56,6 +59,7 @@ impl AzlinError {
             AzlinError::DeletePaused,
             AzlinError::WrongBlock,
             AzlinError::Internal,
+            AzlinError::DriveBanned,
         ]
         .into_iter()
         .find(|e| e.as_str() == s)
@@ -76,6 +80,7 @@ impl AzlinError {
             AzlinError::DeletePaused => (503, "SlowDown"),
             AzlinError::WrongBlock => (301, "PermanentRedirect"),
             AzlinError::Internal => (500, "InternalError"),
+            AzlinError::DriveBanned => (403, "AccessDenied"),
         }
     }
 

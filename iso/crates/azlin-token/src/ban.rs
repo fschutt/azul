@@ -99,11 +99,17 @@ pub fn reason_ok(reason: &str) -> Result<String, String> {
     Ok(r.to_string())
 }
 
-/// The ban columns of `drives`, added where `schema apply` has not run yet (as azctl's
-/// migrations do).
+/// The ban columns of `drives` and `buckets`, added where `schema apply` has not run yet (as
+/// azctl's migrations do).
 async fn add_ban_columns<H: HttpPost>(db: &Client<H>) -> Result<(), HranaError> {
-    for col in ["ban_reason text", "ban_until integer", "ban_mac text"] {
-        let sql = format!("alter table drives add column {col}");
+    let cols = [
+        "drives add column ban_reason text",
+        "drives add column ban_until integer",
+        "drives add column ban_mac text",
+        "buckets add column ban_until integer",
+    ];
+    for col in cols {
+        let sql = format!("alter table {col}");
         match db.execute(&sql, vec![]).await {
             Ok(_) => {}
             Err(HranaError::Stmt(msg, _)) if msg.contains("duplicate column") => {}
@@ -128,19 +134,15 @@ pub async fn ban_drive<H: HttpPost>(
     by: &str,
     now: i64,
 ) -> Result<(), HranaError> {
+    add_ban_columns(db).await?;
     let mac = rowsig::row_mac(master, &rowsig::ban_msg(drive, reason, until));
-    let set = Stmt::new(
+    db.execute(
         "update drives set ban_reason = ?, ban_until = ?, ban_mac = ? where id = ?",
         args![reason, until, mac, drive],
-    );
-    match db.execute(&set.sql, set.args.clone()).await {
-        Ok(_) => {}
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => {
-            add_ban_columns(db).await?;
-            db.execute(&set.sql, set.args).await?;
-        }
-        Err(e) => return Err(e),
-    }
+    )
+    .await?;
+    // the row the nodes act on, signed: no writes and no presigned links from now on
+    rowsig::update_bucket(db, master, bucket, |b| b.ban_until = Some(until)).await?;
     // the drive's log names the end, never another drive or a customer's data
     let detail = format!("until {}", azlin_proto::time::rfc3339(until));
     db.execute_many(&[
@@ -186,19 +188,15 @@ pub async fn unban_drive<H: HttpPost>(
     .await?;
     let made = format!("bucket = ? and reason like '{LINK_BLOCK_PREFIX}%'");
     rowsig::lift_link_blocks(db, master, &made, args![bucket], now).await?;
-    // the bucket the end of the grace marked deleted, back before the leader purges it
-    let Some(until) = until else {
-        return Ok(());
-    };
-    let rows = db
-        .query(
-            "select deleted_at from buckets where name = ?",
-            args![bucket],
-        )
-        .await?;
-    if rows.first().and_then(|r| r.opt_i64("deleted_at")) == Some(until) {
-        rowsig::update_bucket(db, master, bucket, |b| b.deleted_at = None).await?;
-    }
+    // the bucket row the nodes act on: the ban lifted, and the deletion the end of the grace
+    // marked taken back (before the leader purges it)
+    rowsig::update_bucket(db, master, bucket, |b| {
+        b.ban_until = None;
+        if until.is_some() && b.deleted_at == until {
+            b.deleted_at = None;
+        }
+    })
+    .await?;
     Ok(())
 }
 
