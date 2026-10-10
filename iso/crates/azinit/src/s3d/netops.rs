@@ -33,8 +33,43 @@ pub struct NetEvent {
 /// failed (an error), one that came up after a failure or that is off although it was on (a
 /// warning). Nothing for the same state.
 pub fn status_events(old: &serde_json::Value, new: &serde_json::Value) -> Vec<NetEvent> {
-    let _ = (old, new);
-    Vec::new()
+    let mut out = Vec::new();
+    for (kind, what, fallback) in [
+        (
+            "firewall",
+            "the node firewall",
+            "the node serves without it: the cluster port behind mutual TLS with pinned keys, the admin port behind its token",
+        ),
+        (
+            "vswitch",
+            "the vSwitch VLAN",
+            "the cluster traffic stays on the public addresses",
+        ),
+    ] {
+        let was = old[kind]["state"].as_str();
+        let is = new[kind]["state"].as_str().unwrap_or("off");
+        let error = new[kind]["error"].as_str().unwrap_or("no reason given");
+        match (was, is) {
+            (Some(w), i) if w == i => {}
+            (_, "failed") => out.push(NetEvent {
+                level: log::Level::Error,
+                kind,
+                message: format!("{what} is not up ({error}); {fallback}"),
+            }),
+            (Some("failed"), "on") => out.push(NetEvent {
+                level: log::Level::Warn,
+                kind,
+                message: format!("{what} is up now"),
+            }),
+            (Some("on"), "off") => out.push(NetEvent {
+                level: log::Level::Warn,
+                kind,
+                message: format!("{what} is off now (node.toml)"),
+            }),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The peers file's body for init.
@@ -42,8 +77,31 @@ pub fn peers_body(peers: &[String]) -> String {
     serde_json::json!({ "peers": peers }).to_string()
 }
 
+/// init's status of the network extras as last read (`/admin/status` `net`).
+static NET_STATUS: std::sync::RwLock<Option<serde_json::Value>> = std::sync::RwLock::new(None);
+
+/// `/admin/status` `net`: init's status of the firewall and the vSwitch (`null` in process mode
+/// or before init wrote one).
+pub fn status_json() -> serde_json::Value {
+    NET_STATUS
+        .read()
+        .map(|g| g.clone().unwrap_or(serde_json::Value::Null))
+        .unwrap_or(serde_json::Value::Null)
+}
+
+/// What the loop remembers between passes.
+#[derive(Default)]
+struct Seen {
+    /// The peers file last written.
+    peers: Option<String>,
+    /// init's status last read (the events are its changes).
+    status: serde_json::Value,
+    /// Why the peers file was last not written (said once).
+    peers_error: Option<String>,
+}
+
 /// One pass over the latest control snapshot.
-pub fn tick(node: &Node) {
+fn tick(node: &Node, seen: &mut Seen) {
     let st = node.control.get();
     node.dns
         .set_own_zones(azlin_proto::netops::own_zones(&st.snap));
@@ -53,12 +111,54 @@ pub fn tick(node: &Node) {
         // `None`: applied before (the request stays in node_config until it ages out)
         let _applied = node.dns.forget_request(&f.name, f.at);
     }
+    if !super::upgrade::under_init() {
+        return;
+    }
+    // the block's peers for init's firewall: written when they changed, never empty while the
+    // snapshot names no nodes yet (the boot set from node.toml stays)
+    if !st.snap.nodes.is_empty() {
+        let body = peers_body(&azlin_proto::netops::peers_of(&st.snap, me));
+        if seen.peers.as_deref() != Some(body.as_str()) {
+            let path = std::path::Path::new(PEERS_FILE);
+            match crate::util::safe_fs::write_atomic_mode(path, body.as_bytes(), 0o600) {
+                Ok(()) => {
+                    seen.peers = Some(body);
+                    seen.peers_error = None;
+                }
+                Err(e) => {
+                    let e = e.to_string();
+                    if seen.peers_error.as_deref() != Some(e.as_str()) {
+                        log::warn!(target: "azlin::firewall", "{PEERS_FILE}: {e}; init's firewall keeps the peers it has");
+                    }
+                    seen.peers_error = Some(e);
+                }
+            }
+        }
+    }
+    // init's status: events for its changes, the latest for /admin/status
+    let path = std::path::Path::new(STATUS_FILE);
+    let status = crate::util::safe_fs::read_regular(path, MAX_STATUS_BYTES)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    if let Some(status) = status {
+        for e in status_events(&seen.status, &status) {
+            match e.kind {
+                "firewall" => log::log!(target: "azlin::firewall", e.level, "{}", e.message),
+                _ => log::log!(target: "azlin::vswitch", e.level, "{}", e.message),
+            }
+        }
+        if let Ok(mut g) = NET_STATUS.write() {
+            *g = Some(status.clone());
+        }
+        seen.status = status;
+    }
 }
 
 /// [`tick`] at every poll interval, the first right away.
 pub async fn netops_loop(node: Arc<Node>) {
+    let mut seen = Seen::default();
     loop {
-        tick(&node);
+        tick(&node, &mut seen);
         tokio::time::sleep(node.control.poll_interval).await;
     }
 }

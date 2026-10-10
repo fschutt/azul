@@ -2295,6 +2295,20 @@ Options:
   -h, --help       Print help
 ```
 
+#### `azctl firewall status`
+
+```
+azctl firewall status [--block <b1>] [OPTIONS]
+```
+
+Read-only. Per node: Robot's firewall (`GET /firewall/{server number}`: active, disabled, in process,
+unavailable with Robot's code for a server without one such as the 10G uplink) or the block's Cloud
+Firewall (applied or not), the node firewall (node.toml `[firewall]` in azctl's copy and the node's
+`/admin/status` `net.firewall.state`: on, off, failed with the reason), and what stands in front of
+it: both, Hetzner's, the node's, NEITHER (mutual TLS and the admin token only) or unknown. Per block a
+warning naming the nodes with neither. Exits 1 unless every node has one. `envs.<env>.node_firewall
+true` makes `node provision` turn the node firewall on.
+
 #### `azctl firewall sync`
 
 Robot's firewall per dedicated node, one Cloud Firewall per block of Cloud servers

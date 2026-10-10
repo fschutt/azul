@@ -577,6 +577,13 @@ pub enum FirewallCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Per node: Robot's (or the Cloud) firewall, the node firewall (node.toml `[firewall]`), and
+    /// what stands in front of it; a warning for a block with a node that has neither. Read-only.
+    Status {
+        /// Only this block's nodes.
+        #[arg(long)]
+        block: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -3311,6 +3318,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     }
                 },
             }
+        }
+        Cmd::Firewall {
+            cmd: FirewallCmd::Status { block },
+        } => {
+            let e = env_of(&cfg, &env);
+            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            let api = providers::Api::new(cfg.clone(), e.clone(), false);
+            let d = firewall::status_doc(&ops, &api, block.as_deref()).await?;
+            out::emit(&d, firewall::status_text)?;
+            return Ok(finding(d.ok));
         }
         Cmd::Firewall {
             cmd:

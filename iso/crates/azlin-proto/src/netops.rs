@@ -144,8 +144,24 @@ pub const MAX_PEERS: usize = 256;
 /// NETOPS17): every other node of the block, its public IPv4 (`ipv4`, else the host of
 /// `cluster_addr` when that is an IPv4 address); sorted, no repeats, at most [`MAX_PEERS`].
 pub fn peers_of(snap: &ControlSnapshot, me: i64) -> Vec<String> {
-    let _ = (snap, me);
-    Vec::new()
+    let mut out: Vec<std::net::Ipv4Addr> = Vec::new();
+    for n in snap.nodes.iter().filter(|n| n.id != me) {
+        let public = n
+            .ipv4
+            .as_deref()
+            .and_then(|ip| ip.trim().parse().ok())
+            .or_else(|| {
+                let host = n.cluster_addr.rsplit_once(':').map(|(h, _)| h)?;
+                host.trim().parse().ok()
+            });
+        if let Some(ip) = public {
+            out.push(ip);
+        }
+    }
+    out.sort();
+    out.dedup();
+    out.truncate(MAX_PEERS);
+    out.iter().map(|ip| ip.to_string()).collect()
 }
 
 /// The most zones [`own_zones`] names.

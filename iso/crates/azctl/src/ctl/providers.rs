@@ -476,8 +476,8 @@ impl Api {
                     Transport::Mock { base, .. } => Some(base.as_str()),
                     _ => None,
                 };
-                let bearer = match self.auth(p) {
-                    Ok((_, b)) => b,
+                let (basic, bearer) = match self.auth(p) {
+                    Ok(creds) => creds,
                     Err(e) if mock.is_none() => {
                         return Probe {
                             status: None,
@@ -485,12 +485,15 @@ impl Api {
                             error: Some(format!("{e:#}")),
                         }
                     }
-                    Err(_) => None,
+                    Err(_) => (None, None),
                 };
                 // a probe answers within 15 s whatever the client's own timeout is
                 let mut req = http
                     .get(call_url(p, mock, path))
                     .timeout(std::time::Duration::from_secs(15));
+                if let Some((u, pw)) = basic {
+                    req = req.basic_auth(u, Some(pw));
+                }
                 if let Some(t) = bearer {
                     req = if p == Provider::HetznerDns {
                         req.header("Auth-API-Token", t)

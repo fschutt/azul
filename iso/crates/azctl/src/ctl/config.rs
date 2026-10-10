@@ -200,6 +200,10 @@ pub struct EnvConfig {
     /// `azlin_proto::node_toml::DEFAULT_NTP`; `off`: none).
     #[serde(default)]
     pub ntp: Vec<String>,
+    /// Whether `node provision` turns the node firewall on (node.toml `[firewall] enabled`,
+    /// NETOPS17): for servers without Hetzner's firewall in front (the 10G uplink). Off by default.
+    #[serde(default)]
+    pub node_firewall: bool,
 }
 
 /// What a provisioned node asks unless `dns` says otherwise: Hetzner's resolver (inside Hetzner's
@@ -317,6 +321,13 @@ impl CtlConfig {
                     "admin_from" => e.admin_from = list(value),
                     "dns" => e.dns = list(value),
                     "ntp" => e.ntp = list(value),
+                    "node_firewall" => {
+                        e.node_firewall = match value.trim() {
+                            "true" | "on" | "yes" | "1" => true,
+                            "false" | "off" | "no" | "0" | "" => false,
+                            other => anyhow::bail!("envs.{env}.node_firewall is true or false, not {other:?}"),
+                        }
+                    }
                     other => anyhow::bail!("unknown field envs.{env}.{other}"),
                 }
             }
