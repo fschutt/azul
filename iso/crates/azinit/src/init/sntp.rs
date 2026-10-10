@@ -1,40 +1,32 @@
-//! SNTP (RFC 4330): one UDP exchange per server, the first good answer sets the clock. TLS to Turso and
-//! the peers needs a sane clock before anything else; the node's own SNTP loop keeps it from drifting.
+//! SNTP (RFC 4330): one UDP exchange per server address, the first good answer sets the clock. TLS to
+//! Turso and the peers needs a sane clock before anything else; the node's own SNTP loop keeps it
+//! from drifting.
+//!
+//! A name's addresses are asked in turn (at most [`MAX_ADDRS`]: a pool name resolves to many,
+//! DNSNODE17). An answer counts only from the address asked (a connected socket) and only when it
+//! echoes the random transmit timestamp of our request (`parse::sntp_reply` checks that and the
+//! rest, REVIEW-INIT-2026-10.md I9).
 
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
+use super::parse;
 use crate::{initlog, initwarn};
 
-const NTP_EPOCH_OFFSET: u64 = 2_208_988_800;
-
-/// The most addresses of one server name that are asked (a pool name resolves to many).
+/// The most addresses of one server name that are asked.
 const MAX_ADDRS: usize = 4;
 
-/// The unix time in an SNTP reply (its transmit timestamp).
-fn parse_reply(buf: &[u8]) -> Result<i64, String> {
-    if buf.len() < 48 {
-        return Err("short reply".into());
+/// 64 unpredictable bits for the request's transmit timestamp (the answer must echo them).
+fn cookie() -> u64 {
+    let mut b = [0u8; 8];
+    if getrandom::fill(&mut b).is_ok() {
+        return u64::from_ne_bytes(b);
     }
-    let (Some(&flags), Some(&stratum), Some(ts)) = (buf.first(), buf.get(1), buf.get(40..44))
-    else {
-        return Err("short reply".into());
-    };
-    // mode 4 (server) or 5 (broadcast); stratum 0 is a kiss-of-death
-    if !matches!(flags & 0x07, 4 | 5) {
-        return Err(format!("not a server reply (mode {})", flags & 0x07));
-    }
-    if stratum == 0 {
-        return Err("kiss-of-death".into());
-    }
-    let word: [u8; 4] = ts.try_into().map_err(|_| "short reply".to_string())?;
-    let secs = u32::from_be_bytes(word) as u64;
-    if secs == 0 {
-        return Err("kiss-of-death".into());
-    }
-    secs.checked_sub(NTP_EPOCH_OFFSET)
-        .map(|s| s as i64)
-        .ok_or_else(|| format!("a time before 1970 ({secs})"))
+    // no getrandom: std's per-process random hash keys, mixed with the time
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_i64(crate::util::now());
+    h.finish()
 }
 
 /// The time from the first of `addrs` that answers within `timeout` each.
@@ -53,27 +45,25 @@ fn query_addrs(addrs: &[SocketAddr], timeout: Duration) -> Result<i64, String> {
 }
 
 fn query_addr(addr: SocketAddr, timeout: Duration) -> Result<i64, String> {
-    let bind = if addr.is_ipv6() {
+    let local = if addr.is_ipv6() {
         "[::]:0"
     } else {
         "0.0.0.0:0"
     };
-    let sock = UdpSocket::bind(bind).map_err(|e| e.to_string())?;
+    let sock = UdpSocket::bind(local).map_err(|e| e.to_string())?;
+    sock.connect(addr).map_err(|e| e.to_string())?;
     sock.set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
-    let mut pkt = [0u8; 48];
-    pkt[0] = 0x23; // LI 0, version 4, client
-    sock.send_to(&pkt, addr).map_err(|e| e.to_string())?;
-    let mut buf = [0u8; 48];
-    let (n, from) = sock.recv_from(&mut buf).map_err(|e| e.to_string())?;
-    if from != addr {
-        return Err(format!("an answer from {from}"));
-    }
-    parse_reply(buf.get(..n).unwrap_or(&[]))
+    let sent = cookie();
+    sock.send(&parse::sntp_request(sent))
+        .map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 64];
+    let n = sock.recv(&mut buf).map_err(|e| e.to_string())?;
+    parse::sntp_reply(buf.get(..n).unwrap_or(&[]), sent, crate::util::now()).map_err(String::from)
 }
 
 fn query(server: &str) -> Result<i64, String> {
-    let addrs: Vec<SocketAddr> = format!("{server}:123")
+    let addrs: Vec<SocketAddr> = (server, 123u16)
         .to_socket_addrs()
         .map_err(|e| e.to_string())?
         .take(MAX_ADDRS)
@@ -90,15 +80,20 @@ pub fn sync(servers: &[String], timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     let mut round = 0;
     while Instant::now() < deadline {
+        // a heartbeat at boot; the periodic thread's call does not count (watchdog.rs)
+        super::watchdog::alive();
         for s in servers {
             match query(s) {
                 Ok(t) => {
-                    let before = super::sys::now();
+                    let before = crate::util::now();
                     if let Err(e) = super::sys::set_time(t) {
                         initwarn!("sntp: set time: {e}");
                         return false;
                     }
-                    initlog!("sntp: {s}: {t} (was {before}, {:+} s)", t - before);
+                    initlog!(
+                        "sntp: {s}: {t} (was {before}, {:+} s)",
+                        t.saturating_sub(before)
+                    );
                     return true;
                 }
                 Err(e) => {
@@ -116,45 +111,33 @@ pub fn sync(servers: &[String], timeout: Duration) -> bool {
 
 /// Keeps the clock within a second of the servers, every 30 minutes.
 pub fn thread(servers: Vec<String>) {
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("sntp".into())
         .spawn(move || loop {
             std::thread::sleep(Duration::from_secs(1800));
-            let _ = sync(&servers, Duration::from_secs(30));
-        })
-        .ok();
+            if !sync(&servers, Duration::from_secs(30)) {
+                initwarn!("sntp: no server answered the periodic sync; the clock runs free");
+            }
+        });
+    if let Err(e) = spawned {
+        initwarn!("sntp: no periodic sync thread: {e}");
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// An SNTP server reply with `secs` in the transmit timestamp.
-    fn reply(secs: u32, mode: u8) -> [u8; 48] {
+    /// A server answer to `request`: mode 4, stratum 2, `unix` as the transmit time, the request's
+    /// transmit timestamp echoed as the originate.
+    fn reply(request: &[u8], unix: i64) -> [u8; 48] {
         let mut b = [0u8; 48];
-        b[0] = 0x20 | mode; // version 4
-        b[1] = 2; // stratum
-        b[40..44].copy_from_slice(&secs.to_be_bytes());
+        b[0] = 0x24;
+        b[1] = 2;
+        b[24..32].copy_from_slice(&request[40..48]);
+        let ntp = ((unix + parse::NTP_UNIX_OFFSET) as u64 & 0xffff_ffff) << 32;
+        b[40..48].copy_from_slice(&ntp.to_be_bytes());
         b
-    }
-
-    #[test]
-    fn a_reply_is_read_and_a_broken_one_is_refused_without_a_panic() {
-        let t = 1_800_000_000u32 as u64 + NTP_EPOCH_OFFSET;
-        assert_eq!(parse_reply(&reply(t as u32, 4)), Ok(1_800_000_000));
-        assert!(parse_reply(&reply(t as u32, 4)[..47]).is_err(), "short");
-        assert!(parse_reply(&reply(0, 4)).is_err(), "kiss-of-death");
-        assert!(
-            parse_reply(&reply(1, 4)).is_err(),
-            "a time before 1970 is refused, not an overflow"
-        );
-        assert!(
-            parse_reply(&reply(t as u32, 3)).is_err(),
-            "a client packet (mode 3) is no server reply"
-        );
-        let mut kod = reply(t as u32, 4);
-        kod[1] = 0;
-        assert!(parse_reply(&kod).is_err(), "stratum 0 is a kiss-of-death");
     }
 
     #[test]
@@ -163,17 +146,30 @@ mod tests {
         let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
         let at = server.local_addr().unwrap();
-        let t = 1_800_000_000u64 + NTP_EPOCH_OFFSET;
+        let t = crate::util::now() + 60;
         let h = std::thread::spawn(move || {
             let mut buf = [0u8; 48];
             let (_, from) = server.recv_from(&mut buf).unwrap();
-            server.send_to(&reply(t as u32, 4), from).unwrap();
+            server.send_to(&reply(&buf, t), from).unwrap();
         });
         let addrs = [silent.local_addr().unwrap(), at];
-        assert_eq!(
-            query_addrs(&addrs, Duration::from_millis(300)),
-            Ok(1_800_000_000)
-        );
+        assert_eq!(query_addrs(&addrs, Duration::from_millis(300)), Ok(t));
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn an_answer_that_does_not_echo_our_request_is_refused() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let at = server.local_addr().unwrap();
+        let t = crate::util::now() + 60;
+        let h = std::thread::spawn(move || {
+            let mut buf = [0u8; 48];
+            let (_, from) = server.recv_from(&mut buf).unwrap();
+            let mut other = buf;
+            other[40] ^= 0xff; // a spoofer that guessed the port, not the cookie
+            server.send_to(&reply(&other, t), from).unwrap();
+        });
+        assert!(query_addrs(&[at], Duration::from_millis(500)).is_err());
         h.join().unwrap();
     }
 }

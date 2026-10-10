@@ -21,28 +21,58 @@ pub enum Source {
 
 /// The sources that need no network, in order.
 pub fn local() -> Option<(Source, String)> {
-    if let Ok(s) = std::fs::read_to_string(FW_CFG) {
+    if let Ok(s) = crate::util::safe_fs::read_regular_string(std::path::Path::new(FW_CFG), 1 << 20)
+    {
         if !s.trim().is_empty() {
             return Some((Source::FwCfg, s));
         }
     }
-    if let Some(dev) = disks::find_fat_label("AZLINESP") {
-        let _ = std::fs::create_dir_all(ESP_MOUNT);
-        if super::sys::mount(
-            &dev,
-            ESP_MOUNT,
-            "vfat",
-            libc::MS_RDONLY | libc::MS_NOATIME,
-            "",
-        )
-        .is_ok()
-        {
-            if let Ok(s) = std::fs::read_to_string(format!("{ESP_MOUNT}/azlin/node.toml")) {
-                return Some((Source::Esp, s));
+    let esps = disks::find_fat_labels("AZLINESP");
+    if esps.len() > 1 {
+        // which one the firmware booted cannot be told here: the first, and a warning (I16)
+        crate::initwarn!(
+            "several AZLINESP volumes ({}): node.toml and upgrades use {}",
+            esps.join(", "),
+            esps.first().map(String::as_str).unwrap_or("?")
+        );
+    }
+    let dev = esps.first()?;
+    // a run before this one (I1) mounted it already (I18)
+    if !disks::mounted_as(ESP_MOUNT, Some("vfat")) {
+        if let Err(e) = std::fs::create_dir_all(ESP_MOUNT) {
+            crate::initwarn!("{ESP_MOUNT}: {e}");
+        }
+        let src = dev.clone();
+        let mounted =
+            super::sys::run_bounded("mount-esp", std::time::Duration::from_secs(30), move || {
+                super::sys::mount(
+                    &src,
+                    ESP_MOUNT,
+                    "vfat",
+                    libc::MS_RDONLY | libc::MS_NOATIME,
+                    "",
+                )
+            });
+        match mounted {
+            Some(Ok(())) => {}
+            Some(Err(e)) => {
+                crate::initwarn!("mount {dev} at {ESP_MOUNT}: {e}");
+                return None;
+            }
+            None => {
+                crate::initwarn!("mount {dev} at {ESP_MOUNT} did not finish within 30 s");
+                return None;
             }
         }
     }
-    None
+    let path = std::path::PathBuf::from(format!("{ESP_MOUNT}/azlin/node.toml"));
+    match crate::util::safe_fs::read_regular_string(&path, 1 << 20) {
+        Ok(s) => Some((Source::Esp, s)),
+        Err(e) => {
+            crate::initwarn!("{}: {e}", path.display());
+            None
+        }
+    }
 }
 
 /// s3d's node.toml changes (`/run/azlin/config/`, §4.8 "node.toml changes at runtime"): every ESP's
@@ -60,6 +90,7 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
     if !pending {
         return;
     }
+    sweep_non_regular(dir);
     let refuse = match source {
         Some(Source::Esp) => None,
         Some(Source::FwCfg) => Some("node.toml comes from QEMU's fw_cfg: change it on the host"),
@@ -70,11 +101,14 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
         crate::s3d::admin::answer_requests(dir, &[], Some(why));
         return;
     }
-    if let Err(e) = super::upgrade::remount(true) {
-        let why = format!("the ESP could not be remounted read-write: {e}");
-        crate::s3d::admin::answer_requests(dir, &[], Some(&why));
-        return;
-    }
+    let hold = match super::upgrade::ESP.hold() {
+        Ok(h) => h,
+        Err(e) => {
+            let why = format!("the ESP could not be remounted read-write: {e}");
+            crate::s3d::admin::answer_requests(dir, &[], Some(&why));
+            return;
+        }
+    };
     let mut targets = vec![std::path::Path::new(ESP_MOUNT).join("azlin/node.toml")];
     let main = disks::mounted_source(ESP_MOUNT);
     let mut side = Vec::new();
@@ -83,8 +117,18 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
             continue;
         }
         let at = format!("{}/esp{i}", super::RUN_DIR);
-        let _ = std::fs::create_dir_all(&at);
-        if super::sys::mount(dev, &at, "vfat", libc::MS_NOATIME, "").is_ok() {
+        if let Err(e) = std::fs::create_dir_all(&at) {
+            crate::initwarn!("{at}: {e}");
+            continue;
+        }
+        let (src, to) = (dev.clone(), at.clone());
+        let mounted = super::sys::run_bounded("mount-esp", Duration::from_secs(30), move || {
+            super::sys::mount(&src, &to, "vfat", libc::MS_NOATIME, "")
+        });
+        if !matches!(mounted, Some(Ok(()))) {
+            crate::initwarn!("mount {dev} at {at}: {mounted:?}; its node.toml is not changed");
+        }
+        if matches!(mounted, Some(Ok(()))) {
             let p = std::path::Path::new(&at).join("azlin/node.toml");
             if p.exists() {
                 targets.push(p);
@@ -95,27 +139,74 @@ pub fn answer_node_toml_changes(source: Option<Source>) {
     targets.push(std::path::PathBuf::from(super::NODE_TOML));
     let n = crate::s3d::admin::answer_requests(dir, &targets, None);
     let uid = super::supervisor::S3D_UID;
-    let _ = super::sys::chown(super::NODE_TOML, uid, uid);
-    let _ = std::fs::set_permissions(
-        super::NODE_TOML,
-        std::os::unix::fs::PermissionsExt::from_mode(0o400),
-    );
+    // /run/azlin is root's (I4): node.toml there is the file answer_requests just wrote
+    if let Err(e) = super::sys::chown(super::NODE_TOML, uid, uid).and_then(|()| {
+        std::fs::set_permissions(
+            super::NODE_TOML,
+            std::os::unix::fs::PermissionsExt::from_mode(0o400),
+        )
+    }) {
+        crate::initwarn!(
+            "{}: {e}: s3d may not read the changed node.toml",
+            super::NODE_TOML
+        );
+    }
     super::sys::sync();
     for at in side {
-        let _ = super::sys::umount(&at);
+        if let Err(e) = super::sys::umount(&at) {
+            crate::initwarn!("umount {at}: {e}");
+        }
     }
-    let _ = super::upgrade::remount(false);
+    drop(hold);
     crate::initlog!(
         "node.toml: {n} change(s) from s3d, {} file(s)",
         targets.len()
     );
 }
 
+/// Removes every entry of s3d's `dir` that is not a regular file (a symlink, a FIFO, a device, a
+/// directory) before init reads or answers anything there (I4). s3d could still swap an entry
+/// after this sweep: `answer_requests` itself must read and write through `util::safe_fs` (the
+/// review's O1).
+fn sweep_non_regular(dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let path = e.path();
+        let regular = std::fs::symlink_metadata(&path)
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false);
+        if regular {
+            continue;
+        }
+        let removed = if path.is_dir() && !path.is_symlink() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        match removed {
+            Ok(()) => crate::initwarn!("{}: not a regular file; removed", path.display()),
+            Err(err) => crate::initwarn!("{}: not a regular file: {err}", path.display()),
+        }
+    }
+}
+
 /// Hetzner Cloud: `user_data` from the metadata service (plain HTTP, link-local).
 pub fn metadata() -> Option<(Source, String)> {
-    let mut s =
-        TcpStream::connect_timeout(&METADATA_URL.parse().ok()?, Duration::from_secs(5)).ok()?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+    let addr: std::net::SocketAddr = METADATA_URL.parse().ok()?;
+    fetch_metadata(addr, Duration::from_secs(20)).map(|body| (Source::Metadata, body))
+}
+
+/// The largest user_data init takes (a node.toml is a few KiB).
+const METADATA_CAP: usize = 1 << 20;
+
+/// `GET <METADATA_PATH>` from `addr`: the body of a 200 answer that is not blank, read within
+/// `total` and at most [`METADATA_CAP`] (REVIEW-INIT I15).
+pub fn fetch_metadata(addr: std::net::SocketAddr, total: Duration) -> Option<String> {
+    let deadline = std::time::Instant::now() + total;
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5).min(total)).ok()?;
+    s.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
     s.write_all(
         format!(
             "GET {METADATA_PATH} HTTP/1.0\r\nHost: 169.254.169.254\r\nConnection: close\r\n\r\n"
@@ -124,11 +215,171 @@ pub fn metadata() -> Option<(Source, String)> {
     )
     .ok()?;
     let mut buf = Vec::new();
-    s.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
-    let (head, body) = text.split_once("\r\n\r\n")?;
-    if !head.starts_with("HTTP/1.") || !head.contains(" 200 ") {
-        return None;
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        s.set_read_timeout(Some(left)).ok()?;
+        match s.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(chunk.get(..n)?);
+                if buf.len() > METADATA_CAP {
+                    return None;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
     }
-    (!body.trim().is_empty()).then(|| (Source::Metadata, body.to_string()))
+    let body = String::from_utf8_lossy(super::parse::http_ok_body(&buf)?).to_string();
+    (!body.trim().is_empty()).then_some(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use azlin_proto::node_toml::NodeToml;
+    use std::time::Instant;
+
+    /// A metadata service on 127.0.0.1 that answers with `serve`.
+    fn server(serve: fn(TcpStream)) -> std::net::SocketAddr {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((s, _)) = l.accept() {
+                serve(s);
+            }
+        });
+        addr
+    }
+
+    fn within(secs: u64, addr: std::net::SocketAddr) -> Option<Option<String>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(fetch_metadata(addr, Duration::from_secs(2)));
+        });
+        rx.recv_timeout(Duration::from_secs(secs)).ok()
+    }
+
+    const NODE_TOML: &str = r#"node_id = 7
+seed = "base64:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+control_token = "eyJhbGciOiJFZERTQSJ9.eyJhIjoicncifQ.c2ln"
+admin_token_sha256 = "9f2c"
+master_keys = ["g0:AAAA"]
+dns = ["185.12.64.1", "9.9.9.9"]
+ntp = ["ntp1.hetzner.de"]
+
+[[net]]
+iface = "eth0"
+addr = ["203.0.113.10/32", "2a01:4f8::2/64"]
+gateway4 = "203.0.113.1"
+gateway6 = "fe80::1"
+
+[ports]
+s3 = 443
+cluster = 7000
+admin = 9100
+"#;
+
+    /// node.toml as it comes from the ESP, fw_cfg or the metadata service, mangled the ways a
+    /// half-written file, a hand edit or a hostile metadata service mangle it: neither the strict
+    /// parse (s3d's) nor logship's lenient reading panics, and where the strict one succeeds the
+    /// lenient one agrees with it.
+    #[test]
+    fn node_toml_and_its_lenient_reading_never_panic_on_mangled_files() {
+        assert!(NodeToml::parse(NODE_TOML).is_ok(), "the base file parses");
+        let mut x: u64 = 0x5DEE_CE66_D1CE_4E5B;
+        let mut next = move || {
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        let pool: Vec<char> = "=[]{}\"'#\n\t ,.0123456789abcxyz_-:\u{0}\u{FEFF}é😀"
+            .chars()
+            .collect();
+        for _ in 0..5_000 {
+            let mut text: Vec<char> = NODE_TOML.chars().collect();
+            for _ in 0..(1 + next() % 4) {
+                let at = (next() % (text.len() as u64 + 1)) as usize;
+                match next() % 4 {
+                    0 => {
+                        let end = (at + (next() % 40) as usize).min(text.len());
+                        let _cut: Vec<char> = text.drain(at..end).collect();
+                    }
+                    1 => {
+                        let c = pool[(next() % pool.len() as u64) as usize];
+                        text.insert(at.min(text.len()), c);
+                    }
+                    2 => text.truncate(at),
+                    _ => {
+                        let from = (next() % (text.len() as u64 + 1)) as usize;
+                        let piece: Vec<char> = text[from..(from + 30).min(text.len())].to_vec();
+                        let at = at.min(text.len());
+                        let _none: Vec<char> = text.splice(at..at, piece).collect();
+                    }
+                }
+            }
+            let text: String = text.into_iter().collect();
+            let strict = NodeToml::parse(&text);
+            let lenient = super::super::logship::ship_config(&text);
+            if let Ok(n) = strict {
+                if !n.control_token.trim().is_empty() {
+                    let l = lenient.expect("the lenient reading of a file the strict one took");
+                    assert_eq!(
+                        (l.node_id, l.token.as_str()),
+                        (n.node_id, n.control_token.trim())
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_metadata_answer_is_its_body() {
+        let addr = server(|mut s| {
+            let mut req = [0u8; 512];
+            let _ = s.read(&mut req);
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nnode_id = 3\n");
+        });
+        assert_eq!(within(10, addr), Some(Some("node_id = 3\n".to_string())));
+    }
+
+    #[test]
+    fn a_metadata_service_that_trickles_or_floods_does_not_hold_the_boot() {
+        let start = Instant::now();
+        let trickle = server(|mut s| {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            for _ in 0..60 {
+                std::thread::sleep(Duration::from_millis(500));
+                if s.write_all(b"x").is_err() {
+                    return;
+                }
+            }
+        });
+        assert_eq!(
+            within(10, trickle),
+            Some(None),
+            "a trickle past the total deadline"
+        );
+        assert!(start.elapsed() < Duration::from_secs(8));
+        let flood = server(|mut s| {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            let chunk = vec![b'y'; 64 * 1024];
+            for _ in 0..64 {
+                if s.write_all(&chunk).is_err() {
+                    return;
+                }
+            }
+        });
+        assert_eq!(
+            within(10, flood),
+            Some(None),
+            "4 MiB is more than node.toml can be"
+        );
+    }
 }
