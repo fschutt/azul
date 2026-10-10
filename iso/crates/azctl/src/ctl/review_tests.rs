@@ -209,3 +209,40 @@ fn a_provision_that_stops_after_the_registration_is_finished_by_a_move_onto_the_
         "azctl node move n5 2345 --ip 203.0.113.5 --boot-disk /dev/sda --data-disk /dev/sdb --data-disk /dev/sdc --yes"
     );
 }
+
+// ---- H1: block order keeps every placed order; H3: a done change never answers with an error ---------
+
+#[test]
+fn an_order_that_stops_after_some_servers_names_the_order_for_the_rest() {
+    assert_eq!(
+        super::providers::order_rest_command(
+            "sx65-2",
+            &["fsn1".to_string(), "nbg1".to_string()],
+            2,
+            true
+        ),
+        "azctl block order --type sx65-2 --count 2 --locations fsn1,nbg1 --uplink-10g"
+    );
+    assert_eq!(
+        super::providers::order_rest_command("sx65-2", &[], 1, false),
+        "azctl block order --type sx65-2 --count 1"
+    );
+}
+
+#[test]
+fn a_failed_order_says_it_may_have_been_placed() {
+    let e = super::providers::order_failed(2, 3, anyhow::anyhow!("operation timed out"));
+    let msg = format!("{e:#}");
+    assert!(msg.contains("order 2 of 3"), "{msg}");
+    assert!(msg.contains("may have been placed"), "{msg}");
+    assert!(msg.contains("azctl hetzner status"), "{msg}");
+    assert!(msg.contains("operation timed out"), "{msg}");
+}
+
+#[test]
+fn a_log_row_that_cannot_be_written_after_a_done_change_is_a_warning_naming_the_change() {
+    let w = super::control::log_warning("block-order", "http 503: overloaded");
+    assert!(w.contains("done"), "{w}");
+    assert!(w.contains("block-order"), "{w}");
+    assert!(w.contains("http 503: overloaded"), "{w}");
+}
