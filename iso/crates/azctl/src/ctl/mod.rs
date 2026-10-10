@@ -1166,6 +1166,28 @@ pub enum BlockCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum NodeCmd {
+    /// What a node reported to Turso without ssh (REVIEW-INIT I6): its log lines (the kernel's,
+    /// init's, s3d's), the newest boot's; with --boot its boots (phase, release, slot, upgrade, last
+    /// error).
+    Logs {
+        /// A node name (n1) or id.
+        node: String,
+        /// The node's boots instead of its lines.
+        #[arg(long)]
+        boot: bool,
+        /// Keep printing new lines (JSON lines under --json), following the node across reboots.
+        #[arg(long)]
+        follow: bool,
+        /// Only lines of the last <secs> seconds.
+        #[arg(long)]
+        since: Option<i64>,
+        /// Only lines at this level or worse: error, warn, info, debug.
+        #[arg(long)]
+        level: Option<String>,
+        /// At most this many lines (the newest), or boots.
+        #[arg(long, default_value_t = 500)]
+        limit: usize,
+    },
     /// The nodes' Turso tokens (§4.9): `node token renew` mints the next one at Turso's Platform API
     /// for every node within 10 days of its end (the token server's upkeep does it hourly).
     Token {
@@ -2210,6 +2232,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             format!("{n} node token(s) renewed\n")
                         })
                     })?;
+                }
+                NodeCmd::Logs {
+                    node,
+                    boot,
+                    follow,
+                    since,
+                    level,
+                    limit,
+                } => {
+                    node_logs::run(&ctl, &node, boot, follow, since, level.as_deref(), limit)
+                        .await?;
                 }
                 NodeCmd::List => {
                     let statuses = ctl.statuses().await?;
