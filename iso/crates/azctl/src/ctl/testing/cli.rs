@@ -906,9 +906,9 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
         || async {
             changed.map_err(|e| e.to_string())?;
             match (before, after) {
-                // the nodes log this refusal once: `row refused: bucket <it>: no trusted generation
-            // signed it` stays in their logs after the suite, and is this test's
-            (200, a) if a != 200 => Ok(format!("200, then {a} ({bucket})")),
+                // the nodes log this refusal once: `row refused: bucket <it>: no trusted
+                // generation signed it` stays in their logs after the suite, and is this test's
+                (200, a) if a != 200 => Ok(format!("200, then {a} ({bucket})")),
                 (b, a) => Err(format!("before {b}, after {a}")),
             }
         },
