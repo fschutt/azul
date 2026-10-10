@@ -723,6 +723,19 @@ impl Ops {
         Ok(doc)
     }
 
+    /// The operator's moderation key (`<env>/moderation-key`, made on first use): reported link
+    /// keys are sealed to it (RCONTROL17 RC14); only this keychain opens them.
+    pub fn moderation_key(&self) -> anyhow::Result<azlin_proto::keys::BoxKey> {
+        let name = secret_name(&self.env, "moderation-key");
+        if let Some(s) = keychain::get(&name) {
+            return azlin_proto::keys::BoxKey::from_b64(&s)
+                .map_err(|e| anyhow::anyhow!("{name}: {e}"));
+        }
+        let key = azlin_proto::keys::BoxKey::generate();
+        keychain::set(&name, &key.to_b64()).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+        Ok(key)
+    }
+
     /// The Discord webhook from the keychain (`<env>/discord-webhook`) or `AZLIN_DISCORD_WEBHOOK`.
     pub fn discord_webhook(&self) -> Option<String> {
         std::env::var("AZLIN_DISCORD_WEBHOOK")
@@ -934,12 +947,18 @@ impl Ops {
                 args![row.link_id.clone(), id],
             )
             .await?;
+        let key_material = r.get("key_material").filter(|k| !k.is_empty());
+        // opened only with this keychain's moderation key (RCONTROL17 RC14); never made here
+        let moderation = keychain::get(&secret_name(&self.env, "moderation-key"))
+            .and_then(|s| azlin_proto::keys::BoxKey::from_b64(&s).ok());
+        let link_key = match (key_material, &moderation) {
+            (Some(k), Some(m)) => open_link_key(m, k),
+            _ => None,
+        };
         Ok(ReportShowDoc {
             report: ReportDetail {
-                has_key_material: r
-                    .get("key_material")
-                    .map(|k| !k.is_empty())
-                    .unwrap_or(false),
+                has_key_material: key_material.is_some(),
+                link_key,
                 row,
             },
             link: link.first().map(|l| LinkRow {
@@ -966,18 +985,25 @@ impl Ops {
     /// `reports add`: a notice received by mail (the report form's stand-in), as an open report.
     pub async fn report_add(&self, n: &NewReport) -> anyhow::Result<Action> {
         let t = n.received_at.unwrap_or_else(now);
+        // the link's key never reaches Turso in the clear: the URL is stored without its
+        // fragment, the fragment sealed to the moderation key (RCONTROL17 RC14)
+        let (url, fragment) = split_link_key(&n.url);
+        let key_material = match &fragment {
+            Some(f) => Some(seal_link_key(&self.moderation_key()?.public_b64(), f)?),
+            None => None,
+        };
         self.ctl
             .client
             .execute(
-                "insert into reports(received_at, url, reason, category, reporter_name, reporter_email, status) values(?,?,?,?,?,?,'open')",
-                args![t, n.url.clone(), n.reason.clone(), n.category.clone(), n.reporter_name.clone(), n.reporter_email.clone()],
+                "insert into reports(received_at, url, reason, category, reporter_name, reporter_email, key_material, status) values(?,?,?,?,?,?,?,'open')",
+                args![t, url.clone(), n.reason.clone(), n.category.clone(), n.reporter_name.clone(), n.reporter_email.clone(), key_material],
             )
             .await?;
         let id = self
             .ctl
             .rows(
                 "select max(id) as id from reports where url = ? and received_at = ?",
-                args![n.url.clone(), t],
+                args![url.clone(), t],
             )
             .await?
             .first()
@@ -987,15 +1013,16 @@ impl Ops {
             .rollout_log(
                 "ctl",
                 "report-add",
-                Some(&format!("#{id} {} {}", n.category, n.url)),
+                Some(&format!("#{id} {} {url}", n.category)),
             )
             .await?;
         let mut a = Action::new(
             "reports add",
             false,
-            format!("Record content report #{id} ({}) for {}", n.category, n.url),
+            format!("Record content report #{id} ({}) for {url}", n.category),
         );
-        a.details = json!({"url": n.url, "category": n.category});
+        a.details =
+            json!({"url": url, "category": n.category, "link_key_sealed": fragment.is_some()});
         a.finish(json!({ "id": id }));
         Ok(a)
     }
@@ -2209,6 +2236,10 @@ pub struct ReportDetail {
     #[serde(flatten)]
     pub row: ReportRow,
     pub has_key_material: bool,
+    /// The reported link's key (its fragment), opened with this keychain's moderation key; none
+    /// without it (RCONTROL17 RC14).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2243,20 +2274,24 @@ pub struct NewReport {
 /// A reported URL without its fragment, and the fragment (`#k=<share key>`, `#m=...&k=...`):
 /// the key to the reported content, which is never stored in the clear (RCONTROL17 RC14).
 pub fn split_link_key(url: &str) -> (String, Option<String>) {
-    (url.to_string(), None)
+    match url.split_once('#') {
+        Some((base, frag)) if !frag.is_empty() => (base.to_string(), Some(format!("#{frag}"))),
+        Some((base, _)) => (base.to_string(), None),
+        None => (url.to_string(), None),
+    }
 }
 
 /// The fragment sealed to the operator's moderation key (`<env>/moderation-key`), for
 /// `reports.key_material`: a Turso reader learns nothing of it (RC14).
 pub fn seal_link_key(moderation_pubkey: &str, fragment: &str) -> anyhow::Result<String> {
-    let _ = (moderation_pubkey, fragment);
-    Ok(String::new())
+    azlin_proto::keys::seal_to_b64(moderation_pubkey, fragment.as_bytes())
+        .map_err(|e| anyhow::anyhow!("sealing the link key: {e}"))
 }
 
 /// The fragment [`seal_link_key`] sealed, with the moderation key.
 pub fn open_link_key(moderation: &azlin_proto::keys::BoxKey, sealed: &str) -> Option<String> {
-    let _ = (moderation, sealed);
-    None
+    let plain = moderation.unseal_b64(sealed).ok()?;
+    String::from_utf8(plain).ok()
 }
 
 /// The public link a reported URL names: its last path segment.
@@ -2330,8 +2365,14 @@ pub fn report_show_text(doc: &ReportShowDoc) -> String {
             r.decided_at.map(rfc3339).unwrap_or_default()
         ));
     }
-    if doc.report.has_key_material {
-        out.push_str("  the reporter sent the link key (kept in Turso, not shown)\n");
+    match (&doc.report.link_key, doc.report.has_key_material) {
+        (Some(k), _) => out.push_str(&format!(
+            "  the link's key (sealed in Turso to this machine's moderation key): {k}\n"
+        )),
+        (None, true) => out.push_str(
+            "  the reporter sent the link key (sealed in Turso; this keychain has no moderation key to open it)\n",
+        ),
+        (None, false) => {}
     }
     match &doc.link {
         Some(l) => out.push_str(&format!(
