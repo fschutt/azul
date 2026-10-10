@@ -7,7 +7,8 @@
 //! - One writer thread moves the queue into NDJSON segment files. At first they live on tmpfs,
 //!   under `/run/azlin/log/<boot>/` (at most [`TMP_BYTES`]). After [`attach`] they live on a data
 //!   disk, under `<mount>/.azlin-log/<boot>/` (at most [`DISK_BYTES`] for all boots together), and
-//!   the tmpfs segments move there first.
+//!   the tmpfs segments move there first. With neither, the writer keeps the newest lines in RAM
+//!   (at most [`RAM_BYTES`]) and writes them to the first ring that opens.
 //! - A segment is at most [`SEGMENT_BYTES`] and named after the sequence number of its first line.
 //!   When a ring is over its cap, the oldest segment is deleted. Lines in it that logship has not
 //!   shipped yet are counted as dropped.
@@ -531,7 +532,10 @@ pub fn start(boot: String) {
         .name("log-ring".into())
         .spawn(move || Writer::new(boot).run(rx));
     if let Err(e) = spawned {
-        crate::initwarn!("log ring: no writer thread ({e}): lines stay in RAM only");
+        crate::initwarn!(
+            "log ring: no writer thread ({e}): the newest lines stay in the RAM queue only \
+             ({QUEUE_BYTES} bytes at most), no ring and no logship gets them"
+        );
     }
 }
 
@@ -574,7 +578,10 @@ impl Writer {
         let tmp = match Store::open(Path::new(TMP_ROOT), &boot, TMP_BYTES) {
             Ok(s) => Some(s),
             Err(e) => {
-                crate::initwarn!("log ring: {TMP_ROOT}: {e}: lines stay in RAM only");
+                crate::initwarn!(
+                    "log ring: {TMP_ROOT}: {e}: the newest lines stay in RAM ({RAM_BYTES} bytes \
+                     at most) until a data disk's ring takes them"
+                );
                 None
             }
         };
@@ -612,17 +619,22 @@ impl Writer {
     }
 
     fn write(&mut self, batch: &[Record]) {
-        if batch.is_empty() {
+        if batch.is_empty() && self.ram.is_empty() {
             if self.unsynced && self.last_sync.elapsed() >= Duration::from_secs(2) {
                 self.sync();
             }
             return;
         }
+        // what no ring took before goes first, so the lines stay in order
+        let mut pending: Vec<Record> = self.ram.drain(..).collect();
+        self.ram_bytes = 0;
+        pending.extend_from_slice(batch);
         let shipped = shipped_of(&self.boot);
         let result = match self.active() {
-            Some(s) => s.append(batch, shipped),
+            Some(s) => s.append(&pending, shipped),
             None => Err(std::io::Error::other("no ring directory")),
         };
+        let urgent = pending.iter().any(|r| r.level <= Level::Warn);
         match result {
             Ok(lost) => {
                 self.lost += lost;
@@ -630,28 +642,53 @@ impl Writer {
                 self.warned = false;
             }
             Err(e) => {
-                if let Some((mount, _)) = self.disk.take() {
-                    crate::initwarn!("log ring: {}: {e}; back to {TMP_ROOT}", mount.display());
-                    set_current(self.tmp.as_ref().map(|s| s.dir().to_path_buf()));
-                    let again = match self.tmp.as_mut() {
-                        Some(t) => t.append(batch, shipped),
-                        None => Err(e),
-                    };
-                    if again.is_err() {
-                        self.lost += batch.len() as u64;
+                let again = match self.disk.take() {
+                    Some((mount, _)) => {
+                        crate::initwarn!("log ring: {}: {e}; back to {TMP_ROOT}", mount.display());
+                        set_current(self.tmp.as_ref().map(|s| s.dir().to_path_buf()));
+                        match self.tmp.as_mut() {
+                            Some(t) => t.append(&pending, shipped),
+                            None => Err(e),
+                        }
                     }
-                } else {
-                    self.lost += batch.len() as u64;
-                    if !self.warned {
-                        crate::initwarn!("log ring: {e}: lines are lost");
-                        self.warned = true;
+                    None => Err(e),
+                };
+                match again {
+                    Ok(lost) => {
+                        self.lost += lost;
+                        self.unsynced = true;
+                    }
+                    Err(e) => {
+                        if !self.warned {
+                            crate::initwarn!(
+                                "log ring: {e}: the newest lines stay in RAM ({RAM_BYTES} bytes at \
+                                 most) until a ring directory takes them"
+                            );
+                            self.warned = true;
+                        }
+                        self.keep(pending);
                     }
                 }
             }
         }
-        let urgent = batch.iter().any(|r| r.level <= Level::Warn);
         if urgent || self.last_sync.elapsed() >= Duration::from_secs(2) {
             self.sync();
+        }
+    }
+
+    /// Keeps `recs` in the RAM ring after what it holds. Past [`RAM_BYTES`] the oldest go and
+    /// count as lost.
+    fn keep(&mut self, recs: Vec<Record>) {
+        for r in recs {
+            self.ram_bytes += cost(&r);
+            self.ram.push_back(r);
+        }
+        while self.ram_bytes > RAM_BYTES {
+            let Some(old) = self.ram.pop_front() else {
+                break;
+            };
+            self.ram_bytes = self.ram_bytes.saturating_sub(cost(&old));
+            self.lost += 1;
         }
     }
 
