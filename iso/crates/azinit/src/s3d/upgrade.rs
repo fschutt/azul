@@ -325,3 +325,23 @@ pub async fn run(node: Arc<Node>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_preparing_an_upgrade_tells_its_peers_it_is_not_ready() {
+        // RC20: two nodes passed the gate while each fetched the release, then drained together
+        assert!(ping_ready(true, false));
+        assert!(!ping_ready(true, true), "preparing: the peers' gates wait");
+        assert!(!ping_ready(false, false));
+        for seed in [0u8, 1, 200, 255] {
+            assert!(jitter([seed; 8]) <= Duration::from_secs(5));
+        }
+        assert!(
+            SUMS_MAX <= 1024 * 1024 && KERNEL_MAX <= 512 * 1024 * 1024,
+            "RC21"
+        );
+    }
+}
