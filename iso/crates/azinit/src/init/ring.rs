@@ -361,8 +361,6 @@ struct Queue {
     /// The last sequence number given out. They start at 1 and are unique per boot key (each run
     /// of init has its own key). logship and the segment names rely on that.
     next_seq: u64,
-    /// Lines pushed so far, for `boot.json`. Always equal to `next_seq`.
-    lines: u64,
     /// Records the full queue dropped, for `boot.json`.
     dropped: u64,
 }
@@ -371,7 +369,6 @@ static QUEUE: Mutex<Queue> = Mutex::new(Queue {
     recs: VecDeque::new(),
     bytes: 0,
     next_seq: 0,
-    lines: 0,
     dropped: 0,
 });
 /// Wakes the writer when `push` added a record.
@@ -402,7 +399,6 @@ pub fn push(source: Source, level: Level, message: String, boot_us: Option<u64>)
     }
     let mut q = queue();
     q.next_seq += 1;
-    q.lines += 1;
     let rec = Record {
         seq: q.next_seq,
         at_ms,
@@ -435,10 +431,11 @@ pub fn queued() -> Vec<(Source, Level, String)> {
         .collect()
 }
 
-/// The last line number given out, the lines so far and the ones the queue dropped.
-pub fn counters() -> (u64, u64, u64) {
+/// The last line number given out, which is also how many lines were pushed (the numbers start at
+/// 1 and have no gaps), and how many lines the full queue dropped.
+pub fn counters() -> (u64, u64) {
     let q = queue();
-    (q.next_seq, q.lines, q.dropped)
+    (q.next_seq, q.dropped)
 }
 
 fn wall_ms() -> i64 {
@@ -708,7 +705,7 @@ impl Writer {
             return;
         }
         self.last_status = Instant::now();
-        let (_, lines, dropped) = counters();
+        let (lines, dropped) = counters();
         let lost = self.lost;
         let Some(json) = crate::init::status::json(lines, dropped + lost) else {
             return;
@@ -971,12 +968,12 @@ mod tests {
 
     #[test]
     fn a_full_queue_drops_its_oldest_lines_and_counts_them_and_push_never_waits() {
-        let (_, lines_before, dropped_before) = counters();
+        let (lines_before, dropped_before) = counters();
         let line = "q".repeat(LINE_BYTES * 2);
         for _ in 0..(QUEUE_BYTES / LINE_BYTES + 50) {
             push(Source::Init, Level::Info, line.clone(), Some(1));
         }
-        let (_, lines, dropped) = counters();
+        let (lines, dropped) = counters();
         assert!(lines - lines_before >= (QUEUE_BYTES / LINE_BYTES + 50) as u64);
         assert!(
             dropped > dropped_before,

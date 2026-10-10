@@ -42,9 +42,6 @@ pub const NEXT_DIR: &str = "/run/azlin/next";
 pub struct Plan {
     /// The release to run.
     pub version: String,
-    /// The checked kernel in `/run/azlin/next/kernel` under init; None as a plain process. Nothing
-    /// reads it: init finds the kernel there by itself.
-    pub kernel: Option<PathBuf>,
 }
 
 fn trusted_pubkeys(node: &Node) -> Vec<String> {
@@ -286,7 +283,6 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     let Some(target) = image_target() else {
         return Ok(Plan {
             version: version.to_string(),
-            kernel: None,
         });
     };
     let row = rows
@@ -315,7 +311,6 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     let kernel = PathBuf::from(NEXT_DIR).join("kernel");
     std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &kernel).map_err(|e| e.to_string())?;
-    std::fs::write(PathBuf::from(NEXT_DIR).join("version"), version).map_err(|e| e.to_string())?;
     // init checks the hand-over again before it kexecs: the signed list, its signature, and which
     // file of it the kernel is.
     for (name, bytes) in [
@@ -328,7 +323,6 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     }
     Ok(Plan {
         version: version.to_string(),
-        kernel: Some(kernel),
     })
 }
 

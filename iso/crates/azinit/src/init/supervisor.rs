@@ -143,8 +143,6 @@ pub struct Supervisor {
     args: Vec<String>,
     /// Whether the child keeps `CAP_NET_BIND_SERVICE` (s3d only).
     bind_cap: bool,
-    /// Whether a failed spawn is tried again after the backoff. True for both children.
-    retry_spawn: bool,
     /// The running child. None while it is down.
     pub child: Option<Child>,
     /// Failed starts in a row. Sets the backoff, and is reset after a run of over 10 minutes.
@@ -180,7 +178,6 @@ impl Supervisor {
         slot: usize,
         args: Vec<String>,
         bind_cap: bool,
-        retry_spawn: bool,
     ) -> Supervisor {
         let exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().to_string())
@@ -192,7 +189,6 @@ impl Supervisor {
             exe,
             args,
             bind_cap,
-            retry_spawn,
             child: None,
             failures: 0,
             last_start: Instant::now(),
@@ -209,7 +205,6 @@ impl Supervisor {
             super::panic::S3D,
             Self::args_for(node_toml, data_dirs),
             true,
-            true,
         )
     }
 
@@ -224,7 +219,6 @@ impl Supervisor {
                 node_toml.to_string(),
             ],
             false,
-            true,
         )
     }
 
@@ -278,9 +272,8 @@ impl Supervisor {
                 initwarn!("{}: spawn: {e}", self.name);
                 self.failures = self.failures.saturating_add(1);
                 self.crashes.record(super::liveness::mono());
-                if self.retry_spawn {
-                    self.restart_at = Some(Instant::now() + self.backoff());
-                }
+                // a failed spawn is tried again after the backoff, as a crash is
+                self.restart_at = Some(Instant::now() + self.backoff());
                 false
             }
         }
@@ -343,10 +336,6 @@ impl Supervisor {
 
     pub fn backoff(&self) -> Duration {
         Duration::from_secs((1u64 << self.failures.min(6)).min(60))
-    }
-
-    pub fn pid(&self) -> Option<u32> {
-        self.child.as_ref().map(Child::id)
     }
 
     /// SIGTERM, then up to `grace` for the drain, then SIGKILL and at most 10 s more.

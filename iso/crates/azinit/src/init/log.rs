@@ -31,15 +31,12 @@ struct Out {
     /// Set when the last console write was dropped. The next write then does not wait, so a stuck
     /// console costs at most one 50 ms wait.
     console_full: bool,
-    /// How many lines the console dropped. Only [`console_dropped`] reads it.
-    console_dropped: u64,
 }
 
 static OUT: Mutex<Out> = Mutex::new(Out {
     kmsg: None,
     console: None,
     console_full: false,
-    console_dropped: 0,
 });
 
 fn out() -> std::sync::MutexGuard<'static, Out> {
@@ -150,14 +147,6 @@ fn to_console(o: &mut Out, line: &str) {
     };
     let ok = console_write_hurry(c, line.as_bytes(), hurry);
     o.console_full = !ok;
-    if !ok {
-        o.console_dropped += 1;
-    }
-}
-
-/// Lines the console could not take so far.
-pub fn console_dropped() -> u64 {
-    out().console_dropped
 }
 
 pub fn open() {

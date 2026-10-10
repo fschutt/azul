@@ -102,10 +102,6 @@ pub fn set_upgrade(upgrade: Option<String>) {
     update(|s| s.upgrade = upgrade);
 }
 
-pub fn upgrade() -> Option<String> {
-    read(|s| s.upgrade.clone()).flatten()
-}
-
 pub fn set_clock_ok() {
     update(|s| s.clock_ok = true);
 }
