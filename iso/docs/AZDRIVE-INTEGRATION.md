@@ -190,13 +190,26 @@ the drive token in plaintext, and nothing it stores names the drive next to the 
    the signup, checks `period_tokens.months` equals the checkout's months, and checks the 400, the
    403 and the issue with the key.
 
+5. **Each pick-up its own device (CASHBAN17, 2026-10-10).** The sealed signup also carries
+   ```json
+   "claim": {"ticket": "<base64url, 32 bytes>", "max": 3, "window_days": 30}
+   ```
+   Every computer that opens it (the one that paid, or another one the claim code was taken to)
+   calls `POST /v1/drives/{id}/claim {"ticket"}` without a drive token and gets `201 {"member":
+   "owner", "drive_token", "claims_left"}`: a token family of its own, so two pick-ups never
+   share (and revoke) one family. Use that token, not the sealed `drive_token`. At most 3
+   pick-ups, within 30 days of the first: then `409 claims_used` / `410 claim_expired`; `401` for a
+   ticket the drive does not know (a drive provisioned before tickets: fall back to the sealed
+   `drive_token`, the old way); `403 drive_banned`; `429` past 20 tries in 10 minutes. Each
+   pick-up is in the drive's log.
+
 What the app must know besides the format:
 
 - **Save before the first refresh.** The sealed signup holds the family's FIRST drive token. Once the
   app has used it (`POST /v1/drives/{id}/credentials` rotates it), a later poll still returns the
   first one, and using that again is a reuse: the whole family is revoked (`token_reuse`). So: open,
-  save `drive` + `drive_token` + `credentials`, then refresh; on a restart after the refresh, use the
-  saved token, never the polled one.
+  claim (point 5), save `drive` + the claimed `drive_token` + `credentials`, then refresh; on a
+  restart after the refresh, use the saved token, never the polled one or a second claim.
 - **The first credentials are issued for a coarse window** (D37, see REVIEW-2026-10.md F3): they may
   expire sooner than 12 h after the poll. Refresh when `expires_at` is past or near, as at any time.
 - **Approved without `sealed_signup`** means the handoff is gone (purged after 30 days, or a checkout
