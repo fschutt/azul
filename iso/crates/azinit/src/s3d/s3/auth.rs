@@ -3,6 +3,7 @@
 //! read-only and blocked objects. The verified `Principal` is handed to the operations through the
 //! request extensions.
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use azlin_proto::control::LinkBlock;
@@ -86,14 +87,29 @@ pub fn copy_source_refusal(
     None
 }
 
+/// A key of an unknown generation makes the node poll the control plane before judging it (§4.9),
+/// at most once per this many seconds: the key is not verified yet, anyone can send one.
+pub const UNKNOWN_GENERATION_POLL_SECS: i64 = 10;
+
+/// Whether a request may force a control poll now; `last` is when the last one was forced. Today:
+/// always.
+pub fn take_poll_turn(_last: &AtomicI64, _now: i64, _spacing: i64) -> bool {
+    true
+}
+
 /// The secret of a key ID's epoch word. A word of a generation newer than every trusted one is a
-/// rotation this node has not polled yet: it polls once first (§4.9 "Generations").
+/// rotation this node has not polled yet: it polls once first (§4.9 "Generations"), one request per
+/// [`UNKNOWN_GENERATION_POLL_SECS`]; the others are judged by the cache meanwhile.
 async fn epoch_secret_for(node: &Node, word: u32) -> Option<[u8; 32]> {
+    static LAST_FORCED: AtomicI64 = AtomicI64::new(0);
     let st = node.control.get();
     if let Some(s) = st.epoch_secret(word, now()) {
         return Some(s.secret);
     }
     if !st.unknown_generation(word) {
+        return None;
+    }
+    if !take_poll_turn(&LAST_FORCED, now(), UNKNOWN_GENERATION_POLL_SECS) {
         return None;
     }
     node.control.refresh_now().await;

@@ -166,3 +166,14 @@ fn a_copy_never_serves_a_reported_object_again_under_a_new_key() {
         None
     );
 }
+
+#[test]
+fn an_unverified_key_of_an_unknown_generation_forces_at_most_one_control_poll_per_window() {
+    let last = std::sync::atomic::AtomicI64::new(0);
+    let t = 1_791_255_600;
+    assert!(auth::take_poll_turn(&last, t, 10));
+    assert!(!auth::take_poll_turn(&last, t, 10), "the same second");
+    assert!(!auth::take_poll_turn(&last, t + 9, 10));
+    assert!(auth::take_poll_turn(&last, t + 10, 10), "the next window");
+    assert!(!auth::take_poll_turn(&last, t + 3, 10), "a clock step back polls nothing");
+}
