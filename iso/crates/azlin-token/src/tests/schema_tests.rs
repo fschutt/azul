@@ -127,6 +127,7 @@ fn every_table_the_server_makes_on_the_fly_is_control_sqls_own() {
         "drive_pool",
         "drive_claims",
         "restore_requests",
+        "service_status",
     ] {
         let sql = crate::schema_table(table);
         let named = azlin_proto::hrana::table_of(&sql);

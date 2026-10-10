@@ -333,6 +333,31 @@ fn a_tick_records_what_failed_where_the_watcher_sees_it_and_names_no_checkout() 
 }
 
 #[test]
+fn a_tick_reports_itself_and_when_its_turso_token_ends_where_the_watcher_looks() {
+    let (svc, _, sent) = scripted_sent(vec![generations()]);
+    let claims = br#"{"a":"rw","exp":1798588800}"#;
+    svc.db
+        .set_token(Some(format!("h.{}.s", azlin_proto::b64url(claims))));
+    ready(svc.tick(T));
+    let sent = sent.lock().unwrap();
+    let sql = |s: &J| s["sql"].as_str().unwrap_or("").to_string();
+    let made = sent
+        .iter()
+        .position(|s| sql(s).starts_with("create table if not exists service_status"));
+    let row = sent
+        .iter()
+        .position(|s| sql(s).starts_with("insert or replace into service_status"));
+    let (Some(made), Some(row)) = (made, row) else {
+        panic!("no service_status row: {sent:#?}");
+    };
+    assert!(made < row, "the table is made before the row goes in");
+    let args = &sent[row]["args"];
+    assert_eq!(args[0]["value"], "token-server");
+    assert_eq!(args[1]["value"], T.to_string());
+    assert_eq!(args[2]["value"], "1798588800");
+}
+
+#[test]
 fn a_body_over_the_limit_is_refused_413_before_anything_is_read_or_written() {
     let (svc, seen, _) = scripted_sent(rows("owner", false));
     let mut req = call("POST", "/v1/drives/d_x/credentials", "");
