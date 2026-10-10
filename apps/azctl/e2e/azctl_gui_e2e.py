@@ -8,7 +8,8 @@ in a log), and the script checks that
     1. the window comes up with the fake as its azctl and azctl's default environment (dev);
     2. every page renders its documents (Overview with a block's live figures, Connections,
        Capacity & orders with Hetzner's servers, Logs, Disks, Network, Self-test, Keys & secrets,
-       Customers - a report read -, Releases, Settings), and Refresh fetches again; the Logs
+       Customers - a report read -, Releases, Finance - the returns, `finance filed oss` after
+       Confirm, the projection -, Settings), and Refresh fetches again; the Logs
        table sorts by a header click (Kind, Z to A), and a refresh that brings a new event shows
        it in its place in that order;
     3. an error document renders with its hint (`secrets list`: not_configured);
@@ -467,6 +468,27 @@ def fake_body(args, logs, out):
         page(app, "releases", "LOADED rollout")
         must_show(app, "v0.2.0", "pending")
         app.screenshot(os.path.join(out, "14-releases.png"))
+        # ---- the Finance page (TAX-PLAN.md §15): figures, returns, a filing after Confirm ----
+        page(app, "finance", "LOADED finance-summary", "LOADED finance-deadlines")
+        must_show(app, "EUR 109.78", "OSS return", "EUR 10,000")
+        app.screenshot(os.path.join(out, "14b-finance.png"))
+        app.click_within(P + "finance-tab", "Returns")
+        app.until("the returns", lambda: count(app, "LOADED finance-oss", "finance") > 0)
+        app.frame(2)
+        must_show(app, "Kz 83", "-49.24", "EUR 14.94")
+        app.screenshot(os.path.join(out, "14c-finance-returns.png"))
+        replace_text(app, "fin-reference", "BZSt-0001")
+        window = next_plan_window(app, "finance filed",
+                                  lambda: app.click(selector=P + "fin-filed-oss"))
+        done_after(app, "finance filed", lambda: app.click_exact("Confirm", window=window))
+        if not called(fake_log, "finance", "filed", "oss", "BZSt-0001", "--yes"):
+            raise Failure("Confirm did not run `finance filed oss ... --reference BZSt-0001 --yes`")
+        app.click_within(P + "finance-tab", "Projection")
+        app.until("the projection", lambda: count(app, "LOADED finance-project", "finance") > 0)
+        app.frame(2)
+        must_show(app, "paddle", "Revenue against costs")
+        app.screenshot(os.path.join(out, "14d-finance-projection.png"))
+        app.log("finance: figures, returns, a filing after Confirm, the projection")
         page(app, "settings", "LOADED dev-status")
         must_show(app, "libsql://127.0.0.1:8080?tls=0", FAKE)
         app.screenshot(os.path.join(out, "15-settings.png"))
@@ -546,6 +568,7 @@ def real_body(args, logs, out):
             ("keys", ["LOADED secrets-status"]),
             ("customers", ["LOADED reports"]),
             ("releases", ["LOADED rollout"]),
+            ("finance", ["LOADED finance-summary"]),
             ("settings", ["LOADED dev-status"]),
         ]:
             page(app, name, *markers)
