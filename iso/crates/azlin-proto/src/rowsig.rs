@@ -781,11 +781,34 @@ impl Resigned {
 /// has none and this signing adopts the rows from before the signatures.
 pub fn resign_ok(held: &[MasterKey], msg: &[u8], sig: Option<&str>, adopt: bool) -> bool {
     match sig.filter(|s| !s.is_empty()) {
-        Some(s) => held
-            .iter()
-            .any(|m| crate::keys::ed::verify_b64(&m.public_b64(), msg, s).is_ok()),
+        Some(_) => signed_by_any(held, msg, sig),
         None => adopt,
     }
+}
+
+/// Whether `sig` is the signature of `msg` by one of `masters` (the generations that count for
+/// the caller: the token server's and `azctl`'s own check of a row, where a node uses
+/// [`Trust::check_row`]). No signature never is.
+pub fn signed_by_any(masters: &[MasterKey], msg: &[u8], sig: Option<&str>) -> bool {
+    let Some(s) = sig.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    masters
+        .iter()
+        .any(|m| crate::keys::ed::verify_b64(&m.public_b64(), msg, s).is_ok())
+}
+
+/// A `blocks` row signed by one of `masters`: its `box_pubkey` and `endpoint` are the ones a
+/// master's holder wrote (RCONTROL17 RC1: nothing is sealed to, nor any client sent to, a block
+/// row a Turso writer changed).
+pub fn block_signed(masters: &[MasterKey], b: &Block, sig: &RowSig) -> bool {
+    signed_by_any(masters, &block_msg(b), sig.sig.as_deref())
+}
+
+/// A `nodes` row signed by one of `masters` at its version (RCONTROL17 RC2: no Turso token is
+/// sealed to, nor any client sent to, a node row a Turso writer added or changed).
+pub fn node_signed(masters: &[MasterKey], n: &Node, sig: &RowSig) -> bool {
+    signed_by_any(masters, &node_msg(n, sig.version), sig.sig.as_deref())
 }
 
 /// Signs again, with `master`, every row a node trusts that one of `held` signed (the first
@@ -1748,5 +1771,46 @@ mod tests {
             "a database from before generations"
         );
         assert!(v.refused.is_empty());
+    }
+
+    #[test]
+    fn a_block_or_node_row_counts_only_with_a_signature_of_a_given_master_over_what_it_says_now() {
+        let (m0, other) = (master(0, 1), master(0, 9));
+        let held = vec![m0.clone()];
+        let b = block();
+        let signed = RowSig {
+            sig: Some(m0.sign_row(&block_msg(&b))),
+            version: 0,
+        };
+        assert!(block_signed(&held, &b, &signed));
+        assert!(!block_signed(&held, &b, &RowSig::default()), "unsigned");
+        let theirs = RowSig {
+            sig: Some(other.sign_row(&block_msg(&b))),
+            version: 0,
+        };
+        assert!(!block_signed(&held, &b, &theirs), "another master");
+        let swapped = Block {
+            box_pubkey: "a writer's key".into(),
+            ..b.clone()
+        };
+        assert!(!block_signed(&held, &swapped, &signed), "its key changed");
+        assert!(!block_signed(&[], &b, &signed), "no master counts");
+        let n = node(2);
+        let at3 = RowSig {
+            sig: Some(m0.sign_row(&node_msg(&n, 3))),
+            version: 3,
+        };
+        assert!(node_signed(&held, &n, &at3));
+        let replayed = RowSig {
+            version: 4,
+            ..at3.clone()
+        };
+        assert!(!node_signed(&held, &n, &replayed), "another version");
+        let moved = Node {
+            box_pubkey: "a writer's key".into(),
+            ..n.clone()
+        };
+        assert!(!node_signed(&held, &moved, &at3), "its box key changed");
+        assert!(!signed_by_any(&held, b"x", Some("")), "an empty signature");
     }
 }

@@ -361,9 +361,12 @@ impl<H: HttpPost> Service<H> {
             )),
         }
         if let Some(p) = &self.platform {
-            match upkeep::renew_node_tokens(&self.db, self.db.http(), p, now).await {
-                Ok(ids) if ids.is_empty() => {}
-                Ok(ids) => log_err(&format!("upkeep: node tokens renewed for {ids:?}")),
+            match upkeep::renew_node_tokens(&self.db, self.db.http(), p, None, now).await {
+                Ok(done) if done.renewed.is_empty() => {}
+                Ok(done) => log_err(&format!(
+                    "upkeep: node tokens renewed for {:?}",
+                    done.renewed
+                )),
                 Err(e) => log_err(&format!("upkeep: node tokens: {e}")),
             }
         }
@@ -633,6 +636,10 @@ mod recovery_tests;
 #[cfg(test)]
 #[path = "tests/claim_tests.rs"]
 mod claim_tests;
+
+#[cfg(test)]
+#[path = "tests/control_tests.rs"]
+mod control_tests;
 
 #[cfg(test)]
 mod tests {

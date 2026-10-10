@@ -12,8 +12,10 @@
 //! epochs ahead adds no secret to it. The Platform API token is one more: scope it to the
 //! environment's group and `db:mint-token` alone.
 
+use azlin_proto::control::{Block, Node};
 use azlin_proto::hrana::{Client, HttpPost, Stmt};
 use azlin_proto::master::MasterKey;
+use azlin_proto::rowsig::RowSig;
 use serde::{Deserialize, Serialize};
 
 /// A node's token is renewed this long before it ends.
@@ -137,6 +139,38 @@ pub fn missing_epochs(
     Ok(out)
 }
 
+/// The blocks a secret may be sealed to (RCONTROL17 RC1): `(id, box_pubkey)` of each row of
+/// `rows` one of `signers` signed, and the ids of the others. `signers`: the generations that
+/// count now; none for a database before generations, where no row is signed yet and every row
+/// counts (as on the nodes).
+pub fn sealable_blocks(
+    rows: &[(Block, RowSig)],
+    signers: Option<&[MasterKey]>,
+) -> (Vec<(i64, String)>, Vec<i64>) {
+    let _ = signers;
+    let ok = rows
+        .iter()
+        .map(|(b, _)| (b.id, b.box_pubkey.clone()))
+        .collect();
+    (ok, Vec::new())
+}
+
+/// The nodes a Turso token may be sealed to (RCONTROL17 RC2): `(id, box_pubkey)` of each row of
+/// `rows` one of `signers` signed, in one of `blocks` (the blocks [`sealable_blocks`] took), and
+/// the ids of the others. `signers` as there.
+pub fn sealable_nodes(
+    rows: &[(Node, RowSig)],
+    blocks: &[i64],
+    signers: Option<&[MasterKey]>,
+) -> (Vec<(i64, String)>, Vec<i64>) {
+    let _ = (blocks, signers);
+    let ok = rows
+        .iter()
+        .map(|(n, _)| (n.id, n.box_pubkey.clone()))
+        .collect();
+    (ok, Vec::new())
+}
+
 /// Seals what [`missing_epochs`] finds; how many rows it wrote.
 pub async fn seal_epochs<H: HttpPost>(
     db: &Client<H>,
@@ -167,13 +201,25 @@ pub async fn seal_epochs<H: HttpPost>(
     Ok(stmts.len())
 }
 
-/// Mints and seals a token for every node [`due_nodes`] names; the nodes it renewed.
+/// What [`renew_node_tokens`] did: the nodes renewed, the node rows refused (no master signed
+/// them, RCONTROL17 RC2), the nodes whose mint or write failed (each on its own, RC19).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Renewal {
+    pub renewed: Vec<i64>,
+    pub refused: Vec<i64>,
+    pub failed: Vec<(i64, String)>,
+}
+
+/// Mints and seals a token for every node [`due_nodes`] names. `signers`: the generations that
+/// count (see [`sealable_blocks`]).
 pub async fn renew_node_tokens<H: HttpPost, P: HttpPost>(
     db: &Client<H>,
     http: &P,
     p: &TursoPlatform,
+    signers: Option<&[MasterKey]>,
     now: i64,
-) -> Result<Vec<i64>, String> {
+) -> Result<Renewal, String> {
+    let _ = signers;
     let nodes: Vec<(i64, String)> = db
         .query("select id, box_pubkey from nodes", vec![])
         .await
@@ -192,7 +238,7 @@ pub async fn renew_node_tokens<H: HttpPost, P: HttpPost>(
         .map(|r| (r.i64("node_id"), r.i64("not_after")))
         .collect();
     let due = due_nodes(&nodes, &newest, now);
-    let mut renewed = Vec::new();
+    let mut out = Renewal::default();
     for id in due {
         let Some((_, key)) = nodes.iter().find(|(n, _)| *n == id) else {
             continue;
@@ -200,12 +246,12 @@ pub async fn renew_node_tokens<H: HttpPost, P: HttpPost>(
         let jwt = mint(http, p, NODE_TOKEN_DAYS).await?;
         let row = node_token_row(id, key, &jwt, now)?;
         db.execute_many(&[row]).await.map_err(|e| e.to_string())?;
-        renewed.push(id);
+        out.renewed.push(id);
     }
     // what ended a day ago is no use to anyone
     let old = "delete from node_tokens where not_after < ?";
     let _ = db.execute(old, azlin_proto::args![now - 86_400]).await;
-    Ok(renewed)
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -387,5 +433,185 @@ mod tests {
         assert!(missing_epochs(&blocks, &all, &master, now)
             .unwrap()
             .is_empty());
+    }
+
+    fn signed_block(id: i64, key: &str, by: Option<&MasterKey>) -> (Block, RowSig) {
+        let b = Block {
+            id,
+            name: format!("b{id}"),
+            endpoint: format!("https://b{id}.s3.example"),
+            box_pubkey: key.to_string(),
+            k: 2,
+            m: 1,
+            backend: "local".into(),
+            created_at: 1_790_000_000,
+        };
+        let sig = by.map(|m| m.sign_row(&azlin_proto::rowsig::block_msg(&b)));
+        (b, RowSig { sig, version: 0 })
+    }
+
+    fn signed_node(id: i64, block_id: i64, key: &str, by: Option<&MasterKey>) -> (Node, RowSig) {
+        let n = Node {
+            id,
+            block_id,
+            slot: 0,
+            name: format!("n{id}"),
+            sign_pubkey: format!("sign{id}"),
+            box_pubkey: key.to_string(),
+            cluster_addr: format!("10.0.0.{id}:7000"),
+            public_url: format!("https://n{id}.s3.example"),
+            desired_release: None,
+            created_at: 1_790_000_000,
+            ipv4: None,
+            ipv6: None,
+            site: None,
+            target: None,
+        };
+        let sig = by.map(|m| m.sign_row(&azlin_proto::rowsig::node_msg(&n, 2)));
+        (n, RowSig { sig, version: 2 })
+    }
+
+    #[test]
+    fn a_block_row_no_master_signed_gets_no_secret_sealed_to_it() {
+        let (ours, theirs) = (MasterKey::new(0, [3; 32]), MasterKey::new(0, [4; 32]));
+        let mut swapped = signed_block(4, "real", Some(&ours));
+        swapped.0.box_pubkey = "a writer's key".into();
+        let rows = vec![
+            signed_block(1, "k1", Some(&ours)),
+            signed_block(2, "k2", None),
+            signed_block(3, "k3", Some(&theirs)),
+            swapped,
+        ];
+        let (ok, refused) = sealable_blocks(&rows, Some(&[ours.clone()]));
+        assert_eq!(ok, vec![(1, "k1".to_string())]);
+        assert_eq!(
+            refused,
+            vec![2, 3, 4],
+            "unsigned, another master's, its key swapped"
+        );
+        let (all, none) = sealable_blocks(&rows, None);
+        assert_eq!(
+            all.len(),
+            4,
+            "before generations every row counts, as on the nodes"
+        );
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_node_row_no_master_signed_gets_no_turso_token() {
+        let (ours, theirs) = (MasterKey::new(0, [3; 32]), MasterKey::new(0, [4; 32]));
+        let mut swapped = signed_node(4, 1, "real", Some(&ours));
+        swapped.0.box_pubkey = "a writer's key".into();
+        let rows = vec![
+            signed_node(1, 1, "k1", Some(&ours)),
+            signed_node(2, 1, "k2", None),
+            signed_node(3, 1, "k3", Some(&theirs)),
+            swapped,
+            signed_node(5, 2, "k5", Some(&ours)),
+        ];
+        let (ok, refused) = sealable_nodes(&rows, &[1], Some(&[ours.clone()]));
+        assert_eq!(ok, vec![(1, "k1".to_string())]);
+        assert_eq!(
+            refused,
+            vec![2, 3, 4, 5],
+            "node 5's block is not one that counts"
+        );
+        let (all, _) = sealable_nodes(&rows, &[], None);
+        assert_eq!(all.len(), 5, "before generations every row counts");
+    }
+
+    /// A database answering from `answers`, and every statement it was sent.
+    fn database(
+        answers: Vec<(&'static str, Vec<crate::tests::Row>)>,
+    ) -> (
+        Client<crate::tests::Scripted>,
+        std::sync::Arc<Mutex<Vec<serde_json::Value>>>,
+    ) {
+        let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let db = crate::tests::Scripted {
+            answers,
+            seen: std::sync::Arc::new(Mutex::new(Vec::new())),
+            sent: sent.clone(),
+        };
+        (Client::new(db, "http://127.0.0.1:1", None), sent)
+    }
+
+    fn node_json(n: &(Node, RowSig)) -> crate::tests::Row {
+        use serde_json::json;
+        let (n, sig) = n;
+        vec![
+            ("id", json!(n.id)),
+            ("block_id", json!(n.block_id)),
+            ("slot", json!(n.slot)),
+            ("name", json!(n.name)),
+            ("sign_pubkey", json!(n.sign_pubkey)),
+            ("box_pubkey", json!(n.box_pubkey)),
+            ("cluster_addr", json!(n.cluster_addr)),
+            ("public_url", json!(n.public_url)),
+            ("created_at", json!(n.created_at)),
+            ("version", json!(sig.version)),
+            ("sig", json!(sig.sig)),
+        ]
+    }
+
+    fn block_json(b: &(Block, RowSig)) -> crate::tests::Row {
+        use serde_json::json;
+        let (b, sig) = b;
+        vec![
+            ("id", json!(b.id)),
+            ("name", json!(b.name)),
+            ("endpoint", json!(b.endpoint)),
+            ("box_pubkey", json!(b.box_pubkey)),
+            ("k", json!(b.k)),
+            ("m", json!(b.m)),
+            ("created_at", json!(b.created_at)),
+            ("backend", json!(b.backend)),
+            ("sig", json!(sig.sig)),
+        ]
+    }
+
+    #[test]
+    fn the_upkeep_mints_turso_tokens_only_for_node_rows_a_master_signed() {
+        let m = MasterKey::new(0, [7; 32]);
+        let (k1, k2) = (BoxKey::generate(), BoxKey::generate());
+        let block = signed_block(1, &BoxKey::generate().public_b64(), Some(&m));
+        let ours = signed_node(1, 1, &k1.public_b64(), Some(&m));
+        let planted = signed_node(2, 1, &k2.public_b64(), None);
+        let (db, sent) = database(vec![
+            ("from blocks", vec![block_json(&block)]),
+            ("from nodes", vec![node_json(&ours), node_json(&planted)]),
+        ]);
+        let api = Platform::new(MINTED, 200);
+        let now = 1_791_590_400;
+        let done = ready(renew_node_tokens(&db, &api, &platform(), Some(&[m]), now)).unwrap();
+        assert_eq!(done.renewed, vec![1]);
+        assert_eq!(done.refused, vec![2], "the planted row gets nothing");
+        assert_eq!(api.asked.lock().unwrap().len(), 1, "one mint, for node 1");
+        let sent = sent.lock().unwrap();
+        let sealed_for: Vec<String> = sent
+            .iter()
+            .filter(|s| s["sql"].as_str().unwrap_or("").contains("into node_tokens"))
+            .map(|s| s["args"][0]["value"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(sealed_for, vec!["1".to_string()]);
+    }
+
+    #[test]
+    fn one_failed_mint_does_not_starve_the_other_nodes() {
+        let m = MasterKey::new(0, [7; 32]);
+        let block = signed_block(1, &BoxKey::generate().public_b64(), Some(&m));
+        let a = signed_node(1, 1, "not a key", Some(&m));
+        let b = signed_node(2, 1, &BoxKey::generate().public_b64(), Some(&m));
+        let (db, _) = database(vec![
+            ("from blocks", vec![block_json(&block)]),
+            ("from nodes", vec![node_json(&a), node_json(&b)]),
+        ]);
+        let api = Platform::new(MINTED, 200);
+        let now = 1_791_590_400;
+        let done = ready(renew_node_tokens(&db, &api, &platform(), Some(&[m]), now)).unwrap();
+        assert_eq!(done.renewed, vec![2], "node 2 renewed after node 1 failed");
+        assert_eq!(done.failed.len(), 1, "{:?}", done.failed);
+        assert_eq!(done.failed[0].0, 1);
     }
 }

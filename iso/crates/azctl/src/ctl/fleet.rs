@@ -338,9 +338,10 @@ pub async fn token_renew(
         return Ok(a);
     }
     let http = azinit::util::http::Reqwest::new(std::time::Duration::from_secs(30));
-    let renewed = upkeep::renew_node_tokens(&ctl.client, &http, &platform, now)
+    let renewed = upkeep::renew_node_tokens(&ctl.client, &http, &platform, None, now)
         .await
-        .map_err(|e| anyhow::anyhow!(e))?;
+        .map_err(|e| anyhow::anyhow!(e))?
+        .renewed;
     if !renewed.is_empty() {
         let detail = format!("nodes {renewed:?}");
         ctl.rollout_log("ctl", "node-token-renew", Some(&detail))
