@@ -47,6 +47,9 @@ mod time_twins_tests;
 #[cfg(test)]
 #[path = "tests/md5_tests.rs"]
 mod md5_tests;
+#[cfg(test)]
+#[path = "tests/schema_tests.rs"]
+mod schema_tests;
 
 /// The crate version, which is also the node release version in phase 0.
 pub fn version() -> &'static str {
