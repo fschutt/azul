@@ -1113,21 +1113,35 @@ fn persist_target(node_toml: &std::path::Path) -> admin::Persist {
     }
 }
 
-fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
-    control
-        .get()
-        .snap
-        .nodes
+/// The block's voters: one node per slot 0..n-1 of the layout, or `None` while a slot has no node
+/// (a `node replace` between its two steps, RC12). A row in a slot the layout does not have is no
+/// voter (RC11).
+fn voters_of(nodes: &[azlin_proto::control::Node], n: u32) -> Option<BTreeMap<u64, BasicNode>> {
+    let voters: BTreeMap<u64, BasicNode> = nodes
         .iter()
-        .map(|n| {
+        .filter(|row| row.slot < n)
+        .map(|row| {
             (
-                n.id as u64,
+                row.id as u64,
                 BasicNode {
-                    addr: n.cluster_addr.clone(),
+                    addr: row.cluster_addr.clone(),
                 },
             )
         })
-        .collect()
+        .collect();
+    let slots: HashSet<u32> = nodes
+        .iter()
+        .filter(|r| r.slot < n)
+        .map(|r| r.slot)
+        .collect();
+    (n > 0 && slots.len() == n as usize && voters.len() == n as usize).then_some(voters)
+}
+
+/// The voters the control snapshot names (empty while the layout is not full).
+fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
+    let st = control.get();
+    let (k, m) = st.layout();
+    voters_of(&st.snap.nodes, k.saturating_add(m)).unwrap_or_default()
 }
 
 /// RC3: a node whose Raft log is empty (a new block, a replacement, a wiped meta disk) asks its peers
@@ -1162,7 +1176,12 @@ async fn bootstrap_loop(node: Arc<Node>) {
                 })
             })
             .collect();
-        let decision = raft::bootstrap_decision(members.len(), me_in, &answers);
+        // rows that do not fill the layout yet (a block being registered): nothing to decide
+        let decision = if members.is_empty() {
+            raft::Bootstrap::Wait
+        } else {
+            raft::bootstrap_decision(members.len(), me_in, &answers)
+        };
         match decision {
             raft::Bootstrap::Initialize => match node.raft.initialize(members.clone()).await {
                 Ok(()) => {
@@ -1202,9 +1221,11 @@ async fn bootstrap_loop(node: Arc<Node>) {
 /// the new node into the slot; the nodes re-read `nodes` on their next poll and reconfigure).
 async fn membership_loop(node: Arc<Node>) {
     let every = Duration::from_secs(if cfg!(feature = "dev") { 5 } else { 60 });
+    let mut waiting: Option<String> = None;
     loop {
         tokio::time::sleep(every).await;
         if !node.raft.is_leader().await {
+            waiting = None;
             continue;
         }
         let want = members_of(&node.control);
@@ -1215,14 +1236,44 @@ async fn membership_loop(node: Arc<Node>) {
             .nodes()
             .map(|(id, n)| (*id, n.clone()))
             .collect();
-        if want.is_empty() || want == have {
+        if want.is_empty() {
+            // RC12: a slot without a node; the voters stay as they are until the layout is full
+            let st = node.control.get();
+            let (k, m) = st.layout();
+            let rows: Vec<String> = st
+                .snap
+                .nodes
+                .iter()
+                .map(|n| format!("{} in slot {}", n.name, n.slot))
+                .collect();
+            let why = format!(
+                "the node rows ({}) do not fill the {k}+{m} layout: the Raft voters stay {:?}",
+                rows.join(", "),
+                have.keys().collect::<Vec<_>>()
+            );
+            if waiting.as_deref() != Some(why.as_str()) {
+                status::status_event("membership", why.clone());
+                waiting = Some(why);
+            }
             continue;
         }
+        waiting = None;
+        if want == have {
+            continue;
+        }
+        let (from, to) = (
+            have.keys().copied().collect::<Vec<_>>(),
+            want.keys().copied().collect::<Vec<_>>(),
+        );
+        status::status_event(
+            "membership",
+            format!("changing the Raft voters {from:?} -> {to:?}"),
+        );
         match node.raft.change_membership(want.clone()).await {
-            Ok(()) => {
-                log::info!(target: "azlin::raft", "membership now {:?}", want.keys().collect::<Vec<_>>())
+            Ok(()) => status::status_event("membership", format!("the Raft voters are {to:?}")),
+            Err(e) => {
+                log::warn!(target: "azlin::membership", "changing the Raft voters {from:?} -> {to:?}: {e}")
             }
-            Err(e) => log::warn!(target: "azlin::raft", "membership change: {e}"),
         }
     }
 }

@@ -724,6 +724,16 @@ pub async fn provision(
     o: ProvisionOpts,
 ) -> anyhow::Result<Action> {
     let block = ctl.block_by_name(&o.block).await?;
+    // RC11: refused before anything is ordered or wiped
+    anyhow::ensure!(
+        block.has_slot(o.slot),
+        "block {} is {}+{}: slot {} does not exist (its slots are 0..{}); more servers are a new block (`block create`)",
+        block.name,
+        block.k,
+        block.m,
+        o.slot,
+        block.slots().saturating_sub(1)
+    );
     let name = o.name.clone().unwrap_or_else(|| match o.cloud {
         Some(_) => o.server.clone(),
         None => format!("n{}", o.server),

@@ -22,6 +22,18 @@ fn default_backend() -> String {
     "local".into()
 }
 
+impl Block {
+    /// One node per piece of a chunk: k + m slots (§4.2). A block never grows by a node: more
+    /// servers are a new block (§7.3, RC11).
+    pub fn slots(&self) -> u32 {
+        self.k.saturating_add(self.m)
+    }
+
+    pub fn has_slot(&self, slot: u32) -> bool {
+        slot < self.slots()
+    }
+}
+
 /// A place where servers stand (§7.14): a Hetzner location or our own rack. Placement of new buckets
 /// prefers sites by `weight`; `draining` sites take no new buckets and `site drain --move` empties them.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

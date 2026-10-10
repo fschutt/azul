@@ -522,6 +522,15 @@ impl Ctl {
         control_url_override: Option<String>,
         dev: Dev,
     ) -> anyhow::Result<(Node, NodeToml)> {
+        // RC11: a block is one node per slot of its layout; more servers are a new block
+        anyhow::ensure!(
+            block.has_slot(slot),
+            "block {} is {}+{}: its slots are 0..{}; slot {slot} does not exist (more servers are a new block: `block create`; a node in a slot is swapped with `node replace`)",
+            block.name,
+            block.k,
+            block.m,
+            block.slots().saturating_sub(1)
+        );
         let seed = Seed::generate();
         let (sign_pub, box_pub) = seed.public_keys();
         self.client
