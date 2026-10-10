@@ -139,20 +139,25 @@ pub struct EarlyMount {
     pub data: &'static str,
 }
 
-/// What init mounts first, in this order.
+/// What init mounts first, in this order. The flags are joined with `union`, because `|` on
+/// rustix's flag types is not available in a constant.
 pub const EARLY_MOUNTS: [EarlyMount; 6] = [
     EarlyMount {
         source: "proc",
         target: "/proc",
         fstype: "proc",
-        flags: MountFlags::NOSUID | MountFlags::NOEXEC | MountFlags::NODEV,
+        flags: MountFlags::NOSUID
+            .union(MountFlags::NOEXEC)
+            .union(MountFlags::NODEV),
         data: "",
     },
     EarlyMount {
         source: "sysfs",
         target: "/sys",
         fstype: "sysfs",
-        flags: MountFlags::NOSUID | MountFlags::NOEXEC | MountFlags::NODEV,
+        flags: MountFlags::NOSUID
+            .union(MountFlags::NOEXEC)
+            .union(MountFlags::NODEV),
         data: "",
     },
     EarlyMount {
@@ -166,21 +171,21 @@ pub const EARLY_MOUNTS: [EarlyMount; 6] = [
         source: "tmpfs",
         target: "/run",
         fstype: "tmpfs",
-        flags: MountFlags::NOSUID | MountFlags::NODEV,
+        flags: MountFlags::NOSUID.union(MountFlags::NODEV),
         data: "mode=0755",
     },
     EarlyMount {
         source: "tmpfs",
         target: "/tmp",
         fstype: "tmpfs",
-        flags: MountFlags::NOSUID | MountFlags::NODEV,
+        flags: MountFlags::NOSUID.union(MountFlags::NODEV),
         data: "mode=1777",
     },
     EarlyMount {
         source: "tmpfs",
         target: "/dev/shm",
         fstype: "tmpfs",
-        flags: MountFlags::NOSUID | MountFlags::NODEV,
+        flags: MountFlags::NOSUID.union(MountFlags::NODEV),
         data: "mode=1777",
     },
 ];
