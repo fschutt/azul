@@ -1,0 +1,565 @@
+//! `azctl cert issue|renew|status|import` (D13, §7.1, §4.9 "Public TLS cert"): the environment's
+//! wildcard certificate (`*.<domain>` and `<domain>`), from Let's Encrypt over ACME DNS-01 at
+//! Cloudflare ([`super::acme`]), or brought along (`import`, e.g. from certbot). It goes into
+//! `tls_certs` once per block, its key sealed to that block (§4.7); the nodes serve it from their
+//! next poll on. Renewal is due after two thirds of the certificate's life.
+
+use std::path::Path;
+
+use azlin_proto::args;
+use azlin_proto::control::Block;
+use azlin_proto::hrana::Stmt;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::CertificateDer;
+use serde::Serialize;
+use serde_json::json;
+
+use super::acme;
+use super::config::{secret_name, CtlConfig};
+use super::control::Ctl;
+use super::keychain;
+use super::out::{self, Action};
+use super::providers::Api;
+use super::secrets;
+use azinit::util::now;
+
+/// The names the environment's certificate covers: the wildcard for every block and node name
+/// (`b1.<domain>`, `n1.<domain>`) and the domain itself.
+pub fn cert_names(domain: &str) -> Vec<String> {
+    vec![format!("*.{domain}"), domain.to_string()]
+}
+
+const INSERT: &str =
+    "insert or replace into tls_certs(block_id, cert_pem, key_sealed, not_after) values(?,?,?,?)";
+
+/// One `tls_certs` row per block: the chain as it is, the key (PEM) sealed to that block's
+/// `box_pubkey`.
+pub fn seal_rows(
+    blocks: &[Block],
+    chain_pem: &str,
+    key_pem: &str,
+    not_after: i64,
+) -> anyhow::Result<Vec<Stmt>> {
+    blocks
+        .iter()
+        .map(|b| {
+            let sealed = azlin_proto::keys::seal_to_b64(&b.box_pubkey, key_pem.as_bytes())?;
+            Ok(Stmt::new(INSERT, args![b.id, chain_pem, sealed, not_after]))
+        })
+        .collect()
+}
+
+/// What `cert status` shows for one block.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CertState {
+    pub block: String,
+    /// None: the block has no certificate.
+    pub not_before: Option<i64>,
+    pub not_after: Option<i64>,
+    pub days_left: Option<i64>,
+    /// Two thirds of its life are over (or there is none): `cert renew` issues.
+    pub due: bool,
+}
+
+/// The first certificate of a PEM chain, DER.
+fn first_der(pem: &str) -> Option<Vec<u8>> {
+    let first = CertificateDer::pem_slice_iter(pem.as_bytes()).next()?;
+    first.ok().map(|c| c.to_vec())
+}
+
+/// The state of every block's certificate at `now` (`rows`: block id -> chain PEM).
+pub fn states(blocks: &[Block], rows: &[(i64, String)], now: i64) -> Vec<CertState> {
+    blocks
+        .iter()
+        .map(|b| {
+            let validity = rows
+                .iter()
+                .find(|(id, _)| *id == b.id)
+                .and_then(|(_, pem)| first_der(pem))
+                .and_then(|der| azinit::s3d::tls::validity(&der));
+            match validity {
+                Some((nb, na)) => CertState {
+                    block: b.name.clone(),
+                    not_before: Some(nb),
+                    not_after: Some(na),
+                    days_left: Some((na - now).div_euclid(86_400)),
+                    due: acme::renewal_due(nb, na, now),
+                },
+                None => CertState {
+                    block: b.name.clone(),
+                    not_before: None,
+                    not_after: None,
+                    days_left: None,
+                    due: true,
+                },
+            }
+        })
+        .collect()
+}
+
+/// `cert renew` for a block without a certificate while another block's is still fresh: the source
+/// (the fresh one ending last) and the blocks that get it, by index into `st` - no new order, so a
+/// new block costs none of Let's Encrypt's five certificates a week.
+pub fn spread_plan(st: &[CertState]) -> Option<(usize, Vec<usize>)> {
+    let (source, _) = st
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.not_after.is_some() && !s.due)
+        .max_by_key(|(_, s)| s.not_after)?;
+    let targets: Vec<usize> = st
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.not_after.is_none())
+        .map(|(i, _)| i)
+        .collect();
+    (!targets.is_empty()).then_some((source, targets))
+}
+
+/// The source block's row for `targets`: its key unsealed with the source block's box secret (the
+/// keychain's), sealed to each target.
+pub fn reseal_rows(
+    chain_pem: &str,
+    key_sealed: &str,
+    source_key: &azlin_proto::keys::BoxKey,
+    not_after: i64,
+    targets: &[Block],
+) -> anyhow::Result<Vec<Stmt>> {
+    let key = source_key
+        .unseal_b64(key_sealed)
+        .map_err(|e| anyhow::anyhow!("the source block's key does not open its row: {e}"))?;
+    let key_pem = String::from_utf8(key)?;
+    seal_rows(targets, chain_pem, &key_pem, not_after)
+}
+
+/// Every block with its `tls_certs` chain (none: no row).
+async fn current(ctl: &Ctl) -> anyhow::Result<(Vec<Block>, Vec<(i64, String)>)> {
+    let blocks = ctl.blocks().await?;
+    let rows = ctl
+        .rows("select block_id, cert_pem from tls_certs", vec![])
+        .await?
+        .into_iter()
+        .filter_map(|r| {
+            let id = r.get("block_id")?.parse().ok()?;
+            Some((id, r.get("cert_pem")?.clone()))
+        })
+        .collect();
+    Ok((blocks, rows))
+}
+
+/// `cert status`.
+#[derive(Debug, Clone, Serialize)]
+pub struct StatusDoc {
+    pub domain: String,
+    pub names: Vec<String>,
+    pub blocks: Vec<CertState>,
+}
+
+pub async fn status_doc(cfg: &CtlConfig, env: &str, ctl: &Ctl) -> anyhow::Result<StatusDoc> {
+    let (blocks, rows) = current(ctl).await?;
+    let domain = cfg.domain(env);
+    Ok(StatusDoc {
+        names: cert_names(&domain),
+        domain,
+        blocks: states(&blocks, &rows, now()),
+    })
+}
+
+pub fn status_text(d: &StatusDoc) -> String {
+    let mut out = format!("certificate for {}\n", d.names.join(", "));
+    for b in &d.blocks {
+        let line = match (b.not_after, b.days_left) {
+            (Some(na), Some(days)) => format!(
+                "  {:<8} valid until {} ({days} days){}\n",
+                b.block,
+                azlin_proto::time::rfc3339(na),
+                if b.due { ", renewal due" } else { "" }
+            ),
+            _ => format!("  {:<8} none: `azctl cert issue`\n", b.block),
+        };
+        out.push_str(&line);
+    }
+    if d.blocks.is_empty() {
+        out.push_str("  no blocks yet\n");
+    }
+    out
+}
+
+/// `cert issue` and `cert renew`.
+#[derive(Debug, Clone, Default)]
+pub struct IssueOpts {
+    /// Let's Encrypt's staging CA (its root is not public: nodes need `[tls] extra_roots`).
+    pub staging: bool,
+    /// Another ACME directory (overrides `staging`).
+    pub directory: Option<String>,
+    /// `renew`: only when a block's certificate is due (or missing).
+    pub only_when_due: bool,
+    pub dry_run: bool,
+}
+
+/// The Cloudflare zone of the environment's domain (`cloudflare.zone_id`, else `cloudflare_zone`).
+fn zone(cfg: &CtlConfig, env: &str) -> Option<String> {
+    secrets::provider(cfg, env, "cloudflare", "zone_id")
+        .or_else(|| cfg.env_config(env).cloudflare_zone)
+        .filter(|z| !z.is_empty())
+}
+
+/// The keychain's ACME account key (`<env>/acme-account`), made on the first issue.
+fn account(env: &str) -> anyhow::Result<acme::AccountKey> {
+    let name = secret_name(env, "acme-account");
+    if let Some(b64) = keychain::get(&name) {
+        let pkcs8 =
+            azlin_proto::b64_decode(&b64).ok_or_else(|| anyhow::anyhow!("{name}: not base64"))?;
+        return acme::AccountKey::from_pkcs8(&pkcs8);
+    }
+    let key = acme::AccountKey::generate()?;
+    keychain::set(&name, &azlin_proto::b64(key.pkcs8())).map_err(|e| anyhow::anyhow!(e))?;
+    say!("ACME account key made and stored in the keychain as {name}");
+    Ok(key)
+}
+
+pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyhow::Result<Action> {
+    let domain = cfg.domain(env);
+    let names = cert_names(&domain);
+    let (blocks, rows) = current(ctl).await?;
+    let st = states(&blocks, &rows, now());
+    let mut due: Vec<String> = st
+        .iter()
+        .filter(|s| s.due)
+        .map(|s| s.block.clone())
+        .collect();
+    let directory = o.directory.clone().unwrap_or_else(|| {
+        if o.staging {
+            acme::LETS_ENCRYPT_STAGING.to_string()
+        } else {
+            acme::LETS_ENCRYPT.to_string()
+        }
+    });
+    let name = if o.only_when_due {
+        "cert renew"
+    } else {
+        "cert issue"
+    };
+    let block_names: Vec<String> = blocks.iter().map(|b| b.name.clone()).collect();
+    let mut a = Action::new(
+        name,
+        o.dry_run,
+        format!(
+            "Issue a certificate for {} and seal it into tls_certs",
+            names.join(", ")
+        ),
+    );
+    // a new block gets the certificate the others have: no new order for it
+    let mut spread: Vec<String> = Vec::new();
+    if let (true, Some((source, targets))) = (o.only_when_due, spread_plan(&st)) {
+        let src = &blocks[source];
+        let to: Vec<Block> = targets.iter().map(|i| blocks[*i].clone()).collect();
+        spread = to.iter().map(|b| b.name.clone()).collect();
+        a.steps.push(format!(
+            "{}'s certificate to {} (its key resealed; no new order)",
+            src.name,
+            spread.join(", ")
+        ));
+        if !o.dry_run {
+            let rows = ctl
+                .rows(
+                    "select cert_pem, key_sealed, not_after from tls_certs where block_id = ?",
+                    args![src.id],
+                )
+                .await?;
+            let row = rows
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("{}: its tls_certs row is gone", src.name))?;
+            let field = |k: &str| row.get(k).cloned().unwrap_or_default();
+            let not_after: i64 = field("not_after").parse().unwrap_or(0);
+            let key = ctl.block_key(&src.name)?;
+            let stmts = reseal_rows(
+                &field("cert_pem"),
+                &field("key_sealed"),
+                &key,
+                not_after,
+                &to,
+            )?;
+            ctl.client.execute_many(&stmts).await?;
+            let detail = format!("{} -> {}", src.name, spread.join(", "));
+            ctl.rollout_log("ctl", "cert-spread", Some(&detail)).await?;
+        }
+        due.retain(|b| !spread.contains(b));
+    }
+    if o.only_when_due && due.is_empty() {
+        let next = st.iter().filter_map(|s| s.days_left).min();
+        a.summary = if spread.is_empty() {
+            "Nothing to renew: every block's certificate is in its first two thirds".into()
+        } else {
+            format!(
+                "Gave {} the certificate; nothing to renew",
+                spread.join(", ")
+            )
+        };
+        a.details = json!({ "names": names, "blocks": st, "due": due, "spread_to": spread });
+        if o.dry_run {
+            return Ok(a);
+        }
+        a.finish(json!({ "issued": false, "days_left": next, "spread_to": spread }));
+        return Ok(a);
+    }
+    let zone = zone(cfg, env);
+    a.steps.push(format!(
+        "ACME account at {directory} (key in the keychain as {})",
+        secret_name(env, "acme-account")
+    ));
+    a.steps.push(format!(
+        "new order for {}; two TXT records {} at Cloudflare zone {}",
+        names.join(", "),
+        acme::challenge_name(&domain),
+        zone.as_deref().unwrap_or("(not configured)")
+    ));
+    a.steps.push("answer the dns-01 challenges, remove the TXT records, send the CSR of a fresh P-256 key, download the chain".into());
+    a.steps.push(format!(
+        "tls_certs for {}: the chain, the key sealed to each block; nodes serve it at their next poll",
+        if block_names.is_empty() { "no block yet".to_string() } else { block_names.join(", ") }
+    ));
+    if o.staging {
+        a.warnings.push("Let's Encrypt staging: clients do not trust its root, and nodes refuse it without [tls] extra_roots".into());
+    }
+    a.warnings
+        .push("Let's Encrypt issues at most 5 certificates for the same names per week".into());
+    if blocks.is_empty() {
+        a.warnings.push(
+            "no block exists: nothing is written to tls_certs (`azctl block create` first)".into(),
+        );
+    }
+    a.details = json!({
+        "names": names,
+        "directory": directory,
+        "zone": zone,
+        "blocks": st,
+        "due": due,
+    });
+    if o.dry_run {
+        return Ok(a);
+    }
+    let zone = zone.ok_or_else(|| {
+        out::err(
+            out::NOT_CONFIGURED,
+            format!("no Cloudflare zone: `azctl secrets set {env}/cloudflare.zone_id <id>`"),
+        )
+    })?;
+    let account = account(env)?;
+    let api = Api::new(cfg.clone(), env.to_string(), false);
+    let dns = acme::CloudflareDns { api: &api, zone };
+    let http = acme::LiveHttp(super::testing::http_client());
+    let issued = acme::issue(
+        &http,
+        &dns,
+        &account,
+        &directory,
+        &names,
+        &Default::default(),
+    )
+    .await?;
+    let stmts = seal_rows(
+        &blocks,
+        &issued.chain_pem,
+        &issued.key_pem,
+        issued.not_after,
+    )?;
+    ctl.client.execute_many(&stmts).await?;
+    let until = azlin_proto::time::rfc3339(issued.not_after);
+    ctl.rollout_log(
+        "ctl",
+        "cert-issue",
+        Some(&format!("{}: until {until}", names.join(", "))),
+    )
+    .await?;
+    a.finish(json!({
+        "issued": true,
+        "not_before": issued.not_before,
+        "not_after": issued.not_after,
+        "blocks": block_names,
+        "dns_calls": api.calls().len(),
+    }));
+    Ok(a)
+}
+
+/// `cert import --cert chain.pem --key key.pem`: a certificate from elsewhere (certbot, another ACME
+/// client), checked (the key is the certificate's; a warning when the public roots do not trust it
+/// or it does not cover the domain) and sealed into `tls_certs` like an issued one.
+pub async fn import(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    cert: &Path,
+    key: &Path,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let chain_pem =
+        std::fs::read_to_string(cert).map_err(|e| anyhow::anyhow!("{}: {e}", cert.display()))?;
+    let key_pem =
+        std::fs::read_to_string(key).map_err(|e| anyhow::anyhow!("{}: {e}", key.display()))?;
+    let domain = cfg.domain(env);
+    let der = first_der(&chain_pem)
+        .ok_or_else(|| out::err(out::REFUSED, format!("{}: no certificate", cert.display())))?;
+    let (not_before, not_after) = azinit::s3d::tls::validity(&der)
+        .ok_or_else(|| out::err(out::REFUSED, "the certificate has no validity"))?;
+    let probe = vec![format!("b1.{domain}"), domain.clone()];
+    let public = azinit::s3d::tls::roots(&[]);
+    let checked = azinit::s3d::tls::check(&chain_pem, key_pem.as_bytes(), &probe, &public, now());
+    if let Err(e) = &checked {
+        if e.contains("the key is not the certificate's") || e.contains("key PEM") {
+            return Err(out::err(out::REFUSED, e.clone()));
+        }
+    }
+    let blocks = ctl.blocks().await?;
+    let mut a = Action::new(
+        "cert import",
+        dry_run,
+        format!(
+            "Seal {} into tls_certs for {} block(s)",
+            cert.display(),
+            blocks.len()
+        ),
+    );
+    if let Err(e) = checked {
+        a.warnings.push(format!(
+            "nodes refuse it unless [tls] extra_roots names its root: {e}"
+        ));
+    }
+    for b in &blocks {
+        a.steps.push(format!(
+            "tls_certs row for {}, the key sealed to it",
+            b.name
+        ));
+    }
+    a.details = json!({ "not_before": not_before, "not_after": not_after, "domain": domain });
+    if dry_run {
+        return Ok(a);
+    }
+    let stmts = seal_rows(&blocks, &chain_pem, &key_pem, not_after)?;
+    ctl.client.execute_many(&stmts).await?;
+    ctl.rollout_log("ctl", "cert-import", Some(&cert.display().to_string()))
+        .await?;
+    a.finish(json!({ "blocks": blocks.len(), "not_after": not_after }));
+    Ok(a)
+}
+
+#[cfg(test)]
+mod tests {
+    use azlin_proto::hrana::Value;
+    use azlin_proto::keys::BoxKey;
+
+    use super::*;
+
+    fn block(id: i64, key: &BoxKey) -> Block {
+        Block {
+            id,
+            name: format!("b{id}"),
+            endpoint: format!("https://b{id}.s3-trial.azlin.io"),
+            box_pubkey: key.public_b64(),
+            k: 1,
+            m: 0,
+            created_at: 0,
+            backend: "local".into(),
+        }
+    }
+
+    fn text(v: &Value) -> String {
+        match v {
+            Value::Text(s) => s.clone(),
+            other => panic!("not text: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_certificate_covers_the_domain_and_its_wildcard() {
+        assert_eq!(
+            cert_names("s3-trial.azlin.io"),
+            vec![
+                "*.s3-trial.azlin.io".to_string(),
+                "s3-trial.azlin.io".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn every_block_gets_the_certificate_with_the_key_sealed_to_that_block_alone() {
+        let (k1, k2) = (BoxKey::generate(), BoxKey::generate());
+        let blocks = vec![block(1, &k1), block(2, &k2)];
+        let key_pem = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
+        let stmts = seal_rows(&blocks, "CHAIN", key_pem, 1_798_588_800).unwrap();
+        assert_eq!(stmts.len(), 2);
+        for (stmt, key) in stmts.iter().zip([&k1, &k2]) {
+            assert!(stmt.sql.contains("tls_certs"), "{}", stmt.sql);
+            let sealed = text(&stmt.args[2]);
+            assert_eq!(key.unseal_b64(&sealed).unwrap(), key_pem.as_bytes());
+            assert_eq!(text(&stmt.args[1]), "CHAIN");
+        }
+        let other = text(&stmts[1].args[2]);
+        assert!(
+            k1.unseal_b64(&other).is_err(),
+            "block 1 cannot open block 2's key"
+        );
+    }
+
+    fn state(block: &str, not_after: Option<i64>, due: bool) -> CertState {
+        CertState {
+            block: block.into(),
+            not_before: not_after.map(|t| t - 90 * 86_400),
+            not_after,
+            days_left: not_after.map(|_| 50),
+            due,
+        }
+    }
+
+    #[test]
+    fn a_new_block_gets_the_certificate_the_others_have_without_a_new_order() {
+        let st = vec![
+            state("b1", Some(1_798_588_800), false),
+            state("b2", None, true),
+            state("b3", Some(1_799_000_000), false),
+            state("b4", None, true),
+        ];
+        assert_eq!(
+            spread_plan(&st),
+            Some((2, vec![1, 3])),
+            "the one ending last"
+        );
+        let all_have = vec![state("b1", Some(1), false), state("b2", Some(2), false)];
+        assert_eq!(spread_plan(&all_have), None);
+        let only_stale = vec![state("b1", Some(1), true), state("b2", None, true)];
+        assert_eq!(
+            spread_plan(&only_stale),
+            None,
+            "a due certificate is renewed, not copied"
+        );
+        let (k1, k2) = (BoxKey::generate(), BoxKey::generate());
+        let key_pem = "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n";
+        let sealed = azlin_proto::keys::seal_to_b64(&k1.public_b64(), key_pem.as_bytes()).unwrap();
+        let stmts = reseal_rows("CHAIN", &sealed, &k1, 7, &[block(2, &k2)]).unwrap();
+        assert_eq!(stmts.len(), 1);
+        let resealed = text(&stmts[0].args[2]);
+        assert_eq!(k2.unseal_b64(&resealed).unwrap(), key_pem.as_bytes());
+        let wrong = reseal_rows("CHAIN", &sealed, &k2, 7, &[block(2, &k2)]);
+        assert!(wrong.is_err(), "the source's key opens it, no other");
+    }
+
+    #[test]
+    fn a_block_without_a_certificate_or_two_thirds_into_its_life_is_due() {
+        let (k1, k2) = (BoxKey::generate(), BoxKey::generate());
+        let blocks = vec![block(1, &k1), block(2, &k2)];
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut p = rcgen::CertificateParams::new(vec!["*.s3-trial.azlin.io".to_string()]).unwrap();
+        p.not_before = rcgen::date_time_ymd(2026, 10, 1);
+        p.not_after = rcgen::date_time_ymd(2026, 12, 30);
+        let pem = p.self_signed(&key).unwrap().pem();
+        let day = 86_400;
+        let (nb, na) = (1_790_812_800, 1_798_588_800);
+        let early = states(&blocks, &[(1, pem.clone())], nb + 10 * day);
+        assert_eq!(early[0].not_after, Some(na));
+        assert_eq!(early[0].not_before, Some(nb));
+        assert_eq!(early[0].days_left, Some(80));
+        assert!(!early[0].due);
+        assert!(early[1].due && early[1].not_after.is_none(), "b2 has none");
+        let late = states(&blocks, &[(1, pem)], nb + 61 * day);
+        assert!(late[0].due, "60 of 90 days are over");
+    }
+}

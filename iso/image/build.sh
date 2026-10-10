@@ -124,7 +124,8 @@ cmdline() { # target
   case "$1" in
     qemu-arm64) echo "console=ttyAMA0 panic=10 loglevel=5 init=/init azlin.target=qemu-arm64" ;;
     cloud-x86)  echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86" ;;
-    sx65)       echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init mitigations=off azlin.target=sx65" ;;
+    # the console on Hetzner's VGA KVM last: the last console= is /dev/console, where init writes
+    sx65)       echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init mitigations=off azlin.target=sx65 console=tty0" ;;
   esac
 }
 
@@ -134,6 +135,12 @@ cmdline() { # target
 prepare_limine() {
   need_input "limine-$LIMINE_VERSION.tar.gz" "$LIMINE_SHA256"
   if [ ! -x "$WORK/limine/bin/limine" ]; then
+    # Limine's configure takes clang, ld.lld and llvm-{objcopy,objdump,readelf} unless told
+    # otherwise (TOOLCHAIN_FOR_TARGET); a runner with clang but without lld failed here (iso.yml
+    # run 37380817745: "ld.lld invalid, set LD_FOR_TARGET")
+    for tool in clang ld.lld llvm-objcopy llvm-objdump llvm-readelf nasm; do
+      command -v "$tool" >/dev/null || { echo "Limine needs $tool: apt-get install clang lld llvm nasm (image/Dockerfile has them)" >&2; exit 1; }
+    done
     log "building limine $LIMINE_VERSION"
     rm -rf "$WORK/limine-src" && mkdir -p "$WORK/limine-src"
     tar -xzf "$CACHE/limine-$LIMINE_VERSION.tar.gz" -C "$WORK/limine-src" --strip-components=1

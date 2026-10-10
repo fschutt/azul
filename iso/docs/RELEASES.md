@@ -46,7 +46,7 @@ azctl release publish v2          # artifacts, SHA256SUMS and .sig to the azlin-
 azctl test release v2             # fetches the published sums and signature, verifies, compares with the local build, runs the suites
 ```
 
-Without GitHub (D60): `azctl build --offline && azctl release sign --offline && azctl release publish v2
+Without GitHub (D60): `azctl build --offline && azctl release sign v2 --offline && azctl release publish v2
 --offline`; the signing key comes from the secrets repo and CI re-verifies the bytes later.
 
 The releases bucket (`azlin-releases`) is public for reads: nodes fetch kernels and sums without
@@ -63,9 +63,19 @@ azctl rollout resume
 azctl rollback v1                              # every node (of --block) back to v1 at once
 ```
 
+**No downgrade without the admin port (F17).** The signature names its release (`azlin-sig-v2 <key
+id> <version> <sig>` over `azlin-release-v2`, the version and `SHA256SUMS`), so a release row cannot
+pass old bytes off as a new version. Each node keeps the highest release it ran
+(`release-floor.json` on its first data disk) and refuses a lower ordered version - whoever can write
+`desired_release` in Turso cannot send it back to a release with a known bug. `azctl rollback`
+first allows the version on every node (`POST /admin/allow-downgrade`, the admin token), then sets
+`desired_release`; a node that did not get the permission stays where it is (the run says which).
+Release tags are ordered versions (`v1`, `v1.2`, `v1.2.3`); test labels (`v-chaos-...`) are not
+ordered and never count as a downgrade.
+
 What a node does (`azinit s3d`, M7): on its next control poll it sees `desired_release`; it waits for the
 gate (every peer ready and not draining, no missing piece in the block, its own repair done, no halt),
-fetches `SHA256SUMS` and the signature, verifies them against the compiled-in keys, downloads its target's
+fetches `SHA256SUMS` and the signature, verifies them for that version against the compiled-in keys, refuses a version below its floor, downloads its target's
 kernel, checks the SHA-256, drains for 60 s, writes the kernel and the version to `/run/azlin/next/` and
 touches `ready`. `init` copies the kernel into the other ESP slot, records the pending promotion, loads it
 with `kexec_file_load` and kexecs (about five seconds, no firmware boot). After ten healthy minutes init

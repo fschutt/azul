@@ -1864,6 +1864,88 @@ pub async fn run(dev: &DevView) -> Suite {
     forged_rows(&mut s, dev).await;
     keys_and_tokens(&mut s, dev).await;
     super::cli_dev::run(&mut s, dev).await;
+    first_server(&mut s, dev).await;
     check(&mut s, "--version", &["--version"], 0, "azctl").await;
     s
+}
+
+/// TRIAL17: the commands of RUNBOOKS "The first SX65" that run without Let's Encrypt, Turso
+/// Cloud or Hetzner - the plans, the refusals, and a certificate brought along.
+async fn first_server(s: &mut Suite, dev: &DevView) {
+    let b1 = dev.block.clone();
+    check(
+        s,
+        "firewall sync --dry-run --admin-from plans 443, 7000 to peers, 9100 to the operator",
+        &[
+            "firewall",
+            "sync",
+            "--dry-run",
+            "--admin-from",
+            "198.51.100.7/32",
+        ],
+        0,
+        "198.51.100.7/32",
+    )
+    .await;
+    check(
+        s,
+        "node token renew --dry-run without a Turso platform says what is missing",
+        &["node", "token", "renew", "--dry-run"],
+        1,
+        "turso_api_token",
+    )
+    .await;
+    check(
+        s,
+        "cert status: a block without a certificate is due (exit 1)",
+        &["cert", "status"],
+        1,
+        "cert issue",
+    )
+    .await;
+    check(
+        s,
+        "cert issue --dry-run plans the DNS-01 order",
+        &["cert", "issue", "--dry-run"],
+        0,
+        "_acme-challenge.",
+    )
+    .await;
+    // a certificate brought along (certbot's, here a self-signed one): sealed for every block
+    let dir = std::env::temp_dir().join(format!("azlin-cli-cert-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let names = vec![
+        "*.s3-trial.azlin.io".to_string(),
+        "s3-trial.azlin.io".to_string(),
+    ];
+    let made = rcgen::generate_simple_self_signed(names).map(|c| {
+        let cert = dir.join("chain.pem");
+        let key = dir.join("key.pem");
+        let _ = std::fs::write(&cert, c.cert.pem());
+        let _ = std::fs::write(&key, c.signing_key.serialize_pem());
+        (cert, key)
+    });
+    if let Ok((cert, key)) = made {
+        let (c, k) = (cert.display().to_string(), key.display().to_string());
+        let import = ["cert", "import", "--cert", c.as_str(), "--key", k.as_str()];
+        check(
+            s,
+            "cert import seals a certificate into tls_certs",
+            &import,
+            0,
+            "sealed",
+        )
+        .await;
+        check(
+            s,
+            "cert status after the import",
+            &["cert", "status"],
+            0,
+            &b1,
+        )
+        .await;
+        let ctl = dev::dev_ctl(&dev.dev);
+        let _ = ctl.client.execute("delete from tls_certs", vec![]).await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

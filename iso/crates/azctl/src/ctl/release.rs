@@ -1,5 +1,5 @@
 //! The release pipeline from the laptop's side (§16.2, D34, D59, D60): `release prepare` commits the
-//! local build's `SHA256SUMS` with the tag, `release sign [--offline]` signs them (CI's key from the
+//! local build's `SHA256SUMS` with the tag, `release sign <tag> [--offline]` signs them for that tag (CI's key from the
 //! `release` environment, or its copy in the secrets repo), `release publish` uploads the artifacts and
 //! writes the Turso release record, `test release <tag>` verifies a published release against the local
 //! build and runs the suites, and `rollout` sets `desired_release` node by node (a stub until M7 makes
@@ -26,7 +26,7 @@ use super::secrets;
 pub const RELEASE_PUBKEYS: Option<&str> = option_env!("AZLIN_RELEASE_PUBKEY");
 
 /// Phase 0's throwaway dev key pair (public half); the private half is generated into the dev state by
-/// `release sign --dev` and never committed.
+/// `release sign <tag> --dev` and never committed.
 pub fn trusted_pubkeys() -> Vec<String> {
     let mut v: Vec<String> = RELEASE_PUBKEYS
         .map(|s| {
@@ -98,6 +98,7 @@ fn git(iso: &Path, args: &[&str]) -> anyhow::Result<String> {
 /// `release prepare v2`: `releases/<tag>/SHA256SUMS` + `manifest.json` of the local build, committed and
 /// tagged. CI rebuilds the commit and publishes only if its bytes match (D59).
 pub fn prepare(tag: &str, yes: bool) -> anyhow::Result<()> {
+    ordered_tag(tag)?;
     let iso = iso_dir()?;
     let out = out_dir()?;
     let sums = out.join("SHA256SUMS");
@@ -136,14 +137,32 @@ pub fn prepare(tag: &str, yes: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `release sign [--offline|--dev]`: `SHA256SUMS.sig` next to the local build and `signer_key_id` in
-/// the manifest.
-pub fn sign(cfg: &CtlConfig, env: &str, offline: bool, dev: bool) -> anyhow::Result<String> {
+/// A release tag the nodes can order (F17: their downgrade guard compares versions).
+fn ordered_tag(tag: &str) -> anyhow::Result<()> {
+    if release::version_key(tag).is_none() {
+        return Err(out::err(
+            out::USAGE,
+            format!("release tag {tag}: an ordered version (v1, v1.2, v1.2.3), so nodes can refuse a downgrade"),
+        ));
+    }
+    Ok(())
+}
+
+/// `release sign <tag> [--offline|--dev]`: `SHA256SUMS.sig` for release `tag` next to the local
+/// build (the signature names the version, F17) and `signer_key_id` in the manifest.
+pub fn sign(
+    cfg: &CtlConfig,
+    env: &str,
+    tag: &str,
+    offline: bool,
+    dev: bool,
+) -> anyhow::Result<String> {
+    ordered_tag(tag)?;
     let out = out_dir()?;
     let sums =
         std::fs::read(out.join("SHA256SUMS")).map_err(|_| anyhow::anyhow!("no local build"))?;
     let key = signing_key(cfg, env, offline, dev)?;
-    let sig = release::sign_sums(&key, &sums);
+    let sig = release::sign_release(&key, tag, &sums);
     std::fs::write(out.join("SHA256SUMS.sig"), &sig)?;
     let kid = release::key_id(&azlin_proto::b64(key.verifying_key().as_bytes()));
     if let Ok(m) = std::fs::read(out.join("manifest.json")) {
@@ -153,7 +172,7 @@ pub fn sign(cfg: &CtlConfig, env: &str, offline: bool, dev: bool) -> anyhow::Res
         }
     }
     // the signature verifies against the keys this build trusts
-    release::verify_sums(&trusted_pubkeys(), &sums, &sig).map_err(|e| anyhow::anyhow!("the signature does not verify against the compiled-in keys ({e}); set AZLIN_RELEASE_PUBKEY at build time"))?;
+    release::verify_release(&trusted_pubkeys(), tag, &sums, &sig).map_err(|e| anyhow::anyhow!("the signature does not verify against the compiled-in keys ({e}); set AZLIN_RELEASE_PUBKEY at build time"))?;
     if offline {
         say!("signed offline (D60): the emergency path; CI re-verifies the bytes once GitHub is back");
     }
@@ -170,6 +189,43 @@ pub struct PublishOpts {
     pub allow_unverified: bool,
 }
 
+/// The release rows of a publish (D27): `(target, url, sha256)` for every kernel (`<target>`, what a
+/// node upgrades to) and every disk image (`<target>.img`, what `node provision` writes), under
+/// `base` (where the bytes went).
+pub fn release_rows(entries: &[SumEntry], base: &str) -> Vec<(String, String, String)> {
+    entries
+        .iter()
+        .filter_map(|e| {
+            let kernel = e
+                .file
+                .strip_suffix(".bzImage")
+                .or_else(|| e.file.strip_suffix(".Image"));
+            let target = match (e.file.strip_suffix(".img.zst"), kernel) {
+                (Some(t), _) if t.starts_with("data-blank") => return None,
+                (Some(t), _) => format!("{t}.img"),
+                (None, Some(t)) => t.to_string(),
+                (None, None) => return None,
+            };
+            Some((target, format!("{base}/{}", e.file), e.sha256.clone()))
+        })
+        .collect()
+}
+
+/// Where the rows of a publish point: the releases bucket of the first block when the upload there
+/// worked, else R2's when that worked, else nowhere (no rows: nothing could fetch them).
+pub fn publish_base(
+    tag: &str,
+    block: Option<(&str, bool)>,
+    r2: Option<(&str, bool)>,
+) -> Option<String> {
+    let at = |endpoint: &str| format!("{}/azlin-releases/{tag}", endpoint.trim_end_matches('/'));
+    match (block, r2) {
+        (Some((b, true)), _) => Some(at(b)),
+        (_, Some((r, true))) => Some(at(r)),
+        _ => None,
+    }
+}
+
 /// `release publish v2`: the artifacts, `SHA256SUMS` and the signature to the `azlin-releases` bucket
 /// (our storage, through the release's block) and R2, then the Turso release record per target.
 pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> anyhow::Result<()> {
@@ -182,8 +238,15 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
     let sig = std::fs::read_to_string(out.join("SHA256SUMS.sig"))
         .map_err(|_| anyhow::anyhow!("not signed: `azctl release sign`"))?;
     if !o.allow_unverified {
-        release::verify_sums(&trusted_pubkeys(), sums_text.as_bytes(), &sig)
-            .map_err(|e| anyhow::anyhow!("signature: {e}"))?;
+        release::verify_release(&trusted_pubkeys(), &o.tag, sums_text.as_bytes(), &sig).map_err(
+            |e| {
+                anyhow::anyhow!(
+                    "signature for {}: {e} (`azctl release sign {}`)",
+                    o.tag,
+                    o.tag
+                )
+            },
+        )?;
     }
     let entries = release::parse_sums(&sums_text);
     let targets: Vec<(String, String)> = vec![
@@ -218,6 +281,8 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
         .zip(secrets::provider(cfg, env, "release", "r2_secret_key"));
     let http = super::testing::http_client();
     let mut uploaded = 0;
+    // a target that refused a file gets no more of them (the first server: no block serves yet)
+    let mut failed: std::collections::BTreeMap<String, String> = Default::default();
     for e in entries.iter().chain(
         [
             SumEntry {
@@ -242,6 +307,9 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
         let key = format!("{}/{}", o.tag, e.file);
         let body = std::fs::read(&p)?;
         for (name, _) in &targets {
+            if failed.contains_key(name) {
+                continue;
+            }
             if o.dry_run {
                 say!("[dry-run] put {name}:{bucket}/{key} ({} bytes)", body.len());
                 continue;
@@ -270,41 +338,51 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
                 _ => None,
             };
             let Some(client) = client else { continue };
-            let (st, _, text) = super::testing::send(
-                &http,
-                client.put_object(
-                    azinit::util::now(),
-                    &key,
-                    body.clone(),
-                    "application/octet-stream",
-                    vec![],
-                ),
-            )
-            .await?;
-            anyhow::ensure!(
-                st == 200,
-                "{name}: put {key}: {st} {}",
-                String::from_utf8_lossy(&text)
+            let put = client.put_object(
+                azinit::util::now(),
+                &key,
+                body.clone(),
+                "application/octet-stream",
+                vec![],
             );
-            uploaded += 1;
+            match super::testing::send(&http, put).await {
+                Ok((200, _, _)) => uploaded += 1,
+                Ok((st, _, text)) => {
+                    let why = format!("put {key}: {st} {}", String::from_utf8_lossy(&text));
+                    say!("{name}: {why}; nothing more goes there");
+                    failed.insert(name.clone(), why);
+                }
+                Err(e) => {
+                    say!("{name}: put {key}: {e:#}; nothing more goes there");
+                    failed.insert(name.clone(), format!("{e:#}"));
+                }
+            }
         }
     }
-    // the release record: one row per target, pointing at the releases bucket
-    let base = block
-        .as_ref()
-        .map(|b| format!("{}/{bucket}/{}", b.endpoint, o.tag))
-        .unwrap_or_else(|| format!("s3://{bucket}/{}", o.tag));
+    // the release record: one row per kernel and per disk image, where the bytes went (D27)
+    let block_ok = block.is_some() && master.is_some() && !failed.contains_key("releases");
+    let r2_ok = r2.is_some() && !failed.contains_key("r2");
+    let base = publish_base(
+        &o.tag,
+        block.as_ref().map(|b| (b.endpoint.as_str(), block_ok)),
+        r2.as_ref()
+            .map(|((endpoint, _), _)| (endpoint.as_str(), r2_ok)),
+    );
+    let Some(base) = base else {
+        let why: Vec<String> = failed.iter().map(|(t, w)| format!("{t}: {w}")).collect();
+        if o.dry_run {
+            say!("[dry-run] no release rows: no serving block and no R2 to point them at");
+            return Ok(());
+        }
+        anyhow::bail!(
+            "{}: no copy anywhere a node or a rescue system can fetch it (no serving block, no R2){}",
+            o.tag,
+            if why.is_empty() { String::new() } else { format!(": {}", why.join("; ")) }
+        );
+    };
     let mut stmts = Vec::new();
-    for e in entries
-        .iter()
-        .filter(|e| e.file.ends_with(".bzImage") || e.file.ends_with(".Image"))
-    {
-        let target = e
-            .file
-            .rsplit_once('.')
-            .map(|(t, _)| t.to_string())
-            .unwrap_or_default();
-        stmts.push(azlin_proto::hrana::Stmt::new("insert or replace into releases(version, target, url, sha256, sig, created_at) values(?,?,?,?,?,?)", azlin_proto::args![o.tag.clone(), target, format!("{base}/{}", e.file), e.sha256.clone(), sig.trim().to_string(), azinit::util::now()]));
+    for (target, url, sha256) in release_rows(&entries, &base) {
+        stmts.push(azlin_proto::hrana::Stmt::new("insert or replace into releases(version, target, url, sha256, sig, created_at) values(?,?,?,?,?,?)", azlin_proto::args![o.tag.clone(), target, url, sha256, sig.trim().to_string(), azinit::util::now()]));
     }
     if o.dry_run {
         say!("[dry-run] {} release rows", stmts.len());
@@ -323,7 +401,7 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
         .await?;
     }
     say!(
-        "published {}: {uploaded} uploads, {} release rows",
+        "published {}: {uploaded} uploads, {} release rows under {base}",
         o.tag,
         stmts.len()
     );
@@ -360,7 +438,7 @@ pub async fn publish_test_release(
     };
     std::fs::write(
         dir.path().join("SHA256SUMS.sig"),
-        release::sign_sums(&key, sums.as_bytes()),
+        release::sign_release(&key, version, sums.as_bytes()),
     )?;
     std::fs::write(
         dir.path().join("manifest.json"),
@@ -439,7 +517,7 @@ pub async fn test_release(ctl: &Ctl, tag: &str, run_suites: bool) -> anyhow::Res
             String::from_utf8_lossy(&body).to_string()
         }
     };
-    let kid = release::verify_sums(&trusted_pubkeys(), remote_sums.as_bytes(), &sig)
+    let kid = release::verify_release(&trusted_pubkeys(), tag, remote_sums.as_bytes(), &sig)
         .map_err(|e| anyhow::anyhow!("signature of {tag}: {e}"))?;
     say!("{tag}: signature ok (key {kid})");
     let local = out_dir()?.join("SHA256SUMS");
@@ -750,12 +828,15 @@ async fn known_release(ctl: &Ctl, version: &str) -> anyhow::Result<bool> {
 /// `rollback <version>`: every node (of one block) gets `desired_release = version` at once; a node that
 /// already runs it does nothing. The halt flag stays as it is: a rollback is the way out of a halt.
 pub async fn rollback(
-    ctl: &Ctl,
+    ops: &super::ops::Ops,
     version: &str,
     block: Option<&str>,
     dry_run: bool,
     yes: bool,
 ) -> anyhow::Result<Action> {
+    let ctl = &ops.ctl;
+    // nodes refuse a version below the highest they ran unless the admin port allowed it (F17)
+    let ordered = release::version_key(version).is_some();
     if !known_release(ctl, version).await? {
         return Err(out::err(
             out::NOT_FOUND,
@@ -788,6 +869,13 @@ pub async fn rollback(
     );
     a.destructive = true;
     for n in &targets {
+        if ordered {
+            a.steps.push(format!(
+                "{}/{}: POST /admin/allow-downgrade {version} (the admin token)",
+                block_of(n),
+                n.name
+            ));
+        }
         a.steps.push(format!(
             "{}/{}: desired_release -> {version}",
             block_of(n),
@@ -817,13 +905,23 @@ pub async fn rollback(
         )?,
         "cancelled"
     );
+    if ordered {
+        for n in &targets {
+            let body = json!({ "version": version });
+            match super::sites::admin_post(ops, n, "/admin/allow-downgrade", body).await {
+                Ok(_) => say!("{}: allows {version}", n.name),
+                Err(e) => a.warnings.push(format!(
+                    "{}: the downgrade was not allowed ({e:#}); it stays where it is",
+                    n.name
+                )),
+            }
+        }
+    }
     let mut set = Vec::new();
     for n in &targets {
-        ctl.client
-            .execute(
-                "update nodes set desired_release = ? where id = ?",
-                azlin_proto::args![version, n.id],
-            )
+        // signed (AZLINSEC17 fix 5): a node takes no desired release no generation signed
+        let wanted = Some(version.to_string());
+        ctl.node_change(n.id, |row| row.desired_release = wanted.clone())
             .await?;
         say!("{}: desired_release -> {version}", n.name);
         set.push(json!({"block": block_of(n), "node": n.name}));
@@ -843,6 +941,42 @@ pub async fn rollback(
     .await?;
     a.finish(json!({ "set": set }));
     Ok(a)
+}
+
+/// The operator's view of the environment `ctl` talks to (the admin endpoints, for the anchors).
+fn rollout_ops(ctl: &Ctl) -> anyhow::Result<super::ops::Ops> {
+    let cfg = CtlConfig::load().unwrap_or_default();
+    super::ops::Ops::new(cfg, ctl.env.clone())
+}
+
+/// Waits until `node` reports `version`, ready or not (a release build without an anchor trusts no
+/// generation until the rollout anchors it, AZLINSEC17 fix 6); `false` on a timeout or a halt.
+async fn wait_for_release(
+    ctl: &Ctl,
+    node_id: i64,
+    name: &str,
+    version: &str,
+    wait_secs: u64,
+) -> anyhow::Result<bool> {
+    let started = std::time::Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if halted(ctl).await? {
+            say!("{name}: rollout halted while waiting");
+            return Ok(false);
+        }
+        let st = ctl.statuses().await?;
+        let running = |s: &&NodeStatus| s.node_id == node_id;
+        let release = st.iter().find(running).and_then(|s| s.release.clone());
+        if release.as_deref() == Some(version) {
+            return Ok(true);
+        }
+        if started.elapsed() > Duration::from_secs(wait_secs) {
+            let shown = release.unwrap_or_else(|| "-".into());
+            say!("{name}: not on {version} after {wait_secs} s (reports {shown})");
+            return Ok(false);
+        }
+    }
 }
 
 /// Waits until `node` reports `version` and ready, then for `soak` healthy seconds (§7.6); `false` on
@@ -972,6 +1106,16 @@ pub async fn rollout(
         )?,
         "cancelled"
     );
+    // AZLINSEC17: every row the nodes act on is signed by the keychain's generation before a
+    // node runs a release that refuses unsigned rows (fix 5); every upgraded node is anchored (fix 6)
+    let master = ctl.token_master()?;
+    if let Some(note) = ctl.ensure_generations(&master).await? {
+        say!("{note}");
+    }
+    let signed = ctl.resign().await?;
+    let gen = master.gen;
+    say!("{} rows signed by generation {gen}", signed.total());
+    let ops = rollout_ops(ctl)?;
     let mut set: Vec<Value> = Vec::new();
     for b in &blocks {
         for n in nodes.iter().filter(|n| n.block_id == b.id) {
@@ -1029,11 +1173,9 @@ pub async fn rollout(
             return Ok(a);
         }
         let running = step.from.clone().unwrap_or_default();
-        ctl.client
-            .execute(
-                "update nodes set desired_release = ? where id = ?",
-                azlin_proto::args![version, step.node_id],
-            )
+        // signed (AZLINSEC17 fix 5): a node takes no desired release no generation signed
+        let wanted = Some(version.to_string());
+        ctl.node_change(step.node_id, |row| row.desired_release = wanted.clone())
             .await?;
         ctl.rollout_log(
             "ctl",
@@ -1051,7 +1193,27 @@ pub async fn rollout(
             a.finish(json!({ "set": set, "complete": false }));
             return Ok(a);
         };
-        if !wait_for_node(ctl, step.node_id, &step.node, version, wait_secs, soak_secs).await? {
+        // the node runs the release (ready or not: a release build without an anchor trusts
+        // nothing yet), then its anchor, then the soak
+        let reached = wait_for_release(ctl, step.node_id, &step.node, version, wait_secs).await?;
+        if reached {
+            let row = nodes.iter().find(|n| n.id == step.node_id);
+            let anchored = match row {
+                Some(n) => super::node_admin::anchor_after_upgrade(&ops, n).await,
+                None => Err("no nodes row".to_string()),
+            };
+            match anchored {
+                Ok(what) => say!("{}/{}: {what}", b.name, step.node),
+                Err(why) => {
+                    let line = format!("{}/{}: not anchored: {why}", b.name, step.node);
+                    say!("{line}");
+                    a.warnings.push(line);
+                }
+            }
+        }
+        let healthy = reached
+            && wait_for_node(ctl, step.node_id, &step.node, version, wait_secs, soak_secs).await?;
+        if !healthy {
             ctl.rollout_log(
                 "ctl",
                 "rollout-stopped",

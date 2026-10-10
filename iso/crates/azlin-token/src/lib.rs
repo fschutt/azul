@@ -14,11 +14,14 @@
 pub mod blind;
 pub mod drives;
 pub mod payments;
+pub mod pool;
 pub mod tiers;
+pub mod upkeep;
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use azlin_proto::args;
 use azlin_proto::hrana::{Client, HranaError, HttpPost};
 use azlin_proto::master::MasterKey;
 use serde::{Deserialize, Serialize};
@@ -95,6 +98,9 @@ impl Response {
 
 pub type ApiResult = Result<Response, Response>;
 
+/// How long the token server's own `node_events` (node id 0) are kept (AZLINSEC17 F18).
+pub const EVENTS_KEPT_SECS: i64 = 30 * 86_400;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     /// Derives the block secrets (§4.9); from the secrets repo via `ctl secrets push`, or the dev state.
@@ -117,13 +123,20 @@ pub struct Config {
     /// Where the fake provider writes its state when running natively (none in a Worker).
     #[serde(default)]
     pub state_dir: Option<String>,
-    /// The issuer year used for new keys.
+    /// The issuer year set by hand (`--issuer-year`, `ISSUER_YEAR`); 0: the clock's
+    /// ([`Config::issuer_year`], AZLINSEC17 F31).
     #[serde(default = "default_year")]
     pub year: i64,
+    /// The payment provider's webhook secret (`token-webhook-secret`): `x-provider-signature` is the
+    /// HMAC-SHA256 of the raw body under it; without one every webhook is refused. Never written to
+    /// `token.json`: it comes from `--webhook-secret` / the Worker's `WEBHOOK_SECRET` at each start.
+    #[serde(default, skip_serializing)]
+    pub webhook_secret: Option<String>,
 }
 
+/// No issuer year set: the clock's ([`Config::issuer_year`]).
 fn default_year() -> i64 {
-    2026
+    0
 }
 
 /// The master to mint with (§4.9 "Generations"): the newest generation of `rows` (`(gen, public
@@ -143,7 +156,69 @@ pub fn pick_master(held: &[MasterKey], rows: &[(u32, String)]) -> Option<MasterK
     held.iter().max_by_key(|m| m.gen).cloned()
 }
 
+/// Whether the dev switches may be on for a server its clients reach at `base_url`
+/// (AZLINSEC17 F28): only at a loopback address. A server on a public hostname (trial, live) never
+/// runs them, whatever `DEV` / `--dev` says.
+pub fn dev_allowed(base_url: &str) -> bool {
+    let url = base_url.trim();
+    let scheme = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"));
+    let Some(rest) = scheme else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    let loopback = |ip: std::net::IpAddr| ip.is_loopback();
+    host.eq_ignore_ascii_case("localhost") || host.parse().is_ok_and(loopback)
+}
+
 impl Config {
+    /// This config with the dev switches off unless [`dev_allowed`] (AZLINSEC17 F28).
+    pub fn dev_scoped(mut self) -> Config {
+        if self.dev && !dev_allowed(&self.base_url) {
+            let why = format!(
+                "dev switches off: {:?} is not a loopback address (AZLINSEC17 F28)",
+                self.base_url
+            );
+            log_err(&why);
+            self.dev = false;
+        }
+        self
+    }
+
+    /// The issuer year at `now` (AZLINSEC17 F31): `year` when set (`--issuer-year`,
+    /// `ISSUER_YEAR`), else the clock's. A Worker cannot make keys (`state_dir` none): without
+    /// keys for the clock's year it keeps issuing with the newest earlier year it holds, until the
+    /// next year's keys are pushed (`azctl token keys --year <y>`, `secrets push token-server`).
+    pub fn issuer_year(&self, now: i64) -> i64 {
+        if self.year > 0 {
+            return self.year;
+        }
+        let current = azlin_proto::time::parts(now).0;
+        if self.state_dir.is_some() {
+            return current;
+        }
+        let held = self
+            .issuer_keys
+            .keys()
+            .filter_map(|k| k.rsplit_once('/')?.1.parse::<i64>().ok());
+        let mut newest = None;
+        for y in held.filter(|y| *y <= current) {
+            if y == current {
+                return current;
+            }
+            newest = newest.max(Some(y));
+        }
+        newest.unwrap_or(current)
+    }
+
     /// Every master this server holds, newest first: [`Config::token_masters`], else (a `token.json`
     /// from before generations) `token_master` as generation 0.
     pub fn masters(&self) -> Vec<MasterKey> {
@@ -180,10 +255,13 @@ impl Config {
                 base_url: String::new(),
                 state_dir: None,
                 year: default_year(),
+                webhook_secret: None,
             }
         };
         cfg.token_master = newest.key;
         cfg.token_masters = masters.iter().map(MasterKey::entry).collect();
+        // the clock's year unless `--issuer-year` sets one again (an older token.json kept 2026)
+        cfg.year = default_year();
         cfg.dev = dev;
         cfg.long_lived = long_lived;
         cfg.state_dir = Some(dir.to_string_lossy().to_string());
@@ -211,16 +289,26 @@ pub struct State {
     /// Checkouts approved after a delay (bank transfer 5 s, non-test IBAN 2 s): `checkout_id -> approve at`.
     pub pending_approvals: BTreeMap<String, i64>,
     pub rate: BTreeMap<String, (i64, u32)>,
+    /// A drive-pool refill is running (one at a time per server, `pool::ensure_pools`).
+    pub pool_refilling: bool,
+    /// When [`upkeep`] last ran (block secrets ahead, node tokens).
+    pub last_upkeep: i64,
 }
 
 pub struct Service<H: HttpPost> {
     pub db: Client<H>,
     pub cfg: Mutex<Config>,
     pub state: Mutex<State>,
+    /// Where node Turso tokens are minted ([`upkeep`]); none: they are not renewed here.
+    pub platform: Option<upkeep::TursoPlatform>,
 }
+
+/// How often [`Service::tick`] runs the [`upkeep`] (the Worker's cron fires every 5 minutes).
+pub const UPKEEP_EVERY_SECS: i64 = 3600;
 
 impl<H: HttpPost> Service<H> {
     pub fn new(db: Client<H>, cfg: Config) -> Service<H> {
+        let cfg = cfg.dev_scoped();
         let mut st = State::default();
         for (tier, pem) in &cfg.issuer_keys {
             if let Ok(i) = blind::Issuer::from_pem(pem) {
@@ -231,6 +319,43 @@ impl<H: HttpPost> Service<H> {
             db,
             cfg: Mutex::new(cfg),
             state: Mutex::new(st),
+            platform: None,
+        }
+    }
+
+    /// Node tokens are renewed through Turso's Platform API ([`upkeep::renew_node_tokens`]).
+    pub fn with_turso_platform(mut self, platform: Option<upkeep::TursoPlatform>) -> Self {
+        self.platform = platform;
+        self
+    }
+
+    /// The [`upkeep`] at most once per [`UPKEEP_EVERY_SECS`]: the next block-secret epoch sealed
+    /// ahead with the minting generation, node tokens renewed before they end.
+    pub async fn upkeep(&self, now: i64) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if now - st.last_upkeep < UPKEEP_EVERY_SECS {
+                return;
+            }
+            st.last_upkeep = now;
+        }
+        match self.current_master().await {
+            Ok(master) => match upkeep::seal_epochs(&self.db, &master, now).await {
+                Ok(0) => {}
+                Ok(n) => log_err(&format!("upkeep: {n} block secret(s) sealed ahead")),
+                Err(e) => log_err(&format!("upkeep: block secrets: {e}")),
+            },
+            Err(e) => log_err(&format!(
+                "upkeep: no master: {}",
+                String::from_utf8_lossy(&e.body)
+            )),
+        }
+        if let Some(p) = &self.platform {
+            match upkeep::renew_node_tokens(&self.db, self.db.http(), p, now).await {
+                Ok(ids) if ids.is_empty() => {}
+                Ok(ids) => log_err(&format!("upkeep: node tokens renewed for {ids:?}")),
+                Err(e) => log_err(&format!("upkeep: node tokens: {e}")),
+            }
         }
     }
 
@@ -266,11 +391,19 @@ impl<H: HttpPost> Service<H> {
         self.db
             .apply_schema(SCHEMA_SQL)
             .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // the plaintext handoff from before CLAIM CONTRACT v1 goes (payments::migrate_handoff)
+        if payments::migrate_handoff(&self.db)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            log_err("signup_handoff: dropped the table from before CLAIM CONTRACT v1");
+        }
+        Ok(())
     }
 
-    /// Periodic work: delayed checkout approvals, recovery-key lockdowns past 48 h.
+    /// Periodic work: delayed checkout approvals, recovery-key lockdowns past 48 h, sealed signups
+    /// past their 30 days, the drive pool (D37), its own events past theirs.
     pub async fn tick(&self, now: i64) {
         let due: Vec<String> = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -296,6 +429,15 @@ impl<H: HttpPost> Service<H> {
         if let Err(e) = drives::finish_pending_lockdowns(self, now).await {
             log_err(&format!("lockdowns: {}", String::from_utf8_lossy(&e.body)));
         }
+        payments::purge_handoffs(self, now).await;
+        pool::ensure_pools(self, now).await;
+        // its own events (node id 0, e.g. a pending recovery lockdown) after 30 days: no node's
+        // compaction takes them (AZLINSEC17 F18)
+        let sql = "delete from node_events where node_id = 0 and at < ?";
+        if let Err(e) = self.db.execute(sql, args![now - EVENTS_KEPT_SECS]).await {
+            log_err(&format!("events: {e}"));
+        }
+        self.upkeep(now).await;
     }
 
     /// Signup rate limit per client IP (S1): 20 per 10 minutes.
@@ -332,10 +474,10 @@ impl<H: HttpPost> Service<H> {
             ("POST", ["v1", "checkout"]) => payments::create_checkout(self, &req, now).await,
             ("GET", ["v1", "checkout", id]) => payments::get_checkout(self, id, now).await,
             ("POST", ["v1", "checkout", id, "pay"]) => payments::pay(self, id, &req, now).await,
-            ("GET", ["v1", "pay", id]) => Ok(payments::pay_page(id)),
+            ("GET", ["v1", "pay", id]) => Ok(payments::pay_page(self.config().dev, id)),
             ("POST", ["v1", "webhook", "provider"]) => payments::webhook(self, &req, now).await,
             ("POST", ["v1", "tokens", "issue"]) => blind::issue(self, &req, now).await,
-            ("GET", ["v1", "tokens", "keys"]) => blind::keys(self).await,
+            ("GET", ["v1", "tokens", "keys"]) => blind::keys(self, now).await,
             ("POST", ["v1", "vouchers", "redeem"]) => {
                 payments::redeem_voucher(self, &req, now).await
             }
@@ -422,10 +564,181 @@ pub fn token_hash(token: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::pin::Pin;
+
     use super::*;
 
     fn m(gen: u32, fill: u8) -> MasterKey {
         MasterKey::new(gen, [fill; 32])
+    }
+
+    type Reply<'a> = Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>>;
+
+    /// A database that answers nothing: a handler that reaches it answers 503.
+    pub(crate) struct NoDb;
+
+    impl HttpPost for NoDb {
+        fn post_json<'a>(&'a self, _: &'a str, _: Option<&'a str>, _: Vec<u8>) -> Reply<'a> {
+            Box::pin(async { Err("no database in this test".to_string()) })
+        }
+    }
+
+    /// Runs a future that never waits (every database answer is immediate here).
+    pub(crate) fn ready<F: Future>(f: F) -> F::Output {
+        let mut f = std::pin::pin!(f);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match f.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(v) => v,
+            std::task::Poll::Pending => panic!("the future waited"),
+        }
+    }
+
+    /// One row of a [`Scripted`] answer: `(column, value)`.
+    pub(crate) type Row = Vec<(&'static str, Value)>;
+
+    /// A database that answers from a script: a statement whose SQL contains a needle gets that
+    /// needle's rows (the first that matches); every other statement succeeds, touching one row.
+    /// Every statement it was sent is noted in `seen`.
+    pub(crate) struct Scripted {
+        pub answers: Vec<(&'static str, Vec<Row>)>,
+        pub seen: std::sync::Arc<Mutex<Vec<String>>>,
+    }
+
+    fn typed(v: &Value) -> Value {
+        match v {
+            Value::Null => json!({"type": "null"}),
+            Value::Number(n) => json!({"type": "integer", "value": n.to_string()}),
+            Value::String(t) => json!({"type": "text", "value": t}),
+            other => json!({"type": "text", "value": other.to_string()}),
+        }
+    }
+
+    impl Scripted {
+        fn result(&self, sql: &str) -> Value {
+            self.seen.lock().unwrap().push(sql.to_string());
+            let found = self.answers.iter().find(|(needle, _)| sql.contains(needle));
+            let Some((_, rows)) = found else {
+                return json!({"cols": [], "rows": [], "affected_row_count": 1});
+            };
+            let cols: Vec<Value> = match rows.first() {
+                Some(r) => r.iter().map(|(c, _)| json!({ "name": c })).collect(),
+                None => vec![],
+            };
+            let rows: Vec<Value> = rows
+                .iter()
+                .map(|r| Value::Array(r.iter().map(|(_, v)| typed(v)).collect()))
+                .collect();
+            json!({"cols": cols, "rows": rows, "affected_row_count": 0})
+        }
+    }
+
+    impl HttpPost for Scripted {
+        fn post_json<'a>(&'a self, _: &'a str, _: Option<&'a str>, body: Vec<u8>) -> Reply<'a> {
+            let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let mut results = Vec::new();
+            for r in v["requests"].as_array().cloned().unwrap_or_default() {
+                let response = match r["type"].as_str() {
+                    Some("execute") => {
+                        let result = self.result(r["stmt"]["sql"].as_str().unwrap_or(""));
+                        json!({"type": "execute", "result": result})
+                    }
+                    Some("batch") => {
+                        let steps = r["batch"]["steps"].as_array().cloned().unwrap_or_default();
+                        let n = steps.len();
+                        let mut out: Vec<Value> = steps
+                            .iter()
+                            .map(|s| self.result(s["stmt"]["sql"].as_str().unwrap_or("")))
+                            .collect();
+                        out[n - 1] = Value::Null;
+                        let errors = vec![Value::Null; n];
+                        let result = json!({"step_results": out, "step_errors": errors});
+                        json!({"type": "batch", "result": result})
+                    }
+                    _ => json!({"type": "close"}),
+                };
+                results.push(json!({"type": "ok", "response": response}));
+            }
+            let body = serde_json::to_vec(&json!({ "results": results })).unwrap();
+            Box::pin(async move { Ok((200, body)) })
+        }
+    }
+
+    /// A server on a [`Scripted`] database, and what it was sent.
+    pub(crate) fn scripted(
+        answers: Vec<(&'static str, Vec<Row>)>,
+    ) -> (Service<Scripted>, std::sync::Arc<Mutex<Vec<String>>>) {
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let db = Scripted {
+            answers,
+            seen: seen.clone(),
+        };
+        let cfg = service(false).config();
+        let svc = Service::new(Client::new(db, "http://127.0.0.1:1", None), cfg);
+        (svc, seen)
+    }
+
+    /// A server without a database, its dev switches as `dev` says (at a loopback address).
+    pub(crate) fn service(dev: bool) -> Service<NoDb> {
+        let cfg = Config {
+            token_master: [7; 32],
+            token_masters: vec![],
+            dev,
+            long_lived: false,
+            issuer_keys: BTreeMap::new(),
+            base_url: "http://127.0.0.1:8081".into(),
+            state_dir: None,
+            year: 2026,
+            webhook_secret: None,
+        };
+        Service::new(Client::new(NoDb, "http://127.0.0.1:1", None), cfg)
+    }
+
+    pub(crate) fn post(path: &str, body: &str) -> Request {
+        Request {
+            method: "POST".into(),
+            path: path.into(),
+            query: None,
+            headers: vec![],
+            body: body.as_bytes().to_vec(),
+            client_ip: None,
+        }
+    }
+
+    #[test]
+    fn the_mock_payment_page_exists_only_on_a_dev_server_and_shows_the_id_as_text() {
+        let page = |dev: bool, id: &str| {
+            let get = Request {
+                method: "GET".into(),
+                ..post(&format!("/v1/pay/{id}"), "")
+            };
+            ready(service(dev).handle(get, 1_791_255_600))
+        };
+        let off = page(false, "ck_1");
+        assert_eq!(off.status, 404, "a real server has no mock page");
+        let shown = page(true, "<i>x");
+        let html = String::from_utf8_lossy(&shown.body);
+        assert_eq!(shown.status, 200);
+        assert!(!html.contains("<i>x"), "{html}");
+    }
+
+    #[test]
+    fn the_token_server_s_own_events_go_after_30_days() {
+        let (svc, seen) = scripted(vec![]);
+        ready(svc.tick(1_791_255_600));
+        let seen = seen.lock().unwrap().clone();
+        let purged = seen
+            .iter()
+            .any(|s| s.contains("delete from node_events where node_id = 0"));
+        assert!(purged, "{seen:#?}");
+    }
+
+    #[test]
+    fn the_read_only_switch_exists_only_on_a_dev_server() {
+        let svc = service(false);
+        let lift = post("/v1/drives/d_x/read_only", r#"{"on": false}"#);
+        let r = ready(svc.handle(lift, 1_791_255_600));
+        assert_eq!(r.status, 404, "{}", String::from_utf8_lossy(&r.body));
     }
 
     fn row(k: &MasterKey) -> (u32, String) {
@@ -461,6 +774,84 @@ mod tests {
     }
 
     #[test]
+    fn the_dev_switches_work_only_on_a_server_reached_at_a_loopback_address() {
+        let local = [
+            "http://127.0.0.1:8081",
+            "http://localhost:8081/",
+            "http://[::1]:8081",
+            "http://127.0.0.2",
+        ];
+        for url in local {
+            assert!(dev_allowed(url), "{url}");
+        }
+        let public = [
+            "https://token-trial.azlin.io",
+            "https://token.azlin.io",
+            "",
+            "http://0.0.0.0:8081",
+            "http://10.0.2.2:8081",
+            "https://127.0.0.1.evil.example",
+            "http://localhost.evil.example/",
+            "http://user@127.0.0.1@evil.example",
+        ];
+        for url in public {
+            assert!(!dev_allowed(url), "{url}");
+        }
+        let trial = Config {
+            token_master: [7; 32],
+            token_masters: vec![],
+            dev: true,
+            long_lived: false,
+            issuer_keys: BTreeMap::new(),
+            base_url: "https://token-trial.azlin.io".into(),
+            state_dir: None,
+            year: 2026,
+            webhook_secret: None,
+        };
+        let scoped = trial.clone().dev_scoped();
+        assert!(!scoped.dev, "DEV=1 on a public hostname");
+        let local = Config {
+            base_url: "http://127.0.0.1:8081".into(),
+            ..trial
+        };
+        assert!(local.dev_scoped().dev);
+    }
+
+    #[test]
+    fn the_issuer_year_follows_the_clock_and_a_worker_falls_back_to_the_newest_keys_it_holds() {
+        let jan_2027 = azlin_proto::time::days_from_civil(2027, 1, 1) * 86_400;
+        let mut worker = Config {
+            token_master: [7; 32],
+            token_masters: vec![],
+            dev: false,
+            long_lived: false,
+            issuer_keys: BTreeMap::from([("100GB/2026".to_string(), "pem".to_string())]),
+            base_url: "https://token.azlin.io".into(),
+            state_dir: None,
+            year: 0,
+            webhook_secret: None,
+        };
+        let (before, after) = (jan_2027 - 10, jan_2027 + 10);
+        assert_eq!(worker.issuer_year(before), 2026);
+        assert_eq!(worker.issuer_year(after), 2026, "no 2027 keys pushed yet");
+        worker.issuer_keys.insert("100GB/2027".into(), "pem".into());
+        assert_eq!(worker.issuer_year(after), 2027, "2027's keys pushed");
+        assert_eq!(worker.issuer_year(before), 2026, "not before 2027 starts");
+        // the native server makes the keys of the clock's year itself
+        let native = Config {
+            state_dir: Some("/tmp/token".into()),
+            issuer_keys: BTreeMap::new(),
+            ..worker.clone()
+        };
+        assert_eq!(native.issuer_year(after), 2027);
+        let pinned = Config {
+            year: 2030,
+            ..native
+        };
+        assert_eq!(pinned.issuer_year(after), 2030, "--issuer-year pins it");
+    }
+
+    #[test]
     fn the_config_holds_every_generation_and_reads_a_token_json_from_before() {
         let mut cfg = Config {
             token_master: [7; 32],
@@ -471,7 +862,13 @@ mod tests {
             base_url: String::new(),
             state_dir: None,
             year: 2026,
+            webhook_secret: Some("whsec_x".into()),
         };
+        let saved = serde_json::to_string(&cfg).expect("json");
+        assert!(
+            !saved.contains("whsec_x"),
+            "token.json never keeps the webhook secret"
+        );
         assert_eq!(cfg.masters(), vec![m(0, 7)], "a token.json from before");
         cfg.token_masters = vec![m(0, 7).entry(), m(1, 8).entry()];
         let gens: Vec<u32> = cfg.masters().iter().map(|k| k.gen).collect();

@@ -11,7 +11,8 @@ trap 'rm -rf "$ROOT"' EXIT
 # an ISO is never upgraded in place, so it carries slot A only (the disk image has both slots)
 mkdir -p "$ROOT/azlin/slot-a" "$ROOT/EFI/BOOT" "$ROOT/boot/limine"
 cp "$KERNEL" "$ROOT/azlin/slot-a/kernel"
-SX_CMD=""; [ "$TARGET" = sx65 ] && SX_CMD=" mitigations=off"
+# sx65: D12, and the console on Hetzner's VGA KVM last (the last console= is /dev/console)
+SX_CMD=""; [ "$TARGET" = sx65 ] && SX_CMD=" mitigations=off console=tty0"
 sed "s|init=/init|init=/init$SX_CMD azlin.target=$TARGET|" "$(dirname "$0")/limine.conf" | sed '/^\/Azlin slot B/,$d' > "$ROOT/boot/limine/limine.conf"
 cp "$LIMINE/share/limine/limine-bios.sys" "$LIMINE/share/limine/limine-bios-cd.bin" "$LIMINE/share/limine/limine-uefi-cd.bin" "$ROOT/boot/limine/"
 cp "$LIMINE/share/limine/BOOTX64.EFI" "$ROOT/EFI/BOOT/"

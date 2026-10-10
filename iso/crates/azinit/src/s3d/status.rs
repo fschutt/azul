@@ -90,7 +90,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         db.garbage_for_slot(node.my_slot()).unwrap_or(0) as u64 + node.store.garbage_bytes();
     let tombstones = db.tombstone_count().unwrap_or(0);
     drop(db);
-    json!({
+    let mut v = json!({
         "node_id": node.node_id,
         "name": node.name,
         "release": node.release,
@@ -128,7 +128,11 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "faults": node.store.faults.snapshot(),
         "clock_offset": node.cfg.dev.clock_offset_secs,
         "master_trust": node.control.trust_json(),
-    })
+    });
+    v["tls"] = node.tls_status();
+    let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    v["release_floor"] = json!({ "highest": floor.highest, "allow": floor.allow });
+    v
 }
 
 fn role_of(m: &super::raft::Metrics) -> &'static str {
@@ -161,6 +165,25 @@ fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
     reply(status, body, "application/json")
 }
 
+/// `POST /admin/allow-downgrade {"version": "v1"}` (`azctl rollback`, F17): the node may go to this
+/// one version below its floor; kept on its first data disk until it runs it.
+fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
+    let v: serde_json::Value =
+        serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
+    let version = v["version"].as_str().unwrap_or("").trim().to_string();
+    if azlin_proto::release::version_key(&version).is_none() {
+        let why = "version: an ordered release version (v1, v1.2, v1.2.3)";
+        return Err(AdminError::BadRequest(why.into()));
+    }
+    let mut floor = node.floor.lock().unwrap_or_else(|p| p.into_inner());
+    floor.allow(&version);
+    floor
+        .save(&node.floor_path)
+        .map_err(|e| AdminError::CannotPersist(e.to_string()))?;
+    log::warn!(target: "azlin::upgrade", "the operator allows a downgrade to {version}");
+    Ok(version)
+}
+
 /// `POST /admin/master-keys {"keys": ["g<N>:<public key>"]}`: the anchors are persisted in
 /// node.toml first, then they replace what the node trusts (§4.9).
 async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
@@ -183,6 +206,7 @@ async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
         id: admin::request_id(),
         admin_token_sha256: None,
         master_keys: Some(pins.iter().map(Pin::anchor).collect()),
+        control_token: None,
     };
     admin::persist(&node.admin.persist, &req).await?;
     let gens: Vec<u32> = pins.iter().map(|p| p.gen).collect();
@@ -258,6 +282,13 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             }
             Err(e) => admin_error(&e),
         },
+        ("POST", "/admin/allow-downgrade") => match allow_downgrade(&node, &body) {
+            Ok(v) => {
+                let body = json!({ "allowed": v }).to_string();
+                reply(StatusCode::OK, body, "application/json")
+            }
+            Err(e) => admin_error(&e),
+        },
         ("POST", "/admin/drain") => {
             node.draining.store(true, Ordering::Relaxed);
             reply(StatusCode::OK, "draining\n".into(), "text/plain")
@@ -310,7 +341,7 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
         }
         ("POST", "/admin/compact") => {
-            let raw_secs = if cfg!(feature = "dev") || std::env::var("AZLIN_TEST_HOOKS").is_ok() {
+            let raw_secs = if super::s3::auth::test_hooks() {
                 serde_json::from_slice::<serde_json::Value>(&body)
                     .ok()
                     .and_then(|v| v.get("raw_secs").and_then(|r| r.as_i64()))
@@ -391,9 +422,7 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 "text/plain",
             ),
         },
-        ("POST", "/admin/fault")
-            if cfg!(feature = "dev") || std::env::var("AZLIN_TEST_HOOKS").is_ok() =>
-        {
+        ("POST", "/admin/fault") if super::s3::auth::test_hooks() => {
             let v: serde_json::Value = match serde_json::from_slice(&body) {
                 Ok(v) => v,
                 Err(e) => return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain"),
