@@ -1,5 +1,5 @@
-//! The volume store (§4.5, §11.2): append-only volumes on every data disk, one writer thread per disk,
-//! reads by locator on a bounded blocking pool, BLAKE3 checked on every read.
+//! The volume store: append-only volumes on every data disk, one writer thread per disk, reads by
+//! locator on a bounded blocking pool, and a BLAKE3 check on every read.
 #![cfg_attr(
     not(test),
     deny(
@@ -30,22 +30,33 @@ use tokio::sync::Semaphore;
 pub use faults::{DiskFault, Faults};
 use writer::DiskWriter;
 
-/// Volumes rotate at 4 GiB (§4.5); tests use smaller.
+/// Volumes rotate at 4 GiB; tests use smaller ones.
 pub const DEFAULT_MAX_VOLUME: u64 = 4 * 1024 * 1024 * 1024;
+/// Reads one disk serves at once on the blocking pool.
 const READ_THREADS_PER_DISK: usize = 16;
-/// Present in a disk's directory while its pieces move elsewhere (§7.14); survives restarts.
+/// Present in a disk's directory while its pieces move elsewhere. It survives restarts, so the
+/// evacuation resumes.
 pub const EVACUATING_MARKER: &str = "EVACUATING";
 
+/// One data disk of the store.
 pub struct Disk {
+    /// The directory's name, like `azlin-data0`. Locators name the disk by it.
     pub label: String,
+    /// The disk's mount point (a plain directory in process mode).
     pub dir: PathBuf,
+    /// The disk's writer thread.
     writer: DiskWriter,
+    /// At most [`READ_THREADS_PER_DISK`] reads at once, so one slow disk cannot take the whole
+    /// blocking pool.
     reads: Arc<Semaphore>,
-    /// Garbage bytes in volumes of this disk from writes that never committed (D30), plus what the
-    /// state machine reports for this slot. Persisted in `garbage.json`.
+    /// Garbage bytes per volume that meta.db does not count: pieces of writes that were never
+    /// committed or never recorded. Persisted in `garbage.json`. meta.db counts the garbage of
+    /// committed changes itself.
     garbage: Mutex<HashMap<u32, u64>>,
+    /// Set when a write failed (or the disk is full). No new pieces land here, and on a failed
+    /// disk the slot audit counts the pieces as absent.
     pub failed: AtomicBool,
-    /// No new pieces land here; `disks::evacuate` moves the existing ones away (§7.14).
+    /// No new pieces land here; `disks::evacuate` moves the existing ones away.
     pub evacuating: AtomicBool,
 }
 
@@ -82,24 +93,34 @@ impl Disk {
     }
 }
 
+/// The node's disks and the pieces on them.
 pub struct Store {
+    /// The open disks in label order. `add_disk` and `remove_disk` change the list at runtime.
     disks: RwLock<Vec<Arc<Disk>>>,
+    /// The chaos test hooks, shared with every disk's writer.
     pub faults: Arc<Faults>,
+    /// The volume size limit, for disks added later.
     max_volume_bytes: u64,
+    /// The round-robin position of [`Store::pick_disk`].
     next_disk: AtomicUsize,
+    /// Bytes written since start. Nothing reads it.
     pub bytes_written: AtomicU64,
+    /// Bytes read since start. Nothing reads it.
     pub bytes_read: AtomicU64,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    /// No disk is writable.
     #[error("no usable disk")]
     NoDisk,
+    /// A locator names a disk this node does not have.
     #[error("unknown disk {0}")]
     UnknownDisk(String),
+    /// A read or a write failed.
     #[error("io: {0}")]
     Io(#[from] io::Error),
-    /// The bytes on disk do not match the locator: treat as missing (§4.3).
+    /// The bytes on disk do not match the locator: treat the piece as missing.
     #[error("checksum mismatch on {disk} v{volume}@{offset}")]
     Corrupt {
         disk: String,
@@ -134,7 +155,7 @@ impl Store {
         self.disks.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    /// Opens a directory that appeared after start (a hot-added disk, §7.14).
+    /// Opens a directory that appeared after start (a hot-added disk).
     pub fn add_disk(&self, dir: &Path) -> io::Result<String> {
         let disk = Disk::open(dir, self.max_volume_bytes, self.faults.clone())?;
         let label = disk.label.clone();
@@ -207,7 +228,7 @@ impl Store {
         if on {
             std::fs::write(&marker, b"")?;
         } else if let Err(e) = std::fs::remove_file(&marker) {
-            // a marker left behind makes the disk evacuate again after a restart
+            // A marker left behind makes the disk evacuate again after a restart.
             if e.kind() != io::ErrorKind::NotFound {
                 log::warn!(target: "azlin::disk", "{label}: {EVACUATING_MARKER} stays: {e}");
             }
@@ -259,8 +280,8 @@ impl Store {
         Ok(loc)
     }
 
-    /// Appends one piece, fsynced, and returns where it landed. A disk whose write fails is marked failed
-    /// and the next disk is tried (§5: "disk lost").
+    /// Appends one piece, synced, and returns where it landed. A disk whose write fails is marked
+    /// failed and the next disk is tried, so one lost disk does not fail the write.
     pub async fn put_piece(
         &self,
         chunk_id: [u8; 16],
@@ -352,7 +373,7 @@ impl Store {
         }
     }
 
-    /// Whether the piece a locator names is on this node (the slot audit, RC1): its needle header is
+    /// Whether the piece a locator names is on this node (for the slot audit): its needle header is
     /// at the locator's place. `false` for a disk this node does not have, a volume that does not
     /// exist, or another needle there (a replacement's fresh disks). A read error is an error, except
     /// on a disk marked failed: its pieces count as absent, they need the peers.
@@ -492,9 +513,9 @@ pub fn dir_size(path: &Path) -> u64 {
 mod tests {
     use super::*;
 
-    /// A data disk's total is its filesystem's size. It used to be eight times the bytes in the
-    /// directory, so a node's fill was 12.5 % whatever it held: capacity planning and the full-disk
-    /// refusal never saw a disk fill up.
+    /// A data disk's total is its filesystem's size, not a multiple of the bytes in the directory.
+    /// Otherwise a node's fill would look the same whatever it held, and capacity planning and the
+    /// full-disk refusal would never see a disk fill up.
     #[cfg(unix)]
     #[test]
     fn a_disk_reports_its_filesystem_not_a_multiple_of_its_files() {
