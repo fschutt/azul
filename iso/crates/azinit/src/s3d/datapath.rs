@@ -59,7 +59,7 @@ pub async fn write_chunk(
     let layout = node.layout();
     let n = layout.n();
     let pieces = ec::encode(layout, &data).map_err(|e| NodeError::Internal(e.to_string()))?;
-    let piece_len = pieces[0].len() as u32;
+    let piece_len = pieces.first().map_or(0, |p| p.len() as u32);
     let rot = (chunk_index % n) as u8;
     let mut futs = FuturesUnordered::new();
     for (piece_idx, piece) in pieces.into_iter().enumerate() {
@@ -107,7 +107,11 @@ pub async fn write_chunk(
 
 /// Fetches one piece by slot: local store or a peer.
 async fn fetch_piece(node: &Node, chunk: &ChunkRef, slot: usize) -> Result<Bytes, NodeError> {
-    let loc = chunk.pieces[slot].as_ref().ok_or(NodeError::PieceMissing)?;
+    let loc = chunk
+        .pieces
+        .get(slot)
+        .and_then(|p| p.as_ref())
+        .ok_or(NodeError::PieceMissing)?;
     if slot as u32 == node.my_slot() {
         return node.store.get_piece(loc).await.map_err(|e| match e {
             StoreError::Corrupt { .. } => NodeError::PieceCorrupt,
@@ -136,9 +140,21 @@ async fn fetch_slot(
     (slot, fetch_piece(node, chunk, slot).await)
 }
 
+/// A chunk's pieces are addressed by the block's layout: one whose piece list has another length (an
+/// older layout, a damaged row) cannot be read or rebuilt by slot. An integrity error, logged, never
+/// an index out of bounds.
+fn fits_layout(chunk: &ChunkRef, layout: Layout) -> Result<(), NodeError> {
+    if chunk.pieces.len() == layout.n() && !chunk.pieces.is_empty() {
+        return Ok(());
+    }
+    log::error!(target: "azlin::integrity", "chunk {} has {} pieces, the block's {}+{} layout {}", azlin_proto::hex(&chunk.id), chunk.pieces.len(), layout.k, layout.m, layout.n());
+    Err(NodeError::Integrity)
+}
+
 /// The slots to read a chunk from: my own slot, then the other slots holding data pieces, then
 /// parity.
 pub fn read_order(chunk: &ChunkRef, layout: Layout, my: usize) -> Result<Vec<usize>, NodeError> {
+    fits_layout(chunk, layout)?;
     let n = layout.n();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by_key(|&slot| {
@@ -215,10 +231,11 @@ pub async fn rebuild_piece(node: &Node, chunk: &ChunkRef, slot: u32) -> Result<B
         ));
     }
     let layout = node.layout();
+    fits_layout(chunk, layout)?;
     let want = chunk.piece_for_slot(slot as usize);
     let mut have: Vec<(usize, Vec<u8>)> = Vec::new();
     for s in 0..layout.n() {
-        if s == slot as usize || chunk.pieces[s].is_none() {
+        if s == slot as usize || chunk.pieces.get(s).map_or(true, |p| p.is_none()) {
             continue;
         }
         match fetch_piece(node, chunk, s).await {
@@ -283,11 +300,17 @@ pub fn read_stream(
                     break;
                 };
                 let node = node.clone();
-                let chunk = chunks[i].clone();
+                // the plan indexes `chunks` (chunks_for_range); `get` keeps it panic-free anyway
+                let chunk = chunks.get(i).cloned();
                 pending.push_back(tokio::spawn(async move {
-                    read_chunk(&node, &chunk)
-                        .await
-                        .map(|b| b.slice(from..from + len))
+                    let Some(chunk) = chunk else {
+                        return Err(NodeError::Integrity);
+                    };
+                    let b = read_chunk(&node, &chunk).await?;
+                    match from.checked_add(len) {
+                        Some(to) if to <= b.len() => Ok(b.slice(from..to)),
+                        _ => Err(NodeError::Integrity),
+                    }
                 }));
             }
             let Some(h) = pending.pop_front() else { break };

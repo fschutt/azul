@@ -128,12 +128,20 @@ pub fn rebuild_piece(
     have: &[(usize, Vec<u8>)],
     want: usize,
 ) -> Result<Vec<u8>, EcError> {
+    if want >= layout.n() {
+        return Err(EcError::Rs(format!(
+            "piece {want} is not in a {}+{} layout",
+            layout.k, layout.m
+        )));
+    }
     if let Some((_, p)) = have.iter().find(|(i, _)| *i == want) {
         return Ok(p.clone());
     }
     let original = decode(layout, len, have)?;
-    let mut all = encode(layout, &original)?;
-    Ok(all.swap_remove(want))
+    let all = encode(layout, &original)?;
+    all.into_iter()
+        .nth(want)
+        .ok_or_else(|| EcError::Rs(format!("piece {want} was not encoded")))
 }
 
 #[cfg(test)]

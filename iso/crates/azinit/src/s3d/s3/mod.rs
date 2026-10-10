@@ -327,14 +327,22 @@ fn check_read_conditions(
 /// `None` when the range cannot be satisfied (416).
 pub(crate) fn read_range(range: Option<&Range>, size: u64) -> Option<(u64, u64, bool)> {
     match range {
-        Some(r) => r.check(size).ok().map(|rg| (rg.start, rg.end, true)),
+        // an empty answer is no partial content: a range of a 0-byte object is unsatisfiable
+        Some(r) => r
+            .check(size)
+            .ok()
+            .filter(|rg| rg.start < rg.end)
+            .map(|rg| (rg.start, rg.end, true)),
         None => Some((0, size, false)),
     }
 }
 
 /// `Content-Range` of a partial answer `[start, end)` of an object of `size`.
 pub(crate) fn content_range(start: u64, end: u64, size: u64) -> String {
-    format!("bytes {start}-{}/{size}", end - 1)
+    match end.checked_sub(1) {
+        Some(last) if start < end => format!("bytes {start}-{last}/{size}"),
+        _ => format!("bytes */{size}"),
+    }
 }
 
 fn user_meta(m: &Option<Metadata>) -> Vec<(String, String)> {
@@ -579,7 +587,7 @@ impl S3 for AzlinS3 {
                 return Err(e);
             };
             let status = partial.then_some(http::StatusCode::PARTIAL_CONTENT);
-            let len = end - start;
+            let len = end.saturating_sub(start);
             let body = if len == 0 {
                 StreamingBlob::from_bytes(Bytes::new())
             } else {
