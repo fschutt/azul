@@ -499,6 +499,26 @@ enum Cmd {
 }
 
 static CMDS: OnceLock<mpsc::Sender<Cmd>> = OnceLock::new();
+/// This boot's key, once [`start`] ran.
+static BOOT: OnceLock<String> = OnceLock::new();
+
+/// Waits at most `limit` until logship says it has this boot's lines up to `upto` (`true`), polling
+/// every 2 s.
+pub fn wait_shipped(upto: u64, limit: Duration) -> bool {
+    let Some(boot) = BOOT.get() else {
+        return false;
+    };
+    let deadline = Instant::now() + limit;
+    loop {
+        if shipped_of(boot).is_some_and(|s| s >= upto) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
 /// The directory the writer writes to now (the panic hook writes there, `mod.rs`).
 static CURRENT_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -546,6 +566,7 @@ pub fn start(boot: String) {
     if CMDS.set(tx).is_err() {
         return;
     }
+    let _ = BOOT.set(boot.clone()); // set once, with CMDS
     let spawned = std::thread::Builder::new()
         .name("log-ring".into())
         .spawn(move || Writer::new(boot).run(rx));

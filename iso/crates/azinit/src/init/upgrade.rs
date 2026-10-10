@@ -7,7 +7,6 @@
 
 #![allow(unsafe_code)]
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -22,8 +21,6 @@ const KEXEC_FILE_NO_INITRAMFS: libc::c_ulong = 0x4;
 const KERNEL_CAP: u64 = 64 << 20;
 /// `ready` and `version` hold a version string.
 const SMALL_CAP: u64 = 256;
-/// The health answer init reads from s3d's admin port.
-const HEALTH_CAP: u64 = 4096;
 
 fn current_slot() -> String {
     cmdline_value("azlin.slot").unwrap_or_else(|| "a".into())
@@ -185,35 +182,18 @@ pub fn record_failure(why: &str) {
     }
 }
 
-fn health_ok(admin_port: u16) -> bool {
-    let addr = format!("127.0.0.1:{admin_port}");
-    let Ok(mut s) = std::net::TcpStream::connect_timeout(
-        &match addr.parse() {
-            Ok(a) => a,
-            Err(_) => return false,
-        },
-        Duration::from_secs(3),
-    ) else {
-        return false;
-    };
-    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-    if s.write_all(b"GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n")
-        .is_err()
-    {
-        return false;
-    }
-    let mut buf = Vec::new();
-    // a short or cut answer is judged by what arrived (a timeout after the status line is fine)
-    let _ = (&mut s).take(HEALTH_CAP).read_to_end(&mut buf);
-    buf.starts_with(b"HTTP/1.1 200") || buf.starts_with(b"HTTP/1.0 200")
-}
-
-/// After boot: promote the slot we booted from once it has served healthily for the soak time, or
-/// report a rollback when the old slot came up with a promotion still pending.
-pub fn after_boot(admin_port: u16) {
+/// After boot: promote the slot we booted from once it has served healthily for the soak time and
+/// logship has this boot's lines up to then (I6), or report a rollback when the old slot came up
+/// with a promotion still pending. Both go into the boot status (`upgrade`).
+pub fn after_boot() {
     let Some(esp) = esp() else { return };
-    let Ok(pending) = std::fs::read_to_string(esp.join("pending")) else {
-        return;
+    let pending = match std::fs::read_to_string(esp.join("pending")) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            initwarn!("upgrade: {}/pending: {e}", esp.display());
+            return;
+        }
     };
     let mut lines = pending.lines();
     let (slot, version) = (
@@ -225,39 +205,51 @@ pub fn after_boot(admin_port: u16) {
         initwarn!(
             "upgrade: booted slot {cur} while slot {slot} ({version}) was pending: the new release did not come up; staying on {cur}"
         );
-        if remount(true).is_ok() {
-            let _ = std::fs::remove_file(esp.join("pending"));
+        super::status::set_upgrade(Some(format!("rollback:{version}")));
+        let removed = remount(true).and_then(|()| {
+            let r = std::fs::remove_file(esp.join("pending"));
             sys::sync();
-            let _ = remount(false);
+            r
+        });
+        if let Err(e) = removed {
+            initwarn!("upgrade: clearing the pending promotion: {e}");
+        }
+        if let Err(e) = remount(false) {
+            initwarn!("upgrade: the ESP stays read-write: {e}");
         }
         return;
     }
     let soak = cmdline_value("azlin.soak")
         .and_then(|s| s.parse().ok())
         .unwrap_or(600u64);
+    super::status::set_upgrade(Some(format!("pending:{version}")));
     initlog!("upgrade: slot {cur} ({version}) is pending promotion after {soak} s of health");
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("promote".into())
-        .spawn(move || {
-            let mut healthy_since: Option<std::time::Instant> = None;
-            loop {
-                std::thread::sleep(Duration::from_secs(10));
-                if !health_ok(admin_port) {
-                    healthy_since = None;
-                    continue;
-                }
-                let since = *healthy_since.get_or_insert_with(std::time::Instant::now);
-                if since.elapsed() < Duration::from_secs(soak) {
-                    continue;
-                }
-                match promote(&esp, &cur) {
-                    Ok(()) => initlog!("upgrade: slot {cur} ({version}) promoted to the default"),
-                    Err(e) => initwarn!("upgrade: promoting slot {cur}: {e}"),
-                }
-                return;
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(10));
+            if super::health::healthy_for().is_none_or(|h| h < Duration::from_secs(soak)) {
+                continue;
             }
-        })
-        .ok();
+            // the new release's first-boot lines reach Turso before the slot counts as good
+            let upto = super::ring::counters().0;
+            if !super::ring::wait_shipped(upto, Duration::from_secs(30 * 60)) {
+                initwarn!(
+                    "upgrade: logship did not confirm this boot's lines within 30 minutes; promoting slot {cur} anyway"
+                );
+            }
+            match promote(&esp, &cur) {
+                Ok(()) => {
+                    initlog!("upgrade: slot {cur} ({version}) promoted to the default");
+                    super::status::set_upgrade(Some(format!("promoted:{version}")));
+                    return;
+                }
+                Err(e) => initwarn!("upgrade: promoting slot {cur}: {e}"),
+            }
+        });
+    if let Err(e) = spawned {
+        initwarn!("upgrade: no promotion thread ({e}): slot {cur} stays pending");
+    }
 }
 
 fn promote(esp: &Path, slot: &str) -> Result<(), String> {

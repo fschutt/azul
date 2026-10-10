@@ -168,6 +168,8 @@ pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
                 initwarn!("refused s3d's request {name:?}: not a data disk init mounted");
                 continue;
             }
+            // the log ring leaves the disk first (an open segment would keep it busy)
+            super::ring::detach(&target);
             match sys::umount(&target) {
                 Ok(()) => {
                     initlog!("unmounted {target} (evacuated; the disk can be pulled)");

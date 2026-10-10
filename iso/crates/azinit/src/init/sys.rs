@@ -57,9 +57,9 @@ pub enum Power {
     Kexec,
 }
 
-/// Never returns on success.
+/// Never returns on success. The caller syncs first, bounded (`run_bounded`): a `sync` here could
+/// wait for a dead disk forever.
 pub fn reboot(what: Power) -> io::Result<()> {
-    sync();
     let cmd = match what {
         Power::Off => libc::LINUX_REBOOT_CMD_POWER_OFF,
         Power::Reboot => libc::LINUX_REBOOT_CMD_RESTART,
@@ -146,10 +146,40 @@ pub fn reap() -> Vec<(i32, i32)> {
     out
 }
 
-pub fn kill(pid: i32, sig: libc::c_int) {
-    unsafe {
-        libc::kill(pid, sig);
+pub fn kill(pid: i32, sig: libc::c_int) -> io::Result<()> {
+    if unsafe { libc::kill(pid, sig) } != 0 {
+        return Err(errno());
     }
+    Ok(())
+}
+
+/// Runs `f` on a thread of its own and waits at most `limit` for it: a call into a dying disk (a
+/// superblock read, a mount, `sync`) can sleep in the kernel forever, and PID 1 goes on without it
+/// (`None`, logged by the caller). At most 8 such calls run at once; more are refused at once.
+pub fn run_bounded<T: Send + 'static>(
+    name: &str,
+    limit: std::time::Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    if RUNNING.fetch_add(1, Ordering::SeqCst) >= 8 {
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            let r = f();
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+            let _ = tx.send(r); // the caller may have given up waiting
+        });
+    if spawned.is_err() {
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        return None;
+    }
+    rx.recv_timeout(limit).ok()
 }
 
 /// `WDIOC_SETTIMEOUT` (`_IOWR('W', 6, int)`, the same number on x86-64 and arm64): asks the watchdog
@@ -169,6 +199,34 @@ pub fn watchdog_set_timeout(f: &std::fs::File, secs: i32) -> io::Result<i32> {
         return Err(errno());
     }
     Ok(v)
+}
+
+/// Turns XON/XOFF flow control off on a terminal (`IXON`), so a Ctrl-S on the console cannot stop
+/// init's writes. Anything that is not a terminal answers ENOTTY.
+pub fn console_no_flow_control(f: &std::fs::File) -> io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let fd = f.as_raw_fd();
+    let mut t: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(fd, &mut t) } != 0 {
+        return Err(errno());
+    }
+    t.c_iflag &= !libc::IXON;
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &t) } != 0 {
+        return Err(errno());
+    }
+    Ok(())
+}
+
+/// Waits at most `ms` milliseconds for `f` to take a write.
+pub fn wait_writable(f: &std::fs::File, ms: i32) -> bool {
+    use std::os::unix::io::AsRawFd;
+    let mut p = libc::pollfd {
+        fd: f.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    let r = unsafe { libc::poll(&mut p, 1, ms) };
+    r > 0 && (p.revents & libc::POLLOUT) != 0
 }
 
 /// A raw AF_INET socket for interface ioctls.
