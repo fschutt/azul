@@ -1,10 +1,13 @@
-//! Shutdown requests: the power button over evdev (Hetzner Cloud's "shutdown" is an ACPI press, QEMU's
-//! `system_powerdown` too; gpio-keys on arm64 virt), and the signals PID 1 receives (SIGTERM and
-//! SIGPWR power off, SIGINT from ctrl-alt-del and SIGUSR1 reboot, SIGUSR2 kexecs, SIGCHLD reaps).
-//! SIGHUP asks for nothing (DNSNODE17, gap 9: it used to power the node off).
-//! PID 1 ignores a signal it has no handler for, so each one is installed here, and a failure to
-//! install one is logged (REVIEW-INIT-2026-10.md I14). The kernel's own orderly power-off (thermal,
-//! hardware protection) runs `kernel.poweroff_cmd`, which init points at `/init poweroff`
+//! How a shutdown or a reboot is asked for. There are two ways in:
+//!
+//! - The power button, read over evdev. Hetzner Cloud's "shutdown" and QEMU's `system_powerdown`
+//!   both press the ACPI button; on arm64 `virt` it is a gpio-keys device.
+//! - Signals to PID 1. SIGTERM and SIGPWR power off, SIGINT (ctrl-alt-del) and SIGUSR1 reboot,
+//!   SIGUSR2 kexecs into a staged kernel, and SIGCHLD means a child exited. SIGHUP asks for nothing.
+//!
+//! The kernel ignores every signal to PID 1 that has no handler, so each one is installed here, and
+//! a failure to install one is logged. When the kernel itself wants an orderly power-off (thermal
+//! or hardware protection), it runs `kernel.poweroff_cmd`, which init points at `/init poweroff`
 //! ([`request_poweroff`]).
 
 #![allow(unsafe_code)]
@@ -19,7 +22,9 @@ use crate::{initlog, initwarn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
+    /// Power off, reboot or kexec.
     Power(Power),
+    /// A child exited (SIGCHLD): the main loop reaps it.
     Child,
     /// The liveness probe found s3d hung ([`super::liveness`]): kill it, the supervisor restarts it.
     KillHung,
@@ -37,7 +42,7 @@ pub fn request_of(sig: libc::c_int) -> Option<Request> {
     }
 }
 
-/// The signals init handles.
+/// The signals init installs a handler for. SIGHUP is here only so that it gets logged.
 const SIGNALS: [libc::c_int; 7] = [
     libc::SIGTERM,
     libc::SIGPWR,
@@ -48,21 +53,25 @@ const SIGNALS: [libc::c_int; 7] = [
     libc::SIGHUP,
 ];
 
-/// The write end of the self-pipe (-1: none); the handler only reads it.
+/// The write end of the self-pipe, -1 before it exists. The signal handler only loads it, which is
+/// async-signal-safe.
 static PIPE_W: AtomicI32 = AtomicI32::new(-1);
 
+/// The signal handler. A handler may only call async-signal-safe functions, so it just writes the
+/// signal number into the self-pipe, and the reader thread does the rest.
 extern "C" fn on_signal(sig: libc::c_int) {
     let fd = PIPE_W.load(Ordering::Relaxed);
     if fd >= 0 {
         let b = sig as u8;
-        // async-signal-safe; a full pipe drops the byte (SIGCHLD: the 5 s tick reaps anyway)
+        // write(2) is async-signal-safe. A full pipe drops the byte. For SIGCHLD that is fine,
+        // because the main loop reaps every 5 s anyway.
         unsafe {
             libc::write(fd, &b as *const u8 as *const libc::c_void, 1);
         }
     }
 }
 
-/// Installs the handlers and forwards every signal as a `Request` on the channel.
+/// Installs the signal handlers and starts a thread that turns each signal into a `Request` on `tx`.
 pub fn install_signals(tx: Sender<Request>) {
     let mut fds = [-1 as libc::c_int; 2];
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
@@ -73,7 +82,8 @@ pub fn install_signals(tx: Sender<Request>) {
         return;
     }
     let [read_fd, write_fd] = fds;
-    // the handler never blocks on a full pipe; the reader blocks (no polling)
+    // Only the write end is non-blocking: the handler must never block, while the reader thread
+    // may wait in read.
     if unsafe { libc::fcntl(write_fd, libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
         initwarn!("signals: O_NONBLOCK: {}", super::sys::errno());
     }
@@ -89,7 +99,8 @@ pub fn install_signals(tx: Sender<Request>) {
             initwarn!("signals: sigaction({sig}): {}", super::sys::errno());
         }
     }
-    // ctrl-alt-del reaches init as SIGINT instead of rebooting at once
+    // With CAD off, ctrl-alt-del sends SIGINT to init instead of rebooting at once, so init can
+    // shut down in order (see `man 2 reboot`).
     if unsafe { libc::reboot(libc::LINUX_REBOOT_CMD_CAD_OFF) } != 0 {
         initwarn!(
             "signals: ctrl-alt-del stays an immediate reboot: {}",
@@ -100,7 +111,7 @@ pub fn install_signals(tx: Sender<Request>) {
         .name("signals".into())
         .spawn(move || {
             use std::os::unix::io::FromRawFd;
-            // init owns read_fd from here on; nothing else uses it
+            // This thread owns read_fd from here on; nothing else uses it.
             let mut f = unsafe { std::fs::File::from_raw_fd(read_fd) };
             let mut buf = [0u8; 64];
             let mut failing = false;
@@ -115,7 +126,7 @@ pub fn install_signals(tx: Sender<Request>) {
                                 continue;
                             };
                             if tx.send(req).is_err() {
-                                // the main loop is gone: init is going down
+                                // The main loop is gone: init is going down.
                                 return;
                             }
                         }
@@ -137,7 +148,8 @@ pub fn install_signals(tx: Sender<Request>) {
     }
 }
 
-/// `azinit poweroff` (the kernel's `poweroff_cmd`, or by hand): asks PID 1 for an orderly power-off.
+/// `azinit poweroff`, run by the kernel's `poweroff_cmd` or by hand. It sends SIGPWR, which asks
+/// PID 1 for an orderly power-off.
 pub fn request_poweroff() -> i32 {
     match super::sys::kill(1, libc::SIGPWR) {
         Ok(()) => 0,
@@ -145,10 +157,10 @@ pub fn request_poweroff() -> i32 {
     }
 }
 
-/// Watches every `/dev/input/event*` for a power-button press. Devices that appear later (the ACPI
-/// button registers after the console, devtmpfs adds the node asynchronously) are picked up by a rescan:
-/// every 2 s for the first two minutes, then every 30 s; a device that went away is watched again
-/// when it comes back.
+/// Watches every `/dev/input/event*` for a power-button press. Devices can appear late: the ACPI
+/// button registers after the console, and devtmpfs adds the node asynchronously. A rescan picks
+/// them up, every 2 s for the first two minutes, then every 30 s. A device that went away is
+/// watched again when it comes back.
 pub fn watch_power_button(tx: Sender<Request>) {
     let spawned = std::thread::Builder::new()
         .name("evdev-scan".into())
@@ -216,7 +228,7 @@ fn watch_device(
                     }
                 }
             }
-            // gone (unplugged, or init is going down): the scanner may watch it again
+            // Gone (unplugged, or init is going down): the scanner may watch it again.
             if let Ok(mut w) = watched.lock() {
                 w.retain(|n| n != &name);
             }
