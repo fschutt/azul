@@ -14,6 +14,7 @@ macro_rules! say {
 }
 
 pub mod acme;
+pub mod alerts;
 pub mod audit;
 pub mod authority;
 pub mod build;
@@ -4625,17 +4626,22 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     Err(e) => return Err(e),
                 };
                 let doc = json!({
-                    "open": o.open,
-                    "opened": o.opened.iter().map(|(_, p)| json!({"key": p.key, "message": p.message})).collect::<Vec<_>>(),
-                    "resolved": o.resolved.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(),
+                    "open": o.open.iter().map(|a| a.key()).collect::<Vec<_>>(),
+                    "opened": o.opened.iter().map(|a| json!({"key": a.key(), "message": a.text()})).collect::<Vec<_>>(),
+                    "resolved": o.resolved,
+                    "notices": o.notices.iter().map(|n| n.text.clone()).collect::<Vec<_>>(),
+                    "held": o.held,
+                    "problems": o.problems,
                     "status": o.status,
                 });
                 let text = format!(
-                    "{}: {} open page(s), {} opened, {} cleared; status {}\n",
+                    "{}: {} open page(s), {} opened, {} resolved, {} notice(s) due, {} held; status {}\n",
                     azlin_proto::time::rfc3339(azinit::util::now()),
                     o.open.len() + o.opened.len(),
                     o.opened.len(),
                     o.resolved.len(),
+                    o.notices.len(),
+                    o.held,
                     o.status["status"]
                 );
                 match interval {

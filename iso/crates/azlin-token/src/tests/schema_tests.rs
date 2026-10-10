@@ -36,6 +36,7 @@ fn every_hot_query_has_an_index() {
         ("restore_requests", "status"),
         // the watcher, every 5 minutes
         ("disk_health", "at"),
+        ("node_events", "kind"),
         // the token server's tick, every 5 minutes
         ("drives", "lockdown_pending_until"),
         ("drives", "ban_until"),

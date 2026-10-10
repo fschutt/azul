@@ -15,6 +15,7 @@ use azlin_proto::control::{
 use azlin_proto::paging::{self, BlockVerdict, HEARTBEAT_DOWN_SECS};
 use azlin_proto::rowsig;
 use azlin_proto::time::{parse_duration_secs, rfc3339, ymd};
+use azlin_proto::alerts::{Alert, Class, Notice};
 use azlin_proto::watcher;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -727,14 +728,24 @@ impl Ops {
         Ok(out)
     }
 
-    /// The daily report; `discord` posts its text to the webhook.
+    /// The daily report; `discord` tells the alert channels that it is ready. The report itself
+    /// stays here: it holds names, figures and customers' counts that no third party gets.
     pub async fn report(&self, discord: bool) -> anyhow::Result<ReportDoc> {
         let mut doc = self.report_doc().await?;
         if discord {
-            let text = report_text(&doc);
-            match self.post_discord(&json!({"content": format!("```\n{}\n```", super::testing::truncate(&text, 1900)), "username": "azlin daily report"})).await? {
-                Some(note) => doc.discord.note = Some(note),
-                None => doc.discord.posted = true,
+            let ch = super::alerts::Channels::for_env(&self.cfg, &self.env);
+            let n = Notice::opening(None, &Alert::plain(Class::DailyReport));
+            if ch.is_empty() {
+                let note = format!(
+                    "no alert channel for env {}; `azctl secrets set {}/watcher.discord_webhook <url>`",
+                    self.env, self.env
+                );
+                say!("({note})");
+                doc.discord.note = Some(note);
+            } else if super::alerts::send(&self.http, &ch, &n).await {
+                doc.discord.posted = true;
+            } else {
+                doc.discord.note = Some("no alert channel took the notice".to_string());
             }
         }
         Ok(doc)
@@ -751,33 +762,6 @@ impl Ops {
         let key = azlin_proto::keys::BoxKey::generate();
         keychain::set(&name, &key.to_b64()).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
         Ok(key)
-    }
-
-    /// The Discord webhook from the keychain (`<env>/discord-webhook`) or `AZLIN_DISCORD_WEBHOOK`.
-    pub fn discord_webhook(&self) -> Option<String> {
-        std::env::var("AZLIN_DISCORD_WEBHOOK")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .or_else(|| keychain::get(&secret_name(&self.env, "discord-webhook")))
-    }
-
-    /// Posts `body` to the webhook; `Some(why)` when there is none to post to.
-    pub async fn post_discord(&self, body: &Value) -> anyhow::Result<Option<String>> {
-        let Some(url) = self.discord_webhook() else {
-            let note = format!(
-                "no Discord webhook configured for env {}; `azctl init` sets one",
-                self.env
-            );
-            say!("({note})");
-            return Ok(Some(note));
-        };
-        let r = self.http.post(&url).json(body).send().await?;
-        anyhow::ensure!(
-            r.status().is_success() || r.status().as_u16() == 204,
-            "discord webhook: {}",
-            r.status()
-        );
-        Ok(None)
     }
 
     // ---- disks, repair, capacity ------------------------------------------------------------------
@@ -1189,38 +1173,45 @@ impl Ops {
 
     // ---- the watcher, natively --------------------------------------------------------------------
 
-    /// One watcher run: pages opened and cleared, delivered to Discord unless `dry_run`.
+    /// One watcher run: pages opened and resolved, the due notices sent through this machine's
+    /// channels unless `dry_run`. A notice no channel took stays due for the next run.
     pub async fn watch_once(&self, dry_run: bool) -> anyhow::Result<watcher::Outcome> {
         let out = watcher::run_once(&self.ctl.client, now(), Some(self.down_secs)).await?;
-        let mut delivered = Vec::new();
-        for (id, p) in &out.opened {
-            say!("PAGE {}: {}", p.key, p.message);
-            if !dry_run {
-                self.post_discord(&watcher::discord_body(p, false)).await?;
-                delivered.push(*id);
+        for p in &out.problems {
+            say!("watcher: {p}");
+        }
+        for a in &out.opened {
+            say!("opened {}", a.key());
+        }
+        for k in &out.resolved {
+            say!("resolved {k}");
+        }
+        if dry_run {
+            for n in &out.notices {
+                say!("(dry run, not sent) {}", n.text);
+            }
+            return Ok(out);
+        }
+        let ch = super::alerts::Channels::for_env(&self.cfg, &self.env);
+        if ch.is_empty() && !out.notices.is_empty() {
+            say!(
+                "(no alert channel for env {}: {} notice(s) wait; `azctl secrets set {}/watcher.discord_webhook <url>`)",
+                self.env,
+                out.notices.len(),
+                self.env
+            );
+        }
+        let mut sent = Vec::new();
+        if !ch.is_empty() {
+            for n in &out.notices {
+                if super::alerts::send(&self.http, &ch, n).await {
+                    say!("sent: {}", n.text);
+                    sent.push(n.clone());
+                }
             }
         }
-        for (id, key) in &out.resolved {
-            say!("cleared {key}");
-            if !dry_run {
-                self.post_discord(
-                    &json!({"content": format!("✅ cleared: {key}"), "username": "azlin watcher"}),
-                )
-                .await?;
-                delivered.push(*id);
-            }
-        }
-        watcher::mark_delivered(&self.ctl.client, &delivered).await?;
-        if !dry_run {
-            if let Some(url) = self
-                .cfg
-                .envs
-                .get(&self.env)
-                .and_then(|e| e.healthchecks_ping.clone())
-            {
-                let _ = self.http.get(url).send().await;
-            }
-        }
+        watcher::mark_sent(&self.ctl.client, &sent, now()).await?;
+        super::alerts::ping(&self.http, &ch, sent.len() == out.notices.len()).await;
         Ok(out)
     }
 }

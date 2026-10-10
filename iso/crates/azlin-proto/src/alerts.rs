@@ -1359,6 +1359,31 @@ pub fn due_notices(rows: &[PageRow], mutes: &[Mute], now: i64, last_more_at: Opt
     Due { notices, held }
 }
 
+/// When the second channels (a plain webhook, e-mail) get a notice: `ALERT_SECOND`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecondMode {
+    /// Every notice, next to Discord.
+    Always,
+    /// Only a notice Discord did not take (or every one when no Discord webhook is set).
+    Fallback,
+}
+
+impl SecondMode {
+    /// `always`, else the default `fallback`.
+    pub fn parse(v: Option<&str>) -> SecondMode {
+        match v.map(str::trim) {
+            Some("always") => SecondMode::Always,
+            _ => SecondMode::Fallback,
+        }
+    }
+
+    /// Whether the second channels get a notice that Discord took (`Some(true)`), refused
+    /// (`Some(false)`) or had no webhook for (`None`).
+    pub fn wants(self, discord: Option<bool>) -> bool {
+        self == SecondMode::Always || discord != Some(true)
+    }
+}
+
 /// The Discord webhook body of `n`: its text, mentioning nobody.
 pub fn discord_body(n: &Notice) -> Value {
     json!({"content": n.text, "username": "Azlin", "allowed_mentions": {"parse": []}})

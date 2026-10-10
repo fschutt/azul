@@ -9,10 +9,12 @@
 //! - a block that can't serve (`failures > m`): a page.
 //!
 //! Each page has a stable key, so the watcher sends it once and clears it when the condition ends.
+//! A page is one of the block classes of [`crate::alerts`], and its message that table's text.
 
 use serde::{Deserialize, Serialize};
 
-use crate::alerts::Class;
+pub use crate::alerts::Severity;
+use crate::alerts::{Alert, Class};
 
 /// A heartbeat older than this means the node is down (§7.9: the watcher may reset after 15 min).
 pub const HEARTBEAT_DOWN_SECS: i64 = 120;
@@ -57,19 +59,26 @@ pub struct BlockHealth {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Page {
-    /// Stable identity of the condition (`block:b1:down`, `block:b1:second-fault`).
+    /// Stable identity of the condition, the alert's key (`block-down:b1`).
     pub key: String,
+    /// The block's name, for the status page and the daily report (never in the message).
     pub block: String,
     pub severity: Severity,
+    /// The notice of the alerts' text table: the block id and the class in plain words.
     pub message: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum Severity {
-    /// Something to look at this week (daily report, highlighted).
-    Warning,
-    /// The only kind that pages (Discord).
-    Page,
+impl Page {
+    /// The page of block alert `class` of `block`.
+    pub fn of(class: Class, block: &BlockHealth) -> Page {
+        let alert = Alert::of_block(class, block.block_id);
+        Page {
+            key: alert.key(),
+            block: block.name.clone(),
+            severity: alert.severity(),
+            message: alert.text(),
+        }
+    }
 }
 
 /// What a block's state means right now.
@@ -107,37 +116,8 @@ pub fn assess_with(block: &BlockHealth, down_secs: i64) -> BlockVerdict {
         .sum();
     let secondary_problems = (if repairing { smart_on_peers } else { 0 })
         + failed_disks.saturating_sub(failures.min(failed_disks));
-    let m = block.m.max(1);
-    let can_serve = failures <= m;
-    let page = if block_class(failures, secondary_problems, block.m) == Some(Class::BlockDown) {
-        Some(Page {
-            key: format!("block:{}:down", block.name),
-            block: block.name.clone(),
-            severity: Severity::Page,
-            message: format!(
-                "Block {} can't serve: {} of {} nodes down ({})",
-                block.name,
-                down.len(),
-                block.nodes.len(),
-                down.iter()
-                    .map(|n| n.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        })
-    } else if block_class(failures, secondary_problems, block.m) == Some(Class::BlockSecondFault) {
-        Some(Page {
-            key: format!("block:{}:second-fault", block.name),
-            block: block.name.clone(),
-            severity: Severity::Page,
-            message: format!(
-                "Block {} has lost redundancy and a second problem appeared: {} failure(s), {} secondary problem(s)",
-                block.name, failures, secondary_problems
-            ),
-        })
-    } else {
-        None
-    };
+    let can_serve = failures <= block.m.max(1);
+    let page = block_class(failures, secondary_problems, block.m).map(|c| Page::of(c, block));
     BlockVerdict {
         block: block.name.clone(),
         failures,
@@ -163,27 +143,13 @@ pub fn block_class(failures: u32, secondary_problems: u32, m: u32) -> Option<Cla
 }
 
 /// A block whose nodes serve an expired TLS certificate: clients refuse every handshake with them,
-/// so it pages whatever else the block does (`block:<b>:cert-expired`).
+/// so it pages whatever else the block does (`cert-expired:b<id>`).
 pub fn cert_page(block: &BlockHealth) -> Option<Page> {
-    let expired: Vec<&str> = block
+    block
         .nodes
         .iter()
-        .filter(|n| n.cert_expired)
-        .map(|n| n.name.as_str())
-        .collect();
-    if expired.is_empty() {
-        return None;
-    }
-    Some(Page {
-        key: format!("block:{}:cert-expired", block.name),
-        block: block.name.clone(),
-        severity: Severity::Page,
-        message: format!(
-            "Block {}: {} serve an expired TLS certificate and clients refuse it: `azctl cert renew` (and `cert renew --failover`)",
-            block.name,
-            expired.join(", ")
-        ),
-    })
+        .any(|n| n.cert_expired)
+        .then(|| Page::of(Class::CertExpired, block))
 }
 
 /// Pages for every block, in block order.
@@ -267,7 +233,7 @@ mod tests {
         let p = pages(&[b.clone()]);
         assert_eq!(p.len(), 1, "{p:?}");
         assert_eq!(p[0].key, "cert-expired:b1");
-        assert_eq!(p[0].severity, Severity::Page);
+        assert_eq!(p[0].severity, Severity::Critical);
         // the notice names the block's id and nothing of the node (AzCtl shows which one)
         assert_eq!(
             p[0].message,

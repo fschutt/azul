@@ -971,6 +971,18 @@ fn critical_notices_go_out_first() {
 }
 
 #[test]
+fn the_second_channel_gets_what_discord_did_not_take_or_everything_when_asked() {
+    let fallback = SecondMode::parse(None);
+    assert_eq!(fallback, SecondMode::Fallback);
+    assert!(!fallback.wants(Some(true)));
+    assert!(fallback.wants(Some(false)), "Discord refused it");
+    assert!(fallback.wants(None), "no Discord webhook");
+    let always = SecondMode::parse(Some(" always "));
+    assert!(always.wants(Some(true)));
+    assert_eq!(SecondMode::parse(Some("sometimes")), SecondMode::Fallback);
+}
+
+#[test]
 fn the_bodies_carry_the_text_and_the_ids_and_mention_nobody() {
     let n = Notice::opening(Some(1), &Alert::of_node(Class::Firewall, 3, 1));
     assert_eq!(
