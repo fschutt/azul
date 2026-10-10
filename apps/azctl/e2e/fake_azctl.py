@@ -115,7 +115,10 @@ def logs_reads():
                     argv = json.loads(line)
                 except ValueError:
                     continue
-                if "logs" in argv and "--follow" not in argv and "dev" not in argv:
+                # by the command's words: every call carries `--env dev` on dev, and `dev logs`
+                # (the Local environment page) is no read of the Logs page
+                _, words, flags = split(argv)
+                if words[:1] == ["logs"] and "--follow" not in flags:
                     n += 1
     except OSError:
         return 1
