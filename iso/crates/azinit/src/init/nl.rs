@@ -279,7 +279,7 @@ impl Socket {
                     format!("no acknowledgement for {} message(s)", pending.len()),
                 ));
             }
-            let n = match rustix::net::recv(&self.fd, &mut buf[..], RecvFlags::empty()) {
+            let n = match rustix::net::recv(&self.fd, buf.as_mut_slice(), RecvFlags::empty()) {
                 Ok((n, _)) => n,
                 Err(e) => {
                     let e = io::Error::from(e);
