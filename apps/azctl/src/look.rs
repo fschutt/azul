@@ -120,6 +120,37 @@ pub const PILL_ALERT: &str = themed!(
     "color: #FBFAF6; background: #B24A3D;",
 );
 
+/// The local environment's status light in the sidebar's head.
+pub const LIGHT: &str = themed!(
+    "display: flex; flex-direction: column; flex-shrink: 0; margin-top: 8px; padding: 6px 8px; \
+     border-radius: 5px; font-size: 12px;",
+    "background: #F2F5F9; border: 1px solid #C2C9D2;",
+    "background: #2B2E33; border: 1px solid #4A4D52;",
+    "background: #F6F5F1; border: 1px solid #C6C3BB;",
+    "background: #222222; border: 1px solid #3F3F3F;",
+);
+
+/// The light's row: the dot and its words (a click opens the Local environment page).
+pub const LIGHT_ROW: &str = themed!(
+    "gap: 6px; cursor: pointer; border-radius: 4px;",
+    ":focus { box-shadow: inset 0px 0px 0px 2px #4286F4; }",
+    ":focus { box-shadow: inset 0px 0px 0px 2px #4683D6; }",
+    ":focus { box-shadow: inset 0px 0px 0px 2px #8AA0B0; }",
+    ":focus { box-shadow: inset 0px 0px 0px 2px #8AA0B0; }",
+);
+
+/// The light's dot (after a tone).
+pub const LED: &str =
+    "width: 10px; height: 10px; border-radius: 5px; flex-shrink: 0; padding: 0px;";
+
+/// The light's words.
+pub const LIGHT_TEXT: &str =
+    "flex-grow: 1; min-width: 0px; font-weight: 600; white-space: nowrap; overflow: hidden; \
+     text-overflow: ellipsis;";
+
+/// Why the light is amber or red.
+pub const LIGHT_DETAIL: &str = "font-size: 11px; padding-top: 2px; overflow-wrap: anywhere;";
+
 // ==== the page ====
 
 /// The page the cards lie on: Office's silver, flora's linen; it scrolls.

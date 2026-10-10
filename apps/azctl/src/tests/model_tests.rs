@@ -61,6 +61,20 @@ const FIXTURES: &[(&str, &str, i32)] = &[
     ("payments-stop-mandate-plan", fixture!("payments-stop-mandate-plan.json"), 0),
     ("authority-respond-plan", fixture!("authority-respond-plan.json"), 0),
     ("authority-add-done", fixture!("authority-add-done.json"), 0),
+    ("dev-status-quick", fixture!("dev-status-quick.json"), 0),
+    ("dev-status-stopped", fixture!("dev-status-stopped.json"), 0),
+    ("dev-keys", fixture!("dev-keys.json"), 0),
+    ("dev-keys-shown", fixture!("dev-keys-shown.json"), 0),
+    ("dev-logs", fixture!("dev-logs.json"), 0),
+    ("dev-up-done", fixture!("dev-up-done.json"), 0),
+    ("dev-down-done", fixture!("dev-down-done.json"), 0),
+    ("dev-down-wipe-plan", fixture!("dev-down-wipe-plan.json"), 0),
+    ("dev-down-wipe-done", fixture!("dev-down-wipe-done.json"), 0),
+    ("dev-drive-create-done", fixture!("dev-drive-create-done.json"), 0),
+    ("dev-drive-delete-plan", fixture!("dev-drive-delete-plan.json"), 0),
+    ("dev-use-local-plan", fixture!("dev-use-local-plan.json"), 0),
+    ("dev-use-default-plan", fixture!("dev-use-default-plan.json"), 0),
+    ("dev-open-azdrive-done", fixture!("dev-open-azdrive-done.json"), 0),
 ];
 
 fn doc(text: &str) -> Document {
@@ -575,6 +589,77 @@ fn every_error_kind_has_a_hint() {
     ] {
         assert!(!hint(kind).is_empty(), "{kind}");
     }
-    assert!(hint("no_environment").contains("dev up --processes"));
+    assert!(hint("no_environment").contains("Start"), "the light's button, not a command");
     assert_eq!(hint("a kind from a newer azctl"), hint("failed"));
+}
+
+#[test]
+fn the_local_environments_status_says_its_state_its_processes_and_what_the_apps_use() {
+    let Body::DevStatus(q) = doc(fixture!("dev-status-quick.json")).body else {
+        panic!("not a dev status")
+    };
+    assert_eq!((q.state.as_str(), q.quick), ("running", true));
+    assert_eq!((q.nodes_up, q.nodes_total), (3, 3));
+    assert_eq!(q.nodes[0].url, "http://127.0.0.1:9001");
+    assert!(q.nodes[0].log.ends_with("n1/s3d.log"));
+    assert_eq!(q.services[2].url.as_deref(), Some("http://127.0.0.1:8081"));
+    assert!(q.services[3].pid.is_none(), "the proxy was never started");
+    let apps = q.apps_config.expect("what the apps use");
+    assert!(apps.uses_local);
+    assert_eq!(apps.token, "http://127.0.0.1:8081");
+    let Body::DevStatus(stopped) = doc(fixture!("dev-status-stopped.json")).body else {
+        panic!("not a dev status")
+    };
+    assert_eq!(stopped.state, "stopped");
+    assert!(stopped.nodes.is_empty() && stopped.mode.is_empty());
+    let Body::DevStatus(old) = doc(fixture!("dev-status.json")).body else {
+        panic!("not a dev status")
+    };
+    assert_eq!(old.nodes[0].admin.as_ref().and_then(|a| a.role.as_deref()), Some("leader"));
+}
+
+#[test]
+fn the_keys_name_every_endpoint_and_a_test_drive_comes_masked_unless_revealed() {
+    let Body::DevKeys(k) = doc(fixture!("dev-keys.json")).body else {
+        panic!("not dev keys")
+    };
+    assert_eq!(k.token_url.as_deref(), Some("http://127.0.0.1:8081"));
+    assert_eq!(k.s3_endpoint, "http://127.0.0.1:9000");
+    assert_eq!(k.nodes.len(), 3);
+    assert_eq!(k.nodes[2].s3_url, "http://127.0.0.1:9003");
+    assert!(!k.secrets_shown);
+    let d = &k.drives[0];
+    assert_eq!((d.id.as_str(), d.bucket.as_str()), ("d_7f3a", "d-7f3a"));
+    assert_eq!(d.secret_access_key, MASK);
+    assert!(d.masked());
+    assert_eq!(k.variables[1].name, "AZLIN_TOKEN_URL");
+    let Body::DevKeys(shown) = doc(fixture!("dev-keys-shown.json")).body else {
+        panic!("not dev keys")
+    };
+    assert!(shown.secrets_shown && !shown.drives[0].masked());
+}
+
+#[test]
+fn the_logs_of_the_local_environment_come_per_process() {
+    let Body::DevLogs(l) = doc(fixture!("dev-logs.json")).body else {
+        panic!("not dev logs")
+    };
+    let names: Vec<&str> = l.files.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["n1", "n2", "n3", "sqld", "lb", "token", "proxy"]);
+    assert_eq!(l.files[0].lines.len(), 2);
+}
+
+#[test]
+fn a_stopped_environment_tells_the_operator_where_to_start_it_without_a_shell_command() {
+    let hint = hint("no_environment");
+    assert!(hint.contains("Start"), "{hint}");
+    for kind in ["usage", "needs_confirmation", "no_environment", "not_configured", "denied"] {
+        assert!(!hint_has_command(kind), "{kind}: {}", super::hint(kind));
+    }
+}
+
+/// Whether the hint of `kind` asks the operator to type a command.
+fn hint_has_command(kind: &str) -> bool {
+    let h = hint(kind);
+    h.contains('`') || h.contains("azctl dev") || h.contains("azctl init")
 }

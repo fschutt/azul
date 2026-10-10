@@ -18,7 +18,15 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
   neither: the E2E checks that `--yes` only ever follows the operator's Confirm;
 - `reports add` and `authority add` (no confirmation) answer their done documents at once;
 - `payments list --all` and `authority list --all` answer their lists with `all` set;
-- $AZCTL_FAKE_FAIL=`<command>=<kind>` makes that command answer an error document of that kind.
+- $AZCTL_FAKE_FAIL=`<command>=<kind>` makes that command answer an error document of that kind;
+- the local environment (`dev ...`) keeps its state in the log: it runs ($AZCTL_FAKE_DEV=running,
+  the default) or not (`stopped`) until a `dev up` or a `dev down` (a wiping one only with
+  `--yes`) changes it; `dev status --quick` answers running or stopped, a full `dev status`,
+  `dev keys` and `dev logs` of a stopped one the `no_environment` error; `dev up` prints its
+  progress on stderr for a second and a half; `dev keys` lists the fixture's test drive and every
+  one `dev drive create` made (d_9c41, d_9c42, ...) and not deleted, their secrets masked unless
+  `--show-secrets`; what the apps use follows `dev use-local --yes` / `dev use-default --yes`
+  ($AZCTL_FAKE_APPS=local or production, the default, before either).
 
 No network, no real azctl, no secrets: it only reads the fixtures.
 """
@@ -53,6 +61,9 @@ ACTIONS = [
     (("rollback",), "rollback"),
     (("disk", "evacuate"), "disk-evacuate"),
     (("disk", "rebalance"), "disk-rebalance"),
+    (("dev", "drive", "delete"), "dev-drive-delete"),
+    (("dev", "use-local"), "dev-use-local"),
+    (("dev", "use-default"), "dev-use-default"),
 ]
 
 # A read command's words (as many as given) and its fixture.
@@ -104,7 +115,7 @@ def logs_reads():
                     argv = json.loads(line)
                 except ValueError:
                     continue
-                if "logs" in argv and "--follow" not in argv:
+                if "logs" in argv and "--follow" not in argv and "dev" not in argv:
                     n += 1
     except OSError:
         return 1
@@ -134,7 +145,8 @@ def progress(line):
 
 # The switches that never take a value.
 BOOLEAN = {"--json", "--dry-run", "--yes", "--follow", "--nodes", "--no-ping", "--uplink-10g",
-           "--raw", "--no-dns", "--no-wait", "--all", "--gag-order"}
+           "--raw", "--no-dns", "--no-wait", "--all", "--gag-order", "--quick", "--show-secrets",
+           "--wipe", "--processes", "--vms"}
 
 
 def split(argv):
@@ -172,6 +184,152 @@ def follow(env):
         time.sleep(1)
 
 
+# ---- the local environment ----------------------------------------------------------------------
+
+MASK = "********"
+
+
+def dev_calls():
+    """The `dev ...` calls the log holds, oldest first: (words, flags)."""
+    out = []
+    for argv in calls_logged():
+        _, words, flags = split(argv)
+        if words[:1] == ["dev"]:
+            out.append((words, flags))
+    return out
+
+
+def calls_logged():
+    path = os.environ.get("AZCTL_FAKE_LOG")
+    if not path:
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(l) for l in f if l.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def dev_running():
+    """Whether the local environment runs: AZCTL_FAKE_DEV, then every start and stop since."""
+    running = os.environ.get("AZCTL_FAKE_DEV", "running") != "stopped"
+    for words, flags in dev_calls():
+        if "--dry-run" in flags:
+            continue
+        if words[:2] == ["dev", "up"]:
+            running = True
+        elif words[:2] == ["dev", "down"] and ("--wipe" not in flags or "--yes" in flags):
+            running = False
+    return running
+
+
+def apps_local():
+    """Whether the apps on this computer use the local environment."""
+    local = os.environ.get("AZCTL_FAKE_APPS", "production") == "local"
+    for words, flags in dev_calls():
+        if "--yes" not in flags:
+            continue
+        if words[:2] == ["dev", "use-local"]:
+            local = True
+        elif words[:2] == ["dev", "use-default"]:
+            local = False
+    return local
+
+
+def apps_config():
+    local = apps_local()
+    return {"path": "/Users/me/.azlin/config.json", "exists": True,
+            "profile": "local" if local else "production",
+            "token": "http://127.0.0.1:8081" if local else "https://token.azlin.io",
+            "uses_local": local,
+            "backup": "/Users/me/.azlin/config.json.before-local" if local else None,
+            "problem": None}
+
+
+def created_drives(show):
+    """The test drives `dev drive create` made and `dev drive delete --yes` did not delete."""
+    made, deleted, n = [], set(), 0
+    for words, flags in dev_calls():
+        if words[:3] == ["dev", "drive", "create"] and "--dry-run" not in flags:
+            n += 1
+            d = dict(load("dev-drive-create-done.json")["result"]["drive"])
+            d["id"] = "d_9c%02d" % (40 + n)
+            d["bucket"] = "d-9c%02d" % (40 + n)
+            if isinstance(flags.get("--name"), str):
+                d["name"] = flags["--name"]
+            if show:
+                d["secret_access_key"] = "s3secret-" + d["id"]
+                d["drive_token"] = "dt-" + d["id"]
+            made.append(d)
+        elif words[:3] == ["dev", "drive", "delete"] and "--yes" in flags and len(words) > 3:
+            deleted.add(words[3])
+    return [d for d in made if d["id"] not in deleted], deleted
+
+
+def dev(env, words, flags):
+    """A `dev ...` command's document and exit code."""
+    what = words[1] if len(words) > 1 else ""
+    if what == "status":
+        if "--quick" in flags:
+            doc = load("dev-status-quick.json" if dev_running() else "dev-status-stopped.json")
+            doc["apps_config"] = apps_config()
+            return doc, 0
+        if not dev_running():
+            error("dev status", env, "no_environment",
+                  "no running dev environment: run `azctl dev up` first")
+        return load("dev-status.json"), 0
+    if what in ("keys", "logs") and not dev_running():
+        error("dev " + what, env, "no_environment",
+              "no running dev environment: run `azctl dev up` first")
+    if what == "keys":
+        show = "--show-secrets" in flags
+        doc = load("dev-keys-shown.json" if show else "dev-keys.json")
+        made, deleted = created_drives(show)
+        doc["drives"] = [d for d in doc["drives"] if d["id"] not in deleted] + made
+        doc["apps_config"] = apps_config()
+        return doc, 0
+    if what == "logs":
+        return load("dev-logs.json"), 0
+    if what == "up":
+        if "--dry-run" in flags:
+            doc = load("dev-up-done.json")
+            doc.update({"dry_run": True, "done": False, "result": None})
+            return doc, 0
+        for step in ("sqld: starting on 127.0.0.1:8080", "schema: 64 statements applied",
+                     "n1: starting", "n2: starting", "n3: starting", "nodes: 3 started",
+                     "load balancer: starting on 127.0.0.1:9000",
+                     "token server: starting on http://127.0.0.1:8081",
+                     "n1: healthy (s3 :9001, admin :9101)"):
+            progress(step)
+            time.sleep(0.2)
+        return load("dev-up-done.json"), 0
+    if what == "down":
+        if "--wipe" in flags:
+            if "--dry-run" in flags:
+                return load("dev-down-wipe-plan.json"), 0
+            if "--yes" not in flags:
+                error("dev down", env, "needs_confirmation",
+                      "stop the local environment and delete its state? (plan it with "
+                      "--dry-run, then run it with --yes)")
+            for name in ("n1", "n2", "n3", "lb", "token", "sqld"):
+                progress("%s: stopping" % name)
+                time.sleep(0.1)
+            return load("dev-down-wipe-done.json"), 0
+        for name in ("n1", "n2", "n3", "lb", "token", "sqld"):
+            progress("%s: stopping" % name)
+            time.sleep(0.1)
+        return load("dev-down-done.json"), 0
+    if words[:3] == ["dev", "drive", "create"]:
+        doc = load("dev-drive-create-done.json")
+        made, _ = created_drives("--show-secrets" in flags)
+        if made:
+            doc["result"]["drive"] = made[-1]
+        return doc, 0
+    if what == "open-azdrive":
+        return load("dev-open-azdrive-done.json"), 0
+    return None, 0
+
+
 def main(argv):
     log(argv)
     if "--json" not in argv:
@@ -185,6 +343,13 @@ def main(argv):
         which, kind = failing.split("=", 1)
         if " ".join(words).startswith(which):
             error(which, env, kind, "the fake was told to fail %s with %s" % (which, kind))
+
+    if words[:1] == ["dev"] and not (words[1:2] == ["drive"] and words[2:3] == ["delete"]) \
+            and words[1:2] not in (["use-local"], ["use-default"]):
+        doc, code = dev(env, words, flags)
+        if doc is not None:
+            doc["env"] = env
+            emit(doc, code)
 
     for prefix, stem in ACTIONS:
         if tuple(words[:len(prefix)]) == prefix:

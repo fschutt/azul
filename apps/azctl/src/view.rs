@@ -9,12 +9,15 @@ use azul::{prelude::*, shells::ShellEmptyState};
 use crate::{
     format,
     forms::{Field, Toggle},
-    ids, look,
+    ids,
+    local::{self, LocalState},
+    look,
     model::{
-        AuthorityDoc, AuthorityRequest, AuthorityShowDoc, BlockStatus, Body, CapacityDoc,
-        DiskStatusDoc, DisksDoc, Document, HetznerDoc, IncidentDriveDoc, IncidentListDoc,
-        LinkListDoc, LogEvent, NetDoc, PaymentShowDoc, PaymentsDoc, Probe, ReportShowDoc,
-        ReportsDoc, RolloutStatusDoc, SecretsStatusDoc, SelfTestDoc, SpeedDoc,
+        self, AuthorityDoc, AuthorityRequest, AuthorityShowDoc, BlockStatus, Body, CapacityDoc,
+        DevKeysDoc, DiskStatusDoc, DisksDoc, Document, HetznerDoc, IncidentDriveDoc,
+        IncidentListDoc, LinkListDoc, LogEvent, NetDoc, PaymentShowDoc, PaymentsDoc, Probe,
+        ReportShowDoc, ReportsDoc, RolloutStatusDoc, SecretsStatusDoc, SelfTestDoc, SpeedDoc,
+        TestDrive,
     },
     pages::{Page, CUSTOMER_TABS, LOG_LEVELS, LOG_SINCE},
     ui::{
@@ -94,7 +97,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
             ShellEmptyState::create("AzCtl found no azctl")
                 .with_icon("terminal")
                 .with_detail(format!(
-                    "{}. Tried: {}",
+                    "{}. It looked at: {}",
                     s.lookup.rule.describe(),
                     s.lookup
                         .tried
@@ -106,6 +109,12 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
                 .dom()
                 .with_id(ids::id(ids::EMPTY)),
         );
+        pane.add_child(form_row(vec![primary(
+            "Set azctl's path (Settings)",
+            ids::AZCTL_MISSING,
+            app,
+            Act::Page(Page::Settings),
+        )]));
         return pane;
     }
     let body = match s.page {
@@ -119,6 +128,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         Page::Keys => keys(s, app),
         Page::Customers => customers(s, app),
         Page::Releases => releases(s, app),
+        Page::Local => local_page(s, app),
         Page::Settings => settings(s, app),
     };
     pane.add_child(body);
@@ -385,7 +395,7 @@ fn overview(s: &AzCtl, app: &RefAny) -> Dom {
         );
     }
     if st.blocks.is_empty() {
-        col.add_child(quiet("No blocks yet (`azctl block create`)."));
+        col.add_child(quiet("No blocks yet: order servers on Capacity & orders, or start the local environment."));
     }
     for b in &st.blocks {
         col.add_child(block_card(s, app, b));
@@ -1742,8 +1752,8 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
                         "An admin token rotates through its node, authorised by the current \
                          token in the keychain; Turso never carries one. A node that does not \
                          confirm keeps its old token, and so does the keychain. Without the \
-                         current token: the hard reset (`azctl node move <node> <its server> \
-                         --keep-data`).",
+                         current token: the node's hard reset (moving it onto its own server \
+                         and keeping its data).",
                     ),
                 ],
             ),
@@ -1818,6 +1828,8 @@ fn trust_badge(mode: &str) -> Dom {
     match mode {
         "anchored" | "pinned" => badge(mode.to_string(), Tone::Ok),
         "tofu" => badge("tofu", Tone::Warn),
+        // a release build without an anchor trusts nothing until anchored (AZLINSEC17 fix 6)
+        "unanchored" => badge("unanchored", Tone::Bad),
         "" => quiet("-"),
         other => badge(other.to_string(), Tone::Muted),
     }
@@ -2861,6 +2873,394 @@ fn rollout_tables(col: &mut Dom, _s: &AzCtl, app: &RefAny, r: &RolloutStatusDoc)
     ));
 }
 
+// ==== Local environment ====
+
+/// The choices of "Nodes run as".
+const LOCAL_MODES: [&str; 2] = ["Processes", "VMs"];
+
+/// `what` as an id stem: lower-case letters and digits, dashes between words.
+#[must_use]
+pub fn slug(what: &str) -> String {
+    let mut out = String::new();
+    for c in what.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// A copy button for `value`; the notice names `what` (never the value).
+fn copy_button(what: &str, value: &str, app: &RefAny) -> Dom {
+    icon_button(
+        "Copy",
+        "content_copy",
+        &format!("{}-{}", ids::COPY, slug(what)),
+        app,
+        Act::Copy {
+            what: what.to_string(),
+            value: value.to_string(),
+        },
+    )
+    .with_accessibility_name(format!("Copy {what}"))
+}
+
+/// A value in mono type with its copy button.
+fn copyable(what: &str, value: &str, app: &RefAny) -> Dom {
+    hrow(
+        "gap: 6px; min-width: 0px;",
+        vec![para(value.to_string(), look::MONO), copy_button(what, value, app)],
+    )
+}
+
+/// The light's badge.
+fn light_badge(state: LocalState) -> Dom {
+    let tone = match state {
+        LocalState::Running => Tone::Ok,
+        LocalState::Degraded | LocalState::Starting | LocalState::Stopping => Tone::Warn,
+        LocalState::Failed | LocalState::NoAzctl => Tone::Bad,
+        LocalState::Stopped | LocalState::Unknown => Tone::Muted,
+    };
+    badge(state.word(), tone)
+}
+
+/// The Local environment page: its state with Create and Teardown, its processes and their logs,
+/// its access keys and test drives, the apps on this computer pointed at it.
+fn local_page(s: &AzCtl, app: &RefAny) -> Dom {
+    let light = s.light();
+    let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL));
+    col.add_child(local_state(s, app, &light));
+    if s.quick().is_some_and(|q| !q.nodes.is_empty()) {
+        col.add_child(local_processes(s, app));
+    }
+    col.add_child(local_keys(s, app, &light));
+    col.add_child(local_apps(s, app, &light));
+    col
+}
+
+/// The state, Create (processes or VMs, nodes, layout) and Teardown (wipe data or not).
+fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    body.add_child(hrow(
+        "gap: 8px; padding-bottom: 6px;",
+        vec![light_badge(light.state), text(light.text.clone())],
+    ));
+    if let Some(d) = &light.detail {
+        body.add_child(quiet(d.clone()));
+    }
+    if let Some(q) = s.quick().filter(|q| !q.mode.is_empty()) {
+        body.add_child(facts(vec![
+            (
+                "Nodes",
+                format!("{} as {} (block {}, {})", q.nodes_total, q.mode, q.block, q.layout),
+            ),
+            ("State folder", q.state_dir.clone()),
+            ("Since", when(q.started_at)),
+        ]));
+    }
+    let create = if light.state.startable() {
+        primary("Create", ids::LOCAL_CREATE, app, Act::LocalUp)
+    } else {
+        unable("Create", "the local environment runs or starts already", ids::LOCAL_CREATE)
+    };
+    body.add_child(form_row(vec![
+        div(look::FIELD)
+            .with_child(para("Nodes run as".to_string(), look::FIELD_LABEL))
+            .with_child(segmented(
+                &LOCAL_MODES,
+                usize::from(s.forms.local_vms),
+                ids::LOCAL_MODE,
+                app,
+                Seg::LocalMode,
+            )),
+        field("Nodes", Field::LocalNodes, s, app, ids::LOCAL_NODES, "3", 60.0),
+        field("Layout (k+m)", Field::LocalLayout, s, app, ids::LOCAL_LAYOUT, "2+1", 80.0),
+        create,
+    ]));
+    body.add_child(quiet(
+        "Processes start in seconds; VMs boot the node image in QEMU and take minutes. What it \
+         does shows above while it runs.",
+    ));
+    let teardown = if light.state.runs() || light.state == LocalState::Failed {
+        button("Teardown", ids::LOCAL_TEARDOWN, app, Act::LocalTeardown)
+    } else {
+        unable("Teardown", "nothing of it runs", ids::LOCAL_TEARDOWN)
+    };
+    body.add_child(form_row(vec![
+        toggle("Wipe data", s.forms.local_wipe, ids::LOCAL_WIPE, app, Toggle::LocalWipe),
+        teardown,
+    ]));
+    body.add_child(quiet(
+        "Teardown stops every process; the data stays until the next start. With \"Wipe data\" \
+         the database, the nodes' data and the test drives go too, after you confirm.",
+    ));
+    card("Local environment", body)
+}
+
+/// One process: its name, pid, state, address, log file.
+fn process_row(name: &str, pid: Option<i64>, alive: bool, url: &str, log: &str) -> Row {
+    Row {
+        label: format!("{name} {}", if alive { "up" } else { "down" }),
+        cells: vec![
+            text(name.to_string()),
+            text(pid.map_or_else(|| "-".to_string(), |p| p.to_string())),
+            if alive {
+                badge("up", Tone::Ok)
+            } else {
+                badge("down", Tone::Bad)
+            },
+            para(url.to_string(), look::MONO),
+            para(log.to_string(), look::MONO),
+        ],
+        pick: None,
+        picked: false,
+    }
+}
+
+/// Every process with its state, and the last lines of each one's log.
+fn local_processes(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_PROCESSES));
+    if let Some(q) = s.quick() {
+        let mut rows = Vec::new();
+        for n in &q.nodes {
+            rows.push(process_row(&n.name, n.pid, n.alive, &n.url, &n.log));
+        }
+        for x in q.services.iter().filter(|x| x.pid.is_some()) {
+            let url = x.url.as_deref().unwrap_or("-");
+            rows.push(process_row(local::service_title(&x.name), x.pid, x.alive, url, &x.log));
+        }
+        body.add_child(table(
+            "local-processes-table",
+            &[("Process", 22.0), ("PID", 9.0), ("State", 9.0), ("Address", 28.0), ("Log", 32.0)],
+            rows,
+            app,
+        ));
+    }
+    let mut tails = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_LOGS));
+    match s.doc("dev-logs").map(|d| &d.body) {
+        Some(Body::DevLogs(l)) => {
+            for f in l.files.iter().filter(|f| !f.lines.is_empty()) {
+                tails.add_child(para(f.name.clone(), "font-weight: 600; padding-top: 6px;"));
+                for line in &f.lines {
+                    tails.add_child(para(line.clone(), look::MONO));
+                }
+            }
+        }
+        _ => {
+            let failed = s.slots.get("dev-logs").and_then(|x| x.error.as_ref());
+            if let Some(f) = failed.filter(|f| f.kind != "no_environment") {
+                tails.add_child(ui::error_banner("the logs", f));
+            }
+        }
+    }
+    body.add_child(tails);
+    card("Processes and their logs", body)
+}
+
+/// The access keys (every endpoint with a copy button) and the test drives.
+fn local_keys(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
+    let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_KEYS));
+    let failed = s.slots.get("dev-keys").and_then(|x| x.error.as_ref());
+    if let Some(f) = failed.filter(|f| f.kind != "no_environment") {
+        body.add_child(ui::error_banner("the access keys", f));
+    }
+    let keys = match s.doc("dev-keys").map(|d| &d.body) {
+        Some(Body::DevKeys(k)) if light.state.runs() => k,
+        _ => {
+            body.add_child(quiet(if light.state.runs() {
+                "Fetching the access keys\u{2026}"
+            } else {
+                "Start the local environment to see its access keys and test drives."
+            }));
+            return card("Access keys", body);
+        }
+    };
+    body.add_child(endpoints_table(keys, app));
+    body.add_child(quiet(format!(
+        "The control plane's admin token is in {}.",
+        keys.control_token_file
+    )));
+    let shown = s.filters.dev_secrets;
+    let reveal = toggle(
+        if shown { "Hide secrets" } else { "Reveal secrets" },
+        shown,
+        ids::LOCAL_REVEAL,
+        app,
+        Toggle::DevSecrets,
+    );
+    let mut drives = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_DRIVES));
+    if keys.drives.is_empty() {
+        drives.add_child(quiet("No test drive yet."));
+    }
+    for d in &keys.drives {
+        drives.add_child(drive_card(d, app));
+    }
+    let create = if keys.token_url.is_some() {
+        primary("Create test drive", ids::DRIVE_CREATE, app, Act::CreateDrive)
+    } else {
+        unable(
+            "Create test drive",
+            "the environment runs without a token server",
+            ids::DRIVE_CREATE,
+        )
+    };
+    drives.add_child(form_row(vec![
+        field("Tier", Field::DriveTier, s, app, ids::DRIVE_TIER, "100GB", 90.0),
+        field("Name", Field::DriveName, s, app, ids::DRIVE_NAME, "Test drive", 160.0),
+        create,
+    ]));
+    drives.add_child(quiet(
+        "A test drive is a sign-up at the local token server (no payment) with an S3 key for its \
+         bucket. In AzDrive: \"Add drive\", \"Connect data source\", \"S3-compatible storage\" \
+         takes the endpoint, the bucket, the key and the secret; \"Buy storage\" signs up a drive \
+         of its own once the app uses this environment.",
+    ));
+    vcol(
+        "min-width: 0px;",
+        vec![
+            card("Access keys", body),
+            card_with("Test drives", vec![reveal], drives),
+        ],
+    )
+}
+
+/// Every endpoint of the environment with a copy button.
+fn endpoints_table(k: &DevKeysDoc, app: &RefAny) -> Dom {
+    let mut items: Vec<(String, String)> = Vec::new();
+    if let Some(t) = &k.token_url {
+        items.push(("Token server".to_string(), t.clone()));
+    }
+    items.push(("S3 endpoint".to_string(), k.s3_endpoint.clone()));
+    items.push(("Region".to_string(), k.region.clone()));
+    for n in &k.nodes {
+        items.push((format!("{} directly", n.name), n.s3_url.clone()));
+    }
+    if let Some(r) = &k.relay {
+        items.push(("Relay".to_string(), r.clone()));
+    }
+    items.push(("Control (libsql)".to_string(), k.control_url.clone()));
+    for v in &k.variables {
+        items.push((v.name.clone(), v.value.clone()));
+    }
+    let rows = items
+        .iter()
+        .map(|(what, value)| Row {
+            label: format!("{what}: {value}"),
+            cells: vec![text(what.clone()), copyable(what, value, app)],
+            pick: None,
+            picked: false,
+        })
+        .collect();
+    table(ids::LOCAL_ENDPOINTS, &[("What", 30.0), ("Address", 70.0)], rows, app)
+}
+
+/// One test drive: where it is and its keys, the secrets masked until revealed.
+fn drive_card(d: &TestDrive, app: &RefAny) -> Dom {
+    let plain = |what: &str, value: &str| -> Row {
+        Row {
+            label: format!("{what}: {value}"),
+            cells: vec![text(what.to_string()), copyable(&format!("{} {what}", d.id), value, app)],
+            pick: None,
+            picked: false,
+        }
+    };
+    let secret = |what: &str, value: &str| -> Row {
+        let cell = if value == model::MASK || value.is_empty() {
+            hrow(
+                "gap: 6px;",
+                vec![para(model::MASK.to_string(), look::MONO), quiet("reveal to copy")],
+            )
+        } else {
+            copyable(&format!("{} {what}", d.id), value, app)
+        };
+        Row {
+            label: format!("{what}: hidden unless revealed"),
+            cells: vec![text(what.to_string()), cell],
+            pick: None,
+            picked: false,
+        }
+    };
+    let rows = vec![
+        plain("Endpoint", &d.endpoint),
+        plain("Region", &d.region),
+        plain("Bucket", &d.bucket),
+        plain("Access key", &d.access_key_id),
+        secret("Secret key", &d.secret_access_key),
+        secret("Drive token", &d.drive_token),
+    ];
+    let delete = button(
+        "Delete",
+        &format!("{}-{}", ids::DRIVE_DELETE, d.id),
+        app,
+        Act::PlanDeleteDrive(d.id.clone()),
+    );
+    card_with(
+        &format!("{} - {} ({})", d.name, d.id, d.tier),
+        vec![delete],
+        table(
+            &format!("drive-{}", slug(&d.id)),
+            &[("What", 30.0), ("Value", 70.0)],
+            rows,
+            app,
+        ),
+    )
+}
+
+/// What the apps on this computer use; "Use this environment in my apps", "Back to default",
+/// "Open AzDrive".
+fn local_apps(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
+    let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_APPS));
+    let apps = s.quick().and_then(|q| q.apps_config.as_ref());
+    if let Some(a) = apps {
+        body.add_child(facts(vec![
+            ("Shared Azlin config", or_dash(a.path.as_deref())),
+            ("Its profile", or_dash(a.profile.as_deref())),
+            ("The apps' token server", a.token.clone()),
+            ("They use this environment", yes_no(a.uses_local)),
+            ("Copy of the file before", or_dash(a.backup.as_deref())),
+            ("AzCtl works on", s.env_or_dev().to_string()),
+        ]));
+        if let Some(p) = &a.problem {
+            body.add_child(quiet(format!("The file cannot be read ({p}): AzCtl leaves it alone.")));
+        }
+    }
+    let mut buttons = Vec::new();
+    if light.state.runs() {
+        buttons.push(if s.local_everywhere() {
+            button("Back to default", ids::LOCAL_PAGE_DEFAULT, app, Act::PlanUseDefault)
+        } else {
+            primary(
+                "Use this environment in my apps",
+                ids::LOCAL_PAGE_EVERYWHERE,
+                app,
+                Act::PlanUseLocal,
+            )
+        });
+        buttons.push(button("Open AzDrive", ids::OPEN_AZDRIVE, app, Act::OpenAzDrive));
+    } else {
+        buttons.push(unable(
+            "Use this environment in my apps",
+            "start the local environment first",
+            ids::LOCAL_PAGE_EVERYWHERE,
+        ));
+        if apps.is_some_and(|a| a.uses_local || a.backup.is_some()) {
+            buttons.push(button("Back to default", ids::LOCAL_PAGE_DEFAULT, app, Act::PlanUseDefault));
+        }
+        buttons.push(unable("Open AzDrive", "start the local environment first", ids::OPEN_AZDRIVE));
+    }
+    body.add_child(form_row(buttons));
+    body.add_child(quiet(
+        "\"Use this environment in my apps\" points AzCtl and every Azlin app on this computer \
+         (AzDrive, AzMail, ...) at the local environment: the shared Azlin config's endpoints, after \
+         a plan you confirm, with a copy of the file kept; the apps take it at their next start. \
+         \"Back to default\" puts the copy back. \"Open AzDrive\" starts the azul checkout's \
+         AzDrive on the local environment with a data folder of its own.",
+    ));
+    card("Use this environment in my apps", body)
+}
+
 // ==== Settings ====
 
 fn settings(s: &AzCtl, app: &RefAny) -> Dom {
@@ -2869,17 +3269,38 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
     col.add_child(
         card(
             "azctl",
-            facts(vec![
-                (
-                    "Binary",
-                    s.lookup
-                        .path
-                        .as_ref()
-                        .map_or_else(|| "not found".to_string(), |p| p.display().to_string()),
-                ),
-                ("Found by", s.lookup.rule.describe().to_string()),
-                ("Places tried", if tried.is_empty() { "-".to_string() } else { tried.join(", ") }),
-            ]),
+            vcol(
+                "min-width: 0px;",
+                vec![
+                    facts(vec![
+                        (
+                            "Binary",
+                            s.lookup.path.as_ref().map_or_else(
+                                || "not found".to_string(),
+                                |p| p.display().to_string(),
+                            ),
+                        ),
+                        ("Found by", s.lookup.rule.describe().to_string()),
+                        (
+                            "Places looked at",
+                            if tried.is_empty() { "-".to_string() } else { tried.join(", ") },
+                        ),
+                    ]),
+                    form_row(vec![
+                        field(
+                            "azctl's path (else AzCtl looks next to itself, on PATH and in this \
+                             repository's build)",
+                            Field::AzctlPath,
+                            s,
+                            app,
+                            ids::AZCTL_PATH_FIELD,
+                            "/path/to/azctl",
+                            380.0,
+                        ),
+                        button("Use this azctl", ids::AZCTL_SET, app, Act::SetAzctl),
+                    ]),
+                ],
+            ),
         )
         .with_id(ids::id(ids::AZCTL_PATH)),
     );
@@ -2894,8 +3315,9 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
             vec![
                 segmented(&crate::args::ENVS, env_index, ids::ENV, app, Seg::Env),
                 quiet(format!(
-                    "Every command runs with --env {} (from: {}). dev is `azctl dev up --processes` \
-                     on this machine; trial and live are Turso and real servers.",
+                    "Every command runs against {} (from: {}). dev is the local environment on \
+                     this computer (its light in the sidebar starts it); trial and live are Turso \
+                     and real servers.",
                     s.env_or_dev(),
                     s.env_source.describe()
                 )),
@@ -2934,13 +3356,24 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
     }
     col.add_child(card("azctl's configuration (config show)", cfg));
     let mut dev = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::DEV_STATUS));
-    dev.add_child(form_row(vec![button(
-        "Check the dev environment",
-        "dev-status-run",
-        app,
-        Act::DevStatus,
-    )]));
-    if let Some(Body::DevStatus(d)) = slot(s, "dev-status", "the dev environment", &mut dev).map(|d| &d.body) {
+    dev.add_child(form_row(vec![
+        button("Check the dev environment", "dev-status-run", app, Act::DevStatus),
+        button("Local environment page", "dev-status-local", app, Act::Page(Page::Local)),
+    ]));
+    let stopped = s
+        .slots
+        .get("dev-status")
+        .and_then(|x| x.error.as_ref())
+        .is_some_and(|e| e.kind == "no_environment");
+    let doc = if stopped {
+        dev.add_child(quiet(
+            "The local environment is stopped: the light in the sidebar starts it.".to_string(),
+        ));
+        None
+    } else {
+        slot(s, "dev-status", "the dev environment", &mut dev).map(|d| &d.body)
+    };
+    if let Some(Body::DevStatus(d)) = doc {
         dev.add_child(facts(vec![
             ("Mode", format!("{} ({}, block {})", d.mode, d.layout, d.block)),
             ("Endpoint", d.endpoint.clone()),

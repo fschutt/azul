@@ -1,0 +1,26 @@
+{
+ "contract": 1,
+ "command": "dev drive delete",
+ "env": "dev",
+ "at": 1759900000,
+ "action": "dev drive delete",
+ "dry_run": true,
+ "summary": "Delete the test drive d_7f3a (\"Test drive\")",
+ "steps": [
+  "revoke drive d_7f3a: every device of it loses access",
+  "revoke its S3 key AZKQ4F2RZ7TQ",
+  "delete its bucket d-7f3a and what is in it",
+  "forget it in /Users/me/azul-apps/iso/dev/state/drives.json"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": true,
+ "done": false,
+ "details": {
+  "id": "d_7f3a",
+  "name": "Test drive",
+  "bucket": "d-7f3a",
+  "access_key_id": "AZKQ4F2RZ7TQ"
+ },
+ "result": null
+}

@@ -158,9 +158,47 @@ pub const RESUME_PLAN: &str = "resume-plan";
 pub const ROLLBACK_VERSION: &str = "rollback-version";
 pub const ROLLBACK_PLAN: &str = "rollback-plan";
 
+// ---- the local environment: the status light in the sidebar ----
+pub const LOCAL_LIGHT: &str = "local-light";
+pub const LOCAL_START: &str = "local-start";
+pub const LOCAL_STOP: &str = "local-stop";
+pub const LOCAL_EVERYWHERE: &str = "local-everywhere";
+pub const LOCAL_DEFAULT: &str = "local-default";
+pub const LOCAL_FIND: &str = "local-find";
+
+// ---- the Local environment page ----
+pub const LOCAL: &str = "local";
+pub const LOCAL_MODE: &str = "local-mode";
+pub const LOCAL_NODES: &str = "local-nodes";
+pub const LOCAL_LAYOUT: &str = "local-layout";
+pub const LOCAL_CREATE: &str = "local-create";
+pub const LOCAL_WIPE: &str = "local-wipe";
+pub const LOCAL_TEARDOWN: &str = "local-teardown";
+pub const LOCAL_PROCESSES: &str = "local-processes";
+pub const LOCAL_LOGS: &str = "local-logs";
+pub const LOCAL_KEYS: &str = "local-keys";
+pub const LOCAL_ENDPOINTS: &str = "local-endpoints";
+pub const LOCAL_DRIVES: &str = "local-drives";
+pub const LOCAL_REVEAL: &str = "local-reveal";
+pub const LOCAL_APPS: &str = "local-apps";
+pub const LOCAL_PAGE_EVERYWHERE: &str = "local-page-everywhere";
+pub const LOCAL_PAGE_DEFAULT: &str = "local-page-default";
+pub const DRIVE_TIER: &str = "drive-tier";
+pub const DRIVE_NAME: &str = "drive-name";
+pub const DRIVE_CREATE: &str = "drive-create";
+/// `drive-delete-<id>`.
+pub const DRIVE_DELETE: &str = "drive-delete";
+/// `copy-<what>`.
+pub const COPY: &str = "copy";
+pub const OPEN_AZDRIVE: &str = "open-azdrive";
+
 // ---- Settings ----
 pub const AZCTL_PATH: &str = "azctl-path";
 pub const ENV: &str = "env";
 pub const CONFIG: &str = "config";
 pub const DEV_STATUS: &str = "dev-status";
 pub const KIT_SETTINGS: &str = "kit-settings";
+pub const AZCTL_PATH_FIELD: &str = "azctl-path-field";
+pub const AZCTL_SET: &str = "azctl-set";
+/// The pages' button to the Settings page when there is no azctl.
+pub const AZCTL_MISSING: &str = "azctl-missing";

@@ -5,10 +5,12 @@
 //! `--env <dev|trial|live>` (the environment for this run), taken out before the kit parses
 //! the rest (azul-maps' pattern).
 //!
-//! The azctl binary, first match wins ([`find_azctl`]): `--azctl`, else `AZCTL_BIN`, else
-//! `azctl` on `PATH`, else the azul-apps repository's own build - `iso/target/release/azctl`,
-//! then `iso/target/debug/azctl` - where the repository is the folder holding `iso/PLAN.md`
-//! above the AzCtl executable or the current folder.
+//! The azctl binary, first match wins ([`find_azctl`]): `--azctl`, else `AZCTL_BIN`, else the
+//! path set on the Settings page, else `azctl` beside the AzCtl executable (its folder, or an app
+//! bundle's `Contents/Resources`; never AzCtl itself on a case-blind disk), else `azctl` on
+//! `PATH`, else the azul-apps repository's own build - `iso/target/release/azctl`, then
+//! `iso/target/debug/azctl` - where the repository is the folder holding `iso/PLAN.md` above the
+//! AzCtl executable or the current folder.
 
 use std::{
     ffi::OsStr,
@@ -22,6 +24,9 @@ pub const ENVS: [&str; 3] = ["dev", "trial", "live"];
 
 /// The variable naming the azctl binary.
 pub const AZCTL_VAR: &str = "AZCTL_BIN";
+
+/// The settings key of the azctl binary set on the Settings page.
+pub const AZCTL_KEY: &str = "azctl";
 
 /// azctl's file name on this platform.
 pub const AZCTL_NAME: &str = if cfg!(windows) { "azctl.exe" } else { "azctl" };
@@ -120,6 +125,10 @@ pub enum Rule {
     Flag,
     /// `AZCTL_BIN`.
     EnvVar,
+    /// The path set on the Settings page.
+    Setting,
+    /// `azctl` beside the AzCtl executable ([`beside_candidates`]).
+    Beside,
     /// `azctl` on `PATH`.
     Path,
     /// The azul-apps repository's build (`iso/target/{release,debug}/azctl`).
@@ -135,9 +144,14 @@ impl Rule {
         match self {
             Rule::Flag => "the --azctl switch",
             Rule::EnvVar => "the AZCTL_BIN variable",
+            Rule::Setting => "the path set on the Settings page",
+            Rule::Beside => "next to AzCtl",
             Rule::Path => "azctl on PATH",
             Rule::Repo => "the repository's own build (iso/target)",
-            Rule::None => "not found: pass --azctl, set AZCTL_BIN or build azctl",
+            Rule::None => {
+                "not found: AzCtl looked next to itself, on PATH and in this repository's build; \
+                 set its path on the Settings page"
+            }
         }
     }
 }
@@ -157,6 +171,8 @@ pub struct LookupInputs<'a> {
     pub flag: Option<&'a Path>,
     /// `AZCTL_BIN`.
     pub env_var: Option<&'a str>,
+    /// The path set on the Settings page.
+    pub setting: Option<&'a Path>,
     /// `PATH`.
     pub path_var: Option<&'a OsStr>,
     /// The AzCtl executable.
@@ -178,6 +194,25 @@ pub fn repo_root(start: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf
     None
 }
 
+/// Where azctl may lie beside AzCtl (`exe`): AzCtl's own folder - unless AzCtl's name is azctl's
+/// but for case, which on macOS and Windows makes that file AzCtl itself - and an app bundle's
+/// `Contents/Resources`.
+#[must_use]
+pub fn beside_candidates(exe: &Path) -> Vec<PathBuf> {
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
+    };
+    let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase());
+    let mut out = Vec::new();
+    if stem(exe) != stem(Path::new(AZCTL_NAME)) {
+        out.push(dir.join(AZCTL_NAME));
+    }
+    if let Some(contents) = dir.parent() {
+        out.push(contents.join("Resources").join(AZCTL_NAME));
+    }
+    out
+}
+
 /// The azctl binary by the rules above; `is_file` says whether a path is a file.
 #[must_use]
 pub fn find_azctl(inputs: &LookupInputs<'_>, is_file: &dyn Fn(&Path) -> bool) -> Lookup {
@@ -197,6 +232,26 @@ pub fn find_azctl(inputs: &LookupInputs<'_>, is_file: &dyn Fn(&Path) -> bool) ->
             rule: Rule::EnvVar,
             tried,
         };
+    }
+    if let Some(setting) = inputs.setting.filter(|p| !p.as_os_str().is_empty()) {
+        tried.push(setting.to_path_buf());
+        if is_file(setting) {
+            return Lookup {
+                path: Some(setting.to_path_buf()),
+                rule: Rule::Setting,
+                tried,
+            };
+        }
+    }
+    for beside in inputs.exe.map(beside_candidates).unwrap_or_default() {
+        tried.push(beside.clone());
+        if is_file(&beside) {
+            return Lookup {
+                path: Some(beside),
+                rule: Rule::Beside,
+                tried,
+            };
+        }
     }
     if let Some(path_var) = inputs.path_var {
         for dir in std::env::split_paths(path_var) {
@@ -240,9 +295,9 @@ pub fn find_azctl(inputs: &LookupInputs<'_>, is_file: &dyn Fn(&Path) -> bool) ->
     }
 }
 
-/// [`find_azctl`] on this machine.
+/// [`find_azctl`] on this machine; `setting` is the path set on the Settings page.
 #[must_use]
-pub fn lookup_now(flag: Option<&Path>) -> Lookup {
+pub fn lookup_now(flag: Option<&Path>, setting: Option<&Path>) -> Lookup {
     let env_var = std::env::var(AZCTL_VAR).ok();
     let path_var = std::env::var_os("PATH");
     let exe = std::env::current_exe().ok();
@@ -251,6 +306,7 @@ pub fn lookup_now(flag: Option<&Path>) -> Lookup {
         &LookupInputs {
             flag,
             env_var: env_var.as_deref(),
+            setting,
             path_var: path_var.as_deref(),
             exe: exe.as_deref(),
             cwd: cwd.as_deref(),

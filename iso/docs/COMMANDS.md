@@ -20,7 +20,7 @@ Commands:
   bucket       Buckets: create, list, set flags, delete
   key          Long-lived S3 keys for third-party tools
   creds        Temporary credentials for a bucket, minted by ctl (tests and curl)
-  dev          The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`
+  dev          The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`, `dev keys`, test drives, `dev use-local` for the apps on this computer
   test         The test suites: e2e, chaos, sim, kernel, gui, release, differential
   build        Build artifacts (binaries, kernels, images) locally; `build fetch` fills the input cache
   revoke       Revoke a drive or a member at once (nodes poll revocations)
@@ -640,16 +640,22 @@ Options:
 
 ### `azctl dev`
 
-The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`
+The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`, `dev keys`, test drives, `dev use-local` for the apps on this computer
 
 ```
 azctl dev [OPTIONS] <COMMAND>
 
 Commands:
-  up      
-  down    
-  status  
-  logs    
+  up            
+  down          
+  status        
+  logs          
+  node          One node of the running environment: `stop` (SIGTERM; a VM loses power), `kill` (SIGKILL), `start` (with the arguments `up` gave it), `restart`
+  keys          What a client needs: the token server, the S3 endpoint and each node, the relay, the control URL, the test drives (their secrets with --show-secrets)
+  drive         Test drives at the local token server: `drive create`, `drive delete <id>`
+  use-local     Points every Azlin app on this computer at the local environment (the shared Azlin config's endpoints; a copy of the file first)
+  use-default   Points the Azlin apps on this computer back where they were before `dev use-local`
+  open-azdrive  Starts AzDrive of the azul checkout on the local environment (with its own data folder)
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -657,6 +663,14 @@ Options:
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
+
+Testing an app against the local environment (the AzCtl GUI's Local environment page does the same
+with buttons): `azctl dev up --processes`, then `azctl dev keys` (endpoints and test drives),
+`azctl dev drive create` (a test drive and its S3 key), `azctl dev use-local` (every Azlin app on
+this computer uses the local environment from its next start; `azctl dev use-default` goes back),
+`azctl dev open-azdrive` (AzDrive of the azul checkout, on its own data folder). `dev up` and
+`dev down` print their progress line by line and, under `--json`, answer with an action document
+whose result names the endpoints, processes, pids and log files (iso/docs/AZCTL-JSON.md).
 
 #### `azctl dev up`
 
@@ -688,6 +702,8 @@ Options:
           The last node reports this release (canary routing, D53)
       --target <TARGET>
           VM mode: the kernel target (cloud-x86, sx65, qemu-arm64)
+      --dry-run
+          The plan: what starts on which ports (nothing starts)
   -h, --help
           Print help
 ```
@@ -700,8 +716,9 @@ azctl dev down [OPTIONS]
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --wipe       
+      --wipe       Delete the state dir too: the database, the nodes' data, the test drives (asks first)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    
   -h, --help       Print help
 ```
 
@@ -713,6 +730,7 @@ azctl dev status [OPTIONS]
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --quick      Files and pids only, no node asked; a stopped environment answers too
       --yes        Answer yes to confirmations (scripted tests against a test account only)
   -h, --help       Print help
 ```
@@ -729,6 +747,123 @@ Options:
       --lines <LINES>  [default: 40]
       --yes            Answer yes to confirmations (scripted tests against a test account only)
   -h, --help           Print help
+```
+
+#### `azctl dev keys`
+
+What a client needs: the token server, the S3 endpoint and each node, the relay, the control URL, the test drives (their secrets with --show-secrets)
+
+```
+azctl dev keys [OPTIONS]
+
+Options:
+      --env <ENV>     Environment: trial | live (dev commands use their own `dev` environment)
+      --json          One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --show-secrets  
+      --yes           Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help          Print help
+```
+
+#### `azctl dev drive`
+
+Test drives at the local token server: `drive create`, `drive delete <id>`
+
+```
+azctl dev drive [OPTIONS] <COMMAND>
+
+Commands:
+  create  A development sign-up at the local token server (no payment) and a long-lived S3 key for its bucket; `dev keys` lists the drive
+  delete  Revokes a test drive and its S3 key, deletes its bucket and forgets it
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+#### `azctl dev drive create`
+
+```
+azctl dev drive create [OPTIONS]
+
+Options:
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --tier <TIER>  [default: 100GB]
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --name <NAME>  [default: "Test drive"]
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+      --show-secrets The S3 secret and the drive token in the answer (else masked)
+      --dry-run      
+  -h, --help         Print help
+```
+
+#### `azctl dev drive delete`
+
+```
+azctl dev drive delete [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    
+  -h, --help       Print help
+```
+
+#### `azctl dev use-local`
+
+Points every Azlin app on this computer at the local environment (the shared Azlin config's endpoints; a copy of the file first)
+
+```
+azctl dev use-local [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    
+  -h, --help       Print help
+```
+
+The shared Azlin config is `$AZLIN_CONFIG`, else `~/.azlin/config.json`. The run sets its
+`endpoints` section's `profile` (`local`), `token`, `s3` and (when the environment has one)
+`relay`, keeps every other key and section, and copies the file first to
+`~/.azlin/config.json.before-local`. It asks before it writes (the plan shows the section before and
+after).
+
+#### `azctl dev use-default`
+
+Points the Azlin apps on this computer back where they were before `dev use-local`
+
+```
+azctl dev use-default [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    
+  -h, --help       Print help
+```
+
+#### `azctl dev open-azdrive`
+
+Starts AzDrive of the azul checkout on the local environment (with its own data folder)
+
+```
+azctl dev open-azdrive [OPTIONS]
+
+Options:
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --azul <AZUL>  The azul checkout (else $AZUL_DIR, else ../azul next to this repository)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run      
+  -h, --help         Print help
 ```
 
 ### `azctl test`

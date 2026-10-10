@@ -12,8 +12,14 @@
 //! keys), Customers (content reports: read, decide, enter one received by mail; incidents,
 //! revocations, link blocks; payment events - chargebacks, SEPA returns - accepted or their
 //! mandate stopped; authority requests: read, what we hold, the response, enter one received by
-//! letter), Releases (rollout status, start, halt, resume, rollback), Settings (the azctl binary,
-//! the environment, the Turso URL azctl uses, the dev environment, appearance).
+//! letter), Releases (rollout status, start, halt, resume, rollback), Local environment (the
+//! local test environment: start it as processes or VMs, stop it or tear it down with its data,
+//! each process's state and log tail, its access keys - the token server, the S3 endpoint, each
+//! node, the relay, the control URL - with copy buttons, test drives with their secrets masked
+//! until revealed, "Use local everywhere" and "Back to default", Open AzDrive), Settings (the
+//! azctl binary and a path for it, the environment, the Turso URL azctl uses, the dev
+//! environment, appearance). A status light for the local environment stays in the sidebar on
+//! every page, with Start / Stop beside it (polled with `dev status --quick`).
 //!
 //! AZCTL STAYS THE ONE IMPLEMENTATION: every page runs `azctl --json --env <env> ...` as a
 //! subprocess on an azul Thread ([`runner`]) and renders the document it prints
@@ -27,9 +33,9 @@
 //! keychain and the secrets repo.
 //!
 //! Switches: azul-appkit's (`--screen <page>`, `--size`, `--theme`, `--mode`, `--shot`,
-//! `--data-dir`), and `--azctl <path>` (else `AZCTL_BIN`, else `azctl` on PATH, else the
-//! repository's `iso/target/{release,debug}/azctl`), `--env dev|trial|live` (else the setting,
-//! else azctl's default environment).
+//! `--data-dir`), and `--azctl <path>` (else `AZCTL_BIN`, else the path set on the Settings page,
+//! else `azctl` next to AzCtl, else `azctl` on PATH, else the repository's
+//! `iso/target/{release,debug}/azctl`), `--env dev|trial|live` (else the setting, else dev).
 //!
 //! Keys: Mod+1 .. Mod+9 and Mod+0 the first ten pages, F5 refresh, Escape closes the confirm
 //! (else cancels the page's running command), Mod+, the settings, F1 the shortcuts; Tab walks
@@ -42,13 +48,16 @@
 //! `AZCTL_LOADED <page> <slot>` / `AZCTL_FINDINGS <page> <slot>` / `AZCTL_ERROR <page> <kind>`
 //! for what a command answered, `AZCTL_PLANNING <action>`, `AZCTL_PLAN <action>` (the confirm
 //! opens), `AZCTL_CONFIRM <action>`, `AZCTL_DECLINED <action>`, `AZCTL_ACTION <action>
-//! <done|failed>`, `AZCTL_CANCEL <job>`, `AZCTL_LINES <n>` (follow), `AZCTL_NOTICE <text>`.
+//! <done|failed>`, `AZCTL_CANCEL <job>`, `AZCTL_LINES <n>` (follow), `AZCTL_NOTICE <text>`,
+//! `AZCTL_LOCAL <state> <up>/<total>` when the status light changes, `AZCTL_COPIED <what>` (a
+//! copy button; never the value).
 
 pub mod actions;
 pub mod args;
 pub mod format;
 pub mod forms;
 pub mod ids;
+pub mod local;
 pub mod look;
 pub mod model;
 pub mod pages;
@@ -66,10 +75,13 @@ use std::{
 
 use azul::{
     callbacks::WriteBackCallbackType,
-    dom::VirtualKeyCode,
+    dom::{ClipboardContent, VirtualKeyCode},
     prelude::*,
     shells::{MediaShell, ShellThemeAccent, ShellThemeScope},
+    str::String as AzString,
     task::{Thread, ThreadId},
+    time::SystemTimeDiff,
+    vec::StyledTextRunVec,
     widgets::{
         DataTableCell, DataTableCellRef, DataTableEvent, DataTableView, ModalState,
         OnTextInputReturn, SegmentedState, StandardDialogEvent, StandardDialogEventKind,
@@ -79,18 +91,18 @@ use azul::{
 use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::Shortcut, ui as kit};
 
 use crate::{
-    actions::{ActionRequest, OverflowForm, ProvisionForm},
-    args::{Lookup, ENVS},
+    actions::{ActionKind, ActionRequest, OverflowForm, ProvisionForm},
+    args::{Lookup, AZCTL_KEY, ENVS},
     forms::{Field, Forms, Toggle},
     model::{ActionDoc, Body, Document, Failure, FollowLine, LogEvent, LogRollup, Parsed},
-    pages::{Fetch, Filters, Page, Slot, LOG_LEVELS, LOG_SINCE},
+    pages::{Fetch, Filters, Page, Slot, LOG_LEVELS, LOG_SINCE, QUICK, QUICK_KEY},
     runner::{JobDone, JobEvent, JobInit, JobMsg, Tail},
 };
 
 // ==== The app's facts ====
 
 /// The screens `--screen` opens: the pages' names.
-pub const SCREENS: [&str; 11] = [
+pub const SCREENS: [&str; 12] = [
     "overview",
     "connections",
     "capacity",
@@ -101,6 +113,7 @@ pub const SCREENS: [&str; 11] = [
     "keys",
     "customers",
     "releases",
+    "local",
     "settings",
 ];
 
@@ -136,6 +149,13 @@ pub const SHORTCUTS: [Shortcut; 5] = [
 
 /// The settings key of the environment chosen last.
 pub const ENV_KEY: &str = "env";
+
+/// The settings key of the environment AzCtl worked on before "Use local everywhere" (what "Back
+/// to default" goes back to).
+pub const ENV_BEFORE_LOCAL_KEY: &str = "env-before-local";
+
+/// How often the status light asks `dev status --quick`, ms.
+pub const POLL_MS: u64 = 5_000;
 
 /// The sidebar's share of the window's width.
 pub const SIDEBAR_RATIO: f32 = 0.2;
@@ -240,6 +260,32 @@ impl Outcome {
         }
     }
 
+    /// A local-environment change's outcome: its summary, its warnings and its plain result values
+    /// (a pid, a path; not the nested environment, never a secret: those are masked anyway).
+    fn brief(page: Page, a: &ActionDoc, ok: bool) -> Self {
+        let mut lines = Vec::new();
+        if let Some(obj) = a.result.as_object() {
+            for (k, v) in obj {
+                match v {
+                    serde_json::Value::String(x) => lines.push(format!("{k}: {x}")),
+                    serde_json::Value::Number(n) => lines.push(format!("{k}: {n}")),
+                    _ => {}
+                }
+            }
+        }
+        lines.extend(a.warnings.iter().cloned());
+        Self {
+            page,
+            ok,
+            title: if ok {
+                format!("Done: {}", a.summary)
+            } else {
+                format!("Not done: {}", a.summary)
+            },
+            lines,
+        }
+    }
+
     fn form(page: Page, why: &str) -> Self {
         Self {
             page,
@@ -294,6 +340,8 @@ pub struct AzCtl {
     pub env_source: EnvSource,
     /// The azctl binary and how it was found.
     pub lookup: Lookup,
+    /// `--azctl` (it wins over a path set on the Settings page).
+    pub azctl_flag: Option<std::path::PathBuf>,
     /// The latest document of every command, by slot.
     pub slots: BTreeMap<String, Slot>,
     pub jobs: Vec<Job>,
@@ -316,6 +364,10 @@ pub struct AzCtl {
     /// How many times `layout()` ran.
     pub layouts: u64,
     pub window: (f32, f32),
+    /// The status light's last marker (`AZCTL_LOCAL ...` is printed when it changes).
+    pub local_seen: String,
+    /// The environment before "Use local everywhere".
+    pub env_before_local: Option<String>,
 }
 
 impl AzCtl {
@@ -346,6 +398,35 @@ impl AzCtl {
     #[must_use]
     pub fn fetching(&self, key: &str) -> bool {
         self.slots.get(key).is_some_and(|s| s.running.is_some())
+    }
+
+    /// The status light: the latest `dev status --quick` and the start or stop running now.
+    #[must_use]
+    pub fn light(&self) -> local::Light {
+        let slot = self.slots.get(QUICK_KEY);
+        let quick = match slot.and_then(|s| s.doc.as_ref()).map(|d| &d.body) {
+            Some(Body::DevStatus(d)) => Some(d),
+            _ => None,
+        };
+        let error = slot.and_then(|s| s.error.as_ref());
+        let starting = self.jobs.iter().any(|j| local::is_start(&j.label));
+        let stopping = self.jobs.iter().any(|j| local::is_stop(&j.label));
+        local::light(quick, error, starting, stopping, self.lookup.path.is_some())
+    }
+
+    /// The latest `dev status --quick` document, if any.
+    #[must_use]
+    pub fn quick(&self) -> Option<&model::DevStatusDoc> {
+        match self.doc(QUICK_KEY).map(|d| &d.body) {
+            Some(Body::DevStatus(d)) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// Whether "Use local everywhere" is on (AzCtl on dev, the apps on the local environment).
+    #[must_use]
+    pub fn local_everywhere(&self) -> bool {
+        local::everywhere(self.env.as_deref(), self.quick())
     }
 
     /// The disk the Disks page's table points at: `(node, disk)`.
@@ -417,6 +498,27 @@ pub enum Act {
     DevStatus,
     OpenKitSettings,
     Toggle(Toggle),
+    /// The local environment's Start, with the page's choices (processes or VMs, nodes, layout).
+    LocalUp,
+    /// Stop: `dev down` (the data stays until the next start).
+    LocalDown,
+    /// Teardown: Stop, or with "wipe data" the plan of `dev down --wipe`.
+    LocalTeardown,
+    /// `dev drive create` with the page's tier and name.
+    CreateDrive,
+    /// `dev drive delete <id>`, planned.
+    PlanDeleteDrive(String),
+    /// A copy button: what it copies (the notice names it), the value.
+    Copy { what: String, value: String },
+    /// "Use local everywhere": `dev use-local`, planned; once it ran AzCtl works on dev too.
+    PlanUseLocal,
+    /// "Back to default": `dev use-default`, planned; once it ran AzCtl goes back to the
+    /// environment it had before.
+    PlanUseDefault,
+    /// `dev open-azdrive`.
+    OpenAzDrive,
+    /// The azctl path typed on the Settings page.
+    SetAzctl,
 }
 
 /// The app and an act (a button's or a row's data).
@@ -441,6 +543,8 @@ pub enum Seg {
     LogsSince,
     LogsLevel,
     CustomersTab,
+    /// The local environment's nodes: processes or VMs.
+    LocalMode,
 }
 
 /// The app and a segmented control.
@@ -804,6 +908,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
     };
     match job.purpose {
         Purpose::Fetch { key } => {
+            let ran = s.light().state.runs();
             mark(page, &key, &parsed);
             let _ = s
                 .slots
@@ -811,6 +916,18 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 .or_default()
                 .finish(id, parsed, format::now());
             rows_changed(&mut s.tables, tables_of(&key));
+            // the environment came up or went down: the Local page's keys and logs again
+            // (on any page: a keys slot holding only an error would not be fetched again)
+            if key == QUICK_KEY && s.light().state.runs() != ran {
+                let rest: Vec<Fetch> = Page::Local
+                    .fetches(&s.filters)
+                    .into_iter()
+                    .filter(|f| f.key != QUICK_KEY)
+                    .collect();
+                for f in rest {
+                    fetch(app, s, info, f, Page::Local, false);
+                }
+            }
         }
         Purpose::Plan(request) => {
             let failure = match parsed {
@@ -842,11 +959,14 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             }
         }
         Purpose::Run(request) => {
+            if done_action(&parsed) {
+                after_local_change(app, s, info, request.kind);
+            }
             finish_change(s, page, request.label(), parsed);
             fetch_page(app, s, info, page, true);
         }
         Purpose::Submit { label } => {
-            finish_change(s, page, &label, parsed);
+            let _ = finish_change(s, page, &label, parsed);
             fetch_page(app, s, info, page, true);
         }
         Purpose::Follow => {
@@ -858,8 +978,143 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
     }
 }
 
-/// The answer of a change (an action's run, a submit) as the page's outcome.
-fn finish_change(s: &mut AzCtl, page: Page, label: &str, parsed: Parsed) {
+/// Whether `parsed` is an action that ran to its end.
+fn done_action(parsed: &Parsed) -> bool {
+    matches!(
+        parsed,
+        Parsed::Doc(Document {
+            body: Body::Action(a),
+            findings: false,
+            ..
+        }) if a.done
+    )
+}
+
+/// "Use local everywhere" ran: AzCtl itself goes to dev (the environment before is kept for the
+/// way back); "Back to default" ran: AzCtl goes back to it.
+fn after_local_change(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, kind: ActionKind) {
+    let kit_ref = s.kit.clone();
+    match kind {
+        ActionKind::DevUseLocal => {
+            if s.env.as_deref() != Some("dev") {
+                let before = s.env.clone().unwrap_or_else(|| "dev".to_string());
+                kit::set_value(&kit_ref, info, ENV_BEFORE_LOCAL_KEY, &before);
+                s.env_before_local = Some(before);
+            }
+            kit::set_value(&kit_ref, info, ENV_KEY, "dev");
+            set_env(app, s, info, "dev", EnvSource::Setting);
+            println!("AZCTL_EVERYWHERE on");
+        }
+        ActionKind::DevUseDefault => {
+            let before = s
+                .env_before_local
+                .take()
+                .filter(|e| e != "dev" && ENVS.contains(&e.as_str()));
+            if let Some(env) = before {
+                kit::set_value(&kit_ref, info, ENV_KEY, &env);
+                set_env(app, s, info, &env, EnvSource::Setting);
+            }
+            kit::set_value(&kit_ref, info, ENV_BEFORE_LOCAL_KEY, "");
+            println!("AZCTL_EVERYWHERE off");
+        }
+        _ => {}
+    }
+}
+
+/// A local-environment command that needs no confirm: it runs at once, its outcome (and with
+/// `long` its progress) on the Local environment page.
+fn submit(
+    app: &RefAny,
+    s: &mut AzCtl,
+    info: &mut CallbackInfo,
+    args: Vec<String>,
+    label: &str,
+    long: bool,
+) {
+    let spec = JobSpec {
+        purpose: Purpose::Submit {
+            label: label.to_string(),
+        },
+        args,
+        page: Page::Local,
+        label: label.to_string(),
+        long,
+        with_env: true,
+    };
+    let _ = start_job(app, s, info, spec);
+}
+
+/// A form that does not check out: why, on `page`.
+fn form_error(s: &mut AzCtl, page: Page, why: &str) {
+    s.say(format!("Check the form: {why}"));
+    s.outcome = Some(Outcome::form(page, why));
+}
+
+/// A copy button: the value on the clipboard, the notice naming what was copied (never the value:
+/// it may be a secret).
+fn copy(s: &mut AzCtl, info: &mut CallbackInfo, what: &str, value: &str) {
+    info.set_clipboard_content(ClipboardContent {
+        plain_text: AzString::from(value),
+        styled_runs: StyledTextRunVec::create(),
+        html: OptionString::None,
+    });
+    println!("AZCTL_COPIED {what}");
+    s.say(format!("Copied {what}"));
+}
+
+/// The azctl path typed on the Settings page: kept (empty: forgotten) and looked up again.
+fn set_azctl(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
+    let typed = s.forms.get(Field::AzctlPath).trim().to_string();
+    let path = std::path::PathBuf::from(&typed);
+    if !typed.is_empty() && !path.is_file() {
+        form_error(s, Page::Settings, &format!("there is no file {typed}"));
+        return;
+    }
+    let kit_ref = s.kit.clone();
+    kit::set_value(&kit_ref, info, AZCTL_KEY, &typed);
+    let setting = (!typed.is_empty()).then_some(path.as_path());
+    s.lookup = args::lookup_now(s.azctl_flag.as_deref(), setting);
+    println!("AZCTL_AZCTL {}", s.lookup.rule.describe());
+    let found = s
+        .lookup
+        .path
+        .as_ref()
+        .map_or_else(|| "no azctl".to_string(), |p| p.display().to_string());
+    s.say(format!("azctl: {found} ({})", s.lookup.rule.describe()));
+    let page = s.page;
+    fetch_page(app, s, info, page, true);
+    poll_light(app, s, info);
+}
+
+/// The status light asks `dev status --quick` (not while it asks already).
+fn poll_light(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
+    if s.lookup.path.is_some() {
+        fetch(app, s, info, Fetch::new(QUICK_KEY, &QUICK), Page::Local, false);
+    }
+    note_light(s);
+}
+
+/// `AZCTL_LOCAL <state> <up>/<total>` when the light changed.
+fn note_light(s: &mut AzCtl) {
+    let marker = s.light().marker();
+    if marker != s.local_seen {
+        println!("AZCTL_LOCAL {marker}");
+        s.local_seen = marker;
+    }
+}
+
+/// The status light's poll, every [`POLL_MS`].
+extern "C" fn on_poll_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let handle = data.clone();
+    if let Some(mut guard) = data.downcast_mut::<AzCtl>() {
+        let s = &mut *guard;
+        poll_light(&handle, s, &mut info.callback_info);
+    }
+    TimerCallbackReturn::continue_unchanged()
+}
+
+/// The answer of a change (an action's run, a submit) as the page's outcome; whether it ran.
+fn finish_change(s: &mut AzCtl, page: Page, label: &str, parsed: Parsed) -> bool {
     match parsed {
         Parsed::Doc(Document {
             body: Body::Action(a),
@@ -869,12 +1124,18 @@ fn finish_change(s: &mut AzCtl, page: Page, label: &str, parsed: Parsed) {
             let ok = a.done && !findings;
             println!("AZCTL_ACTION {label} {}", if ok { "done" } else { "failed" });
             s.notice = a.summary.clone();
-            s.outcome = Some(Outcome::from_action(page, &a, ok));
+            s.outcome = Some(if label.starts_with("dev ") {
+                Outcome::brief(page, &a, ok)
+            } else {
+                Outcome::from_action(page, &a, ok)
+            });
+            ok
         }
         Parsed::Error(f) => {
             println!("AZCTL_ACTION {label} failed");
             println!("AZCTL_ERROR {} {}", page.name(), f.kind);
             s.outcome = Some(Outcome::failed(page, &format!("{label} failed"), &f));
+            false
         }
         Parsed::Doc(_) => {
             println!("AZCTL_ACTION {label} failed");
@@ -883,10 +1144,12 @@ fn finish_change(s: &mut AzCtl, page: Page, label: &str, parsed: Parsed) {
                 &format!("{label}: no answer"),
                 &bad("azctl answered with no action document".to_string()),
             ));
+            false
         }
         Parsed::Bad(why) => {
             println!("AZCTL_ACTION {label} failed");
             s.outcome = Some(Outcome::failed(page, &format!("{label} failed"), &bad(why)));
+            false
         }
     }
 }
@@ -938,6 +1201,7 @@ pub extern "C" fn on_job(mut app: RefAny, mut msg: RefAny, mut info: CallbackInf
             JobEvent::Done(done) => finish_job(&handle, s, &mut info, m.id, done),
         }
     }
+    note_light(s);
     Update::RefreshDom
 }
 
@@ -963,6 +1227,7 @@ pub extern "C" fn on_act(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     let s = &mut *guard;
     act_on(&handle, s, &mut info, act);
+    note_light(s);
     Update::RefreshDom
 }
 
@@ -1265,6 +1530,15 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             false,
         ),
         Act::OpenKitSettings => {}
+        Act::Toggle(Toggle::DevSecrets) => {
+            s.filters.dev_secrets = !s.filters.dev_secrets;
+            let f = pages::keys_fetch(&s.filters);
+            // a fetch of the other kind runs: this one follows it
+            if let Some(slot) = s.slots.get_mut(&f.key) {
+                slot.running = None;
+            }
+            fetch(app, s, info, f, Page::Local, false);
+        }
         Act::Toggle(Toggle::ReportsAll) => {
             s.filters.reports_all = !s.filters.reports_all;
             fetch_page(app, s, info, Page::Customers, true);
@@ -1278,6 +1552,46 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             fetch_page(app, s, info, Page::Customers, true);
         }
         Act::Toggle(t) => s.forms.flip(t),
+        Act::LocalUp => {
+            let f = &s.forms;
+            let args = local::up_args(
+                f.local_vms,
+                f.get(Field::LocalNodes),
+                f.get(Field::LocalLayout),
+            );
+            match args {
+                Ok(args) => {
+                    show_page(app, s, info, Page::Local);
+                    submit(app, s, info, args, "dev up", true);
+                }
+                Err(why) => {
+                    show_page(app, s, info, Page::Local);
+                    form_error(s, Page::Local, &why);
+                }
+            }
+        }
+        Act::LocalDown => submit(app, s, info, local::down_args(), "dev down", true),
+        Act::LocalTeardown => {
+            if s.forms.local_wipe {
+                plan(app, s, info, Ok(actions::dev_down_wipe()));
+            } else {
+                submit(app, s, info, local::down_args(), "dev down", true);
+            }
+        }
+        Act::CreateDrive => {
+            let args =
+                local::drive_create_args(s.forms.get(Field::DriveTier), s.forms.get(Field::DriveName));
+            match args {
+                Ok(args) => submit(app, s, info, args, "dev drive create", false),
+                Err(why) => form_error(s, Page::Local, &why),
+            }
+        }
+        Act::PlanDeleteDrive(id) => plan(app, s, info, actions::dev_drive_delete(&id)),
+        Act::Copy { what, value } => copy(s, info, &what, &value),
+        Act::PlanUseLocal => plan(app, s, info, Ok(actions::dev_use_local())),
+        Act::PlanUseDefault => plan(app, s, info, Ok(actions::dev_use_default())),
+        Act::OpenAzDrive => submit(app, s, info, local::open_azdrive_args(), "dev open-azdrive", false),
+        Act::SetAzctl => set_azctl(app, s, info),
     }
 }
 
@@ -1355,6 +1669,7 @@ pub extern "C" fn on_seg(mut data: RefAny, mut info: CallbackInfo, state: Segmen
             s.filters.customers_tab = index.min(pages::CUSTOMER_TABS.len() - 1);
             fetch_page(&handle, s, &mut info, Page::Customers, false);
         }
+        Seg::LocalMode => s.forms.local_vms = index == 1,
     }
     Update::RefreshDom
 }
@@ -1566,6 +1881,11 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         let page = s.page;
         show_page(&handle, s, &mut info, page);
     }
+    // the status light: asked now, then every POLL_MS
+    let timer = Timer::create(handle.clone(), on_poll_tick, info.get_system_time_fn())
+        .with_interval(Duration::System(SystemTimeDiff::from_millis(POLL_MS)));
+    info.add_timer(TimerId::unique(), timer);
+    poll_light(&handle, s, &mut info);
     Update::RefreshDom
 }
 
@@ -1632,24 +1952,32 @@ pub fn start() {
     let screen = parsed.kit.screen.clone();
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &[], parsed.kit.clone());
     kit::pin_theme(&kit_ref, azul_appkit::Theme::Flora);
-    let remembered = {
+    let setting = |key: &str| {
         let mut k = kit_ref.clone();
         k.downcast_ref::<kit::Kit>()
-            .and_then(|k| k.settings.get(ENV_KEY).map(str::to_string))
-            .filter(|e| ENVS.contains(&e.as_str()))
+            .and_then(|k| k.settings.get(key).map(str::to_string))
     };
+    let remembered = setting(ENV_KEY).filter(|e| ENVS.contains(&e.as_str()));
+    let env_before_local = setting(ENV_BEFORE_LOCAL_KEY).filter(|e| ENVS.contains(&e.as_str()));
+    let azctl_setting = setting(AZCTL_KEY).filter(|p| !p.trim().is_empty());
     let (env, env_source) = initial_env(parsed.env.clone(), remembered);
+    let mut forms = Forms::default();
+    if let Some(p) = &azctl_setting {
+        forms.set(Field::AzctlPath, p);
+    }
+    let azctl_path = azctl_setting.as_ref().map(std::path::PathBuf::from);
     let state = AzCtl {
         kit: kit_ref.clone(),
         page: screen.as_deref().and_then(Page::named).unwrap_or_default(),
         env,
         env_source,
-        lookup: args::lookup_now(parsed.azctl.as_deref()),
+        lookup: args::lookup_now(parsed.azctl.as_deref(), azctl_path.as_deref()),
+        azctl_flag: parsed.azctl.clone(),
         slots: BTreeMap::new(),
         jobs: Vec::new(),
         next_job: 1,
         filters: Filters::default(),
-        forms: Forms::default(),
+        forms,
         confirm: None,
         tables: BTreeMap::new(),
         follow: Follow::default(),
@@ -1660,6 +1988,8 @@ pub fn start() {
         authority_pick: None,
         layouts: 0,
         window: parsed.kit.size.unwrap_or((1240.0, 820.0)),
+        local_seen: String::new(),
+        env_before_local,
     };
     let config = kit::app_config(&kit_ref);
     let window = kit::window_options(
@@ -1710,6 +2040,46 @@ mod tests {
         assert_eq!(tables_of("disks").to_vec(), vec![ids::DISKS_TABLE]);
         assert!(tables_of("status").is_empty(), "no table shows the status");
         assert!(tables_of("disk-status").is_empty(), "a node's disks are a simple table");
+    }
+
+    fn action(json: &str) -> ActionDoc {
+        match model::parse(json, Some(0)) {
+            Parsed::Doc(Document {
+                body: Body::Action(a),
+                ..
+            }) => a,
+            other => panic!("not an action: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_local_changes_outcome_lists_its_plain_values_not_the_whole_environment() {
+        let up = action(include_str!("../fixtures/dev-up-done.json"));
+        let o = Outcome::brief(Page::Local, &up, true);
+        assert_eq!(o.title, "Done: Started the local environment: 3 of 3 nodes up");
+        assert!(o.lines.is_empty(), "no nested environment, no booleans: {:?}", o.lines);
+        let open = action(include_str!("../fixtures/dev-open-azdrive-done.json"));
+        let o = Outcome::brief(Page::Local, &open, true);
+        assert!(o.lines.iter().any(|l| l == "pid: 5120"), "{:?}", o.lines);
+        assert!(o.lines.iter().any(|l| l.starts_with("log: ")), "{:?}", o.lines);
+    }
+
+    #[test]
+    fn only_an_action_that_ran_to_its_end_switches_the_environment() {
+        let done = model::parse(include_str!("../fixtures/dev-up-done.json"), Some(0));
+        assert!(done_action(&done));
+        let plan = model::parse(include_str!("../fixtures/dev-use-local-plan.json"), Some(0));
+        assert!(!done_action(&plan), "a plan changed nothing");
+        let findings = model::parse(include_str!("../fixtures/dev-up-done.json"), Some(1));
+        assert!(!done_action(&findings), "azctl exited 1");
+    }
+
+    #[test]
+    fn the_local_page_is_a_screen_and_its_copy_buttons_have_plain_ids() {
+        assert_eq!(Page::named("local"), Some(Page::Local));
+        assert_eq!(view::slug("d_7f3a Secret key"), "d-7f3a-secret-key");
+        assert_eq!(view::slug("S3 endpoint"), "s3-endpoint");
+        assert_eq!(view::slug("Control (libsql)"), "control-libsql");
     }
 
     #[test]
