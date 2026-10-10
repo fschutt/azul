@@ -426,10 +426,15 @@ pub async fn delete_objects(
             .await?;
     }
     let detail = format!("{n} object(s) ({source}): {reason}");
-    let log = "insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'objects_deleted',?,?)";
-    ctl.client
-        .execute(log, args![drive, now(), operator(), detail])
-        .await?;
+    let who = operator();
+    let log = azlin_proto::stmts::lockdown_log(
+        drive,
+        now(),
+        "objects_deleted",
+        Some(&who),
+        Some(&detail),
+    );
+    ctl.client.execute_many(&[log]).await?;
     let line = format!("{drive} {n}");
     ctl.log_done("ctl", "drives-delete-objects", Some(&line))
         .await;

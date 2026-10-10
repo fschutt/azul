@@ -458,9 +458,8 @@ pub async fn reject(
         return Err(out::err(out::REFUSED, why));
     }
     let day = azlin_proto::time::day_start(now());
-    let event = "insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?, ?, ?, 0, ?)";
-    let row = args![day, id.clone(), tcash::REJECTED_EVENT, reason.clone()];
-    ctl.client.execute(event, row).await?;
+    let event = azlin_proto::stmts::payment_without_money(day, &id, tcash::REJECTED_EVENT, &reason);
+    ctl.client.execute_many(&[event]).await?;
     ctl.log_done("ctl", "payments-cash-reject", Some(&id)).await;
     a.finish(json!({ "status": tcash::REJECTED }));
     Ok(a)
