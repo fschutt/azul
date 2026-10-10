@@ -1,4 +1,5 @@
-//! `azinit` is the only program on the storage node image. What it does depends on how it is started:
+//! `azinit` is the only program on the storage node image. What it does depends on how it is
+//! started:
 //!
 //! - As PID 1, or as `azinit init`, it is the init process. It sets up the machine (file systems,
 //!   network, disks) and then runs the other roles below.
@@ -6,8 +7,8 @@
 //! - `azinit logship` sends init's logs to Turso. init starts it too.
 //! - `azinit poweroff` asks PID 1 to shut the machine down cleanly.
 //!
-//! For local development, `azctl dev up --processes` runs `azinit s3d` as plain processes on the host,
-//! and `azctl dev up` boots the full image in qemu VMs, with this binary as PID 1.
+//! For local development, `azctl dev up --processes` runs `azinit s3d` as plain processes on the
+//! host, and `azctl dev up` boots the full image in qemu VMs, with this binary as PID 1.
 
 #![deny(unsafe_code)]
 // This binary is PID 1, and the kernel panics when PID 1 dies. These lints forbid the usual ways to

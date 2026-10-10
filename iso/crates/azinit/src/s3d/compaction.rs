@@ -1,9 +1,9 @@
 //! Retention and compaction of the reporting tables in Turso. The Raft leader of each block runs it
 //! once a day for its own nodes. Raw rows stay [`RAW_DAYS`]. Then `node_events` fold into
-//! `event_rollups` (kept a year) and a brotli NDJSON archive in the ops bucket, `block_stats` become
-//! hourly (90 days) and daily (forever) rollups, and `disk_health` becomes one row per disk and
-//! day. Nothing is deleted sooner than that, and a day's raw events leave Turso only after their
-//! archive is stored.
+//! `event_rollups` (kept a year) and a brotli NDJSON archive in the ops bucket, `block_stats`
+//! become hourly (90 days) and daily (forever) rollups, and `disk_health` becomes one row per disk
+//! and day. Nothing is deleted sooner than that, and a day's raw events leave Turso only after
+//! their archive is stored.
 #![cfg_attr(
     not(test),
     deny(

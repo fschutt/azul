@@ -228,7 +228,7 @@ mod route6_tests {
     }
 }
 
-// ---- DHCP (RFC 2131), the minimum a node needs: DISCOVER / REQUEST, options 1, 3, 6, 51, 54 ----------
+// ---- DHCP (RFC 2131), the minimum a node needs: DISCOVER / REQUEST, options 1, 3, 6, 51, 54 -----
 // The packets are built and parsed in init/parse.rs (pure, property-tested, fuzzed).
 
 /// Binds `sock` to `iface` (SO_BINDTODEVICE), so the broadcast goes out on that interface and only
@@ -838,8 +838,8 @@ fn take_lease(
 }
 
 /// Configures every `[[net]]` of node.toml. With none (Hetzner Cloud, QEMU), it tries DHCP on up to
-/// [`DHCP_TRIES`] interfaces in [`dhcp_order`] until one answers. Returns the DNS servers in use and
-/// the leases, for renewal.
+/// [`DHCP_TRIES`] interfaces in [`dhcp_order`] until one answers. Returns the DNS servers in use
+/// and the leases, for renewal.
 pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lease)>) {
     let mut resolvers: Vec<String> = dns.to_vec();
     let mut leases = Vec::new();

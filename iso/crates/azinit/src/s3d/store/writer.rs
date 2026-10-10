@@ -1,7 +1,7 @@
-//! The write path of one disk. Each disk has one plain OS thread (the writes and syncs block, so not
-//! a tokio task) that collects appends into a batch and calls `fdatasync` once per batch, so many
-//! small writes share one sync. A batch closes after 5 ms or 8 MiB, whichever comes first. Volumes
-//! rotate at `max_volume_bytes`.
+//! The write path of one disk. Each disk has one plain OS thread (the writes and syncs block, so
+//! not a tokio task) that collects appends into a batch and calls `fdatasync` once per batch, so
+//! many small writes share one sync. A batch closes after 5 ms or 8 MiB, whichever comes first.
+//! Volumes rotate at `max_volume_bytes`.
 
 use std::io;
 use std::path::PathBuf;

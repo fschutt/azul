@@ -98,7 +98,8 @@ pub fn fdatasync(f: &File) -> io::Result<()> {
     f.sync_data()
 }
 
-/// macOS: `fsync` does not reach the platter, so std's `sync_all` issues `fcntl(F_FULLFSYNC)` there.
+/// macOS: `fsync` does not reach the platter, so std's `sync_all` issues `fcntl(F_FULLFSYNC)`
+/// there.
 #[cfg(not(target_os = "linux"))]
 pub fn fdatasync(f: &File) -> io::Result<()> {
     f.sync_all()

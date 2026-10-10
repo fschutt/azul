@@ -1,7 +1,7 @@
 //! Safe file access in directories a less trusted process can write. init runs as root and reads
 //! and answers what s3d (uid 1000) leaves in its own directories under `/run/azlin` (`next/`,
-//! `config/`, `disks/`, logship's). Such a file may be a symlink to anything, a FIFO that blocks the
-//! reader forever, `/dev/zero`, or huge.
+//! `config/`, `disks/`, logship's). Such a file may be a symlink to anything, a FIFO that blocks
+//! the reader forever, `/dev/zero`, or huge.
 //!
 //! So every read here opens without following a symlink and without blocking, takes only a regular
 //! file, and reads at most `cap` bytes. Every write creates a new file after unlinking whatever was

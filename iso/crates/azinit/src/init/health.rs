@@ -1,7 +1,7 @@
-//! Watches s3d's `/health` endpoint. One background thread asks every 5 s. Its answers move the boot
-//! status between "s3d started" and "serving", and the upgrade code uses [`healthy_for`] to decide
-//! when a new release has run well long enough to keep. The liveness probe, which restarts a hung
-//! s3d, sends its requests through [`http_status`] too.
+//! Watches s3d's `/health` endpoint. One background thread asks every 5 s. Its answers move the
+//! boot status between "s3d started" and "serving", and the upgrade code uses [`healthy_for`] to
+//! decide when a new release has run well long enough to keep. The liveness probe, which restarts a
+//! hung s3d, sends its requests through [`http_status`] too.
 
 use std::io::{Read, Write};
 use std::sync::Mutex;

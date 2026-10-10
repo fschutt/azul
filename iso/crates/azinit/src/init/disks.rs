@@ -1,7 +1,7 @@
 //! Finds and mounts the data disks. init looks at every block device, reads its superblock, and
-//! mounts each XFS file system labelled `azlin-data*` at `/data/<label>` for s3d. It also tunes those
-//! disks for large sequential reads (`mq-deadline`, 4 MiB read-ahead). The ESP is found the same way,
-//! by its FAT label.
+//! mounts each XFS file system labelled `azlin-data*` at `/data/<label>` for s3d. It also tunes
+//! those disks for large sequential reads (`mq-deadline`, 4 MiB read-ahead). The ESP is found the
+//! same way, by its FAT label.
 //!
 //! Every read and mount has a time limit, so one dying disk cannot stop the boot.
 
@@ -133,9 +133,9 @@ pub fn mounted_as(target: &str, fstype: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
-/// Mounts every `azlin-data*` file system that is not mounted yet, owned by `uid` (s3d), and returns
-/// the new mount points sorted by label. At boot that is every data disk; on a rescan request it is
-/// the disks added since.
+/// Mounts every `azlin-data*` file system that is not mounted yet, owned by `uid` (s3d), and
+/// returns the new mount points sorted by label. At boot that is every data disk; on a rescan
+/// request it is the disks added since.
 pub fn mount_data(uid: u32) -> Vec<String> {
     let mut mounts = Vec::new();
     if let Err(e) = std::fs::create_dir_all(DATA_ROOT) {

@@ -3,7 +3,8 @@
 //! - The power button, read over evdev. Hetzner Cloud's "shutdown" and QEMU's `system_powerdown`
 //!   both press the ACPI button; on arm64 `virt` it is a gpio-keys device.
 //! - Signals to PID 1. SIGTERM and SIGPWR power off, SIGINT (ctrl-alt-del) and SIGUSR1 reboot,
-//!   SIGUSR2 kexecs into a staged kernel, and SIGCHLD means a child exited. SIGHUP asks for nothing.
+//!   SIGUSR2 kexecs into a staged kernel, and SIGCHLD means a child exited. SIGHUP asks for
+//!   nothing.
 //!
 //! The kernel ignores every signal to PID 1 that has no handler, so each one is installed here, and
 //! a failure to install one is logged. When the kernel itself wants an orderly power-off (thermal
@@ -71,7 +72,8 @@ extern "C" fn on_signal(sig: libc::c_int) {
     }
 }
 
-/// Installs the signal handlers and starts a thread that turns each signal into a `Request` on `tx`.
+/// Installs the signal handlers and starts a thread that turns each signal into a `Request` on
+/// `tx`.
 pub fn install_signals(tx: Sender<Request>) {
     let mut fds = [-1 as libc::c_int; 2];
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {

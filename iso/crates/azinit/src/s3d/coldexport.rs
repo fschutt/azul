@@ -2,8 +2,8 @@
 //! tombstones out, in bundles per block, to Glacier-class storage (OVHcloud Cold Archive first, AWS
 //! Glacier Deep Archive second). The pieces are already encrypted and erasure coded. A bundle is
 //! one object (`cold/<block>/<day>/<pass start>-<seq>.bundle`: `AZCB` and then records of chunk id,
-//! slot, length and bytes) plus its index (`.index.json`). `cold_bundles` in Turso records what went
-//! out.
+//! slot, length and bytes) plus its index (`.index.json`). `cold_bundles` in Turso records what
+//! went out.
 //!
 //! The target comes from `node_config`: `cold_export_endpoint`, `cold_export_bucket`,
 //! `cold_export_access_key` and a secret sealed to the block (`cold_export_secret_sealed`). Without

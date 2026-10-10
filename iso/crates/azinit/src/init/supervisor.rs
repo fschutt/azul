@@ -6,8 +6,8 @@
 //!   any capability.
 //!
 //! A child that exits is restarted after a backoff. Its stdout and stderr are pipes that init reads
-//! into the log ring. On shutdown a child gets SIGTERM, a grace period, then SIGKILL, and init waits
-//! only a bounded time, so a child stuck in the kernel cannot hold up the shutdown.
+//! into the log ring. On shutdown a child gets SIGTERM, a grace period, then SIGKILL, and init
+//! waits only a bounded time, so a child stuck in the kernel cannot hold up the shutdown.
 
 #![allow(unsafe_code)]
 

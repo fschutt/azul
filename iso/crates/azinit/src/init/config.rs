@@ -2,8 +2,8 @@
 //! (the local dev VMs), the boot partition (ESP) labelled `AZLINESP`, and, once DHCP has given the
 //! node an address, the Hetzner Cloud metadata service.
 //!
-//! s3d may ask to change node.toml while the node runs. It cannot write the ESP itself, so it leaves
-//! requests in a directory and init applies them ([`answer_node_toml_changes`]).
+//! s3d may ask to change node.toml while the node runs. It cannot write the ESP itself, so it
+//! leaves requests in a directory and init applies them ([`answer_node_toml_changes`]).
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -87,8 +87,8 @@ pub fn local() -> Option<(Source, String)> {
 
 /// Applies the node.toml changes s3d asked for. s3d leaves each request as a JSON file in
 /// `/run/azlin/config/`. init writes the change into `azlin/node.toml` on every ESP, so all disks
-/// boot with the same file, and into `/run/azlin/node.toml`, which s3d reads. When node.toml did not
-/// come from an ESP there is nowhere to keep a change, so every request is refused.
+/// boot with the same file, and into `/run/azlin/node.toml`, which s3d reads. When node.toml did
+/// not come from an ESP there is nowhere to keep a change, so every request is refused.
 ///
 /// The booted ESP is read-write only while this runs. The ESPs of the other disks are mounted on
 /// the side and unmounted again.
