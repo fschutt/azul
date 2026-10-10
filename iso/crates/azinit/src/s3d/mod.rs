@@ -94,6 +94,9 @@ pub struct Node {
     pub cluster: Arc<ClusterClient>,
     pub pins: Arc<Pins>,
     pub draining: AtomicBool,
+    /// Between the upgrade gate and the handover (RC20): peers see this node not ready, so no two
+    /// nodes of a block prepare and drain at once.
+    pub preparing: AtomicBool,
     pub started_at: i64,
     pub req_seq: AtomicU64,
     pub stats: status::Stats,
@@ -740,13 +743,14 @@ impl Node {
             ("GET", "/rpc/ping") => {
                 let m = self.raft.metrics();
                 let (ready, _) = self.is_ready();
+                let preparing = self.preparing.load(Ordering::Relaxed);
                 let p = rpc::Ping {
                     node_id: self.node_id,
                     release: self.release.clone(),
                     leader: m.current_leader,
                     term: m.current_term,
                     applied: m.last_applied.map(|l| l.index).unwrap_or(0),
-                    ready,
+                    ready: upgrade::ping_ready(ready, preparing),
                     draining: self.draining.load(Ordering::Relaxed),
                 };
                 Ok(Bytes::from(rpc::encode(&p)))
@@ -1035,6 +1039,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         cluster: cluster_client,
         pins: pins.clone(),
         draining: AtomicBool::new(false),
+        preparing: AtomicBool::new(false),
         started_at: now(),
         req_seq: AtomicU64::new(1),
         stats: status::Stats::default(),

@@ -114,7 +114,21 @@ async fn gate(node: &Node) -> Result<(), String> {
     Ok(())
 }
 
-async fn fetch(node: &Node, url: &str) -> Result<Vec<u8>, String> {
+/// `SHA256SUMS` and the kernel are read up to these sizes (RC21: the URLs come from Turso).
+pub const SUMS_MAX: usize = 1024 * 1024;
+pub const KERNEL_MAX: usize = 512 * 1024 * 1024;
+
+/// What a node tells its peers in `ping.ready` (RC20): ready, and not preparing an upgrade.
+pub fn ping_ready(ready: bool, preparing: bool) -> bool {
+    ready && !preparing
+}
+
+/// 0-5 s, from random bytes: two nodes that prepared at once do not re-check in step.
+pub fn jitter(random: [u8; 8]) -> Duration {
+    Duration::from_millis(u64::from_le_bytes(random) % 5001)
+}
+
+async fn fetch(node: &Node, url: &str, cap: usize) -> Result<Vec<u8>, String> {
     let r = node
         .http
         .get(url)
@@ -124,10 +138,10 @@ async fn fetch(node: &Node, url: &str) -> Result<Vec<u8>, String> {
     if !r.status().is_success() {
         return Err(format!("{url}: {}", r.status()));
     }
-    r.bytes()
+    super::cluster::read_capped(r, cap)
         .await
         .map(|b| b.to_vec())
-        .map_err(|e| e.to_string())
+        .map_err(|e| format!("{url}: {e}"))
 }
 
 /// Fetches and verifies the release; downloads this target's kernel when running from the image.
@@ -145,7 +159,7 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
         .rsplit_once('/')
         .map(|(b, _)| b.to_string())
         .ok_or_else(|| format!("bad release url {}", first.url))?;
-    let sums = fetch(node, &format!("{base}/SHA256SUMS")).await?;
+    let sums = fetch(node, &format!("{base}/SHA256SUMS"), SUMS_MAX).await?;
     // the signature names the version (F17): old bytes cannot pass as `version`
     release::verify_release(&trusted_pubkeys(node), version, &sums, &first.sig)
         .map_err(|e| format!("SHA256SUMS signature for {version}: {e}"))?;
@@ -172,7 +186,7 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     if listed.sha256 != row.sha256 {
         return Err(format!("{file}: the release row and SHA256SUMS disagree"));
     }
-    let bytes = fetch(node, &row.url).await?;
+    let bytes = fetch(node, &row.url, KERNEL_MAX).await?;
     let got = azlin_proto::hex(&sha2::Sha256::digest(&bytes));
     if got != row.sha256 {
         return Err(format!("{file}: SHA-256 {got} != {}", row.sha256));
@@ -209,11 +223,9 @@ async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
     if under_init() {
         let ready = PathBuf::from(NEXT_DIR).join("ready");
         std::fs::write(&ready, &plan.version).map_err(|e| format!("{}: {e}", ready.display()))?;
-        crate::event!(
-            log::Level::Info,
+        super::status::status_event(
             "upgrade",
-            "handing over to init for {}",
-            plan.version
+            format!("handing over to init for {}", plan.version),
         );
         // init stages slot B and kexecs; if it cannot, it leaves `failed` and the loop retries later
         let failed = PathBuf::from(NEXT_DIR).join("failed");
@@ -231,11 +243,9 @@ async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
     {
         use std::os::unix::process::CommandExt;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        crate::event!(
-            log::Level::Info,
+        super::status::status_event(
             "upgrade",
-            "re-executing as release {} (process mode)",
-            plan.version
+            format!("re-executing as release {} (process mode)", plan.version),
         );
         let err = std::process::Command::new(exe)
             .args(std::env::args().skip(1))
@@ -300,19 +310,51 @@ pub async fn run(node: Arc<Node>) {
                 .as_ref()
                 .is_some_and(|(w, at)| w == &why && now() - at < 300);
             if !repeat {
-                log::warn!(target: "azlin::upgrade", "upgrade to {want} waits: {why}");
+                super::status::status_event("upgrade", format!("upgrade to {want} waits: {why}"));
                 last_wait = Some((why, now()));
             }
             continue;
         }
-        log::info!(target: "azlin::upgrade", "upgrade {} -> {want}: gate open, verifying the release", node.release);
+        // RC20: from here on the peers see this node not ready; after the download the gate is
+        // checked again (a peer that prepared at the same time is not ready either: both back off)
+        node.preparing
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        super::status::status_event(
+            "upgrade",
+            format!(
+                "upgrade {} -> {want}: gate open, verifying the release",
+                node.release
+            ),
+        );
         let outcome = match prepare(&node, &want).await {
             Ok(plan) => {
-                drain(&node).await;
-                apply(&node, plan).await
+                let mut r = [0u8; 8];
+                azlin_proto::random_bytes(&mut r);
+                tokio::time::sleep(jitter(r)).await;
+                match gate(&node).await {
+                    Ok(()) => {
+                        super::status::status_event(
+                            "upgrade",
+                            format!("upgrade to {want}: verified, draining and handing over"),
+                        );
+                        drain(&node).await;
+                        apply(&node, plan).await
+                    }
+                    Err(why) => {
+                        super::status::status_event(
+                            "upgrade",
+                            format!("upgrade to {want}: the gate closed while the release was fetched ({why}); later"),
+                        );
+                        node.preparing
+                            .store(false, std::sync::atomic::Ordering::Relaxed);
+                        continue;
+                    }
+                }
             }
             Err(e) => Err(e),
         };
+        node.preparing
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         if let Err(e) = outcome {
             crate::event!(
                 log::Level::Error,
