@@ -9,8 +9,6 @@
 //! with a promotion still pending. A release whose s3d keeps crashing is rolled back too
 //! ([`crash_loop_rollback`]).
 
-#![allow(unsafe_code)]
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -22,8 +20,6 @@ use crate::s3d::upgrade::{cmdline_value, NEXT_DIR};
 use crate::util::safe_fs;
 use crate::{initlog, initwarn};
 
-/// The `kexec_file_load` flag for "no initramfs": the kernel image carries everything.
-const KEXEC_FILE_NO_INITRAMFS: libc::c_ulong = 0x4;
 /// The largest kernel init stages. The real ones are under 16 MiB.
 const KERNEL_CAP: u64 = 64 << 20;
 /// `ready` and `file` hold one short line: a version or a file name.
@@ -221,35 +217,12 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
     safe_fs::write_atomic_mode(&staged, &bytes, 0o600)
         .map_err(|e| format!("{}: {e}", staged.display()))?;
     let f = safe_fs::open_regular(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
-    use std::os::unix::io::AsRawFd;
-    // kexec_file_load(2): kernel fd, initrd fd (-1: none), the command line's length with its NUL,
-    // the command line, flags. `f` and `c` stay alive until the call returns.
-    let rc = unsafe {
-        libc::syscall(
-            SYS_KEXEC_FILE_LOAD,
-            f.as_raw_fd() as libc::c_long,
-            -1 as libc::c_long,
-            (cmdline.len() + 1) as libc::c_ulong,
-            c.as_ptr(),
-            KEXEC_FILE_NO_INITRAMFS,
-        )
-    };
-    if rc == -1 {
-        return Err(format!(
-            "kexec_file_load: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
+    use std::os::fd::AsFd;
+    crate::util::sys_raw::kexec_file_load(f.as_fd(), &c)
+        .map_err(|e| format!("kexec_file_load: {e}"))?;
     initlog!("upgrade: kernel {version} loaded for kexec ({cmdline})");
     Ok(())
 }
-
-/// `kexec_file_load(2)`. libc's aarch64 musl table stops short of it (its gnu table has it): the
-/// number is the kernel's generic one there, 294.
-#[cfg(target_arch = "aarch64")]
-const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
-#[cfg(not(target_arch = "aarch64"))]
-const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
 
 /// What to do about a release whose s3d keeps crashing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -493,7 +466,7 @@ mod tests {
         CALLS.lock().unwrap().push(rw);
         if !rw && FAIL_RO.load(std::sync::atomic::Ordering::SeqCst) > 0 {
             FAIL_RO.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            return Err(std::io::Error::from_raw_os_error(libc::EBUSY));
+            return Err(std::io::Error::from(rustix::io::Errno::BUSY));
         }
         Ok(())
     }
