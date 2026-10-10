@@ -123,6 +123,27 @@ class FakeAzctl(unittest.TestCase):
             self.assertEqual(done["command"], " ".join(words[:2]))
             self.assertTrue(done["done"], words)
 
+    def test_the_node_firewall_goes_on_or_off_after_a_plan_and_the_plan_follows_the_switch(self):
+        on = ("firewall", "set", "--node", "n3", "--enabled", "true")
+        plan = self.run_fake(*on, "--dry-run")
+        self.assertEqual(plan["action"], "firewall set")
+        self.assertTrue(plan["dry_run"])
+        self.assertIn("on: n3", plan["summary"])
+        self.assertFalse(plan["destructive"])
+        done = self.run_fake(*on, "--yes")
+        self.assertTrue(done["done"])
+        self.assertEqual(done["result"]["nodes"][0]["state"], "on")
+        off = self.run_fake("firewall", "set", "--node", "n2", "--enabled", "false", "--dry-run")
+        self.assertIn("off: n2", off["summary"])
+        self.assertTrue(off["destructive"], "Confirm wears the danger face")
+        gone = self.run_fake("firewall", "set", "--node", "n2", "--enabled", "false", "--yes")
+        self.assertEqual(gone["result"]["nodes"][0], {"node": "n2", "state": "off",
+                                                      "admin_from": [], "peers": 0,
+                                                      "error": None})
+        asked = self.run_fake(*on)
+        self.assertEqual(asked["error"]["kind"], "needs_confirmation")
+        self.assertEqual(self.run_fake("firewall", "status")["command"], "firewall status")
+
 
 if __name__ == "__main__":
     unittest.main()

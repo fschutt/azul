@@ -1,15 +1,16 @@
-//! Node-side upgrades (§7.6, §7.7, M7). `azctl rollout start` sets `nodes.desired_release`; this loop
-//! sees it on the next control poll and, when the gate is open (every peer healthy, no missing pieces in
-//! the block, rollouts not halted), fetches the release's `SHA256SUMS` and signature, verifies them
-//! against the compiled-in keys (plus `dev.release_pubkeys`), downloads this target's kernel, checks its
-//! SHA-256, drains, and hands over:
+//! The node's side of an upgrade. `azctl rollout start` sets `nodes.desired_release`, and this loop
+//! sees it on the next control poll. When the gate is open (every peer healthy, no missing pieces
+//! in the block, rollouts not halted), it fetches the release's `SHA256SUMS` and signature, checks
+//! them against the compiled-in keys (plus `dev.release_pubkeys` in a dev build), downloads this
+//! target's kernel, checks its SHA-256, drains, and hands over:
 //!
-//! - under `init` (the image): the kernel and the version go to `/run/azlin/next/`, `ready` is the
-//!   signal; init writes slot B, loads the kernel with `kexec_file_load` and kexecs into it;
-//! - as a plain process (`dev up`): the node re-executes itself with `AZLIN_RELEASE_OVERRIDE` set, which
-//!   is what makes the rolling-upgrade scenario testable without a kernel.
+//! - Under `init` (the image): the kernel and its evidence go to `/run/azlin/next/`, and `ready`
+//!   is the signal. init writes the other slot, loads the kernel with `kexec_file_load` and kexecs
+//!   into it.
+//! - As a plain process (`dev up`): the node re-executes itself with `AZLIN_RELEASE_OVERRIDE` set,
+//!   so the rolling-upgrade scenario can be tested without a kernel.
 //!
-//! A failed verification is an error event; the node backs off and the release stays where it was.
+//! A failed check is an error event; the node backs off and stays on its release.
 #![cfg_attr(
     not(test),
     deny(
@@ -37,9 +38,10 @@ use crate::util::now;
 
 pub const NEXT_DIR: &str = "/run/azlin/next";
 
+/// A release that passed its checks, ready to hand over.
 pub struct Plan {
+    /// The release to run.
     pub version: String,
-    pub kernel: Option<PathBuf>,
 }
 
 fn trusted_pubkeys(node: &Node) -> Vec<String> {
@@ -47,8 +49,8 @@ fn trusted_pubkeys(node: &Node) -> Vec<String> {
 }
 
 /// The release keys a node trusts: the compiled-in ones (`AZLIN_RELEASE_PUBKEY`, comma-separated)
-/// and, in a dev build only, node.toml's `[dev] release_pubkeys` (a release build drops `[dev]`,
-/// F27). init checks a hand-over against the same list (REVIEW-INIT-2026-10.md I3).
+/// and, in a dev build only, node.toml's `[dev] release_pubkeys` (a release build ignores `[dev]`).
+/// init checks a hand-over against the same list.
 pub fn trusted_release_keys(dev_keys: &[String]) -> Vec<String> {
     let mut v: Vec<String> = option_env!("AZLIN_RELEASE_PUBKEY")
         .map(|s| {
@@ -77,7 +79,7 @@ pub fn image_target() -> Option<String> {
 
 /// Whether s3d runs under the image's init (PID 1) rather than as a plain process: a Linux parent
 /// of pid 1 that made init's request directory. A plain process re-parented to pid 1 (launchd on
-/// macOS, once the `azctl` that started it exited) is not under init (REVIEW-2026-10.md F23).
+/// macOS, once the `azctl` that started it exited) is not under init.
 pub(crate) fn under_init() -> bool {
     #[cfg(unix)]
     {
@@ -91,9 +93,9 @@ pub(crate) fn under_init() -> bool {
     }
 }
 
-/// Every peer answers its ping ready and not draining (a newcomer is not ready until its first slot
-/// audit ended, RC1), the block has no missing piece that could be rebuilt (a lost chunk holds no
-/// rollout, RC10), and this node's own repair is done.
+/// The upgrade gate. Every peer answers its ping ready and not draining (a newcomer is not ready
+/// until its first slot audit ended), the block has no missing piece that could still be rebuilt
+/// (a lost chunk does not hold up a rollout), and this node's own repair is done.
 async fn gate(node: &Node) -> Result<(), String> {
     let st = node.control.get();
     if node.raft.leader().await.is_none() {
@@ -136,11 +138,12 @@ async fn gate(node: &Node) -> Result<(), String> {
     Ok(())
 }
 
-/// `SHA256SUMS` and the kernel are read up to these sizes (RC21: the URLs come from Turso).
+/// `SHA256SUMS` and the kernel are read up to these sizes, because their URLs come from Turso.
 pub const SUMS_MAX: usize = 1024 * 1024;
 pub const KERNEL_MAX: usize = MAX_RELEASE_FILE_BYTES;
 
-/// What a node tells its peers in `ping.ready` (RC20): ready, and not preparing an upgrade.
+/// What a node tells its peers in `ping.ready`: ready, and not preparing an upgrade. So two nodes
+/// never pass the gate and drain at the same time.
 pub fn ping_ready(ready: bool, preparing: bool) -> bool {
     ready && !preparing
 }
@@ -154,13 +157,15 @@ pub fn jitter(random: [u8; 8]) -> Duration {
 /// TLS name stays the URL's host).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
+    /// The URL to fetch.
     pub url: String,
+    /// The host and the address it is dialled at, or None to resolve the host through DNS.
     pub pin: Option<(String, SocketAddr)>,
 }
 
-/// Where a release file at `url` is fetched from, in order (AZINITREVIEW gap 5): the URL (the node's
-/// resolver, serve-stale included); when its host is this block's (`block_host`), each of the
-/// block's nodes by IP with the URL's host as the TLS name; the release mirror (node config
+/// Where a release file at `url` is fetched from, in order: the URL (through the node's resolver,
+/// stale answers included); when its host is this block's (`block_host`), each of the block's
+/// nodes by IP with the URL's host as the TLS name; then the release mirror (node config
 /// `release_mirror`, the same paths). Every file is checked against the signed `SHA256SUMS`, so a
 /// source cannot change what is installed.
 pub fn release_sources(
@@ -271,14 +276,13 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
         .map(|(b, _)| b.to_string())
         .ok_or_else(|| format!("bad release url {}", first.url))?;
     let sums = fetch(node, &format!("{base}/SHA256SUMS"), SUMS_MAX).await?;
-    // the signature names the version (F17): old bytes cannot pass as `version`
+    // The signature names the version, so an older release's files cannot pass as `version`.
     release::verify_release(&trusted_pubkeys(node), version, &sums, &first.sig)
         .map_err(|e| format!("SHA256SUMS signature for {version}: {e}"))?;
     let entries = release::parse_sums(&String::from_utf8_lossy(&sums));
     let Some(target) = image_target() else {
         return Ok(Plan {
             version: version.to_string(),
-            kernel: None,
         });
     };
     let row = rows
@@ -307,9 +311,8 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     let kernel = PathBuf::from(NEXT_DIR).join("kernel");
     std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &kernel).map_err(|e| e.to_string())?;
-    std::fs::write(PathBuf::from(NEXT_DIR).join("version"), version).map_err(|e| e.to_string())?;
-    // init checks the hand-over again before it kexecs (REVIEW-INIT-2026-10.md I3): the signed
-    // list, its signature and which file of it the kernel is
+    // init checks the hand-over again before it kexecs: the signed list, its signature, and which
+    // file of it the kernel is.
     for (name, bytes) in [
         ("SHA256SUMS", sums.as_slice()),
         ("SHA256SUMS.sig", first.sig.as_bytes()),
@@ -320,7 +323,6 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     }
     Ok(Plan {
         version: version.to_string(),
-        kernel: Some(kernel),
     })
 }
 
@@ -348,7 +350,8 @@ async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
             "upgrade",
             format!("handing over to init for {}", plan.version),
         );
-        // init stages slot B and kexecs; if it cannot, it leaves `failed` and the loop retries later
+        // init stages the other slot and kexecs. If it cannot, it leaves `failed`, and the loop
+        // tries again later.
         let failed = PathBuf::from(NEXT_DIR).join("failed");
         for _ in 0..600 {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -394,7 +397,7 @@ pub async fn run(node: Arc<Node>) {
     loop {
         tokio::time::sleep(poll).await;
         if node.control.removed() {
-            // out of the block (RC13): nothing to upgrade into
+            // Out of the block: nothing to upgrade into.
             continue;
         }
         let want = {
@@ -410,7 +413,7 @@ pub async fn run(node: Arc<Node>) {
         if failed_at.get(&want).is_some_and(|t| now() - t < backoff) {
             continue;
         }
-        // never below the highest release this node ran, unless the operator allowed it (F17)
+        // Never below the highest release this node ran, unless the operator allowed it.
         let refused = node
             .floor
             .lock()
@@ -436,8 +439,9 @@ pub async fn run(node: Arc<Node>) {
             }
             continue;
         }
-        // RC20: from here on the peers see this node not ready; after the download the gate is
-        // checked again (a peer that prepared at the same time is not ready either: both back off)
+        // From here on the peers see this node as not ready. After the download the gate is
+        // checked again: a peer that prepared at the same time is not ready either, so both back
+        // off.
         node.preparing
             .store(true, std::sync::atomic::Ordering::Relaxed);
         super::status::status_event(
@@ -495,7 +499,8 @@ mod tests {
 
     #[test]
     fn a_node_preparing_an_upgrade_tells_its_peers_it_is_not_ready() {
-        // RC20: two nodes passed the gate while each fetched the release, then drained together
+        // Otherwise two nodes could pass the gate while each fetched the release, and then drain
+        // together.
         assert!(ping_ready(true, false));
         assert!(!ping_ready(true, true), "preparing: the peers' gates wait");
         assert!(!ping_ready(false, false));

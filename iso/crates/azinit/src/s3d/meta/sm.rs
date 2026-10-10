@@ -1,5 +1,6 @@
-//! openraft's `RaftStateMachine` over `MetaDb`: apply in log order, snapshots by `VACUUM INTO`,
-//! streamed as files (§4.4). A node with a lost `meta.db` rejoins by installing one.
+//! openraft's `RaftStateMachine` over `MetaDb`. Entries are applied in log order; snapshots are
+//! made with `VACUUM INTO` and streamed as files. A node that lost its `meta.db` rejoins by
+//! installing one.
 #![cfg_attr(
     not(test),
     deny(
@@ -28,8 +29,12 @@ type Entry = openraft::Entry<TypeConfig>;
 
 #[derive(Clone)]
 pub struct StateMachine {
+    /// The open meta.db. Applies and reads share it; an installed snapshot replaces it under the
+    /// lock.
     pub db: Arc<Mutex<MetaDb>>,
+    /// meta.db's path, for the snapshot copy and for the replacement on install.
     pub db_path: PathBuf,
+    /// Where the current snapshot file and its `current.json` live.
     pub snap_dir: PathBuf,
 }
 
@@ -46,8 +51,8 @@ fn dec<T: for<'a> serde::Deserialize<'a>>(b: &[u8]) -> std::io::Result<T> {
 }
 
 /// A snapshot id as this code makes them (`<leader id>-<index>`, `empty`): letters, digits and
-/// dashes, at most 64, not starting with a dash. The id comes from the leader (O1): it is checked and
-/// kept in `current.json`, never used as a path.
+/// dashes, at most 64, not starting with a dash. The id comes from the leader, so it is checked and
+/// kept in `current.json`, and never used as a path.
 pub fn valid_snapshot_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -55,7 +60,8 @@ pub fn valid_snapshot_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// The file a snapshot is kept in, named from its last log index alone (O1).
+/// The file a snapshot is kept in, named from its last log index alone (never from the leader's
+/// id).
 pub fn snapshot_file(meta: &SnapshotMeta<u64, openraft::BasicNode>) -> String {
     match &meta.last_log_id {
         Some(l) => format!("snap-{}.db", l.index),
@@ -65,7 +71,9 @@ pub fn snapshot_file(meta: &SnapshotMeta<u64, openraft::BasicNode>) -> String {
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct SnapInfo {
+    /// The snapshot's log id, membership and id.
     meta: SnapshotMeta<u64, openraft::BasicNode>,
+    /// Its file name in `snap_dir` ([`snapshot_file`]).
     file: String,
 }
 
@@ -132,8 +140,8 @@ impl StateMachine {
 }
 
 impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
-    /// RC16: `VACUUM INTO` through a second connection (a consistent read of the WAL database; the
-    /// apply loop goes on), the snapshot's log id and membership read back from the copy itself.
+    /// `VACUUM INTO` through a second connection: a consistent read of the WAL database, while the
+    /// apply loop goes on. The snapshot's log id and membership are read back from the copy itself.
     async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<u64>> {
         let me = self.clone();
         let info = tokio::task::spawn_blocking(move || -> std::io::Result<SnapInfo> {
@@ -263,7 +271,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         snapshot: Box<tokio::fs::File>,
     ) -> Result<(), StorageError<u64>> {
         drop(snapshot);
-        // O1: the id is the leader's; it never becomes a path, and a malformed one is refused
+        // The id is the leader's: it never becomes a path, and a malformed one is refused.
         if !valid_snapshot_id(&meta.snapshot_id) {
             let shown: String = meta.snapshot_id.chars().take(80).collect();
             crate::event!(
@@ -283,9 +291,9 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             let file = snapshot_file(&meta);
             let kept = me.snap_dir.join(&file);
             std::fs::copy(&incoming, &kept)?;
-            // Replace the state machine under the lock: close, drop the old WAL (it must never be
-            // replayed onto the new file), then one rename over meta.db (RC17: a crash leaves the
-            // old database or the new one, never none), reopen.
+            // Replace the state machine under the lock: close it, drop the old WAL (it must never
+            // be replayed onto the new file), then one rename over meta.db, so a crash leaves the
+            // old database or the new one, never none. Then reopen.
             let mut guard = me.db.lock().unwrap_or_else(|p| p.into_inner());
             let placeholder = MetaDb::open_memory().map_err(io_err)?;
             let old = std::mem::replace(&mut *guard, placeholder);
@@ -382,8 +390,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_snapshot_is_built_while_the_state_machine_keeps_applying() {
-        // RC16: VACUUM INTO held the state machine's mutex for the whole copy: on a big meta.db the
-        // apply loop and every metadata read stopped for minutes, every 5000 entries
+        // The snapshot must not hold the state machine's mutex for the whole copy. On a big
+        // meta.db that would stop the apply loop and every metadata read for minutes.
         let dir = tempfile::tempdir().unwrap();
         let mut sm =
             StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snaps")).unwrap();

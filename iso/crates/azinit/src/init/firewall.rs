@@ -11,13 +11,14 @@
 //! [`PEERS_FILE`]); the admin port from `admin_from` (anyone when empty: the admin token guards
 //! it). Output is not filtered.
 //!
-//! PID 1 rules: a failure to apply (a kernel without nf_tables, a refused rule) is logged, written
-//! to [`super::netx`]'s status file (s3d turns it into an event that reaches Turso) and retried
-//! every [`RETRY_SECS`]; it never stops the boot. The cluster port stays mutual TLS with pinned
-//! keys either way, the admin port needs its token either way.
+//! Like everything in PID 1, a failure to apply (a kernel without nf_tables, a refused rule) never
+//! stops the boot. It is logged, written to [`super::netx`]'s status file (s3d turns it into an
+//! event that reaches Turso) and retried every [`RETRY_SECS`]. The cluster port stays mutual TLS
+//! with pinned keys either way, and the admin port needs its token either way.
 
 use std::net::Ipv4Addr;
 
+use azlin_proto::netops::parse_cidr4;
 use azlin_proto::node_toml::NodeToml;
 use serde_json::{json, Value};
 
@@ -35,7 +36,7 @@ pub const MAX_PEERS_BYTES: u64 = 64 * 1024;
 /// The most peers the set holds (a block has 3 to 6 nodes; private and public addresses both).
 pub const MAX_PEERS: usize = azlin_proto::netops::MAX_PEERS;
 /// The most `admin_from` ranges.
-pub const MAX_ADMIN_FROM: usize = 16;
+pub const MAX_ADMIN_FROM: usize = azlin_proto::netops::MAX_ADMIN_FROM;
 /// How often a failed apply is tried again.
 pub const RETRY_SECS: u64 = 60;
 
@@ -112,18 +113,6 @@ pub fn plan(node: &NodeToml) -> Plan {
         peers,
         warnings,
     }
-}
-
-/// `a.b.c.d` or `a.b.c.d/len` as (network, len), the host bits cleared.
-fn parse_cidr4(s: &str) -> Option<(Ipv4Addr, u8)> {
-    let s = s.trim();
-    let (ip, len) = match s.split_once('/') {
-        Some((ip, len)) => (ip, len.parse::<u8>().ok().filter(|l| *l <= 32)?),
-        None => (s, 32),
-    };
-    let ip: Ipv4Addr = ip.parse().ok()?;
-    let mask = mask4(len);
-    Some((Ipv4Addr::from(u32::from(ip) & mask), len))
 }
 
 /// The netmask of a prefix length.
@@ -206,12 +195,19 @@ const IPPROTO_ICMPV6: u8 = 58;
 /// One nf_tables expression.
 #[derive(Debug, Clone)]
 enum Expr {
+    /// Loads a packet meta key (`META_*`) into register 1.
     Meta(u32),
+    /// Compares register 1 with the bytes (`CMP_*`); the rule ends when it does not match.
     Cmp(u32, Vec<u8>),
+    /// Loads `len` bytes at `offset` of the network or transport header (`base`) into register 1.
     Payload { base: u32, offset: u32, len: u32 },
+    /// Register 1 becomes (register 1 & `mask`) ^ `xor`.
     Bitwise { mask: Vec<u8>, xor: Vec<u8> },
+    /// Loads a conntrack key (`CT_*`) into register 1.
     Ct(u32),
+    /// Matches when register 1 is in the named set.
     Lookup(&'static str),
+    /// Ends the rule with a verdict (`NF_ACCEPT`, `NF_DROP`).
     Verdict(u32),
 }
 
@@ -614,8 +610,8 @@ impl Firewall {
                 fw.apply(nf, now);
             }
             None => {
-                // a table an earlier run left (a re-executed init, a test kernel): gone; a kernel
-                // without nf_tables has none to remove, which is no news
+                // Remove a table an earlier run left (a re-executed init, a test kernel). A kernel
+                // without nf_tables has none to remove, which is no news.
                 let (b, acks) = remove_batch(fw.next_seq());
                 if nf.send(&b, &acks).is_ok() {
                     crate::initlog!("firewall: off (node.toml [firewall] enabled = false)");

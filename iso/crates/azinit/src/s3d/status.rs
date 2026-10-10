@@ -1,5 +1,5 @@
-//! `/health`, `/admin/*` (§7.2) and the reports to Turso (§7.8): the heartbeat, warnings and errors,
-//! disk health and block stats.
+//! s3d's admin port: `/health` and `/admin/*`, and the reports to Turso: the heartbeat, warnings
+//! and errors, disk health and block stats.
 #![cfg_attr(
     not(test),
     deny(
@@ -31,11 +31,12 @@ use super::admin::{self, AdminError, ConfigRequest};
 use super::Node;
 use crate::util::now;
 
-/// Status events (RC19): what a migration does - membership changes, the slot audit, repair,
-/// rebalances, upgrade gates - for `node_events` (level `info`), shipped by the heartbeat next to
-/// the warnings and errors. Bounded: past [`STATUS_EVENTS_MAX`] the oldest go, and the next batch
-/// says how many.
+/// Status events: what a long operation does (membership changes, the slot audit, repair,
+/// rebalances, upgrade gates), for `node_events` at level `info`. The heartbeat ships them next
+/// to the warnings and errors. Bounded: past [`STATUS_EVENTS_MAX`] the oldest go, and the next
+/// batch says how many.
 static STATUS_EVENTS: Mutex<VecDeque<crate::util::logging::Event>> = Mutex::new(VecDeque::new());
+/// Status events dropped since the last batch.
 static STATUS_DROPPED: AtomicU64 = AtomicU64::new(0);
 pub const STATUS_EVENTS_MAX: usize = 1000;
 
@@ -80,11 +81,18 @@ pub fn take_status_events() -> Vec<crate::util::logging::Event> {
 /// open right now (`/admin/status` `s3_connections`: `azctl connections`).
 #[derive(Default)]
 pub struct Stats {
+    /// S3 requests since start, for `/admin/status`.
     pub requests: AtomicU64,
+    /// Failed S3 requests since start, for `/admin/status`.
     pub errors: AtomicU64,
+    /// The latest request latencies in ms, at most 8192. [`Stats::take_window`] takes them for
+    /// p50 and p99.
     latencies: Mutex<Vec<u64>>,
+    /// Requests since the last [`Stats::take_window`] (the block stats report).
     window_requests: AtomicU64,
+    /// Failed requests since the last [`Stats::take_window`].
     window_errors: AtomicU64,
+    /// S3 connections open now.
     connections: AtomicU64,
 }
 
@@ -195,6 +203,9 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         ));
     }
     extra.push(("dns", node.dns.status()));
+    // the piece bytes this node's disks took and gave since s3d started
+    let (written, read) = node.store.io_bytes();
+    extra.push(("store_io", json!({ "written": written, "read": read })));
     // init's node firewall and vSwitch VLAN
     extra.push(("net", super::netops::status_json()));
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -240,8 +251,9 @@ fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
     reply(status, body, "application/json")
 }
 
-/// `POST /admin/allow-downgrade {"version": "v1"}` (`azctl rollback`, F17): the node may go to this
-/// one version below its floor; kept on its first data disk until it runs it.
+/// `POST /admin/allow-downgrade {"version": "v1"}` (`azctl rollback`): the node may go to this one
+/// version below its release floor. The permission is kept on its first data disk until the node
+/// runs that version.
 fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
     let v: serde_json::Value =
         serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
@@ -265,8 +277,8 @@ fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
     Ok(version)
 }
 
-/// `POST /admin/master-keys {"keys": ["g<N>:<public key>"]}`: the anchors are persisted in
-/// node.toml first, then they replace what the node trusts (§4.9).
+/// `POST /admin/master-keys {"keys": ["g<N>:<public key>"]}`: the token-master anchors are stored
+/// in node.toml first, and only then replace what the node trusts.
 async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
     let v: serde_json::Value =
         serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
@@ -291,12 +303,52 @@ async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
         master_keys: Some(pins.iter().map(Pin::anchor).collect()),
         control_token: None,
         vswitch: None,
+        firewall: None,
     };
     admin::persist(&node.admin.persist, &req).await?;
     let gens: Vec<u32> = pins.iter().map(|p| p.gen).collect();
     node.control.set_anchors(pins);
     log::warn!(target: "azlin::master_trust", "anchored to token-master generations {gens:?}");
     Ok(gens)
+}
+
+/// The largest admin request body. The biggest legitimate one is `POST /admin/master-keys` with a
+/// few keys of about 50 bytes each; the cap keeps a client from making the node hold megabytes.
+pub const ADMIN_BODY_MAX: usize = 64 * 1024;
+/// How long an admin request's body may take to arrive; after it the answer is 408.
+const ADMIN_BODY_SECS: u64 = 10;
+/// How long a client may take to send a request's head; after it the connection is closed.
+const ADMIN_HEADER_SECS: u64 = 10;
+/// Admin connections at once. The operator's azctl holds a few; past it a new one is closed.
+const MAX_ADMIN_CONNECTIONS: usize = 64;
+
+/// Reads an admin request's body: at most [`ADMIN_BODY_MAX`] bytes (413 past it), all of it
+/// within `limit` (408 after), so a slow trickle cannot hold the connection.
+pub async fn admin_body<B>(body: B, limit: Duration) -> Result<Bytes, (StatusCode, String)>
+where
+    B: http_body::Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    match tokio::time::timeout(limit, super::cluster::collect_capped(body, ADMIN_BODY_MAX)).await {
+        Ok(Ok(b)) => Ok(b),
+        Ok(Err(e)) => Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("{e}: an admin request's body is at most {ADMIN_BODY_MAX} bytes"),
+        )),
+        Err(_) => Err((
+            StatusCode::REQUEST_TIMEOUT,
+            format!("the body did not arrive within {} s", limit.as_secs_f32()),
+        )),
+    }
+}
+
+/// The admin port's HTTP/1 settings: a request's head within `head`, else hyper closes the
+/// connection.
+fn admin_http1(head: Duration) -> hyper::server::conn::http1::Builder {
+    let mut b = hyper::server::conn::http1::Builder::new();
+    b.timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(head);
+    b
 }
 
 fn reply(status: StatusCode, body: String, content_type: &str) -> Response<Full<Bytes>> {
@@ -333,16 +385,10 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             "text/plain",
         );
     }
-    // an admin request's body is small (a token hash, a label, a version): 1 MiB at most
-    let body = match super::cluster::collect_capped(req.into_body(), 1024 * 1024).await {
+    let limit = Duration::from_secs(ADMIN_BODY_SECS);
+    let body = match admin_body(req.into_body(), limit).await {
         Ok(b) => b,
-        Err(e) => {
-            return reply(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                format!("{e}\n"),
-                "text/plain",
-            )
-        }
+        Err((status, why)) => return reply(status, format!("{why}\n"), "text/plain"),
     };
     match (method.as_str(), path.as_str()) {
         ("GET", "/admin/status") => reply(
@@ -370,6 +416,10 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 Err(e) => admin_error(&e),
             }
         }
+        ("POST", "/admin/firewall") => match super::netops::set_firewall(&node, &body).await {
+            Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
+            Err(e) => admin_error(&e),
+        },
         ("POST", "/admin/vswitch") => match super::netops::set_vswitch(&node, &body).await {
             Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
             Err(e) => admin_error(&e),
@@ -441,7 +491,7 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             ),
         },
         ("POST", "/admin/purge-moved") => {
-            // RC31: the old copy of a moved bucket, purged through Raft by this block's leader
+            // The old copy of a moved bucket, purged through Raft by this block's leader.
             let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
             let bucket = v
                 .get("bucket")
@@ -502,7 +552,7 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
         }
         ("POST", "/admin/audit") => {
-            // a slot audit pass now (RC1); `/admin/status` `audit.passes` counts it when it ends
+            // A slot audit pass now. `/admin/status` `audit.passes` counts it when it ends.
             node.repair.audit.requested.store(true, Ordering::Relaxed);
             node.repair.audit.kick.notify_one();
             reply(StatusCode::OK, "audit requested\n".into(), "text/plain")
@@ -641,19 +691,25 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
     }
 }
 
-/// Before the control plane answered: every request gets 503 with the reason; `/admin/status` shows
-/// the data directories init mounted. The listener comes back when the task is aborted... it cannot,
-/// so the task returns it only when the loop ends; the caller rebinds after an abort.
+/// The admin port before the control plane answered: every request gets 503 with the reason, and
+/// `/admin/status` lists the data directories, so a booted node is visible. The loop never ends;
+/// the caller aborts the task and binds the port again.
 pub async fn serve_waiting(
     listener: tokio::net::TcpListener,
     disks: usize,
 ) -> tokio::net::TcpListener {
+    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_ADMIN_CONNECTIONS));
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
         tokio::spawn(async move {
+            let _permit = permit;
             let svc = hyper::service::service_fn(move |req: Request<Incoming>| async move {
                 let body = if req.uri().path() == "/admin/status" {
                     json!({"ready": false, "reason": "waiting for the control plane", "disks": (0..disks).map(|i| json!({"label": format!("azlin-data{i}"), "failed": false})).collect::<Vec<_>>()}).to_string()
@@ -666,37 +722,55 @@ pub async fn serve_waiting(
                     "text/plain",
                 ))
             });
-            let _ = hyper::server::conn::http1::Builder::new()
-                .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
-                .await;
+            let io = hyper_util::rt::TokioIo::new(stream);
+            let head = Duration::from_secs(ADMIN_HEADER_SECS);
+            // a connection's error is the client's (a reset, a head that never came)
+            if let Err(e) = admin_http1(head).serve_connection(io, svc).await {
+                log::debug!("admin conn while waiting: {e}");
+            }
         });
     }
 }
 
+/// Serves the admin port: at most [`MAX_ADMIN_CONNECTIONS`] at once, each request's head within
+/// [`ADMIN_HEADER_SECS`] and its body within [`ADMIN_BODY_SECS`].
 pub async fn serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
+    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_ADMIN_CONNECTIONS));
+    let mut refused_at: Option<std::time::Instant> = None;
     loop {
-        let (stream, _) = match listener.accept().await {
+        let (stream, peer) = match listener.accept().await {
             Ok(x) => x,
             Err(_) => {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             }
         };
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            if refused_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                log::warn!(target: "azlin::admin", "admin port: {MAX_ADMIN_CONNECTIONS} connections open, refusing {peer} (and others for a minute)");
+                refused_at = Some(std::time::Instant::now());
+            }
+            drop(stream);
+            continue;
+        };
         let node = node.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             let svc = hyper::service::service_fn(move |req| {
                 let node = node.clone();
                 async move { Ok::<_, std::convert::Infallible>(handle(node, req).await) }
             });
-            let _ = hyper::server::conn::http1::Builder::new()
-                .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
-                .await;
+            let io = hyper_util::rt::TokioIo::new(stream);
+            let head = Duration::from_secs(ADMIN_HEADER_SECS);
+            if let Err(e) = admin_http1(head).serve_connection(io, svc).await {
+                log::debug!("admin conn {peer}: {e}");
+            }
         });
     }
 }
 
-/// The heartbeat (every 30 s; 10 s in dev), node events (rate-limited, folded), disk health hourly,
-/// block stats every 5 minutes by the leader (§7.8).
+/// The heartbeat (every 30 s; 10 s in dev), node events (rate-limited, folded), disk health
+/// hourly, and block stats every 5 minutes from the leader.
 pub async fn heartbeat_loop(node: Arc<Node>) {
     let interval = Duration::from_secs(if cfg!(feature = "dev") { 10 } else { 30 });
     let mut last_disk = 0i64;
@@ -728,7 +802,8 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let (used, total) = node.store.usage();
         let slot = node.my_slot();
         let missing = node.sm.lock().missing_count(Some(slot)).unwrap_or(0);
-        // the rebuildable bytes (RC10): a lost chunk is reported by its event, not as work left
+        // The bytes repair can still rebuild. A lost chunk is reported by its event, not as work
+        // left.
         let bytes_left = node.repair.bytes_left.load(Ordering::Relaxed) as i64;
         let rate = node.repair.rate.load(Ordering::Relaxed) as i64;
         let eta = if rate > 0 { bytes_left / rate } else { 0 };
@@ -757,8 +832,8 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 failed
             ],
         )];
-        // events: at most 60 per minute per node, repeats folded (§7.8); what does not go out now
-        // waits in the queue (RC18)
+        // Events: at most 60 per minute per node, repeats folded. What does not go out now waits
+        // in the queue.
         for e in crate::util::logging::take_events()
             .into_iter()
             .chain(take_status_events())
@@ -812,8 +887,8 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             }
         } else {
             failing_since = None;
-            // RCONTROL17 RC7: the token's end, in a statement of its own (a database before the
-            // column keeps the heartbeat above whole)
+            // The token's end goes in a statement of its own, so on a database without the
+            // column the heartbeat above still goes through whole.
             if let Some(until) = token_until(client.token().as_deref()) {
                 let set = Stmt::new(
                     "update node_status set token_until = ?1 where node_id = ?2",
@@ -893,15 +968,15 @@ fn node_conditions(node: &Node) -> azlin_proto::alerts::NodeConditions {
     }
 }
 
-/// When the node's Turso token ends (its `exp`), for `node_status.token_until` (RCONTROL17 RC7).
+/// When the node's Turso token ends (its `exp`), for `node_status.token_until`.
 pub fn token_until(token: Option<&str>) -> Option<i64> {
     azlin_proto::hrana::jwt_exp(token?)
 }
 
-/// Whether `/admin/purge-moved` may purge a bucket's copy here (RC31): only a copy this block holds
-/// as moved away (a signed `bucket_move` knob, the row on another block), seven days after the
-/// switch, or earlier when the operator asked (`bucket move --finish --yes`). The data lives on the
-/// new block; this is not the early purge D48 rules out.
+/// Whether `/admin/purge-moved` may purge a bucket's copy here. Only a copy this block holds as
+/// moved away (a signed `bucket_move` knob, the row on another block) qualifies, seven days after
+/// the switch, or earlier when the operator asked (`bucket move --finish --yes`). The data lives on
+/// the new block, so this is not an early purge of live data.
 pub fn purge_moved_allowed(
     moved_away: bool,
     switched_at: Option<i64>,
@@ -924,7 +999,7 @@ pub fn purge_moved_allowed(
     }
 }
 
-/// How many events wait for Turso at most (RC18); past it the oldest go, counted.
+/// How many events wait for Turso at most; past it the oldest go, counted.
 pub const EVENT_QUEUE_MAX: usize = 2000;
 /// Sends of one batch before it is dropped (a row Turso refuses must not stop every later event).
 const EVENT_SEND_TRIES: u32 = 3;
@@ -932,20 +1007,29 @@ const EVENT_SEND_TRIES: u32 = 3;
 /// One folded event on its way to `node_events`.
 #[derive(Debug, Clone)]
 pub struct QueuedEvent {
+    /// `warn`, `error` or `info`.
     pub level: String,
+    /// The `node_events.kind` column.
     pub kind: String,
+    /// The text, cut to 500 characters.
     pub message: String,
+    /// How many times this kind and message came while queued (repeats fold into one row).
     pub count: i64,
+    /// Unix seconds of the first one.
     pub at: i64,
 }
 
 /// The events that did not reach Turso yet: repeats folded, bounded, the dropped ones counted and
-/// reported with the next batch (RC18).
+/// reported with the next batch.
 #[derive(Default)]
 pub struct EventQueue {
+    /// The events waiting, oldest first, at most [`EVENT_QUEUE_MAX`].
     items: VecDeque<QueuedEvent>,
+    /// Events dropped since the last batch that went out.
     dropped: u64,
+    /// Failed sends of the current batch. After [`EVENT_SEND_TRIES`] the batch is dropped.
     failures: u32,
+    /// How many queued events the last batch held, so `sent` and `failed` know what to remove.
     last_batch: usize,
 }
 
@@ -1030,7 +1114,7 @@ impl EventQueue {
     }
 }
 
-/// The node's "S3 over iroh" endpoint id: its Ed25519 identity, hex (docs/AZDRIVE-INTEGRATION.md).
+/// The node's "S3 over iroh" endpoint id: its Ed25519 identity, hex.
 fn iroh_id(node: &Node) -> Option<String> {
     #[cfg(feature = "iroh")]
     {
@@ -1084,9 +1168,9 @@ mod tests {
 
     #[test]
     fn only_a_moved_away_copy_is_purged_and_not_before_its_seven_days_unless_asked() {
-        // RC31: `bucket move --finish` deleted the old copy through S3, as tombstones under the
-        // bucket's retention on a block that stops loading the row once the knob is gone: they
-        // stayed for ever
+        // The old copy must be purged through Raft. Deleting it through S3 would leave
+        // tombstones under the bucket's retention on a block that stops loading the row once the
+        // knob is gone, so they would stay for ever.
         let day = 86_400;
         assert!(
             purge_moved_allowed(false, Some(0), 30 * day, true).is_err(),
@@ -1109,7 +1193,7 @@ mod tests {
 
     #[test]
     fn the_heartbeat_tells_when_the_node_s_turso_token_ends() {
-        // RCONTROL17 RC7: the watcher pages 5 days before `node_status.token_until`
+        // The watcher pages 5 days before `node_status.token_until`.
         let claims = azlin_proto::b64url(br#"{"iat":1,"exp":1900000000}"#);
         let jwt = format!("h.{claims}.s");
         assert_eq!(token_until(Some(&jwt)), Some(1_900_000_000));
@@ -1119,7 +1203,8 @@ mod tests {
 
     #[test]
     fn events_wait_for_turso_folded_and_bounded_and_say_what_they_dropped() {
-        // RC18: the heartbeat took the events and lost them when Turso did not answer
+        // Events wait in the queue until Turso takes them; nothing is lost when it does not
+        // answer.
         let mut q = EventQueue::default();
         for _ in 0..3 {
             q.push(ev("repair", "same"));
@@ -1163,6 +1248,67 @@ mod tests {
         assert_eq!(
             v["s3_connections"], 1,
             "/admin/status reports it as a number"
+        );
+    }
+
+    /// A body that never sends anything.
+    struct Stall;
+
+    impl http_body::Body for Stall {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn an_admin_body_is_read_up_to_64_kib_in_time_and_refused_with_413_or_408_past_it() {
+        let secs = Duration::from_secs(5);
+        let full = Full::new(Bytes::from(vec![b'x'; ADMIN_BODY_MAX]));
+        assert_eq!(admin_body(full, secs).await.unwrap().len(), ADMIN_BODY_MAX);
+        let over = Full::new(Bytes::from(vec![b'x'; ADMIN_BODY_MAX + 1]));
+        let (status, _) = admin_body(over, secs).await.unwrap_err();
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        let stalled = admin_body(Stall, Duration::from_millis(100));
+        let answer = tokio::time::timeout(Duration::from_secs(3), stalled).await;
+        let Ok(Err((status, why))) = answer else {
+            panic!("a stalled body ends in time with an error: {answer:?}");
+        };
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT, "{why}");
+        assert!(ADMIN_BODY_MAX >= 16 * 1024, "dozens of master keys fit");
+    }
+
+    #[tokio::test]
+    async fn a_client_that_never_finishes_its_request_head_is_cut_off() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let svc = hyper::service::service_fn(|_: Request<Incoming>| async {
+                Ok::<_, std::convert::Infallible>(reply(
+                    StatusCode::OK,
+                    String::new(),
+                    "text/plain",
+                ))
+            });
+            let io = hyper_util::rt::TokioIo::new(stream);
+            let _ = admin_http1(Duration::from_millis(200))
+                .serve_connection(io, svc)
+                .await;
+        });
+        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let head = b"POST /admin/drain HTTP/1.1\r\nHost: n1\r\n";
+        c.write_all(head).await.unwrap();
+        let mut buf = [0u8; 256];
+        let read = tokio::time::timeout(Duration::from_secs(5), c.read(&mut buf)).await;
+        assert!(
+            matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+            "the server closed the connection: {read:?}"
         );
     }
 }

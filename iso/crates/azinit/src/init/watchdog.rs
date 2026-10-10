@@ -1,22 +1,23 @@
-//! The hardware watchdog (`sp5100_tco` on the SX65, `i6300esb` in QEMU), REVIEW-INIT-2026-10.md I2:
+//! The hardware watchdog (`sp5100_tco` on the SX65, `i6300esb` in QEMU). If nobody kicks it, the
+//! hardware resets the machine. It is the last defence against a node that hangs.
 //!
-//! - opened right after the early mounts, its timeout set to [`HW_TIMEOUT_SECS`];
-//! - kicked every 10 s by its thread, but only while init's main thread beats ([`alive`]): a boot step
-//!   or a main loop stuck for [`STALL_SECS`] (a D-state read of a dying disk, a blocked write) is
-//!   logged once and then reset by the hardware;
-//! - during a shutdown kicked until the shutdown's deadline ([`shutting_down`]), whatever the
-//!   heartbeat, so a shutdown that hangs is reset too;
-//! - disarmed (the magic close) only right before a power-off; before a restart or a kexec it is
-//!   closed without it, so the timer keeps running: a new kernel that hangs before its init opens
-//!   the watchdog again is reset into the cold-boot default slot, which is the rollback (PLAN §7.6).
-//!   The kernel command line carries `watchdog.stop_on_reboot=0` (image/build.sh) so the watchdog
-//!   core does not stop it on the way into the kexec.
+//! - It is opened right after the early mounts, with its timeout set to [`HW_TIMEOUT_SECS`].
+//! - A thread kicks it every 10 s, but only while init's main thread shows it is alive
+//!   ([`alive`]). A boot step or main loop stuck for [`STALL_SECS`] (a read from a dying disk that
+//!   hangs in the kernel, a blocked write) is logged once, and then the hardware resets the node.
+//! - During a shutdown it is kicked until the shutdown's deadline ([`shutting_down`]), whatever the
+//!   main thread does, so a shutdown that hangs is reset too.
+//! - It is disarmed (the "magic close") only right before a power-off. Before a restart or a kexec
+//!   it is closed without disarming, so the timer keeps running. A new kernel that hangs before its
+//!   init opens the watchdog again is reset, and the cold boot starts the default slot: that is the
+//!   rollback of a bad release. The kernel command line has `watchdog.stop_on_reboot=0`
+//!   (image/build.sh), so the kernel does not stop the watchdog on the way into the kexec.
+//! - The liveness probe (`liveness.rs`) can hold the kicks. A killed s3d that is still there two
+//!   minutes later means the kernel is in trouble, and then a reset is the way out.
 //!
-//! - held by the liveness probe (`liveness.rs`, DNSNODE17): an s3d that was killed and is still there
-//!   two minutes later means a kernel in trouble, so the kicks stop and the hardware resets.
-//!
-//! Assumption, to verify on the SX65 and in QEMU: the timer keeps counting across a kexec and the
-//! driver's probe in the new kernel does not stop it; a full reset (a restart) resets the timer.
+//! This assumes that the timer keeps counting across a kexec and that the driver's probe in the
+//! new kernel does not stop it; that still needs checking on the SX65 and in QEMU. A full reset (a
+//! restart) resets the timer.
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -35,8 +36,13 @@ const KICK_EVERY_SECS: u64 = 10;
 
 /// Whether the main thread is alive: its heartbeats, and a shutdown's deadline.
 pub struct Liveness {
+    /// init's main thread. Only its heartbeats count, so a helper thread that calls [`alive`]
+    /// cannot hide a stuck main loop.
     main: ThreadId,
+    /// The start of this struct's clock. The times below are seconds since then.
     started: Instant,
+    /// When the main thread last beat. [`Liveness::should_kick`] stops after [`STALL_SECS`]
+    /// without a beat.
     last_beat: AtomicU64,
     /// 0: no shutdown; else the second (since `started`) until which a shutdown is kicked.
     shutdown_until: AtomicU64,
@@ -93,6 +99,7 @@ pub fn magic_close_before(power: Power) -> bool {
     power == Power::Off
 }
 
+/// Set once by [`start`].
 static LIVE: OnceLock<Liveness> = OnceLock::new();
 /// The open `/dev/watchdog`; the kicks and the close take it, each only for one write.
 static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
@@ -118,7 +125,9 @@ fn with_file<T>(f: impl FnOnce(&mut Option<std::fs::File>) -> T) -> T {
     f(&mut g)
 }
 
+/// The open watchdog, kept by the main loop until the shutdown.
 pub struct Handle {
+    /// Gets a message when the kicking thread has stopped. [`Handle::finish`] waits on it.
     done: mpsc::Receiver<()>,
 }
 
@@ -156,7 +165,7 @@ pub fn start(hold: Arc<AtomicBool>) -> Option<Handle> {
     match spawned {
         Ok(_) => Some(Handle { done: rx }),
         Err(e) => {
-            // nobody would kick it: disarm rather than be reset a few minutes from now
+            // Nobody would kick it: disarm it rather than be reset a few minutes from now.
             initwarn!("watchdog: no thread ({e}); disarming it");
             close(Power::Off);
             None
@@ -171,7 +180,7 @@ fn run(live: &Liveness, hold: &AtomicBool) {
     while FINISH.load(Ordering::Relaxed) == 0 {
         let now = live.secs();
         if last_kick.is_none_or(|k| now >= k.saturating_add(KICK_EVERY_SECS)) {
-            // the liveness probe's hold: it said so when it set it
+            // The liveness probe holds the kicks. It logged that when it set the hold.
             if hold.load(Ordering::Relaxed) {
                 last_kick = Some(now);
             } else if live.should_kick(now) {
@@ -283,8 +292,8 @@ mod tests {
     fn only_a_power_off_disarms_the_watchdog() {
         assert!(magic_close_before(Power::Off));
         assert!(!magic_close_before(Power::Reboot));
-        // the new kernel's init opens it within the timeout; a kernel that hangs is reset into the
-        // cold-boot default slot, which is the rollback (PLAN §7.6)
+        // The new kernel's init opens it within the timeout. A kernel that hangs is reset into
+        // the cold-boot default slot, which is the rollback.
         assert!(!magic_close_before(Power::Kexec));
     }
 }

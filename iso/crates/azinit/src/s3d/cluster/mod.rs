@@ -1,6 +1,6 @@
-//! Internal RPC between the nodes of a block (§4.1 `cluster`): HTTP/1.1 + h2 over mTLS with pinned keys.
-//! The server hands every request to the node's `RpcHandler`; the client resolves node IDs through the
-//! control snapshot and reuses pooled connections.
+//! The internal RPC between the nodes of a block: HTTP/1.1 and h2 over mutual TLS with pinned keys.
+//! The server hands every request to the node's `RpcHandler`. The client finds a node's address in
+//! the control snapshot and reuses pooled connections.
 #![cfg_attr(
     not(test),
     deny(
@@ -14,6 +14,7 @@
     )
 )]
 
+pub mod caller;
 pub mod tls;
 
 use std::future::Future;
@@ -32,26 +33,34 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
 use super::control::Control;
+pub use caller::Peer;
 pub use tls::Pins;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClusterError {
+    /// The request or reading the answer failed, or the blackhole test fault is on.
     #[error("unreachable: {0}")]
     Unreachable(String),
+    /// The peer did not answer in time.
     #[error("timeout: {0}")]
     Timeout(String),
+    /// The peer answered with an error status and this body.
     #[error("remote error {0}: {1}")]
     Remote(u16, String),
+    /// The control snapshot names no such node.
     #[error("unknown node {0}")]
     UnknownNode(u64),
+    /// The answer did not decode.
     #[error("decode: {0}")]
     Decode(String),
 }
 
-/// What the node does with an RPC: `(path, headers, body) -> (status, body)`.
+/// What the node does with an RPC: `(path, headers, body) -> (status, body)`. `peer` is what the
+/// connection proved about the caller, so the node can refuse a request that speaks for another.
 pub trait RpcHandler: Send + Sync + 'static {
     fn handle(
         &self,
+        peer: Peer,
         method: String,
         path: String,
         headers: http::HeaderMap,
@@ -59,8 +68,9 @@ pub trait RpcHandler: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = (StatusCode, Bytes)> + Send + '_>>;
 }
 
-/// The largest RPC body either way (RC14): an append of at most 64 entries of at most 2048 chunk
-/// refs each, a 3 MiB snapshot chunk, one piece.
+/// The largest RPC body either way, so a peer cannot make a node run out of memory. It fits an
+/// append of at most 64 entries of at most 2048 chunk refs each, a 3 MiB snapshot chunk, and one
+/// piece.
 pub const RPC_BODY_MAX: usize = 96 * 1024 * 1024;
 /// Cluster connections at once: peers hold a few each; a flood of handshakes is bounded.
 const MAX_CONNECTIONS: usize = 256;
@@ -68,7 +78,7 @@ const MAX_CONNECTIONS: usize = 256;
 const TLS_HANDSHAKE_SECS: u64 = 10;
 const HEADER_READ_SECS: u64 = 30;
 
-/// Reads a body up to `cap` bytes; past it, an error (RC14).
+/// Reads a body up to `cap` bytes; past it, an error.
 pub async fn collect_capped<B>(body: B, cap: usize) -> Result<Bytes, String>
 where
     B: http_body::Body<Data = Bytes>,
@@ -80,7 +90,7 @@ where
     }
 }
 
-/// Reads a peer's answer up to `cap` bytes (RC14): the one implementation in util/http.rs.
+/// Reads a peer's answer up to `cap` bytes, with the implementation in util/http.rs.
 pub use crate::util::http::read_capped;
 
 fn reply(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
@@ -93,9 +103,9 @@ fn reply(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
     r
 }
 
-/// Serves RPCs on `addr` (mTLS when `tls` is given; plain for the turmoil simulation). At most
-/// [`MAX_CONNECTIONS`] at once, a handshake within [`TLS_HANDSHAKE_SECS`], bodies up to
-/// [`RPC_BODY_MAX`] (RC14).
+/// Serves RPCs on `addr` (mutual TLS when `tls` is given; plain for the turmoil simulation). At
+/// most [`MAX_CONNECTIONS`] at once, a handshake within [`TLS_HANDSHAKE_SECS`], bodies up to
+/// [`RPC_BODY_MAX`].
 pub async fn serve(
     listener: TcpListener,
     tls: Option<Arc<rustls::ServerConfig>>,
@@ -125,33 +135,44 @@ pub async fn serve(
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let service = hyper::service::service_fn(move |req: Request<Incoming>| {
-                let handler = handler.clone();
-                async move {
-                    let method = req.method().to_string();
-                    let path = req.uri().path().to_string();
-                    let headers = req.headers().clone();
-                    let body = match collect_capped(req.into_body(), RPC_BODY_MAX).await {
-                        Ok(b) => b,
-                        Err(e) => {
-                            return Ok::<_, std::convert::Infallible>(reply(
-                                StatusCode::PAYLOAD_TOO_LARGE,
-                                Bytes::from(e),
-                            ))
-                        }
-                    };
-                    let (status, body) = handler.handle(method, path, headers, body).await;
-                    Ok(reply(status, body))
-                }
-            });
+            // `who` is what the connection proved about the client: the handler checks every node
+            // a request names against it
+            let service = move |who: Peer| {
+                hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let handler = handler.clone();
+                    async move {
+                        let method = req.method().to_string();
+                        let path = req.uri().path().to_string();
+                        let headers = req.headers().clone();
+                        let body = match collect_capped(req.into_body(), RPC_BODY_MAX).await {
+                            Ok(b) => b,
+                            Err(e) => {
+                                return Ok::<_, std::convert::Infallible>(reply(
+                                    StatusCode::PAYLOAD_TOO_LARGE,
+                                    Bytes::from(e),
+                                ))
+                            }
+                        };
+                        let (status, body) = handler.handle(who, method, path, headers, body).await;
+                        Ok(reply(status, body))
+                    }
+                })
+            };
             let builder = super::serve_builder(Duration::from_secs(HEADER_READ_SECS));
             let handshake = Duration::from_secs(TLS_HANDSHAKE_SECS);
             let result = match acceptor {
                 Some(acc) => {
                     match tokio::time::timeout(handshake, acc.accept(stream)).await {
                         Ok(Ok(tls_stream)) => {
+                            let session = tls_stream.get_ref().1;
+                            let cert = session.peer_certificates().and_then(|c| c.first());
+                            let Some(key) = cert.and_then(|c| tls::ed25519_pubkey_of(c)) else {
+                                // the verifier takes only an Ed25519 certificate of the block
+                                log::warn!(target: "azlin::cluster", "cluster tls from {peer}: no client key after the handshake; dropped");
+                                return;
+                            };
                             builder
-                                .serve_connection(TokioIo::new(tls_stream), service)
+                                .serve_connection(TokioIo::new(tls_stream), service(Peer::Key(key)))
                                 .await
                         }
                         Ok(Err(e)) => {
@@ -166,7 +187,7 @@ pub async fn serve(
                 }
                 None => {
                     builder
-                        .serve_connection(TokioIo::new(stream), service)
+                        .serve_connection(TokioIo::new(stream), service(Peer::Plain))
                         .await
                 }
             };
@@ -179,8 +200,11 @@ pub async fn serve(
 
 /// The client side: one reqwest client with the node's certificate and the pinned verifier.
 pub struct Client {
+    /// Pooled connections to the peers, with the node's certificate and the pinned verifier.
     http: reqwest::Client,
+    /// Where the peers' addresses come from (the control snapshot).
     control: Arc<Control>,
+    /// `https`, or `http` in the turmoil simulation.
     scheme: &'static str,
     /// Test override: node id -> address (the turmoil simulation and unit tests).
     pub addr_override: std::sync::RwLock<std::collections::HashMap<u64, String>>,
@@ -213,13 +237,14 @@ impl Client {
         })
     }
 
+    /// Where to dial `node`: a test override, else its vSwitch address when both sides have one
+    /// and it answers, else its public cluster address.
     pub fn addr_of(&self, node: u64) -> Option<String> {
         let overrides = self.addr_override.read().unwrap_or_else(|p| p.into_inner());
         if let Some(a) = overrides.get(&node) {
             return Some(a.clone());
         }
         drop(overrides);
-        // the vSwitch address when both sides have one and it answers, else the public one
         let st = self.control.get();
         let peer = st.snap.node(i64::try_from(node).ok()?)?;
         let mine = super::netops::my_private(&st.snap, self.control.node_id);
@@ -278,7 +303,7 @@ impl Client {
         rpc::decode(&body).map_err(ClusterError::Decode)
     }
 
-    /// `/rpc/ping`: the peer's readiness, role and release (the upgrade gate, §7.6).
+    /// `/rpc/ping`: the peer's readiness, role and release (the upgrade gate reads them).
     pub async fn ping(&self, node: u64) -> Result<rpc::Ping, ClusterError> {
         let url = self.url(node, "/rpc/ping")?;
         let body = self
@@ -338,6 +363,59 @@ mod tests {
             RPC_BODY_MAX <= 128 * 1024 * 1024,
             "a 768 MB node holds a few at once"
         );
+    }
+
+    /// Records who each RPC came from.
+    #[derive(Default)]
+    struct Recorder(std::sync::Mutex<Vec<Peer>>);
+
+    impl RpcHandler for Recorder {
+        fn handle(
+            &self,
+            peer: Peer,
+            _: String,
+            _: String,
+            _: http::HeaderMap,
+            _: Bytes,
+        ) -> Pin<Box<dyn Future<Output = (StatusCode, Bytes)> + Send + '_>> {
+            self.0.lock().unwrap().push(peer);
+            Box::pin(async { (StatusCode::OK, Bytes::new()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_handler_learns_which_node_of_the_block_called_from_its_certificate_s_key() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let seed = || azlin_proto::keys::Seed::generate().identity();
+        let (server_id, caller_id) = (seed(), seed());
+        let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let caller_key = caller_id.verifying_key().to_bytes();
+        let pins = Arc::new(Pins::default());
+        pins.set_nodes(vec![
+            (1, addr.to_string(), server_id.verifying_key().to_bytes()),
+            (2, "127.0.0.2:7000".into(), caller_key),
+        ]);
+        let (cert, key) = tls::node_identity(&server_id, "n1").unwrap();
+        let server_cfg = tls::server_config(cert, key, pins.clone()).unwrap();
+        let seen = Arc::new(Recorder::default());
+        let handler: Arc<dyn RpcHandler> = seen.clone();
+        tokio::spawn(serve(listener, Some(server_cfg), handler));
+        let (cert, key) = tls::node_identity(&caller_id, "n2").unwrap();
+        let client_cfg = tls::client_config(cert, key, pins.clone()).unwrap();
+        let http = reqwest::Client::builder()
+            .use_preconfigured_tls((*client_cfg).clone())
+            .build()
+            .unwrap();
+        let r = http
+            .get(format!("https://{addr}/rpc/ping"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let peers = seen.0.lock().unwrap().clone();
+        assert_eq!(peers, vec![Peer::Key(caller_key)], "the handshake's key");
+        assert_eq!(pins.node_of(&caller_key), Some(2), "and its node");
     }
 
     #[tokio::test]

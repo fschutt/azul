@@ -1,9 +1,13 @@
-//! The init half of an upgrade (§7.6, §7.7 rule 6, M7). s3d leaves the verified kernel and the version
-//! in `/run/azlin/next/` and touches `ready`; init copies the kernel into the other ESP slot, records the
-//! pending promotion, loads the kernel with `kexec_file_load` and kexecs into it. After a boot from the
-//! pending slot, ten healthy minutes make that slot the cold-boot default (`default_entry` in
-//! `limine.conf`); a boot from the old slot while a promotion is pending means the watchdog or a panic
-//! threw the new release out, and init says so.
+//! init's half of an upgrade. s3d downloads and checks a new release, leaves the kernel and its
+//! signed checksums in `/run/azlin/next/`, and writes `ready`. init checks them again, copies the
+//! kernel into the other ESP slot, records the promotion as pending, loads the kernel with
+//! `kexec_file_load` and kexecs into it.
+//!
+//! After a boot from the pending slot, ten healthy minutes make that slot the cold-boot default
+//! (`default_entry` in `limine.conf`). Until then, a cold boot after a watchdog reset or a panic
+//! starts the old slot again. That is the rollback, and init reports it when the old slot comes up
+//! with a promotion still pending. A release whose s3d keeps crashing is rolled back too
+//! ([`crash_loop_rollback`]).
 
 #![allow(unsafe_code)]
 
@@ -16,10 +20,11 @@ use crate::s3d::upgrade::{cmdline_value, NEXT_DIR};
 use crate::util::safe_fs;
 use crate::{initlog, initwarn};
 
+/// The `kexec_file_load` flag for "no initramfs": the kernel image carries everything.
 const KEXEC_FILE_NO_INITRAMFS: libc::c_ulong = 0x4;
-/// The largest kernel init stages (the images are under 16 MiB, kernel/README).
+/// The largest kernel init stages. The real ones are under 16 MiB.
 const KERNEL_CAP: u64 = 64 << 20;
-/// `ready` and `version` hold a version string.
+/// `ready` and `file` hold one short line: a version or a file name.
 const SMALL_CAP: u64 = 256;
 
 fn current_slot() -> String {
@@ -39,17 +44,22 @@ fn esp() -> Option<PathBuf> {
     p.is_dir().then_some(p)
 }
 
-/// Who has the ESP read-write: the promotion thread, the main loop's staging and node.toml changes
-/// (REVIEW-INIT I12). The ESP is read-write while any holder has it and goes back read-only (synced)
-/// when the last one leaves; a read-only remount that fails is logged and tried again at the next
-/// release.
+/// Shares the ESP's read-write mount between its writers: the promotion thread, the main loop's
+/// staging of a new kernel, and node.toml changes. The ESP is read-write while anyone holds it and
+/// goes back to read-only, synced, when the last holder lets go. FAT has no journal, so keeping it
+/// read-only otherwise protects it from a crash in the middle of a write. A read-only remount that
+/// fails is logged and tried again at the next release.
 pub struct EspRw {
+    /// How many [`EspHold`]s are alive, and whether the ESP is mounted read-write now.
     state: std::sync::Mutex<(u32, bool)>,
+    /// Remounts the ESP read-write (`true`) or read-only (`false`): [`remount`] for [`ESP`], a fake
+    /// in the tests.
     remount: fn(bool) -> std::io::Result<()>,
 }
 
 /// A hold of the ESP read-write; dropping it lets go.
 pub struct EspHold<'a> {
+    /// The [`EspRw`] the hold is given back to on drop.
     owner: &'a EspRw,
 }
 
@@ -83,7 +93,7 @@ impl EspRw {
         if st.0 > 0 || !st.1 {
             return;
         }
-        // the last holder: what was written goes to the disk, then read-only (FAT has no journal)
+        // The last holder left: sync what was written, then go read-only.
         sys::sync();
         match (self.remount)(false) {
             Ok(()) => st.1 = false,
@@ -98,7 +108,7 @@ impl Drop for EspHold<'_> {
     }
 }
 
-/// s3d's /health status line, for the liveness probe (DNSNODE17): one client, in health.rs.
+/// The liveness probe reaches s3d's `/health` through this re-export; the client is in health.rs.
 pub(crate) use super::health::http_status;
 
 /// The ESP of this node (`/boot/esp`): hold it to write it.
@@ -110,8 +120,9 @@ fn remount(rw: bool) -> std::io::Result<()> {
     sys::mount("", ESP_MOUNT, "", flags, "")
 }
 
-/// A handed-over release is waiting in `/run/azlin/next/ready` (s3d's directory: read through
-/// `safe_fs`; anything but a small regular file there is refused and answered as a failure).
+/// The version s3d handed over in `/run/azlin/next/ready`, if any. The directory is s3d's, so the
+/// file is read through `safe_fs`, and anything but a small regular file is refused and answered
+/// as a failure.
 pub fn pending_handoff() -> Option<String> {
     let ready = Path::new(NEXT_DIR).join("ready");
     match safe_fs::read_regular_string(&ready, SMALL_CAP) {
@@ -125,10 +136,10 @@ pub fn pending_handoff() -> Option<String> {
     }
 }
 
-/// The kernel of a hand-over in `dir` (s3d's `next/`), checked the way s3d checked it before it
-/// handed over (I3): `SHA256SUMS` signed for `version` by one of `keys` (the image's release keys),
-/// the kernel file `file` names listed in it with these bytes' SHA-256. s3d runs as uid 1000 and
-/// faces the internet; init does not kexec on its word.
+/// Reads and checks the kernel s3d handed over in `dir`, the same way s3d checked it.
+/// `SHA256SUMS` must be signed for `version` by one of `keys` (the image's release keys), and it
+/// must list the file named in `file` with the kernel's SHA-256. s3d runs as uid 1000 and faces
+/// the internet, so init does not kexec a kernel on its word.
 pub fn verify_handover(dir: &Path, version: &str, keys: &[String]) -> Result<Vec<u8>, String> {
     // the version goes into the ESP's `pending` and into log lines: a plain token only
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-');
@@ -165,8 +176,8 @@ pub fn verify_handover(dir: &Path, version: &str, keys: &[String]) -> Result<Vec
 /// Checks the hand-over ([`verify_handover`] with the image's release `keys`), copies the kernel
 /// into the other slot, records the pending promotion and loads it for kexec.
 pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
-    // read once, bounded: what is verified, staged and loaded are these bytes, whatever s3d does
-    // to its files afterwards
+    // Read once, with a size cap. The bytes that are checked are the bytes that are staged and
+    // loaded, whatever s3d does to its files afterwards.
     let bytes = verify_handover(Path::new(NEXT_DIR), version, keys)?;
     let cur = current_slot();
     let next = other_slot(&cur);
@@ -198,12 +209,15 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
         .to_string()
         + &format!(" azlin.slot={next}");
     let c = std::ffi::CString::new(cmdline.clone()).map_err(|e| e.to_string())?;
-    // kexec_file_load reads a file: the bytes above, in a file of root's
+    // kexec_file_load takes a file descriptor. Writing the checked bytes to a root-owned file
+    // means s3d cannot swap the kernel between the check and the load.
     let staged = Path::new(super::RUN_DIR).join("kexec-kernel");
     safe_fs::write_atomic_mode(&staged, &bytes, 0o600)
         .map_err(|e| format!("{}: {e}", staged.display()))?;
     let f = safe_fs::open_regular(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
     use std::os::unix::io::AsRawFd;
+    // kexec_file_load(2): kernel fd, initrd fd (-1: none), the command line's length with its NUL,
+    // the command line, flags. `f` and `c` stay alive until the call returns.
     let rc = unsafe {
         libc::syscall(
             SYS_KEXEC_FILE_LOAD,
@@ -231,7 +245,7 @@ const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
 #[cfg(not(target_arch = "aarch64"))]
 const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
 
-/// What a crash-looping release does (DNSNODE17, AZINITREVIEW gap 9).
+/// What to do about a release whose s3d keeps crashing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rollback {
     /// Nothing to roll back to, or a rollback already happened lately: stay, and say why.
@@ -276,10 +290,10 @@ pub fn rollback_decision(
 /// The ESP's record of the last rollback: `<unix secs> <from> <to>`.
 const ROLLBACK_FILE: &str = "rollback";
 
-/// s3d crash-loops on this slot (`supervisor::CRASH_LOOP_STARTS` failed starts within ten
-/// minutes): roll the release back ([`rollback_decision`]) and say how to power down, or stay
-/// (logged). No ESP (a direct kernel boot): nothing to roll back. The boot status says
-/// `rollback:<release>` either way the node goes down.
+/// Called when s3d crash-loops on this slot (`supervisor::CRASH_LOOP_STARTS` failed starts within
+/// ten minutes). Decides with [`rollback_decision`] and returns how to go down, or None to stay;
+/// the reason is logged. Without an ESP (a direct kernel boot) there is nothing to roll back to.
+/// When the node goes down for a rollback, the boot status says `rollback:<release>`.
 pub fn crash_loop_rollback(failures: usize) -> Option<sys::Power> {
     let esp = esp()?;
     let cur = current_slot();
@@ -354,9 +368,13 @@ pub fn record_failure(why: &str) {
     }
 }
 
-/// After boot: promote the slot we booted from once it has served healthily for the soak time and
-/// logship has this boot's lines up to then (I6), or report a rollback when the old slot came up
-/// with a promotion still pending. Both go into the boot status (`upgrade`).
+/// Runs once the boot is up, and handles a promotion the ESP has pending.
+///
+/// If it is for the slot we booted from, a thread promotes that slot once s3d has been healthy for
+/// the soak time (`azlin.soak`, 600 s by default) and logship has shipped this boot's lines up to
+/// then (it waits at most 30 minutes for that). If the old slot came up instead, the new release
+/// did not make it: init reports the rollback and clears the pending promotion. Both show in the
+/// boot status (`upgrade`).
 pub fn after_boot() {
     let Some(esp) = esp() else { return };
     let pending = match std::fs::read_to_string(esp.join("pending")) {
@@ -401,7 +419,7 @@ pub fn after_boot() {
                 if super::health::healthy_for().is_none_or(|h| h < Duration::from_secs(soak)) {
                     continue;
                 }
-                // the new release's first-boot lines reach Turso before the slot counts as good
+                // The new release's first-boot lines reach Turso before the slot counts as good.
                 if !logs_checked {
                     logs_checked = true;
                     let upto = super::ring::counters().0;
@@ -418,7 +436,7 @@ pub fn after_boot() {
                         return;
                     }
                     Err(e) => {
-                        // tried again: 1 min, 2 min, ... at most every hour
+                        // Tried again after 1 min, 2 min, ..., at most every hour.
                         retry = (retry.max(Duration::from_secs(30)) * 2)
                             .min(Duration::from_secs(3600));
                         initwarn!(
@@ -434,6 +452,7 @@ pub fn after_boot() {
     }
 }
 
+/// Makes `slot` the cold-boot default in limine.conf and clears the pending promotion.
 fn promote(esp: &Path, slot: &str) -> Result<(), String> {
     let conf = Path::new(ESP_MOUNT).join("boot/limine/limine.conf");
     let text = std::fs::read_to_string(&conf).map_err(|e| format!("{}: {e}", conf.display()))?;
@@ -512,7 +531,7 @@ mod tests {
         CALLS.lock().unwrap().clear();
         {
             let a = ESP_TEST.hold().unwrap();
-            let b = ESP_TEST.hold().unwrap(); // the promotion while a node.toml change writes
+            let b = ESP_TEST.hold().unwrap(); // The promotion, while a node.toml change writes.
             drop(a);
             assert_eq!(
                 *CALLS.lock().unwrap(),
@@ -522,7 +541,7 @@ mod tests {
             drop(b);
         }
         assert_eq!(*CALLS.lock().unwrap(), vec![true, false]);
-        // a read-only remount that fails is tried again when the next holder leaves
+        // A read-only remount that fails is tried again when the next holder leaves.
         CALLS.lock().unwrap().clear();
         FAIL_RO.store(1, std::sync::atomic::Ordering::SeqCst);
         drop(ESP_TEST.hold().unwrap());

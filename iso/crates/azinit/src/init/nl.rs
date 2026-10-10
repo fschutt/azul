@@ -1,9 +1,9 @@
-//! A minimal netlink client for PID 1: the nf_tables batches of the optional node
-//! firewall (`NETLINK_NETFILTER`, [`super::firewall`]) and the VLAN link of the vSwitch
-//! (`NETLINK_ROUTE`, [`super::vlan`]). Messages are built as bytes by [`Msg`] (pure, tested), sent
-//! on one socket with a receive timeout, and every message that asked for an acknowledgement is
-//! acknowledged or the first error is returned ([`Socket::transact`]). Nothing here panics or
-//! blocks longer than its deadline.
+//! A minimal netlink client for PID 1. It carries the nf_tables batches of the optional node
+//! firewall (`NETLINK_NETFILTER`, [`super::firewall`]) and sets up the vSwitch's VLAN link
+//! (`NETLINK_ROUTE`, [`super::vlan`]). [`Msg`] builds the messages as bytes (pure, tested). They go
+//! out on one socket with a receive timeout, and [`Socket::transact`] waits until every message
+//! that asked for an acknowledgement has one, or returns the first error. Nothing here panics or
+//! blocks past its deadline.
 
 #![allow(unsafe_code)]
 
@@ -208,8 +208,8 @@ pub enum Reply {
     Refused { seq: u32, errno: i32 },
 }
 
-/// Reads the acknowledgements in `b` into `pending` (the sequence numbers still waited for): the
-/// first refusal, if any.
+/// Removes the sequence numbers that `b` acknowledges from `pending` (the ones still waited for),
+/// and returns the first refusal, if any.
 pub fn read_acks(b: &[u8], pending: &mut Vec<u32>) -> Option<Reply> {
     for (typ, _, seq, body) in messages(b) {
         if typ != NLMSG_ERROR {

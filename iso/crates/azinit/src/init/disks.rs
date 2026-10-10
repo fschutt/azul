@@ -1,6 +1,9 @@
-//! Data disks (§4.8, §9): scan `/sys/class/block`, read the superblocks, mount XFS filesystems labelled
-//! `azlin-data*` at `/data/<label>` with `noatime,logbsize=256k`, set `mq-deadline` and a 4 MiB
-//! read-ahead on their disks. The FAT volume label is read the same way for the ESP.
+//! Finds and mounts the data disks. init looks at every block device, reads its superblock, and
+//! mounts each XFS file system labelled `azlin-data*` at `/data/<label>` for s3d. It also tunes
+//! those disks for large sequential reads (`mq-deadline`, 4 MiB read-ahead). The ESP is found the
+//! same way, by its FAT label.
+//!
+//! Every read and mount has a time limit, so one dying disk cannot stop the boot.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -47,9 +50,9 @@ pub fn fat_label(dev: &str) -> Option<String> {
     parse::fat_label(&read_at(dev, 0, 512)?)
 }
 
-/// The labels `probe` reads from `devs`, in order: (device, label).
-/// Each read is bounded by `limit` (REVIEW-INIT I11): a device that does not answer in time (a
-/// dying disk whose read sleeps in the kernel) is skipped with a warning.
+/// Runs `probe` on each device and returns `(device, label)` for those that have a label. A dying
+/// disk can block a read in the kernel for a long time, so a device that does not answer within
+/// `limit` is skipped with a warning.
 pub fn probe_labels(
     devs: &[String],
     probe: fn(&str) -> Option<String>,
@@ -80,7 +83,8 @@ pub fn find_fat_label(label: &str) -> Option<String> {
     find_fat_labels(label).into_iter().next()
 }
 
-/// Every FAT volume labelled `label` (the ESP is copied to every disk, §4.5).
+/// Every FAT volume labelled `label`, as `/dev/...` paths. There can be several, because the ESP is
+/// copied to every disk.
 pub fn find_fat_labels(label: &str) -> Vec<String> {
     probe_labels(&block_devices(), fat_label, PROBE_LIMIT)
         .into_iter()
@@ -117,19 +121,21 @@ fn tune(disk: &str) {
     }
 }
 
-/// Whether `target` is a mount point (of type `fstype`, if given) according to `/proc/self/mounts`.
+/// Whether `target` is a mount point, according to `/proc/self/mounts`.
 pub fn is_mounted(target: &str) -> bool {
     mounted_as(target, None)
 }
 
+/// Like [`is_mounted`], but the file system type must also be `fstype`, if given.
 pub fn mounted_as(target: &str, fstype: Option<&str>) -> bool {
     std::fs::read_to_string("/proc/self/mounts")
         .map(|m| parse::mounts_lists(&m, target, fstype))
         .unwrap_or(false)
 }
 
-/// Mounts every `azlin-data*` filesystem that is not mounted yet; returns the new mount points in
-/// label order (all of them at boot; the hot-added ones on a rescan request, §7.14).
+/// Mounts every `azlin-data*` file system that is not mounted yet, owned by `uid` (s3d), and
+/// returns the new mount points sorted by label. At boot that is every data disk; on a rescan
+/// request it is the disks added since.
 pub fn mount_data(uid: u32) -> Vec<String> {
     let mut mounts = Vec::new();
     if let Err(e) = std::fs::create_dir_all(DATA_ROOT) {
@@ -160,6 +166,8 @@ pub fn mount_data(uid: u32) -> Vec<String> {
         }
         super::watchdog::alive();
         let (src, at) = (format!("/dev/{dev}"), target.clone());
+        // noatime: reads cause no metadata writes. logbsize=256k: larger XFS log buffers, for the
+        // many small metadata updates of an object store.
         let mounted = sys::run_bounded("mount", MOUNT_LIMIT, move || {
             sys::mount(&src, &at, "xfs", libc::MS_NOATIME, "logbsize=256k")
         });
@@ -182,15 +190,17 @@ pub fn mount_data(uid: u32) -> Vec<String> {
     mounts
 }
 
-/// s3d's requests under `/run/azlin/disks` (§7.14): `rescan` mounts disks that appeared since boot,
-/// `umount-<label>` releases an evacuated disk so it can be pulled. Returns the new mount points.
+/// Handles s3d's disk requests. s3d runs unprivileged and cannot mount, so it leaves a file named
+/// after the request in `/run/azlin/disks`. `rescan` mounts disks that appeared since boot.
+/// `umount-<label>` unmounts a disk whose data s3d has moved away, so it can be pulled. Returns the
+/// new mount points.
 pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
     let dir = std::path::Path::new(crate::s3d::disks::REQUEST_DIR);
     let Ok(rd) = std::fs::read_dir(dir) else {
         return vec![];
     };
     let mut added = Vec::new();
-    // s3d makes these files: a few a tick at most
+    // s3d writes only a few requests at a time. The bound keeps one call short anyway.
     for e in rd.flatten().take(64) {
         let name = e.file_name().to_string_lossy().to_string();
         if let Err(err) = std::fs::remove_file(e.path()) {
@@ -210,13 +220,14 @@ pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
                 initwarn!("refused s3d's request {name:?}: not a data disk init mounted");
                 continue;
             }
-            // the log ring leaves the disk first (an open segment would keep it busy)
+            // The log ring may keep a segment open on this disk, and the unmount would fail
+            // with EBUSY. Move the ring away first.
             super::ring::detach(&target);
             match sys::umount(&target) {
                 Ok(()) => {
                     initlog!("unmounted {target} (evacuated; the disk can be pulled)");
                     mounts.retain(|m| m != &target);
-                    // an empty mount point left behind is harmless (the next rescan reuses it)
+                    // An empty mount point left behind is harmless: the next rescan reuses it.
                     let _ = std::fs::remove_dir(&target);
                 }
                 Err(e) => initwarn!("umount {target}: {e}"),
@@ -242,7 +253,7 @@ mod tests {
 
     fn slow(dev: &str) -> Option<String> {
         if dev == "sdb" {
-            // a dying disk: the read sleeps in the kernel
+            // A dying disk: the read sleeps in the kernel.
             std::thread::sleep(Duration::from_secs(30));
         }
         (dev != "sdd").then(|| format!("label-{dev}"))

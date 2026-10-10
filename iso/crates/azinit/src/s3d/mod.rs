@@ -1,5 +1,5 @@
-//! `s3d`: the service (§4.1). One tokio runtime: the control poller, the volume store, Raft, the
-//! cluster RPC, the S3 server and the admin server.
+//! `s3d`, the storage service of a node. It runs in one tokio runtime: the control poller, the
+//! volume store, Raft, the cluster RPC, the S3 server and the admin server.
 
 pub mod admin;
 pub mod cluster;
@@ -48,18 +48,18 @@ use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
 use crate::util::now;
 
-/// The control URL compiled into the image (§4.6, D3). Dev builds may override it from `node.toml`.
+/// The control URL compiled into the image. Dev builds may override it from `node.toml`.
 pub const CONTROL_URL: Option<&str> = option_env!("AZLIN_CONTROL_URL");
 
 /// A build for local work and tests: the `dev` feature, or an image built without a compiled-in
-/// control URL (X12: the VM suites' images). Only such a build trusts a token-master generation on
-/// first use (AZLINSEC17 fix 6); a release image (its control URL compiled in) never does.
+/// control URL (the VM suites' images). Only such a build trusts a token-master generation on
+/// first use; a release image (its control URL compiled in) never does.
 pub fn dev_build() -> bool {
     cfg!(feature = "dev") || CONTROL_URL.is_none()
 }
 
-/// The control URL a node uses (s3d and init's log shipping, RINIT17 O6): the compiled-in one; in a
-/// dev build ([`dev_build`]) node.toml's `control_url` first.
+/// The control URL a node uses, for s3d and for init's log shipping alike: the compiled-in one, or
+/// in a dev build ([`dev_build`]) node.toml's `control_url` first.
 pub fn control_url(configured: Option<&str>) -> Option<String> {
     if dev_build() {
         configured
@@ -72,20 +72,29 @@ pub fn control_url(configured: Option<&str>) -> Option<String> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
+    /// Not possible right now (no leader, too few peers, throttled): the client should retry,
+    /// maybe at another node (503 `SlowDown`).
     #[error("unavailable: {0}")]
     Unavailable(String),
+    /// Stored data did not verify.
     #[error("integrity")]
     Integrity,
+    /// The object, or its Raft entry, is over a size limit.
     #[error("object too large")]
     TooLarge,
+    /// The request body broke off or did not match.
     #[error("body: {0}")]
     Body(String),
+    /// The local store failed.
     #[error("store: {0}")]
     Store(StoreError),
+    /// Anything else.
     #[error("internal: {0}")]
     Internal(String),
+    /// A piece is not where its locator says.
     #[error("piece missing")]
     PieceMissing,
+    /// A piece did not match its BLAKE3.
     #[error("piece corrupt")]
     PieceCorrupt,
     /// A request body sent nothing for [`s3::BODY_IDLE_SECS`].
@@ -93,51 +102,79 @@ pub enum NodeError {
     BodyTimeout,
 }
 
+/// Everything one s3d holds, shared by its tasks and requests.
 pub struct Node {
+    /// node.toml as s3d read it at start (its `[dev]` part only in a dev build).
     pub cfg: NodeToml,
-    /// The admin token, rotated through `/admin/admin-token` (§7.2).
+    /// The admin token, rotated through `/admin/admin-token`.
     pub admin: admin::AdminToken,
+    /// This node's id: the key of its `nodes` row, and its Raft id.
     pub node_id: u64,
+    /// The node's name. Every request id starts with it.
     pub name: String,
+    /// The running release's version. The upgrade loop compares `desired_release` with it.
     pub release: String,
+    /// The control plane: the cached and unsealed snapshot from Turso.
     pub control: Arc<Control>,
+    /// The volume store on this node's data disks.
     pub store: Arc<Store>,
+    /// This node's Raft instance.
     pub raft: Arc<RaftNode>,
+    /// The state machine over meta.db, also for local reads.
     pub sm: meta::StateMachine,
+    /// The RPC client to the block's other nodes.
     pub cluster: Arc<ClusterClient>,
+    /// The keys the cluster TLS accepts, refreshed from the `nodes` rows on every poll.
     pub pins: Arc<Pins>,
+    /// The node is draining (an upgrade, a shutdown, `/admin/drain`). It then reports not ready, so
+    /// the load balancer and its peers' upgrade gates see it, and its background work stops.
     pub draining: AtomicBool,
-    /// Between the upgrade gate and the handover (RC20): peers see this node not ready, so no two
-    /// nodes of a block prepare and drain at once.
+    /// Between the upgrade gate and the handover: peers see this node not ready, so no two nodes of
+    /// a block prepare and drain at once.
     pub preparing: AtomicBool,
+    /// Unix seconds when s3d started, for the uptime and `node_status`.
     pub started_at: i64,
+    /// The sequence number of the next request id.
     pub req_seq: AtomicU64,
+    /// Request counters and latencies, for `/admin/status` and the block stats.
     pub stats: status::Stats,
+    /// The repair's and the slot audit's state.
     pub repair: repair::RepairState,
+    /// Disk evacuations and rebalances.
     pub disks: disks::DiskOps,
+    /// A weak link to the node's own `Arc`, set once by `start` ([`Node::self_arc`]).
     me: OnceLock<Weak<Node>>,
+    /// (chunk, slot) pairs already queued for repair, so a piece found bad again is not marked
+    /// again. Cleared past 100 000 entries.
     repair_queued: Mutex<HashSet<([u8; 16], u32)>>,
-    /// Chunks with a "missing" mark in flight at this node as leader (RC1b: one at a time per chunk).
+    /// Chunks with a "missing" mark in flight at this node as leader. One mark per chunk at a
+    /// time, so two marks together cannot take a chunk below k locators.
     marking: Mutex<HashSet<[u8; 16]>>,
+    /// The current 10 s window and the deletes per bucket in it ([`Node::delete_throttle`]).
     delete_window: Mutex<(i64, std::collections::HashMap<String, u32>)>,
+    /// The address the S3 listener bound: for this node's requests to itself, and its URL when the
+    /// `nodes` row names none.
     pub s3_addr: SocketAddr,
     /// Outgoing HTTP (the ops-bucket archive through our own S3 port, webhooks), resolving
     /// through [`Node::dns`].
     pub http: reqwest::Client,
-    /// The node's resolver (PLAN §4.8 "DNS"): every name s3d dials, iroh's too.
+    /// The node's resolver: every name s3d dials, iroh's too.
     pub dns: crate::util::dns::NodeResolver,
-    /// The block's certificate the S3 port serves with node.toml `[tls] enabled` (D13).
+    /// The block's certificate the S3 port serves with node.toml `[tls] enabled`.
     pub tls: Arc<tls::BlockCert>,
-    /// The highest release this node ran, and a downgrade the operator allowed (F17).
+    /// The highest release this node ran, and a downgrade the operator allowed.
     pub floor: Mutex<release_floor::Floor>,
     /// Where [`Node::floor`] is kept (the first data disk).
     pub floor_path: PathBuf,
+    /// The cluster RPCs refused because they spoke for another node than their caller: turns
+    /// them into rate-limited `cluster_identity` events.
+    pub refusals: cluster::caller::Refusals,
 }
 
 impl Node {
-    /// The node's own `Arc`. Holds: `start` builds the node in an `Arc` and sets `me` before any
-    /// task or request can reach it, and a request holds an `Arc` while it runs, so the upgrade
-    /// succeeds. (RCLUSTER17 for RS3D17: an `Option` here would need datapath's caller to change.)
+    /// The node's own `Arc`. This cannot fail: `start` builds the node in an `Arc` and sets `me`
+    /// before any task or request can reach it, and a request holds an `Arc` while it runs, so the
+    /// weak link always upgrades.
     #[allow(clippy::expect_used)]
     pub fn self_arc(&self) -> Arc<Node> {
         self.me
@@ -167,7 +204,7 @@ impl Node {
         azlin_proto::errors::request_id(&self.name, self.req_seq.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// `/admin/status` `tls`: node.toml's `[tls]` and the certificate served (D13).
+    /// `/admin/status` `tls`: node.toml's `[tls]` and the certificate served.
     pub fn tls_status(&self) -> serde_json::Value {
         let mut v = self.tls.status(now());
         v["enabled"] = serde_json::Value::Bool(self.cfg.tls.enabled);
@@ -200,7 +237,7 @@ impl Node {
         (url, http)
     }
 
-    /// Other nodes of the block, for `x-azlin-alt-endpoints` (§7.11 layer 2).
+    /// Other nodes of the block, for `x-azlin-alt-endpoints`: where a client may retry.
     pub fn alt_endpoints(&self) -> Vec<String> {
         self.control
             .get()
@@ -226,7 +263,8 @@ impl Node {
             .unwrap_or_default()
     }
 
-    /// Deletes above 2,000 per bucket per 10 s answer `SlowDown` (D42).
+    /// Deletes above 2,000 per bucket per 10 s (node_config `delete_rate_per_10s`) answer
+    /// `SlowDown`.
     pub async fn delete_throttle(&self, bucket: &str) -> Result<(), NodeError> {
         let limit: u32 = self
             .control
@@ -262,7 +300,7 @@ impl Node {
     /// Stamps the time and the quota, then proposes locally (this node must be the leader).
     pub async fn propose_local(&self, mut req: RaftRequest) -> Result<RaftResponse, ProposeError> {
         if !raft::entry_fits(&req) {
-            // a forwarded entry from a node before RC15
+            // A forwarded entry whose sender did not check its size.
             return Err(ProposeError::Throttled(format!(
                 "an entry of {} chunk refs, over {}",
                 raft::entry_chunks(&req),
@@ -285,7 +323,7 @@ impl Node {
                 .await
                 .map_err(|e| ProposeError::Throttled(e.to_string()))?;
         }
-        // RC1b: a "missing" mark never leaves a chunk below k locators, one mark per chunk at a time
+        // A "missing" mark never leaves a chunk below k locators; one mark per chunk at a time.
         let _mark = match &req {
             RaftRequest::PieceRelocated {
                 chunk_id,
@@ -317,7 +355,7 @@ impl Node {
         self.raft.propose(req).await
     }
 
-    /// At the leader, before a `PieceRelocated { locator: None }` (RC1b): no other mark of the chunk
+    /// At the leader, before a `PieceRelocated { locator: None }`: no other mark of the chunk
     /// in flight, and the chunk keeps at least k other locators. The guard ends the in-flight entry.
     fn guard_mark(&self, chunk_id: [u8; 16], slot: u32) -> Result<MarkGuard<'_>, ProposeError> {
         {
@@ -358,7 +396,7 @@ impl Node {
 
     /// Proposes here when leader, else forwards to the leader; retries once over an election.
     pub async fn propose(&self, req: RaftRequest) -> Result<RaftResponse, NodeError> {
-        // RC15: an entry Raft could not replicate in time is refused before it is sent
+        // An entry too big for Raft to replicate in time is refused before it is sent.
         if !raft::entry_fits(&req) {
             return Err(NodeError::TooLarge);
         }
@@ -395,6 +433,10 @@ impl Node {
                 Ok(ProposeReply::NotLeader { .. }) => continue,
                 Ok(ProposeReply::Unavailable(e)) => return Err(NodeError::Unavailable(e)),
                 Ok(ProposeReply::Error(e)) => return Err(NodeError::Internal(e)),
+                // the leader refused to let this node speak for another: no retry changes that
+                Err(cluster::ClusterError::Remote(403, why)) => {
+                    return Err(NodeError::Internal(format!("the leader refused it: {why}")))
+                }
                 Err(e) => last = e.to_string(),
             }
         }
@@ -442,7 +484,7 @@ impl Node {
         Err(NodeError::Unavailable(format!("no majority: {last}")))
     }
 
-    /// Linearizable read of an object's metadata (§4.3).
+    /// Linearizable read of an object's metadata.
     pub async fn meta_get(
         &self,
         bucket: &str,
@@ -536,7 +578,7 @@ impl Node {
 
     // ---- pieces ------------------------------------------------------------------------------------
 
-    /// Records a piece as garbage on its owner (a write that was never committed, D30).
+    /// Records a piece as garbage on its owner (a write that was never committed).
     pub async fn garbage(&self, slot: u32, loc: &Locator) {
         if loc.disk == remote::REMOTE_DISK {
             // the remote object is removed by the leader's reconciliation once no chunk references it
@@ -559,7 +601,7 @@ impl Node {
         }
     }
 
-    /// A piece was found missing or corrupt while reading: record it for repair (§5), once.
+    /// A piece was found missing or corrupt while reading: record it for repair, once.
     pub async fn queue_repair(&self, chunk: &ChunkRef, slot: u32) {
         {
             let mut q = self.repair_queued.lock().unwrap_or_else(|p| p.into_inner());
@@ -577,7 +619,7 @@ impl Node {
     }
 
     /// Marks the piece of `slot` missing through Raft (the repair loop rebuilds it). The leader
-    /// refuses a mark that would leave the chunk fewer than k locators (RC1b).
+    /// refuses a mark that would leave the chunk fewer than k locators.
     pub async fn mark_missing(&self, chunk: &ChunkRef, slot: u32) -> Result<(), NodeError> {
         self.propose(RaftRequest::PieceRelocated {
             chunk_id: chunk.id,
@@ -589,7 +631,7 @@ impl Node {
     }
 
     /// Whether this node serves clients (`/health`, `ping.ready`): ready to work, and a newcomer
-    /// only once its first slot audit marked what its slot misses (RC1).
+    /// only once its first slot audit marked what its slot misses.
     pub fn is_ready(&self) -> (bool, String) {
         let (ok, why) = self.is_ready_to_work();
         if !ok {
@@ -641,13 +683,14 @@ impl Node {
 impl RpcHandler for Node {
     fn handle(
         &self,
+        peer: cluster::Peer,
         method: String,
         path: String,
         headers: http::HeaderMap,
         body: Bytes,
     ) -> Pin<Box<dyn Future<Output = (StatusCode, Bytes)> + Send + '_>> {
         Box::pin(async move {
-            match self.dispatch(&method, &path, &headers, body).await {
+            match self.dispatch(peer, &method, &path, &headers, body).await {
                 Ok(b) => (StatusCode::OK, b),
                 Err((st, msg)) => (st, Bytes::from(msg)),
             }
@@ -657,9 +700,11 @@ impl RpcHandler for Node {
 
 type RpcResult = Result<Bytes, (StatusCode, String)>;
 
-/// Ends a chunk's in-flight missing mark at the leader (RC1b), however the proposal ends.
+/// Ends a chunk's in-flight missing mark at the leader, however the proposal ends.
 struct MarkGuard<'a> {
+    /// The node's in-flight marks ([`Node::marking`]).
     set: &'a Mutex<HashSet<[u8; 16]>>,
+    /// The chunk to take out of `set` on drop.
     id: [u8; 16],
 }
 
@@ -681,8 +726,27 @@ fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
 }
 
 impl Node {
+    /// Refuses a request whose `claimed` node is not the node `peer` proved to be (403), with a
+    /// `cluster_identity` event.
+    fn speaks_for_itself(
+        &self,
+        peer: cluster::Peer,
+        rpc: &'static str,
+        claimed: Option<u64>,
+    ) -> Result<(), (StatusCode, String)> {
+        let caller = match peer {
+            cluster::Peer::Key(key) => self.pins.node_of(&key),
+            cluster::Peer::Plain => None,
+        };
+        cluster::caller::check(rpc, caller, claimed).map_err(|m| {
+            self.refusals.report(&m);
+            (StatusCode::FORBIDDEN, m.to_string())
+        })
+    }
+
     async fn dispatch(
         &self,
+        peer: cluster::Peer,
         method: &str,
         path: &str,
         headers: &http::HeaderMap,
@@ -690,17 +754,22 @@ impl Node {
     ) -> RpcResult {
         match (method, path) {
             ("POST", "/raft/append") => {
-                let req = rpc::decode(&body).map_err(bad)?;
+                let req: openraft::raft::AppendEntriesRequest<raft::TypeConfig> =
+                    rpc::decode(&body).map_err(bad)?;
+                self.speaks_for_itself(peer, "raft append", req.vote.leader_id.voted_for())?;
                 let r = self.raft.raft.append_entries(req).await.map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
             }
             ("POST", "/raft/vote") => {
-                let req = rpc::decode(&body).map_err(bad)?;
+                let req: openraft::raft::VoteRequest<u64> = rpc::decode(&body).map_err(bad)?;
+                self.speaks_for_itself(peer, "raft vote", req.vote.leader_id.voted_for())?;
                 let r = self.raft.raft.vote(req).await.map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
             }
             ("POST", "/raft/snapshot") => {
-                let req = rpc::decode(&body).map_err(bad)?;
+                let req: openraft::raft::InstallSnapshotRequest<raft::TypeConfig> =
+                    rpc::decode(&body).map_err(bad)?;
+                self.speaks_for_itself(peer, "raft snapshot", req.vote.leader_id.voted_for())?;
                 #[allow(deprecated)]
                 let r = self
                     .raft
@@ -742,6 +811,9 @@ impl Node {
             }
             ("POST", "/rpc/propose") => {
                 let p: rpc::Propose = rpc::decode(&body).map_err(bad)?;
+                if let Some(slot) = cluster::caller::slot_claim(&p.request) {
+                    self.speaks_for_itself(peer, "propose", self.node_for_slot(slot))?;
+                }
                 let reply = if self.raft.leader().await != Some(self.node_id) {
                     ProposeReply::NotLeader {
                         leader: self.raft.leader().await,
@@ -803,11 +875,16 @@ impl Node {
 
 // ---- startup --------------------------------------------------------------------------------------------
 
+/// `azinit s3d`'s command line.
 #[derive(Debug, Clone)]
 pub struct Args {
+    /// `--node-toml`: the node.toml to read.
     pub node_toml: PathBuf,
+    /// `--data-dir`, once per data disk. The first holds meta.db and the caches.
     pub data_dirs: Vec<PathBuf>,
+    /// `--fast-raft`: the tests' short election timeouts.
     pub fast_raft: bool,
+    /// `--max-volume-bytes`: where volumes rotate (tests use small ones).
     pub max_volume_bytes: u64,
 }
 
@@ -863,7 +940,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         true,
     );
     crate::util::logging::tail_kmsg();
-    // a release build takes none of `[dev]` (AZLINSEC17 F27): no extra release keys, no short
+    // A release build takes none of `[dev]`: no extra release keys, no short
     // retention, overlap or intervals, no clock offset
     let (knobs, dropped) = dev_knobs(std::mem::take(&mut cfg.dev), dev_build());
     if dropped {
@@ -880,8 +957,8 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         .config(&format!("dev_release_behaviour:{}", node.release))
         .map(String::from)
     {
-        // the chaos scenarios' broken releases (§16.4 "Upgrades"): a panic right after start, or a
-        // node that never answers /health again
+        // The chaos scenarios' broken releases: a panic right after start, or a node that never
+        // answers /health again.
         match what.as_str() {
             "panic" => {
                 log::error!(target: "azlin::upgrade", "release {} panics on start (dev_release_behaviour)", node.release);
@@ -962,9 +1039,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let name = format!("n{node_id}");
 
     // control plane: the compiled-in URL (a release build always has one); node.toml's `control_url`
-    // counts in dev builds and in test builds without a compiled-in URL (the VM suites, X12)
+    // counts in dev builds and in test builds without a compiled-in URL (the VM suites)
     let control_url = control_url(cfg.control_url.as_deref());
-    // the node's resolver (PLAN §4.8 "DNS"): node.toml `dns`, then Quad9 and Cloudflare over
+    // the node's resolver: node.toml `dns`, then Quad9 and Cloudflare over
     // DoT/DoH and UDP; the last good answers on the first disk, served for 7 days in an outage
     let dns = crate::util::dns::NodeResolver::for_node(
         &cfg.dns,
@@ -980,7 +1057,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     }
     let poll = poll_interval(cfg.dev.poll_interval_secs);
     let max_age = cfg.dev.cache_max_age_secs.unwrap_or(24 * 3600) as i64;
-    // the token-master trust (§4.9): node.toml's anchors, else the pinned file on the first disk
+    // the token-master trust: node.toml's anchors, else the pinned file on the first disk
     let anchors = trust_anchors(&cfg.master_keys);
     let pins = Some(dirs[0].join(control::PINS_FILE));
     let overlap = generation_overlap(cfg.dev.generation_overlap_secs);
@@ -1020,7 +1097,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         Err(_) => tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.admin)).await?,
     };
 
-    // the release floor (F17): what runs now raises it
+    // the release floor: what runs now raises it
     let floor_path = dirs[0].join(release_floor::FILE);
     let mut floor = release_floor::Floor::load(&floor_path);
     if floor.ran(&release) {
@@ -1050,7 +1127,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         cluster::bind(format!("{bind_ip}:{}", cfg.ports.cluster).parse()?).await?;
     let s3_listener = tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.s3)).await?;
     let s3_addr = s3_listener.local_addr()?;
-    // the first boot's fallback (D13): plain HTTP next to TLS until the first certificate
+    // the first boot's fallback: plain HTTP next to TLS until the first certificate
     let plain_listener = match (cfg.tls.enabled, cfg.tls.plain_port) {
         (true, Some(port)) => {
             Some(tokio::net::TcpListener::bind(format!("{bind_ip}:{port}")).await?)
@@ -1058,7 +1135,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         _ => None,
     };
 
-    // raft; a node without a Raft log yet is a newcomer in its slot (RC1: it audits before serving)
+    // raft; a node without a Raft log yet is a newcomer in its slot (it audits before serving)
     let meta_dir = dirs[0].join("meta");
     let fresh_log = !meta_dir.join("raft.db").exists();
     let log = meta::LogStore::open(&meta_dir.join("raft.db"))?;
@@ -1112,6 +1189,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         tls: tls::BlockCert::new(),
         floor: Mutex::new(floor),
         floor_path,
+        refusals: Default::default(),
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
@@ -1137,8 +1215,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(s3_serve_iroh(node.clone()));
     tokio::spawn(status::serve(node.clone(), admin_listener));
 
-    // membership: every node of the block is a voter (§4.4); a node with an empty log forms a new
-    // block only with a pristine majority, else the running block's leader adds it (RC3)
+    // membership: every node of the block is a voter; a node with an empty log forms a new
+    // block only with a pristine majority, else the running block's leader adds it
     tokio::spawn(bootstrap_loop(node.clone()));
 
     // background work
@@ -1163,7 +1241,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 /// Where this node sends requests to its own S3 port (the ops-bucket archive, the cold export's
 /// stand-in): `(url to sign for, (TLS name, address to dial))`. With TLS the URL keeps the public
 /// host (the certificate's name, the SNI) on the local port and the name is pinned to `local`; without
-/// it the URL is `local` itself. No DNS lookup and no trip out and back in (AZINITREVIEW gap 5).
+/// it the URL is `local` itself. No DNS lookup, and no trip out to the internet and back in.
 pub fn self_url(
     public_url: &str,
     tls: bool,
@@ -1181,12 +1259,12 @@ pub fn self_url(
     }
 }
 
-/// How often a node polls Turso: `[dev] poll_interval_secs`, else 30 s (PLAN §4.6).
+/// How often a node polls Turso: `[dev] poll_interval_secs`, else 30 s.
 pub fn poll_interval(knob: Option<u64>) -> Duration {
     Duration::from_secs(knob.unwrap_or(30))
 }
 
-/// node.toml's `master_keys` (§4.9); an entry that does not parse is logged and skipped.
+/// node.toml's `master_keys`; an entry that does not parse is logged and skipped.
 fn trust_anchors(keys: &[String]) -> Vec<azlin_proto::master::Pin> {
     let mut anchors = Vec::new();
     for k in keys {
@@ -1198,10 +1276,8 @@ fn trust_anchors(keys: &[String]) -> Vec<azlin_proto::master::Pin> {
     anchors
 }
 
-/// The overlap of token-master generations: node.toml's `[dev]` setting (the tests shorten it), never
-/// below the default in a release build.
-/// node.toml's `[dev]` as this build takes it (AZLINSEC17 F27): a dev build ([`dev_build`]) all of
-/// it, a release build none of it. `true` when something was dropped (to log).
+/// node.toml's `[dev]` as this build takes it: a dev build ([`dev_build`]) all of it, a release
+/// build none of it. `true` when something was dropped (to log).
 pub fn dev_knobs(dev: Dev, dev_build: bool) -> (Dev, bool) {
     if dev_build || dev == Dev::default() {
         return (dev, false);
@@ -1209,6 +1285,8 @@ pub fn dev_knobs(dev: Dev, dev_build: bool) -> (Dev, bool) {
     (Dev::default(), true)
 }
 
+/// The overlap of token-master generations: node.toml's `[dev]` setting (the tests shorten it),
+/// never below the default without the `dev` feature.
 fn generation_overlap(configured: Option<i64>) -> i64 {
     let default = azlin_proto::master::DEFAULT_OVERLAP_SECS;
     match configured {
@@ -1218,7 +1296,7 @@ fn generation_overlap(configured: Option<i64>) -> i64 {
     }
 }
 
-/// Where a change of node.toml goes (§4.8): under the image's init a request to init, as a plain
+/// Where a change of node.toml goes: under the image's init a request to init, as a plain
 /// process the `--node-toml` file itself.
 fn persist_target(node_toml: &std::path::Path) -> admin::Persist {
     if upgrade::under_init() {
@@ -1229,8 +1307,8 @@ fn persist_target(node_toml: &std::path::Path) -> admin::Persist {
 }
 
 /// The block's voters: one node per slot 0..n-1 of the layout, or `None` while a slot has no node
-/// (a `node replace` between its two steps, RC12). A row in a slot the layout does not have is no
-/// voter (RC11).
+/// (a `node replace` between its two steps). A row in a slot the layout does not have is no
+/// voter.
 fn voters_of(nodes: &[azlin_proto::control::Node], n: u32) -> Option<BTreeMap<u64, BasicNode>> {
     let voters: BTreeMap<u64, BasicNode> = nodes
         .iter()
@@ -1259,7 +1337,7 @@ fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
     voters_of(&st.snap.nodes, k.saturating_add(m)).unwrap_or_default()
 }
 
-/// RC3: a node whose Raft log is empty (a new block, a replacement, a wiped meta disk) asks its peers
+/// A node whose Raft log is empty (a new block, a replacement, a wiped meta disk) asks its peers
 /// before it initializes: only when every peer that answers is pristine and a majority answered
 /// does it form the block; when one runs it already, the leader adds this node and its log fills.
 async fn bootstrap_loop(node: Arc<Node>) {
@@ -1332,8 +1410,8 @@ async fn bootstrap_loop(node: Arc<Node>) {
     }
 }
 
-/// The leader keeps the Raft membership equal to the block's `nodes` rows (§7.4: `node replace` puts
-/// the new node into the slot; the nodes re-read `nodes` on their next poll and reconfigure).
+/// The leader keeps the Raft membership equal to the block's `nodes` rows. `node replace` puts the
+/// new node into the slot; the nodes re-read `nodes` on their next poll and reconfigure.
 async fn membership_loop(node: Arc<Node>) {
     let every = Duration::from_secs(if cfg!(feature = "dev") { 5 } else { 60 });
     let mut waiting: Option<String> = None;
@@ -1352,7 +1430,7 @@ async fn membership_loop(node: Arc<Node>) {
             .map(|(id, n)| (*id, n.clone()))
             .collect();
         if want.is_empty() {
-            // RC12: a slot without a node; the voters stay as they are until the layout is full
+            // A slot without a node: the voters stay as they are until the layout is full.
             let st = node.control.get();
             let (k, m) = st.layout();
             let rows: Vec<String> = st
@@ -1396,15 +1474,16 @@ async fn membership_loop(node: Arc<Node>) {
 fn refresh_pins(control: &Control, pins: &Pins) {
     let st = control.get();
     // a node's key at each address it answers at: its cluster_addr and its vSwitch address
-    let nodes: Vec<(String, [u8; 32])> = st
+    let nodes: Vec<(u64, String, [u8; 32])> = st
         .snap
         .nodes
         .iter()
         .filter_map(|n| {
+            let id = u64::try_from(n.id).ok()?;
             let key = azlin_proto::keys::ed::verifying_key_from_b64(&n.sign_pubkey).ok()?;
             let key = key.to_bytes();
             let addrs = azlin_proto::netops::cluster_addrs(&st.snap, n);
-            Some(addrs.into_iter().map(move |a| (a, key)))
+            Some(addrs.into_iter().map(move |a| (id, a, key)))
         })
         .flatten()
         .collect();
@@ -1418,8 +1497,9 @@ async fn pins_loop(node: Arc<Node>) {
     }
 }
 
-/// `/health` on the S3 port too (the load balancer's check, §7.1).
+/// `/health` on the S3 port too, for the load balancer's check.
 struct HealthRoute {
+    /// The node whose readiness `/health` reports.
     node: Arc<Node>,
 }
 
@@ -1462,7 +1542,7 @@ fn s3_service(node: &Arc<Node>) -> s3s::service::S3Service {
     b.build()
 }
 
-/// "S3 over iroh" (docs/AZDRIVE-INTEGRATION.md): the node's Ed25519 identity is its iroh endpoint id;
+/// "S3 over iroh": the node's Ed25519 identity is its iroh endpoint id;
 /// every bi-directional stream carries one HTTP/1.1 request, served by the same S3 service. Streams
 /// are independent QUIC streams, so parallel requests never wait for each other.
 /// The UDP sockets the iroh endpoint bound (for `/admin/status.iroh_addrs`: a client on the same
@@ -1572,7 +1652,7 @@ impl Drop for OpenConnection {
     }
 }
 
-/// What an S3 listener speaks (D13).
+/// What an S3 listener speaks.
 enum S3Port {
     /// Plain HTTP: node.toml without `[tls] enabled` (process mode, local VMs).
     Plain,
@@ -1674,9 +1754,9 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Po
     }
 }
 
-/// On every control poll: the block's `tls_certs` row into the listener's resolver (§4.7, D13),
-/// served from the next handshake on; a refused row stays an `azlin::tls` event, a certificate
-/// near its end one event a day (§7.8).
+/// On every control poll: the block's `tls_certs` row into the listener's resolver, served from
+/// the next handshake on. A refused row stays an `azlin::tls` event, and a certificate near its end
+/// is one event a day.
 async fn tls_loop(node: Arc<Node>) {
     let roots = tls::roots(&node.cfg.tls.extra_roots);
     let mut warned_day = -1;
@@ -1709,7 +1789,7 @@ async fn tls_loop(node: Arc<Node>) {
             }
             _ => {}
         }
-        // the extra domains' certificates (D36: the failover domain's), for n<ID>.<domain>
+        // the extra domains' certificates (the failover domain's), for n<ID>.<domain>
         if let Some(block_key) = &st.block_key {
             // the name `lb sync` and the refresh use there: the nodes row's (`n<ID>`)
             let label = st
@@ -1740,7 +1820,7 @@ async fn tls_loop(node: Arc<Node>) {
             node.tls.keep_domains(&keep);
         }
         // a month ahead a warning a day; expired and still served an error an hour, the
-        // `tls_expired` event the watcher pages on (AZINITREVIEW gap 8)
+        // `tls_expired` event the watcher pages on
         let mut served: Vec<(String, i64)> = Vec::new();
         if let Some(l) = node.tls.loaded() {
             served.push(("the block certificate".into(), l.not_after));
@@ -1804,9 +1884,9 @@ mod tests {
             |m: Option<BTreeMap<u64, BasicNode>>| m.map(|m| m.keys().copied().collect::<Vec<_>>());
         assert_eq!(ids(voters_of(&full, 3)), Some(vec![1, 2, 3]));
         // `node replace` deleted the old row and has not added the new one: the block keeps its
-        // three voters instead of running on two (RC12)
+        // three voters instead of running on two
         assert_eq!(ids(voters_of(&full[..2], 3)), None);
-        // a 4th row in a slot the layout does not have is no voter (RC11)
+        // a 4th row in a slot the layout does not have is no voter
         let four = vec![row(1, 0), row(2, 1), row(3, 2), row(4, 3)];
         assert_eq!(ids(voters_of(&four, 3)), Some(vec![1, 2, 3]));
         // the replacement in the old slot: a full layout again

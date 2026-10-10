@@ -1,11 +1,11 @@
-//! SNTP (RFC 4330): one UDP exchange per server address, the first good answer sets the clock. TLS to
-//! Turso and the peers needs a sane clock before anything else; the node's own SNTP loop keeps it
-//! from drifting.
+//! Sets the clock with SNTP (RFC 4330): one UDP exchange per server address, and the first good
+//! answer sets the clock. TLS to Turso and to the other nodes needs a correct clock before anything
+//! else, and [`thread`] keeps it from drifting afterwards.
 //!
-//! A name's addresses are asked in turn (at most [`MAX_ADDRS`]: a pool name resolves to many,
-//! DNSNODE17). An answer counts only from the address asked (a connected socket) and only when it
-//! echoes the random transmit timestamp of our request (`parse::sntp_reply` checks that and the
-//! rest, REVIEW-INIT-2026-10.md I9).
+//! A server name can resolve to many addresses (a pool), so at most [`MAX_ADDRS`] of them are asked
+//! in turn. An answer counts only if it comes from the address we asked (the socket is connected)
+//! and echoes the random transmit timestamp of our request, which makes a spoofed answer hard.
+//! `parse::sntp_reply` checks that and the rest of the packet.
 
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -23,7 +23,7 @@ fn cookie() -> u64 {
     if getrandom::fill(&mut b).is_ok() {
         return u64::from_ne_bytes(b);
     }
-    // no getrandom: std's per-process random hash keys, mixed with the time
+    // No getrandom: use std's per-process random hash keys, mixed with the time.
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_i64(crate::util::now());
@@ -104,7 +104,8 @@ fn sync_once(servers: &[String], timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     let mut round = 0;
     while Instant::now() < deadline {
-        // a heartbeat at boot; the periodic thread's call does not count (watchdog.rs)
+        // A heartbeat while the boot waits for SNTP. From the periodic thread it does nothing,
+        // because only the main thread's heartbeats count.
         super::watchdog::alive();
         for s in servers {
             match query(s) {
@@ -144,7 +145,7 @@ pub fn time_status(failing_since: Option<i64>) -> serde_json::Value {
     serde_json::Value::Object(m)
 }
 
-/// Keeps the clock within a second of the servers, every 30 minutes.
+/// Syncs the clock again every 30 minutes, so it does not drift.
 pub fn thread(servers: Vec<String>) {
     let spawned = std::thread::Builder::new()
         .name("sntp".into())
@@ -185,7 +186,7 @@ mod tests {
 
     #[test]
     fn every_address_of_a_server_is_asked_until_one_answers() {
-        // the first address never answers (a bound socket that keeps quiet), the second does
+        // The first address never answers (a bound socket that keeps quiet), the second does.
         let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
         let at = server.local_addr().unwrap();
@@ -209,7 +210,7 @@ mod tests {
             let mut buf = [0u8; 48];
             let (_, from) = server.recv_from(&mut buf).unwrap();
             let mut other = buf;
-            other[40] ^= 0xff; // a spoofer that guessed the port, not the cookie
+            other[40] ^= 0xff; // A spoofer that guessed the port, but not the cookie.
             server.send_to(&reply(&other, t), from).unwrap();
         });
         assert!(query_addrs(&[at], Duration::from_millis(500)).is_err());

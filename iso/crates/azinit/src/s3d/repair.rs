@@ -1,8 +1,10 @@
-//! Repair (§5): this node rebuilds its missing or corrupt pieces from its peers, rate-capped (50 MB/s
-//! by default). The slot audit (RC1) finds the pieces this node's slot should hold and does not (a
-//! replacement's fresh disks, a dead disk, an evacuation that could not read a piece) and marks them
-//! missing. Also the leader's retention tick (D48: flag -> cold -> purge, never early) and the cold
-//! mover that copies pieces of cold tombstones into cold volumes.
+//! Repair: this node rebuilds its missing or corrupt pieces from its peers, rate-capped (50 MB/s
+//! by default). The slot audit finds the pieces this node's slot should hold and does not (a
+//! replacement's fresh disks, a dead disk, an evacuation that could not read a piece) and marks
+//! them missing.
+//!
+//! Also here: the leader's retention tick (flag, then cold, then purge, never early) and the cold
+//! mover, which copies the pieces of cold tombstones into cold volumes.
 #![cfg_attr(
     not(test),
     deny(
@@ -28,23 +30,33 @@ use futures::StreamExt;
 use super::{datapath, Node, NodeError};
 use crate::util::now;
 
+/// What the repair and the slot audit are doing, for `/admin/status`, the heartbeat and the
+/// upgrade gate.
 #[derive(Default)]
 pub struct RepairState {
-    /// Bytes still to rebuild in this node's slot, lost chunks not counted (RC10).
+    /// Bytes still to rebuild in this node's slot, lost chunks not counted. The upgrade gate waits
+    /// until it is 0, and the heartbeat reports it.
     pub bytes_left: AtomicU64,
+    /// The rebuild rate of the current pass in bytes per second, 0 when idle (for `/admin/status`
+    /// and the heartbeat).
     pub rate: AtomicU64,
+    /// A repair is running. The loop logs the start and the end of a repair once each by it.
     pub running: AtomicBool,
     /// Chunks of this slot that cannot be rebuilt (fewer than k pieces left, or every rebuild failed
     /// with every peer up): each one an `azlin::piece_lost` error event.
     pub lost: AtomicU64,
     /// When the last slot audit pass ended (`node_status.last_scrub_at`).
     pub last_scrub_at: AtomicU64,
+    /// Pieces rebuilt since start, for the progress events.
     pub repaired: AtomicU64,
+    /// Wakes the repair loop (after the audit marked pieces missing, or `/admin/repair-now`), so it
+    /// need not wait for its next 2 s round.
     pub kick: tokio::sync::Notify,
+    /// The slot audit's state.
     pub audit: AuditState,
-    /// Where the cold mover goes on (the rowid of the last tombstone it read, RC25).
+    /// Where the cold mover goes on: the rowid of the last tombstone it read.
     pub cold_cursor: std::sync::atomic::AtomicI64,
-    /// Restore requests applied here (RC26).
+    /// Restore requests applied here.
     pub restores: AppliedRestores,
 }
 
@@ -62,22 +74,30 @@ pub const AUDIT_FILE: &str = "audit.json";
 /// The slot audit's state (`/admin/status` `audit`).
 #[derive(Default)]
 pub struct AuditState {
-    /// This node started with an empty Raft log (a new block, a replacement, a wiped meta disk): it
-    /// is not ready until its first full pass marked what its slot misses (RC1).
+    /// This node started with an empty Raft log (a new block, a replacement, a wiped meta disk). It
+    /// is not ready until its first full pass marked what its slot misses.
     pub newcomer: AtomicBool,
+    /// The first full pass ended. Until then a newcomer is not ready ([`AuditState::gating`]).
     pub first_pass_done: AtomicBool,
+    /// A pass is running now.
     pub running: AtomicBool,
     /// A pass asked for (`/admin/audit`).
     pub requested: AtomicBool,
+    /// Finished passes since start.
     pub passes: AtomicU64,
-    /// The pass in progress.
+    /// Pieces checked by the pass in progress.
     pub checked: AtomicU64,
+    /// Pieces the pass in progress found absent.
     pub absent: AtomicU64,
-    /// The last finished pass.
+    /// Pieces the last finished pass checked.
     pub last_checked: AtomicU64,
+    /// Pieces the last finished pass found absent.
     pub last_absent: AtomicU64,
+    /// Read errors in the last finished pass.
     pub last_errors: AtomicU64,
+    /// Unix seconds when the last pass ended; also kept in [`AUDIT_FILE`].
     pub last_pass_at: AtomicU64,
+    /// Wakes the audit loop for a requested pass.
     pub kick: tokio::sync::Notify,
 }
 
@@ -115,7 +135,7 @@ impl AuditState {
     }
 }
 
-/// Whether marking `slot` missing leaves the chunk at least `k` other locators (RC1b). A mark
+/// Whether marking `slot` missing leaves the chunk at least `k` other locators. A mark
 /// forgets the locator; below k, a piece that only looked absent (a disk that did not mount) would
 /// make the chunk unreadable for good, so the locator stays. A slot that is missing already changes
 /// nothing.
@@ -127,7 +147,7 @@ pub fn mark_keeps_k(pieces: &[Option<Locator>], slot: u32, k: usize) -> bool {
 }
 
 /// Whether the piece of `slot` can be rebuilt: at least k other slots hold a locator. A chunk with
-/// fewer is lost (RC10): neither the repair nor the upgrade gate waits for it.
+/// fewer is lost: neither the repair nor the upgrade gate waits for it.
 pub fn rebuildable(pieces: &[Option<Locator>], slot: u32, k: usize) -> bool {
     let others = pieces
         .iter()
@@ -195,7 +215,7 @@ fn save_last_pass(node: &Node, at: u64) {
     }
 }
 
-/// The slot audit (RC1): a pass at once on a newcomer, then every `audit_interval_secs`, or when
+/// The slot audit: a pass at once on a newcomer, then every `audit_interval_secs`, or when
 /// `/admin/audit` asks. A pass reads every piece of this node's slot from the state machine in chunk
 /// id order and checks its needle header; an absent piece is marked missing (the leader keeps a
 /// chunk at k locators at least) and the repair loop rebuilds it.
@@ -203,8 +223,8 @@ pub async fn audit_loop(node: Arc<Node>) {
     let st = &node.repair.audit;
     let last = match load_last_pass(&node) {
         Some(t) => t,
-        // a node from before the audit: its first pass somewhere within one interval, so a
-        // rollout does not start every node's pass at once
+        // A node without a recorded pass makes its first one somewhere within one interval, so a
+        // rollout does not start every node's pass at once.
         None if !st.newcomer.load(Ordering::Relaxed) => {
             let mut b = [0u8; 8];
             azlin_proto::random_bytes(&mut b);
@@ -377,7 +397,7 @@ impl RepairState {
     }
 
     /// A pass over the slot's missing pieces ended with `left` rebuildable bytes still missing:
-    /// none left is a finished repair, whatever lost chunks remain (RC10).
+    /// none left is a finished repair, whatever lost chunks remain.
     pub fn pass_done(&self, left: u64) {
         if left == 0 {
             self.finished();
@@ -419,8 +439,8 @@ pub async fn run(node: Arc<Node>) {
         .repair_rate_bytes
         .unwrap_or(50 * 1024 * 1024)
         .max(1024);
-    // RC9: a cursor through the slot's missing rows (it wraps at the end of the table), so chunks
-    // that cannot be rebuilt now never hold the ones behind them
+    // A cursor through the slot's missing rows (it wraps at the end of the table), so chunks that
+    // cannot be rebuilt now never hold up the ones behind them.
     let mut cursor: Option<[u8; 16]> = None;
     let mut failures: std::collections::HashMap<[u8; 16], u32> = Default::default();
     let mut lost: std::collections::HashSet<[u8; 16]> = Default::default();
@@ -502,7 +522,7 @@ pub async fn run(node: Arc<Node>) {
                                 })
                                 .await
                             {
-                                // RC27: the bytes written are garbage until a later pass
+                                // The bytes written are garbage until a later pass.
                                 node.store.add_garbage(&loc);
                                 log::warn!(target: "azlin::repair", "repair: could not record piece: {e}");
                             } else {
@@ -558,7 +578,7 @@ pub async fn run(node: Arc<Node>) {
         } else {
             node.repair.bytes_left.store(left, Ordering::Relaxed);
         }
-        // RC19: progress every 10 % of what was left at the last report, or every 10 minutes
+        // Progress every 10 % of what was left at the last report, or every 10 minutes.
         let (at, then) = reported;
         if left > 0
             && (left.saturating_mul(10) < then.saturating_mul(9)
@@ -631,10 +651,11 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
     Ok(r)
 }
 
-/// Restore requests this node applied (RC26): one whose status update did not reach Turso is not
-/// applied again, only its status is written again. Bounded; the oldest go first.
+/// Restore requests this node applied. One whose status update did not reach Turso is not
+/// applied again; only its status is written again.
 #[derive(Default)]
 pub struct AppliedRestores {
+    /// The request ids, oldest first, at most [`APPLIED_RESTORES_MAX`].
     ids: std::sync::Mutex<std::collections::VecDeque<String>>,
 }
 
@@ -687,7 +708,7 @@ async fn set_restore_status(
     log::warn!(target: "azlin::restore", "restore {id}: the status did not reach Turso: {last}");
 }
 
-/// Restore requests queued by the token server (D38, §18.7): the leader applies them through Raft.
+/// Restore requests queued by the token server: the leader applies them through Raft.
 pub async fn restore_requests(node: &Node) {
     let Some(client) = node.control.client() else {
         return;
@@ -721,8 +742,8 @@ pub async fn restore_requests(node: &Node) {
             set_restore_status(client, sql, azlin_proto::args![t, id.clone()], &id).await;
             continue;
         }
-        // AZLINSEC17 fix 5: only a request the token server signed (a Turso writer could otherwise
-        // tombstone any prefix of any bucket of this block)
+        // Only a request the token server signed counts. Otherwise a Turso writer could tombstone
+        // any prefix of any bucket of this block.
         let (prefix, as_of, at) = (r.str("prefix"), r.i64("as_of"), r.i64("requested_at"));
         let msg = azlin_proto::rowsig::restore_msg(&id, &bucket, &prefix, as_of, at);
         let sig = r.opt_str("sig");
@@ -790,8 +811,8 @@ pub async fn retention_loop(node: Arc<Node>) {
     }
 }
 
-/// Copies pieces of cold tombstones into cold volumes (D48: live volumes stay dense), 256
-/// tombstones a pass, continuing where the last pass ended (RC25; the cursor wraps at the end).
+/// Copies pieces of cold tombstones into cold volumes, so the live volumes stay dense. 256
+/// tombstones a pass, continuing where the last pass ended (the cursor wraps at the end).
 pub async fn cold_move(node: &Node) {
     let slot = node.my_slot();
     let after = node.repair.cold_cursor.load(Ordering::Relaxed);
@@ -823,7 +844,7 @@ pub async fn cold_move(node: &Node) {
         let n = moves.len();
         let moves_copy = moves.clone();
         if let Err(e) = node.propose(RaftRequest::ColdMoved { slot, moves }).await {
-            // RC27's twin: the copies are garbage until a later pass moves them again
+            // The copies are garbage until a later pass moves them again.
             for (_, loc) in &moves_copy {
                 node.store.add_garbage(loc);
             }
@@ -834,14 +855,21 @@ pub async fn cold_move(node: &Node) {
     }
 }
 
-/// SMART values of the disk behind a data directory (ATA PASS-THROUGH over `SG_IO`, Linux only, §7.8).
+/// SMART values of the disk behind a data directory (ATA PASS-THROUGH over `SG_IO`, Linux only),
+/// for the hourly `disk_health` report. None means the disk did not say.
 #[derive(Debug, Clone, Default)]
 pub struct Smart {
+    /// The disk's own verdict (SMART RETURN STATUS). True when it gave none.
     pub healthy: bool,
+    /// Reallocated sectors (attribute 5).
     pub reallocated: Option<i64>,
+    /// Sectors waiting to be reallocated (attribute 197).
     pub pending: Option<i64>,
+    /// Temperature in degrees Celsius (attribute 194).
     pub temp_c: Option<i64>,
+    /// Power-on hours (attribute 9).
     pub power_on_hours: Option<i64>,
+    /// Uncorrectable transfer errors (attribute 199, UDMA CRC errors).
     pub io_errors: Option<i64>,
 }
 
@@ -917,7 +945,7 @@ mod tests {
         assert!(!rebuildable(&two, 2, 2) && !rebuildable(&two, 1, 2));
         let st = RepairState::default();
         assert!(st.busy(1000));
-        // a pass that ends with only lost chunks left is a finished repair (SRV17's gate: 0 left)
+        // A pass that ends with only lost chunks left is a finished repair: the gate sees 0 left.
         st.lost.store(3, Ordering::Relaxed);
         st.pass_done(0);
         assert!(!st.running.load(Ordering::Relaxed));
@@ -938,8 +966,8 @@ mod tests {
 
     #[test]
     fn a_restore_applied_once_is_not_applied_again_when_its_status_did_not_reach_turso() {
-        // RC26: the status update failed silently, the row stayed `queued`, and the leader
-        // applied the restore again every 3 s (a new version of every key each time)
+        // If the status update fails, the row stays `queued`. The leader must not apply the
+        // restore again every 3 s, which would make a new version of every key each time.
         let done = AppliedRestores::default();
         assert!(!done.contains("r1"));
         done.insert("r1".into());
@@ -953,8 +981,8 @@ mod tests {
 
     #[test]
     fn a_finished_repair_leaves_nothing_for_the_upgrade_gate_to_wait_for() {
-        // chaos mixed-versions: n2 repaired 38 chunks after its re-exec, then waited "own repair
-        // still running" for the rest of the run, because bytes_left kept the first pass's figure
+        // A finished repair must reset bytes_left. If it kept the first pass's figure, the upgrade
+        // gate would wait for "own repair still running" for ever.
         let st = RepairState::default();
         assert!(st.busy(38 * 64 * 1024), "the first pass starts the repair");
         assert!(!st.busy(20 * 64 * 1024), "a second pass of the same repair");

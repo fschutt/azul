@@ -1,6 +1,6 @@
-//! The storage node: `init` (PID 1 of the image, §4.8) and `s3d` (the S3 server, §4). `azctl` links this
-//! crate for its tests, the simulation and the shared utilities; the `azinit` binary is what the image
-//! runs.
+//! The storage node: `init` (PID 1 of the image) and `s3d` (the S3 server). 
+//! `azctl` links this crate for its tests, the simulation and the shared utilities,
+//! the `azinit` binary is what the image runs.
 
 #![deny(unsafe_code)]
 #![allow(

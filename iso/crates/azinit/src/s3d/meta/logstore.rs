@@ -25,6 +25,7 @@ use crate::s3d::raft::TypeConfig;
 
 type Entry = openraft::Entry<TypeConfig>;
 
+/// `synchronous = full`: a vote or an entry openraft was told is saved must survive a power cut.
 const SCHEMA: &str = r#"
 pragma journal_mode = wal;
 pragma synchronous = full;
@@ -32,8 +33,11 @@ create table if not exists kv(key text primary key, value blob not null);
 create table if not exists log(idx integer primary key, data blob not null);
 "#;
 
+/// openraft's log store in `raft.db`.
 #[derive(Clone)]
 pub struct LogStore {
+    /// The SQLite connection. Calls run on tokio's blocking pool ([`LogStore::blocking`]), one at a
+    /// time.
     conn: Arc<Mutex<Connection>>,
 }
 
@@ -99,7 +103,8 @@ impl LogStore {
     }
 }
 
-/// A log range as SQLite integers, saturated (RC29: `u64::MAX as i64` would be -1).
+/// A log range as SQLite integers, saturated. A plain `u64::MAX as i64` would be -1 and match
+/// nothing.
 pub fn index_range<RB: RangeBounds<u64>>(range: &RB) -> (i64, i64) {
     let sat = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
     let start = match range.start_bound() {
@@ -251,7 +256,8 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     async fn purge(&mut self, log_id: LogId<u64>) -> Result<(), StorageError<u64>> {
         let idx = log_id.index as i64;
         self.blocking(move |c| {
-            // RC30: the marker and the deletion in one transaction
+            // The purged marker and the deletion in one transaction, so a crash cannot leave one
+            // without the other.
             let tx = c.unchecked_transaction().map_err(io_err)?;
             LogStore::kv_set(&tx, "purged", &log_id)?;
             tx.execute("delete from log where idx <= ?1", params![idx])
@@ -269,7 +275,7 @@ mod tests {
 
     #[test]
     fn an_open_ended_log_range_reads_to_the_end_not_nothing() {
-        // RC29: `u64::MAX as i64` is -1, so `idx < -1` matched no entry
+        // `u64::MAX as i64` is -1, and `idx < -1` would match no entry.
         assert_eq!(index_range(&(5..)), (5, i64::MAX));
         assert_eq!(index_range(&(5..9)), (5, 9));
         assert_eq!(index_range(&(5..=9)), (5, 10));

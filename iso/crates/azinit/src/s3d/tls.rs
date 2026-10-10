@@ -1,8 +1,8 @@
-//! S3 over TLS (D13, §7.1, §4.7): one certificate per block, issued centrally (`azctl cert issue`,
-//! ACME DNS-01) and stored in `tls_certs` with its key sealed to the block key; one more per extra
-//! domain (D36: the failover domain's, `tls_domain_certs`), served by SNI. The node unseals and
-//! checks it on every control poll and swaps it into the TLS listener's resolver: the next handshake
-//! serves the new certificate, without a restart.
+//! S3 over TLS. Each block has one certificate, issued centrally (`azctl cert issue`, ACME DNS-01)
+//! and stored in `tls_certs` with its key sealed to the block key. Each extra domain (the failover
+//! domain, `tls_domain_certs`) has one more, served by SNI. The node unseals and checks them on
+//! every control poll and swaps them into the TLS listener's resolver, so the next handshake serves
+//! the new certificate without a restart.
 //!
 //! A row is served only when it passes [`check`]: the key belongs to the certificate, the chain leads
 //! to a trusted root (the public web PKI, plus node.toml's `[tls] extra_roots`), it covers the node's
@@ -30,11 +30,11 @@ use serde_json::json;
 
 use crate::util::http::host_of;
 
-/// A certificate this close to its end is reported every day (§7.8: the daily report's backstop;
-/// renewal happens at two thirds of its life, `azctl cert renew`).
+/// A certificate this close to its end is reported every day. That is a backstop: renewal happens
+/// at two thirds of its life (`azctl cert renew`).
 pub const EXPIRY_WARN_SECS: i64 = 30 * 86_400;
 
-/// What a node says about a certificate it serves (AZINITREVIEW gap 8).
+/// What a node says about a certificate it serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpiryNotice {
     /// Fresh: nothing to say.
@@ -65,6 +65,7 @@ pub fn expiry_notice(not_after: i64, now: i64) -> ExpiryNotice {
 /// A certificate that passed [`check`]: what the listener serves.
 #[derive(Debug, Clone)]
 pub struct Loaded {
+    /// The chain and private key rustls serves.
     pub key: Arc<CertifiedKey>,
     /// The end-entity certificate's `notAfter` (unix seconds).
     pub not_after: i64,
@@ -152,8 +153,8 @@ pub fn roots(extra_pem: &[String]) -> RootCertStore {
     roots
 }
 
-/// The host names a node's certificate must cover: the host of its own public URL (clients that
-/// fail over to it, §7.11) and the host of its block's endpoint (the load balancer's name).
+/// The host names a node's certificate must cover: the host of its own public URL (for clients
+/// that fail over to it) and the host of its block's endpoint (the load balancer's name).
 pub fn names_of(public_url: Option<&str>, endpoint: Option<&str>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for host in [public_url, endpoint]
@@ -244,15 +245,17 @@ pub fn plain_allowed(cfg: &TlsConfig, cert_loaded: bool) -> bool {
     !cfg.enabled || !cert_loaded || cfg.plain_after_cert
 }
 
-/// The most extra domains a node serves certificates for (D36 needs one: the failover domain); a
+/// The most extra domains a node serves certificates for (the failover domain needs one), so a
 /// Turso writer cannot grow the node's memory with rows.
 pub const MAX_DOMAINS: usize = 8;
 
 /// The listener's certificates: the block's (`tls_certs`) for every name, and one per extra domain
-/// (`tls_domain_certs`, D36) for a handshake whose SNI is in that domain; each replaced whole when a
+/// (`tls_domain_certs`) for a handshake whose SNI is in that domain. Each is replaced whole when a
 /// poll brings a new row.
 #[derive(Debug, Default)]
 pub struct BlockCert {
+    /// The block's certificate served now. None until the first row passed [`check`]; then the
+    /// handshake fails, and the plain port may serve ([`plain_allowed`]).
     current: RwLock<Option<Loaded>>,
     /// The row (and names) judged last, so an unchanged row is not checked again on every poll.
     seen: Mutex<Option<String>>,
@@ -260,7 +263,9 @@ pub struct BlockCert {
     refused: Mutex<Option<String>>,
     /// The extra domains' certificates, by domain (lower case).
     domains: RwLock<BTreeMap<String, Loaded>>,
+    /// Per domain, the row judged last, so an unchanged row is not checked again on every poll.
     domains_seen: Mutex<BTreeMap<String, String>>,
+    /// Per domain, why its last row was refused (for `/admin/status`).
     domains_refused: Mutex<BTreeMap<String, String>>,
 }
 
@@ -311,8 +316,8 @@ impl BlockCert {
         }
     }
 
-    /// A poll's `tls_domain_certs` row (D36: the failover domain's certificate): like [`install`],
-    /// served to a handshake whose SNI is in `row.domain`; the block's certificate serves every
+    /// A poll's `tls_domain_certs` row (the failover domain's certificate): like [`install`], but
+    /// served to a handshake whose SNI is in `row.domain`. The block's certificate serves every
     /// other name.
     ///
     /// [`install`]: BlockCert::install
@@ -494,8 +499,11 @@ mod tests {
     use rustls::pki_types::ServerName;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    /// A test CA.
     struct Ca {
+        /// Signs the leaves.
         issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
+        /// The CA certificate, for the roots.
         der: CertificateDer<'static>,
     }
 
@@ -511,9 +519,13 @@ mod tests {
         }
     }
 
+    /// A certificate signed by a test CA.
     struct Leaf {
+        /// The certificate, PEM, as a `tls_certs` row holds it.
         cert_pem: String,
+        /// Its private key, PEM.
         key_pem: String,
+        /// The certificate, DER, to compare with what a handshake presents.
         der: CertificateDer<'static>,
     }
 

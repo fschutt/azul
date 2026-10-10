@@ -582,6 +582,9 @@ pub enum Act {
     PlanVswitch(bool),
     /// `dns forget <name> --node <node>`, planned: the confirm asks in the operator's words.
     PlanForget { name: String, node: String },
+    /// A Firewalls row's Enable (true) or Disable (false): `firewall set --node <node>
+    /// --enabled <enabled>`, planned.
+    PlanNodeFirewall { node: String, enabled: bool },
     /// `alerts test`: the watcher sends a test alert on its next run (Alerts).
     AlertTest,
     /// `alerts mute <class> --for 2h` for the alert's node or block (Alerts).
@@ -1048,6 +1051,16 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
         Purpose::Run(request) => {
             if done_action(&parsed) {
                 after_local_change(app, s, info, request.kind);
+            }
+            if request.kind == ActionKind::FirewallSet {
+                // the Firewalls card shows the run, and asks the nodes again (firewall status
+                // runs on its button, not with the page's polls)
+                if let Parsed::Doc(d) = &parsed {
+                    let kept = s.slots.entry(netops::FIREWALL_SET_KEY.to_string()).or_default();
+                    kept.doc = Some(d.clone());
+                }
+                let args = vec!["firewall".to_string(), "status".to_string()];
+                run_check(app, s, info, "firewall", Ok(args), Page::Network);
             }
             finish_change(s, page, request.label(), parsed);
             fetch_page(app, s, info, page, true);
@@ -1755,6 +1768,9 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         }
         Act::PlanForget { name, node } => {
             plan(app, s, info, netops::forget_request(&name, &node));
+        }
+        Act::PlanNodeFirewall { node, enabled } => {
+            plan(app, s, info, netops::firewall_set_request(&node, enabled));
         }
         Act::AlertTest => submit_on(app, s, info, alerts::test_args(), "alerts test", Page::Alerts),
         Act::AlertMute { class, node, block } => submit_on(

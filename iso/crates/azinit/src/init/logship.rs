@@ -1,10 +1,11 @@
-//! `azinit logship` (REVIEW-INIT-2026-10.md I6): ships the durable log ring (`ring.rs`) and the boot
-//! status (`status.rs`) to Turso as `node_logs` chunks and `node_boot` rows.
+//! `azinit logship` sends the node's logs to Turso: the durable log ring (`ring.rs`) as `node_logs`
+//! chunks, and each boot's status (`status.rs`) as a `node_boot` row.
 //!
-//! A child of init, not part of it: shipping needs DNS, TCP, TLS and HTTP, whose panics, hangs and
-//! allocations PID 1 must not inherit (`panic = "abort"`), and not part of s3d, which is what is down
-//! when the logs matter. init only writes files; logship reads them, so it never blocks init, and when
-//! it crashes init restarts it and it goes on from what Turso has.
+//! It runs as a child of init, not inside it. Shipping needs DNS, TCP, TLS and HTTP, and PID 1 must
+//! not inherit their panics, hangs and allocations. It is not part of s3d either, because s3d is
+//! what is down when the logs matter most. init only writes files and logship only reads them, so
+//! logship never blocks init. When logship crashes, init restarts it, and it goes on from what
+//! Turso already has.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -29,14 +30,18 @@ pub const BOOTS_KEPT_SECS: i64 = 90 * 86_400;
 /// What logship needs of node.toml.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShipConfig {
+    /// The node's id. Every row logship writes and every query it makes is keyed by it.
     pub node_id: u64,
+    /// node.toml's `control_token`, the Turso token the HTTP client sends. Never empty.
     pub token: String,
-    /// node.toml's `control_url` (counts only in a dev build, as in s3d).
+    /// node.toml's `control_url`. [`control_url`] uses it only in a dev build; a release image has
+    /// its URL compiled in.
     pub control_url: Option<String>,
 }
 
-/// node.toml's node id, Turso token and control URL, also from a node.toml that does not parse as a
-/// whole (a broken `[[net]]`, a key a newer release wrote): exactly when its logs matter most.
+/// Reads the node id, Turso token and control URL from node.toml. It also works on a node.toml that
+/// does not parse as a whole, like a broken `[[net]]` table or a key from a newer release, because
+/// that is exactly when the logs matter most.
 pub fn ship_config(text: &str) -> Option<ShipConfig> {
     let (node_id, token, control_url) = match toml::from_str::<toml::Table>(text) {
         Ok(t) => (
@@ -48,7 +53,7 @@ pub fn ship_config(text: &str) -> Option<ShipConfig> {
                 .and_then(|v| v.as_str())
                 .map(String::from),
         ),
-        // not even TOML: the three top-level keys line by line
+        // Not even valid TOML: look for the three top-level keys line by line.
         Err(_) => {
             let mut found = (None, None, None);
             for line in text.lines() {
@@ -83,24 +88,28 @@ pub fn ship_config(text: &str) -> Option<ShipConfig> {
     })
 }
 
-/// The control URL, chosen as s3d chooses it (s3d/mod.rs: the compiled-in one; node.toml's in a dev
-/// build or an image without one). Twin of s3d's choice (review O6).
+/// The control URL, chosen exactly as s3d chooses it: the compiled-in URL, or in a dev build
+/// node.toml's first.
 pub fn control_url(cfg: &ShipConfig) -> Option<String> {
-    // the one choice, s3d's (RINIT17 O6)
     crate::s3d::control_url(cfg.control_url.as_deref())
 }
 
 /// One `node_logs` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chunk {
+    /// The ring sequence number of the first line. It is part of the row's primary key, so a chunk
+    /// sent twice is ignored.
     pub seq: u64,
+    /// The sequence number of the last line. After a restart, logship asks Turso for the highest
+    /// `last_seq` of the boot and goes on after it.
     pub last_seq: u64,
-    /// Unix seconds of its first and last line.
+    /// Unix seconds of the first line. The retention deletes rows by it.
     pub at: i64,
+    /// Unix seconds of the last line.
     pub last_at: i64,
-    /// The worst line in it.
+    /// The worst level of any line in it, stored in its own column.
     pub level: Level,
-    /// NDJSON, one record per line.
+    /// The records as NDJSON, one per line, at most [`CHUNK_BYTES`].
     pub lines: String,
 }
 
@@ -138,8 +147,8 @@ pub fn chunks(records: &[Record]) -> Vec<Chunk> {
     out
 }
 
-/// How fast logship ships: fast during the first 30 minutes of a boot and while an upgrade is pending
-/// or being handed over, normal otherwise.
+/// How fast logship ships. It is fast during the first 30 minutes of a boot and while an upgrade or
+/// a rollback is under way, when fresh logs matter most, and normal otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Fast,
@@ -164,7 +173,7 @@ impl Mode {
             Mode::Normal => Duration::from_secs(15),
         }
     }
-    /// Bytes a minute (and the burst) the budget allows.
+    /// The budget's refill rate in bytes per minute, and its cap (the largest burst).
     fn rate(self) -> (f64, f64) {
         match self {
             Mode::Fast => (1024.0 * 1024.0, 4.0 * 1024.0 * 1024.0),
@@ -173,15 +182,18 @@ impl Mode {
     }
 }
 
-/// A byte budget (a token bucket): over it, only warnings and errors go, the rest is counted.
+/// A byte budget (a token bucket), so a burst of log lines cannot swamp Turso. Over the budget only
+/// warnings and errors go; the rest is counted.
 #[derive(Debug, Clone)]
 pub struct Budget {
+    /// Bytes that may still be sent. [`Budget::refill`] adds to it, [`Budget::select`] spends it.
+    /// Warnings and errors sent over the budget take it below zero, down to `-DEBT_MAX`.
     tokens: f64,
 }
 
 /// Warnings and errors that still go over the budget, per round.
 pub const URGENT_OVER_BUDGET: usize = 200;
-/// How far into debt those take the budget.
+/// How far below zero those may take the budget. The debt is paid back before info lines go again.
 const DEBT_MAX: f64 = 4.0 * 1024.0 * 1024.0;
 
 impl Default for Budget {
@@ -191,15 +203,15 @@ impl Default for Budget {
 }
 
 impl Budget {
-    /// `elapsed` since the last refill, at `mode`'s rate.
+    /// Adds what `elapsed` earns at `mode`'s rate, up to the burst cap.
     pub fn refill(&mut self, mode: Mode, elapsed: Duration) {
         let (per_minute, burst) = mode.rate();
         self.tokens = (self.tokens + per_minute * elapsed.as_secs_f64() / 60.0).min(burst);
     }
 
-    /// What of `records` fits: in order, as long as the budget lasts; after that only warnings and
-    /// errors (at most [`URGENT_OVER_BUDGET`] a round), the rest counted as skipped (it stays in the
-    /// node's ring).
+    /// Picks what of `records` to send. Records go in order while the budget lasts. After that only
+    /// warnings and errors go, at most [`URGENT_OVER_BUDGET`] per round. The rest is counted as
+    /// skipped; those lines stay in the node's ring.
     pub fn select(&mut self, records: Vec<Record>) -> (Vec<Record>, u64) {
         let mut go = Vec::new();
         let mut skipped = 0u64;
@@ -225,19 +237,34 @@ impl Budget {
     }
 }
 
-/// `boot.json` as it goes into `node_boot`.
+/// `boot.json` as it goes into `node_boot`. `status.rs` writes the file; [`boot_stmt`] sends every
+/// field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BootStatus {
+    /// The boot key. With the node id it is the row's primary key.
     pub boot_id: String,
+    /// Unix seconds when the boot started.
     pub started_at: i64,
+    /// Unix seconds when the file was written. [`boot_status`] picks the newest copy by it, and the
+    /// retention deletes rows by it.
     pub updated_at: i64,
+    /// How far the boot got, one of the phases in `status.rs`.
     pub phase: String,
+    /// The running release's version.
     pub release: String,
+    /// The boot slot from the kernel command line (`azlin.slot`). None when it is not set.
     pub slot: Option<String>,
+    /// The upgrade state, like `pending:<version>`. None when there was no upgrade in this boot.
+    /// [`Mode::of`] ships fast while an upgrade or a rollback is under way.
     pub upgrade: Option<String>,
+    /// init's newest warning in this boot, if any.
     pub last_error: Option<String>,
+    /// Whether the clock was set (by SNTP, or SNTP is off). Before that, the times in the logs
+    /// may be wrong.
     pub clock_ok: bool,
+    /// Lines the ring took in this boot.
     pub lines: i64,
+    /// Lines the ring lost in this boot.
     pub dropped: i64,
 }
 
@@ -260,7 +287,8 @@ pub fn parse_status(json: &str) -> Option<BootStatus> {
     })
 }
 
-/// The `node_logs` inserts of `chunks` (a repeat is ignored: the primary key is node, boot, seq).
+/// The `node_logs` inserts for `chunks`. A chunk sent twice is ignored, because the primary key is
+/// (node, boot, seq).
 pub fn log_stmts(node_id: u64, boot: &str, chunks: &[Chunk]) -> Vec<Stmt> {
     chunks
         .iter()
@@ -306,7 +334,7 @@ pub fn boot_stmt(node_id: u64, st: &BootStatus) -> Stmt {
     )
 }
 
-/// Where the rings are: tmpfs and every data disk's.
+/// The ring's root directories: the one on tmpfs, then each data disk's, sorted.
 pub fn ring_roots() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from(super::ring::TMP_ROOT)];
     if let Ok(rd) = std::fs::read_dir(super::disks::DATA_ROOT) {
@@ -321,8 +349,8 @@ pub fn ring_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// The boots on disk: key -> its directories (a boot can have one on tmpfs and one on a disk), and
-/// the keys oldest first.
+/// The boots in the rings: boot key -> its directories (a boot can have one on tmpfs and one on a
+/// disk), and the keys oldest first.
 fn boots_on_disk() -> (HashMap<String, Vec<PathBuf>>, Vec<String>) {
     let mut map: HashMap<String, Vec<PathBuf>> = HashMap::new();
     let mut order: Vec<(u64, String)> = Vec::new();
@@ -361,7 +389,7 @@ fn boot_status(dirs: &[PathBuf]) -> Option<(String, BootStatus)> {
         .max_by_key(|(_, st)| st.updated_at)
 }
 
-/// A line of logship's own (stderr: init forwards it into the ring).
+/// Prints one of logship's own lines on stderr. init forwards stderr into the ring.
 fn say(level: &str, msg: &str) {
     let _ = writeln!(
         std::io::stderr(),
@@ -370,28 +398,43 @@ fn say(level: &str, msg: &str) {
     ); // stderr is init's pipe; when that is gone there is nobody to tell
 }
 
+/// What logship knows about shipping one boot.
 #[derive(Default)]
 struct BootState {
-    /// The last line Turso has (or that was skipped); none: not asked yet.
+    /// The sequence number of the last line Turso has, or that was skipped. None until Turso was
+    /// asked: the first round of a boot asks for its highest `last_seq`.
     cursor: Option<u64>,
-    /// The `boot.json` text upserted last.
+    /// The `boot.json` text sent last, so an unchanged status is not sent again.
     status_sent: Option<String>,
+    /// When `status_sent` was sent. An earlier boot's status goes at most once a minute.
     status_sent_at: Option<Instant>,
 }
 
 struct Shipper {
+    /// The node.toml to read, re-read by `load_config` every minute.
     node_toml: PathBuf,
+    /// What `load_config` read last. None when node.toml has no node id or token; then nothing is
+    /// shipped.
     cfg: Option<ShipConfig>,
+    /// The HTTP client for Turso. None in a build without a control URL.
     client: Option<ControlClient>,
-    /// The URL and token the client was built with.
+    /// The URL and token the client was built with. A renewed token gets a new client.
     client_for: Option<(String, String)>,
+    /// When node.toml was read last.
     config_read: Option<Instant>,
+    /// Shipping state per boot key.
     boots: HashMap<String, BootState>,
+    /// Limits the bytes per minute that go to Turso.
     budget: Budget,
+    /// When the budget was refilled last.
     refilled: Instant,
+    /// Lines over the budget that were not shipped since the last warning about them.
     skipped: u64,
+    /// When logship last warned about skipped lines. It warns at most every 5 minutes.
     skipped_told: Instant,
+    /// When `upkeep` last deleted old rows (hourly). None: not yet.
     pruned: Option<Instant>,
+    /// When `upkeep` last wrote the block's addresses for init's scrubber (hourly). None: not yet.
     allowed: Option<Instant>,
 }
 
@@ -407,7 +450,7 @@ fn records_after(dirs: &[PathBuf], after: u64, limit: usize) -> Vec<Record> {
     recs
 }
 
-/// The lines a round reads of one boot.
+/// At most this many lines of one boot per round.
 const ROUND_LINES: usize = 1000;
 
 impl Shipper {
@@ -428,7 +471,8 @@ impl Shipper {
         }
     }
 
-    /// node.toml again every minute (a renewed Turso token lands there, s3d/node_token.rs).
+    /// Re-reads node.toml at most once a minute. s3d writes a renewed Turso token there, and
+    /// logship must pick it up.
     fn load_config(&mut self) {
         if self
             .config_read
@@ -513,7 +557,7 @@ impl Shipper {
         );
         self.budget.refill(mode, self.refilled.elapsed());
         self.refilled = Instant::now();
-        // this boot first, then the earlier ones, oldest first
+        // The running boot first, then the earlier ones, oldest first.
         let mut boots: Vec<String> = current.iter().cloned().collect();
         boots.extend(order.into_iter().filter(|b| Some(b) != current.as_ref()));
         for boot in boots {
@@ -571,8 +615,9 @@ impl Shipper {
         let recs = records_after(dirs, after, ROUND_LINES);
         let last = recs.last().map(|r| r.seq).unwrap_or(after);
         let oldest = (crate::util::now() - LOGS_KEPT_SECS) * 1000;
-        // past the retention Turso would prune it again; a line from before the clock was set
-        // (before 2026) has no age to judge by and goes
+        // A line older than the retention would only be deleted again, so it is not sent. A line
+        // from before the clock was set has a time below TIME_FLOOR and no age to judge by; it
+        // is sent.
         let floor = super::parse::TIME_FLOOR * 1000;
         let fresh: Vec<Record> = recs
             .into_iter()
@@ -614,8 +659,9 @@ impl Shipper {
         Ok(())
     }
 
-    /// Once an hour: the node's own rows past their retention go; the block's node addresses go to
-    /// init for the scrubber (they are infrastructure, not customers).
+    /// Hourly chores. Deletes this node's rows that are past their retention, and writes the
+    /// addresses of the block's nodes to [`ALLOW_FILE`] for init's scrubber. Those addresses are
+    /// our own servers, not customers, so they may stay readable in the logs.
     async fn upkeep(&mut self, client: &ControlClient, cfg: &ShipConfig) {
         let hour = Duration::from_secs(3600);
         if self.pruned.is_none_or(|t| t.elapsed() >= hour) {

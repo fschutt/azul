@@ -123,3 +123,46 @@ fn the_network_page_fetches_the_vswitch_and_the_stale_names_and_checks_the_firew
         "firewall status asks Robot per server: on a button, not every 30 s"
     );
 }
+
+#[test]
+fn a_node_s_firewall_goes_on_or_off_from_its_row_after_a_plan_and_the_card_keeps_the_result() {
+    let Body::Firewall(d) = body(fixture!("firewall-status.json")) else {
+        panic!("firewall status");
+    };
+    // n1 off (Robot's in front), n2 on, n3 off: n2 offers Disable, the others Enable
+    let offers: Vec<bool> = d.nodes.iter().map(firewall_toggle).collect();
+    assert_eq!(offers, vec![true, false, true]);
+    let failed = NodeFirewall {
+        node_state: Some("failed".into()),
+        ..NodeFirewall::default()
+    };
+    assert!(!firewall_toggle(&failed), "enabled but not applied: Disable");
+    let unknown = NodeFirewall {
+        node_configured: Some(true),
+        ..NodeFirewall::default()
+    };
+    assert!(!firewall_toggle(&unknown), "no answer: the copy says it is on");
+    let r = firewall_set_request("n3", true).unwrap();
+    assert_eq!(r.kind, ActionKind::FirewallSet);
+    assert_eq!(r.args, vec!["firewall", "set", "--node", "n3", "--enabled", "true"]);
+    assert_eq!(r.plan_args().last().map(String::as_str), Some("--dry-run"));
+    assert_eq!(firewall_set_request("n2", false).unwrap().args[5], "false");
+    assert!(firewall_set_request(" ", true).is_err());
+    let Body::Action(plan) = body(fixture!("firewall-set-plan.json")) else {
+        panic!("the plan");
+    };
+    assert!(plan.dry_run && plan.summary.contains("n3"), "{}", plan.summary);
+    assert!(
+        plan.warnings.iter().any(|w| w.contains("198.51.100.7/32")),
+        "the confirm says where the admin port still answers from: {:?}",
+        plan.warnings
+    );
+    let Body::Action(done) = body(fixture!("firewall-set-done.json")) else {
+        panic!("the result");
+    };
+    let lines = change_lines(&done);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("n3: on"), "{lines:?}");
+    assert!(lines[0].contains("198.51.100.7/32"), "{lines:?}");
+    assert_eq!(ActionKind::FirewallSet.label(), "firewall set");
+}

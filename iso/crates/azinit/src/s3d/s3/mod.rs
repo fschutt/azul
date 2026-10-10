@@ -1,5 +1,5 @@
-//! The S3 API (§6) on top of the data path and the Raft metadata. Only what §6 lists; everything else
-//! is `NotImplemented` through s3s's defaults.
+//! The S3 API on top of the data path and the Raft metadata. Only the operations azlin supports
+//! are here; everything else is `NotImplemented` through s3s's defaults.
 #![cfg_attr(
     not(test),
     deny(
@@ -40,18 +40,25 @@ use self::auth::{Caller, RequestId};
 use crate::s3d::{datapath, Node, NodeError};
 use crate::util::now;
 
+/// The S3 operations, as s3s calls them.
 pub struct AzlinS3 {
+    /// The node they run on.
     pub node: Arc<Node>,
 }
 
+/// One request as an operation sees it ([`AzlinS3::ctx`]).
 struct Ctx {
+    /// The request id, sent back in `x-amz-request-id` and named in errors and logs.
     rid: String,
+    /// Who is calling, from the access hook.
     caller: Caller,
+    /// When the operation started, for the latency in the request stats.
     started: Instant,
+    /// The operation's name, for the request stats and the error log.
     op: &'static str,
 }
 
-/// What HeadBucket tells a client about its drive's quota (D28): the stored bytes the node counts
+/// What HeadBucket tells a client about its drive's quota: the stored bytes the node counts
 /// (each object's size as it arrived, after the client's compression and encryption) and the
 /// quota they are held against, `x-azlin-used-bytes` / `x-azlin-quota-bytes`.
 pub fn usage_headers(used: u64, quota: i64) -> Vec<(&'static str, String)> {
@@ -65,8 +72,8 @@ pub fn usage_headers(used: u64, quota: i64) -> Vec<(&'static str, String)> {
 /// listeners, the front tests and the fuzz target run the same front.
 pub fn s3_config() -> s3s::config::S3Config {
     let mut c = s3s::config::S3Config::default();
-    // no presigned POST (§6): a signed browser form is refused before access, and an anonymous one -
-    // parsed before the access check refuses it - keeps a few small fields and no file
+    // No presigned POST: a signed browser form is refused before access, and an anonymous one
+    // (parsed before the access check refuses it) keeps a few small fields and no file.
     c.allow_post_signature = false;
     c.post_object_max_file_size = 0;
     c.form_max_field_size = 8 * 1024;
@@ -243,7 +250,7 @@ impl AzlinS3 {
     }
 
     /// The body's digests against what the client sent ([`digest_mismatch`]); a mismatch aborts
-    /// the written chunks (they become garbage, D30).
+    /// the written chunks (they become garbage).
     async fn check_digests(
         &self,
         cx: &Ctx,
@@ -593,7 +600,7 @@ fn decode_token(t: &str) -> Option<String> {
 
 #[async_trait::async_trait]
 impl S3 for AzlinS3 {
-    /// No browser form uploads (§6 "presigned POST: no"). s3s's default would run `put_object` for
+    /// No browser form uploads (no presigned POST). s3s's default would run `put_object` for
     /// them, past the write checks of the access hook; `s3_config` already refuses signed forms.
     async fn post_object(
         &self,
@@ -611,7 +618,7 @@ impl S3 for AzlinS3 {
         ))
     }
 
-    /// Test hooks only (s3-tests, §16.5): a bucket row on this block, then a control refresh.
+    /// Test hooks only (s3-tests): a bucket row on this block, then a control refresh.
     async fn create_bucket(
         &self,
         req: S3Request<CreateBucketInput>,
@@ -1248,7 +1255,7 @@ impl S3 for AzlinS3 {
             bucket_region: Some("us-east-1".into()),
             ..Default::default()
         });
-        // what the quota counts (D28): the stored bytes that arrived, and the quota
+        // What the quota counts: the stored bytes that arrived, and the quota.
         let bucket = req.input.bucket.to_string();
         let (used, _) = self.node.usage(&bucket);
         let st = self.node.control.get();
@@ -1578,7 +1585,8 @@ impl S3 for AzlinS3 {
     }
 }
 
-/// An object body: the data path's channel as a `Stream` (`Send + Sync`, as s3s wants).
+/// An object body: the data path's channel as a `Stream` (`Send + Sync`, as s3s wants). The second
+/// field is never read; it keeps the key's request slot taken until the body is sent.
 struct RecvStream(
     tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>>,
     #[allow(dead_code)] Option<limits::KeySlot>,

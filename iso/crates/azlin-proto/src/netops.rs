@@ -297,10 +297,67 @@ pub fn own_zones(snap: &ControlSnapshot) -> Vec<String> {
     out
 }
 
+/// The most `[firewall] admin_from` ranges a node uses.
+pub const MAX_ADMIN_FROM: usize = 16;
+
+/// `a.b.c.d` or `a.b.c.d/len` as (network, len), the host bits cleared; none for anything else.
+pub fn parse_cidr4(s: &str) -> Option<(std::net::Ipv4Addr, u8)> {
+    let s = s.trim();
+    let (ip, len) = match s.split_once('/') {
+        Some((ip, len)) => (ip, len.parse::<u8>().ok().filter(|l| *l <= 32)?),
+        None => (s, 32),
+    };
+    let ip: std::net::Ipv4Addr = ip.parse().ok()?;
+    let mask = u32::MAX
+        .checked_shl(32u32.saturating_sub(u32::from(len)))
+        .unwrap_or(0);
+    Some((std::net::Ipv4Addr::from(u32::from(ip) & mask), len))
+}
+
+/// An `admin_from` list for node.toml's `[firewall]` (`azctl firewall set --admin-from`,
+/// `POST /admin/firewall`): every entry an IPv4 range, at most [`MAX_ADMIN_FROM`], written as
+/// `network/len` without repeats. Empty entries are skipped, so an empty list opens the admin
+/// port to anyone (its token still guards it).
+pub fn admin_from(list: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in list.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let (net, len) = parse_cidr4(entry)
+            .ok_or_else(|| format!("{entry:?} is no IPv4 range (a.b.c.d or a.b.c.d/len)"))?;
+        let range = format!("{net}/{len}");
+        if !out.contains(&range) {
+            out.push(range);
+        }
+    }
+    if out.len() > MAX_ADMIN_FROM {
+        let n = out.len();
+        return Err(format!("{n} ranges: at most {MAX_ADMIN_FROM}"));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::control::{Block, Node};
+
+    #[test]
+    fn admin_from_takes_ipv4_ranges_as_networks_and_refuses_anything_else_or_too_many() {
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let given = list(&["198.51.100.7", " 192.0.2.77/24 ", "", "192.0.2.0/24"]);
+        let got = admin_from(&given);
+        assert_eq!(got.unwrap(), vec!["198.51.100.7/32", "192.0.2.0/24"]);
+        assert_eq!(admin_from(&[]).unwrap(), Vec::<String>::new(), "anyone");
+        let bad = admin_from(&list(&["198.51.100.7", "my-office"])).unwrap_err();
+        assert!(bad.contains("my-office"), "{bad}");
+        assert!(admin_from(&list(&["2001:db8::/32"])).is_err(), "IPv4 only");
+        assert!(admin_from(&list(&["10.0.0.0/33"])).is_err());
+        let many: Vec<String> = (0..=MAX_ADMIN_FROM)
+            .map(|i| format!("10.0.{i}.0/24"))
+            .collect();
+        assert!(admin_from(&many).unwrap_err().contains("at most"));
+        assert_eq!(parse_cidr4("10.1.2.3/8"), Some(([10, 0, 0, 0].into(), 8)));
+        assert_eq!(parse_cidr4("0.0.0.0/0"), Some(([0, 0, 0, 0].into(), 0)));
+    }
 
     fn config(rows: &[(&str, &str)]) -> BTreeMap<String, String> {
         rows.iter()

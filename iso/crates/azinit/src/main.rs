@@ -1,10 +1,14 @@
-//! `azinit`: the image binary. PID 1 runs `init` (§4.8); `azinit s3d ...` is the S3 server it supervises,
-//! and `azinit logship` its log shipper. `azctl dev up --processes` starts `azinit s3d` as plain host
-//! processes; `azctl dev up` without it boots the real image (this binary as PID 1) in qemu VMs
-//! (iso/crates/azctl/src/ctl/dev.rs, `up` / `spawn_vm`).
+//! `azinit`: the image binary.
+//! 
+//! - PID 1 runs `init`
+//! - `azinit s3d ...` is the S3 server it supervises
+//! - azinit logship` its log shipper
+//! - `azctl dev up --processes` starts `azinit s3d` as plain host processes for local testing
+//! - `azctl dev up` without it boots the real qemu VM images (wtih this binary as PID 1)
+//!   - see iso/crates/azctl/src/ctl/dev.rs, functions `up` and `spawn_vm`
 
 #![deny(unsafe_code)]
-// PID 1 enters here: no panic paths
+// PID 1 enters here: no panic paths allowed
 #![cfg_attr(
     not(test),
     deny(
@@ -31,13 +35,14 @@ fn main() {
     let rest = args.get(2..).map(<[String]>::to_vec).unwrap_or_default();
     let code = match args.get(1).map(String::as_str) {
         Some("s3d") => run(azinit::s3d::main(rest)),
-        // init's log shipper (a child of init, REVIEW-INIT-2026-10.md I6): one thread is plenty
+        // The log shipper only sends log lines to Turso, so one thread is enough.
         #[cfg(target_os = "linux")]
         Some("logship") => run_on(
             tokio::runtime::Builder::new_current_thread(),
             azinit::init::logship::main(rest),
         ),
-        // the kernel's `poweroff_cmd` (init sets it): PID 1 powers off in order
+        // init sets the kernel's `poweroff_cmd` to this. It signals PID 1, which then shuts down in
+        // order.
         #[cfg(target_os = "linux")]
         Some("poweroff") => azinit::init::power::request_poweroff(),
         Some("version") | Some("--version") | Some("-V") => {

@@ -1,11 +1,10 @@
-//! The admin token and the node.toml keys that change at runtime (§7.2, §4.8 "node.toml changes at
-//! runtime", X26).
+//! The admin token and the node.toml keys that change at runtime.
 //!
 //! The admin token is checked against the SHA-256 in node.toml; without one every admin request is
-//! refused (AZLINSEC17 F26). It rotates only through `POST /admin/admin-token`, authorised by the
-//! current token: the node first persists the new hash where node.toml lives, then switches. Turso
-//! never carries a token or a hash, so a leaked Turso token cannot take node admin.
-//! `POST /admin/master-keys` (the token-master anchors, §4.9) persists the same way.
+//! refused. It rotates only through `POST /admin/admin-token`, authorised by the current token: the
+//! node first stores the new hash where node.toml lives, and only then switches. Turso never
+//! carries a token or a hash, so a leaked Turso token cannot take over a node's admin port.
+//! `POST /admin/master-keys` (the token-master anchors) is stored the same way.
 //!
 //! Where node.toml lives decides how a change is persisted ([`Persist`]):
 //! - process mode (`dev up`): `s3d` rewrites its `--node-toml` file itself;
@@ -31,23 +30,42 @@ pub const INIT_ANSWER_SECS: u64 = 30;
 pub struct ConfigRequest {
     /// Names the answer files (`<id>.done`, `<id>.failed`).
     pub id: String,
+    /// The new admin token's hash (`POST /admin/admin-token`).
     #[serde(default)]
     pub admin_token_sha256: Option<String>,
+    /// The new token-master anchors (`POST /admin/master-keys`).
     #[serde(default)]
     pub master_keys: Option<Vec<String>>,
-    /// The node's renewed Turso token (§4.9 "Node Turso tokens", [`super::node_token`]).
+    /// The node's renewed Turso token ([`super::node_token`]).
     #[serde(default)]
     pub control_token: Option<String>,
     /// The `[vswitch]` section set or removed (`POST /admin/vswitch`).
     #[serde(default)]
     pub vswitch: Option<VswitchChange>,
+    /// The `[firewall]` section changed (`POST /admin/firewall`).
+    #[serde(default)]
+    pub firewall: Option<FirewallChange>,
+}
+
+/// A change of node.toml's `[firewall]`: `enabled` set, `admin_from` replaced when given. The boot
+/// `peers` stay; s3d keeps the live set current from Turso anyway.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FirewallChange {
+    /// `[firewall] enabled` after the change: init applies the ruleset, or removes it.
+    pub enabled: bool,
+    /// The new `admin_from` (IPv4 ranges as `network/len`; empty: anyone, the token guards the
+    /// port). None keeps the node's own.
+    #[serde(default)]
+    pub admin_from: Option<Vec<String>>,
 }
 
 /// A change of node.toml's `[vswitch]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum VswitchChange {
+    /// Write this `[vswitch]` section.
     Set(azlin_proto::node_toml::Vswitch),
+    /// Remove the section; init takes the VLAN down.
     Remove,
 }
 
@@ -65,6 +83,18 @@ impl ConfigRequest {
         }
         if let Some(t) = &self.control_token {
             out = set_key(&out, "control_token", toml::Value::String(t.clone()))?;
+        }
+        if let Some(fw) = &self.firewall {
+            // the section as node.toml has it, so the boot peers stay
+            let mut section = azlin_proto::node_toml::NodeToml::parse(&out)
+                .map_err(|e| e.to_string())?
+                .firewall;
+            section.enabled = fw.enabled;
+            if let Some(from) = &fw.admin_from {
+                section.admin_from = from.clone();
+            }
+            let value = toml::Value::try_from(&section).map_err(|e| e.to_string())?;
+            out = set_key(&out, "firewall", value)?;
         }
         match &self.vswitch {
             Some(VswitchChange::Set(v)) => {
@@ -112,11 +142,11 @@ pub fn request_id() -> String {
     azlin_proto::random_id("r")
 }
 
-/// node.toml and a request are small: read at most this much (RINIT17 O1).
+/// node.toml and a request are small: read at most this much.
 const SMALL_FILE: u64 = 64 * 1024;
 
-/// Writes `text` to `path` through a new file beside it (the shared `util::safe_fs::write_atomic`,
-/// RINIT17 O8): mode 0600, node.toml holds the seed.
+/// Writes `text` to `path` through a new file beside it (`util::safe_fs::write_atomic_mode`), with
+/// mode 0600, because node.toml holds the seed.
 fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     crate::util::safe_fs::write_atomic_mode(path, text.as_bytes(), 0o600)
 }
@@ -206,9 +236,9 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
-        // RINIT17 O1: a request s3d left is read only as a small regular file (no link, no FIFO,
-        // no device), and the answer is a new file (a link planted there is unlinked, not
-        // written through)
+        // A request s3d left is read only as a small regular file (no link, no FIFO, no
+        // device), and the answer is a new file (a link planted there is unlinked, not written
+        // through).
         let read = crate::util::safe_fs::read_regular(path, SMALL_FILE);
         let outcome = match (refuse, read) {
             (Some(why), _) => Err(why.to_string()),
@@ -235,8 +265,12 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
 
 /// The admin token's hash, and how a new one is persisted.
 pub struct AdminToken {
+    /// The current token's SHA-256, lower-case hex. None: no token, and the admin port refuses
+    /// every request.
     sha256: RwLock<Option<String>>,
+    /// Where a new hash is stored before it takes effect.
     pub persist: Persist,
+    /// Held during a rotation, so two rotations cannot interleave their store and switch.
     rotating: tokio::sync::Mutex<()>,
 }
 
@@ -249,7 +283,7 @@ impl AdminToken {
         }
     }
 
-    /// Whether a token is configured (none: the admin port refuses every request, AZLINSEC17 F26).
+    /// Whether a token is configured (none: the admin port refuses every request).
     pub fn configured(&self) -> bool {
         self.current().is_some()
     }
@@ -259,9 +293,9 @@ impl AdminToken {
         held.clone()
     }
 
-    /// Whether `bearer` is the admin token (constant time). No request when none is configured
-    /// (AZLINSEC17 F26): a node.toml without `admin_token_sha256` leaves the admin port shut, not
-    /// open; the hard reset writes one.
+    /// Whether `bearer` is the admin token (constant time). With none configured no request
+    /// passes: a node.toml without `admin_token_sha256` leaves the admin port shut, not open. The
+    /// hard reset writes one.
     pub fn allows(&self, bearer: Option<&str>) -> bool {
         let Some(want) = self.current() else {
             return false;
@@ -288,6 +322,7 @@ impl AdminToken {
             master_keys: None,
             control_token: None,
             vswitch: None,
+            firewall: None,
         };
         persist(&self.persist, &req).await?;
         *self.sha256.write().unwrap_or_else(|p| p.into_inner()) = Some(new);
@@ -299,8 +334,8 @@ impl AdminToken {
 mod tests {
     use super::*;
 
-    /// RINIT17 O1: init (root) answers requests s3d left in its directory; a symlink s3d planted
-    /// where the answer goes must not be written through, and a request that is a link is refused.
+    /// init (root) answers requests s3d left in its directory. A symlink s3d planted where the
+    /// answer goes must not be written through, and a request that is a link is refused.
     #[cfg(unix)]
     #[test]
     fn init_answers_requests_without_following_a_link_s3d_planted() {
@@ -396,6 +431,44 @@ mod tests {
     }
 
     #[test]
+    fn a_firewall_request_sets_enabled_replaces_admin_from_when_given_and_keeps_the_boot_peers() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = node_toml(dir.path(), "old");
+        let provisioned = azlin_proto::node_toml::Firewall {
+            enabled: false,
+            admin_from: vec!["198.51.100.7/32".into()],
+            peers: vec!["203.0.113.11".into()],
+        };
+        let value = toml::Value::try_from(&provisioned).unwrap();
+        let text = set_key(&std::fs::read_to_string(&p).unwrap(), "firewall", value).unwrap();
+        let change = |enabled, admin_from| ConfigRequest {
+            id: "r4".into(),
+            firewall: Some(FirewallChange {
+                enabled,
+                admin_from,
+            }),
+            ..Default::default()
+        };
+        let on = NodeToml::parse(&change(true, None).apply(&text).unwrap()).unwrap();
+        assert!(on.firewall.enabled);
+        let (fw, was) = (&on.firewall, &provisioned);
+        assert_eq!(fw.admin_from, was.admin_from, "none given: kept");
+        assert_eq!(fw.peers, was.peers, "the boot peers stay");
+        let token = read(&p).admin_token_sha256;
+        assert_eq!(on.admin_token_sha256, token, "the rest stays");
+        let moved = change(true, Some(vec!["192.0.2.0/24".into()]));
+        let after = NodeToml::parse(&moved.apply(&text).unwrap()).unwrap();
+        assert_eq!(after.firewall.admin_from, vec!["192.0.2.0/24".to_string()]);
+        let off = NodeToml::parse(&change(false, None).apply(&text).unwrap()).unwrap();
+        assert!(!off.firewall.enabled);
+        // the request as s3d leaves it for init; one without the field changes no [firewall]
+        let json = serde_json::to_string(&moved).unwrap();
+        assert_eq!(serde_json::from_str::<ConfigRequest>(&json).unwrap(), moved);
+        let plain: ConfigRequest = serde_json::from_str(r#"{"id": "r6"}"#).unwrap();
+        assert_eq!(plain.firewall, None);
+    }
+
+    #[test]
     fn a_hash_is_64_hex_characters() {
         assert!(valid_sha256_hex(&hash("x")));
         assert!(valid_sha256_hex(&hash("x").to_ascii_uppercase()));
@@ -414,6 +487,7 @@ mod tests {
             master_keys: Some(vec!["g1:AAAA".into()]),
             control_token: None,
             vswitch: None,
+            firewall: None,
         };
         let text = req.apply(&std::fs::read_to_string(&p).unwrap()).unwrap();
         let after = NodeToml::parse(&text).unwrap();

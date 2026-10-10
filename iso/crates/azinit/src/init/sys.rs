@@ -1,5 +1,5 @@
-//! Thin, checked wrappers over the system calls init needs (mount, reboot, ioctl, sysctl). Every
-//! function returns a `Result`; nothing here panics.
+//! Thin, checked wrappers over the system calls init needs (mount, reboot, ioctl, sysctl). They
+//! report errors instead of panicking, because a panic in PID 1 brings the node down.
 
 #![allow(unsafe_code)]
 
@@ -37,6 +37,8 @@ pub fn mount(
     Ok(())
 }
 
+/// Unmounts lazily (`MNT_DETACH`): the mount disappears at once, and the kernel lets go of the file
+/// system when its last user is gone. A file still open somewhere cannot make the call fail.
 pub fn umount(target: &str) -> io::Result<()> {
     let t = cstr(target)?;
     let r = unsafe { libc::umount2(t.as_ptr(), libc::MNT_DETACH) };
@@ -52,13 +54,16 @@ pub fn sync() {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Power {
+    /// Power the machine off.
     Off,
+    /// Restart through the firmware.
     Reboot,
+    /// Start the kernel loaded with `kexec_file_load`, without going through the firmware.
     Kexec,
 }
 
-/// Never returns on success. The caller syncs first, bounded (`run_bounded`): a `sync` here could
-/// wait for a dead disk forever.
+/// Never returns on success. The caller syncs first, with a time limit (`run_bounded`), because a
+/// `sync` here could wait for a dead disk forever.
 pub fn reboot(what: Power) -> io::Result<()> {
     let cmd = match what {
         Power::Off => libc::LINUX_REBOOT_CMD_POWER_OFF,
@@ -146,9 +151,10 @@ pub fn kill(pid: i32, sig: libc::c_int) -> io::Result<()> {
     Ok(())
 }
 
-/// Runs `f` on a thread of its own and waits at most `limit` for it: a call into a dying disk (a
-/// superblock read, a mount, `sync`) can sleep in the kernel forever, and PID 1 goes on without it
-/// (`None`, logged by the caller). At most 8 such calls run at once; more are refused at once.
+/// Runs `f` on a thread of its own and waits at most `limit` for it. A call into a dying disk (a
+/// superblock read, a mount, `sync`) can sleep in the kernel forever. Then PID 1 goes on without it
+/// and gets None, which the caller logs. Such a thread stays stuck, so at most 8 of these calls may
+/// run at once; more are refused right away.
 pub fn run_bounded<T: Send + 'static>(
     name: &str,
     limit: std::time::Duration,
@@ -222,7 +228,8 @@ pub fn wait_writable(f: &std::fs::File, ms: i32) -> bool {
     r > 0 && (p.revents & libc::POLLOUT) != 0
 }
 
-/// A raw AF_INET socket for interface ioctls.
+/// A datagram socket of some address family, used only as a handle for interface ioctls. The
+/// file descriptor is closed on drop.
 pub struct IoctlSock(pub libc::c_int);
 
 impl IoctlSock {
@@ -233,6 +240,7 @@ impl IoctlSock {
         }
         Ok(IoctlSock(fd))
     }
+    /// Runs ioctl `req` with `arg`. `T` must be the type the kernel expects for `req`.
     pub fn call<T>(&self, req: libc::c_ulong, arg: &mut T) -> io::Result<()> {
         let r = unsafe { libc::ioctl(self.0, req as _, arg as *mut T) };
         if r < 0 {
@@ -250,9 +258,10 @@ impl Drop for IoctlSock {
     }
 }
 
+/// An `ifreq` for interface `name`, everything else zero.
 pub fn ifreq(name: &str) -> libc::ifreq {
     let mut req: libc::ifreq = unsafe { std::mem::zeroed() };
-    // the last byte stays 0: the name is NUL-terminated
+    // The name is cut to IFNAMSIZ - 1 bytes, so the last byte stays 0 and ends the string.
     for (dst, b) in req
         .ifr_name
         .iter_mut()
@@ -263,6 +272,8 @@ pub fn ifreq(name: &str) -> libc::ifreq {
     req
 }
 
+/// `addr` as a `sockaddr` for the interface ioctls. sockaddr_in and sockaddr are both 16 bytes on
+/// Linux, so the transmute below is sound.
 pub fn sockaddr_in(addr: std::net::Ipv4Addr) -> libc::sockaddr {
     let mut sin: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     sin.sin_family = libc::AF_INET as libc::sa_family_t;
@@ -280,7 +291,8 @@ pub fn execv(path: &std::ffi::CStr, argv: &[std::ffi::CString]) -> io::Error {
     errno()
 }
 
-/// Keep the process alive forever (the last resort when nothing else can run).
+/// Sleeps forever. PID 1 must never exit, or the kernel panics, so this is the last resort when
+/// nothing else can run.
 pub fn sleep_forever() -> ! {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));

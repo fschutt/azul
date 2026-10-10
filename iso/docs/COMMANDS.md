@@ -2398,7 +2398,9 @@ Hetzner's firewall in front of the nodes (§7.1): 443 open, 7000 to the block, 9
 azctl firewall [OPTIONS] <COMMAND>
 
 Commands:
-  sync  Robot's firewall per dedicated node, one Cloud Firewall per block of Cloud servers
+  sync    Robot's firewall per dedicated node, one Cloud Firewall per block of Cloud servers
+  status  Per node: Robot's (or the Cloud) firewall, the node firewall, what stands in front of it
+  set     The node firewall (node.toml `[firewall]`) on or off on running nodes, one after the other
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -2442,6 +2444,25 @@ Robot's firewall is stateless with at most 10 input rules and is not available w
 443, 9000 while the block has no certificate, 7000 from each peer, 9100 and 22 from each admin
 address, replies to the node's TCP, DNS and NTP, ICMP when a rule is left. IPv6 is not filtered (the
 nodes listen on IPv4 only).
+
+#### `azctl firewall set`
+
+```
+azctl firewall set (--node <n3> | --block <b1>) --enabled true|false [--admin-from <cidr,...>] [--dry-run] [OPTIONS]
+```
+
+The node firewall (node.toml `[firewall]`) on or off on running nodes. The plan names, per node, the
+change (`POST /admin/firewall` with its admin token: `enabled`, and `admin_from` when given; without
+it each node keeps its own) and the wait until the node's `/admin/status` says `net.firewall.state`
+is on (or off); then the next node. The run stops at the first node that does not get there.
+`--admin-from` takes IPv4 ranges, comma separated (at most 16; `""` opens the admin port to anyone,
+the token still guards it). The plan warns where each admin port answers from once the firewall is
+on: run azctl from there, or only the rescue system (node.toml on the ESP) undoes it. Off is
+destructive: unless Hetzner's firewall stands in front, mutual TLS and the admin token are all that
+is left. azctl's copy of the node's node.toml follows. The node writes node.toml through init (the
+same channel as `POST /admin/vswitch`), and init applies the ruleset or removes it within seconds.
+AzCtl: Network > Firewalls, Enable / Disable on each node's row (the confirm shows the plan, the card
+the result).
 
 ### `azctl cert`
 

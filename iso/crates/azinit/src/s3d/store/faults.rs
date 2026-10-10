@@ -1,5 +1,6 @@
-//! Test hooks in the store (§16.4, process mode): bit flips, I/O errors, ENOSPC, slow disks. Set through
-//! `POST /admin/fault` in `dev` builds; always compiled so the chaos tests run the same code paths.
+//! Faults the chaos tests inject into the store: bit flips, I/O errors, a full disk, slow disks and
+//! a pulled disk. They are set through `POST /admin/fault`, which exists only when test hooks are
+//! on. The hooks are always compiled in, so the tests run the same code paths as production.
 
 use std::collections::HashMap;
 use std::io;
@@ -8,23 +9,31 @@ use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
 
+/// The faults of one disk, as `/admin/fault` takes them and `/admin/status` shows them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiskFault {
+    /// Every write fails ([`Faults::write_error`]).
     pub fail_writes: bool,
+    /// Every read fails ([`Faults::read_error`]).
     pub fail_reads: bool,
+    /// Every write fails with "no space left on device".
     pub enospc: bool,
+    /// Each needle read and each write batch waits this long first.
     pub slow_io_ms: Option<u64>,
-    /// Flip one bit in the next N reads from this disk.
+    /// Flip one bit in the next N reads from this disk ([`Faults::take_bitflip`]).
     pub bitflip_reads: u64,
-    /// Removed while running: every I/O fails with ENODEV.
+    /// Pulled while running: every read and write fails with `NotFound`.
     pub removed: bool,
 }
 
 #[derive(Default)]
 pub struct Faults {
+    /// The faults per disk label.
     disks: RwLock<HashMap<String, DiskFault>>,
-    /// Global: refuse every write (used by "Turso stale" and drain tests).
+    /// Every piece write of the node is refused, as with read-only disks; the disks themselves
+    /// stay healthy ([`Faults::refused_write`]). Set by `/admin/fault`, used by the chaos
+    /// scenario `node-refuses-writes`.
     pub refuse_writes: AtomicBool,
 }
 
@@ -51,6 +60,13 @@ impl Faults {
 
     pub fn slow_io_ms(&self, disk: &str) -> Option<u64> {
         self.get(disk).and_then(|f| f.slow_io_ms)
+    }
+
+    /// The error of a piece write while the node refuses every write; none otherwise.
+    pub fn refused_write(&self) -> Option<io::Error> {
+        self.refuse_writes
+            .load(Ordering::Relaxed)
+            .then(|| io::Error::other("every write refused (fault)"))
     }
 
     pub fn write_error(&self, disk: &str) -> Option<io::Error> {

@@ -1,4 +1,5 @@
-//! Chunking and k+m Reed-Solomon coding (§4.2, §4.3): 2+1 in trial, 4+2 live, any k+m in general.
+//! Chunking and k+m Reed-Solomon coding. A trial block uses 2+1, a live block 4+2, and any k+m
+//! works.
 //!
 //! A chunk of `len` bytes is split into `k` data pieces of `shard = ceil(len / k)` bytes rounded up to a
 //! multiple of 64 (the SIMD engine wants even sizes; 64 keeps it aligned), zero-padded, plus `m` parity
@@ -18,9 +19,12 @@
 
 use std::collections::BTreeMap;
 
+/// A block's coding layout: `k` data pieces and `m` parity pieces per chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
+    /// Data pieces per chunk, at least 1. Any `k` pieces rebuild the chunk.
     pub k: usize,
+    /// Parity pieces per chunk: how many pieces a chunk may lose.
     pub m: usize,
 }
 
@@ -34,7 +38,8 @@ impl Layout {
     pub fn n(&self) -> usize {
         self.k + self.m
     }
-    /// Pieces that must be durable before a write is acknowledged: 2 of 3, 5 of 6 (§4.2).
+    /// Pieces that must be durable before a write is acknowledged: all but one, and at least `k`
+    /// (2 of 3, 5 of 6). So one slow or down node cannot block a write.
     pub fn required(&self) -> usize {
         (self.k + self.m).saturating_sub(1).max(self.k)
     }
@@ -60,8 +65,10 @@ impl Layout {
 
 #[derive(Debug, thiserror::Error)]
 pub enum EcError {
+    /// The Reed-Solomon library refused the input.
     #[error("reed-solomon: {0}")]
     Rs(String),
+    /// Fewer than `k` pieces to decode from.
     #[error("not enough pieces: have {have}, need {need}")]
     NotEnough { have: usize, need: usize },
 }
@@ -249,7 +256,7 @@ mod tests {
 
 #[cfg(all(test, feature = "dev"))]
 mod independent {
-    //! The independent check of §16.5 (D49, X17): `reed-solomon-simd` is a Leopard-RS code, so another
+    //! An independent check of the coding. `reed-solomon-simd` is a Leopard-RS code, so another
     //! implementation cannot reproduce its parity bytes. What is independent of the encoder is the
     //! property every k-subset of pieces must have: decoding it gives the original data, and the data
     //! pieces are the plaintext split. `reed-solomon-erasure` encodes the same stripes as a second

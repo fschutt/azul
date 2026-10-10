@@ -15,7 +15,8 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
   document - the run AzCtl's Cancel kills;
 - an action answers `<action>-plan.json` with `--dry-run`, `<action>-done.json` (or the plan
   turned into a done document) with `--yes`, and a `needs_confirmation` error document with
-  neither: the E2E checks that `--yes` only ever follows the operator's Confirm;
+  neither: the E2E checks that `--yes` only ever follows the operator's Confirm; `firewall set`'s
+  documents follow its `--node` and `--enabled`;
 - `reports add` and `authority add` (no confirmation) answer their done documents at once, and
   so do `alerts test`, `alerts mute` and `alerts unmute` (none deletes anything);
 - `payments list --all` and `authority list --all` answer their lists with `all` set;
@@ -77,6 +78,7 @@ ACTIONS = [
     (("cert", "schedule"), "cert-schedule"),
     (("dns", "forget"), "dns-forget"),
     (("vswitch", "set"), "vswitch-set"),
+    (("firewall", "set"), "firewall-set"),
 ]
 
 # A read command's words (as many as given) and its fixture.
@@ -375,6 +377,29 @@ def dev(env, words, flags):
     return None, 0
 
 
+def firewall_set(doc, flags):
+    """`firewall set`'s plan and run follow --node and --enabled (the fixtures turn n3 on)."""
+    node = flags["--node"] if isinstance(flags.get("--node"), str) else "n3"
+    on = flags.get("--enabled") != "false"
+    state = "on" if on else "off"
+    doc["summary"] = "turn the node firewall %s: %s" % (state, node)
+    doc["destructive"] = not on
+    doc["details"]["enabled"] = on
+    for n in doc["details"]["nodes"]:
+        n["node"] = node
+    if not on:
+        doc["warnings"] = [
+            "%s without the node firewall: unless Hetzner's firewall stands in front (azctl "
+            "firewall status), only mutual TLS on the cluster port and the token on the admin "
+            "port protect them" % node]
+    if doc.get("result"):
+        doc["result"]["done"] = ["%s: node.toml" % node, "%s: %s" % (node, state)]
+        doc["result"]["nodes"] = [{"node": node, "state": state,
+                                   "admin_from": ["198.51.100.7/32"] if on else [],
+                                   "peers": 2 if on else 0, "error": None}]
+    return doc
+
+
 def main(argv):
     log(argv)
     if "--json" not in argv:
@@ -417,6 +442,8 @@ def main(argv):
                 error(" ".join(prefix), env, "needs_confirmation",
                       "%s asks first: plan it with --dry-run, then run it with --yes"
                       % " ".join(prefix))
+            if stem == "firewall-set":
+                doc = firewall_set(doc, flags)
             doc["env"] = env
             emit(doc)
 

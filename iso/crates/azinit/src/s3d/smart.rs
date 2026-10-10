@@ -1,6 +1,7 @@
-//! SMART over `SG_IO` ATA PASS-THROUGH (16) (§7.8): no smartctl in the image. Linux only; the only
-//! `unsafe` in `s3d`, confined to the ioctl and a `#[repr(C)]` header. Returns `None` on anything that is
-//! not a SATA disk (virtio in VMs), which the caller treats as "no data".
+//! Reads a disk's SMART data with an ATA PASS-THROUGH (16) command over `SG_IO`, because the image
+//! has no smartctl. Linux only. The `unsafe` here is only the ioctl and its `#[repr(C)]` header. On
+//! anything that is not a SATA disk (virtio in VMs) it returns None, which the caller treats as
+//! "no data".
 
 #![allow(unsafe_code)]
 
@@ -17,29 +18,53 @@ const ATA_SMART: u8 = 0xB0;
 const SMART_READ_DATA: u8 = 0xD0;
 const SMART_RETURN_STATUS: u8 = 0xDA;
 
+/// Linux's `sg_io_hdr_t` from `<scsi/sg.h>` (see `man 4 sg`). The fields must keep this order and
+/// these types. [`ata_smart`] fills in the request and reads back `host_status`.
 #[repr(C)]
 struct SgIoHdr {
+    /// Always `'S'`.
     interface_id: libc::c_int,
+    /// `SG_DXFER_FROM_DEV` when data comes back, else none (-1).
     dxfer_direction: libc::c_int,
+    /// The command's length (16).
     cmd_len: u8,
+    /// The sense buffer's size.
     mx_sb_len: u8,
+    /// 0: `dxferp` is one buffer, not a list.
     iovec_count: u16,
+    /// The data buffer's size.
     dxfer_len: u32,
+    /// The data buffer.
     dxferp: *mut libc::c_void,
+    /// The command.
     cmdp: *mut u8,
+    /// The sense buffer.
     sbp: *mut u8,
+    /// In milliseconds.
     timeout: u32,
+    /// Unused here (0).
     flags: u32,
+    /// Unused here (0).
     pack_id: libc::c_int,
+    /// Unused here.
     usr_ptr: *mut libc::c_void,
+    /// The SCSI status (out).
     status: u8,
+    /// Out, unused here.
     masked_status: u8,
+    /// Out, unused here.
     msg_status: u8,
+    /// How much sense data the kernel wrote (out).
     sb_len_wr: u8,
+    /// Non-zero when the host adapter failed the command (out).
     host_status: u16,
+    /// Out, unused here.
     driver_status: u16,
+    /// Out, unused here.
     resid: libc::c_int,
+    /// Out, unused here.
     duration: u32,
+    /// Out, unused here.
     info: u32,
 }
 
@@ -56,6 +81,7 @@ fn ata_smart(dev: &File, feature: u8, data: Option<&mut [u8; 512]>) -> Option<[u
         0x20
     };
     cdb[4] = feature;
+    // Every SMART command carries 0x4F and 0xC2 in LBA mid and LBA high.
     cdb[6] = if has_data { 1 } else { 0 };
     cdb[10] = 0x4F;
     cdb[12] = 0xC2;
@@ -98,6 +124,8 @@ fn ata_smart(dev: &File, feature: u8, data: Option<&mut [u8; 512]>) -> Option<[u
     Some(sense)
 }
 
+/// The raw value of SMART attribute `id`. The table holds 30 entries of 12 bytes from offset 2,
+/// with the raw value little-endian in bytes 5..11.
 fn attr_raw(data: &[u8; 512], id: u8) -> Option<i64> {
     (0..30)
         .map(|i| &data[2 + i * 12..2 + i * 12 + 12])
@@ -120,7 +148,8 @@ pub fn read_device(path: &Path) -> Option<Smart> {
     let mut data = [0u8; 512];
     ata_smart(&dev, SMART_READ_DATA, Some(&mut data))?;
     let sense = ata_smart(&dev, SMART_RETURN_STATUS, None);
-    // The ATA return descriptor (type 0x09) in descriptor-format sense: LBA mid at +9, LBA high at +11.
+    // The ATA return descriptor (type 0x09) in descriptor-format sense: LBA mid at +9, LBA high at
+    // +11. A disk past its failure threshold answers 0xF4 and 0x2C there instead of 0x4F and 0xC2.
     let healthy = match sense {
         Some(s) if s[0] & 0x7f == 0x72 && s[8] == 0x09 => !(s[17] == 0xF4 && s[19] == 0x2C),
         _ => true,

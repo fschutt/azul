@@ -1,19 +1,21 @@
-//! The durable log ring (REVIEW-INIT-2026-10.md I6, "The logs as soon as possible"): the kernel's
-//! lines (`/dev/kmsg`), init's own and s3d's stdout and stderr, from the moment `/dev/kmsg` is
-//! readable, kept on disk across reboots so `azinit logship` can ship them to Turso, a crashed
-//! boot's included.
+//! The durable log ring. It holds the kernel's lines, init's own, and what s3d and logship print,
+//! from the moment `/dev/kmsg` is readable. It is kept on a data disk across reboots, so
+//! `azinit logship` can ship the logs of a boot that crashed, too.
 //!
-//! - Callers never block: [`push`] puts a record into a RAM queue (at most [`QUEUE_BYTES`]; when it
-//!   is full the oldest record goes and is counted) under a short lock and returns.
-//! - One writer thread moves the queue into segment files of NDJSON ([`Record::to_json`]), first
-//!   under `/run/azlin/log/<boot>/` (tmpfs, [`TMP_BYTES`]), and after [`attach`] under
-//!   `<data disk>/.azlin-log/<boot>/` ([`DISK_BYTES`] for every boot together), copying the tmpfs
-//!   segments there first. A segment is at most [`SEGMENT_BYTES`] and named by its first line's
-//!   number; when a ring is over its cap the oldest segment goes (lines not shipped yet are counted
-//!   as dropped). The writer syncs every 2 s and after a warning or an error. A disk that hangs
-//!   stalls only the writer; a disk that fails sends the ring back to tmpfs.
+//! - [`push`] never blocks. It puts a record into a RAM queue under a short lock and returns. When
+//!   the queue is over [`QUEUE_BYTES`], its oldest record is dropped and counted.
+//! - One writer thread moves the queue into NDJSON segment files. At first they live on tmpfs,
+//!   under `/run/azlin/log/<boot>/` (at most [`TMP_BYTES`]). After [`attach`] they live on a data
+//!   disk, under `<mount>/.azlin-log/<boot>/` (at most [`DISK_BYTES`] for all boots together), and
+//!   the tmpfs segments move there first. With neither, the writer keeps the newest lines in RAM
+//!   (at most [`RAM_BYTES`]) and writes them to the first ring that opens.
+//! - A segment is at most [`SEGMENT_BYTES`] and named after the sequence number of its first line.
+//!   When a ring is over its cap, the oldest segment is deleted. Lines in it that logship has not
+//!   shipped yet are counted as dropped.
+//! - The writer syncs every 2 s, and at once after a warning or an error. A disk that hangs stalls
+//!   only the writer. A disk that fails sends the ring back to tmpfs.
 //! - Before a data disk is unmounted, [`detach`] moves the ring off it.
-//! - Next to the segments the writer keeps `boot.json`, the boot status (`status.rs`).
+//! - Next to the segments the writer keeps `boot.json`, the boot status from `status.rs`.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -35,6 +37,9 @@ pub const DISK_BYTES: u64 = 64 << 20;
 pub const SEGMENT_BYTES: u64 = 1 << 20;
 /// A longer line is cut (and says so).
 pub const LINE_BYTES: usize = 4096;
+/// The most bytes of lines (by [`cost`]) the writer keeps in RAM while no ring directory takes
+/// them; past it the oldest go and count as lost.
+pub const RAM_BYTES: usize = QUEUE_BYTES;
 /// The status file in a boot's directory.
 pub const STATUS_FILE: &str = "boot.json";
 
@@ -43,10 +48,15 @@ pub use crate::util::logrec::{Level, Record, Source};
 /// A ring directory: `<root>/<order>-<boot>/<first seq>.ndjson` and `boot.json`. `<order>` counts
 /// the boots this root has seen, so the oldest boot sorts first whatever the clock said then.
 pub struct Store {
+    /// The ring's root, like `/run/azlin/log`. The cap counts every boot under it, and
+    /// `enforce_cap` deletes old boots there.
     root: PathBuf,
+    /// This boot's directory under `root`. New segments go here.
     dir: PathBuf,
+    /// The most bytes of segments under `root`, all boots together.
     cap: u64,
-    /// The open segment, its path and its length.
+    /// The open segment, its path and its length. None before the first append, or after the
+    /// writer closed it to move the ring; the next append opens a new one.
     segment: Option<(std::fs::File, PathBuf, u64)>,
 }
 
@@ -100,8 +110,9 @@ pub fn segments(dir: &Path) -> Vec<(u64, PathBuf, u64)> {
     out
 }
 
-/// Fails unless `p` is a directory itself (not a symlink to one): a data disk's root is s3d's, so
-/// what init writes under it is checked before each new segment.
+/// Fails unless `p` is a real directory, not a symlink to one. A data disk belongs to s3d, so init
+/// checks the ring's directories before each new segment: a symlink there could point init's
+/// writes at some other file.
 fn real_dir(p: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(p)?.is_dir() {
         Ok(())
@@ -114,8 +125,8 @@ fn real_dir(p: &Path) -> std::io::Result<()> {
 }
 
 impl Store {
-    /// The ring under `root` for `boot` (a directory made for it, or the one it had), at most `cap`
-    /// bytes of segments for every boot together.
+    /// Opens the ring under `root` for `boot`, reusing the boot's directory if it has one. `cap`
+    /// limits the segments of all boots under `root` together.
     pub fn open(root: &Path, boot: &str, cap: u64) -> std::io::Result<Store> {
         std::fs::create_dir_all(root)?;
         real_dir(root)?;
@@ -164,8 +175,8 @@ impl Store {
         Ok(())
     }
 
-    /// Appends `recs`; returns how many lines the cap pushed out before logship shipped them
-    /// (`shipped`: the last line of this boot logship has; `None`: nothing yet).
+    /// Appends `recs` and returns how many lines the cap pushed out before logship shipped them.
+    /// `shipped` is the last line of this boot that logship has, None if nothing yet.
     pub fn append(&mut self, recs: &[Record], shipped: Option<u64>) -> std::io::Result<u64> {
         let mut buf = String::new();
         for r in recs {
@@ -221,7 +232,8 @@ impl Store {
                 continue;
             }
             if *dir == self.dir {
-                // this boot's lines first..next-1; the ones after `shipped` were never shipped
+                // This segment holds lines first..next-1 of this boot. Those after `shipped`
+                // were never shipped, so they count as lost.
                 if let Some(next) = all.get(k + 1).filter(|n| n.0 == *dir).map(|n| n.1) {
                     let last = next.saturating_sub(1);
                     let done = shipped.unwrap_or(0).max(first.saturating_sub(1));
@@ -235,7 +247,7 @@ impl Store {
         }
         for dir in left_empty {
             if segments(&dir).is_empty() {
-                // its boot.json goes with it; one that cannot go keeps a few bytes
+                // The boot.json goes with the directory. If that fails, only a few bytes stay.
                 let _ = std::fs::remove_dir_all(&dir);
             }
         }
@@ -275,8 +287,8 @@ impl Store {
     }
 }
 
-/// Reports the `panic-<run>.txt` a panicking run of init left in any boot's directory under `root`
-/// (`panic.rs`) as a warning, and marks each one reported.
+/// Logs a warning for each `panic-<run>.txt` that a panicking run of init left under `root` (see
+/// `panic.rs`), and renames the file to `.reported` so it is reported only once.
 pub fn report_panics(root: &Path) {
     for dir in boot_dirs(root) {
         let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -340,11 +352,16 @@ pub fn read_dir_records(dir: &Path) -> Vec<Record> {
 
 // ---- the queue and the writer ---------------------------------------------------------------------
 
+/// The RAM queue between [`push`] and the writer thread.
 struct Queue {
+    /// Records waiting for the writer, oldest first.
     recs: VecDeque<Record>,
+    /// The [`cost`] of `recs` together. `push` keeps it under [`QUEUE_BYTES`].
     bytes: usize,
+    /// The last sequence number given out. They start at 1 and are unique per boot key (each run
+    /// of init has its own key). logship and the segment names rely on that.
     next_seq: u64,
-    lines: u64,
+    /// Records the full queue dropped, for `boot.json`.
     dropped: u64,
 }
 
@@ -352,9 +369,9 @@ static QUEUE: Mutex<Queue> = Mutex::new(Queue {
     recs: VecDeque::new(),
     bytes: 0,
     next_seq: 0,
-    lines: 0,
     dropped: 0,
 });
+/// Wakes the writer when `push` added a record.
 static WAKE: Condvar = Condvar::new();
 
 fn queue() -> std::sync::MutexGuard<'static, Queue> {
@@ -366,7 +383,8 @@ fn cost(r: &Record) -> usize {
     r.message.len() + 64
 }
 
-/// Puts a line into the ring; never blocks on I/O. `message` is scrubbed already (`log.rs`).
+/// Puts a line into the ring. Never blocks on I/O. `message` must be scrubbed already (`log.rs`
+/// does that).
 pub fn push(source: Source, level: Level, message: String, boot_us: Option<u64>) {
     let at_ms = wall_ms();
     let boot_us = boot_us.unwrap_or_else(super::sys::boottime_us);
@@ -381,7 +399,6 @@ pub fn push(source: Source, level: Level, message: String, boot_us: Option<u64>)
     }
     let mut q = queue();
     q.next_seq += 1;
-    q.lines += 1;
     let rec = Record {
         seq: q.next_seq,
         at_ms,
@@ -414,10 +431,11 @@ pub fn queued() -> Vec<(Source, Level, String)> {
         .collect()
 }
 
-/// The last line number given out, the lines so far and the ones the queue dropped.
-pub fn counters() -> (u64, u64, u64) {
+/// The last line number given out, which is also how many lines were pushed (the numbers start at
+/// 1 and have no gaps), and how many lines the full queue dropped.
+pub fn counters() -> (u64, u64) {
     let q = queue();
-    (q.next_seq, q.lines, q.dropped)
+    (q.next_seq, q.dropped)
 }
 
 fn wall_ms() -> i64 {
@@ -427,12 +445,17 @@ fn wall_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// What the writer thread is asked to do besides writing.
 enum Cmd {
+    /// Move the ring onto the data disk mounted here.
     Attach(PathBuf),
+    /// Move the ring off this mount point, then reply.
     Detach(PathBuf, mpsc::Sender<()>),
+    /// Write and sync everything queued, then reply.
     Sync(mpsc::Sender<()>),
 }
 
+/// The writer's command channel, set once by [`start`].
 static CMDS: OnceLock<mpsc::Sender<Cmd>> = OnceLock::new();
 /// This boot's key, once [`start`] ran.
 static BOOT: OnceLock<String> = OnceLock::new();
@@ -454,7 +477,7 @@ pub fn wait_shipped(upto: u64, limit: Duration) -> bool {
         std::thread::sleep(Duration::from_secs(2));
     }
 }
-/// The directory the writer writes to now (the panic hook writes there, `mod.rs`).
+/// The directory the writer writes to now. The panic hook (`panic.rs`) puts its file there.
 static CURRENT_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// The directory of this boot's ring right now, if the lock is free (the panic hook must not wait).
@@ -466,14 +489,14 @@ fn send(cmd: Cmd) -> bool {
     CMDS.get().is_some_and(|tx| tx.send(cmd).is_ok())
 }
 
-/// The ring moves onto the data disk mounted at `mount_point` (tmpfs segments copied there first).
+/// Moves the ring onto the data disk mounted at `mount_point`. The tmpfs segments move there first.
 pub fn attach(mount_point: &str) {
     if !send(Cmd::Attach(PathBuf::from(mount_point))) {
         crate::initwarn!("log ring: no writer to move onto {mount_point}");
     }
 }
 
-/// Before `mount_point` is unmounted: the ring leaves it (waits at most 5 s).
+/// Moves the ring off `mount_point` before it is unmounted, back to tmpfs. Waits at most 5 s.
 pub fn detach(mount_point: &str) {
     let (tx, rx) = mpsc::channel();
     if send(Cmd::Detach(PathBuf::from(mount_point), tx))
@@ -483,7 +506,7 @@ pub fn detach(mount_point: &str) {
     }
 }
 
-/// Everything pushed so far on disk and synced (waits at most 2 s).
+/// Writes and syncs everything pushed so far. Waits at most 2 s.
 pub fn sync() {
     let (tx, rx) = mpsc::channel();
     if send(Cmd::Sync(tx)) {
@@ -506,7 +529,10 @@ pub fn start(boot: String) {
         .name("log-ring".into())
         .spawn(move || Writer::new(boot).run(rx));
     if let Err(e) = spawned {
-        crate::initwarn!("log ring: no writer thread ({e}): lines stay in RAM only");
+        crate::initwarn!(
+            "log ring: no writer thread ({e}): the newest lines stay in the RAM queue only \
+             ({QUEUE_BYTES} bytes at most), no ring and no logship gets them"
+        );
     }
 }
 
@@ -517,17 +543,31 @@ fn shipped_of(boot: &str) -> Option<u64> {
     (b == boot).then(|| seq.parse().ok()).flatten()
 }
 
+/// The writer thread's state.
 struct Writer {
+    /// This boot's key. It names the ring directories and is matched against logship's
+    /// [`SHIPPED_FILE`].
     boot: String,
+    /// The tmpfs ring. None if `/run/azlin/log` could not be opened.
     tmp: Option<Store>,
-    /// The data disk's mount point and its ring.
+    /// The data disk's mount point and its ring, set by [`attach`]. While set, it is the ring that
+    /// is written.
     disk: Option<(PathBuf, Store)>,
+    /// When the written ring was synced last. It is synced at least every 2 s.
     last_sync: Instant,
+    /// Lines were written since the last sync.
     unsynced: bool,
+    /// When `boot.json` was written last. It is rewritten at least every 10 s for the counters.
     last_status: Instant,
     /// Lines lost after the queue: pushed out unshipped, or not writable anywhere.
     lost: u64,
+    /// The "lines are lost" warning was given. It is given once until a write works again.
     warned: bool,
+    /// Lines no ring directory took (no tmpfs ring and no disk, or both failing), oldest first.
+    /// The next ring that takes a write gets them first. At most [`RAM_BYTES`].
+    ram: VecDeque<Record>,
+    /// The [`cost`] of `ram` together.
+    ram_bytes: usize,
 }
 
 impl Writer {
@@ -535,7 +575,10 @@ impl Writer {
         let tmp = match Store::open(Path::new(TMP_ROOT), &boot, TMP_BYTES) {
             Ok(s) => Some(s),
             Err(e) => {
-                crate::initwarn!("log ring: {TMP_ROOT}: {e}: lines stay in RAM only");
+                crate::initwarn!(
+                    "log ring: {TMP_ROOT}: {e}: the newest lines stay in RAM ({RAM_BYTES} bytes \
+                     at most) until a data disk's ring takes them"
+                );
                 None
             }
         };
@@ -549,6 +592,8 @@ impl Writer {
             last_status: Instant::now(),
             lost: 0,
             warned: false,
+            ram: VecDeque::new(),
+            ram_bytes: 0,
         }
     }
 
@@ -571,17 +616,22 @@ impl Writer {
     }
 
     fn write(&mut self, batch: &[Record]) {
-        if batch.is_empty() {
+        if batch.is_empty() && self.ram.is_empty() {
             if self.unsynced && self.last_sync.elapsed() >= Duration::from_secs(2) {
                 self.sync();
             }
             return;
         }
+        // what no ring took before goes first, so the lines stay in order
+        let mut pending: Vec<Record> = self.ram.drain(..).collect();
+        self.ram_bytes = 0;
+        pending.extend_from_slice(batch);
         let shipped = shipped_of(&self.boot);
         let result = match self.active() {
-            Some(s) => s.append(batch, shipped),
+            Some(s) => s.append(&pending, shipped),
             None => Err(std::io::Error::other("no ring directory")),
         };
+        let urgent = pending.iter().any(|r| r.level <= Level::Warn);
         match result {
             Ok(lost) => {
                 self.lost += lost;
@@ -589,28 +639,53 @@ impl Writer {
                 self.warned = false;
             }
             Err(e) => {
-                if let Some((mount, _)) = self.disk.take() {
-                    crate::initwarn!("log ring: {}: {e}; back to {TMP_ROOT}", mount.display());
-                    set_current(self.tmp.as_ref().map(|s| s.dir().to_path_buf()));
-                    let again = match self.tmp.as_mut() {
-                        Some(t) => t.append(batch, shipped),
-                        None => Err(e),
-                    };
-                    if again.is_err() {
-                        self.lost += batch.len() as u64;
+                let again = match self.disk.take() {
+                    Some((mount, _)) => {
+                        crate::initwarn!("log ring: {}: {e}; back to {TMP_ROOT}", mount.display());
+                        set_current(self.tmp.as_ref().map(|s| s.dir().to_path_buf()));
+                        match self.tmp.as_mut() {
+                            Some(t) => t.append(&pending, shipped),
+                            None => Err(e),
+                        }
                     }
-                } else {
-                    self.lost += batch.len() as u64;
-                    if !self.warned {
-                        crate::initwarn!("log ring: {e}: lines are lost");
-                        self.warned = true;
+                    None => Err(e),
+                };
+                match again {
+                    Ok(lost) => {
+                        self.lost += lost;
+                        self.unsynced = true;
+                    }
+                    Err(e) => {
+                        if !self.warned {
+                            crate::initwarn!(
+                                "log ring: {e}: the newest lines stay in RAM ({RAM_BYTES} bytes at \
+                                 most) until a ring directory takes them"
+                            );
+                            self.warned = true;
+                        }
+                        self.keep(pending);
                     }
                 }
             }
         }
-        let urgent = batch.iter().any(|r| r.level <= Level::Warn);
         if urgent || self.last_sync.elapsed() >= Duration::from_secs(2) {
             self.sync();
+        }
+    }
+
+    /// Keeps `recs` in the RAM ring after what it holds. Past [`RAM_BYTES`] the oldest go and
+    /// count as lost.
+    fn keep(&mut self, recs: Vec<Record>) {
+        for r in recs {
+            self.ram_bytes += cost(&r);
+            self.ram.push_back(r);
+        }
+        while self.ram_bytes > RAM_BYTES {
+            let Some(old) = self.ram.pop_front() else {
+                break;
+            };
+            self.ram_bytes = self.ram_bytes.saturating_sub(cost(&old));
+            self.lost += 1;
         }
     }
 
@@ -630,7 +705,7 @@ impl Writer {
             return;
         }
         self.last_status = Instant::now();
-        let (_, lines, dropped) = counters();
+        let (lines, dropped) = counters();
         let lost = self.lost;
         let Some(json) = crate::init::status::json(lines, dropped + lost) else {
             return;
@@ -658,7 +733,8 @@ impl Writer {
                 match Store::open(&mount.join(DISK_DIR), &self.boot, DISK_BYTES) {
                     Ok(mut disk) => {
                         if let Some(t) = self.tmp.as_mut() {
-                            // the tmpfs segment is complete on its own: what is left moves now
+                            // Close the tmpfs segment. It is complete on its own, and everything
+                            // on tmpfs moves to the disk now.
                             let _ = t.sync(); // tmpfs: nothing to wait for
                             t.segment = None;
                             match disk.import(&t.dir) {
@@ -730,6 +806,54 @@ mod tests {
             level,
             message: msg.to_string(),
         }
+    }
+
+    /// A writer without a ring directory, as when `/run/azlin/log` could not be opened.
+    fn homeless() -> Writer {
+        Writer {
+            boot: "b-test".into(),
+            tmp: None,
+            disk: None,
+            last_sync: Instant::now(),
+            unsynced: false,
+            last_status: Instant::now(),
+            lost: 0,
+            warned: false,
+            ram: VecDeque::new(),
+            ram_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn without_a_ring_the_newest_lines_stay_in_ram_and_go_to_the_first_ring_that_opens() {
+        let mut w = homeless();
+        w.write(&[rec(1, Level::Info, "one"), rec(2, Level::Info, "two")]);
+        w.write(&[rec(3, Level::Warn, "three")]);
+        assert_eq!(w.lost, 0, "nothing is lost yet");
+        assert_eq!(w.ram.len(), 3, "kept in RAM");
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path(), "b-test", TMP_BYTES).unwrap();
+        let dir = store.dir().to_path_buf();
+        w.tmp = Some(store);
+        w.write(&[rec(4, Level::Info, "four")]);
+        assert!(w.ram.is_empty(), "the ring took them");
+        let seqs: Vec<u64> = read_dir_records(&dir).iter().map(|r| r.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4], "in order, the RAM lines first");
+    }
+
+    #[test]
+    fn the_lines_kept_in_ram_are_bounded_and_the_oldest_count_as_lost() {
+        let mut w = homeless();
+        let line = "x".repeat(1000);
+        let each = cost(&rec(1, Level::Info, &line));
+        let n = (RAM_BYTES / each) as u64 + 10;
+        for seq in 1..=n {
+            w.write(&[rec(seq, Level::Info, &line)]);
+        }
+        assert!(w.ram_bytes <= RAM_BYTES, "{} bytes", w.ram_bytes);
+        assert_eq!(w.lost + w.ram.len() as u64, n, "every line kept or counted");
+        assert!(w.lost >= 10, "{} lost", w.lost);
+        assert_eq!(w.ram.back().map(|r| r.seq), Some(n), "the newest stays");
     }
 
     #[test]
@@ -844,12 +968,12 @@ mod tests {
 
     #[test]
     fn a_full_queue_drops_its_oldest_lines_and_counts_them_and_push_never_waits() {
-        let (_, lines_before, dropped_before) = counters();
+        let (lines_before, dropped_before) = counters();
         let line = "q".repeat(LINE_BYTES * 2);
         for _ in 0..(QUEUE_BYTES / LINE_BYTES + 50) {
             push(Source::Init, Level::Info, line.clone(), Some(1));
         }
-        let (_, lines, dropped) = counters();
+        let (lines, dropped) = counters();
         assert!(lines - lines_before >= (QUEUE_BYTES / LINE_BYTES + 50) as u64);
         assert!(
             dropped > dropped_before,

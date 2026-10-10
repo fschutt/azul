@@ -261,6 +261,73 @@ pub fn vswitch_request(forms: &Forms, off: bool) -> Result<ActionRequest, String
     })
 }
 
+/// The slot that keeps the last `firewall set` run's document: the Firewalls card shows its
+/// result until the next one.
+pub const FIREWALL_SET_KEY: &str = "firewall-set";
+
+/// What the row's button sets: `false` (Disable) for a node whose firewall is on or failed to
+/// apply, `true` (Enable) for one whose firewall is off; without the node's answer, the opposite
+/// of azctl's copy of its node.toml.
+#[must_use]
+pub fn firewall_toggle(n: &NodeFirewall) -> bool {
+    match n.node_state.as_deref() {
+        Some("on" | "failed") => false,
+        Some(_) => true,
+        None => n.node_configured != Some(true),
+    }
+}
+
+/// Enable or Disable on a node's row: `firewall set --node <node> --enabled <true|false>`,
+/// planned (the confirm shows the plan: what opens, to whom, and what goes away).
+pub fn firewall_set_request(node: &str, enabled: bool) -> Result<ActionRequest, String> {
+    let node = node.trim();
+    if node.is_empty() {
+        return Err("which node".into());
+    }
+    Ok(ActionRequest {
+        kind: ActionKind::FirewallSet,
+        args: vec![
+            "firewall".into(),
+            "set".into(),
+            "--node".into(),
+            node.to_string(),
+            "--enabled".into(),
+            enabled.to_string(),
+        ],
+    })
+}
+
+/// The last `firewall set` run in lines, one per node it reached: its state, where the admin
+/// port answers from, or why the firewall is not on.
+#[must_use]
+pub fn change_lines(a: &crate::model::ActionDoc) -> Vec<String> {
+    let nodes = a.result["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    nodes
+        .iter()
+        .map(|n| {
+            let node = n["node"].as_str().unwrap_or("?");
+            let state = n["state"].as_str().unwrap_or("unknown");
+            if let Some(e) = n["error"].as_str() {
+                return format!("{node}: {state}: {e}");
+            }
+            if state != "on" {
+                return format!("{node}: {state}");
+            }
+            let from: Vec<&str> = n["admin_from"]
+                .as_array()
+                .map(|l| l.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let from = if from.is_empty() {
+                "anyone (the token guards it)".to_string()
+            } else {
+                from.join(", ")
+            };
+            let peers = n["peers"].as_u64().unwrap_or(0);
+            format!("{node}: on, the admin port from {from}, the cluster port from {peers} peer(s)")
+        })
+        .collect()
+}
+
 /// "Forget" on a stale name: `dns forget <name> --node <node>`, planned (the plan's question is
 /// the operator's: this name really does not exist any more - forget it).
 pub fn forget_request(name: &str, node: &str) -> Result<ActionRequest, String> {
@@ -299,6 +366,8 @@ pub mod id {
     pub const DNS_CHECK_RUN: &str = "dns-check-run";
     pub const FIREWALL: &str = "firewall";
     pub const FIREWALL_RUN: &str = "firewall-run";
+    /// A row's Enable / Disable: `firewall-set-<node>-on` or `-off`.
+    pub const FIREWALL_SET: &str = "firewall-set";
     pub const VSWITCH: &str = "vswitch";
     pub const VSWITCH_VLAN: &str = "vswitch-vlan";
     pub const VSWITCH_SUBNET: &str = "vswitch-subnet";
@@ -406,23 +475,36 @@ fn firewall_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         let rows = d
             .nodes
             .iter()
-            .map(|n| Row {
-                label: format!("{} {}", n.node, n.protection),
-                cells: vec![
-                    text(n.node.clone()),
-                    text(n.block.clone()),
-                    text(format!("{} {}", n.hetzner_kind, n.hetzner_state)),
-                    text(match (&n.node_state, n.node_configured) {
-                        (Some(st), Some(true)) => format!("{st} (configured on)"),
-                        (Some(st), _) => st.clone(),
-                        (None, Some(true)) => "configured on, no answer".to_string(),
-                        (None, _) => "no answer".to_string(),
-                    }),
-                    protection_badge(&n.protection),
-                    text(n.node_error.clone().unwrap_or_default()),
-                ],
-                pick: None,
-                picked: false,
+            .map(|n| {
+                let enable = firewall_toggle(n);
+                let (label, stem) = if enable {
+                    ("Enable", format!("{}-{}-on", id::FIREWALL_SET, n.node))
+                } else {
+                    ("Disable", format!("{}-{}-off", id::FIREWALL_SET, n.node))
+                };
+                let act = Act::PlanNodeFirewall {
+                    node: n.node.clone(),
+                    enabled: enable,
+                };
+                Row {
+                    label: format!("{} {}", n.node, n.protection),
+                    cells: vec![
+                        text(n.node.clone()),
+                        text(n.block.clone()),
+                        text(format!("{} {}", n.hetzner_kind, n.hetzner_state)),
+                        text(match (&n.node_state, n.node_configured) {
+                            (Some(st), Some(true)) => format!("{st} (configured on)"),
+                            (Some(st), _) => st.clone(),
+                            (None, Some(true)) => "configured on, no answer".to_string(),
+                            (None, _) => "no answer".to_string(),
+                        }),
+                        protection_badge(&n.protection),
+                        button(label, &stem, app, act),
+                        text(n.node_error.clone().unwrap_or_default()),
+                    ],
+                    pick: None,
+                    picked: false,
+                }
             })
             .collect();
         body.add_child(table(
@@ -430,13 +512,18 @@ fn firewall_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             &[
                 ("Node", 8.0),
                 ("Block", 7.0),
-                ("Hetzner", 30.0),
-                ("Node firewall", 20.0),
-                ("In front", 12.0),
-                ("", 23.0),
+                ("Hetzner", 26.0),
+                ("Node firewall", 18.0),
+                ("In front", 11.0),
+                ("", 10.0),
+                ("", 20.0),
             ],
             rows,
             app,
+        ));
+        body.add_child(quiet(
+            "Enable or Disable changes the node's own firewall (node.toml [firewall]) while it \
+             runs. The plan asks first and says what opens, to whom, and what goes away.",
         ));
         for b in &d.blocks {
             if let Some(w) = &b.warning {
@@ -448,6 +535,18 @@ fn firewall_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         } else {
             badge("a node has none", Tone::Bad)
         });
+    }
+    // the last Enable / Disable: its result per node, until the next one
+    if let Some(Body::Action(a)) = s.doc(FIREWALL_SET_KEY).map(|d| &d.body) {
+        let title = if a.done {
+            format!("Last change: {}", a.summary)
+        } else {
+            format!("Last change, not done: {}", a.summary)
+        };
+        body.add_child(text(title));
+        for line in change_lines(a) {
+            body.add_child(quiet(line));
+        }
     }
     col.add_child(card_with("Firewalls", head, body).with_id(ids::id(id::FIREWALL)));
 }

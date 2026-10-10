@@ -1,4 +1,5 @@
-//! Small shared helpers: time, logging, the HTTP transport for Hrana, hashing.
+//! Small helpers shared by init, s3d and azctl: the clock, logging, DNS, the HTTP transport for
+//! Turso's Hrana API, safe file access in directories another user owns, and hashing.
 
 pub mod dns;
 pub mod http;
@@ -8,7 +9,8 @@ pub mod safe_fs;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
-/// Seconds added to the wall clock (chaos: clock skew), set once at startup from `node.toml`.
+/// Seconds added to the wall clock, so chaos tests can skew a node's clock. Set at startup from
+/// node.toml's dev settings, and changed at runtime by the `/admin/fault` test hook.
 static CLOCK_OFFSET: AtomicI64 = AtomicI64::new(0);
 
 pub fn set_clock_offset(secs: i64) {
@@ -20,6 +22,7 @@ pub fn now() -> i64 {
     azlin_proto::time::unix_now() + CLOCK_OFFSET.load(Ordering::Relaxed)
 }
 
+/// Makes aws-lc-rs the process-wide crypto provider for rustls. Called first thing in `main`.
 pub fn install_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
@@ -28,7 +31,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     azlin_proto::hex(&azlin_proto::sha256(data))
 }
 
-/// MD5 hex and the streaming hasher: azlin-proto's, the one MD5 (REVIEW-AZCTL-2026-10 D21).
+/// MD5 hex and the streaming hasher, from azlin-proto, so the workspace has a single MD5.
 #[cfg(feature = "host")]
 pub use azlin_proto::s3req::md5_hex;
 pub use azlin_proto::s3req::Md5;

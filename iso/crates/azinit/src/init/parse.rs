@@ -1,9 +1,9 @@
 //! What init reads from the network, the kernel and the disks, parsed without I/O: DHCP replies,
 //! SNTP answers, `/dev/kmsg` records, the XFS and FAT labels of a superblock, `/proc/self/mounts`,
 //! the first line of an HTTP answer and s3d's log lines. Every function takes bytes or text and
-//! returns a value or `None`; none of them can panic on any input (the property tests below, and
-//! the fuzz target `iso/fuzz/fuzz_targets/init_parse.rs`, which includes this file as it is: std
-//! only, no `crate::` paths).
+//! returns a value or `None`, and none of them can panic on any input. The property tests below
+//! check that, and so does the fuzz target `iso/fuzz/fuzz_targets/init_parse.rs`, which includes
+//! this file as it is. That is why it uses only std and no `crate::` paths.
 
 use std::net::Ipv4Addr;
 
@@ -13,11 +13,19 @@ pub const DHCP_MAGIC: [u8; 4] = [99, 130, 83, 99];
 /// A DHCP lease as init applies it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lease {
+    /// The address leased to the node (`yiaddr`). In an offer or an ack it is a unicast address.
     pub addr: Ipv4Addr,
+    /// The subnet mask (option 1). /24 when the server sends none, or one that is not contiguous.
     pub mask: Ipv4Addr,
+    /// The default gateway (option 3), if it is a unicast address. `apply_lease` routes via it.
     pub router: Option<Ipv4Addr>,
+    /// The DNS resolvers (option 6), unicast ones only. Used when node.toml names none.
     pub dns: Vec<Ipv4Addr>,
+    /// The DHCP server (option 54). A renewal asks it directly; without it the node rebinds by
+    /// broadcast.
     pub server: Option<Ipv4Addr>,
+    /// The lease time (option 51); 3600 s when the server sends none. The renewal thread times T1
+    /// and T2 from it.
     pub lease_secs: u32,
 }
 
@@ -232,11 +240,22 @@ pub fn sntp_reply(buf: &[u8], sent: u64, local: i64) -> Result<i64, &'static str
 pub struct KmsgRecord<'a> {
     /// The syslog level, 0 (emerg) .. 7 (debug).
     pub level: u8,
+    /// The syslog facility: 0 for the kernel, at least 1 for lines written from userspace
+    /// ([`KmsgRecord::from_kernel`]).
     pub facility: u32,
-    pub seq: u64,
     /// Microseconds since boot.
     pub usec: u64,
+    /// The text, without the continuation lines.
     pub message: &'a str,
+}
+
+impl KmsgRecord<'_> {
+    /// Whether the kernel wrote the line. The kernel gives every line written from userspace
+    /// (init's own among them) a facility of at least 1, so the facility tells them apart
+    /// whatever the text says.
+    pub fn from_kernel(&self) -> bool {
+        self.facility == 0
+    }
 }
 
 pub fn kmsg_record(record: &str) -> Option<KmsgRecord<'_>> {
@@ -245,12 +264,12 @@ pub fn kmsg_record(record: &str) -> Option<KmsgRecord<'_>> {
     let (head, message) = first.split_once(';')?;
     let mut f = head.split(',');
     let prio: u32 = f.next()?.parse().ok()?;
-    let seq: u64 = f.next()?.parse().ok()?;
+    // the sequence number: nothing needs it, but a record without one is no record
+    f.next()?.parse::<u64>().ok()?;
     let usec: u64 = f.next()?.parse().ok()?;
     Some(KmsgRecord {
         level: (prio & 7) as u8,
         facility: prio >> 3,
-        seq,
         usec,
         message,
     })
@@ -315,7 +334,7 @@ pub fn mount_source<'a>(mounts: &'a str, target: &str) -> Option<&'a str> {
 }
 
 /// The data disks mounted already (`/proc/self/mounts`): `/data/<label>` with a data label, in
-/// label order. After init re-executed itself (I1) these are the disks s3d keeps.
+/// label order. After init re-executed itself, these are the disks s3d keeps.
 pub fn data_mounts(mounts: &str) -> Vec<String> {
     let mut out: Vec<String> = mounts
         .lines()
@@ -627,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kmsg_record_gives_its_level_sequence_time_and_message() {
+    fn a_kmsg_record_gives_its_level_facility_time_and_message() {
         let r = kmsg_record("6,339,5140900,-;NET: Registered PF_PACKET protocol family\n")
             .expect("a record");
         assert_eq!(
@@ -635,20 +654,31 @@ mod tests {
             KmsgRecord {
                 level: 6,
                 facility: 0,
-                seq: 339,
                 usec: 5_140_900,
                 message: "NET: Registered PF_PACKET protocol family",
             }
         );
         // a userspace line (facility 1), continuation lines dropped, a missing flags field
         let r = kmsg_record("12,7,99;azlin-init: x\n SUBSYSTEM=net\n DEVICE=n2\n").expect("rec");
-        assert_eq!((r.level, r.facility, r.seq, r.usec), (4, 1, 7, 99));
+        assert_eq!((r.level, r.facility, r.usec), (4, 1, 99));
         assert_eq!(r.message, "azlin-init: x");
         // a message may hold semicolons and commas
         let r = kmsg_record("3,1,2,-,caller=T1;a;b,c").expect("rec");
         assert_eq!(r.message, "a;b,c");
         assert_eq!(kmsg_record("garbage"), None);
         assert_eq!(kmsg_record("x,1,2;m"), None);
+    }
+
+    #[test]
+    fn a_kmsg_line_is_the_kernel_s_by_its_facility_not_by_its_text() {
+        let kernel = kmsg_record("6,339,5140900,-;NET: Registered PF_PACKET protocol family");
+        assert!(kernel.expect("a record").from_kernel());
+        let init = kmsg_record("12,7,99;azlin-init: x").expect("init's");
+        assert!(!init.from_kernel(), "init's own line, in the ring already");
+        let other = kmsg_record("14,8,100;a line another program wrote").expect("other");
+        assert!(!other.from_kernel(), "userspace, whatever it says");
+        let posing = kmsg_record("4,9,101;azlin-init: a driver line that starts so").expect("k");
+        assert!(posing.from_kernel(), "the kernel's, whatever it says");
     }
 
     #[test]
