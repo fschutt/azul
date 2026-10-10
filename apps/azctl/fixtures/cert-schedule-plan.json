@@ -1,0 +1,5 @@
+{"contract":1,"command":"cert schedule","env":"dev","at":1759900000,"action":"cert schedule","dry_run":true,
+ "summary":"Renew the dev certificates every day (cert renew, cert renew --failover)",
+ "steps":["write /Users/op/Library/LaunchAgents/io.azlin.cert-renew.dev.plist","load it: launchctl bootstrap gui/$(id -u) /Users/op/Library/LaunchAgents/io.azlin.cert-renew.dev.plist"],
+ "warnings":[],"costs_money":false,"destructive":false,"done":false,
+ "details":{"dir":"/Users/op/Library/LaunchAgents","log_dir":"/Users/op/Library/Logs"},"result":null}

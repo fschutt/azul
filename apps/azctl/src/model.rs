@@ -1627,3 +1627,7 @@ pub fn hint(kind: &str) -> &'static str {
 #[cfg(test)]
 #[path = "tests/model_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/coverage_tests.rs"]
+mod coverage_tests;

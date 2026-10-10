@@ -1,10 +1,1 @@
-{"contract":1,"command":"connections","env":"dev","at":1759900000,
- "control_url":"libsql://127.0.0.1:8080?tls=0",
- "drives":{"total":2,"active":2,"read_only":0,"cancelled":0,"locked_down":0,"signups_24h":2,"cancellations_24h":0},
- "members":{"total":3},
- "devices":{"total":4,"active_1h":1,"active_24h":3,"active_30d":4,"revoked":0},
- "nodes":[{"name":"n1","block":"b1","reachable":true,"s3_connections":2,"requests":120,"errors":0,"error":null},
-          {"name":"n2","block":"b1","reachable":true,"s3_connections":3,"requests":98,"errors":1,"error":null},
-          {"name":"n3","block":"b1","reachable":false,"s3_connections":null,"requests":0,"errors":0,"error":"connection refused"}],
- "lb":{"source":"dev-lb","connections":3,"backends":3,"healthy":2,"note":null},
- "s3_connections":5}
+{"contract":1,"command":"connections","env":"dev","at":1759900000,"control_url":"libsql://127.0.0.1:8080?tls=0","drives":{"total":2,"active":2,"read_only":0,"cancelled":0,"locked_down":0,"signups_24h":2,"cancellations_24h":0},"members":{"total":3},"devices":{"total":4,"active_1h":1,"active_24h":3,"active_30d":4,"revoked":0},"nodes":[{"name":"n1","block":"b1","reachable":true,"s3_connections":2,"requests":120,"errors":0,"error":null},{"name":"n2","block":"b1","reachable":true,"s3_connections":3,"requests":98,"errors":1,"error":null},{"name":"n3","block":"b1","reachable":false,"s3_connections":null,"requests":0,"errors":0,"error":"connection refused"}],"lb":{"source":"dev-lb","connections":3,"backends":3,"healthy":2,"note":null},"s3_connections":5,"pool":[{"tier":"100GB","slots":12,"oldest_at":1759708800},{"tier":"1TB","slots":0,"oldest_at":null}]}
