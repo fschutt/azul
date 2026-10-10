@@ -279,6 +279,10 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 Err(e) => admin_error(&e),
             }
         }
+        ("POST", "/admin/vswitch") => match super::netops::set_vswitch(&node, &body).await {
+            Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
+            Err(e) => admin_error(&e),
+        },
         ("POST", "/admin/master-keys") => match master_keys(&node, &body).await {
             Ok(gens) => {
                 let body = json!({ "anchored": gens }).to_string();

@@ -66,7 +66,16 @@ impl ConfigRequest {
         if let Some(t) = &self.control_token {
             out = set_key(&out, "control_token", toml::Value::String(t.clone()))?;
         }
-        let _ = &self.vswitch;
+        match &self.vswitch {
+            Some(VswitchChange::Set(v)) => {
+                let value = toml::Value::try_from(v).map_err(|e| e.to_string())?;
+                out = set_key(&out, "vswitch", value)?;
+            }
+            Some(VswitchChange::Remove) => {
+                out = azlin_proto::node_toml::remove_key(&out, "vswitch")?;
+            }
+            None => {}
+        }
         Ok(out)
     }
 }

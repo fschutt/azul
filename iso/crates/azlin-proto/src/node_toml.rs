@@ -307,8 +307,11 @@ pub fn set_key(text: &str, key: &str, value: toml::Value) -> Result<String, Stri
 /// `text` (a node.toml) without its top-level `key`; every other key kept, and the result must
 /// still parse as a [`NodeToml`] (`[vswitch]` removed at runtime).
 pub fn remove_key(text: &str, key: &str) -> Result<String, String> {
-    let _ = key;
-    Ok(text.to_string())
+    let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    table.remove(key);
+    let out = toml::to_string_pretty(&table).map_err(|e| e.to_string())?;
+    NodeToml::parse(&out).map_err(|e| format!("not a node.toml any more: {e}"))?;
+    Ok(out)
 }
 
 #[cfg(test)]

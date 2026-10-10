@@ -29,6 +29,22 @@ pub struct NetExtras {
     peers_error: Option<String>,
     /// Why the status file was last not written (said once).
     status_error: Option<String>,
+    /// node.toml's (length, modified) when last read: a change of `[vswitch]` or `[firewall]`
+    /// at runtime (`POST /admin/vswitch`) is applied without a reboot.
+    node_seen: Option<(u64, i64)>,
+    /// node.toml's sections as last applied.
+    applied: (Option<azlin_proto::node_toml::Vswitch>, azlin_proto::node_toml::Firewall),
+}
+
+/// The largest node.toml init reads back.
+const MAX_NODE_TOML_BYTES: u64 = 1024 * 1024;
+
+/// (length, modified) of `path`.
+fn seen(path: &Path) -> Option<(u64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|m| (m.len(), m.mtime()))
 }
 
 impl NetExtras {
@@ -43,6 +59,11 @@ impl NetExtras {
             written: None,
             peers_error: None,
             status_error: None,
+            node_seen: seen(Path::new(super::NODE_TOML)),
+            applied: (
+                node.and_then(|n| n.vswitch.clone()),
+                node.map(|n| n.firewall.clone()).unwrap_or_default(),
+            ),
         };
         x.write_status();
         x
@@ -51,6 +72,7 @@ impl NetExtras {
     /// The peers s3d left (when the file changed), a retry of a failed firewall or VLAN, the
     /// status written when it changed.
     pub fn tick(&mut self) {
+        self.follow_node_toml();
         let peers = if self.firewall.enabled {
             self.read_peers()
         } else {
@@ -62,17 +84,49 @@ impl NetExtras {
         self.write_status();
     }
 
+    /// node.toml's `[vswitch]` and `[firewall]` applied again when they changed (init rewrote
+    /// the file for a request of s3d).
+    fn follow_node_toml(&mut self) {
+        let path = Path::new(super::NODE_TOML);
+        let now_seen = seen(path);
+        if now_seen.is_none() || now_seen == self.node_seen {
+            return;
+        }
+        self.node_seen = now_seen;
+        let node = match crate::util::safe_fs::read_regular_string(path, MAX_NODE_TOML_BYTES)
+            .map_err(|e| e.to_string())
+            .and_then(|t| NodeToml::parse(&t).map_err(|e| e.to_string()))
+        {
+            Ok(n) => n,
+            Err(e) => {
+                crate::initwarn!("{}: {e}; the VLAN and the firewall stay as they are", super::NODE_TOML);
+                return;
+            }
+        };
+        let now = super::liveness::mono();
+        if node.vswitch != self.applied.0 {
+            self.vlan.reconfigure(
+                node.vswitch.as_ref(),
+                Some(&node),
+                &super::net::interfaces(),
+                &mut super::vlan::Kernel,
+                now,
+            );
+        }
+        if node.firewall != self.applied.1 {
+            self.firewall = Firewall::boot(Some(&node), &mut Kernel, now);
+        }
+        self.applied = (node.vswitch.clone(), node.firewall.clone());
+    }
+
     /// [`firewall::PEERS_FILE`] when it changed since the last read and holds a valid list.
     fn read_peers(&mut self) -> Option<Vec<Ipv4Addr>> {
         let path = Path::new(firewall::PEERS_FILE);
-        let seen = std::fs::symlink_metadata(path).ok().map(|m| {
-            use std::os::unix::fs::MetadataExt;
-            (m.len(), m.mtime())
-        });
-        if seen.is_none() || seen == self.firewall.peers_seen {
+        let now_seen = seen(path);
+        if now_seen.is_none() || now_seen == self.firewall.peers_seen {
             return None;
         }
-        self.firewall.peers_seen = seen;
+        self.firewall.peers_seen = now_seen;
         let parsed = crate::util::safe_fs::read_regular(path, firewall::MAX_PEERS_BYTES)
             .map_err(|e| e.to_string())
             .and_then(|b| firewall::parse_peers(&b));

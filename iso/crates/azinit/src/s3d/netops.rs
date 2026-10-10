@@ -3,10 +3,19 @@
 //! - the zones the resolver calls the operator's own (an NXDOMAIN there keeps a stale answer,
 //!   azlin_proto::netops::own_zones);
 //! - the forget requests (`node_config` `dns_forget:<name>`, `azctl dns forget`): each applied
-//!   once, the name's stale answer dropped from the cache and dns-cache.json, a `dns_forget` event.
+//!   once, the name's stale answer dropped from the cache and dns-cache.json, a `dns_forget` event;
+//! - under init: the block's peers for the node firewall, init's status of the firewall and the
+//!   vSwitch (events, `/admin/status` `net`), and which peers answer on their vSwitch address;
+//! - `POST /admin/vswitch` ([`set_vswitch`]): node.toml's `[vswitch]` set or removed.
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::net::Ipv4Addr;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
+use azlin_proto::control::ControlSnapshot;
+
+use super::admin::{self, AdminError, ConfigRequest, VswitchChange};
 use super::Node;
 
 /// Where s3d leaves the block's peers for init's node firewall (`{"peers": [...]}`): a directory
@@ -78,7 +87,89 @@ pub fn peers_body(peers: &[String]) -> String {
 }
 
 /// init's status of the network extras as last read (`/admin/status` `net`).
-static NET_STATUS: std::sync::RwLock<Option<serde_json::Value>> = std::sync::RwLock::new(None);
+static NET_STATUS: RwLock<Option<serde_json::Value>> = RwLock::new(None);
+
+/// The peers whose vSwitch address answered the last probe ([`probe_privates`]).
+static PRIVATE_OK: RwLock<BTreeSet<i64>> = RwLock::new(BTreeSet::new());
+
+/// This node's vSwitch address, once init reports its VLAN up with the address the signed row
+/// names (none otherwise: the peers are dialed on their public addresses).
+pub fn my_private(snap: &ControlSnapshot, me: i64) -> Option<Ipv4Addr> {
+    let row = azlin_proto::netops::private_addr(&snap.node_config, me)?;
+    let st = status_json();
+    let v = &st["vswitch"];
+    let up = v["state"].as_str() == Some("up");
+    let ip = v["address"]
+        .as_str()
+        .and_then(|a| a.split('/').next())
+        .and_then(|a| a.parse::<Ipv4Addr>().ok());
+    (up && ip == Some(row)).then_some(row)
+}
+
+/// A peer's vSwitch address when its row names one and it answered the last probe: a peer whose
+/// VLAN went down is dialed on its public address again within one poll.
+pub fn peer_private(snap: &ControlSnapshot, id: i64) -> Option<Ipv4Addr> {
+    let ip = azlin_proto::netops::private_addr(&snap.node_config, id)?;
+    let ok = PRIVATE_OK.read().map(|s| s.contains(&id)).unwrap_or(false);
+    ok.then_some(ip)
+}
+
+/// A TCP connect to every other node's vSwitch address (2 s each, only while this node's VLAN
+/// is up): who answers is dialed there ([`peer_private`]).
+async fn probe_privates(snap: &ControlSnapshot, me: i64) {
+    let mut ok = BTreeSet::new();
+    if my_private(snap, me).is_some() {
+        for n in snap.nodes.iter().filter(|n| n.id != me) {
+            let Some(ip) = azlin_proto::netops::private_addr(&snap.node_config, n.id) else {
+                continue;
+            };
+            let target = azlin_proto::netops::cluster_target(&n.cluster_addr, Some(ip), Some(ip));
+            let probe = tokio::net::TcpStream::connect(target.as_str());
+            if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(2), probe).await {
+                ok.insert(n.id);
+            }
+        }
+    }
+    let changed = PRIVATE_OK.read().map(|s| *s != ok).unwrap_or(true);
+    if changed {
+        log::info!(target: "azlin::vswitch", "peers on the vSwitch: {:?}", ok);
+        if let Ok(mut s) = PRIVATE_OK.write() {
+            *s = ok;
+        }
+    }
+}
+
+/// `POST /admin/vswitch` (the admin token checked by the caller): `{"vswitch": {"vlan_id": 4000,
+/// "address": "10.42.0.11/24", "mtu": 1400}}` sets node.toml's `[vswitch]`, `{"vswitch": null}`
+/// removes it; init brings the VLAN up or down within seconds of writing node.toml.
+pub async fn set_vswitch(node: &Node, body: &[u8]) -> Result<serde_json::Value, AdminError> {
+    let v: serde_json::Value =
+        serde_json::from_slice(body).map_err(|e| AdminError::BadRequest(e.to_string()))?;
+    let change = match &v["vswitch"] {
+        serde_json::Value::Null => VswitchChange::Remove,
+        section => {
+            let vs: azlin_proto::node_toml::Vswitch = serde_json::from_value(section.clone())
+                .map_err(|e| AdminError::BadRequest(format!("vswitch: {e}")))?;
+            azlin_proto::netops::validate_vswitch(&vs).map_err(AdminError::BadRequest)?;
+            VswitchChange::Set(vs)
+        }
+    };
+    let req = ConfigRequest {
+        id: admin::request_id(),
+        vswitch: Some(change.clone()),
+        ..Default::default()
+    };
+    admin::persist(&node.admin.persist, &req).await?;
+    let (what, section) = match change {
+        VswitchChange::Set(vs) => (
+            format!("set: VLAN {} with {}, MTU {}", vs.vlan_id, vs.address, vs.mtu),
+            serde_json::to_value(&vs).unwrap_or(serde_json::Value::Null),
+        ),
+        VswitchChange::Remove => ("removed".to_string(), serde_json::Value::Null),
+    };
+    log::warn!(target: "azlin::vswitch", "node.toml [vswitch] {what} (the operator, through the admin port)");
+    Ok(serde_json::json!({ "vswitch": section, "persisted": true }))
+}
 
 /// `/admin/status` `net`: init's status of the firewall and the vSwitch (`null` in process mode
 /// or before init wrote one).
@@ -154,11 +245,14 @@ fn tick(node: &Node, seen: &mut Seen) {
     }
 }
 
-/// [`tick`] at every poll interval, the first right away.
+/// [`tick`] at every poll interval, the first right away, then the vSwitch probe.
 pub async fn netops_loop(node: Arc<Node>) {
     let mut seen = Seen::default();
     loop {
         tick(&node, &mut seen);
+        let st = node.control.get();
+        let me = i64::try_from(node.node_id).unwrap_or(i64::MAX);
+        probe_privates(&st.snap, me).await;
         tokio::time::sleep(node.control.poll_interval).await;
     }
 }

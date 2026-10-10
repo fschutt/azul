@@ -163,6 +163,9 @@ pub fn peers_of(snap: &ControlSnapshot, me: i64) -> Vec<String> {
         if let Some(ip) = public {
             out.push(ip);
         }
+        if let Some(ip) = private_addr(&snap.node_config, n.id) {
+            out.push(ip);
+        }
     }
     out.sort();
     out.dedup();
@@ -181,8 +184,8 @@ pub fn vswitch_key(id: i64) -> String {
 /// Node `id`'s vSwitch address from the `node_config` rows (none: no row, an emptied one, or one
 /// that is no private IPv4 address).
 pub fn private_addr(config: &BTreeMap<String, String>, id: i64) -> Option<std::net::Ipv4Addr> {
-    let _ = (config, id);
-    None
+    let ip: std::net::Ipv4Addr = config.get(&vswitch_key(id))?.trim().parse().ok()?;
+    ip.is_private().then_some(ip)
 }
 
 /// Where to dial a peer's cluster port: its vSwitch address (with `cluster_addr`'s port) when
@@ -193,15 +196,31 @@ pub fn cluster_target(
     mine: Option<std::net::Ipv4Addr>,
     theirs: Option<std::net::Ipv4Addr>,
 ) -> String {
-    let _ = (mine, theirs);
-    cluster_addr.to_string()
+    match (mine, theirs) {
+        (Some(_), Some(theirs)) => format!("{theirs}:{}", cluster_port(cluster_addr)),
+        _ => cluster_addr.to_string(),
+    }
+}
+
+/// The port of a `cluster_addr` (`host:port`, `[v6]:port`); 7000 when it names none.
+fn cluster_port(cluster_addr: &str) -> u16 {
+    let tail = match cluster_addr.rsplit_once(']') {
+        Some((_, after)) => after,
+        None => cluster_addr,
+    };
+    tail.rsplit_once(':')
+        .and_then(|(_, p)| p.parse().ok())
+        .unwrap_or(7000)
 }
 
 /// Every `host:port` a node's cluster port answers at: its `cluster_addr` and, with a vSwitch
 /// address, that one on the same port (the pins take the node's key at both).
 pub fn cluster_addrs(snap: &ControlSnapshot, node: &crate::control::Node) -> Vec<String> {
-    let _ = snap;
-    vec![node.cluster_addr.clone()]
+    let mut out = vec![node.cluster_addr.clone()];
+    if let Some(p) = private_addr(&snap.node_config, node.id) {
+        out.push(format!("{p}:{}", cluster_port(&node.cluster_addr)));
+    }
+    out
 }
 
 /// The most VLAN ids Robot hands out for a vSwitch: 4000 to 4091.
@@ -210,8 +229,34 @@ pub const HETZNER_VLAN_IDS: std::ops::RangeInclusive<u16> = 4000..=4091;
 /// A `[vswitch]` section a node can bring up: a VLAN id 1-4094, a private IPv4 address with a
 /// prefix of 8 to 30 bits, an MTU of 576 to 9000. The address and its prefix.
 pub fn validate_vswitch(v: &crate::node_toml::Vswitch) -> Result<(std::net::Ipv4Addr, u8), String> {
-    let _ = v;
-    Err("not built".into())
+    if !(1..=4094).contains(&v.vlan_id) {
+        return Err(format!("vlan_id {} is no VLAN id (1-4094; Robot's vSwitch uses 4000-4091)", v.vlan_id));
+    }
+    if !(576..=9000).contains(&v.mtu) {
+        return Err(format!("mtu {} is out of 576-9000 (Hetzner's vSwitch carries 1400)", v.mtu));
+    }
+    let (ip, prefix) = v
+        .address
+        .trim()
+        .split_once('/')
+        .ok_or_else(|| format!("address {:?} needs its prefix (10.42.0.11/24)", v.address))?;
+    let ip: std::net::Ipv4Addr = ip
+        .parse()
+        .map_err(|_| format!("address {:?} is no IPv4 address", v.address))?;
+    let prefix: u8 = prefix
+        .parse()
+        .ok()
+        .filter(|p| (8..=30).contains(p))
+        .ok_or_else(|| format!("address {:?}: the prefix is 8 to 30 bits", v.address))?;
+    if !ip.is_private() {
+        return Err(format!("address {ip} is not private (10/8, 172.16/12, 192.168/16)"));
+    }
+    let host_bits = 32 - u32::from(prefix);
+    let host = u32::from(ip) & (u32::MAX >> (32 - host_bits));
+    if host == 0 || host == (u32::MAX >> (32 - host_bits)) {
+        return Err(format!("address {ip}/{prefix} is the network or its broadcast address"));
+    }
+    Ok((ip, prefix))
 }
 
 /// The most zones [`own_zones`] names.

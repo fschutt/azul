@@ -261,8 +261,29 @@ pub fn find_node<'a>(nodes: &'a [Node], which: &str) -> Option<&'a Node> {
 /// Node `id`'s address in `subnet` (`10.42.0.0/24`): the network plus the id, with the prefix
 /// (`10.42.0.3/24`); an id that is no host of the subnet is refused.
 pub fn vswitch_address(subnet: &str, id: i64) -> Result<String, String> {
-    let _ = (subnet, id);
-    Err("not built".into())
+    let (net, prefix) = subnet
+        .trim()
+        .split_once('/')
+        .ok_or_else(|| format!("{subnet:?}: a subnet with its prefix (10.42.0.0/24)"))?;
+    let net: std::net::Ipv4Addr = net
+        .parse()
+        .map_err(|_| format!("{subnet:?} is no IPv4 subnet"))?;
+    let prefix: u8 = prefix
+        .parse()
+        .ok()
+        .filter(|p| (8..=30).contains(p))
+        .ok_or_else(|| format!("{subnet:?}: the prefix is 8 to 30 bits"))?;
+    if !net.is_private() {
+        return Err(format!("{subnet} is not a private subnet"));
+    }
+    let host_bits = 32 - u32::from(prefix);
+    let hosts = u32::MAX >> (32 - host_bits);
+    let base = u32::from(net) & !hosts;
+    let host = u32::try_from(id)
+        .ok()
+        .filter(|h| *h >= 1 && *h < hosts)
+        .ok_or_else(|| format!("node id {id} is no host of {subnet}: give its --address"))?;
+    Ok(format!("{}/{prefix}", std::net::Ipv4Addr::from(base | host)))
 }
 
 /// One step of `vswitch set`, in order.
@@ -289,8 +310,55 @@ pub fn vswitch_steps(
     vlan: Option<(u16, u16)>,
     addresses: &[(i64, String)],
 ) -> Vec<VswitchStep> {
-    let _ = (nodes, vlan, addresses);
-    Vec::new()
+    let addr_of = |id: i64| addresses.iter().find(|(i, _)| *i == id).map(|(_, a)| a.clone());
+    let mut out = Vec::new();
+    match vlan {
+        Some((vlan_id, mtu)) => {
+            let on: Vec<(&Node, String)> = nodes
+                .iter()
+                .filter_map(|n| addr_of(n.id).map(|a| (n, a)))
+                .collect();
+            for (n, a) in &on {
+                out.push(VswitchStep::Section {
+                    node: n.name.clone(),
+                    vswitch: Some(azlin_proto::node_toml::Vswitch {
+                        vlan_id,
+                        address: a.clone(),
+                        mtu,
+                        iface: None,
+                    }),
+                });
+            }
+            for (n, _) in &on {
+                out.push(VswitchStep::WaitUp {
+                    node: n.name.clone(),
+                });
+            }
+            for (n, a) in &on {
+                out.push(VswitchStep::Row {
+                    node: n.name.clone(),
+                    key: azlin_proto::netops::vswitch_key(n.id),
+                    value: a.split('/').next().unwrap_or("").to_string(),
+                });
+            }
+        }
+        None => {
+            for n in nodes {
+                out.push(VswitchStep::Row {
+                    node: n.name.clone(),
+                    key: azlin_proto::netops::vswitch_key(n.id),
+                    value: String::new(),
+                });
+            }
+            for n in nodes {
+                out.push(VswitchStep::Section {
+                    node: n.name.clone(),
+                    vswitch: None,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// One node's line of `vswitch status`.
@@ -313,18 +381,325 @@ pub struct VswitchRow {
 
 /// A node's line from its row and its `/admin/status` (`status`: none when it did not answer).
 pub fn vswitch_row(n: &Node, row: Option<String>, status: Option<&Value>) -> VswitchRow {
-    let _ = status;
+    let v = status.map(|s| &s["net"]["vswitch"]);
+    let text = |k: &str| v.and_then(|v| v[k].as_str()).map(String::from);
+    let num = |k: &str| v.and_then(|v| v[k].as_u64());
+    let state = text("state");
+    let address = text("address");
+    let row = row.filter(|r| !r.trim().is_empty());
+    let in_use = state.as_deref() == Some("up")
+        && row.is_some()
+        && address.as_deref().and_then(|a| a.split('/').next()) == row.as_deref();
     VswitchRow {
         node: n.name.clone(),
         node_id: n.id,
         row,
-        state: None,
-        iface: None,
-        address: None,
-        vlan_id: None,
-        mtu: None,
-        error: None,
-        in_use: false,
+        state,
+        iface: text("iface"),
+        address,
+        vlan_id: num("vlan_id"),
+        mtu: num("mtu"),
+        error: text("error"),
+        in_use,
+    }
+}
+
+/// `azctl vswitch status --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VswitchDoc {
+    pub nodes: Vec<VswitchRow>,
+    /// Every node on the vSwitch is up there (or none is configured).
+    pub ok: bool,
+}
+
+/// The signed rows `vswitch_addr:<id>` of every node.
+async fn vswitch_rows(ctl: &Ctl) -> anyhow::Result<std::collections::BTreeMap<i64, String>> {
+    let rows = ctl
+        .rows(
+            "select key, value from node_config where key like ?",
+            azlin_proto::args![format!("{}%", azlin_proto::netops::VSWITCH_ADDR_PREFIX)],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| {
+            let id = r
+                .get("key")?
+                .strip_prefix(azlin_proto::netops::VSWITCH_ADDR_PREFIX)?
+                .parse()
+                .ok()?;
+            Some((id, r.get("value")?.clone()))
+        })
+        .collect())
+}
+
+/// `azctl vswitch status [--block]`: per node the signed row, what its VLAN reports and whether
+/// the peers dial it there. Read-only.
+pub async fn vswitch_status(ops: &Ops, block: Option<&str>) -> anyhow::Result<VswitchDoc> {
+    let rows = vswitch_rows(&ops.ctl).await?;
+    let nodes = block_nodes(ops, block).await?;
+    let mut out = Vec::new();
+    for n in &nodes {
+        let status = ops
+            .admin_get(n, "/admin/status")
+            .await
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        out.push(vswitch_row(n, rows.get(&n.id).cloned(), status.as_ref()));
+    }
+    let ok = out
+        .iter()
+        .all(|r| r.row.is_none() || r.in_use);
+    Ok(VswitchDoc { nodes: out, ok })
+}
+
+/// The nodes of `block` (every node without one).
+async fn block_nodes(ops: &Ops, block: Option<&str>) -> anyhow::Result<Vec<Node>> {
+    let all = ops.ctl.nodes(None).await?;
+    let Some(name) = block else {
+        return Ok(all);
+    };
+    let b = ops
+        .ctl
+        .blocks()
+        .await?
+        .into_iter()
+        .find(|b| b.name == name)
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no block {name}")))?;
+    Ok(all.into_iter().filter(|n| n.block_id == b.id).collect())
+}
+
+/// `vswitch status` as text.
+pub fn vswitch_text(d: &VswitchDoc) -> String {
+    let mut out = String::new();
+    for r in &d.nodes {
+        out.push_str(&format!(
+            "{:<6} row {:<14} vlan {:<8} {:<20} {}{}\n",
+            r.node,
+            r.row.as_deref().unwrap_or("-"),
+            r.state.as_deref().unwrap_or("unknown"),
+            r.address.as_deref().unwrap_or("-"),
+            if r.in_use {
+                "the peers dial it on the vSwitch"
+            } else {
+                "the peers dial its public address"
+            },
+            r.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default()
+        ));
+    }
+    out
+}
+
+/// What `vswitch set` is asked.
+#[derive(Debug, Clone, Default)]
+pub struct VswitchOpts {
+    pub block: Option<String>,
+    /// One node only (`n3` or `3`), with `address`.
+    pub node: Option<String>,
+    pub address: Option<String>,
+    pub vlan: Option<u16>,
+    pub subnet: Option<String>,
+    pub mtu: u16,
+    /// Turn it off: the rows emptied, then the sections removed.
+    pub off: bool,
+    pub dry_run: bool,
+    pub yes: bool,
+}
+
+/// The manual Hetzner steps `vswitch set` cannot do (Robot has no API call for them that this
+/// tool uses): the plan's warnings.
+pub const MANUAL_STEPS: [&str; 3] = [
+    "Robot -> Server -> vSwitches: order a vSwitch (it gets a VLAN id 4000-4091); it is free for dedicated servers in one location group",
+    "Robot -> the vSwitch -> add every server of the block to it (a server can be in up to 5 vSwitches); the VLAN is usable a few minutes later",
+    "the vSwitch carries MTU 1400 and no DHCP: the addresses come from this command, a private subnet nobody else uses in the block",
+];
+
+/// `azctl vswitch set`: the plan (`--dry-run`), else the steps one by one, stopping at the first
+/// node whose VLAN does not come up (the rows of the nodes that did are written).
+pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
+    let mut nodes = block_nodes(ops, o.block.as_deref()).await?;
+    if let Some(which) = &o.node {
+        nodes = vec![find_node(&nodes, which)
+            .cloned()
+            .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {which}")))?];
+    }
+    let (vlan, addresses) = if o.off {
+        (None, Vec::new())
+    } else {
+        let vlan_id = o
+            .vlan
+            .ok_or_else(|| out::err(out::USAGE, "--vlan <id> (Robot shows it for the vSwitch), or --off"))?;
+        let mut addresses = Vec::new();
+        for n in &nodes {
+            let a = match (&o.address, &o.subnet) {
+                (Some(a), _) if o.node.is_some() => a.clone(),
+                (_, Some(subnet)) => vswitch_address(subnet, n.id).map_err(|e| out::err(out::USAGE, e))?,
+                _ => return Err(out::err(out::USAGE, "--subnet <cidr> (each node gets the subnet plus its id), or --node <n> --address <ip/prefix>")),
+            };
+            let check = azlin_proto::node_toml::Vswitch {
+                vlan_id,
+                address: a.clone(),
+                mtu: o.mtu,
+                iface: None,
+            };
+            azlin_proto::netops::validate_vswitch(&check)
+                .map_err(|e| out::err(out::USAGE, format!("{}: {e}", n.name)))?;
+            addresses.push((n.id, a));
+        }
+        (Some((vlan_id, o.mtu)), addresses)
+    };
+    let steps = vswitch_steps(&nodes, vlan, &addresses);
+    let summary = match vlan {
+        Some((id, mtu)) => format!("{} node(s) onto the vSwitch VLAN {id} (MTU {mtu})", nodes.len()),
+        None => format!("{} node(s) off the vSwitch", nodes.len()),
+    };
+    let mut a = Action::new("vswitch set", o.dry_run, summary);
+    for st in &steps {
+        a.steps.push(match st {
+            VswitchStep::Section { node, vswitch: Some(v) } => format!(
+                "{node}: POST /admin/vswitch with its admin token: node.toml [vswitch] vlan_id {}, address {}, mtu {}; init brings up vlan{} on the uplink",
+                v.vlan_id, v.address, v.mtu, v.vlan_id
+            ),
+            VswitchStep::Section { node, vswitch: None } => {
+                format!("{node}: POST /admin/vswitch {{\"vswitch\": null}}: node.toml without [vswitch]; init removes the VLAN")
+            }
+            VswitchStep::WaitUp { node } => format!("{node}: wait until its /admin/status says the VLAN is up (60 s)"),
+            VswitchStep::Row { node, key, value } if value.is_empty() => format!(
+                "{node}: node_config {key} = \"\", signed: the peers dial its public address again at their next poll"
+            ),
+            VswitchStep::Row { node, key, value } => format!(
+                "{node}: node_config {key} = {value}, signed: a peer with an address on the vSwitch dials it there once it answers"
+            ),
+        });
+    }
+    if vlan.is_some() {
+        for m in MANUAL_STEPS {
+            a.warnings.push(format!("by hand, before: {m}"));
+        }
+        if let Some((id, _)) = vlan {
+            if !azlin_proto::netops::HETZNER_VLAN_IDS.contains(&id) {
+                a.warnings.push(format!("VLAN {id} is outside Robot's 4000-4091: fine for your own switch, not for a Hetzner vSwitch"));
+            }
+        }
+        if o.mtu != azlin_proto::node_toml::DEFAULT_VSWITCH_MTU {
+            a.warnings.push(format!("MTU {} instead of the vSwitch's 1400: larger frames are dropped there", o.mtu));
+        }
+    }
+    a.details = json!({ "steps": steps });
+    if o.dry_run {
+        return Ok(a);
+    }
+    if !super::config::confirm(&format!("{}?", a.summary), o.yes)? {
+        anyhow::bail!("not changed");
+    }
+    let mut done = Vec::new();
+    for st in &steps {
+        match st {
+            VswitchStep::Section { node, vswitch } => {
+                let n = find_node(&nodes, node).ok_or_else(|| anyhow::anyhow!("{node}: gone"))?;
+                post_vswitch(ops, n, vswitch.as_ref()).await.map_err(|e| {
+                    anyhow::anyhow!("{node}: {e} (done so far: {done:?})")
+                })?;
+                done.push(format!("{node}: node.toml"));
+            }
+            VswitchStep::WaitUp { node } => {
+                let n = find_node(&nodes, node).ok_or_else(|| anyhow::anyhow!("{node}: gone"))?;
+                wait_up(ops, n).await.map_err(|e| {
+                    anyhow::anyhow!("{node}: {e}; its row is not written, the peers keep its public address (done so far: {done:?})")
+                })?;
+                done.push(format!("{node}: VLAN up"));
+            }
+            VswitchStep::Row { node, key, value } => {
+                ops.ctl.node_config_set(key, value).await?;
+                done.push(format!("{node}: {key}"));
+            }
+        }
+    }
+    ops.ctl
+        .rollout_log("ctl", "vswitch-set", Some(&a.summary))
+        .await?;
+    a.finish(json!({ "done": done }));
+    Ok(a)
+}
+
+/// `POST /admin/vswitch` on node `n` with its admin token; azctl's node.toml copy follows.
+async fn post_vswitch(
+    ops: &Ops,
+    n: &Node,
+    v: Option<&azlin_proto::node_toml::Vswitch>,
+) -> anyhow::Result<()> {
+    let token = ops
+        .admin_token(n)
+        .ok_or_else(|| anyhow::anyhow!("no admin token for {} on this machine", n.name))?;
+    let base = ops
+        .checked_admin_url(n)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let r = ops
+        .http
+        .post(format!("{base}/admin/vswitch"))
+        .bearer_auth(token)
+        .json(&json!({ "vswitch": v }))
+        .timeout(std::time::Duration::from_secs(60))
+        .send()
+        .await?;
+    let status = r.status();
+    let text = r.text().await.unwrap_or_default();
+    anyhow::ensure!(
+        status.is_success(),
+        "{status}: {}",
+        text.chars().take(300).collect::<String>()
+    );
+    copy_vswitch(&n.name, v)
+}
+
+/// azctl's copy of node `name`'s node.toml (`<config dir>/nodes/<name>.toml`) with the same
+/// `[vswitch]` (no copy: nothing to do).
+fn copy_vswitch(name: &str, v: Option<&azlin_proto::node_toml::Vswitch>) -> anyhow::Result<()> {
+    let p = super::config::config_dir()
+        .join("nodes")
+        .join(format!("{name}.toml"));
+    let Ok(text) = std::fs::read_to_string(&p) else {
+        return Ok(());
+    };
+    let out = match v {
+        Some(v) => azlin_proto::node_toml::set_key(
+            &text,
+            "vswitch",
+            toml::Value::try_from(v).map_err(|e| anyhow::anyhow!(e.to_string()))?,
+        ),
+        None => azlin_proto::node_toml::remove_key(&text, "vswitch"),
+    }
+    .map_err(|e| anyhow::anyhow!(e))?;
+    std::fs::write(&p, out)?;
+    Ok(())
+}
+
+/// Until node `n` reports its VLAN up (60 s; a `failed` state that lasts 10 s ends it with the
+/// reason).
+async fn wait_up(ops: &Ops, n: &Node) -> Result<(), String> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let st = ops
+            .admin_get(n, "/admin/status")
+            .await
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let row = vswitch_row(n, None, st.as_ref());
+        match row.state.as_deref() {
+            Some("up") => return Ok(()),
+            Some("failed") if std::time::Instant::now() + std::time::Duration::from_secs(50) > until => {
+                return Err(format!(
+                    "the VLAN did not come up: {}",
+                    row.error.unwrap_or_else(|| "no reason given".into())
+                ))
+            }
+            _ => {}
+        }
+        if std::time::Instant::now() >= until {
+            return Err("the VLAN did not come up within 60 s".into());
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     }
 }
 

@@ -329,6 +329,13 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: DnsCmd,
     },
+    /// The opt-in vSwitch between the block's servers: `vswitch set` (node.toml [vswitch] through
+    /// each node's admin port, then the signed rows that move the cluster port onto it),
+    /// `vswitch status`.
+    Vswitch {
+        #[command(subcommand)]
+        cmd: VswitchCmd,
+    },
     /// Hetzner's firewall in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to
     /// the operator (`firewall sync --admin-from <cidr>`).
     Firewall {
@@ -581,6 +588,43 @@ pub enum FirewallCmd {
     /// what stands in front of it; a warning for a block with a node that has neither. Read-only.
     Status {
         /// Only this block's nodes.
+        #[arg(long)]
+        block: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum VswitchCmd {
+    /// Put the block's nodes (or one node) on the vSwitch, or take them off it (`--off`). Order
+    /// the vSwitch in Robot and attach the servers first (the plan says how).
+    Set {
+        /// The VLAN id Robot shows for the vSwitch (4000-4091).
+        #[arg(long)]
+        vlan: Option<u16>,
+        /// A private subnet: each node gets the subnet plus its id (10.42.0.0/24: n3 is 10.42.0.3).
+        #[arg(long)]
+        subnet: Option<String>,
+        /// The vSwitch's MTU.
+        #[arg(long, default_value_t = 1400)]
+        mtu: u16,
+        /// Only this block's nodes.
+        #[arg(long)]
+        block: Option<String>,
+        /// Only this node (`n3` or `3`), with `--address` or the subnet.
+        #[arg(long)]
+        node: Option<String>,
+        /// The node's address with its prefix (10.42.0.13/24), with `--node`.
+        #[arg(long)]
+        address: Option<String>,
+        /// Off the vSwitch: the rows emptied first (the peers go back to the public addresses),
+        /// then [vswitch] removed.
+        #[arg(long)]
+        off: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Per node: the signed row, what its VLAN reports, whether the peers dial it there.
+    Status {
         #[arg(long)]
         block: Option<String>,
     },
@@ -3317,6 +3361,44 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         })?;
                     }
                 },
+            }
+        }
+        Cmd::Vswitch { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            match cmd {
+                VswitchCmd::Status { block } => {
+                    let d = netops::vswitch_status(&ops, block.as_deref()).await?;
+                    out::emit(&d, netops::vswitch_text)?;
+                    return Ok(finding(d.ok));
+                }
+                VswitchCmd::Set {
+                    vlan,
+                    subnet,
+                    mtu,
+                    block,
+                    node,
+                    address,
+                    off,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let o = netops::VswitchOpts {
+                        block,
+                        node,
+                        address,
+                        vlan,
+                        subnet,
+                        mtu,
+                        off,
+                        dry_run,
+                        yes,
+                    };
+                    let a = netops::vswitch_set(&ops, &o).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |_| "the vSwitch is set; `azctl vswitch status` shows it\n".to_string())
+                    })?;
+                }
             }
         }
         Cmd::Firewall {

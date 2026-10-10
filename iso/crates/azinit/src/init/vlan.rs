@@ -28,20 +28,62 @@ pub struct Plan {
 /// The plan for `v`: the uplink is `v.iface`, else node.toml's first `[[net]]` interface, else
 /// the first of `interfaces`.
 pub fn plan(v: &Vswitch, node: Option<&NodeToml>, interfaces: &[String]) -> Result<Plan, String> {
-    let _ = (v, node, interfaces);
-    Err("not built".into())
+    let (addr, prefix) = azlin_proto::netops::validate_vswitch(v)?;
+    let uplink = v
+        .iface
+        .clone()
+        .filter(|i| !i.trim().is_empty())
+        .or_else(|| node.and_then(|n| n.net.first()).map(|n| n.iface.clone()))
+        .or_else(|| interfaces.first().cloned())
+        .ok_or("no interface to carry the VLAN")?;
+    Ok(Plan {
+        name: format!("vlan{}", v.vlan_id),
+        uplink,
+        vlan_id: v.vlan_id,
+        addr,
+        prefix,
+        mtu: v.mtu,
+    })
 }
+
+const RTM_NEWLINK: u16 = 16;
+const RTM_DELLINK: u16 = 17;
+const IFLA_IFNAME: u16 = 3;
+const IFLA_MTU: u16 = 4;
+const IFLA_LINK: u16 = 5;
+const IFLA_LINKINFO: u16 = 18;
+const IFLA_INFO_KIND: u16 = 1;
+const IFLA_INFO_DATA: u16 = 2;
+const IFLA_VLAN_ID: u16 = 1;
+
+/// `struct ifinfomsg` with every field zero: family unspecified, no index (a new link, or one
+/// named by IFLA_IFNAME).
+const IFINFOMSG: [u8; 16] = [0; 16];
 
 /// The RTM_NEWLINK message that makes `plan`'s VLAN on the interface with index `parent`.
 pub fn newlink_msg(plan: &Plan, parent: u32, seq: u32) -> Vec<u8> {
-    let _ = (plan, parent, seq);
-    Vec::new()
+    use super::nl::{Msg, F_ACK, F_CREATE, F_EXCL, F_REQUEST};
+    Msg::new(RTM_NEWLINK, F_REQUEST | F_ACK | F_CREATE | F_EXCL, seq)
+        .raw(&IFINFOMSG)
+        .str(IFLA_IFNAME, &plan.name)
+        .ne32(IFLA_LINK, parent)
+        .ne32(IFLA_MTU, u32::from(plan.mtu))
+        .begin(IFLA_LINKINFO)
+        .str(IFLA_INFO_KIND, "vlan")
+        .begin(IFLA_INFO_DATA)
+        .ne16(IFLA_VLAN_ID, plan.vlan_id)
+        .end()
+        .end()
+        .finish()
 }
 
 /// The RTM_DELLINK message that removes the link named `name`.
 pub fn dellink_msg(name: &str, seq: u32) -> Vec<u8> {
-    let _ = (name, seq);
-    Vec::new()
+    use super::nl::{Msg, F_ACK, F_REQUEST};
+    Msg::new(RTM_DELLINK, F_REQUEST | F_ACK, seq)
+        .raw(&IFINFOMSG)
+        .str(IFLA_IFNAME, name)
+        .finish()
 }
 
 /// Where the VLAN is made: the kernel ([`Kernel`]), a fake in the tests.
@@ -90,9 +132,11 @@ impl Links for Kernel {
 }
 
 /// The VLAN's state in init.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Vlan {
     pub config: Option<Vswitch>,
+    /// node.toml as the plan reads it (its first `[[net]]` interface is the default uplink).
+    node: Option<NodeToml>,
     pub plan: Option<Plan>,
     /// The link is up with its address.
     pub up: bool,
@@ -115,11 +159,80 @@ impl Vlan {
         links: &mut dyn Links,
         now: u64,
     ) -> Vlan {
-        let _ = (node, interfaces, links, now);
-        Vlan {
+        let mut v = Vlan {
             config: vswitch.cloned(),
+            node: node.cloned(),
+            seq: 1,
             ..Vlan::default()
+        };
+        if v.config.is_some() {
+            v.bring_up(interfaces, links, now);
         }
+        v
+    }
+
+    fn next_seq(&mut self) -> u32 {
+        self.seq = self.seq.wrapping_add(1);
+        self.seq
+    }
+
+    /// The plan made and the link up with its address; the reason kept when it fails.
+    fn bring_up(&mut self, interfaces: &[String], links: &mut dyn Links, now: u64) {
+        self.tried_at = Some(now);
+        let Some(cfg) = self.config.clone() else {
+            return;
+        };
+        let result = plan(&cfg, self.node.as_ref(), interfaces).and_then(|p| {
+            self.plan = Some(p.clone());
+            if !links.exists(&p.name) {
+                let parent = links.index(&p.uplink)?;
+                let seq = self.next_seq();
+                links.send(&newlink_msg(&p, parent, seq), seq)?;
+            }
+            links.up(&p.name, p.addr, p.prefix)
+        });
+        match result {
+            Ok(()) => {
+                if let Some(p) = &self.plan {
+                    crate::initlog!(
+                        "vswitch: {} up on {} with {}/{} (MTU {})",
+                        p.name,
+                        p.uplink,
+                        p.addr,
+                        p.prefix,
+                        p.mtu
+                    );
+                }
+                self.up = true;
+                self.error = None;
+            }
+            Err(e) => {
+                if self.error.as_deref() != Some(e.as_str()) {
+                    let msg = format!(
+                        "vswitch: not up ({e}); the cluster traffic stays on the public addresses; tried again in {RETRY_SECS} s"
+                    );
+                    crate::initwarn!("{msg}");
+                    super::status::note_error(&msg);
+                }
+                self.up = false;
+                self.error = Some(e);
+            }
+        }
+    }
+
+    /// The link of the current plan removed (best effort: a link that is not there is fine).
+    fn take_down(&mut self, links: &mut dyn Links) {
+        if let Some(p) = self.plan.take() {
+            if links.exists(&p.name) {
+                let seq = self.next_seq();
+                match links.send(&dellink_msg(&p.name, seq), seq) {
+                    Ok(()) => crate::initlog!("vswitch: {} removed", p.name),
+                    Err(e) => crate::initwarn!("vswitch: {} not removed: {e}", p.name),
+                }
+            }
+        }
+        self.up = false;
+        self.error = None;
     }
 
     /// node.toml's `[vswitch]` changed (`azctl vswitch set`): the old VLAN removed, the new one
@@ -132,7 +245,17 @@ impl Vlan {
         links: &mut dyn Links,
         now: u64,
     ) {
-        let _ = (vswitch, node, interfaces, links, now);
+        if vswitch == self.config.as_ref() {
+            return;
+        }
+        self.take_down(links);
+        self.config = vswitch.cloned();
+        self.node = node.cloned();
+        if self.config.is_some() {
+            self.bring_up(interfaces, links, now);
+        } else {
+            crate::initlog!("vswitch: off (node.toml has no [vswitch])");
+        }
     }
 
     /// A failed bring-up tried again every [`RETRY_SECS`].
@@ -142,12 +265,31 @@ impl Vlan {
 
     /// [`Vlan::tick`] over `links`.
     pub fn tick_with(&mut self, interfaces: &[String], links: &mut dyn Links, now: u64) {
-        let _ = (interfaces, links, now);
+        if self.config.is_none() || self.up {
+            return;
+        }
+        let due = self
+            .tried_at
+            .is_none_or(|t| now.saturating_sub(t) >= RETRY_SECS);
+        if due {
+            self.bring_up(interfaces, links, now);
+        }
     }
 
     /// `vswitch` in the status file: `state` is `off`, `up` or `failed`.
     pub fn status_json(&self) -> Value {
-        json!({ "state": "off" })
+        let Some(cfg) = &self.config else {
+            return json!({ "state": "off" });
+        };
+        json!({
+            "state": if self.up { "up" } else { "failed" },
+            "iface": self.plan.as_ref().map(|p| p.name.clone()),
+            "uplink": self.plan.as_ref().map(|p| p.uplink.clone()),
+            "vlan_id": cfg.vlan_id,
+            "address": cfg.address,
+            "mtu": cfg.mtu,
+            "error": self.error,
+        })
     }
 }
 
@@ -265,7 +407,10 @@ mod tests {
                 return Err(e.clone());
             }
             if typ == 16 {
-                self.links.push("vlan4000".into());
+                let body = messages(msg)[0].3;
+                let a = attrs(&body[16..]);
+                let name = a.iter().find(|x| x.typ == 3).unwrap().payload;
+                self.links.push(String::from_utf8_lossy(&name[..name.len() - 1]).to_string());
             }
             Ok(())
         }

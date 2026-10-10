@@ -2561,6 +2561,22 @@ node applies it once at its next poll (30 s): the name leaves its resolver's cac
 question in those words (`--yes` answers it; the AzCtl GUI asks it in a dialog first). Forgetting a
 name again later writes a newer time, which the nodes apply again.
 
+### `azctl vswitch`
+
+```
+azctl vswitch set --vlan <4000-4091> --subnet <10.42.0.0/24> [--mtu 1400] [--block <b1>] [--dry-run]
+azctl vswitch set --node <n3> --address <10.42.0.13/24> --vlan <id> [--dry-run]
+azctl vswitch set --off [--block <b1> | --node <n3>] [--dry-run]
+azctl vswitch status [--block <b1>]
+```
+
+The opt-in vSwitch (PLAN §8.1 "vSwitch"). Order the vSwitch in Robot and attach the block's servers
+first (the plan lists the steps as warnings). `set` plans, asks, then: per node `POST /admin/vswitch`
+with its admin token (node.toml `[vswitch]`; init brings up `vlan<id>`), waits until every VLAN is
+up (60 s each), then writes the signed rows `vswitch_addr:<id>`; a node dials a peer there only when
+both have one and it answers. `--off` empties the rows first, then removes the sections. `status`
+exits 1 when a node has a row but its VLAN is not up with that address.
+
 ### `azctl release`
 
 Releases (§16.2): prepare (commit the local build's sums), sign, publish, keygen
