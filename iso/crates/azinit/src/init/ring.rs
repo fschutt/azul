@@ -36,6 +36,9 @@ pub const DISK_BYTES: u64 = 64 << 20;
 pub const SEGMENT_BYTES: u64 = 1 << 20;
 /// A longer line is cut (and says so).
 pub const LINE_BYTES: usize = 4096;
+/// The most bytes of lines (by [`cost`]) the writer keeps in RAM while no ring directory takes
+/// them; past it the oldest go and count as lost.
+pub const RAM_BYTES: usize = QUEUE_BYTES;
 /// The status file in a boot's directory.
 pub const STATUS_FILE: &str = "boot.json";
 
@@ -559,6 +562,11 @@ struct Writer {
     lost: u64,
     /// The "lines are lost" warning was given. It is given once until a write works again.
     warned: bool,
+    /// Lines no ring directory took (no tmpfs ring and no disk, or both failing), oldest first.
+    /// The next ring that takes a write gets them first. At most [`RAM_BYTES`].
+    ram: VecDeque<Record>,
+    /// The [`cost`] of `ram` together.
+    ram_bytes: usize,
 }
 
 impl Writer {
@@ -580,6 +588,8 @@ impl Writer {
             last_status: Instant::now(),
             lost: 0,
             warned: false,
+            ram: VecDeque::new(),
+            ram_bytes: 0,
         }
     }
 
@@ -762,6 +772,54 @@ mod tests {
             level,
             message: msg.to_string(),
         }
+    }
+
+    /// A writer without a ring directory, as when `/run/azlin/log` could not be opened.
+    fn homeless() -> Writer {
+        Writer {
+            boot: "b-test".into(),
+            tmp: None,
+            disk: None,
+            last_sync: Instant::now(),
+            unsynced: false,
+            last_status: Instant::now(),
+            lost: 0,
+            warned: false,
+            ram: VecDeque::new(),
+            ram_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn without_a_ring_the_newest_lines_stay_in_ram_and_go_to_the_first_ring_that_opens() {
+        let mut w = homeless();
+        w.write(&[rec(1, Level::Info, "one"), rec(2, Level::Info, "two")]);
+        w.write(&[rec(3, Level::Warn, "three")]);
+        assert_eq!(w.lost, 0, "nothing is lost yet");
+        assert_eq!(w.ram.len(), 3, "kept in RAM");
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path(), "b-test", TMP_BYTES).unwrap();
+        let dir = store.dir().to_path_buf();
+        w.tmp = Some(store);
+        w.write(&[rec(4, Level::Info, "four")]);
+        assert!(w.ram.is_empty(), "the ring took them");
+        let seqs: Vec<u64> = read_dir_records(&dir).iter().map(|r| r.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4], "in order, the RAM lines first");
+    }
+
+    #[test]
+    fn the_lines_kept_in_ram_are_bounded_and_the_oldest_count_as_lost() {
+        let mut w = homeless();
+        let line = "x".repeat(1000);
+        let each = cost(&rec(1, Level::Info, &line));
+        let n = (RAM_BYTES / each) as u64 + 10;
+        for seq in 1..=n {
+            w.write(&[rec(seq, Level::Info, &line)]);
+        }
+        assert!(w.ram_bytes <= RAM_BYTES, "{} bytes", w.ram_bytes);
+        assert_eq!(w.lost + w.ram.len() as u64, n, "every line kept or counted");
+        assert!(w.lost >= 10, "{} lost", w.lost);
+        assert_eq!(w.ram.back().map(|r| r.seq), Some(n), "the newest stays");
     }
 
     #[test]
