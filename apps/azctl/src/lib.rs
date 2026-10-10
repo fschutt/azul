@@ -46,6 +46,7 @@
 
 pub mod actions;
 pub mod args;
+pub mod finance;
 pub mod format;
 pub mod forms;
 pub mod ids;
@@ -90,7 +91,7 @@ use crate::{
 // ==== The app's facts ====
 
 /// The screens `--screen` opens: the pages' names.
-pub const SCREENS: [&str; 11] = [
+pub const SCREENS: [&str; 12] = [
     "overview",
     "connections",
     "capacity",
@@ -101,6 +102,7 @@ pub const SCREENS: [&str; 11] = [
     "keys",
     "customers",
     "releases",
+    "finance",
     "settings",
 ];
 
@@ -406,6 +408,18 @@ pub enum Act {
     ShowPayment(i64),
     PlanAccept,
     PlanStopMandate,
+    /// Finance: take the Returns and Projection fields and fetch again.
+    FinanceApply,
+    /// Finance: write the quarter's BZSt CSV.
+    FinanceCsv,
+    /// Finance: export the quarter for the tax advisor (DATEV).
+    FinanceDatev,
+    /// `finance filed ustva <month>`.
+    PlanFiledUstva,
+    /// `finance filed oss <quarter>`.
+    PlanFiledOss,
+    /// `finance post`.
+    PlanFinancePost,
     ShowAuthority(i64),
     PlanRespond,
     SubmitAuthority,
@@ -441,6 +455,7 @@ pub enum Seg {
     LogsSince,
     LogsLevel,
     CustomersTab,
+    FinanceTab,
 }
 
 /// The app and a segmented control.
@@ -1172,6 +1187,39 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             };
             plan(app, s, info, request);
         }
+        Act::FinanceApply => {
+            s.filters.finance_month = s.forms.get(Field::FinanceMonth).trim().to_string();
+            s.filters.finance_quarter = s.forms.get(Field::FinanceQuarter).trim().to_string();
+            match finance::project_args(&s.forms) {
+                Ok(args) => {
+                    s.filters.finance_project = args;
+                    fetch_page(app, s, info, Page::Finance, true);
+                }
+                Err(why) => {
+                    s.say(format!("Check the form: {why}"));
+                    s.outcome = Some(Outcome::form(Page::Finance, &why));
+                }
+            }
+        }
+        Act::FinanceCsv => {
+            let args = finance::csv_args(&s.filters.finance_quarter);
+            run_check(app, s, info, "finance-oss", args, Page::Finance);
+        }
+        Act::FinanceDatev => {
+            let args = finance::datev_args(&s.filters.finance_quarter);
+            run_check(app, s, info, "finance-datev", args, Page::Finance);
+        }
+        Act::PlanFiledUstva => {
+            let reference = s.forms.get(Field::FinanceReference);
+            let request = actions::finance_filed("ustva", &s.filters.finance_month, reference);
+            plan(app, s, info, request);
+        }
+        Act::PlanFiledOss => {
+            let reference = s.forms.get(Field::FinanceReference);
+            let request = actions::finance_filed("oss", &s.filters.finance_quarter, reference);
+            plan(app, s, info, request);
+        }
+        Act::PlanFinancePost => plan(app, s, info, Ok(actions::finance_post())),
         Act::PlanStopMandate => {
             let request = match s.payment_pick {
                 Some(id) => actions::payments_stop_mandate(&id.to_string()),
@@ -1354,6 +1402,10 @@ pub extern "C" fn on_seg(mut data: RefAny, mut info: CallbackInfo, state: Segmen
         Seg::CustomersTab => {
             s.filters.customers_tab = index.min(pages::CUSTOMER_TABS.len() - 1);
             fetch_page(&handle, s, &mut info, Page::Customers, false);
+        }
+        Seg::FinanceTab => {
+            s.filters.finance_tab = index.min(finance::TABS.len() - 1);
+            fetch_page(&handle, s, &mut info, Page::Finance, false);
         }
     }
     Update::RefreshDom

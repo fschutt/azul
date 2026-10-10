@@ -22,12 +22,13 @@ pub enum Page {
     Keys,
     Customers,
     Releases,
+    Finance,
     Settings,
 }
 
 impl Page {
     /// Every page, in the sidebar's order.
-    pub const ALL: [Page; 11] = [
+    pub const ALL: [Page; 12] = [
         Page::Overview,
         Page::Connections,
         Page::Capacity,
@@ -38,6 +39,7 @@ impl Page {
         Page::Keys,
         Page::Customers,
         Page::Releases,
+        Page::Finance,
         Page::Settings,
     ];
 
@@ -55,6 +57,7 @@ impl Page {
             Page::Keys => "keys",
             Page::Customers => "customers",
             Page::Releases => "releases",
+            Page::Finance => "finance",
             Page::Settings => "settings",
         }
     }
@@ -73,6 +76,7 @@ impl Page {
             Page::Keys => "Keys & secrets",
             Page::Customers => "Customers",
             Page::Releases => "Releases",
+            Page::Finance => "Finance",
             Page::Settings => "Settings",
         }
     }
@@ -91,6 +95,7 @@ impl Page {
             Page::Keys => "vpn_key",
             Page::Customers => "support_agent",
             Page::Releases => "rocket_launch",
+            Page::Finance => "account_balance",
             Page::Settings => "settings",
         }
     }
@@ -154,6 +159,7 @@ impl Page {
                 _ => vec![Fetch::new("reports", &["reports"])],
             },
             Page::Releases => vec![Fetch::new("rollout", &["rollout", "status"])],
+            Page::Finance => crate::finance::fetches(f),
             Page::Settings => vec![
                 Fetch::new("config", &["config", "show"]),
                 Fetch::new("dev-status", &["dev", "status"]),
@@ -213,10 +219,18 @@ pub struct Filters {
     pub payments_all: bool,
     /// Every authority request, the answered ones too.
     pub authority_all: bool,
+    /// An index into [`crate::finance::TABS`].
+    pub finance_tab: usize,
+    /// The UStVA's month and the OSS return's quarter the Returns tab shows.
+    pub finance_month: String,
+    pub finance_quarter: String,
+    /// `finance project`'s flags (the Projection tab's Apply).
+    pub finance_project: Vec<String>,
 }
 
 impl Default for Filters {
     fn default() -> Self {
+        let (month, quarter) = crate::finance::default_periods(crate::format::now());
         Self {
             logs_since: 1,
             logs_level: 0,
@@ -226,6 +240,10 @@ impl Default for Filters {
             incident_days: 7,
             payments_all: false,
             authority_all: false,
+            finance_tab: 0,
+            finance_month: month,
+            finance_quarter: quarter,
+            finance_project: Vec::new(),
         }
     }
 }

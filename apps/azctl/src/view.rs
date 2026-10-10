@@ -119,6 +119,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         Page::Keys => keys(s, app),
         Page::Customers => customers(s, app),
         Page::Releases => releases(s, app),
+        Page::Finance => crate::finance::view(s, app),
         Page::Settings => settings(s, app),
     };
     pane.add_child(body);
@@ -126,7 +127,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
 }
 
 /// The slot `key`'s document and its error banner (if its last fetch failed); `what` names it.
-fn slot<'a>(s: &'a AzCtl, key: &str, what: &str, col: &mut Dom) -> Option<&'a Document> {
+pub(crate) fn slot<'a>(s: &'a AzCtl, key: &str, what: &str, col: &mut Dom) -> Option<&'a Document> {
     if let Some(f) = s.slots.get(key).and_then(|slot| slot.error.as_ref()) {
         col.add_child(ui::error_banner(what, f));
     }
@@ -140,7 +141,7 @@ fn slot<'a>(s: &'a AzCtl, key: &str, what: &str, col: &mut Dom) -> Option<&'a Do
 }
 
 /// What a page shows before its first document.
-fn pending(s: &AzCtl, key: &str, what: &str) -> Dom {
+pub(crate) fn pending(s: &AzCtl, key: &str, what: &str) -> Dom {
     let (title, detail) = if s.fetching(key) {
         (format!("Fetching {what}\u{2026}"), "azctl runs on a background thread.".to_string())
     } else if s.slots.get(key).is_some_and(|slot| slot.error.is_some()) {

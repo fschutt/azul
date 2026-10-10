@@ -1,0 +1,12 @@
+{"contract":1,"command":"finance ustva","env":"dev","at":1791590400,"period":"2026-10",
+ "figures":{"period":"2026-10","kz81_euros":4,"kz81_tax_cents":76,"other_rates":[],"kz45_euros":95,"kz21_euros":0,"kz66_cents":5000,"kz39_cents":0,"kz83_cents":-4924,"booked_vat_cents":80,"entries":6},
+ "lines":[
+  {"kz":"81","label":"Steuerpflichtige Umsätze zu 19 % (Bemessungsgrundlage, volle EUR)","value":"4","cents":400},
+  {"kz":"81 tax","label":"Steuer darauf","value":"0.76","cents":76},
+  {"kz":"45","label":"Übrige nicht steuerbare Umsätze (Leistungsort nicht im Inland)","value":"95","cents":9500},
+  {"kz":"21","label":"Nicht steuerbare sonstige Leistungen (§ 18b Satz 1 Nr. 2 UStG)","value":"0","cents":0},
+  {"kz":"66","label":"Vorsteuerbeträge","value":"50.00","cents":5000},
+  {"kz":"39","label":"Anrechnung der Sondervorauszahlung","value":"0.00","cents":0},
+  {"kz":"83","label":"Verbleibende Umsatzsteuer-Vorauszahlung (negativ: Erstattung)","value":"-49.24","cents":-4924}],
+ "due":"2026-11-10","moved":false,"filed":null,
+ "notes":["Mein ELSTER, Formulare: Umsatzsteuer-Voranmeldung 2026, period 2026-10: type the values below and submit; azctl never submits (TAX-PLAN.md §10).","Pay Kz 83 to the Finanzamt by 2026-11-10."]}

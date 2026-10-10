@@ -53,6 +53,8 @@ ACTIONS = [
     (("rollback",), "rollback"),
     (("disk", "evacuate"), "disk-evacuate"),
     (("disk", "rebalance"), "disk-rebalance"),
+    (("finance", "filed"), "finance-filed"),
+    (("finance", "post"), "finance-post"),
 ]
 
 # A read command's words (as many as given) and its fixture.
@@ -75,6 +77,15 @@ READS = [
     (("authority", "show"), "authority-show.json"),
     (("rollout", "status"), "rollout-status.json"),
     (("dev", "status"), "dev-status.json"),
+    (("finance", "summary"), "finance-summary.json"),
+    (("finance", "deadlines"), "finance-deadlines.json"),
+    (("finance", "ustva"), "finance-ustva.json"),
+    (("finance", "oss"), "finance-oss.json"),
+    (("finance", "datev"), "finance-datev.json"),
+    (("finance", "evidence"), "finance-evidence.json"),
+    (("finance", "journal"), "finance-journal.json"),
+    (("finance", "costs"), "finance-costs.json"),
+    (("finance", "project"), "finance-project.json"),
 ]
 
 

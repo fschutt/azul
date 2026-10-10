@@ -1,0 +1,4 @@
+{"contract":1,"command":"finance datev","env":"dev","at":1791590400,"from":"2026-10-01","to":"2026-12-31",
+ "file":"/Users/me/Documents/Azlin/finance/datev-2026-Q4.csv","entries":11,"bytes":4420,
+ "warnings":["no Beraternummer / Mandantennummer in finance.toml [datev]: the advisor's import asks for them"],
+ "notes":["A DATEV-Format Buchungsstapel (EXTF 700, format version 13, Windows-1252): the advisor imports it."]}

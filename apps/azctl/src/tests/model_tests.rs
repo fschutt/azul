@@ -61,6 +61,17 @@ const FIXTURES: &[(&str, &str, i32)] = &[
     ("payments-stop-mandate-plan", fixture!("payments-stop-mandate-plan.json"), 0),
     ("authority-respond-plan", fixture!("authority-respond-plan.json"), 0),
     ("authority-add-done", fixture!("authority-add-done.json"), 0),
+    ("finance-summary", fixture!("finance-summary.json"), 0),
+    ("finance-deadlines", fixture!("finance-deadlines.json"), 0),
+    ("finance-ustva", fixture!("finance-ustva.json"), 0),
+    ("finance-oss", fixture!("finance-oss.json"), 0),
+    ("finance-datev", fixture!("finance-datev.json"), 0),
+    ("finance-evidence", fixture!("finance-evidence.json"), 0),
+    ("finance-journal", fixture!("finance-journal.json"), 0),
+    ("finance-costs", fixture!("finance-costs.json"), 0),
+    ("finance-project", fixture!("finance-project.json"), 0),
+    ("finance-filed-plan", fixture!("finance-filed-plan.json"), 0),
+    ("finance-post-plan", fixture!("finance-post-plan.json"), 0),
 ];
 
 fn doc(text: &str) -> Document {

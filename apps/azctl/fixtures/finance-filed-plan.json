@@ -1,0 +1,6 @@
+{"contract":1,"command":"finance filed","env":"dev","at":1791590400,
+ "action":"finance filed","dry_run":true,"summary":"Record the oss return for 2026-Q4 as filed (reference BZSt-0001)",
+ "steps":["keep the figures as filed (journal entries up to #11) in tax_filings","later OSS corrections of this quarter build on these figures"],
+ "warnings":[],"costs_money":false,"destructive":false,"done":false,
+ "details":{"kind":"oss","period":"2026-Q4","reference":"BZSt-0001","paid_day":null,"journal_seq_to":11,"figures":{"total_vat_cents":1494}},
+ "result":null}

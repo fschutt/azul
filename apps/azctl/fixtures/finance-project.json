@@ -1,0 +1,16 @@
+{"contract":1,"command":"finance project","env":"dev","at":1791590400,
+ "assumptions":{"months":3,"start_subscribers":0.0,"new_per_month":50.0,"growth":0.05,"churn":0.02,"yearly_share":0.4,"vat_permille":200,"fill":0.3,
+  "tiers":[{"id":"1TB","month_cents":499,"year_cents":4990,"quota_tb":1.0,"share":1.0}],"route_monthly":"gocardless_sepa","route_yearly":"stripe_card"},
+ "costs":{"fixed_monthly_cents":31700,"per_tb_month_cents":0,"compliance_yearly_cents":200000},
+ "projection":{"rows":[
+   {"month":1,"subscribers":50.0,"payments":0.0,"gross_cents":0,"vat_cents":0,"fees_cents":0,"revenue_cents":0,"costs_cents":48367,"margin_cents":-48367,"stored_tb":15.0},
+   {"month":2,"subscribers":101.9,"payments":50.0,"gross_cents":114770,"vat_cents":19128,"fees_cents":2500,"revenue_cents":93142,"costs_cents":48367,"margin_cents":44775,"stored_tb":30.6},
+   {"month":3,"subscribers":155.8,"payments":55.4,"gross_cents":129600,"vat_cents":21600,"fees_cents":2900,"revenue_cents":105100,"costs_cents":48367,"margin_cents":56733,"stored_tb":46.7}],
+  "gross_cents":244370,"vat_cents":40728,"fees_cents":5400,"revenue_cents":198242,"costs_cents":145101,"margin_cents":53141,"first_positive_month":2,
+  "mor":[
+   {"route":"stripe_managed_payments","fees_cents":11000,"margin_cents":42541,"ours_minus_mor_cents":10600},
+   {"route":"paddle","fees_cents":14000,"margin_cents":39541,"ours_minus_mor_cents":13600},
+   {"route":"polar_starter","fees_cents":16500,"margin_cents":37041,"ours_minus_mor_cents":16100},
+   {"route":"creem","fees_cents":11800,"margin_cents":41741,"ours_minus_mor_cents":11400}]},
+ "break_even":[{"tier":"1TB","period":"month","price_cents":499,"mor":"paddle","monthly_cents":166333}],
+ "notes":["A model for decisions, not a forecast: every number comes from the assumptions."]}

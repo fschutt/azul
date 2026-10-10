@@ -218,6 +218,8 @@ fn every_action_has_its_command_path() {
         (ActionKind::AuthorityRespond, "authority respond"),
         (ActionKind::NodeAdminRotate, "secrets rotate"),
         (ActionKind::SecretsAnchor, "secrets anchor"),
+        (ActionKind::FinanceFiled, "finance filed"),
+        (ActionKind::FinancePost, "finance post"),
     ];
     for (kind, label) in kinds {
         assert_eq!(kind.label(), label);
@@ -297,4 +299,20 @@ fn admin_tokens_rotate_and_nodes_anchor_one_by_one_or_all_at_once() {
     assert!(secrets_anchor("").is_err());
     assert_eq!(secrets_anchor_all().args, v(&["secrets", "anchor", "--all"]));
     assert_eq!(secrets_anchor_all().label(), "secrets anchor");
+}
+
+#[test]
+fn a_return_is_recorded_as_filed_with_its_period_and_reference() {
+    let oss = finance_filed("oss", "2026-Q4", " BZSt-0001 ").expect("valid");
+    assert_eq!(oss.kind, ActionKind::FinanceFiled);
+    let want = v(&["finance", "filed", "oss", "2026-Q4", "--reference", "BZSt-0001"]);
+    assert_eq!(oss.args, want);
+    let ustva = finance_filed("ustva", "2026-10", "").expect("no reference is allowed");
+    assert_eq!(ustva.args, v(&["finance", "filed", "ustva", "2026-10"]));
+    assert!(finance_filed("vat", "2026-10", "").is_err(), "ustva, oss, zm or ust_annual");
+    assert!(finance_filed("oss", " ", "").is_err(), "a period");
+    let post = finance_post();
+    assert_eq!(post.kind, ActionKind::FinancePost);
+    assert_eq!(post.plan_args(), v(&["finance", "post", "--dry-run"]));
+    assert!(!post.long_running());
 }

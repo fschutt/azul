@@ -31,6 +31,36 @@ pub const PROGRESS: &str = "progress";
 pub const CANCEL: &str = "cancel";
 pub const EMPTY: &str = "empty";
 
+// ---- Finance ----
+pub const FINANCE_TAB: &str = "finance-tab";
+pub const FIN_YEAR: &str = "fin-year";
+pub const FIN_DEADLINES: &str = "fin-deadlines";
+pub const FIN_COUNTRIES: &str = "fin-countries";
+pub const FIN_THRESHOLDS: &str = "fin-thresholds";
+pub const FIN_FOREIGN: &str = "fin-foreign";
+pub const FIN_MONTH: &str = "fin-month";
+pub const FIN_QUARTER: &str = "fin-quarter";
+pub const FIN_REFERENCE: &str = "fin-reference";
+pub const FIN_APPLY: &str = "fin-apply";
+pub const FIN_USTVA: &str = "fin-ustva";
+pub const FIN_OSS: &str = "fin-oss";
+pub const FIN_CSV: &str = "fin-csv";
+pub const FIN_DATEV: &str = "fin-datev";
+pub const FIN_FILED_USTVA: &str = "fin-filed-ustva";
+pub const FIN_FILED_OSS: &str = "fin-filed-oss";
+pub const FIN_POST: &str = "fin-post";
+pub const FIN_EVIDENCE: &str = "fin-evidence";
+pub const FIN_JOURNAL: &str = "fin-journal";
+pub const FIN_PROJECT: &str = "fin-project";
+pub const FIN_MOR: &str = "fin-mor";
+pub const FIN_COSTS: &str = "fin-costs";
+pub const PROJ_MONTHS: &str = "proj-months";
+pub const PROJ_NEW: &str = "proj-new";
+pub const PROJ_GROWTH: &str = "proj-growth";
+pub const PROJ_CHURN: &str = "proj-churn";
+pub const PROJ_YEARLY: &str = "proj-yearly";
+pub const PROJ_FILL: &str = "proj-fill";
+
 // ---- the confirm (azul's MessageBox; its buttons are addressed by their labels) ----
 pub const CONFIRM: &str = "confirm";
 

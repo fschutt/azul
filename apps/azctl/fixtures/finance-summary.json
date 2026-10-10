@@ -1,0 +1,18 @@
+{"contract":1,"command":"finance summary","env":"dev","at":1791590400,
+ "year":2026,"from":"2026-01-01","to":"2026-12-31","oss_since":"2026-01-01",
+ "months":[{"month":"2026-10","gross_cents":10978,"net_cents":9983,"vat_cents":995,"sales":5,"reversals":1}],
+ "countries":[
+  {"country":"CH","scheme":"non_eu","gross_cents":4990,"net_cents":4990,"vat_cents":0,"sales":1,"reversals":0},
+  {"country":"DE","scheme":"domestic","gross_cents":499,"net_cents":419,"vat_cents":80,"sales":2,"reversals":1},
+  {"country":"FR","scheme":"oss","gross_cents":5489,"net_cents":4574,"vat_cents":915,"sales":2,"reversals":0}],
+ "gross_cents":10978,"net_cents":9983,"vat_cents":995,"sales":5,"reversals":1,"review":1,"conflicts":2,
+ "thresholds":[
+  {"name":"eu_10000","limit_cents":1000000,"previous_cents":0,"current_cents":4574,"share":0.004574,"exceeded":false},
+  {"name":"one_item_100000","limit_cents":10000000,"previous_cents":0,"current_cents":4574,"share":0.0004574,"exceeded":false}],
+ "foreign":[{"country":"CH","policy":"sell","counted_cents":9983,"approx_limit_cents":10700000,"share":0.000933,"level":"ok"}],
+ "deadlines":[
+  {"filing":"ustva","period":"2026-09","due":"2026-10-12","due_at":1791763200,"days_left":2,"moved":true,"note":"Mein ELSTER, Umsatzsteuer-Voranmeldung: type the Kennzahlen azctl shows, then pay Kz 83","amount_cents":0,"filed":true},
+  {"filing":"oss","period":"2026-Q3","due":"2026-10-31","due_at":1793404800,"days_left":21,"moved":false,"note":"BZSt online portal: upload the OSS CSV and submit; transfer the total with the return's reference number so that it arrives by this day","amount_cents":0,"filed":false},
+  {"filing":"ustva","period":"2026-10","due":"2026-11-10","due_at":1794268800,"days_left":31,"moved":false,"note":"Mein ELSTER, Umsatzsteuer-Voranmeldung: type the Kennzahlen azctl shows, then pay Kz 83","amount_cents":76,"filed":false}],
+ "journal_entries":6,
+ "notes":["Payer and drive are unlinkable (D37): the journal holds country codes, amounts, rates, days and provider references, never a name, an email, an address or a drive.","azctl prepares the returns; you file them in Mein ELSTER and the BZSt portal and pay (TAX-PLAN.md §10). Not legal or tax advice: TAX-PLAN.md §16 lists what the tax advisor must confirm."]}

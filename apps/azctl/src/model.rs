@@ -77,6 +77,8 @@ pub enum Body {
     Hetzner(HetznerDoc),
     Config(ConfigDoc),
     DevStatus(DevStatusDoc),
+    /// `finance ...` (crate::finance).
+    Finance(Box<crate::finance::FinanceBody>),
     Action(ActionDoc),
     /// A command AzCtl shows as it came (a document of a command it has no page for).
     Other(Value),
@@ -1341,6 +1343,9 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "hetzner status" => Body::Hetzner(read(v)?),
         "config show" => Body::Config(read(v)?),
         "dev status" => Body::DevStatus(read(v)?),
+        c if crate::finance::handles(c) => {
+            Body::Finance(Box::new(crate::finance::read_body(c, v)?))
+        }
         _ => Body::Other(v),
     })
 }

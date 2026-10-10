@@ -53,6 +53,24 @@ pub enum Field {
     RespondProvided,
     /// `authority respond --notes`.
     RespondNotes,
+    /// Finance, Returns: the UStVA's month (YYYY-MM).
+    FinanceMonth,
+    /// Finance, Returns: the OSS return's quarter (YYYY-Qn).
+    FinanceQuarter,
+    /// `finance filed --reference`.
+    FinanceReference,
+    /// `finance project --months`.
+    ProjMonths,
+    /// `finance project --new`.
+    ProjNew,
+    /// `finance project --growth` (per cent).
+    ProjGrowth,
+    /// `finance project --churn` (per cent).
+    ProjChurn,
+    /// `finance project --yearly` (per cent).
+    ProjYearly,
+    /// `finance project --fill` (per cent).
+    ProjFill,
 }
 
 /// Every on / off choice of the pages.
@@ -115,9 +133,18 @@ impl Default for Forms {
             (Field::SelftestSize, "1MB"),
             (Field::AddCategory, "copyright"),
             (Field::HaltReason, "operator halt"),
+            (Field::ProjMonths, "24"),
+            (Field::ProjNew, "50"),
+            (Field::ProjGrowth, "5"),
+            (Field::ProjChurn, "2"),
+            (Field::ProjYearly, "40"),
+            (Field::ProjFill, "30"),
         ] {
             f.set(field, value);
         }
+        let (month, quarter) = crate::finance::default_periods(crate::format::now());
+        f.set(Field::FinanceMonth, &month);
+        f.set(Field::FinanceQuarter, &quarter);
         f
     }
 }
