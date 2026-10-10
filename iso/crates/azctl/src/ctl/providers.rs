@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
-use super::out::{self, Action};
+use super::out::{self, Action, Progress};
 use super::secrets;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -576,8 +576,11 @@ pub async fn block_order_tx(
         )?,
         "cancelled"
     );
+    // every placed order is kept: a stop names them and the order for the rest (an order is a
+    // POST, never retried; a timeout does not say whether Robot placed it)
+    let mut p = Progress::new();
     let mut out = Vec::new();
-    for _ in 0..count {
+    for i in 1..=count {
         let mut body = json!({"product_id": product["id"], "location": location, "dist": "Rescue system", "lang": "en"});
         if let Some(k) = ssh_key {
             body["authorized_key"] = json!([k]);
@@ -585,23 +588,72 @@ pub async fn block_order_tx(
         if !addons.is_empty() {
             body["addon"] = json!(addons);
         }
-        let r = api
+        let r = match api
             .call(
                 Provider::Robot,
                 "POST",
                 "/order/server/transaction",
                 Some(body),
             )
-            .await?;
-        let id = r["transaction"]["id"].as_str().unwrap_or("?").to_string();
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                p.next(order_rest_command(
+                    server_type,
+                    locations,
+                    count - i + 1,
+                    uplink_10g,
+                ));
+                return Err(p.fail(order_failed(i, count, e)));
+            }
+        };
+        let Some(id) = r["transaction"]["id"].as_str().map(String::from) else {
+            p.next(order_rest_command(
+                server_type,
+                locations,
+                count - i,
+                uplink_10g,
+            ));
+            let e = anyhow::anyhow!("Robot answered without a transaction id: {r}");
+            return Err(p.fail(order_failed(i, count, e)));
+        };
         let status = r["transaction"]["status"]
             .as_str()
             .unwrap_or("?")
             .to_string();
         say!("transaction {id}: {status}");
+        p.did(format!(
+            "ordered server {i} of {count}: transaction {id} ({status})"
+        ));
         out.push((id, status));
     }
     Ok(out)
+}
+
+/// The order for the servers a stopped `block order` did not place.
+pub fn order_rest_command(
+    server_type: &str,
+    locations: &[String],
+    left: u32,
+    uplink_10g: bool,
+) -> String {
+    let mut c = format!("azctl block order --type {server_type} --count {left}");
+    if !locations.is_empty() {
+        c.push_str(&format!(" --locations {}", locations.join(",")));
+    }
+    if uplink_10g {
+        c.push_str(" --uplink-10g");
+    }
+    c
+}
+
+/// The error of order `i` of `count`: it may have been placed (a timeout does not say), so the
+/// transactions are looked at before anything is ordered again.
+pub fn order_failed(i: u32, count: u32, e: anyhow::Error) -> anyhow::Error {
+    e.context(format!(
+        "order {i} of {count} failed and may have been placed: look at the transactions (`azctl hetzner status`) before ordering again"
+    ))
 }
 
 pub async fn transaction_wait(api: &Api, ids: &[String]) -> anyhow::Result<Vec<Value>> {

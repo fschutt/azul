@@ -1969,8 +1969,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         )
                         .await?;
                         let ids: Vec<String> = tx.iter().map(|(id, _)| id.clone()).collect();
-                        ctl.rollout_log("ctl", "block-order", Some(&ids.join(",")))
-                            .await?;
+                        let detail = ids.join(",");
+                        if let Some(w) = ctl.log_done("ctl", "block-order", Some(&detail)).await {
+                            a.warnings.push(w);
+                        }
                         a.finish(json!({
                             "transactions": tx.iter().map(|(id, status)| json!({"id": id, "status": status})).collect::<Vec<_>>(),
                         }));

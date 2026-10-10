@@ -853,6 +853,30 @@ impl Ctl {
         Ok(())
     }
 
+    /// The `rollout_log` row of a change that is DONE: tried three times, and when Turso still
+    /// refuses, a warning (said, and for the document) instead of an error: a done change that
+    /// answers with an error is done twice by its re-run.
+    pub async fn log_done(
+        &self,
+        actor: &str,
+        action: &str,
+        detail: Option<&str>,
+    ) -> Option<String> {
+        let mut last = String::new();
+        for attempt in 0..3u64 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(500 * attempt)).await;
+            }
+            match self.rollout_log(actor, action, detail).await {
+                Ok(()) => return None,
+                Err(e) => last = format!("{e:#}"),
+            }
+        }
+        let w = log_warning(action, &last);
+        say!("warning: {w}");
+        Some(w)
+    }
+
     /// Sets a `node_config` key, signed by the keychain's generation (AZLINSEC17 fix 5).
     pub async fn node_config_set(&self, key: &str, value: &str) -> anyhow::Result<()> {
         let master = self.token_master()?;
@@ -875,6 +899,11 @@ impl Ctl {
             })
             .collect())
     }
+}
+
+/// The warning of a done change whose `rollout_log` row Turso refused ([`Ctl::log_done`]).
+pub fn log_warning(action: &str, error: &str) -> String {
+    format!("done, but its rollout_log row ({action}) was not written: {error}")
 }
 
 /// The environment's JWT signing seed (local sqld only; Turso Cloud mints its own tokens).
