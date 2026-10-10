@@ -12,6 +12,7 @@ pub mod ec;
 pub mod meta;
 pub mod node_token;
 pub mod raft;
+pub mod release_floor;
 pub mod remote;
 pub mod repair;
 pub mod s3;
