@@ -1,6 +1,7 @@
-//! SMART over `SG_IO` ATA PASS-THROUGH (16) (§7.8): no smartctl in the image. Linux only; the only
-//! `unsafe` in `s3d`, confined to the ioctl and a `#[repr(C)]` header. Returns `None` on anything that is
-//! not a SATA disk (virtio in VMs), which the caller treats as "no data".
+//! Reads a disk's SMART data with an ATA PASS-THROUGH (16) command over `SG_IO`, because the image
+//! has no smartctl. Linux only. The `unsafe` here is only the ioctl and its `#[repr(C)]` header. On
+//! anything that is not a SATA disk (virtio in VMs) it returns None, which the caller treats as
+//! "no data".
 
 #![allow(unsafe_code)]
 
@@ -17,6 +18,8 @@ const ATA_SMART: u8 = 0xB0;
 const SMART_READ_DATA: u8 = 0xD0;
 const SMART_RETURN_STATUS: u8 = 0xDA;
 
+/// Linux's `sg_io_hdr_t` from `<scsi/sg.h>` (see `man 4 sg`). The fields must keep this order and
+/// these types. [`ata_smart`] fills in the request and reads back `host_status`.
 #[repr(C)]
 struct SgIoHdr {
     interface_id: libc::c_int,
@@ -56,6 +59,7 @@ fn ata_smart(dev: &File, feature: u8, data: Option<&mut [u8; 512]>) -> Option<[u
         0x20
     };
     cdb[4] = feature;
+    // Every SMART command carries 0x4F and 0xC2 in LBA mid and LBA high.
     cdb[6] = if has_data { 1 } else { 0 };
     cdb[10] = 0x4F;
     cdb[12] = 0xC2;
@@ -98,6 +102,8 @@ fn ata_smart(dev: &File, feature: u8, data: Option<&mut [u8; 512]>) -> Option<[u
     Some(sense)
 }
 
+/// The raw value of SMART attribute `id`. The table holds 30 entries of 12 bytes from offset 2,
+/// with the raw value little-endian in bytes 5..11.
 fn attr_raw(data: &[u8; 512], id: u8) -> Option<i64> {
     (0..30)
         .map(|i| &data[2 + i * 12..2 + i * 12 + 12])
@@ -120,7 +126,8 @@ pub fn read_device(path: &Path) -> Option<Smart> {
     let mut data = [0u8; 512];
     ata_smart(&dev, SMART_READ_DATA, Some(&mut data))?;
     let sense = ata_smart(&dev, SMART_RETURN_STATUS, None);
-    // The ATA return descriptor (type 0x09) in descriptor-format sense: LBA mid at +9, LBA high at +11.
+    // The ATA return descriptor (type 0x09) in descriptor-format sense: LBA mid at +9, LBA high at
+    // +11. A disk past its failure threshold answers 0xF4 and 0x2C there instead of 0x4F and 0xC2.
     let healthy = match sense {
         Some(s) if s[0] & 0x7f == 0x72 && s[8] == 0x09 => !(s[17] == 0xF4 && s[19] == 0x2C),
         _ => true,
