@@ -18,6 +18,34 @@ pub const FAMILY_IDLE_SECS: i64 = 90 * 86_400;
 pub const LOCKDOWN_PENDING_SECS: i64 = 48 * 3600;
 pub const LOCKDOWN_DELETE_PAUSE_SECS: i64 = 24 * 3600;
 const USED_HASHES_KEPT: usize = 20;
+/// The member of the family a recovery-key lockdown makes, until its 48 h notice ends (D42).
+pub const RECOVERY_PENDING: &str = "recovery-pending";
+
+/// What a `recovery-pending` family gets from every drive-token route but the drive's status
+/// (D42): the drive is handed over only when the notice ends, so its bucket - and the recovery
+/// wrap in it, with the code the drive key - stays out of reach meanwhile, and nothing the family
+/// could do then (members, keys, a lockdown by token, restores) happens before the owner's
+/// devices had their 48 h to cancel.
+pub(crate) fn lockdown_pending(drive: &Drive) -> Response {
+    Response::json(
+        403,
+        json!({
+            "error": "lockdown_pending",
+            "message": "the drive is handed over when its 48 h notice ends",
+            "pending_until": drive.lockdown_pending_until.map(azlin_proto::time::rfc3339),
+        }),
+    )
+}
+
+/// Refuses a `recovery-pending` member with [`lockdown_pending`]. Called after the token is
+/// checked (a stranger learns nothing) and before anything is written or rotated (the pending
+/// device keeps its token for the hand-over).
+pub(crate) fn not_pending(drive: &Drive, member: &str) -> Result<(), Response> {
+    if member == RECOVERY_PENDING {
+        return Err(lockdown_pending(drive));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct Drive {
@@ -670,8 +698,18 @@ pub async fn refresh<H: HttpPost>(
     req: &Request,
     now: i64,
 ) -> ApiResult {
-    let drive = load_drive(svc, id).await?;
+    let mut drive = load_drive(svc, id).await?;
+    // a recovery-key lockdown whose 48 h are over hands the drive over first, as the tick would:
+    // the pending device gets the drive as soon as it is due. Its credentials are then issued a
+    // second after the hand-over's revocation row, which would cut them off otherwise.
+    let mut issued_at = now;
+    if drive.lockdown_pending_until.is_some_and(|u| u <= now) {
+        finish_lockdown(svc, &drive.id, &drive.bucket, now).await?;
+        drive = load_drive(svc, id).await?;
+        issued_at = now + 1;
+    }
     let (family, member) = authenticate(svc, id, req, now).await?;
+    not_pending(&drive, &member)?;
     let token = rotate(svc, &family, now).await?;
     let mut d = drive.clone();
     // a pool drive's first refresh is its first use (pool.rs): from now on it counts as active
@@ -708,7 +746,7 @@ pub async fn refresh<H: HttpPost>(
         .unwrap_or("Azlin Storage");
     Ok(Response::json(
         200,
-        signup_response(svc, &d, name, &member, &token, now).await?,
+        signup_response(svc, &d, name, &member, &token, issued_at).await?,
     ))
 }
 
@@ -1058,55 +1096,64 @@ pub async fn lockdown_cancel<H: HttpPost>(
     Ok(Response::json(200, json!({"cancelled": true})))
 }
 
-/// Recovery-key lockdowns past their 48 h: hand the drive over (revoke every other family).
+/// Recovery-key lockdowns past their 48 h: hand each drive over ([`finish_lockdown`]).
 pub async fn finish_pending_lockdowns<H: HttpPost>(
     svc: &Service<H>,
     now: i64,
 ) -> Result<(), Response> {
     let due = svc.db.query("select id, bucket from drives where lockdown_pending_until is not null and lockdown_pending_until <= ?", args![now]).await.map_err(db_err)?;
-    if due.is_empty() {
-        return Ok(());
+    for r in due.iter() {
+        finish_lockdown(svc, &r.str("id"), &r.str("bucket"), now).await?;
     }
+    Ok(())
+}
+
+/// A recovery-key lockdown past its 48 h: the drive handed over (every other family revoked, the
+/// pending one the owner's), its links and long-lived keys revoked, the delete pause started. The
+/// tick does it, and the refresh for its own drive when it comes first; done twice it changes
+/// nothing more (the revocations and the hand-over apply to what is left).
+async fn finish_lockdown<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    bucket: &str,
+    now: i64,
+) -> Result<(), Response> {
     let master = svc.current_master().await?;
     let held = svc.config().masters();
-    for r in due.iter() {
-        let id = r.str("id");
-        let bucket = r.str("bucket");
-        let others = "drive = ? and member != 'recovery-pending'";
-        let revoke = rowsig::family_revoke(others, args![id.clone()], now, "lockdown");
-        let mut stmts = vec![revoke];
-        // the pending device becomes the owner: only a family a token master MAC'd (AZLINSEC17
-        // F25), MAC'd again as the owner's
-        let sql = "select * from drive_tokens where drive = ? and member = 'recovery-pending' and revoked_at is null";
-        let pending = svc.db.query(sql, args![id.clone()]).await.map_err(db_err)?;
-        for p in pending.iter() {
-            let f = rowsig::row_family(&p);
-            let mac = p.opt_str("mac");
-            if rowsig::mac_ok(&held, &rowsig::family_msg(&f), mac.as_deref()) {
-                stmts.push(rowsig::family_hand_over(&master, &f, "owner"));
-            }
+    let others = "drive = ? and member != 'recovery-pending'";
+    let revoke = rowsig::family_revoke(others, args![id], now, "lockdown");
+    let mut stmts = vec![revoke];
+    // the pending device becomes the owner: only a family a token master MAC'd (AZLINSEC17
+    // F25), MAC'd again as the owner's
+    let sql = "select * from drive_tokens where drive = ? and member = 'recovery-pending' and revoked_at is null";
+    let pending = svc.db.query(sql, args![id]).await.map_err(db_err)?;
+    for p in pending.iter() {
+        let f = rowsig::row_family(&p);
+        let mac = p.opt_str("mac");
+        if rowsig::mac_ok(&held, &rowsig::family_msg(&f), mac.as_deref()) {
+            stmts.push(rowsig::family_hand_over(&master, &f, "owner"));
         }
-        stmts.extend([
-            Stmt::new("update public_links set revoked_at = ? where bucket = ? and revoked_at is null", args![now, bucket.clone()]),
-            revocation(&master, &id, None, now),
-            Stmt::new("update drives set lockdown_pending_until = null where id = ?", args![id.clone()]),
-            Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'lockdown_completed','recovery',null)", args![id.clone(), now]),
-        ]);
-        svc.db.execute_many(&stmts).await.map_err(db_err)?;
-        rowsig::mac_revoked_families(&svc.db, &master, "drive = ?", args![id], now)
-            .await
-            .map_err(db_err)?;
-        // signed (AZLINSEC17 fix 5): the keys' revocations and the bucket nodes act on
-        rowsig::revoke_keys(&svc.db, &master, "bucket = ?", args![bucket.clone()], now)
-            .await
-            .map_err(db_err)?;
-        let until = now + LOCKDOWN_DELETE_PAUSE_SECS;
-        change_bucket(svc, &bucket, |b| {
-            b.read_only = false;
-            b.lockdown_until = Some(until);
-        })
-        .await?;
     }
+    stmts.extend([
+        Stmt::new("update public_links set revoked_at = ? where bucket = ? and revoked_at is null", args![now, bucket]),
+        revocation(&master, id, None, now),
+        Stmt::new("update drives set lockdown_pending_until = null where id = ?", args![id]),
+        Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'lockdown_completed','recovery',null)", args![id, now]),
+    ]);
+    svc.db.execute_many(&stmts).await.map_err(db_err)?;
+    rowsig::mac_revoked_families(&svc.db, &master, "drive = ?", args![id], now)
+        .await
+        .map_err(db_err)?;
+    // signed (AZLINSEC17 fix 5): the keys' revocations and the bucket nodes act on
+    rowsig::revoke_keys(&svc.db, &master, "bucket = ?", args![bucket], now)
+        .await
+        .map_err(db_err)?;
+    let until = now + LOCKDOWN_DELETE_PAUSE_SECS;
+    change_bucket(svc, bucket, |b| {
+        b.read_only = false;
+        b.lockdown_until = Some(until);
+    })
+    .await?;
     Ok(())
 }
 
