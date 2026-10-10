@@ -68,19 +68,44 @@ pub fn pending_handoff() -> Option<String> {
 /// the kernel file `file` names listed in it with these bytes' SHA-256. s3d runs as uid 1000 and
 /// faces the internet; init does not kexec on its word.
 pub fn verify_handover(dir: &Path, version: &str, keys: &[String]) -> Result<Vec<u8>, String> {
-    let _ = keys;
-    let kernel = dir.join("kernel");
-    let _ = version;
-    safe_fs::read_regular(&kernel, KERNEL_CAP).map_err(|e| format!("{}: {e}", kernel.display()))
+    // the version goes into the ESP's `pending` and into log lines: a plain token only
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-');
+    if version.is_empty() || version.len() > 64 || !version.chars().all(plain) || version == ".." {
+        return Err(format!("{version:?} is not a release version"));
+    }
+    let read = |name: &str, cap: u64| {
+        let p = dir.join(name);
+        safe_fs::read_regular(&p, cap).map_err(|e| format!("{}: {e}", p.display()))
+    };
+    let sums = read("SHA256SUMS", 1 << 20)?;
+    let sig = String::from_utf8(read("SHA256SUMS.sig", 4096)?)
+        .map_err(|_| "SHA256SUMS.sig is not text".to_string())?;
+    let file = String::from_utf8(read("file", SMALL_CAP)?)
+        .map_err(|_| "`file` is not text".to_string())?;
+    let file = file.trim();
+    azlin_proto::release::verify_release(keys, version, &sums, &sig)
+        .map_err(|e| format!("SHA256SUMS signature for {version}: {e}"))?;
+    let listed = azlin_proto::release::parse_sums(&String::from_utf8_lossy(&sums))
+        .into_iter()
+        .find(|e| e.file == file)
+        .ok_or_else(|| format!("{file} is not in the signed SHA256SUMS"))?;
+    let kernel = read("kernel", KERNEL_CAP)?;
+    let got = crate::util::sha256_hex(&kernel);
+    if !azlin_proto::ct_eq(got.as_bytes(), listed.sha256.as_bytes()) {
+        return Err(format!(
+            "{file}: SHA-256 {got} is not the signed {}",
+            listed.sha256
+        ));
+    }
+    Ok(kernel)
 }
 
-/// Copies the kernel into the other slot, records the pending promotion and loads it for kexec.
-pub fn stage_and_load(version: &str) -> Result<(), String> {
-    let kernel = Path::new(NEXT_DIR).join("kernel");
+/// Checks the hand-over ([`verify_handover`] with the image's release `keys`), copies the kernel
+/// into the other slot, records the pending promotion and loads it for kexec.
+pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
     // read once, bounded: what is verified, staged and loaded are these bytes, whatever s3d does
-    // to its file afterwards
-    let bytes = safe_fs::read_regular(&kernel, KERNEL_CAP)
-        .map_err(|e| format!("{}: {e}", kernel.display()))?;
+    // to its files afterwards
+    let bytes = verify_handover(Path::new(NEXT_DIR), version, keys)?;
     let cur = current_slot();
     let next = other_slot(&cur);
     if let Some(esp) = esp() {

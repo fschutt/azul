@@ -254,6 +254,13 @@ pub fn main(_args: &[String]) {
         }
     );
 
+    // the release keys a hand-over must be signed with (I3): the image's, and node.toml's `[dev]`
+    // ones only in a dev build (as s3d, F27)
+    let release_keys = crate::s3d::upgrade::trusted_release_keys(
+        node.as_ref()
+            .map(|n| n.dev.release_pubkeys.as_slice())
+            .unwrap_or(&[]),
+    );
     // the main loop: reap children, restart s3d, act on shutdown requests
     let mut restart_at: Option<std::time::Instant> = None;
     let power = loop {
@@ -264,7 +271,7 @@ pub fn main(_args: &[String]) {
             Ok(Request::Power(p)) => break p,
             Ok(Request::Child) | Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(version) = upgrade::pending_handoff() {
-                    match upgrade::stage_and_load(&version) {
+                    match upgrade::stage_and_load(&version, &release_keys) {
                         Ok(()) => break Power::Kexec,
                         Err(e) => {
                             initwarn!("upgrade to {version}: {e}");
