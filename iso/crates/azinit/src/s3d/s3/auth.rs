@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use azlin_proto::control::LinkBlock;
 use azlin_proto::creds::{self, Perms, Principal, LONG_LIVED_PREFIX, TEMP_PREFIX};
 use azlin_proto::errors::AzlinError;
 use s3s::access::{S3Access, S3AccessContext};
@@ -51,6 +52,35 @@ pub fn prefix_in_scope(granted: Option<&str>, prefix: &str) -> bool {
 /// another key finds no such upload (as on AWS).
 pub fn upload_for_key(upload_key: &str, key: &str) -> bool {
     upload_key == key
+}
+
+/// Whether `key` of `bucket` was disabled after a report (a link block not lifted).
+pub fn link_blocked(blocks: &[LinkBlock], bucket: &str, key: &str) -> bool {
+    blocks.iter().any(|lb| {
+        lb.bucket == bucket && lb.object_key.as_deref() == Some(key) && lb.lifted_at.is_none()
+    })
+}
+
+/// Why a CopyObject source is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceRefusal {
+    /// Outside the credential's prefix.
+    OutsidePrefix,
+    /// Disabled after a report: a copy would serve it again under a new key.
+    LinkBlocked,
+}
+
+/// Why the copy source `key` of `bucket` is refused, if it is. Today: the prefix only.
+pub fn copy_source_refusal(
+    granted: Option<&str>,
+    _blocks: &[LinkBlock],
+    _bucket: &str,
+    key: &str,
+) -> Option<SourceRefusal> {
+    if !key_in_scope(granted, key) {
+        return Some(SourceRefusal::OutsidePrefix);
+    }
+    None
 }
 
 /// The secret of a key ID's epoch word. A word of a generation newer than every trusted one is a
@@ -395,9 +425,7 @@ impl S3Access for Auth {
                         &rid,
                     ));
                 }
-                if st.snap.link_blocks.iter().any(|lb| {
-                    lb.bucket == *b && lb.object_key.as_deref() == Some(k) && lb.lifted_at.is_none()
-                }) {
+                if link_blocked(&st.snap.link_blocks, b, k) {
                     return Err(errors::azlin(
                         AzlinError::LinkBlocked,
                         "this object was disabled after a report",

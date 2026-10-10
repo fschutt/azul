@@ -226,18 +226,6 @@ impl AzlinS3 {
         }
     }
 
-    /// `AccessDenied` unless `key` is inside the caller's prefix.
-    fn in_scope(&self, cx: &Ctx, key: &str) -> S3Result<()> {
-        if auth::key_in_scope(cx.caller.prefix(), key) {
-            return Ok(());
-        }
-        Err(errors::plain(
-            S3ErrorCode::AccessDenied,
-            auth::OUTSIDE_PREFIX,
-            &cx.rid,
-        ))
-    }
-
     /// `AccessDenied` unless a listing of `prefix` stays inside the caller's prefix.
     fn prefix_in_scope(&self, cx: &Ctx, prefix: &str) -> S3Result<()> {
         if auth::prefix_in_scope(cx.caller.prefix(), prefix) {
@@ -862,7 +850,29 @@ impl S3 for AzlinS3 {
                     &cx.rid,
                 ));
             }
-            self.in_scope(&cx, &src_key)?;
+            let st = self.node.control.get();
+            match auth::copy_source_refusal(
+                cx.caller.prefix(),
+                &st.snap.link_blocks,
+                &src_bucket,
+                &src_key,
+            ) {
+                None => {}
+                Some(auth::SourceRefusal::OutsidePrefix) => {
+                    return Err(errors::plain(
+                        S3ErrorCode::AccessDenied,
+                        auth::OUTSIDE_PREFIX,
+                        &cx.rid,
+                    ))
+                }
+                Some(auth::SourceRefusal::LinkBlocked) => {
+                    return Err(self.azlin(
+                        &cx,
+                        AzlinError::LinkBlocked,
+                        "the copy source was disabled after a report",
+                    ))
+                }
+            }
             let src = self.head_meta(&cx, &src_bucket, &src_key).await?;
             if let Some(c) = &input.copy_source_if_match {
                 if !cond_matches(c, &src.etag) {

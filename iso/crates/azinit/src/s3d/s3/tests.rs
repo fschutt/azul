@@ -128,3 +128,41 @@ async fn a_body_that_sends_nothing_for_the_idle_time_ends_with_a_timeout() {
         .await;
     assert_eq!(got.len(), 3);
 }
+
+#[test]
+fn a_copy_never_serves_a_reported_object_again_under_a_new_key() {
+    let block = azlin_proto::control::LinkBlock {
+        id: 1,
+        bucket: "drive-a".into(),
+        link_id: None,
+        object_key: Some("data/ab/reported".into()),
+        reason: "report".into(),
+        report_id: Some(7),
+        created_at: 1_791_255_600,
+        lifted_at: None,
+    };
+    let blocks = vec![block.clone()];
+    let refusal = |granted, key| auth::copy_source_refusal(granted, &blocks, "drive-a", key);
+    assert_eq!(
+        refusal(None, "data/ab/reported"),
+        Some(auth::SourceRefusal::LinkBlocked)
+    );
+    assert_eq!(refusal(None, "data/ab/other"), None);
+    assert_eq!(
+        refusal(Some("photos/"), "data/ab/other"),
+        Some(auth::SourceRefusal::OutsidePrefix)
+    );
+    // a lifted block, or one of another bucket, refuses nothing
+    let lifted = vec![azlin_proto::control::LinkBlock {
+        lifted_at: Some(1_791_300_000),
+        ..block.clone()
+    }];
+    assert_eq!(
+        auth::copy_source_refusal(None, &lifted, "drive-a", "data/ab/reported"),
+        None
+    );
+    assert_eq!(
+        auth::copy_source_refusal(None, &blocks, "drive-b", "data/ab/reported"),
+        None
+    );
+}
