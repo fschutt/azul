@@ -5,9 +5,18 @@
 //! `payment_events`, the tax journal and the sealed drive as for any payment), `reject` records why
 //! not. The customer is never told: the app polls its checkout every day.
 
+use azlin_proto::args;
+use azlin_proto::hrana::Row;
 use azlin_token::cash as tcash;
 use serde::Serialize;
 use serde_json::{json, Value};
+
+use super::config::{self, CtlConfig};
+use super::control::Ctl;
+use super::out::{self, Action};
+use super::payments::euros;
+use super::{dev, secrets};
+use azinit::util::now;
 
 /// A checkout as `cash show` needs it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -49,11 +58,37 @@ pub struct CashDoc {
     pub problems: Vec<String>,
 }
 
+/// The status a cash checkout has at `now`: `expired` past its 60 days while still waiting.
+pub fn status_now(facts: &CheckoutFacts, now: i64) -> String {
+    let waiting = facts.method == tcash::METHOD && facts.status == tcash::AWAITING;
+    if waiting && now >= facts.created_at + tcash::EXPIRES_SECS {
+        return tcash::EXPIRED.to_string();
+    }
+    facts.status.clone()
+}
+
+/// What stands in the way of a checkout in `status`, if anything.
+fn status_problem(status: &str, expires_at: &str) -> Option<String> {
+    match status {
+        tcash::AWAITING => None,
+        "approved" => Some("approved already: the customer has the drive".into()),
+        tcash::REJECTED => Some("rejected already".into()),
+        tcash::EXPIRED => Some(format!(
+            "expired on {expires_at}: the customer starts a new checkout"
+        )),
+        other => Some(format!("the checkout is {other}, not waiting for cash")),
+    }
+}
+
 /// The document of `code`, checked with `key` (none: the MAC is not checked) against `checkout`
 /// (the row the code names; none: no such checkout) at `now`.
-pub fn cash_doc(code: &str, key: Option<&[u8]>, checkout: Option<CheckoutFacts>, now: i64) -> CashDoc {
-    let _ = (key, checkout, now);
-    CashDoc {
+pub fn cash_doc(
+    code: &str,
+    key: Option<&[u8]>,
+    checkout: Option<CheckoutFacts>,
+    now: i64,
+) -> CashDoc {
+    let mut d = CashDoc {
         code: code.to_string(),
         reads: false,
         error: None,
@@ -67,38 +102,405 @@ pub fn cash_doc(code: &str, key: Option<&[u8]>, checkout: Option<CheckoutFacts>,
         expires_at: None,
         can_activate: false,
         problems: Vec::new(),
+    };
+    let a = match tcash::parse_code(code) {
+        Ok(a) => a,
+        Err(e) => {
+            d.error = Some(e.to_string());
+            d.problems.push(format!("the code does not read: {e}"));
+            return d;
+        }
+    };
+    d.reads = true;
+    d.checkout_id = Some(a.checkout_id.clone());
+    d.amount_cents = Some(a.amount_cents);
+    d.currency = Some(a.currency.clone());
+    d.mac = match key {
+        None => "unchecked",
+        Some(k) if a.mac_ok(k) => "ok",
+        Some(_) => "wrong",
     }
+    .to_string();
+    match d.mac.as_str() {
+        "unchecked" => d
+            .problems
+            .push("no cash key here to check the code with (`<env>/token-server.cash_key`)".into()),
+        "wrong" => d
+            .problems
+            .push("the code's check does not match: a typo, or another server's code".into()),
+        _ => {}
+    }
+    if a.currency != tcash::CURRENCY {
+        let why = format!("the code is for {}; the prices are in EUR", a.currency);
+        d.problems.push(why);
+    }
+    match &checkout {
+        None => d
+            .problems
+            .push(format!("no checkout {} on this environment", a.checkout_id)),
+        Some(f) => {
+            let price = f.amount_cents;
+            let matches = i64::from(a.amount_cents) == price;
+            d.amount_matches = Some(matches);
+            if !matches {
+                d.problems.push(format!(
+                    "the code says {}, the checkout's price is {}",
+                    euros(i64::from(a.amount_cents)),
+                    euros(price)
+                ));
+            }
+            if f.method != tcash::METHOD {
+                let why = format!("checkout {} is paid by {}, not cash", f.id, f.method);
+                d.problems.push(why);
+            }
+            let expires = azlin_proto::time::rfc3339(f.created_at + tcash::EXPIRES_SECS);
+            let status = status_now(f, now);
+            if let Some(why) = status_problem(&status, &expires) {
+                d.problems.push(why);
+            }
+            d.expires_at = Some(expires);
+            d.status = Some(status);
+        }
+    }
+    d.checkout = checkout;
+    d.can_activate = d.problems.is_empty();
+    d
 }
 
 /// Why `activate --received <received>` must not run on `doc` (none: it may).
 pub fn activation_refusal(doc: &CashDoc, received: i64, accept_short: bool) -> Option<String> {
-    let _ = (doc, received, accept_short);
-    Some("not built yet".into())
+    if !doc.can_activate {
+        let why = doc.problems.join("; ");
+        return Some(if why.is_empty() {
+            "the code does not check out".into()
+        } else {
+            why
+        });
+    }
+    if received <= 0 {
+        return Some("nothing arrived: --received takes the cents that did".into());
+    }
+    let price = doc.amount_cents.map(i64::from).unwrap_or(0);
+    if received < price && !accept_short {
+        return Some(format!(
+            "{} arrived, the price is {}: --accept-short activates it anyway",
+            euros(received),
+            euros(price)
+        ));
+    }
+    None
 }
 
 /// The `paid` event `activate` signs and posts to the token server's webhook: the provider's
 /// shape, `amount_cents` what arrived, `provider_ref` and `method` `cash`; `nonce` makes its
 /// `event_id` new for every activation run.
 pub fn paid_event(checkout_id: &str, received: i64, now: i64, nonce: &str) -> Value {
-    let _ = (checkout_id, received, now, nonce);
-    json!({})
+    json!({
+        "event": "paid",
+        "event_id": format!("cash-{checkout_id}-{nonce}"),
+        "created_at": now,
+        "checkout_id": checkout_id,
+        "amount_cents": received,
+        "provider_ref": tcash::METHOD,
+        "method": tcash::METHOD,
+    })
 }
 
-/// A rejection reason as the customer's app shows it: trimmed, 1 to 300 characters, no control
-/// characters.
+/// A rejection reason as the customer's app shows it: trimmed, 1 to 300 characters, one line.
 pub fn reason_ok(reason: &str) -> Result<String, String> {
-    let _ = reason;
-    Err("not built yet".into())
+    let r = reason.trim();
+    if r.is_empty() {
+        return Err("a reason is required: the customer's app shows it".into());
+    }
+    if r.chars().count() > tcash::REASON_MAX_CHARS {
+        return Err(format!(
+            "the reason is longer than {} characters",
+            tcash::REASON_MAX_CHARS
+        ));
+    }
+    if r.chars().any(char::is_control) {
+        return Err("the reason is one line, without control characters".into());
+    }
+    Ok(r.to_string())
 }
 
-/// The status a cash checkout has at `now`: `expired` past its 60 days while still waiting.
-pub fn status_now(facts: &CheckoutFacts, now: i64) -> String {
-    let _ = now;
-    facts.status.clone()
+/// The cash key of `env`: the dev state's `token-cash-key`, else the secrets repo's
+/// `<env>/token-server.cash_key` (what `secrets push token-server` gives the Worker as `CASH_KEY`).
+fn cash_key(cfg: &CtlConfig, env: &str) -> Option<String> {
+    if dev::is_dev(env) {
+        return dev::cash_key();
+    }
+    let v = secrets::get(cfg, &format!("{env}/token-server.cash_key")).ok()?;
+    Some(v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
-#[allow(dead_code)]
-const _USES: &str = tcash::METHOD;
+/// The webhook secret of `env` (the token server checks `x-provider-signature` with it).
+fn webhook_secret(cfg: &CtlConfig, env: &str) -> Option<String> {
+    if dev::is_dev(env) {
+        return dev::webhook_secret();
+    }
+    let v = secrets::get(cfg, &format!("{env}/token-server.webhook_secret")).ok()?;
+    Some(v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// Where `env`'s token server answers: the dev one's address, else `envs.<env>.token_server`.
+fn token_url(cfg: &CtlConfig, env: &str) -> Option<String> {
+    if dev::is_dev(env) {
+        return dev::load_dev().ok().map(|d| d.token_url);
+    }
+    cfg.env_config(env)
+        .token_server
+        .map(|u| u.trim().trim_end_matches('/').to_string())
+        .filter(|u| !u.is_empty())
+}
+
+const FACTS_SQL: &str = "select id, status, method, tier, months, amount_cents, created_at, vat_country from checkouts where id = ?";
+
+fn facts_of(r: Row<'_>) -> CheckoutFacts {
+    CheckoutFacts {
+        id: r.str("id"),
+        status: r.str("status"),
+        method: r.str("method"),
+        tier: r.str("tier"),
+        months: r.i64("months"),
+        amount_cents: r.i64("amount_cents"),
+        created_at: r.i64("created_at"),
+        vat_country: r.opt_str("vat_country"),
+    }
+}
+
+async fn facts(ctl: &Ctl, id: &str) -> anyhow::Result<Option<CheckoutFacts>> {
+    let rows = ctl.client.query(FACTS_SQL, args![id]).await?;
+    Ok(rows.first().map(facts_of))
+}
+
+/// `payments cash show <code>`.
+pub async fn show(ctl: &Ctl, cfg: &CtlConfig, env: &str, code: &str) -> anyhow::Result<CashDoc> {
+    let key = cash_key(cfg, env);
+    let id = tcash::parse_code(code).ok().map(|a| a.checkout_id);
+    let found = match &id {
+        Some(id) => facts(ctl, id).await?,
+        None => None,
+    };
+    Ok(cash_doc(
+        code,
+        key.as_deref().map(str::as_bytes),
+        found,
+        now(),
+    ))
+}
+
+/// `payments cash activate <code> --received <cents> [--accept-short]`: the cash arrived; the
+/// checkout is marked paid the way a provider does it (CONTRACT cash v1).
+#[allow(clippy::too_many_arguments)]
+pub async fn activate(
+    ctl: &Ctl,
+    cfg: &CtlConfig,
+    env: &str,
+    code: &str,
+    received: i64,
+    accept_short: bool,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let doc = show(ctl, cfg, env, code).await?;
+    if let Some(why) = activation_refusal(&doc, received, accept_short) {
+        return Err(out::err(out::REFUSED, why));
+    }
+    let id = doc.checkout_id.clone().unwrap_or_default();
+    let price = doc.amount_cents.map(i64::from).unwrap_or(0);
+    let url = token_url(cfg, env).ok_or_else(|| {
+        let why = format!(
+            "no token server address for env {env}: `azctl config set envs.{env}.token_server <url>`"
+        );
+        out::err(out::NOT_CONFIGURED, why)
+    })?;
+    let secret = webhook_secret(cfg, env).ok_or_else(|| {
+        let why = format!("no webhook secret for env {env} (`{env}/token-server.webhook_secret`)");
+        out::err(out::NOT_CONFIGURED, why)
+    })?;
+    let endpoint = format!("{url}/v1/webhook/provider");
+    let summary = format!(
+        "Activate cash checkout {id}: {} arrived for {}",
+        euros(received),
+        euros(price)
+    );
+    let mut a = Action::new("payments cash activate", dry_run, summary);
+    a.steps.push(format!(
+        "post a `paid` event for checkout {id} ({}, provider_ref cash) to {endpoint}, signed with the webhook secret: the provider's path (payment_events, the tax journal, the drive sealed to the customer's claim key)",
+        euros(received)
+    ));
+    a.steps.push(
+        "the customer's app finds its drive at its next daily poll; nobody tells the customer (CONTRACT cash v1)".into(),
+    );
+    if received < price {
+        a.warnings.push(format!(
+            "short by {} (--accept-short): the books get what arrived",
+            euros(price - received)
+        ));
+    }
+    if received > price {
+        a.warnings.push(format!(
+            "{} more than the price arrived: the books get what arrived; send the rest back yourself",
+            euros(received - price)
+        ));
+    }
+    let checkout = doc.checkout.clone();
+    a.details = json!({
+        "checkout_id": id,
+        "amount_cents": price,
+        "received_cents": received,
+        "tier": checkout.as_ref().map(|c| c.tier.clone()),
+        "months": checkout.as_ref().map(|c| c.months),
+        "token_url": url,
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    let question = format!("activate checkout {id} ({} received)?", euros(received));
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    let nonce = azlin_proto::random_id("");
+    let body = paid_event(&id, received, now(), &nonce).to_string();
+    let sig = azlin_token::payments::webhook_signature(&secret, body.as_bytes());
+    let http = azinit::util::http::build_client(std::time::Duration::from_secs(30));
+    let r = http
+        .post(&endpoint)
+        .header(azlin_token::payments::SIGNATURE_HEADER, sig)
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| out::err(out::UNREACHABLE, format!("{endpoint}: {e}")))?;
+    let status = r.status().as_u16();
+    let text = r.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        let shown: String = text.chars().take(300).collect();
+        let why = format!("the token server answered {status}: {shown}");
+        return Err(out::err(out::FAILED, why));
+    }
+    let after = facts(ctl, &id).await?.map(|f| status_now(&f, now()));
+    let detail = format!("{id} {}", euros(received));
+    ctl.rollout_log("ctl", "payments-cash-activate", Some(&detail))
+        .await?;
+    if after.as_deref() != Some("approved") {
+        let now_is = after.clone().unwrap_or_else(|| "gone".into());
+        a.warnings.push(format!(
+            "the checkout is {now_is} now, not approved: `azctl payments list --all` shows its events"
+        ));
+    }
+    a.finish(json!({ "status": after }));
+    Ok(a)
+}
+
+/// Why `reject` must not run on `doc` (none: it may): a code that reads with its MAC and names a
+/// cash checkout still waiting, or past its 60 days.
+fn reject_refusal(doc: &CashDoc) -> Option<String> {
+    if !doc.reads {
+        return Some(doc.problems.join("; "));
+    }
+    if doc.mac != "ok" {
+        let why = "the code does not check out (its MAC): a typo, or another server's code";
+        return Some(why.into());
+    }
+    let Some(f) = &doc.checkout else {
+        return Some("no such checkout on this environment".into());
+    };
+    if f.method != tcash::METHOD {
+        return Some(format!("checkout {} is not a cash checkout", f.id));
+    }
+    match doc.status.as_deref() {
+        Some(tcash::AWAITING) | Some(tcash::EXPIRED) => None,
+        Some(other) => Some(format!("the checkout is {other} already")),
+        None => Some("the checkout has no status".into()),
+    }
+}
+
+/// `payments cash reject <code> --reason "..."`: the customer's app shows the reason at its next
+/// poll (`rejected`); the books get nothing.
+#[allow(clippy::too_many_arguments)]
+pub async fn reject(
+    ctl: &Ctl,
+    cfg: &CtlConfig,
+    env: &str,
+    code: &str,
+    reason: &str,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let reason = reason_ok(reason).map_err(|e| out::err(out::USAGE, e))?;
+    let doc = show(ctl, cfg, env, code).await?;
+    if let Some(why) = reject_refusal(&doc) {
+        return Err(out::err(out::REFUSED, why));
+    }
+    let id = doc.checkout_id.clone().unwrap_or_default();
+    let summary = format!("Reject cash checkout {id}");
+    let mut a = Action::new("payments cash reject", dry_run, summary);
+    a.destructive = true;
+    a.steps.push(format!(
+        "mark checkout {id} rejected; the customer's app shows at its next poll: \"{reason}\""
+    ));
+    a.steps.push(format!(
+        "record a `{}` payment event with the reason; the books get nothing",
+        tcash::REJECTED_EVENT
+    ));
+    a.steps
+        .push("send back whatever cash arrived yourself".into());
+    a.details = json!({"checkout_id": id, "reason": reason, "status": doc.status});
+    if dry_run {
+        return Ok(a);
+    }
+    let question = format!("reject checkout {id}?");
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    let mark = "update checkouts set status = 'rejected' where id = ? and status in ('awaiting_cash', 'expired')";
+    let n = ctl.client.execute(mark, args![id.clone()]).await?;
+    if n == 0 {
+        let why = format!("checkout {id} changed meanwhile: `azctl payments cash show` again");
+        return Err(out::err(out::REFUSED, why));
+    }
+    let day = azlin_proto::time::day_start(now());
+    let event = "insert into payment_events(at, checkout_id, kind, amount_cents, reason) values(?, ?, ?, 0, ?)";
+    let row = args![day, id.clone(), tcash::REJECTED_EVENT, reason.clone()];
+    ctl.client.execute(event, row).await?;
+    ctl.rollout_log("ctl", "payments-cash-reject", Some(&id))
+        .await?;
+    a.finish(json!({ "status": tcash::REJECTED }));
+    Ok(a)
+}
+
+/// The text a person reads of [`CashDoc`].
+pub fn show_text(d: &CashDoc) -> String {
+    let mut t = String::new();
+    if !d.reads {
+        let why = d.error.clone().unwrap_or_default();
+        t.push_str(&format!("{}: does not read ({why})\n", d.code));
+        return t;
+    }
+    let amount = d.amount_cents.map(i64::from).map(euros).unwrap_or_default();
+    t.push_str(&format!(
+        "checkout {}  {amount}  MAC {}\n",
+        d.checkout_id.clone().unwrap_or_default(),
+        d.mac
+    ));
+    if let Some(f) = &d.checkout {
+        t.push_str(&format!(
+            "  {} {} months, price {}, {}, expires {}\n",
+            f.tier,
+            f.months,
+            euros(f.amount_cents),
+            d.status.clone().unwrap_or_default(),
+            d.expires_at.clone().unwrap_or_default()
+        ));
+    }
+    if d.can_activate {
+        t.push_str(
+            "  can be activated: `azctl payments cash activate <code> --received <cents>`\n",
+        );
+    }
+    for p in &d.problems {
+        t.push_str(&format!("  ! {p}\n"));
+    }
+    t
+}
 
 #[cfg(test)]
 #[path = "cash_tests.rs"]

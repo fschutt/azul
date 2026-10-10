@@ -301,7 +301,7 @@ async fn mandate_of(ctl: &Ctl, reference: &str) -> anyhow::Result<MandateRow> {
 }
 
 /// `EUR 4.99`.
-fn euros(cents: i64) -> String {
+pub(crate) fn euros(cents: i64) -> String {
     format!("EUR {}.{:02}", cents / 100, (cents % 100).abs())
 }
 

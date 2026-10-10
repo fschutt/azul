@@ -766,6 +766,42 @@ pub enum PaymentsCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Cash by post (CONTRACT cash v1): read, activate or reject a customer's activation code.
+    Cash {
+        #[command(subcommand)]
+        cmd: CashCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CashCmd {
+    /// Read and check a code (`AZC1-...`, any case, spaces or dashes): its MAC, its checkout, the
+    /// amount, the status.
+    Show { code: String },
+    /// The cash arrived: mark the checkout paid the provider's way; the customer's app finds its
+    /// drive at its next poll (nobody tells the customer).
+    Activate {
+        code: String,
+        /// The cents that arrived.
+        #[arg(long)]
+        received: i64,
+        /// Activate although less arrived than the price.
+        #[arg(long)]
+        accept_short: bool,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Reject it; the customer's app shows the reason at its next poll.
+    Reject {
+        code: String,
+        /// One line, up to 300 characters, shown to the customer.
+        #[arg(long)]
+        reason: String,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -3754,6 +3790,41 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let a = payments::stop_mandate(&ctl, id, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
+                PaymentsCmd::Cash { cmd } => match cmd {
+                    CashCmd::Show { code } => {
+                        let d = cash::show(&ctl, &cfg, &e, &code).await?;
+                        out::emit(&d, cash::show_text)?;
+                    }
+                    CashCmd::Activate {
+                        code,
+                        received,
+                        accept_short,
+                        dry_run,
+                    } => {
+                        live_guard_unless(dry_run, &e, yes)?;
+                        let a = cash::activate(
+                            &ctl,
+                            &cfg,
+                            &e,
+                            &code,
+                            received,
+                            accept_short,
+                            yes,
+                            dry_run,
+                        )
+                        .await?;
+                        out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    }
+                    CashCmd::Reject {
+                        code,
+                        reason,
+                        dry_run,
+                    } => {
+                        live_guard_unless(dry_run, &e, yes)?;
+                        let a = cash::reject(&ctl, &cfg, &e, &code, &reason, yes, dry_run).await?;
+                        out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                    }
+                },
             }
         }
         Cmd::Finance { cmd } => {

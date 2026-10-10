@@ -374,6 +374,21 @@ fn the_token_worker_gets_what_it_mints_node_tokens_with() {
         .map(|(k, _)| *k)
         .collect();
     assert!(keys.contains(&"turso_api_token"));
+    // cash by post (CONTRACT cash v1): the codes' key and the postal address
+    for (k, v) in [("cash_key", "CASH_KEY"), ("cash_mail_to", "CASH_MAIL_TO")] {
+        assert!(keys.contains(&k) && vars.contains(&v), "{k} -> {v}");
+    }
+}
+
+#[test]
+fn a_postal_address_in_the_secrets_repo_reads_as_json() {
+    let yaml =
+        "cash_mail_to: '{\"name\": \"Op\", \"lines\": [\"Box 1\", \"12345 Town\"]}'   # cash\n";
+    let v = secrets::yaml_get(yaml, "cash_mail_to").expect("set");
+    let c = azlin_token::cash::CashConfig::from_parts(Some("k".into()), Some(&v));
+    let c = c.expect("an address").expect("cash on");
+    assert_eq!(c.mail_to.name, "Op");
+    assert_eq!(c.mail_to.lines, ["Box 1", "12345 Town"]);
 }
 
 #[test]

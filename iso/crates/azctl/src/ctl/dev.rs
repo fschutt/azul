@@ -317,6 +317,20 @@ pub struct UpOpts {
 /// test suites sign with.
 pub const WEBHOOK_SECRET_FILE: &str = "token-webhook-secret";
 
+/// The dev token server's cash key (CONTRACT cash v1, `--cash-key`, the Worker's `CASH_KEY`): the
+/// activation codes' MAC key, which `payments cash show` checks codes with.
+pub const CASH_KEY_FILE: &str = "token-cash-key";
+
+/// The postal address the dev token server gives for cash by post (`--cash-mail-to`, the Worker's
+/// `CASH_MAIL_TO`): a placeholder, never anybody's real address.
+pub const CASH_MAIL_TO_FILE: &str = "cash-mail-to.json";
+
+/// The dev cash key ([`CASH_KEY_FILE`]); `None` before the dev state exists.
+pub fn cash_key() -> Option<String> {
+    let s = std::fs::read_to_string(state_dir().join(CASH_KEY_FILE)).ok()?;
+    Some(s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// The dev webhook secret ([`WEBHOOK_SECRET_FILE`]); `None` before the dev state exists.
 pub fn webhook_secret() -> Option<String> {
     let s = std::fs::read_to_string(state_dir().join(WEBHOOK_SECRET_FILE)).ok()?;
@@ -341,10 +355,25 @@ fn dev_secret_env(dir: &Path) {
         let random = azlin_proto::b64url(&azlin_proto::random_vec(32));
         std::fs::write(&hook_path, format!("whsec_{random}")).expect("write");
     }
+    // cash by post (CONTRACT cash v1): the codes' key, and a placeholder address
+    let cash_path = dir.join(CASH_KEY_FILE);
+    if !cash_path.exists() {
+        let random = azlin_proto::b64url(&azlin_proto::random_vec(32));
+        std::fs::write(&cash_path, format!("cash_{random}")).expect("write");
+    }
+    let mail_to = dir.join(CASH_MAIL_TO_FILE);
+    if !mail_to.exists() {
+        let placeholder = serde_json::json!({
+            "name": "Azlin local test environment",
+            "lines": ["This is a placeholder address", "Nothing posted here arrives"],
+        });
+        std::fs::write(&mail_to, placeholder.to_string()).expect("write");
+    }
     let secrets = [
         ("jwt-seed", seed_path),
         ("token-master", master_path),
         (WEBHOOK_SECRET_FILE, hook_path),
+        (CASH_KEY_FILE, cash_path),
     ];
     for (name, path) in secrets {
         let v = std::fs::read_to_string(path)
@@ -1002,6 +1031,10 @@ pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
         .arg(dir.join("token-master"))
         .arg("--webhook-secret")
         .arg(dir.join(WEBHOOK_SECRET_FILE))
+        .arg("--cash-key")
+        .arg(dir.join(CASH_KEY_FILE))
+        .arg("--cash-mail-to")
+        .arg(dir.join(CASH_MAIL_TO_FILE))
         .arg("--base-url")
         .arg(&dev.token_url)
         .arg("--dev");

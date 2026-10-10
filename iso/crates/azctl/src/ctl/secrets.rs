@@ -196,7 +196,7 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
     for (sub, name, template) in [
         ("trial", "hetzner.yaml", "robot_user: \"\"\nrobot_password: \"\"\ncloud_token: \"\"\ndns_token: \"\"\n"),
         ("trial", "cloudflare.yaml", "token: \"\"\naccount_id: \"\"\nzone_id: \"\"\nfailover_zone_id: \"\"\n"),
-        ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\nwebhook_secret: \"\"   # the payment provider's endpoint secret (x-provider-signature)\nturso_api_token: \"\"   # node tokens: a Turso Platform API token (the group, db:mint-token)\nturso_org: \"\"\nturso_database: \"\"\n"),
+        ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\nwebhook_secret: \"\"   # the payment provider's endpoint secret (x-provider-signature)\ncash_key: \"\"   # cash by post: the activation codes' MAC key (CONTRACT cash v1)\ncash_mail_to: ''   # cash by post: the operator's postal address, JSON in single quotes: {\"name\": .., \"lines\": [..]}, no hash sign\nturso_api_token: \"\"   # node tokens: a Turso Platform API token (the group, db:mint-token)\nturso_org: \"\"\nturso_database: \"\"\n"),
         ("trial", "discord.yaml", "webhook: \"\"\n"),
         ("trial", "release.yaml", "r2_access_key: \"\"\nr2_secret_key: \"\"\nr2_endpoint: \"\"\nsigning_key: \"\"   # the CI key's copy for `release sign --offline` (D60)\n"),
     ] {
@@ -364,6 +364,10 @@ pub const TOKEN_SERVER_SECRETS: &[(&str, &str)] = &[
     // the payment provider's webhook secret (`token-webhook-secret`): without it the Worker
     // refuses every webhook (x-provider-signature, AZLINSEC17)
     ("webhook_secret", "WEBHOOK_SECRET"),
+    // cash by post (CONTRACT cash v1): the activation codes' MAC key and the operator's postal
+    // address (JSON); without both the Worker takes no cash
+    ("cash_key", "CASH_KEY"),
+    ("cash_mail_to", "CASH_MAIL_TO"),
     // the upkeep's node tokens (azlin_token::upkeep): a Platform API token scoped to the
     // environment's group and db:mint-token
     ("turso_api_token", "TURSO_API_TOKEN"),
