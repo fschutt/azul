@@ -368,7 +368,10 @@ impl Upstream for N0Tier {
 
 /// A resolver error as a tier's: NXDOMAIN apart from every other failure.
 fn tier_error(e: n0_dns_resolver::Error) -> TierError {
-    TierError::Failed(e.to_string())
+    match e {
+        n0_dns_resolver::Error::NxDomain { .. } => TierError::NxDomain,
+        other => TierError::Failed(other.to_string()),
+    }
 }
 
 /// A name's addresses from its A and AAAA lookups: IPv4 first, and only IPv4 when there is any (the
@@ -381,8 +384,8 @@ pub fn combine_families(
     match (v4, v6) {
         (Ok(a), _) if !a.is_empty() => Ok(a.into_iter().map(IpAddr::V4).collect()),
         (_, Ok(a)) if !a.is_empty() => Ok(a.into_iter().map(IpAddr::V6).collect()),
-        (Err(e), _) => Err(e),
-        (Ok(_), Err(e)) => Err(e),
+        (Err(TierError::NxDomain), _) | (_, Err(TierError::NxDomain)) => Err(TierError::NxDomain),
+        (Err(e), _) | (Ok(_), Err(e)) => Err(e),
         (Ok(_), Ok(_)) => Err(TierError::Failed("no address".to_string())),
     }
 }
@@ -416,6 +419,16 @@ pub struct StaleName {
 
 /// The most own zones kept ([`NodeResolver::set_own_zones`]).
 pub const MAX_OWN_ZONES: usize = 16;
+
+/// Whether `host` (normalized) is one of `zones` or a name under one, on whole labels.
+fn own_in(zones: &[String], host: &str) -> bool {
+    zones.iter().any(|z| {
+        host == z
+            || host
+                .strip_suffix(z.as_str())
+                .is_some_and(|rest| rest.ends_with('.'))
+    })
+}
 
 #[derive(Default)]
 struct State {
@@ -642,6 +655,7 @@ impl NodeResolver {
             }
         }
         let mut errors = Vec::new();
+        let mut nxdomain = false;
         for (tier, count) in i.tiers.iter().zip(&i.answered_by) {
             match tokio::time::timeout(i.opts.tier_timeout, tier.lookup_ip(&host)).await {
                 Ok(Ok(addrs)) if !addrs.is_empty() => {
@@ -653,7 +667,10 @@ impl NodeResolver {
                     return Ok(addrs);
                 }
                 Ok(Ok(_)) => errors.push(format!("{}: no address", tier.label())),
-                Ok(Err(e)) => errors.push(format!("{}: {e}", tier.label())),
+                Ok(Err(e)) => {
+                    nxdomain |= e == TierError::NxDomain;
+                    errors.push(format!("{}: {e}", tier.label()))
+                }
                 Err(_) => errors.push(format!(
                     "{}: no answer within {} ms",
                     tier.label(),
@@ -685,8 +702,16 @@ impl NodeResolver {
         }
         if let Some(e) = cached {
             let age = now.saturating_sub(e.at);
+            if nxdomain && !self.is_own(&host) {
+                // RFC 8767: an NXDOMAIN is an answer; only the operator's own names keep theirs
+                self.drop_name(&host);
+                i.failed.fetch_add(1, Ordering::Relaxed);
+                log::warn!(target: "azlin::dns", "{error}: {host} is not in the operator's zones, its last good answer from {age} s ago is dropped (RFC 8767)");
+                return Err(error);
+            }
             if age <= i.opts.serve_stale_secs {
                 i.stale.fetch_add(1, Ordering::Relaxed);
+                self.mark_stale(&host, now, nxdomain, &error);
                 log::warn!(target: "azlin::dns", "every resolver failed ({error}); serving the answer from {age} s ago");
                 return Ok(e.addrs);
             }
@@ -696,12 +721,63 @@ impl NodeResolver {
         Err(error)
     }
 
+    /// `host` served stale now: since its first stale answer; an NXDOMAIN once seen stays noted.
+    fn mark_stale(&self, host: &str, now: i64, nxdomain: bool, error: &str) {
+        let mut st = self.inner.state();
+        let (since, seen) = st
+            .stale
+            .get(host)
+            .map(|m| (m.since, m.nxdomain))
+            .unwrap_or((now, false));
+        st.stale.insert(
+            host.to_string(),
+            StaleMark {
+                since,
+                nxdomain: nxdomain || seen,
+                error: error.chars().take(300).collect(),
+            },
+        );
+        // only cached names are marked, and the cache holds MAX_NAMES: this bound never bites
+        while st.stale.len() > MAX_NAMES {
+            let oldest = st
+                .stale
+                .iter()
+                .min_by_key(|(_, m)| m.since)
+                .map(|(n, _)| n.clone());
+            match oldest {
+                Some(n) => st.stale.remove(&n),
+                None => break,
+            };
+        }
+    }
+
+    /// Drops `host` (normalized) from the cache and writes [`CACHE_FILE`] without it; whether it
+    /// was cached.
+    fn drop_name(&self, host: &str) -> bool {
+        let i = &self.inner;
+        let (had, names) = {
+            let mut st = i.state();
+            st.failed_at.remove(host);
+            st.stale.remove(host);
+            let had = st.names.remove(host).is_some();
+            st.persisted_at = (i.opts.clock)();
+            (had, st.names.clone())
+        };
+        if let Some(p) = &i.path {
+            if let Err(e) = save(p, &names) {
+                log::warn!(target: "azlin::dns", "{CACHE_FILE}: {e}");
+            }
+        }
+        had
+    }
+
     /// Keeps a good answer, and writes [`CACHE_FILE`] when it changed (else at most hourly).
     fn remember(&self, host: &str, addrs: &[IpAddr], now: i64) {
         let i = &self.inner;
         let snapshot = {
             let mut st = i.state();
             st.failed_at.remove(host);
+            st.stale.remove(host);
             let changed = st.names.get(host).map(|e| e.addrs != addrs).unwrap_or(true);
             st.names.insert(
                 host.to_string(),
@@ -718,7 +794,10 @@ impl NodeResolver {
                     .min_by_key(|(_, e)| e.at)
                     .map(|(n, _)| n.clone());
                 match oldest {
-                    Some(n) => st.names.remove(&n),
+                    Some(n) => {
+                        st.stale.remove(&n);
+                        st.names.remove(&n)
+                    }
                     None => break,
                 };
             }
@@ -757,26 +836,57 @@ impl NodeResolver {
     /// failover domain): an NXDOMAIN for a name in one of them keeps its stale answer; every other
     /// name loses it (RFC 8767). At most [`MAX_OWN_ZONES`], lower case, no trailing dot.
     pub fn set_own_zones(&self, zones: Vec<String>) {
-        let _ = zones;
+        let mut own: Vec<String> = Vec::new();
+        for z in zones {
+            let z = normalize(&z);
+            if !z.is_empty() && !own.contains(&z) && own.len() < MAX_OWN_ZONES {
+                own.push(z);
+            }
+        }
+        self.inner.state().own_zones = own;
     }
 
     /// Whether `host` is in one of the operator's own zones.
     pub fn is_own(&self, host: &str) -> bool {
-        let _ = host;
-        true
+        let host = normalize(host);
+        own_in(&self.inner.state().own_zones, &host)
     }
 
     /// The operator's word that `host` really does not exist any more (`azctl dns forget`): its
     /// last good answer leaves the cache and [`CACHE_FILE`] now; the next lookup asks the tiers.
-    /// Whether the name was cached.
+    /// Whether the name was cached. Logged as a `dns_forget` event (it reaches Turso).
     pub fn forget(&self, host: &str) -> bool {
-        let _ = host;
-        false
+        let host = normalize(host);
+        let had = self.drop_name(&host);
+        if had {
+            log::warn!(target: "azlin::dns_forget", "{host}: its last good answer is forgotten on the operator's word (azctl dns forget); the resolvers decide from now on");
+        } else {
+            log::warn!(target: "azlin::dns_forget", "{host}: asked to forget it (azctl dns forget), it was not cached");
+        }
+        had
     }
 
     /// The names served stale now, oldest first.
     pub fn stale_names(&self) -> Vec<StaleName> {
-        Vec::new()
+        let st = self.inner.state();
+        let mut out: Vec<StaleName> = st
+            .stale
+            .iter()
+            .filter_map(|(name, m)| {
+                let e = st.names.get(name)?;
+                Some(StaleName {
+                    name: name.clone(),
+                    addrs: e.addrs.clone(),
+                    answered_at: e.at,
+                    stale_since: m.since,
+                    nxdomain: m.nxdomain,
+                    own: own_in(&st.own_zones, name),
+                    error: m.error.clone(),
+                })
+            })
+            .collect();
+        out.sort_by_key(|s| s.stale_since);
+        out
     }
 
     /// `/admin/status.dns`.
@@ -786,7 +896,11 @@ impl NodeResolver {
         for (t, n) in i.tiers.iter().zip(&i.answered_by) {
             by.insert(t.label().to_string(), json!(n.load(Ordering::Relaxed)));
         }
+        let stale_names = self.stale_names();
+        let own_zones = i.state().own_zones.clone();
         json!({
+            "stale_names": stale_names,
+            "own_zones": own_zones,
             "tiers": i.tiers.iter().map(|t| t.label()).collect::<Vec<_>>(),
             "lookups": i.lookups.load(Ordering::Relaxed),
             "cached": i.cached.load(Ordering::Relaxed),
