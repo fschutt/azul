@@ -65,21 +65,51 @@ pub trait Zone: Send + Sync {
 
 /// The zone `zone_id` through the API `api.cfg.hetzner.dns_api` names.
 pub fn zone<'a>(api: &'a Api, zone_id: &str) -> Box<dyn Zone + 'a> {
-    let _ = api.cfg.hetzner.dns_api;
-    Box::new(Legacy {
-        api,
-        zone_id: zone_id.to_string(),
-    })
+    match api.cfg.hetzner.dns_api {
+        HetznerDnsApi::Legacy => Box::new(Legacy {
+            api,
+            zone_id: zone_id.to_string(),
+        }),
+        HetznerDnsApi::Cloud => Box::new(Cloud {
+            api,
+            zone: zone_id.to_string(),
+        }),
+    }
 }
 
 /// `value` without one pair of surrounding double quotes (a TXT value as both APIs may give it).
 pub fn unquote(value: &str) -> String {
-    value.to_string()
+    value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(value)
+        .to_string()
 }
 
-/// A TXT value as the Cloud API takes it: in double quotes (a zone file's character string).
+/// A TXT value as the Cloud API takes it: in double quotes (a zone file's character string). The
+/// values written here are DNS-01 digests (base64url): nothing inside needs escaping.
 pub fn cloud_txt(value: &str) -> String {
-    value.to_string()
+    format!("\"{value}\"")
+}
+
+/// A record's value as the zone holds it, for comparing: TXT without its quotes.
+fn plain(typ: &str, value: &str) -> String {
+    if typ.eq_ignore_ascii_case("TXT") {
+        unquote(value)
+    } else {
+        value.to_string()
+    }
+}
+
+/// The page after `page` from a listing's `meta.pagination` (none: the last page, or no meta).
+fn next_page(v: &Value, page: u32) -> Option<u32> {
+    let p = &v["meta"]["pagination"];
+    if let Some(n) = p["next_page"].as_u64() {
+        return u32::try_from(n).ok().filter(|n| *n > page);
+    }
+    let last = p["last_page"].as_u64()?;
+    let next = page.checked_add(1)?;
+    (u64::from(next) <= last).then_some(next)
 }
 
 /// The DNS Console's API (`dns.hetzner.com/api/v1`): one record per value, `zone_id` a string.
@@ -95,19 +125,160 @@ impl Zone for Legacy<'_> {
     }
 
     async fn record_sets(&self) -> anyhow::Result<Vec<RecordSet>> {
-        let path = format!("/records?zone_id={}", self.zone_id);
-        let v = self
+        let mut folded: BTreeMap<(String, String), RecordSet> = BTreeMap::new();
+        let mut page = 1u32;
+        loop {
+            // page 1 without a page parameter: the path the recorded fixtures and the old code use
+            let path = if page == 1 {
+                format!("/records?zone_id={}", self.zone_id)
+            } else {
+                format!("/records?zone_id={}&page={page}", self.zone_id)
+            };
+            let v = self
+                .api
+                .call(Provider::HetznerDns, "GET", &path, None)
+                .await?;
+            for r in v["records"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+                let (Some(name), Some(typ)) = (r["name"].as_str(), r["type"].as_str()) else {
+                    continue;
+                };
+                let e = folded
+                    .entry((name.to_string(), typ.to_string()))
+                    .or_insert_with(|| RecordSet {
+                        name: name.to_string(),
+                        typ: typ.to_string(),
+                        values: Vec::new(),
+                        ids: Vec::new(),
+                    });
+                e.values.push(plain(typ, r["value"].as_str().unwrap_or("")));
+                e.ids.push(r["id"].as_str().unwrap_or("").to_string());
+            }
+            match next_page(&v, page) {
+                Some(n) if n <= MAX_PAGES => page = n,
+                Some(_) => anyhow::bail!(
+                    "Hetzner DNS: zone {} lists more than {MAX_PAGES} pages of records",
+                    self.zone_id
+                ),
+                None => break,
+            }
+        }
+        Ok(folded.into_values().collect())
+    }
+
+    async fn set_one(
+        &self,
+        name: &str,
+        typ: &str,
+        value: &str,
+        ttl: u32,
+        existing: Option<&RecordSet>,
+    ) -> anyhow::Result<()> {
+        let body = json!({"zone_id": self.zone_id, "type": typ, "name": name, "value": value, "ttl": ttl});
+        let ids: &[String] = existing.map(|e| e.ids.as_slice()).unwrap_or(&[]);
+        match ids.split_first() {
+            Some((first, rest)) if !first.is_empty() => {
+                let path = format!("/records/{first}");
+                self.api
+                    .call(Provider::HetznerDns, "PUT", &path, Some(body))
+                    .await?;
+                // the name holds one value afterwards: the others go
+                for id in rest.iter().filter(|id| !id.is_empty()) {
+                    let path = format!("/records/{id}");
+                    self.api
+                        .call(Provider::HetznerDns, "DELETE", &path, None)
+                        .await?;
+                }
+            }
+            _ => {
+                self.api
+                    .call(Provider::HetznerDns, "POST", "/records", Some(body))
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn add_txt(&self, name: &str, value: &str, ttl: u32) -> anyhow::Result<String> {
+        let mut body = super::acme::hetzner_txt_record(&self.zone_id, name, value);
+        body["ttl"] = json!(ttl);
+        let r = self
             .api
-            .call(Provider::HetznerDns, "GET", &path, None)
+            .call(Provider::HetznerDns, "POST", "/records", Some(body))
             .await?;
+        r["record"]["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(String::from)
+            .ok_or_else(|| anyhow::anyhow!("Hetzner DNS: no record id in {r}"))
+    }
+
+    async fn remove_txt(&self, handle: &str) -> anyhow::Result<()> {
+        let path = format!("/records/{handle}");
+        self.api
+            .call(Provider::HetznerDns, "DELETE", &path, None)
+            .await?;
+        Ok(())
+    }
+}
+
+/// The Cloud API's zones (`api.hetzner.cloud/v1/zones/{zone}`): one RRSet per name and type;
+/// `zone` is the zone's id or its name.
+pub struct Cloud<'a> {
+    pub api: &'a Api,
+    pub zone: String,
+}
+
+impl Cloud<'_> {
+    fn rrset_path(&self, name: &str, typ: &str) -> String {
+        format!("/zones/{}/rrsets/{name}/{typ}", self.zone)
+    }
+}
+
+#[async_trait::async_trait]
+impl Zone for Cloud<'_> {
+    fn api(&self) -> HetznerDnsApi {
+        HetznerDnsApi::Cloud
+    }
+
+    async fn record_sets(&self) -> anyhow::Result<Vec<RecordSet>> {
         let mut out = Vec::new();
-        for r in v["records"].as_array().cloned().unwrap_or_default() {
-            out.push(RecordSet {
-                name: r["name"].as_str().unwrap_or("").to_string(),
-                typ: r["type"].as_str().unwrap_or("").to_string(),
-                values: vec![r["value"].as_str().unwrap_or("").to_string()],
-                ids: vec![r["id"].as_str().unwrap_or("").to_string()],
-            });
+        let mut page = 1u32;
+        loop {
+            let path = format!(
+                "/zones/{}/rrsets?per_page={CLOUD_PER_PAGE}&page={page}",
+                self.zone
+            );
+            let v = self
+                .api
+                .call(Provider::HetznerCloudDns, "GET", &path, None)
+                .await?;
+            for r in v["rrsets"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+                let (Some(name), Some(typ)) = (r["name"].as_str(), r["type"].as_str()) else {
+                    continue;
+                };
+                let values = r["records"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter_map(|x| x["value"].as_str())
+                    .map(|x| plain(typ, x))
+                    .collect();
+                out.push(RecordSet {
+                    name: name.to_string(),
+                    typ: typ.to_string(),
+                    values,
+                    ids: Vec::new(),
+                });
+            }
+            match next_page(&v, page) {
+                Some(n) if n <= MAX_PAGES => page = n,
+                Some(_) => anyhow::bail!(
+                    "Hetzner DNS (Cloud API): zone {} lists more than {MAX_PAGES} pages of RRSets",
+                    self.zone
+                ),
+                None => break,
+            }
         }
         Ok(out)
     }
@@ -120,17 +291,25 @@ impl Zone for Legacy<'_> {
         ttl: u32,
         existing: Option<&RecordSet>,
     ) -> anyhow::Result<()> {
-        let body = json!({"zone_id": self.zone_id, "type": typ, "name": name, "value": value, "ttl": ttl});
-        match existing.and_then(|e| e.ids.first()) {
-            Some(id) => {
-                let path = format!("/records/{id}");
+        let value = if typ.eq_ignore_ascii_case("TXT") {
+            cloud_txt(value)
+        } else {
+            value.to_string()
+        };
+        match existing {
+            Some(_) => {
+                let path = format!("{}/actions/set_records", self.rrset_path(name, typ));
+                let body = json!({"records": [{"value": value}]});
                 self.api
-                    .call(Provider::HetznerDns, "PUT", &path, Some(body))
+                    .call(Provider::HetznerCloudDns, "POST", &path, Some(body))
                     .await?;
             }
             None => {
+                let path = format!("/zones/{}/rrsets", self.zone);
+                let body =
+                    json!({"name": name, "type": typ, "ttl": ttl, "records": [{"value": value}]});
                 self.api
-                    .call(Provider::HetznerDns, "POST", "/records", Some(body))
+                    .call(Provider::HetznerCloudDns, "POST", &path, Some(body))
                     .await?;
             }
         }
@@ -138,53 +317,25 @@ impl Zone for Legacy<'_> {
     }
 
     async fn add_txt(&self, name: &str, value: &str, ttl: u32) -> anyhow::Result<String> {
-        let _ = (name, value, ttl);
-        anyhow::bail!("not built")
+        // add_records makes the RRSet when there is none (UNVERIFIED, see the module doc)
+        let path = format!("{}/actions/add_records", self.rrset_path(name, "TXT"));
+        let body = json!({"ttl": ttl, "records": [{"value": cloud_txt(value)}]});
+        self.api
+            .call(Provider::HetznerCloudDns, "POST", &path, Some(body))
+            .await?;
+        // the handle names the RRSet and the value: removing it leaves any other value there
+        Ok(serde_json::to_string(&[name, value])?)
     }
 
     async fn remove_txt(&self, handle: &str) -> anyhow::Result<()> {
-        let _ = handle;
-        anyhow::bail!("not built")
-    }
-}
-
-/// The Cloud API's zones (`api.hetzner.cloud/v1/zones/{zone}`): one RRSet per name and type;
-/// `zone` is the zone's id or its name.
-pub struct Cloud<'a> {
-    pub api: &'a Api,
-    pub zone: String,
-}
-
-#[async_trait::async_trait]
-impl Zone for Cloud<'_> {
-    fn api(&self) -> HetznerDnsApi {
-        HetznerDnsApi::Cloud
-    }
-
-    async fn record_sets(&self) -> anyhow::Result<Vec<RecordSet>> {
-        anyhow::bail!("not built")
-    }
-
-    async fn set_one(
-        &self,
-        name: &str,
-        typ: &str,
-        value: &str,
-        ttl: u32,
-        existing: Option<&RecordSet>,
-    ) -> anyhow::Result<()> {
-        let _ = (name, typ, value, ttl, existing);
-        anyhow::bail!("not built")
-    }
-
-    async fn add_txt(&self, name: &str, value: &str, ttl: u32) -> anyhow::Result<String> {
-        let _ = (name, value, ttl);
-        anyhow::bail!("not built")
-    }
-
-    async fn remove_txt(&self, handle: &str) -> anyhow::Result<()> {
-        let _ = handle;
-        anyhow::bail!("not built")
+        let [name, value]: [String; 2] = serde_json::from_str(handle)
+            .map_err(|e| anyhow::anyhow!("not a TXT handle of the Cloud API ({e}): {handle}"))?;
+        let path = format!("{}/actions/remove_records", self.rrset_path(&name, "TXT"));
+        let body = json!({"records": [{"value": cloud_txt(&value)}]});
+        self.api
+            .call(Provider::HetznerCloudDns, "POST", &path, Some(body))
+            .await?;
+        Ok(())
     }
 }
 
@@ -208,6 +359,33 @@ pub enum Answer {
     Error { status: u16 },
     /// No answer (DNS, TLS, a timeout) or no token to send.
     Unreachable { error: String },
+}
+
+impl Answer {
+    /// The API serves the token (and the zone, when `zone` is asked for).
+    fn serves(&self, zone: bool) -> bool {
+        match self {
+            Answer::Answered { zone_found, .. } => !zone || *zone_found == Some(true),
+            _ => false,
+        }
+    }
+
+    fn words(&self) -> String {
+        match self {
+            Answer::Answered { zones, zone_found } => format!(
+                "answers: {zones} zone(s){}",
+                match zone_found {
+                    Some(true) => ", the failover zone among them",
+                    Some(false) => ", the failover zone NOT among them",
+                    None => "",
+                }
+            ),
+            Answer::Denied => "refuses the token (401/403)".into(),
+            Answer::Gone { status } => format!("gone ({status})"),
+            Answer::Error { status } => format!("answered {status}"),
+            Answer::Unreachable { error } => format!("no answer: {error}"),
+        }
+    }
 }
 
 /// One API's line of `dns check`.
@@ -239,41 +417,135 @@ pub struct CheckDoc {
 
 /// The answer of a `GET /zones` probe; `zone_id` / `domain` name the failover zone.
 pub fn classify(p: &Probe, zone_id: Option<&str>, domain: &str) -> Answer {
-    let _ = (p, zone_id, domain);
-    Answer::Unreachable {
-        error: "not built".into(),
+    let Some(status) = p.status else {
+        return Answer::Unreachable {
+            error: p.error.clone().unwrap_or_else(|| "no answer".into()),
+        };
+    };
+    match status {
+        200..=299 => {
+            let zones = p.body["zones"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let total = p.body["meta"]["pagination"]["total_entries"]
+                .as_u64()
+                .unwrap_or(zones.len() as u64);
+            let zone_found = zone_id.map(|id| {
+                let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+                zones.iter().any(|z| {
+                    let by_id = match &z["id"] {
+                        Value::String(s) => s == id,
+                        Value::Number(n) => n.to_string() == id,
+                        _ => false,
+                    };
+                    let name = z["name"].as_str().unwrap_or("").trim_end_matches('.');
+                    let by_name = !name.is_empty()
+                        && (name.eq_ignore_ascii_case(id) || name.eq_ignore_ascii_case(&domain));
+                    by_id || by_name
+                })
+            });
+            Answer::Answered {
+                zones: total,
+                zone_found,
+            }
+        }
+        401 | 403 => Answer::Denied,
+        300..=399 | 404 | 410 => Answer::Gone { status },
+        _ => Answer::Error { status },
     }
 }
 
 /// The recommendation from both answers: the API that sees the zone (or, without a zone, that
-/// answers), the configured one first when both do.
+/// answers), the configured one first when both do. `(recommended, ok, advice)`: `ok` when the
+/// configured API is the recommended one.
 pub fn verdict(
     configured: HetznerDnsApi,
     zone_id: Option<&str>,
     apis: &[ApiCheck],
 ) -> (Option<HetznerDnsApi>, bool, String) {
-    let _ = (zone_id, apis);
-    (Some(configured), true, String::new())
+    let zone = zone_id.is_some();
+    let serving: Vec<HetznerDnsApi> = apis
+        .iter()
+        .filter(|a| a.answer.serves(zone))
+        .map(|a| a.api)
+        .collect();
+    let recommended = if serving.contains(&configured) {
+        Some(configured)
+    } else {
+        serving.first().copied()
+    };
+    let ok = recommended == Some(configured);
+    let advice = match recommended {
+        Some(r) if r == configured => format!(
+            "keep hetzner.dns_api = {}: it answers the token{}",
+            r.name(),
+            if zone { " and holds the failover zone" } else { "" }
+        ),
+        Some(r) => format!(
+            "the {} API {} and the configured {} API does not: `azctl config set hetzner.dns_api {}`",
+            r.name(),
+            if zone { "holds the failover zone" } else { "answers the token" },
+            configured.name(),
+            r.name()
+        ),
+        None if zone => "neither API holds the failover zone for this token: check \
+             hetzner.dns_token (a DNS Console token for legacy, a Cloud project token for cloud) \
+             and hetzner.failover_zone_id"
+            .into(),
+        None => "neither API answers the token: check hetzner.dns_token (a DNS Console token for \
+             legacy, a Cloud project token for cloud)"
+            .into(),
+    };
+    (recommended, ok, advice)
 }
 
 /// `azctl dns check`: `GET /zones` at both APIs with the configured token, read-only.
 pub async fn check(api: &Api, zone_id: Option<String>, domain: String) -> CheckDoc {
-    let _ = api;
+    let mut apis = Vec::new();
+    for (which, provider, path) in [
+        (HetznerDnsApi::Legacy, Provider::HetznerDns, "/zones"),
+        (
+            HetznerDnsApi::Cloud,
+            Provider::HetznerCloudDns,
+            "/zones?per_page=50",
+        ),
+    ] {
+        let p = api.probe(provider, path).await;
+        apis.push(ApiCheck {
+            api: which,
+            url: format!("{}{path}", provider.base()),
+            answer: classify(&p, zone_id.as_deref(), &domain),
+        });
+    }
+    let configured = api.cfg.hetzner.dns_api;
+    let (recommended, ok, advice) = verdict(configured, zone_id.as_deref(), &apis);
     CheckDoc {
-        configured: HetznerDnsApi::Legacy,
+        configured,
         zone_id,
         domain,
-        apis: Vec::new(),
-        recommended: None,
-        ok: false,
-        advice: String::new(),
+        apis,
+        recommended,
+        ok,
+        advice,
     }
 }
 
 /// `dns check` as text.
 pub fn check_text(d: &CheckDoc) -> String {
-    let _ = d;
-    String::new()
+    let mut out = format!(
+        "hetzner.dns_api = {} (failover zone {}, {})\n",
+        d.configured.name(),
+        d.zone_id.as_deref().unwrap_or("not configured"),
+        d.domain
+    );
+    for a in &d.apis {
+        out.push_str(&format!(
+            "  {:<7} {}: {}\n",
+            a.api.name(),
+            a.url,
+            a.answer.words()
+        ));
+    }
+    out.push_str(&format!("{}\n", d.advice));
+    out
 }
 
 /// The sets of `sets` by `(name, type)`.

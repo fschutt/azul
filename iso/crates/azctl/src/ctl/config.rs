@@ -55,8 +55,13 @@ pub enum HetznerDnsApi {
 impl HetznerDnsApi {
     /// `legacy` or `cloud` (any case, blanks trimmed).
     pub fn parse(s: &str) -> Result<HetznerDnsApi, String> {
-        let _ = s;
-        Ok(HetznerDnsApi::Legacy)
+        match s.trim().to_ascii_lowercase().as_str() {
+            "legacy" => Ok(HetznerDnsApi::Legacy),
+            "cloud" => Ok(HetznerDnsApi::Cloud),
+            other => Err(format!(
+                "hetzner.dns_api is legacy (dns.hetzner.com) or cloud (the Cloud API's zones), not {other:?}"
+            )),
+        }
     }
 
     /// The name `config set hetzner.dns_api` takes.

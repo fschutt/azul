@@ -2432,6 +2432,7 @@ azctl dns [OPTIONS] <COMMAND>
 Commands:
   rdns      
   failover  The failover domain (D36, §7.12): `enable`, `disable`, `status`
+  check     Which Hetzner DNS API answers the configured token (read-only) and whether `hetzner.dns_api` should change
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -2498,6 +2499,26 @@ azctl dns failover status [OPTIONS]
 The domain, whether the zone and the token are set, whether it is on, the node records wanted and
 present at Hetzner DNS, and every block's failover certificate. Exits 1 when it is on and a
 certificate is due or missing.
+
+#### `azctl dns check`
+
+```
+azctl dns check [OPTIONS]
+```
+
+Which of Hetzner's two DNS APIs answers the configured token: `GET /zones` at the DNS Console's API
+(`dns.hetzner.com/api/v1`, `Auth-API-Token: <env>/hetzner.dns_token`) and at the Cloud API's zones
+(`api.hetzner.cloud/v1/zones`, `Bearer <env>/hetzner.dns_token`, else `hetzner.cloud_token`).
+Read-only; needs no Turso. Per API: answers (how many zones, whether the failover zone
+`hetzner.failover_zone_id` or a zone named like the failover domain is among them), refuses the
+token (401/403), gone (404/410), another status, or no answer. Then the advice: keep
+`hetzner.dns_api`, or `azctl config set hetzner.dns_api cloud|legacy`. Exits 1 when the configured
+API is not the one that holds the zone. Run it on day one of a semi-live server.
+
+`hetzner.dns_api` (ctl.toml `[hetzner] dns_api`, `legacy` by default until verified) picks the API
+for `lb sync`'s failover records and `cert issue|renew --failover`'s DNS-01 TXT records
+(`azctl/src/ctl/hetzner_dns.rs`; the Cloud API's shapes are UNVERIFIED, see
+`iso/fixtures/hetzner-cloud-dns/README.md`).
 
 ### `azctl release`
 

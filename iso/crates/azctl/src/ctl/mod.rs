@@ -490,6 +490,9 @@ pub enum DnsCmd {
         #[command(subcommand)]
         cmd: FailoverCmd,
     },
+    /// Which Hetzner DNS API answers the configured token (`GET /zones` at the DNS Console's API
+    /// and at the Cloud API's zones, read-only) and whether `hetzner.dns_api` should change.
+    Check,
 }
 
 #[derive(Subcommand, Debug)]
@@ -3092,8 +3095,18 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Dns { cmd } => {
             let e = env_of(&cfg, &env);
+            if let DnsCmd::Check = cmd {
+                // no Turso: the secrets repo's token and ctl.toml's `hetzner.dns_api` only
+                let api = providers::Api::new(cfg.clone(), e.clone(), false);
+                let zone_id = providers::failover_zone(&cfg, &e);
+                let domain = providers::failover_domain(&cfg, &e);
+                let doc = hetzner_dns::check(&api, zone_id, domain).await;
+                out::emit(&doc, hetzner_dns::check_text)?;
+                return Ok(finding(doc.ok));
+            }
             let ctl = ctl_for(&cfg, &e)?;
             match cmd {
+                DnsCmd::Check => {}
                 DnsCmd::Rdns { dry_run } => {
                     live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
