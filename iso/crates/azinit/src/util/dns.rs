@@ -995,10 +995,8 @@ impl NodeResolver {
         out
     }
 
-    /// `/admin/status.dns`.
-    /// Since when only a fallback tier answers this node: set by the first answer of a fallback
-    /// after one of the primary, cleared by the primary's next answer (the watcher's
-    /// `dns-fallback` alert).
+    /// Since when only a fallback tier answers this node: set by a fallback's answer, cleared by
+    /// the primary's next answer (the watcher's `dns-fallback` alert).
     pub fn fallback_since(&self) -> Option<i64> {
         let v = self.inner.fallback_since.load(Ordering::Relaxed);
         (v > 0).then_some(v)
@@ -1010,6 +1008,7 @@ impl NodeResolver {
         self.stale_names().iter().map(|s| s.stale_since).min()
     }
 
+    /// `/admin/status.dns`.
     pub fn status(&self) -> serde_json::Value {
         let i = &self.inner;
         let mut by = serde_json::Map::new();
