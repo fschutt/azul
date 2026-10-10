@@ -340,10 +340,24 @@ impl Ops {
             }
         }
         let mut last_id = 0;
+        let mut failures = 0u32;
         loop {
-            let (events, max_id, _) = self
+            let read = self
                 .events_after(&nodes, t - secs, last_id, level, node_id)
-                .await?;
+                .await;
+            let (events, max_id, _) = match read {
+                Ok(r) => {
+                    failures = 0;
+                    r
+                }
+                Err(e) => {
+                    // a Turso blip does not end the follow (M7)
+                    failures += 1;
+                    let wait = out::loop_failed("logs", failures, e)?;
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+            };
             last_id = last_id.max(max_id);
             for e in &events {
                 if out::json() {

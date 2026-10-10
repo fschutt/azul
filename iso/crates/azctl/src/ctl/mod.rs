@@ -3460,8 +3460,21 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 rate_bytes: control::parse_size(&rate)? as u64,
                 limit,
             };
+            let mut failures = 0u32;
             loop {
-                let rep = verify::run(&ctl, &o).await?;
+                let rep = match verify::run(&ctl, &o).await {
+                    Ok(rep) => {
+                        failures = 0;
+                        rep
+                    }
+                    Err(e) if repeat => {
+                        failures += 1;
+                        let wait = out::loop_failed("verify", failures, e)?;
+                        tokio::time::sleep(wait).await;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 if repeat {
                     if out::json() {
                         out::line(&rep)?;
@@ -4154,8 +4167,22 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Watch { dry_run, interval } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let mut failures = 0u32;
             loop {
-                let o = ops.watch_once(dry_run).await?;
+                let o = match ops.watch_once(dry_run).await {
+                    Ok(o) => {
+                        failures = 0;
+                        o
+                    }
+                    // the native watcher keeps paging through a Turso blip (M7)
+                    Err(e) if interval.is_some() => {
+                        failures += 1;
+                        let wait = out::loop_failed("watch", failures, e)?;
+                        tokio::time::sleep(wait).await;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 let doc = json!({
                     "open": o.open,
                     "opened": o.opened.iter().map(|(_, p)| json!({"key": p.key, "message": p.message})).collect::<Vec<_>>(),

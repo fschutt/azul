@@ -248,6 +248,46 @@ pub fn error_body(e: &anyhow::Error) -> ErrorBody {
     }
 }
 
+// ---- a loop that never gives up at the first failure --------------------------------------------------
+
+/// Failures in a row after which a loop (`logs --follow`, `watch --interval`, `verify --loop`)
+/// ends with its error.
+pub const LOOP_GIVE_UP: u32 = 30;
+
+/// The wait before the next round of a loop after `failures` failures in a row (2 s doubling, at
+/// most a minute); `None` once [`LOOP_GIVE_UP`] is reached.
+pub fn loop_wait(failures: u32) -> Option<std::time::Duration> {
+    use std::time::Duration;
+    if failures >= LOOP_GIVE_UP {
+        return None;
+    }
+    let b = azlin_proto::retry::Backoff::doubling(
+        Duration::from_secs(2),
+        Duration::from_secs(60),
+        u32::MAX,
+    );
+    Some(b.after_failures(failures.saturating_sub(1)))
+}
+
+/// A loop's failed round: said, a `gap` line under `--json` (the GUI's follow shows it), and
+/// the wait before the next round; the error itself once the loop gives up.
+pub fn loop_failed(
+    what: &str,
+    failures: u32,
+    e: anyhow::Error,
+) -> anyhow::Result<std::time::Duration> {
+    let Some(wait) = loop_wait(failures) else {
+        return Err(e.context(format!("{what}: {failures} rounds in a row failed")));
+    };
+    let message = format!("{e:#}");
+    say_line(&format!(
+        "{what}: {message}; trying again in {} s",
+        wait.as_secs()
+    ));
+    line(&json!({"type": "gap", "message": message, "retry_in_secs": wait.as_secs()}))?;
+    Ok(wait)
+}
+
 // ---- a run that stops halfway -------------------------------------------------------------------------
 
 /// What a run had changed when it stopped, in order, and the command that finishes it from there:
