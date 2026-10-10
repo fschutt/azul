@@ -346,6 +346,12 @@ pub struct RuleRow {
     pub event: bool,
 }
 
+/// `azctl alerts rules`: the document wraps the rows (a document is an object).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct RulesDoc {
+    pub rules: Vec<RuleRow>,
+}
+
 /// The rule table, every class in order.
 pub fn rules() -> Vec<RuleRow> {
     alerts::RULES

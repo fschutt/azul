@@ -4653,8 +4653,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let e = env_of(&cfg, &env);
             match cmd {
                 AlertsCmd::Rules => {
-                    let rows = alerts::rules();
-                    out::emit(&rows, |r| alerts::rules_text(r))?;
+                    let d = alerts::RulesDoc {
+                        rules: alerts::rules(),
+                    };
+                    out::emit(&d, |d| alerts::rules_text(&d.rules))?;
                 }
                 AlertsCmd::List { days } => {
                     let ctl = ctl_for(&cfg, &e)?;
