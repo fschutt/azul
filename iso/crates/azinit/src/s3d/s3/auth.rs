@@ -29,6 +29,29 @@ pub struct Caller {
     pub perms: Perms,
 }
 
+impl Caller {
+    /// The key prefix the credential is limited to (access links), `None` for the whole bucket.
+    pub fn prefix(&self) -> Option<&str> {
+        self.principal.as_ref().and_then(|p| p.prefix.as_deref())
+    }
+}
+
+/// Whether `key` is inside the granted prefix (`None`: the whole bucket).
+pub fn key_in_scope(granted: Option<&str>, key: &str) -> bool {
+    granted.map_or(true, |p| key.starts_with(p))
+}
+
+/// Whether a listing of `prefix` stays inside the granted prefix. Today listings are not checked.
+pub fn prefix_in_scope(_granted: Option<&str>, _prefix: &str) -> bool {
+    true
+}
+
+/// Whether the upload made for `upload_key` may be used through `key`. Today any upload of the
+/// bucket is.
+pub fn upload_for_key(_upload_key: &str, _key: &str) -> bool {
+    true
+}
+
 /// The secret of a key ID's epoch word. A word of a generation newer than every trusted one is a
 /// rotation this node has not polled yet: it polls once first (§4.9 "Generations").
 async fn epoch_secret_for(node: &Node, word: u32) -> Option<[u8; 32]> {
@@ -109,6 +132,9 @@ pub fn ban_refusal(
     }
     None
 }
+
+/// What a request that names a key or prefix outside its credential's prefix is told.
+pub const OUTSIDE_PREFIX: &str = "key outside the granted prefix";
 
 /// Whether a request is SigV4 query auth (a presigned URL): its query names `X-Amz-Signature`.
 pub fn is_presigned(query: Option<&str>) -> bool {
@@ -349,14 +375,12 @@ impl S3Access for Auth {
                 }
             }
             if let Some(k) = &key {
-                if let Some(p) = caller.principal.as_ref().and_then(|p| p.prefix.as_deref()) {
-                    if !k.starts_with(p) {
-                        return Err(errors::plain(
-                            S3ErrorCode::AccessDenied,
-                            "key outside the granted prefix",
-                            &rid,
-                        ));
-                    }
+                if !key_in_scope(caller.prefix(), k) {
+                    return Err(errors::plain(
+                        S3ErrorCode::AccessDenied,
+                        OUTSIDE_PREFIX,
+                        &rid,
+                    ));
                 }
                 if st.snap.link_blocks.iter().any(|lb| {
                     lb.bucket == *b && lb.object_key.as_deref() == Some(k) && lb.lifted_at.is_none()

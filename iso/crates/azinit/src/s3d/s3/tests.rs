@@ -29,3 +29,30 @@ fn a_browser_form_upload_is_a_write_and_the_front_takes_none() {
     );
     assert!(c.form_max_parts <= 16, "{}", c.form_max_parts);
 }
+
+#[test]
+fn a_prefix_scoped_credential_names_no_key_and_lists_nothing_outside_its_prefix() {
+    let p = Some("photos/");
+    assert!(auth::key_in_scope(p, "photos/a.jpg"));
+    assert!(!auth::key_in_scope(p, "docs/a.pdf"));
+    assert!(
+        !auth::key_in_scope(p, "photos"),
+        "the prefix without its slash is outside"
+    );
+    assert!(auth::key_in_scope(None, "anything"));
+    assert!(auth::prefix_in_scope(p, "photos/"));
+    assert!(auth::prefix_in_scope(p, "photos/2024/"));
+    assert!(!auth::prefix_in_scope(p, ""), "the whole bucket");
+    assert!(
+        !auth::prefix_in_scope(p, "pho"),
+        "a shorter prefix lists the neighbours' names"
+    );
+    assert!(!auth::prefix_in_scope(p, "docs/"));
+    assert!(auth::prefix_in_scope(None, ""));
+}
+
+#[test]
+fn an_upload_id_names_one_key_and_another_key_finds_no_such_upload() {
+    assert!(auth::upload_for_key("photos/a.mov", "photos/a.mov"));
+    assert!(!auth::upload_for_key("docs/b.mov", "photos/a.mov"));
+}
