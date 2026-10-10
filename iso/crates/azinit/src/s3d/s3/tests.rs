@@ -177,3 +177,37 @@ fn an_unverified_key_of_an_unknown_generation_forces_at_most_one_control_poll_pe
     assert!(auth::take_poll_turn(&last, t + 10, 10), "the next window");
     assert!(!auth::take_poll_turn(&last, t + 3, 10), "a clock step back polls nothing");
 }
+
+#[test]
+fn a_body_s_digests_are_checked_the_same_for_a_put_and_a_part() {
+    // md5 and sha256 of "hello"
+    let md5 = "5d41402abc4b2a76b9719d911017c592";
+    let sha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    let md5_b64 = "XUFAKrxLKna5cZ2REBfFkg==";
+    let code = |sha_h: Option<&str>, md5_h: Option<&str>| {
+        digest_mismatch(sha_h, md5_h, md5, sha).map(|(c, _)| c.as_str().to_string())
+    };
+    assert_eq!(code(None, None), None);
+    assert_eq!(code(Some(sha), Some(md5_b64)), None);
+    assert_eq!(code(Some(&sha.to_uppercase()), None), None, "hex in any case");
+    assert_eq!(code(Some("UNSIGNED-PAYLOAD"), None), None, "not a hash");
+    assert_eq!(
+        code(Some(&"0".repeat(64)), None).as_deref(),
+        Some("XAmzContentSHA256Mismatch")
+    );
+    assert_eq!(
+        code(None, Some("AAAAAAAAAAAAAAAAAAAAAA==")).as_deref(),
+        Some("BadDigest"),
+        "a well-formed MD5 of other bytes"
+    );
+    assert_eq!(
+        code(None, Some("not base64!")).as_deref(),
+        Some("InvalidDigest"),
+        "a malformed Content-MD5 is AWS's InvalidDigest"
+    );
+    assert_eq!(
+        code(None, Some("aGVsbG8=")).as_deref(),
+        Some("InvalidDigest"),
+        "base64, but not 16 bytes"
+    );
+}

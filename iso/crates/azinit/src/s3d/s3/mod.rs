@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use azlin_proto::errors::AzlinError;
-use azlin_proto::raft::{ObjectMeta, RaftRequest, RaftResponse, MAX_OBJECT_SIZE, MAX_PARTS};
+use azlin_proto::raft::{
+    ChunkRef, ObjectMeta, RaftRequest, RaftResponse, MAX_OBJECT_SIZE, MAX_PARTS,
+};
 use azlin_proto::rpc::UploadMeta;
 use bytes::Bytes;
 use futures::StreamExt;
@@ -226,6 +228,27 @@ impl AzlinS3 {
         }
     }
 
+    /// The body's digests against what the client sent ([`digest_mismatch`]); a mismatch aborts
+    /// the written chunks (they become garbage, D30).
+    async fn check_digests(
+        &self,
+        cx: &Ctx,
+        headers: &http::HeaderMap,
+        content_md5: Option<&str>,
+        chunks: &[ChunkRef],
+        md5: &str,
+        sha: &str,
+    ) -> S3Result<()> {
+        let sha_header = headers
+            .get("x-amz-content-sha256")
+            .and_then(|v| v.to_str().ok());
+        if let Some((code, msg)) = digest_mismatch(sha_header, content_md5, md5, sha) {
+            datapath::abort_chunks(&self.node, chunks, Default::default()).await;
+            return Err(errors::plain(code, msg, &cx.rid));
+        }
+        Ok(())
+    }
+
     /// `AccessDenied` unless a listing of `prefix` stays inside the caller's prefix.
     fn prefix_in_scope(&self, cx: &Ctx, prefix: &str) -> S3Result<()> {
         if auth::prefix_in_scope(cx.caller.prefix(), prefix) {
@@ -362,6 +385,33 @@ where
         }
     })
     .boxed()
+}
+
+/// What a body's digests answer against what the client sent, if they disagree: `x-amz-content-sha256`
+/// (when it is a hash; the signature check streams it too) and `Content-MD5` (base64). Today a
+/// malformed Content-MD5 reads as a mismatch.
+pub(crate) fn digest_mismatch(
+    content_sha256: Option<&str>,
+    content_md5: Option<&str>,
+    md5_hex: &str,
+    sha_hex: &str,
+) -> Option<(S3ErrorCode, &'static str)> {
+    if let Some(expected) = content_sha256 {
+        if expected.len() == 64 && !expected.eq_ignore_ascii_case(sha_hex) {
+            let code = S3ErrorCode::from_bytes(b"XAmzContentSHA256Mismatch")
+                .unwrap_or(S3ErrorCode::BadDigest);
+            return Some((code, "x-amz-content-sha256 does not match the body"));
+        }
+    }
+    if let Some(expected) = content_md5 {
+        let want = azlin_proto::b64_decode(expected)
+            .map(|v| azlin_proto::hex(&v))
+            .unwrap_or_default();
+        if want != md5_hex {
+            return Some((S3ErrorCode::BadDigest, "Content-MD5 does not match the body"));
+        }
+    }
+    None
 }
 
 /// At most this many keys in one DeleteObjects (AWS's limit).
@@ -540,34 +590,15 @@ impl S3 for AzlinS3 {
             let (chunks, md5, sha, size) = datapath::write_body(&self.node, body, MAX_OBJECT_SIZE)
                 .await
                 .map_err(|e| self.node_err(&cx, e))?;
-            if let Some(expected) = req
-                .headers
-                .get("x-amz-content-sha256")
-                .and_then(|v| v.to_str().ok())
-            {
-                if expected.len() == 64 && !expected.eq_ignore_ascii_case(&sha) {
-                    datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
-                    return Err(errors::plain(
-                        S3ErrorCode::from_bytes(b"XAmzContentSHA256Mismatch")
-                            .unwrap_or(S3ErrorCode::BadDigest),
-                        "x-amz-content-sha256 does not match the body",
-                        &cx.rid,
-                    ));
-                }
-            }
-            if let Some(expected) = &input.content_md5 {
-                let want = azlin_proto::b64_decode(expected)
-                    .map(|v| azlin_proto::hex(&v))
-                    .unwrap_or_default();
-                if want != md5 {
-                    datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
-                    return Err(errors::plain(
-                        S3ErrorCode::BadDigest,
-                        "Content-MD5 does not match the body",
-                        &cx.rid,
-                    ));
-                }
-            }
+            self.check_digests(
+                &cx,
+                &req.headers,
+                input.content_md5.as_deref(),
+                &chunks,
+                &md5,
+                &sha,
+            )
+            .await?;
             let meta = ObjectMeta {
                 version: 0,
                 size,
