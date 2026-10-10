@@ -469,6 +469,16 @@ pub fn push(source: Source, level: Level, message: String, boot_us: Option<u64>)
     WAKE.notify_one();
 }
 
+/// What the queue holds now (the tests look into it; nothing drains it there).
+#[cfg(test)]
+pub fn queued() -> Vec<(Source, Level, String)> {
+    queue()
+        .recs
+        .iter()
+        .map(|r| (r.source, r.level, r.message.clone()))
+        .collect()
+}
+
 /// The last line number given out, the lines so far and the ones the queue dropped.
 pub fn counters() -> (u64, u64, u64) {
     let q = queue();
