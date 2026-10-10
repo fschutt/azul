@@ -52,6 +52,8 @@ mod json_tests;
 #[cfg(test)]
 mod keyrot_tests;
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod trial_tests;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
