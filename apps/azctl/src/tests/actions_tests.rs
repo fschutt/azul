@@ -220,6 +220,8 @@ fn every_action_has_its_command_path() {
         (ActionKind::SecretsAnchor, "secrets anchor"),
         (ActionKind::FinanceFiled, "finance filed"),
         (ActionKind::FinancePost, "finance post"),
+        (ActionKind::CashActivate, "payments cash activate"),
+        (ActionKind::CashReject, "payments cash reject"),
     ];
     for (kind, label) in kinds {
         assert_eq!(kind.label(), label);
@@ -331,4 +333,34 @@ fn a_return_is_recorded_as_filed_with_its_period_and_reference() {
     assert_eq!(post.kind, ActionKind::FinancePost);
     assert_eq!(post.plan_args(), v(&["finance", "post", "--dry-run"]));
     assert!(!post.long_running());
+}
+
+#[test]
+fn cash_actions_take_the_code_what_arrived_in_euros_and_a_reason() {
+    let code = "AZC1-AAAQ-EAYE-AUDA";
+    let a = cash_activate(code, "11.88", false).expect("valid");
+    assert_eq!(a.kind, ActionKind::CashActivate);
+    assert_eq!(a.args, v(&["payments", "cash", "activate", code, "--received", "1188"]));
+    assert_eq!(a.label(), "payments cash activate");
+    assert_eq!(a.plan_args().last().map(String::as_str), Some("--dry-run"));
+    assert_eq!(cash_activate(code, " 12 ", false).expect("valid").args[5], "1200");
+    let short = cash_activate(&format!(" {code} "), "11,8", true).expect("valid");
+    assert_eq!(
+        short.args,
+        v(&["payments", "cash", "activate", code, "--received", "1180", "--accept-short"])
+    );
+    assert!(cash_activate("", "11.88", false).is_err(), "no code");
+    assert!(cash_activate(code, "", false).is_err(), "nothing typed");
+    assert!(cash_activate(code, "eleven", false).is_err());
+    assert!(cash_activate(code, "11.888", false).is_err(), "cents at most");
+    assert!(cash_activate(code, "0", false).is_err(), "something arrived");
+    assert!(cash_activate(code, "-5", false).is_err());
+    let r = cash_reject(code, " the envelope was empty ").expect("valid");
+    assert_eq!(r.kind, ActionKind::CashReject);
+    assert_eq!(r.args, v(&["payments", "cash", "reject", code, "--reason", "the envelope was empty"]));
+    assert!(cash_reject(code, "  ").is_err());
+    assert!(cash_reject("", "why").is_err());
+    assert!(cash_reject(code, &"x".repeat(301)).is_err());
+    assert!(cash_reject(code, "two\nlines").is_err());
+    assert!(!a.long_running() && !r.long_running());
 }

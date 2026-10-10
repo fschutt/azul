@@ -40,6 +40,10 @@ pub enum ActionKind {
     FinanceFiled,
     /// `finance post`: the paid checkouts booked into the tax journal.
     FinancePost,
+    /// `payments cash activate <code> --received <cents>`: cash by post arrived (CONTRACT cash v1).
+    CashActivate,
+    /// `payments cash reject <code> --reason ..`: the customer's app shows the reason.
+    CashReject,
 }
 
 impl ActionKind {
@@ -72,6 +76,8 @@ impl ActionKind {
             ActionKind::DevUseDefault => "dev use-default",
             ActionKind::FinanceFiled => "finance filed",
             ActionKind::FinancePost => "finance post",
+            ActionKind::CashActivate => "payments cash activate",
+            ActionKind::CashReject => "payments cash reject",
         }
     }
 
@@ -466,6 +472,30 @@ pub fn finance_filed(kind: &str, period: &str, reference: &str) -> Result<Action
     let mut args = words(&["finance", "filed", kind, period]);
     optional(&mut args, "--reference", reference);
     Ok(ActionRequest::new(ActionKind::FinanceFiled, args))
+}
+
+/// `payments cash activate <code> --received <cents> [--accept-short]` (CONTRACT cash v1): what
+/// arrived typed in euros (`11.88`, `11,88`, `12`).
+///
+/// # Errors
+/// A missing code, an amount that is not euros with at most two decimals, or nothing.
+pub fn cash_activate(
+    code: &str,
+    received_eur: &str,
+    accept_short: bool,
+) -> Result<ActionRequest, String> {
+    let _ = (code, received_eur, accept_short);
+    Err("not built yet".to_string())
+}
+
+/// `payments cash reject <code> --reason R`: one line, up to 300 characters, shown to the
+/// customer.
+///
+/// # Errors
+/// A missing code or reason, a reason too long or of more than one line.
+pub fn cash_reject(code: &str, reason: &str) -> Result<ActionRequest, String> {
+    let _ = (code, reason);
+    Err("not built yet".to_string())
 }
 
 /// `finance post`: the payment events the token server has not posted yet.

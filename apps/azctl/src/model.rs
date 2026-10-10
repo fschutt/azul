@@ -69,6 +69,8 @@ pub enum Body {
     LinkList(LinkListDoc),
     Payments(PaymentsDoc),
     PaymentShow(PaymentShowDoc),
+    /// `payments cash show <code>` (CONTRACT cash v1).
+    CashShow(CashShowDoc),
     Authority(AuthorityDoc),
     AuthorityShow(AuthorityShowDoc),
     RolloutStatus(RolloutStatusDoc),
@@ -837,6 +839,43 @@ pub struct Checkout {
     pub tokens_issued: i64,
     pub mandate_ref: Option<String>,
     pub provider_ref: Option<String>,
+}
+
+/// `payments cash show <code>`: a customer's activation code read and checked (CONTRACT cash v1).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CashShowDoc {
+    pub code: String,
+    /// It decoded.
+    pub reads: bool,
+    /// Why it did not.
+    pub error: Option<String>,
+    pub checkout_id: Option<String>,
+    pub amount_cents: Option<i64>,
+    pub currency: Option<String>,
+    /// `ok` | `wrong` (a typo, or another server's code) | `unchecked` (no cash key).
+    pub mac: String,
+    pub checkout: Option<CashCheckout>,
+    pub amount_matches: Option<bool>,
+    /// `awaiting_cash` | `approved` | `rejected` | `expired`.
+    pub status: Option<String>,
+    pub expires_at: Option<String>,
+    /// No problems: activate and reject may run.
+    pub can_activate: bool,
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CashCheckout {
+    pub id: String,
+    pub status: String,
+    pub method: String,
+    pub tier: String,
+    pub months: i64,
+    pub amount_cents: i64,
+    pub created_at: i64,
+    pub vat_country: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

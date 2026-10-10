@@ -96,8 +96,11 @@ fn the_logs_and_customers_controls_change_their_fetches() {
 
 #[test]
 fn the_customers_page_lists_payment_events_and_authority_requests() {
-    assert_eq!(CUSTOMER_TABS.len(), 5);
-    assert_eq!(&CUSTOMER_TABS[3..], ["Payments", "Authority requests"]);
+    assert_eq!(CUSTOMER_TABS.len(), 6);
+    assert_eq!(&CUSTOMER_TABS[3..], ["Payments", "Authority requests", "Cash by post"]);
+    // cash by post fetches nothing until a code is checked
+    let cash = Filters { customers_tab: 5, ..Filters::default() };
+    assert!(Page::Customers.fetches(&cash).is_empty());
     let payments = Filters {
         customers_tab: 3,
         ..Filters::default()

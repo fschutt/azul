@@ -33,6 +33,9 @@ const FIXTURES: &[(&str, &str, i32)] = &[
     ("link-list", fixture!("link-list.json"), 0),
     ("payments-list", fixture!("payments-list.json"), 0),
     ("payments-show", fixture!("payments-show.json"), 0),
+    ("payments-cash-show", fixture!("payments-cash-show.json"), 0),
+    ("payments-cash-activate-plan", fixture!("payments-cash-activate-plan.json"), 0),
+    ("payments-cash-reject-plan", fixture!("payments-cash-reject-plan.json"), 0),
     ("authority-list", fixture!("authority-list.json"), 0),
     ("authority-show", fixture!("authority-show.json"), 0),
     ("rollout-status", fixture!("rollout-status.json"), 0),
@@ -673,4 +676,30 @@ fn a_stopped_environment_tells_the_operator_where_to_start_it_without_a_shell_co
 fn hint_has_command(kind: &str) -> bool {
     let h = hint(kind);
     h.contains('`') || h.contains("azctl dev") || h.contains("azctl init")
+}
+
+#[test]
+fn a_cash_code_shows_its_checkout_and_whether_it_can_be_activated() {
+    let Body::CashShow(c) = doc(fixture!("payments-cash-show.json")).body else {
+        panic!("not a payments cash show document")
+    };
+    assert!(c.reads && c.can_activate && c.problems.is_empty());
+    assert_eq!(c.mac, "ok");
+    assert_eq!(c.checkout_id.as_deref(), Some("ck_aaaqeayeaudaocajbifqydiob4"));
+    assert_eq!((c.amount_cents, c.amount_matches), (Some(1188), Some(true)));
+    assert_eq!(c.status.as_deref(), Some("awaiting_cash"));
+    let k = c.checkout.as_ref().expect("its checkout");
+    assert_eq!((k.method.as_str(), k.tier.as_str(), k.months), ("cash", "100GB", 12));
+    for (text, action, destructive) in [
+        (fixture!("payments-cash-activate-plan.json"), "payments cash activate", false),
+        (fixture!("payments-cash-reject-plan.json"), "payments cash reject", true),
+    ] {
+        let Body::Action(a) = doc(text).body else {
+            panic!("{action}: not an action document")
+        };
+        assert_eq!(a.action, action);
+        assert!(a.dry_run && !a.done, "{action}: a plan");
+        assert_eq!(a.destructive, destructive, "{action}");
+    }
+    assert!(!fixture!("payments-cash-show.json").contains("\"drive"), "unlinkable (D37)");
 }

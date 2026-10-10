@@ -1,0 +1,7 @@
+{"contract":1,"command":"payments cash show","env":"dev","at":1759900000,
+ "code":"AZC1-AAAQ-EAYE-AUDA-OCAJ-BIFQ-YDIO-B4AA-ABFE-IVKV-F3QG-5NDF-5KZK-SMTY-I","reads":true,"error":null,
+ "checkout_id":"ck_aaaqeayeaudaocajbifqydiob4","amount_cents":1188,"currency":"EUR","mac":"ok",
+ "checkout":{"id":"ck_aaaqeayeaudaocajbifqydiob4","status":"awaiting_cash","method":"cash","tier":"100GB",
+   "months":12,"amount_cents":1188,"created_at":1759881600,"vat_country":"DE"},
+ "amount_matches":true,"status":"awaiting_cash","expires_at":"2025-12-07T00:00:00Z",
+ "can_activate":true,"problems":[]}
