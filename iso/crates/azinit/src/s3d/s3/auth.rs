@@ -91,10 +91,15 @@ pub fn copy_source_refusal(
 /// at most once per this many seconds: the key is not verified yet, anyone can send one.
 pub const UNKNOWN_GENERATION_POLL_SECS: i64 = 10;
 
-/// Whether a request may force a control poll now; `last` is when the last one was forced. Today:
-/// always.
-pub fn take_poll_turn(_last: &AtomicI64, _now: i64, _spacing: i64) -> bool {
-    true
+/// Whether a request may force a control poll now; `last` is when the last one was forced. One
+/// caller wins per `spacing` seconds (a clock that steps back wins nothing until it catches up).
+pub fn take_poll_turn(last: &AtomicI64, now: i64, spacing: i64) -> bool {
+    let prev = last.load(Ordering::Relaxed);
+    if now.saturating_sub(prev) < spacing {
+        return false;
+    }
+    last.compare_exchange(prev, now, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
 }
 
 /// The secret of a key ID's epoch word. A word of a generation newer than every trusted one is a
