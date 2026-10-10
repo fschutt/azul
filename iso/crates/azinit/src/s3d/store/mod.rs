@@ -268,6 +268,9 @@ impl Store {
         data: Bytes,
         cold: bool,
     ) -> Result<Locator, StoreError> {
+        if let Some(e) = self.faults.refused_write() {
+            return Err(StoreError::Io(e));
+        }
         let disk = self
             .disk(label)
             .ok_or_else(|| StoreError::UnknownDisk(label.into()))?;
@@ -288,6 +291,10 @@ impl Store {
         data: Bytes,
         cold: bool,
     ) -> Result<Locator, StoreError> {
+        // refused before a disk is tried: a disk whose write fails is marked failed below
+        if let Some(e) = self.faults.refused_write() {
+            return Err(StoreError::Io(e));
+        }
         let mut last = None;
         let n = self.disks.read().unwrap_or_else(|p| p.into_inner()).len();
         for _ in 0..n {

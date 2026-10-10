@@ -29,7 +29,7 @@ recorded in `rollout_log` (`azctl trial report` counts them).
 
 `azctl test chaos --list` is the source of truth. The quick set (`--quick`) runs in about 15 minutes:
 kill-node, kill-leader, pause-leader, corrupt-needle, delete-meta-db, turso-down, turso-stale, disk-enospc,
-disk-removed, clock-skew, two-down, double-fault, mass-delete, tampered-creds, revoked-key, token-down,
+disk-removed, node-refuses-writes, clock-skew, two-down, double-fault, mass-delete, tampered-creds, revoked-key, token-down,
 lb-drain, rolling-upgrade, bad-release, crashloop, restart-all, sqld-restart, cold-start, quota-exceeded,
 disk-hot-add, disk-evacuate.
 

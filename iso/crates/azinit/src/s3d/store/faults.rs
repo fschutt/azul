@@ -31,8 +31,9 @@ pub struct DiskFault {
 pub struct Faults {
     /// The faults per disk label.
     disks: RwLock<HashMap<String, DiskFault>>,
-    /// Meant to refuse every write (for the "Turso stale" and drain tests). Set by
-    /// `/admin/fault`, but nothing reads it.
+    /// Every piece write of the node is refused, as with read-only disks; the disks themselves
+    /// stay healthy ([`Faults::refused_write`]). Set by `/admin/fault`, used by the chaos
+    /// scenario `node-refuses-writes`.
     pub refuse_writes: AtomicBool,
 }
 
@@ -59,6 +60,13 @@ impl Faults {
 
     pub fn slow_io_ms(&self, disk: &str) -> Option<u64> {
         self.get(disk).and_then(|f| f.slow_io_ms)
+    }
+
+    /// The error of a piece write while the node refuses every write; none otherwise.
+    pub fn refused_write(&self) -> Option<io::Error> {
+        self.refuse_writes
+            .load(Ordering::Relaxed)
+            .then(|| io::Error::other("every write refused (fault)"))
     }
 
     pub fn write_error(&self, disk: &str) -> Option<io::Error> {
