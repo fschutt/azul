@@ -12,7 +12,11 @@
 //! keys), Customers (content reports: read, decide, enter one received by mail; incidents,
 //! revocations, link blocks; payment events - chargebacks, SEPA returns - accepted or their
 //! mandate stopped; authority requests: read, what we hold, the response, enter one received by
-//! letter), Releases (rollout status, start, halt, resume, rollback), Settings (the azctl binary,
+//! letter), Releases (rollout status, start, halt, resume, rollback), Finance (Azlin's own VAT,
+//! iso/docs/TAX-PLAN.md: revenue and VAT by period and country, the thresholds, the deadlines
+//! with their amounts, the UStVA's Kennzahlen, the OSS return and its BZSt CSV, the DATEV export,
+//! recording a filing, the evidence check, a revenue-vs-cost projection against merchants of
+//! record; [`finance`]), Settings (the azctl binary,
 //! the environment, the Turso URL azctl uses, the dev environment, appearance).
 //!
 //! AZCTL STAYS THE ONE IMPLEMENTATION: every page runs `azctl --json --env <env> ...` as a
