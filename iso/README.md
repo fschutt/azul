@@ -96,7 +96,7 @@ azctl build [--all] | build fetch | build check-inputs  the artifacts (D59, D60)
 Secrets `ctl` keeps in the OS keychain (macOS Keychain, Secret Service, Windows Credential Manager; an
 argon2id + XSalsa20-Poly1305 file with `AZLIN_KEYCHAIN_PASSPHRASE` where no keychain exists):
 `<env>/turso-token`, `<env>/jwt-seed`, `<env>/token-master`, `<env>/block/<name>/box-secret`,
-`<env>/node/<name>/admin-token`, `<env>/discord-webhook`. `AZLIN_SECRET_<ENV>_<NAME>` environment variables
+`<env>/node/<name>/admin-token`, `<env>/discord-webhook`, `<env>/alert-webhook`, `<env>/healthchecks-ping`. `AZLIN_SECRET_<ENV>_<NAME>` environment variables
 override them (CI).
 
 ## Image and kernel (M1)

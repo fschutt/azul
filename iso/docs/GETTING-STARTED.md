@@ -112,7 +112,7 @@ from the JWT seed, which serves a local sqld only.
 
 Secrets `azctl` keeps in the OS keychain: `<env>/turso-token`, `<env>/jwt-seed`, `<env>/token-master`
 (`g<N>:<key>`: its generation, PLAN.md §4.9), `<env>/block/<name>/box-secret`,
-`<env>/node/<name>/admin-token`, `<env>/discord-webhook`, `secrets/age-identity`; while a rotation runs
+`<env>/node/<name>/admin-token`, `<env>/discord-webhook`, `<env>/alert-webhook`, `<env>/healthchecks-ping`, `secrets/age-identity`; while a rotation runs
 (or after one was interrupted) also `<env>/token-master-next` and `<env>/node/<name>/admin-token-next`
 (the next run of the same `secrets rotate` finishes it). On a machine without a keychain (CI, a
 container) an argon2id-encrypted file with `AZLIN_KEYCHAIN_PASSPHRASE` is used;

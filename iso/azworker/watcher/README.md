@@ -3,12 +3,23 @@
 ```sh
 cd iso/azworker/watcher
 cargo check                              # wasm32 target from .cargo/config.toml
-npx wrangler secret put CONTROL_URL
-npx wrangler secret put CONTROL_TOKEN    # azctl jwt --env trial --rw --expires 90d
-npx wrangler secret put DISCORD_WEBHOOK  # D55: one URL, no bot
-npx wrangler secret put HEALTHCHECKS_PING
+azctl schema apply --env trial           # the pages' alert columns and the alert tables first
+azctl secrets push watcher --env trial   # CONTROL_URL, CONTROL_TOKEN, DISCORD_WEBHOOK, ALERT_WEBHOOK,
+                                         # ALERT_SECOND, ALERT_MAIL_FROM, ALERT_MAIL_TO, HEALTHCHECKS_PING
 npx wrangler deploy --env trial
+azctl alerts test --env trial            # the next run sends a test notice through every channel
 ```
 
+Every 5 minutes the cron reads the control tables, runs the alert rules of `azlin_proto::alerts`
+(`azctl alerts rules`), keeps one page per alert in `pages`, and sends the due notices: to Discord,
+and to the second channels (a plain JSON webhook, e-mail through the `send_email` binding
+`ALERT_MAIL`) every time (`ALERT_SECOND=always`) or when Discord did not take one (the default).
+A notice names the node or block id and the problem in the text table's words, nothing else. A
+notice no channel took is sent again on the next run; at most 10 go out per run and 30 per hour.
+The run pings healthchecks.io when every due notice went out and its `/fail` when one did not; a
+run that does not happen pings nothing, and healthchecks.io notifies after its grace time.
+
+The secrets are Worker secrets only, never `[vars]` (azctl's tests check wrangler.toml).
+
 The same logic runs natively as `azctl watch [--dry-run] [--interval 300]`, and the chaos suite checks
-it: one node down opens no page, a second fault opens exactly one (I8).
+it: one node down sends no critical page, a second fault opens exactly one (I8).
