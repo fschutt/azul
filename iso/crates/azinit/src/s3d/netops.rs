@@ -28,6 +28,28 @@ pub const PEERS_FILE: &str = "/run/azlin/firewall/peers.json";
 pub const STATUS_FILE: &str = "/run/azlin/netx.json";
 /// The largest status file s3d reads.
 pub const MAX_STATUS_BYTES: u64 = 64 * 1024;
+/// The status file's object about init's clock (`{"time": {"sync_failed_since": <unix secs>}}`;
+/// absent or null while the SNTP sync works).
+pub const TIME_KEY: &str = "time";
+/// The field of [`TIME_KEY`]: since when init's SNTP sync fails.
+pub const SYNC_FAILED_SINCE: &str = "sync_failed_since";
+
+/// Since when init's firewall state is `failed` in its status `status`, `prev` being what s3d saw
+/// before; none while it is on or off (the watcher's `firewall` alert).
+pub fn firewall_failed_since(
+    prev: Option<i64>,
+    status: &serde_json::Value,
+    now: i64,
+) -> Option<i64> {
+    let _ = (prev, status, now);
+    None
+}
+
+/// Since when init's SNTP sync fails, from its status `status` (the watcher's `time-sync` alert).
+pub fn time_sync_failed_since(status: &serde_json::Value) -> Option<i64> {
+    let _ = status;
+    None
+}
 
 /// An event from a change of init's network extras (it reaches Turso as a `node_events` row).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,6 +285,24 @@ pub async fn netops_loop(node: Arc<Node>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_failed_firewall_counts_from_when_s3d_first_saw_it_and_an_up_one_not_at_all() {
+        let failed = json!({"firewall": {"state": "failed"}});
+        let on = json!({"firewall": {"state": "on"}});
+        assert_eq!(firewall_failed_since(None, &failed, 100), Some(100));
+        assert_eq!(firewall_failed_since(Some(100), &failed, 400), Some(100));
+        assert_eq!(firewall_failed_since(Some(100), &on, 500), None);
+        assert_eq!(firewall_failed_since(None, &json!(null), 500), None, "no status: no claim");
+    }
+
+    #[test]
+    fn inits_time_sync_failure_reads_from_its_status_file() {
+        let failing = json!({TIME_KEY: {SYNC_FAILED_SINCE: 1_000}});
+        assert_eq!(time_sync_failed_since(&failing), Some(1_000));
+        assert_eq!(time_sync_failed_since(&json!({TIME_KEY: {SYNC_FAILED_SINCE: null}})), None);
+        assert_eq!(time_sync_failed_since(&json!({"firewall": {}})), None, "an older init");
+    }
 
     #[test]
     fn a_firewall_that_fails_is_an_error_event_and_one_that_recovers_a_warning() {

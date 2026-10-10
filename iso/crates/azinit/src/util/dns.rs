@@ -960,6 +960,19 @@ impl NodeResolver {
     }
 
     /// `/admin/status.dns`.
+    /// Since when only a fallback tier answers this node: set by the first answer of a fallback
+    /// after one of the primary, cleared by the primary's next answer (the watcher's
+    /// `dns-fallback` alert).
+    pub fn fallback_since(&self) -> Option<i64> {
+        None
+    }
+
+    /// Since when the node serves a name from a stale answer: the oldest of [`Self::stale_names`]
+    /// (the watcher's `dns-stale` alert).
+    pub fn oldest_stale_since(&self) -> Option<i64> {
+        None
+    }
+
     pub fn status(&self) -> serde_json::Value {
         let i = &self.inner;
         let mut by = serde_json::Map::new();
@@ -1430,6 +1443,38 @@ mod tests {
         clock.at(2_000 + STALE_RETRY_SECS);
         assert_eq!(r.lookup("db-org.turso.io").await, Ok(vec![ip("10.0.0.8")]));
         assert!(r.stale_names().is_empty(), "answered again: not stale");
+    }
+
+    #[tokio::test]
+    async fn the_fallback_counts_from_its_first_answer_until_the_primary_answers_again() {
+        let (p, primary) = tier("primary", Mode::Fail);
+        let (f, _) = tier("encrypted fallback", Mode::Answer(vec![ip("10.0.0.7")]));
+        let (r, clock) = resolver(vec![p, f], None, 1_000);
+        assert_eq!(r.fallback_since(), None);
+        r.lookup("a.example").await.unwrap();
+        assert_eq!(r.fallback_since(), Some(1_000));
+        clock.at(2_000);
+        r.lookup("b.example").await.unwrap();
+        assert_eq!(r.fallback_since(), Some(1_000), "still only the fallback");
+        primary.set(Mode::Answer(vec![ip("10.0.0.8")]));
+        clock.at(3_000);
+        r.lookup("c.example").await.unwrap();
+        assert_eq!(r.fallback_since(), None, "the primary answers again");
+    }
+
+    #[tokio::test]
+    async fn the_oldest_stale_name_says_since_when_the_node_serves_stale_answers() {
+        let (p, primary) = tier("primary", Mode::Answer(vec![ip("10.0.0.7")]));
+        let (r, clock) = resolver(vec![p], None, 1_000);
+        r.lookup("a.example").await.unwrap();
+        r.lookup("b.example").await.unwrap();
+        assert_eq!(r.oldest_stale_since(), None);
+        primary.set(Mode::Fail);
+        clock.at(2_000);
+        r.lookup("a.example").await.unwrap();
+        clock.at(2_500);
+        r.lookup("b.example").await.unwrap();
+        assert_eq!(r.oldest_stale_since(), Some(2_000));
     }
 
     #[tokio::test]

@@ -859,6 +859,13 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     }
 }
 
+/// What the node knows about itself for the watcher's alerts (`node_status.conditions`): its own
+/// statement, so a database without the column keeps the heartbeat whole.
+pub fn conditions_stmt(node_id: i64, c: &azlin_proto::alerts::NodeConditions) -> Stmt {
+    let _ = (node_id, c);
+    Stmt::new("select 1", vec![])
+}
+
 /// When the node's Turso token ends (its `exp`), for `node_status.token_until` (RCONTROL17 RC7).
 pub fn token_until(token: Option<&str>) -> Option<i64> {
     azlin_proto::hrana::jwt_exp(token?)
@@ -1014,6 +1021,30 @@ fn iroh_id(node: &Node) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_conditions_go_into_a_column_the_control_schema_has() {
+        let c = azlin_proto::alerts::NodeConditions {
+            dns_stale_since: Some(5),
+            ..Default::default()
+        };
+        let s = conditions_stmt(7, &c);
+        assert_eq!(
+            s.sql,
+            "update node_status set conditions = ?1 where node_id = ?2"
+        );
+        assert_eq!(
+            s.args,
+            args![r#"{"dns_stale_since":5}"#, 7i64],
+            "the JSON, then the node"
+        );
+        let cols = azlin_proto::hrana::schema_columns(include_str!(
+            "../../../../schema/control.sql"
+        ));
+        assert!(cols
+            .iter()
+            .any(|(t, c, _)| t == "node_status" && c == "conditions"));
+    }
 
     fn ev(kind: &str, msg: &str) -> crate::util::logging::Event {
         crate::util::logging::Event {

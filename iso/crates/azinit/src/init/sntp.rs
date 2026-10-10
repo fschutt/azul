@@ -109,6 +109,13 @@ pub fn sync(servers: &[String], timeout: Duration) -> bool {
     false
 }
 
+/// The `time` object of init's status file for s3d ([`crate::s3d::netops::TIME_KEY`]): since when
+/// the sync fails, null while it works.
+pub fn time_status(failing_since: Option<i64>) -> serde_json::Value {
+    let _ = failing_since;
+    serde_json::Value::Null
+}
+
 /// Keeps the clock within a second of the servers, every 30 minutes.
 pub fn thread(servers: Vec<String>) {
     let spawned = std::thread::Builder::new()
@@ -138,6 +145,14 @@ mod tests {
         let ntp = ((unix + parse::NTP_UNIX_OFFSET) as u64 & 0xffff_ffff) << 32;
         b[40..48].copy_from_slice(&ntp.to_be_bytes());
         b
+    }
+
+    #[test]
+    fn s3d_reads_back_since_when_the_sync_fails_and_nothing_while_it_works() {
+        use crate::s3d::netops::{time_sync_failed_since, TIME_KEY};
+        let status = |since| serde_json::json!({ TIME_KEY: time_status(since) });
+        assert_eq!(time_sync_failed_since(&status(Some(1_000))), Some(1_000));
+        assert_eq!(time_sync_failed_since(&status(None)), None);
     }
 
     #[test]
