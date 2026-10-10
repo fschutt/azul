@@ -849,6 +849,76 @@ mod tests {
         assert_eq!(parse_status("garbage"), None);
     }
 
+    fn run(db: &rusqlite::Connection, stmt: &Stmt) -> rusqlite::Result<usize> {
+        use rusqlite::types::Value as V;
+        let params: Vec<V> = stmt
+            .args
+            .iter()
+            .map(|v| match v {
+                Value::Null => V::Null,
+                Value::Integer(i) => V::Integer(*i),
+                Value::Float(f) => V::Real(*f),
+                Value::Text(s) => V::Text(s.clone()),
+                Value::Blob(b) => V::Blob(b.clone()),
+            })
+            .collect();
+        db.execute(&stmt.sql, rusqlite::params_from_iter(params))
+    }
+
+    /// What logship sends runs against the control database's schema (schema/control.sql): the
+    /// tables, their keys (a repeated chunk is ignored, a boot's row is updated) and the retention.
+    #[test]
+    fn logships_statements_run_against_the_control_schema() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../../schema/control.sql"))
+            .unwrap();
+        let recs: Vec<Record> = (1..=300).map(|i| rec(i, Level::Info, 20)).collect();
+        let cs = chunks(&recs);
+        for s in log_stmts(7, "boot-x", &cs) {
+            assert_eq!(run(&db, &s).unwrap(), 1);
+        }
+        // shipped again after a restart: ignored
+        for s in log_stmts(7, "boot-x", &cs) {
+            assert_eq!(run(&db, &s).unwrap(), 0);
+        }
+        let n: i64 = db
+            .query_row(
+                "select coalesce(max(last_seq), 0) from node_logs where node_id = ?1 and boot_id = ?2",
+                rusqlite::params![7, "boot-x"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 300);
+        let mut st = parse_status(r#"{"boot_id":"boot-x","started_at":100,"updated_at":160,"phase":"net","release":"v1","slot":"a","upgrade":null,"last_error":"eth0: no DHCP lease","clock_ok":false,"lines":10,"dropped":0}"#).unwrap();
+        run(&db, &boot_stmt(7, &st)).unwrap();
+        st.phase = "serving".into();
+        st.updated_at = 200;
+        st.last_error = None;
+        run(&db, &boot_stmt(7, &st)).unwrap();
+        let (phase, updated, err, count): (String, i64, Option<String>, i64) = db
+            .query_row(
+                "select phase, updated_at, last_error, (select count(*) from node_boot) from node_boot where node_id = 7 and boot_id = 'boot-x'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (phase.as_str(), updated, err, count),
+            ("serving", 200, None, 1)
+        );
+        // the retention deletes only this node's old rows
+        let t = 1_790_000_000 + LOGS_KEPT_SECS + 2;
+        let gone = run(
+            &db,
+            &Stmt::new(
+                "delete from node_logs where node_id = ? and at < ?",
+                azlin_proto::args![7u64, t - LOGS_KEPT_SECS],
+            ),
+        )
+        .unwrap();
+        assert_eq!(gone, 1, "the first chunk (its lines at 1_790_000_001..256)");
+    }
+
     #[test]
     fn log_chunks_go_in_as_inserts_a_repeat_ignores() {
         let recs: Vec<Record> = (1..=3).map(|i| rec(i, Level::Info, 5)).collect();
