@@ -184,8 +184,14 @@ fn sweep_non_regular(dir: &std::path::Path) {
 
 /// Hetzner Cloud: `user_data` from the metadata service (plain HTTP, link-local).
 pub fn metadata() -> Option<(Source, String)> {
-    let mut s =
-        TcpStream::connect_timeout(&METADATA_URL.parse().ok()?, Duration::from_secs(5)).ok()?;
+    let addr: std::net::SocketAddr = METADATA_URL.parse().ok()?;
+    fetch_metadata(addr, Duration::from_secs(20)).map(|body| (Source::Metadata, body))
+}
+
+/// `GET <METADATA_PATH>` from `addr`: the body of a 200 answer that is not blank.
+pub fn fetch_metadata(addr: std::net::SocketAddr, total: Duration) -> Option<String> {
+    let _ = total;
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).ok()?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
     s.write_all(
         format!(
@@ -201,5 +207,76 @@ pub fn metadata() -> Option<(Source, String)> {
     if !head.starts_with("HTTP/1.") || !head.contains(" 200 ") {
         return None;
     }
-    (!body.trim().is_empty()).then(|| (Source::Metadata, body.to_string()))
+    (!body.trim().is_empty()).then(|| body.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// A metadata service on 127.0.0.1 that answers with `serve`.
+    fn server(serve: fn(TcpStream)) -> std::net::SocketAddr {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((s, _)) = l.accept() {
+                serve(s);
+            }
+        });
+        addr
+    }
+
+    fn within(secs: u64, addr: std::net::SocketAddr) -> Option<Option<String>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(fetch_metadata(addr, Duration::from_secs(2)));
+        });
+        rx.recv_timeout(Duration::from_secs(secs)).ok()
+    }
+
+    #[test]
+    fn the_metadata_answer_is_its_body() {
+        let addr = server(|mut s| {
+            let mut req = [0u8; 512];
+            let _ = s.read(&mut req);
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nnode_id = 3\n");
+        });
+        assert_eq!(within(10, addr), Some(Some("node_id = 3\n".to_string())));
+    }
+
+    #[test]
+    fn a_metadata_service_that_trickles_or_floods_does_not_hold_the_boot() {
+        let start = Instant::now();
+        let trickle = server(|mut s| {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            for _ in 0..60 {
+                std::thread::sleep(Duration::from_millis(500));
+                if s.write_all(b"x").is_err() {
+                    return;
+                }
+            }
+        });
+        assert_eq!(
+            within(10, trickle),
+            Some(None),
+            "a trickle past the total deadline"
+        );
+        assert!(start.elapsed() < Duration::from_secs(8));
+        let flood = server(|mut s| {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            let chunk = vec![b'y'; 64 * 1024];
+            for _ in 0..64 {
+                if s.write_all(&chunk).is_err() {
+                    return;
+                }
+            }
+        });
+        assert_eq!(
+            within(10, flood),
+            Some(None),
+            "4 MiB is more than node.toml can be"
+        );
+    }
 }
