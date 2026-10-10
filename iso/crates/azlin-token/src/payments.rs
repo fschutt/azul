@@ -893,7 +893,7 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
         .map(String::from);
     match drive_id {
         Some(id) => {
-            drives::authenticate(svc, &id, req, now).await?;
+            drives::authenticate_read(svc, &id, req, now).await?;
             let d = drives::load_drive(svc, &id).await?;
             let tier = tiers::find(&d.tier)
                 .ok_or_else(|| Response::error(500, "internal", "drive tier"))?;

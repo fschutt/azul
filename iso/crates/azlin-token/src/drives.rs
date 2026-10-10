@@ -201,6 +201,30 @@ pub async fn authenticate<H: HttpPost>(
     req: &Request,
     now: i64,
 ) -> Result<(String, String), Response> {
+    authenticate_as(svc, drive, req, now, false).await
+}
+
+/// [`authenticate`] for the calls that only read or add (the drive's info, a restore's status,
+/// diagnostics, redeeming period tokens and vouchers): the token the family rotated from last
+/// counts too, so a refresh running at the same moment does not make the other call a "reuse"
+/// that revokes the family. The refresh and every call that grants (members, keys, the recovery
+/// key, lockdowns, restores) keep the strict check; an older token is a reuse everywhere.
+pub async fn authenticate_read<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    req: &Request,
+    now: i64,
+) -> Result<(String, String), Response> {
+    authenticate_as(svc, drive, req, now, true).await
+}
+
+async fn authenticate_as<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    req: &Request,
+    now: i64,
+    previous_ok: bool,
+) -> Result<(String, String), Response> {
     let token = req
         .bearer()
         .ok_or_else(|| Response::error(401, "unauthorized", "a drive token is required"))?;
@@ -244,7 +268,12 @@ pub async fn authenticate<H: HttpPost>(
     if row.str("current_hash") == h {
         return Ok((family.to_string(), row.str("member")));
     }
-    if row.str("used_hashes").split(',').any(|u| u == h) {
+    let used = row.str("used_hashes");
+    // the token rotated from last (it is the newest of the used ones)
+    if previous_ok && used.rsplit(',').next() == Some(h.as_str()) {
+        return Ok((family.to_string(), row.str("member")));
+    }
+    if used.split(',').any(|u| u == h) {
         // Reuse of a rotated token: it leaked. Revoke the whole family and cut the nodes off.
         let master = svc.current_master().await?;
         let this = args![family];
@@ -685,7 +714,7 @@ pub async fn refresh<H: HttpPost>(
 
 pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    let (_, member) = authenticate(svc, id, req, now).await?;
+    let (_, member) = authenticate_read(svc, id, req, now).await?;
     let members = svc.db.query("select member, role, added_at from drive_members where drive = ? and removed_at is null", args![id]).await.map_err(db_err)?;
     let ro = svc.db.query("select read_only, canary, quota_bytes, retention_days, lockdown_until from buckets where name = ?", args![drive.bucket.clone()]).await.map_err(db_err)?;
     let b = ro.first();
@@ -1131,7 +1160,7 @@ pub async fn restore_status<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    authenticate(svc, id, req, now).await?;
+    authenticate_read(svc, id, req, now).await?;
     let r = svc
         .db
         .query(

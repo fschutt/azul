@@ -3,7 +3,7 @@
 //! redeems a token for one month without learning who paid. No timestamps anywhere (nonce hashes only).
 
 use azlin_proto::args;
-use azlin_proto::hrana::HttpPost;
+use azlin_proto::hrana::{HranaError, HttpPost, Stmt};
 use blind_rsa_signatures::{
     BlindSignature, BlindingResult, DefaultRng, KeyPair, MessageRandomizer, PublicKey, Randomized,
     SecretKey, Sha384, Signature, PSS,
@@ -135,6 +135,16 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
             let why = "issue_key required: period_tokens.issue_key of the sealed signup";
             Response::error(400, "issue_key_required", why)
         })?;
+    // the key the messages were blinded for (`key_id` of GET /v1/tokens/keys): the year may turn
+    // between the two requests, and a signature by another key would not verify for the client
+    let key_id = body
+        .get("key_id")
+        .and_then(|k| k.as_str())
+        .ok_or_else(|| {
+            let why = "key_id required: the key the messages are blinded for";
+            Response::error(400, "key_id_required", why)
+        })?
+        .to_string();
     let r = svc
         .db
         .query(
@@ -158,6 +168,13 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         let why = "not this checkout's issue key";
         return Err(Response::error(403, "issue_key_wrong", why));
     }
+    let tier = row.str("tier");
+    // the same request again (its answer was lost): the same answer, nothing counted twice
+    let request = issue_request_hash(checkout, &key_id, &blinded);
+    if let Some((earlier_key, sigs)) = earlier_issue(svc, checkout, &request).await? {
+        let public = held_public(svc, &earlier_key);
+        return Ok(issue_answer(&tier, &earlier_key, public, &sigs));
+    }
     // §18.2: after a repeated reversal no more tokens go to that mandate (`payments stop-mandate`)
     if let Some(mandate) = row.opt_str("mandate_ref") {
         if crate::payments::mandate_stopped(svc, &mandate).await? {
@@ -171,14 +188,28 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
     let months = row.i64("months");
     let issued = row.i64("tokens_issued");
     if issued + blinded.len() as i64 > months {
-        return Err(Response::error(
-            409,
-            "already_issued",
-            format!("{issued} of {months} tokens already issued"),
-        ));
+        return Err(already_issued(issued, months));
     }
-    let tier = row.str("tier");
-    let (key_id, public) = issuer_for(svc, &tier, svc.config().issuer_year(now))?;
+    // this year's key, or last year's while the server still holds it (the year turned between
+    // the client's GET /v1/tokens/keys and this request); else nothing is signed or counted
+    let year = svc.config().issuer_year(now);
+    let named = key_id
+        .strip_prefix(&format!("{tier}/"))
+        .and_then(|y| y.parse::<i64>().ok());
+    let usable = match named {
+        Some(y) if y == year => true,
+        Some(y) if y == year - 1 => held_public(svc, &key_id).is_some(),
+        _ => false,
+    };
+    let Some(sign_year) = named.filter(|_| usable) else {
+        let current = format!("{tier}/{year}");
+        let public = held_public(svc, &current);
+        return Err(Response::json(
+            409,
+            json!({"error": "key_changed", "message": "blind the messages for this key (GET /v1/tokens/keys)", "key_id": current, "public_key_pem": public}),
+        ));
+    };
+    let (key_id, public) = issuer_for(svc, &tier, sign_year)?;
     let sigs: Vec<String> = {
         let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
         let issuer = st
@@ -198,17 +229,95 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         }
         out
     };
-    svc.db
-        .execute(
-            "update checkouts set tokens_issued = tokens_issued + ? where id = ?",
-            args![sigs.len() as i64, checkout],
-        )
-        .await
-        .map_err(db_err)?;
-    Ok(Response::json(
+    // counted and kept in one transaction: the count only while the months allow it, the answer
+    // only when the count happened; an identical request that won a race left its answer
+    let n = sigs.len() as i64;
+    let kept = serde_json::to_string(&sigs).expect("json");
+    let day = now.div_euclid(86_400);
+    let stmts = [
+        Stmt::new(TOKEN_ISSUES_TABLE, vec![]),
+        Stmt::new(
+            "update checkouts set tokens_issued = tokens_issued + ? where id = ? and tokens_issued + ? <= months",
+            args![n, checkout, n],
+        ),
+        Stmt::new(
+            "insert into token_issues(checkout_id, request_hash, key_id, signatures, day) select ?, ?, ?, ?, ? where changes() = 1",
+            args![checkout, request.clone(), key_id.clone(), kept, day],
+        ),
+    ];
+    match svc.db.transaction(&stmts).await {
+        Ok(done) if done.get(2).map_or(0, |r| r.affected_rows) == 1 => {}
+        Ok(_) => return Err(already_issued(issued, months)),
+        Err(HranaError::Stmt(msg, _)) if msg.contains("UNIQUE") => {
+            let Some((earlier_key, sigs)) = earlier_issue(svc, checkout, &request).await? else {
+                return Err(Response::error(503, "try_again", "try the request again"));
+            };
+            let public = held_public(svc, &earlier_key);
+            return Ok(issue_answer(&tier, &earlier_key, public, &sigs));
+        }
+        Err(e) => return Err(db_err(e)),
+    }
+    Ok(issue_answer(&tier, &key_id, Some(public), &sigs))
+}
+
+/// Where the answers of `/v1/tokens/issue` are kept, so that a request asked again gets its answer
+/// again (blind signatures say nothing about the tokens they become; 30 days, by the day).
+pub const TOKEN_ISSUES_TABLE: &str = "create table if not exists token_issues (checkout_id text not null, request_hash text not null, key_id text not null, signatures text not null, day integer not null, primary key (checkout_id, request_hash))";
+
+/// What identifies an issue request: its checkout, its key and its blinded messages in order.
+fn issue_request_hash(checkout: &str, key_id: &str, blinded: &[String]) -> String {
+    let what = format!("{checkout}\n{key_id}\n{}", blinded.join(","));
+    azlin_proto::hex(&azlin_proto::sha256(what.as_bytes()))
+}
+
+/// The answer an earlier identical request got: its key and signatures.
+async fn earlier_issue<H: HttpPost>(
+    svc: &Service<H>,
+    checkout: &str,
+    request: &str,
+) -> Result<Option<(String, Vec<String>)>, Response> {
+    let sql =
+        "select key_id, signatures from token_issues where checkout_id = ? and request_hash = ?";
+    match svc.db.query(sql, args![checkout, request]).await {
+        Ok(rows) => Ok(rows.first().map(|r| {
+            let sigs = serde_json::from_str(&r.str("signatures")).unwrap_or_default();
+            (r.str("key_id"), sigs)
+        })),
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(None),
+        Err(e) => Err(db_err(e)),
+    }
+}
+
+/// The public key of an issuer this server holds now (none: it makes or loads it on first use).
+fn held_public<H: HttpPost>(svc: &Service<H>, key_id: &str) -> Option<String> {
+    let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+    st.issuer_keys.get(key_id).and_then(|i| i.public_pem().ok())
+}
+
+fn already_issued(issued: i64, months: i64) -> Response {
+    Response::error(
+        409,
+        "already_issued",
+        format!("{issued} of {months} tokens already issued"),
+    )
+}
+
+fn issue_answer(tier: &str, key_id: &str, public: Option<String>, sigs: &[String]) -> Response {
+    Response::json(
         200,
         json!({"tier": tier, "key_id": key_id, "public_key_pem": public, "blind_signatures": sigs}),
-    ))
+    )
+}
+
+/// The answers of `/v1/tokens/issue` past their 30 days (tick).
+pub async fn purge_issues<H: HttpPost>(svc: &Service<H>, now: i64) {
+    let sql = "delete from token_issues where day < ?";
+    let before = now.div_euclid(86_400) - 30;
+    match svc.db.execute(sql, args![before]).await {
+        Ok(_) => {}
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
+        Err(e) => crate::log_err(&format!("token issues: {e}")),
+    }
 }
 
 /// The token message a client signs: `azlin-period-v1:<tier>:<year>:<32 random bytes hex>`.
@@ -220,7 +329,7 @@ pub fn token_message(tier: &str, year: i64, nonce_hex: &str) -> Vec<u8> {
 /// by one month. Only the nonce hash is stored, with the tier.
 pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
     let drive = drives::load_drive(svc, id).await?;
-    drives::authenticate(svc, id, req, now).await?;
+    drives::authenticate_read(svc, id, req, now).await?;
     let body = req.json();
     let tier = body
         .get("tier")

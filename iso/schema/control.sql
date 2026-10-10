@@ -193,6 +193,10 @@ create table if not exists checkouts (         -- payment side: §18.2 fields on
   provider_ref text, mandate_ref text, business_vat_id text,
   claim_key text,                                          -- CLAIM CONTRACT v1: the app's X25519 key, until approval
   issue_key_hash text);                                    -- AZLINSEC17 F24: the period tokens' key (sealed to the app), hashed
+create table if not exists token_issues (      -- AZLINSEC17: a period-token issue asked again gets its answer again; 30 days
+  checkout_id text not null, request_hash text not null, key_id text not null,
+  signatures text not null,                                -- the blind signatures (they name no token)
+  day integer not null, primary key (checkout_id, request_hash));
 create table if not exists drive_pool (        -- D37: drives made ahead of any purchase; a slot names its drive only sealed
   slot text primary key, tier text not null,
   gen integer not null,                                    -- the token-master generation whose pool key sealed it

@@ -430,6 +430,7 @@ impl<H: HttpPost> Service<H> {
             log_err(&format!("lockdowns: {}", String::from_utf8_lossy(&e.body)));
         }
         payments::purge_handoffs(self, now).await;
+        blind::purge_issues(self, now).await;
         pool::ensure_pools(self, now).await;
         // its own events (node id 0, e.g. a pending recovery lockdown) after 30 days: no node's
         // compaction takes them (AZLINSEC17 F18)
