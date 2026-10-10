@@ -1,12 +1,12 @@
-//! The node's own Turso token (§4.9 "Node Turso tokens": they end; the next one is minted before
-//! that by the token server's upkeep or `azctl node token renew`, delivered sealed through Turso
-//! itself, and the old one keeps working until then).
+//! The node's own Turso token. Node tokens expire. Before that, the token server's upkeep (or
+//! `azctl node token renew`) mints the next one and delivers it sealed through Turso itself, and
+//! the old token keeps working until then.
 //!
 //! Every [`LOOK_EVERY_SECS`] the node reads its newest `node_tokens` row, unseals it with its box
 //! key, and takes the token when it lasts longer than the one in use and answers a query. It then
-//! carries it on every control request (no restart) and persists it into node.toml the way the
-//! admin token is (§4.8 "node.toml changes at runtime"), so a reboot starts with it. A token that
-//! ends within [`WARN_BEFORE_SECS`] is an `azlin::control_token` event once a day.
+//! carries it on every control request (no restart needed) and stores it in node.toml the same way
+//! the admin token is stored, so a reboot starts with it. A token that ends within
+//! [`WARN_BEFORE_SECS`] is an `azlin::control_token` event once a day.
 #![cfg_attr(
     not(test),
     deny(
@@ -32,9 +32,9 @@ pub const LOOK_EVERY_SECS: u64 = 600;
 /// A token this close to its end is reported every day.
 pub const WARN_BEFORE_SECS: i64 = 7 * 86_400;
 
-/// How loud a token ending at `ends` is at `now` (RC35): a warning within [`WARN_BEFORE_SECS`], an
-/// error on its last day (an expired token cannot read `node_tokens`: the node cannot take a
-/// renewal by itself any more, `azctl node token renew` must reach it before).
+/// How loud a token ending at `ends` is at `now`: a warning within [`WARN_BEFORE_SECS`], an error
+/// on its last day. An expired token cannot read `node_tokens`, so the node can no longer take a
+/// renewal by itself; `azctl node token renew` must reach it before that.
 pub fn expiry_level(ends: i64, now: i64) -> Option<log::Level> {
     let left = ends.saturating_sub(now);
     if left < 86_400 {
@@ -176,8 +176,8 @@ mod tests {
 
     #[test]
     fn a_token_near_its_end_is_a_warning_and_on_its_last_day_an_error() {
-        // RC35: an expired token cannot read node_tokens any more, so the node can never take a
-        // renewal by itself: the last day must page, not just warn
+        // An expired token cannot read node_tokens any more, so the node can never take a
+        // renewal by itself: the last day must page, not just warn.
         let day = 86_400;
         assert_eq!(expiry_level(100 * day, 0), None);
         assert_eq!(expiry_level(6 * day, 0), Some(log::Level::Warn));
