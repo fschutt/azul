@@ -747,9 +747,9 @@ pub fn set_usage(o: &SetOpts) -> anyhow::Result<(bool, Option<Vec<String>>)> {
         }
         _ => {}
     }
-    let enabled = o.enabled.ok_or_else(|| {
-        out::err(out::USAGE, "--enabled true (on) or --enabled false (off)")
-    })?;
+    let enabled = o
+        .enabled
+        .ok_or_else(|| out::err(out::USAGE, "--enabled true (on) or --enabled false (off)"))?;
     let admin_from = match &o.admin_from {
         Some(list) => Some(
             azlin_proto::netops::admin_from(list)
@@ -789,9 +789,10 @@ pub fn set_plan(
             .or_else(|| copy.as_ref().map(|c| c.admin_from.clone()));
         let from = match (admin_from, &after) {
             (Some(list), _) => format!("the admin port from {}", ranges(list)),
-            (None, Some(list)) => {
-                format!("the admin port from {} (its own, from azctl's copy)", ranges(list))
-            }
+            (None, Some(list)) => format!(
+                "the admin port from {} (its own, from azctl's copy)",
+                ranges(list)
+            ),
             (None, None) => "the admin port from its own admin_from".to_string(),
         };
         a.steps.push(format!(
