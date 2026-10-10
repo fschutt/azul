@@ -129,7 +129,9 @@ pub fn hooks_allowed(dev_build: bool, env_set: bool) -> bool {
 /// The bucket release artifacts are published to (§16.2, D27); anonymous reads are allowed on it.
 pub const RELEASES_BUCKET: &str = "azlin-releases";
 
-fn is_write(op: &str) -> bool {
+/// Whether an operation writes: what a read-only credential, a banned or unpaid drive, a moved bucket,
+/// a stale control cache and a draining node refuse.
+pub fn is_write(op: &str) -> bool {
     matches!(
         op,
         "PutObject"

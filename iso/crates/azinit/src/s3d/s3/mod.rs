@@ -3,6 +3,10 @@
 
 pub mod auth;
 pub mod errors;
+#[cfg(test)]
+mod front_tests;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -37,6 +41,12 @@ pub fn usage_headers(used: u64, quota: i64) -> Vec<(&'static str, String)> {
         ("x-azlin-used-bytes", used.to_string()),
         ("x-azlin-quota-bytes", quota.max(0).to_string()),
     ]
+}
+
+/// What s3s enforces in front of [`AzlinS3`] (body and form caps, signature rules): one place, so the
+/// listeners, the front tests and the fuzz target run the same front.
+pub fn s3_config() -> s3s::config::S3Config {
+    s3s::config::S3Config::default()
 }
 
 impl AzlinS3 {
