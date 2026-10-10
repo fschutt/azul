@@ -222,9 +222,12 @@ doubling up to a minute; 30 failures in a row end the stream with an error docum
  "open_reports":[{"id":1,"category":"copyright","received_at":1759800000}],
  "expiring_keys":[{"id":"AZLL...","bucket":"d-x","expires_at":1760000000}],
  "block_secrets":[{"block":"b1","sealed_until":1760100000}],
- "pending_releases":["v0.2.0"],"pages_24h":[{"kind":"node-down","message":"..."}],
+ "pending_releases":["v0.2.0"],"pages_24h":[{"kind":"node-down:n2","message":"..."}],
  "discord":{"posted":false,"note":null}}
 ```
+
+`report --discord` sends only `the daily report is ready` through the alert channels (the report
+holds names and figures no third party gets); `discord.posted` says whether a channel took it.
 
 `capacity` is the `capacity` document's body (no envelope). `block_secrets` lists only blocks whose
 sealed secrets end within 14 days. `drives`: as in `connections` (day granularity, paid checkouts
@@ -828,8 +831,40 @@ computer, `cert schedule`; null without a HOME)}`.
 
 ### `watch [--dry-run] [--interval N]`
 
-`{"open":[key],"opened":[{"key","message"}],"resolved":[key],"status":{...}}`; with `--interval`
-one JSON line per run.
+`{"open":[key],"opened":[{"key","message"}],"resolved":[key],"notices":[text],"held":0,
+"problems":[text],"status":{...}}`; with `--interval` one JSON line per run. A key is
+`<class>:n<node>`, `<class>:b<block>` or `<class>`; `notices` are the texts due this run (sent
+unless `--dry-run`), `held` how many wait for the rate limit, `problems` what failed without
+stopping the run (the watcher's own rows).
+
+### `alerts list [--days 7]`
+
+```json
+{"contract":1,"command":"alerts list","env":"dev","at":1760100000,
+ "open":[{"id":12,"key":"block-down:b1","class":"block-down","severity":"critical","node":null,
+   "block":1,"text":"Azlin critical: block 1 cannot serve. Open AzCtl.","todo":"...",
+   "opened_at":1760099000,"delivered_at":1760099010,"resolved_at":null,"muted":false}],
+ "history":[...],"mutes":[{"class":"node-down","node":3,"block":null,"until":1760107200}],
+ "watcher_ran_at":1760099880,"channels":{"discord":true,"webhook":false,"ping":true}}
+```
+
+`open`: the open pages, the most severe first; `history`: those resolved within `--days`, newest
+first (at most 200); a page from before the alerts (no class) is left out. `text` and `todo` come
+from the text table (`azlin_proto::alerts::RULES`) with the ids put in. `channels` says which
+channels this computer knows, not the Worker's. `severity`: `critical` | `warning` | `notice`.
+
+### `alerts rules`
+
+`{"rules":[{"class","severity","subject","when","notice","todo","dedup_secs","clear_secs","event"}]}`,
+every class in order; `subject`: `node` | `block` | `control plane`; `notice` holds `{node}` /
+`{block}` where the ids go.
+
+### `alerts test [--direct]` / `alerts mute <class> [--for 2h] [--node N | --block B]` / `alerts unmute <class> [...]`
+
+Action documents, done at once (none asks first): `alerts test`'s result
+`{"page":<id>,"sent_from_here":null|true|false}`, `alerts mute`'s `{"class","node","block","until"}`,
+`alerts unmute`'s `{"class","node","block"}`. An unknown class is a `usage` error naming the
+classes; a missing table or column is `not_configured` (`azctl schema apply`).
 
 ### `token keys [--file KEYS.json] [--year YYYY] --json`
 
