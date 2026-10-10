@@ -1182,8 +1182,19 @@ pub async fn replace(
     let cert = has_cert(ctl, &block).await;
     anyhow::ensure!(dry_run || confirm(&format!("replace {old} (block {}, slot {}) with server #{new_server}? The new node rebuilds every piece of the slot from its peers", block.name, o.slot), yes)?, "cancelled");
     let new_name = format!("{old}r");
+    // RC32: a live old node is drained first (the balancer stops sending it clients); a dead one
+    // does not answer, which is fine
+    if !dry_run {
+        match super::ops::Ops::new(cfg.clone(), env.to_string()) {
+            Ok(ops) => match super::sites::admin_post(&ops, &o, "/admin/drain", json!({})).await {
+                Ok(_) => say!("{old}: drained"),
+                Err(e) => say!("{old}: not drained ({e:#}); replaced anyway"),
+            },
+            Err(e) => say!("{old}: not drained ({e:#}); replaced anyway"),
+        }
+    }
     // the old row leaves the block first so the slot is free; the nodes' poll turns this into a Raft
-    // membership change (old out, new in)
+    // membership change (old out, new in) once the new row fills the slot again (RC12)
     if !dry_run {
         ctl.client
             .execute("delete from block_keys where node_id = ?", args![o.id])
