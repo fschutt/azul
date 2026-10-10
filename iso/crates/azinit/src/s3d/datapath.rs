@@ -1,6 +1,18 @@
 //! The data path (§4.2, §4.3): chunk the body, encode k+m pieces, place one piece per node (parity
 //! rotating), need `k + m - 1` fsynced before the chunk counts; reads fetch data pieces first (local
 //! first), verify BLAKE3, and rebuild from parity when a piece is missing or corrupt.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::sync::Arc;
 
@@ -76,8 +88,11 @@ pub async fn write_chunk(
     while let Some((slot, res)) = futs.next().await {
         match res {
             Ok(loc) => {
-                locators[slot] = Some(loc);
-                ok += 1;
+                // slot < n: the pieces were placed on (piece + rot) % n
+                if let Some(l) = locators.get_mut(slot) {
+                    *l = Some(loc);
+                    ok += 1;
+                }
             }
             Err(e) => {
                 log::warn!(target: "azlin::piece_write", "piece for slot {slot} of chunk {} failed: {e}", azlin_proto::hex(&id))
@@ -277,7 +292,7 @@ pub fn chunks_for_range(
         }
         let from = start.max(cstart) - cstart;
         let to = end_exclusive.min(cend) - cstart;
-        out.push((i, from as usize, (to - from) as usize));
+        out.push((i, from as usize, to.saturating_sub(from) as usize));
     }
     out
 }
@@ -371,12 +386,14 @@ where
                 while !rest.is_empty() {
                     let room = CHUNK_SIZE - buf.len();
                     let take = room.min(rest.len());
-                    buf.extend_from_slice(&rest[..take]);
+                    buf.extend_from_slice(rest.get(..take).unwrap_or_default());
                     rest = rest.slice(take..);
                     if buf.len() == CHUNK_SIZE {
                         flush(&mut buf, &mut index, &mut inflight);
                         while inflight.len() >= CHUNKS_IN_FLIGHT {
-                            let h = inflight.pop_front().expect("len checked");
+                            let Some(h) = inflight.pop_front() else {
+                                break;
+                            };
                             match join_chunk(h).await {
                                 Ok(c) => chunks.push(c),
                                 Err(e) => {

@@ -3,6 +3,18 @@
 //! A chunk of `len` bytes is split into `k` data pieces of `shard = ceil(len / k)` bytes rounded up to a
 //! multiple of 64 (the SIMD engine wants even sizes; 64 keeps it aligned), zero-padded, plus `m` parity
 //! pieces. Piece `j` of chunk `c` goes to slot `(j + c) mod (k + m)`, so parity rotates over the nodes.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::collections::BTreeMap;
 
@@ -61,7 +73,7 @@ pub fn encode(layout: Layout, data: &[u8]) -> Result<Vec<Vec<u8>>, EcError> {
         .map(|i| {
             let start = (i * shard).min(data.len());
             let end = ((i + 1) * shard).min(data.len());
-            let mut p = data[start..end].to_vec();
+            let mut p = data.get(start..end).unwrap_or_default().to_vec();
             p.resize(shard, 0);
             p
         })

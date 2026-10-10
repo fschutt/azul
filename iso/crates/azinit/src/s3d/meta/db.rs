@@ -575,8 +575,11 @@ impl MetaDb {
                 }
                 last_key = row.key.clone();
                 if let Some(d) = delimiter.filter(|d| !d.is_empty()) {
-                    if let Some(i) = row.key[prefix.len()..].find(d) {
-                        let cp = format!("{}{}", &row.key[..prefix.len() + i], d);
+                    // the range [prefix, prefix + U+10FFFF) holds only keys that start with prefix
+                    // (BINARY collation compares UTF-8 bytes), so strip_prefix always succeeds
+                    let rest = row.key.strip_prefix(prefix).unwrap_or_default();
+                    if let Some((head, _)) = rest.split_once(d) {
+                        let cp = format!("{prefix}{head}{d}");
                         if page.common_prefixes.last() != Some(&cp) {
                             page.common_prefixes.push(cp.clone());
                             count += 1;

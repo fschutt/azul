@@ -1,5 +1,17 @@
 //! The S3 API (§6) on top of the data path and the Raft metadata. Only what §6 lists; everything else
 //! is `NotImplemented` through s3s's defaults.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 pub mod auth;
 pub mod errors;
