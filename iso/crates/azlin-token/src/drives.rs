@@ -668,16 +668,17 @@ pub async fn signup_response<H: HttpPost>(
             .map_err(|e| Response::error(500, "internal", e.to_string()))?;
         let expires_at = now + 366 * 86_400;
         // signed by the current generation: nodes accept no unsigned key (§4.9)
-        let sig = master.sign_access_key(&AccessKeyFields {
+        let fields = AccessKeyFields {
             id: &akid,
             bucket: &drive.bucket,
             perms: "rw",
             created_at: now,
             expires_at,
             secret_sealed: &sealed,
-        });
+        };
+        let sig = master.sign_access_key(&fields);
         svc.db
-            .execute("insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,'rw',?,?,?)", args![akid.clone(), drive.bucket.clone(), sealed, now, expires_at, sig])
+            .execute_many(&[azlin_proto::stmts::access_key(&fields, Some(&sig))])
             .await
             .map_err(db_err)?;
         (
@@ -1079,16 +1080,17 @@ pub async fn create_key<H: HttpPost>(
     let expires_at = now + days * 86_400;
     let master = svc.current_master().await?;
     // signed by the current generation: nodes accept no unsigned key (§4.9)
-    let sig = master.sign_access_key(&AccessKeyFields {
+    let fields = AccessKeyFields {
         id: &akid,
         bucket: &drive.bucket,
         perms,
         created_at: now,
         expires_at,
         secret_sealed: &sealed,
-    });
+    };
+    let sig = master.sign_access_key(&fields);
     svc.db
-        .execute("insert into access_keys(id, bucket, secret_sealed, perms, created_at, expires_at, sig) values(?,?,?,?,?,?,?)", args![akid.clone(), drive.bucket, sealed, perms, now, expires_at, sig])
+        .execute_many(&[azlin_proto::stmts::access_key(&fields, Some(&sig))])
         .await
         .map_err(db_err)?;
     Ok(Response::json(
