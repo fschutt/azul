@@ -956,7 +956,12 @@ pub async fn create_key<H: HttpPost>(
     not_pending(&drive, &member)?;
     crate::ban::not_banned(&drive)?;
     let body = req.json();
-    let perms = body.get("perms").and_then(|p| p.as_str()).unwrap_or("rw");
+    // what a node reads (`rw` | `ro`, RCONTROL17 RC15); `r` and `w` as the apps write them
+    let perms = match body.get("perms").and_then(|p| p.as_str()).unwrap_or("rw") {
+        "rw" | "w" => "rw",
+        "ro" | "r" => "ro",
+        _ => return Err(Response::error(400, "bad_request", "perms: rw or ro")),
+    };
     let days = body
         .get("expires_days")
         .and_then(|d| d.as_i64())
