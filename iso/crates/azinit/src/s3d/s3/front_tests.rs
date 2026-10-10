@@ -206,8 +206,9 @@ fn params(amz_date: &str) -> azlin_proto::sigv4::SigningParams<'_> {
     }
 }
 
-/// A header-signed request: `path` is the path as sent (encoded once), `query` the raw pairs,
-/// `headers` signed besides `host`, `x-amz-date` and `x-amz-content-sha256`.
+/// A header-signed request: `path` is the path as sent, `query` the raw pairs, `headers` signed
+/// besides `host`, `x-amz-date` and `x-amz-content-sha256`. The canonical URI is what an AWS SDK
+/// signs: the decoded path, encoded once (so a path sent as `%2e%2e` is signed as `..`).
 pub(super) fn signed(
     method: &str,
     path: &str,
@@ -227,7 +228,17 @@ pub(super) fn signed(
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    let s = azlin_proto::sigv4::sign(&params(amz_date), method, path, &query, &all, &payload);
+    let canonical = azlin_proto::sigv4::uri_decode(path)
+        .map(|d| azlin_proto::sigv4::uri_encode(&d, false))
+        .unwrap_or_else(|| path.to_string());
+    let s = azlin_proto::sigv4::sign(
+        &params(amz_date),
+        method,
+        &canonical,
+        &query,
+        &all,
+        &payload,
+    );
     let qs = azlin_proto::sigv4::canonical_query(&query);
     let uri = if qs.is_empty() {
         path.to_string()
@@ -378,4 +389,112 @@ async fn a_client_that_never_finishes_its_request_head_is_cut_off() {
     })
     .await;
     assert!(ended.is_ok(), "the half-sent head is still open after 5 s");
+}
+
+// ---- conformance: what the front does today, pinned (these pass on the reviewed code) ----------
+
+#[tokio::test]
+async fn keys_are_names_never_paths_whatever_their_bytes() {
+    let date = now_amz();
+    let (svc, seen) = front(super::s3_config());
+    // (the path as sent, the key the store is handed)
+    let cases: &[(&str, &str)] = &[
+        ("/drive-a/../etc/passwd", "../etc/passwd"),
+        ("/drive-a/%2e%2e/x", "../x"),
+        ("/drive-a/%252e%252e/x", "%2e%2e/x"),
+        ("/drive-a/a%00b", "a\u{0}b"),
+        ("/drive-a/back%5Cslash", "back\\slash"),
+        ("/drive-a//abs", "/abs"),
+        ("/drive-a/e%CC%81", "e\u{301}"),
+        ("/drive-a/%C3%A9", "\u{e9}"),
+        ("/drive-a/.azlin/shares/x.azs", ".azlin/shares/x.azs"),
+        ("/drive-a/volumes/v00000001.dat", "volumes/v00000001.dat"),
+        ("/drive-a/meta/meta.db", "meta/meta.db"),
+    ];
+    for (path, key) in cases {
+        let a = send(&svc, signed("PUT", path, &[], &[], b"hello", &date)).await;
+        assert_eq!(a.status, 200, "{path}: {a:?}");
+        let want = format!("store PutObject {BUCKET}/{key} 5");
+        assert!(seen.all().contains(&want), "{path}: {:?}", seen.all());
+    }
+}
+
+#[tokio::test]
+async fn the_front_refuses_bad_encodings_long_keys_tampering_skew_and_unsigned_headers() {
+    let date = now_amz();
+    let (svc, seen) = front(super::s3_config());
+    let put = |path: &str| signed("PUT", path, &[], &[], b"hello", &date);
+    let a = send(&svc, put("/drive-a/%C0%AE%C0%AE/x")).await;
+    assert_eq!((a.status, a.code.as_str()), (400, "InvalidURI"), "overlong UTF-8: {a:?}");
+    let a = send(&svc, put(&format!("/drive-a/{}", "k".repeat(1025)))).await;
+    assert_eq!((a.status, a.code.as_str()), (400, "KeyTooLongError"), "{a:?}");
+    // a signed request with one query value changed
+    let list = [("list-type", "2"), ("prefix", "a")];
+    let mut r = signed("GET", "/drive-a", &list, &[], b"", &date);
+    *r.uri_mut() = "/drive-a?list-type=2&prefix=b".parse().expect("uri");
+    let a = send(&svc, r).await;
+    assert_eq!(
+        (a.status, a.code.as_str()),
+        (403, "SignatureDoesNotMatch"),
+        "{a:?}"
+    );
+    // signed 16 minutes ago
+    let old = azlin_proto::time::amz_date(crate::util::now() - 16 * 60);
+    let a = send(&svc, signed("GET", "/drive-a", &list, &[], b"", &old)).await;
+    assert_eq!(
+        (a.status, a.code.as_str()),
+        (403, "RequestTimeTooSkewed"),
+        "{a:?}"
+    );
+    // an x-amz-* header added after signing
+    let mut r = signed("GET", "/drive-a", &list, &[], b"", &date);
+    r.headers_mut()
+        .insert("x-amz-meta-sneaky", http::HeaderValue::from_static("1"));
+    let a = send(&svc, r).await;
+    assert_eq!((a.status, a.code.as_str()), (403, "AccessDenied"), "{a:?}");
+    // another key than the one signed with
+    let mut r = signed("GET", "/drive-a", &list, &[], b"", &date);
+    let auth = r
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .replace(AK, "AKIDOTHER");
+    r.headers_mut().insert(
+        "authorization",
+        http::HeaderValue::from_str(&auth).expect("header"),
+    );
+    let a = send(&svc, r).await;
+    assert_eq!((a.status, a.code.as_str()), (403, "InvalidAccessKeyId"), "{a:?}");
+    assert!(!seen.stored(), "{:?}", seen.all());
+}
+
+#[tokio::test]
+async fn the_query_is_decoded_once_and_signed_as_aws_encodes_it() {
+    let date = now_amz();
+    let (svc, seen) = front(super::s3_config());
+    let prefix = "a b+c%/\u{fc}~*";
+    let q = [("list-type", "2"), ("prefix", prefix)];
+    let a = send(&svc, signed("GET", "/drive-a", &q, &[], b"", &date)).await;
+    assert_eq!(a.status, 200, "{a:?}");
+    let want = format!("store ListObjectsV2 {BUCKET} prefix={prefix:?}");
+    assert!(seen.all().contains(&want), "{:?}", seen.all());
+}
+
+#[tokio::test]
+async fn header_values_are_folded_and_repeated_headers_joined_as_aws_signs_them() {
+    let date = now_amz();
+    let (svc, seen) = front(super::s3_config());
+    let headers = [
+        ("x-amz-meta-note", "hello    world  "),
+        ("x-amz-test-dup", "one"),
+        ("x-amz-test-dup", "two"),
+    ];
+    let a = send(
+        &svc,
+        signed("PUT", "/drive-a/folded", &[], &headers, b"hello", &date),
+    )
+    .await;
+    assert_eq!(a.status, 200, "{a:?}");
+    assert!(seen.stored(), "{:?}", seen.all());
 }
