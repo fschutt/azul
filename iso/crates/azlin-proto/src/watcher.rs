@@ -34,7 +34,16 @@ pub struct Outcome {
     /// What went wrong without stopping the run (the marks, the watcher's own status row); the
     /// host logs each.
     pub problems: Vec<String>,
+    /// The status page's document (`/status.json`).
     pub status: Value,
+}
+
+impl Outcome {
+    /// Whether the dead-man switch hears "fine" (its ping) rather than "failed" (`/fail`), after
+    /// the host delivered `sent` of [`Self::notices`].
+    pub fn healthy(&self, sent: usize) -> bool {
+        sent == self.notices.len()
+    }
 }
 
 /// Resolved pages this recent count for the dedup windows (the longest is a week) and the hourly

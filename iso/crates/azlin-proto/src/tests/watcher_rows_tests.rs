@@ -332,3 +332,82 @@ fn mutes_and_marks_read_back_and_an_unknown_class_is_skipped() {
         }]
     );
 }
+
+/// A database that lacks the tables `missing`: a statement naming one fails as SQLite says it,
+/// every other statement answers no rows.
+#[derive(Clone)]
+struct Lacking {
+    missing: Vec<&'static str>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl HttpPost for Lacking {
+    fn post_json<'a>(
+        &'a self,
+        _url: &'a str,
+        _bearer: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+    > {
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+        let results: Vec<serde_json::Value> = v["requests"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|r| {
+                let sql = r["stmt"]["sql"].as_str().unwrap_or("");
+                let lacks = self.missing.iter().find(|t| {
+                    sql.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .any(|w| w == **t)
+                });
+                match lacks {
+                    Some(t) => json!({"type": "error", "error": {"message": format!("no such table: {t}")}}),
+                    None => json!({"type": "ok", "response": {"type": "execute", "result": {"cols": [], "rows": []}}}),
+                }
+            })
+            .collect();
+        let out = serde_json::to_vec(&json!({ "results": results })).unwrap_or_default();
+        Box::pin(async move { Ok((200, out)) })
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn a_table_the_database_lacks_is_a_problem_of_the_run_and_the_dead_man_switch_hears_failed() {
+    let db = Client::new(
+        Lacking { missing: vec!["node_boot", "alert_marks", "service_status"] },
+        "http://turso.invalid",
+        None,
+    );
+    let out = crate::hrana::ready(run_once(&db, NOW, None)).expect("a missing table does not stop the run");
+    for t in ["node_boot", "alert_marks", "service_status"] {
+        assert!(
+            out.problems.iter().any(|p| p.contains(t)),
+            "the rules that read {t} are blind, so the run says so: {:?}",
+            out.problems
+        );
+    }
+    assert!(out.notices.is_empty());
+    assert!(!out.healthy(0), "every notice went out, but a rule could not look");
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn a_database_with_every_table_has_no_problem_and_a_run_that_sent_everything_is_healthy() {
+    let db = Client::new(Lacking { missing: vec![] }, "http://turso.invalid", None);
+    let out = crate::hrana::ready(run_once(&db, NOW, None)).expect("run");
+    assert!(out.problems.is_empty(), "{:?}", out.problems);
+    assert!(out.healthy(0));
+}
+
+#[test]
+fn a_run_that_could_not_deliver_a_due_notice_is_not_healthy() {
+    let out = Outcome {
+        notices: vec![Notice::opening(Some(1), &Alert::plain(Class::Test))],
+        ..Default::default()
+    };
+    assert!(!out.healthy(0));
+    assert!(out.healthy(1));
+}
