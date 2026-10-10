@@ -309,15 +309,17 @@ async fn authenticate_as<H: HttpPost>(
         return Err(unverified("token", mac.is_none()));
     }
     let h = token_hash(token);
-    if row.str("current_hash") == h {
+    // constant time, as the claim ticket's (RCONTROL17 RC23)
+    let same = |a: &str| azlin_proto::ct_eq(a.as_bytes(), h.as_bytes());
+    if same(&row.str("current_hash")) {
         return Ok((family.to_string(), row.str("member")));
     }
     let used = row.str("used_hashes");
     // the token rotated from last (it is the newest of the used ones)
-    if previous_ok && used.rsplit(',').next() == Some(h.as_str()) {
+    if previous_ok && used.rsplit(',').next().is_some_and(same) {
         return Ok((family.to_string(), row.str("member")));
     }
-    if used.split(',').any(|u| u == h) {
+    if used.split(',').any(same) {
         // Reuse of a rotated token: it leaked. Revoke the whole family and cut the nodes off.
         let master = svc.current_master().await?;
         let this = args![family];

@@ -251,7 +251,7 @@ pub fn set_log_sink(sink: fn(&str)) {
     let _ = LOG_SINK.set(sink);
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Config {
     /// Derives the block secrets (§4.9); from the secrets repo via `ctl secrets push`, or the dev state.
     /// The newest of [`Config::token_masters`] (kept for a `token.json` from before generations).
@@ -287,6 +287,26 @@ pub struct Config {
     /// `token.json`: `--cash-key` / `--cash-mail-to`, the Worker's `CASH_KEY` / `CASH_MAIL_TO`.
     #[serde(default, skip_serializing)]
     pub cash: Option<cash::CashConfig>,
+}
+
+/// What a log may show of a configuration (RCONTROL17 RC24): the generations it holds (as
+/// `MasterKey` shows them), which issuer keys, whether a webhook secret and cash are set, never
+/// a key.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let issuers: Vec<&String> = self.issuer_keys.keys().collect();
+        f.debug_struct("Config")
+            .field("masters", &self.masters())
+            .field("dev", &self.dev)
+            .field("long_lived", &self.long_lived)
+            .field("issuer_keys", &issuers)
+            .field("base_url", &self.base_url)
+            .field("state_dir", &self.state_dir)
+            .field("year", &self.year)
+            .field("webhook", &self.webhook_secret.is_some())
+            .field("cash", &self.cash.is_some())
+            .finish()
+    }
 }
 
 /// No issuer year set: the clock's ([`Config::issuer_year`]).
