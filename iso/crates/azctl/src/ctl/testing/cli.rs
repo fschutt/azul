@@ -1852,7 +1852,15 @@ pub async fn run(dev: &DevView) -> Suite {
     check(
         &mut s,
         "node move --dry-run without the node's toml explains itself",
-        &["node", "move", &n1, "2345003", "--dry-run"],
+        &[
+            "node",
+            "move",
+            &n1,
+            "2345003",
+            "--boot-disk",
+            "/dev/sda",
+            "--dry-run",
+        ],
         1,
         "node.toml",
     )

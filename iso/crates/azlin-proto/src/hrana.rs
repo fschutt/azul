@@ -606,9 +606,9 @@ mod tests {
     use super::*;
 
     /// A transport that records the bearer of every request and answers one empty result.
-    #[derive(Default)]
+    #[derive(Default, Clone)]
     struct Recorder {
-        bearers: std::sync::Mutex<Vec<Option<String>>>,
+        bearers: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
     }
 
     #[cfg(not(target_family = "wasm"))]
