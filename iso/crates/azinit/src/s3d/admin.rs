@@ -1,11 +1,10 @@
-//! The admin token and the node.toml keys that change at runtime (§7.2, §4.8 "node.toml changes at
-//! runtime", X26).
+//! The admin token and the node.toml keys that change at runtime.
 //!
 //! The admin token is checked against the SHA-256 in node.toml; without one every admin request is
-//! refused (AZLINSEC17 F26). It rotates only through `POST /admin/admin-token`, authorised by the
-//! current token: the node first persists the new hash where node.toml lives, then switches. Turso
-//! never carries a token or a hash, so a leaked Turso token cannot take node admin.
-//! `POST /admin/master-keys` (the token-master anchors, §4.9) persists the same way.
+//! refused. It rotates only through `POST /admin/admin-token`, authorised by the current token: the
+//! node first stores the new hash where node.toml lives, and only then switches. Turso never
+//! carries a token or a hash, so a leaked Turso token cannot take over a node's admin port.
+//! `POST /admin/master-keys` (the token-master anchors) is stored the same way.
 //!
 //! Where node.toml lives decides how a change is persisted ([`Persist`]):
 //! - process mode (`dev up`): `s3d` rewrites its `--node-toml` file itself;
@@ -31,11 +30,13 @@ pub const INIT_ANSWER_SECS: u64 = 30;
 pub struct ConfigRequest {
     /// Names the answer files (`<id>.done`, `<id>.failed`).
     pub id: String,
+    /// The new admin token's hash (`POST /admin/admin-token`).
     #[serde(default)]
     pub admin_token_sha256: Option<String>,
+    /// The new token-master anchors (`POST /admin/master-keys`).
     #[serde(default)]
     pub master_keys: Option<Vec<String>>,
-    /// The node's renewed Turso token (§4.9 "Node Turso tokens", [`super::node_token`]).
+    /// The node's renewed Turso token ([`super::node_token`]).
     #[serde(default)]
     pub control_token: Option<String>,
     /// The `[vswitch]` section set or removed (`POST /admin/vswitch`).
@@ -47,7 +48,9 @@ pub struct ConfigRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum VswitchChange {
+    /// Write this `[vswitch]` section.
     Set(azlin_proto::node_toml::Vswitch),
+    /// Remove the section; init takes the VLAN down.
     Remove,
 }
 
@@ -112,11 +115,11 @@ pub fn request_id() -> String {
     azlin_proto::random_id("r")
 }
 
-/// node.toml and a request are small: read at most this much (RINIT17 O1).
+/// node.toml and a request are small: read at most this much.
 const SMALL_FILE: u64 = 64 * 1024;
 
-/// Writes `text` to `path` through a new file beside it (the shared `util::safe_fs::write_atomic`,
-/// RINIT17 O8): mode 0600, node.toml holds the seed.
+/// Writes `text` to `path` through a new file beside it (`util::safe_fs::write_atomic_mode`), with
+/// mode 0600, because node.toml holds the seed.
 fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     crate::util::safe_fs::write_atomic_mode(path, text.as_bytes(), 0o600)
 }
@@ -206,9 +209,9 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
-        // RINIT17 O1: a request s3d left is read only as a small regular file (no link, no FIFO,
-        // no device), and the answer is a new file (a link planted there is unlinked, not
-        // written through)
+        // A request s3d left is read only as a small regular file (no link, no FIFO, no
+        // device), and the answer is a new file (a link planted there is unlinked, not written
+        // through).
         let read = crate::util::safe_fs::read_regular(path, SMALL_FILE);
         let outcome = match (refuse, read) {
             (Some(why), _) => Err(why.to_string()),
@@ -235,8 +238,12 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
 
 /// The admin token's hash, and how a new one is persisted.
 pub struct AdminToken {
+    /// The current token's SHA-256, lower-case hex. None: no token, and the admin port refuses
+    /// every request.
     sha256: RwLock<Option<String>>,
+    /// Where a new hash is stored before it takes effect.
     pub persist: Persist,
+    /// Held during a rotation, so two rotations cannot interleave their store and switch.
     rotating: tokio::sync::Mutex<()>,
 }
 
@@ -249,7 +256,7 @@ impl AdminToken {
         }
     }
 
-    /// Whether a token is configured (none: the admin port refuses every request, AZLINSEC17 F26).
+    /// Whether a token is configured (none: the admin port refuses every request).
     pub fn configured(&self) -> bool {
         self.current().is_some()
     }
@@ -259,9 +266,9 @@ impl AdminToken {
         held.clone()
     }
 
-    /// Whether `bearer` is the admin token (constant time). No request when none is configured
-    /// (AZLINSEC17 F26): a node.toml without `admin_token_sha256` leaves the admin port shut, not
-    /// open; the hard reset writes one.
+    /// Whether `bearer` is the admin token (constant time). With none configured no request
+    /// passes: a node.toml without `admin_token_sha256` leaves the admin port shut, not open. The
+    /// hard reset writes one.
     pub fn allows(&self, bearer: Option<&str>) -> bool {
         let Some(want) = self.current() else {
             return false;
@@ -299,8 +306,8 @@ impl AdminToken {
 mod tests {
     use super::*;
 
-    /// RINIT17 O1: init (root) answers requests s3d left in its directory; a symlink s3d planted
-    /// where the answer goes must not be written through, and a request that is a link is refused.
+    /// init (root) answers requests s3d left in its directory. A symlink s3d planted where the
+    /// answer goes must not be written through, and a request that is a link is refused.
     #[cfg(unix)]
     #[test]
     fn init_answers_requests_without_following_a_link_s3d_planted() {
