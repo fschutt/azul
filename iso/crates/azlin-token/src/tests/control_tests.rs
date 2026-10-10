@@ -230,3 +230,63 @@ fn a_family_macd_by_the_previous_generation_still_refreshes_inside_the_overlap()
     let body = body_of(&r);
     assert_eq!(r.status, 200, "{body}");
 }
+
+#[test]
+fn a_drive_row_pointing_at_another_drives_bucket_gets_no_credentials() {
+    let mut answers = Vec::new();
+    for (needle, mut found) in rows("owner", false) {
+        if needle == "from drives d" {
+            for (col, v) in found[0].iter_mut() {
+                if *col == "bucket" {
+                    *v = json!("d-victim");
+                }
+            }
+        }
+        answers.push((needle, found));
+    }
+    let (svc, seen, _) = scripted_sent(answers);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    let out = body_of(&r);
+    assert_eq!(r.status, 500, "{out}");
+    assert!(out.get("credentials").is_none(), "{out}");
+    let written = writes(&seen);
+    assert!(written.is_empty(), "nothing rotated: {written:#?}");
+}
+
+#[test]
+fn an_unsigned_block_row_sends_no_client_anywhere_and_rotates_nothing() {
+    let mut answers = vec![generations()];
+    answers.extend(rows("owner", false));
+    let (svc, seen, _) = scripted_sent(answers);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    let out = body_of(&r);
+    assert_eq!(r.status, 503, "{out}");
+    assert_eq!(out["error"], "not_verified", "{out}");
+    assert!(out.get("credentials").is_none(), "{out}");
+    let written = writes(&seen);
+    assert!(written.is_empty(), "the token is not rotated: {written:#?}");
+}
+
+#[test]
+fn a_signed_block_row_gives_its_endpoint() {
+    let mut answers = vec![generations()];
+    let key = BoxKey::generate();
+    for (needle, found) in rows("owner", false) {
+        if needle == "from blocks where id" {
+            answers.push((
+                needle,
+                vec![block_row(1, &key.public_b64(), Some(&master()))],
+            ));
+        } else {
+            answers.push((needle, found));
+        }
+    }
+    let (svc, _, _) = scripted_sent(answers);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    let out = body_of(&r);
+    assert_eq!(r.status, 200, "{out}");
+    assert_eq!(
+        out["drive"]["location"]["endpoint"], "http://127.0.0.1:9000",
+        "{out}"
+    );
+}
