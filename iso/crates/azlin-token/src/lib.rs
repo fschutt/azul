@@ -102,6 +102,11 @@ impl Response {
 
 pub type ApiResult = Result<Response, Response>;
 
+/// The largest request body the token server takes (RCONTROL17 RC8): the largest it needs is an
+/// issue of 24 blinded messages, about 10 KiB. Hosts refuse a larger `content-length` before
+/// reading; [`Service::handle`] answers 413 `body_too_large` above it whatever the host did.
+pub const MAX_BODY_BYTES: usize = 256 * 1024;
+
 /// How long the token server's own `node_events` (node id 0) are kept (AZLINSEC17 F18).
 pub const EVENTS_KEPT_SECS: i64 = 30 * 86_400;
 

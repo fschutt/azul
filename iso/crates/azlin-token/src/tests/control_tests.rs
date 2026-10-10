@@ -331,3 +331,22 @@ fn a_tick_records_what_failed_where_the_watcher_sees_it_and_names_no_checkout() 
         "no checkout id next to an exact time (D37): {events:#?}"
     );
 }
+
+#[test]
+fn a_body_over_the_limit_is_refused_413_before_anything_is_read_or_written() {
+    let (svc, seen, _) = scripted_sent(rows("owner", false));
+    let mut req = call("POST", "/v1/drives/d_x/credentials", "");
+    req.body = vec![b' '; crate::MAX_BODY_BYTES + 1];
+    let r = ready(svc.handle(req, T));
+    let out = body_of(&r);
+    assert_eq!(r.status, 413, "{out}");
+    assert_eq!(out["error"], "body_too_large", "{out}");
+    assert!(seen.lock().unwrap().is_empty(), "the database is not asked");
+    let mut ok = call("POST", "/v1/drives/d_x/credentials", "");
+    ok.body = vec![b' '; crate::MAX_BODY_BYTES];
+    assert_ne!(
+        ready(svc.handle(ok, T)).status,
+        413,
+        "the limit itself is fine"
+    );
+}
