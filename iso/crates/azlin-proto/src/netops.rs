@@ -140,6 +140,14 @@ pub fn url_host(url: &str) -> Option<String> {
 /// address each).
 pub const MAX_PEERS: usize = 256;
 
+/// The addresses the node `me`'s firewall opens the cluster port to (`/run/azlin/firewall/peers.json`,
+/// NETOPS17): every other node of the block, its public IPv4 (`ipv4`, else the host of
+/// `cluster_addr` when that is an IPv4 address); sorted, no repeats, at most [`MAX_PEERS`].
+pub fn peers_of(snap: &ControlSnapshot, me: i64) -> Vec<String> {
+    let _ = (snap, me);
+    Vec::new()
+}
+
 /// The most zones [`own_zones`] names.
 pub const MAX_OWN_ZONES: usize = 16;
 
@@ -279,6 +287,26 @@ mod tests {
             site: None,
             target: None,
         }
+    }
+
+    #[test]
+    fn the_cluster_port_opens_to_every_other_node_s_public_ipv4() {
+        let mut snap = ControlSnapshot::default();
+        let mut a = node(1, "https://n1.s3.azlin.io");
+        a.ipv4 = Some("203.0.113.1".into());
+        let mut b = node(2, "https://n2.s3.azlin.io");
+        b.ipv4 = None; // its cluster_addr names it: 203.0.113.2:7000
+        let mut c = node(3, "https://n3.s3.azlin.io");
+        c.ipv4 = Some("203.0.113.3".into());
+        let mut d = node(4, "https://n4.s3.azlin.io");
+        d.ipv4 = None;
+        d.cluster_addr = "n4.internal:7000".into(); // a name: nothing to open by address
+        snap.nodes = vec![c, a, b, d];
+        assert_eq!(
+            peers_of(&snap, 1),
+            vec!["203.0.113.2".to_string(), "203.0.113.3".to_string()],
+            "not itself, sorted, no name"
+        );
     }
 
     #[test]

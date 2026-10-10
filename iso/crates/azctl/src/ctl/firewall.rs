@@ -455,6 +455,45 @@ async fn cloud_firewall(api: &Api, name: &str, body: Value) -> anyhow::Result<()
     Ok(())
 }
 
+// ---- `azctl firewall status` (NETOPS17): Hetzner's firewall, the node's own, or neither -------
+
+/// What stands in front of a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protection {
+    /// Hetzner's firewall and the node's own.
+    Both,
+    /// Hetzner's (Robot's or the Cloud Firewall).
+    Hetzner,
+    /// The node's own (node.toml `[firewall]`).
+    Node,
+    /// Neither: only mutual TLS on the cluster port and the token on the admin port.
+    Neither,
+    /// Not known (Hetzner's answer or the node's missing).
+    Unknown,
+}
+
+/// The protection from whether Hetzner's firewall is active (none: not known) and whether the
+/// node's own is on (none: not known).
+pub fn protection(hetzner: Option<bool>, node: Option<bool>) -> Protection {
+    let _ = (hetzner, node);
+    Protection::Unknown
+}
+
+/// The state of a Robot server's firewall from `GET /firewall/{number}` (`status`, `body`):
+/// `active`, `disabled`, `in process`, or `unavailable` (no firewall for this server, e.g. the
+/// 10G uplink), `unknown` without an answer.
+pub fn robot_state(status: Option<u16>, body: &Value) -> (String, Option<bool>) {
+    let _ = (status, body);
+    ("unknown".into(), None)
+}
+
+/// The warning of a block whose nodes have neither (none: every node has one).
+pub fn block_warning(block: &str, rows: &[(String, Protection)]) -> Option<String> {
+    let _ = (block, rows);
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -691,5 +730,42 @@ mod tests {
         );
         assert!(rules.iter().all(|r| r["direction"] == "in"));
         assert!(rules.iter().all(|r| r["port"] != "32768-65535"), "stateful");
+    }
+
+    #[test]
+    fn a_node_is_protected_by_hetzner_by_its_own_firewall_by_both_or_by_neither() {
+        assert_eq!(protection(Some(true), Some(true)), Protection::Both);
+        assert_eq!(protection(Some(true), Some(false)), Protection::Hetzner);
+        assert_eq!(protection(Some(true), None), Protection::Hetzner);
+        assert_eq!(protection(Some(false), Some(true)), Protection::Node);
+        assert_eq!(protection(None, Some(true)), Protection::Node);
+        assert_eq!(protection(Some(false), Some(false)), Protection::Neither);
+        assert_eq!(protection(None, Some(false)), Protection::Unknown);
+        assert_eq!(protection(Some(false), None), Protection::Unknown);
+        let rows = vec![
+            ("n1".to_string(), Protection::Node),
+            ("n2".to_string(), Protection::Neither),
+            ("n3".to_string(), Protection::Unknown),
+        ];
+        let w = block_warning("b1", &rows).expect("a node with neither");
+        assert!(w.contains("b1") && w.contains("n2") && w.contains("1 of 3"), "{w}");
+        assert!(w.contains("mutual TLS"), "{w}");
+        assert_eq!(block_warning("b1", &rows[..1]), None);
+    }
+
+    #[test]
+    fn robot_says_whether_a_server_s_firewall_is_active_and_a_10g_server_has_none() {
+        let active = json!({"firewall": {"server_number": 2345001, "status": "active", "rules": {"input": []}}});
+        assert_eq!(robot_state(Some(200), &active), ("active".to_string(), Some(true)));
+        let off = json!({"firewall": {"status": "disabled"}});
+        assert_eq!(robot_state(Some(200), &off), ("disabled".to_string(), Some(false)));
+        let busy = json!({"firewall": {"status": "in process"}});
+        assert_eq!(robot_state(Some(200), &busy).1, Some(true), "being applied counts as there");
+        let none = json!({"error": {"status": 404, "code": "FIREWALL_NOT_AVAILABLE", "message": "firewall not available"}});
+        let (state, on) = robot_state(Some(404), &none);
+        assert_eq!(on, Some(false), "no Robot firewall for this server");
+        assert!(state.contains("unavailable") && state.contains("FIREWALL_NOT_AVAILABLE"), "{state}");
+        assert_eq!(robot_state(None, &Value::Null), ("unknown".to_string(), None));
+        assert_eq!(robot_state(Some(401), &Value::Null).1, None, "no credentials: not known");
     }
 }
