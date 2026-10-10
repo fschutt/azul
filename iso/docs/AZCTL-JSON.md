@@ -417,6 +417,41 @@ device token), and the opt-in client error counts.
    "retention_days":14,"created_at":1759000000,"deleted_at":null,"lockdown_until":null}]}
 ```
 
+### `node logs <node> [--boot] [--follow] [--since <secs>] [--level warn] [--limit 500]`
+
+What the node's init and `azinit logship` reported to Turso, with no ssh (`node_logs`, `node_boot`,
+REVIEW-INIT-2026-10.md I6). Without `--boot`: the newest boot's lines (the kernel's, init's, s3d's,
+logship's), oldest first, the newest `--limit`; `boot_id` is null and `lines` empty when the node
+never reported. `at_ms` is the node's clock (before SNTP: its RTC), `boot_us` the time since its
+kernel started. Messages are scrubbed on the node (no secrets, object keys or customer IPs; a
+customer IP reads `ip:<6 hex>`).
+
+```json
+{"contract":1,"command":"node logs","env":"dev","at":1759900000,"node":"n1","node_id":1,
+ "boot_id":"6c2e1f7a-1b2c-4d5e-8f90-123456789abc",
+ "lines":[{"seq":1,"at_ms":1759899000123,"boot_us":5140900,"src":"kernel","level":"info",
+   "message":"Linux version 7.0.1 ..."}]}
+```
+
+`--boot`: the node's boots, newest first. `phase`: kernel, net, time, disks, s3d-started, serving,
+stopping (how far that boot got); `upgrade`: null, pending:<v>, handover:<v>, rollback:<v> or
+promoted:<v>; `last_error`: init's newest warning; `dropped`: lines lost before they were shipped.
+
+```json
+{"contract":1,"command":"node logs","env":"dev","at":1759900000,"node":"n1","node_id":1,
+ "boots":[{"boot_id":"6c2e1f7a-...","started_at":1759899000,"updated_at":1759899990,"phase":"serving",
+   "release":"v0.9.3","slot":"b","upgrade":"pending:v0.9.3","last_error":null,"clock_ok":true,
+   "lines":1840,"dropped":0}]}
+```
+
+`--follow`: JSON lines, one per log line, as they arrive (every 2 s; a newer boot is followed):
+
+```json
+{"contract":1,"command":"node logs","env":"dev","at":1759900002,"node":"n1","node_id":1,
+ "boot_id":"6c2e1f7a-...","line":{"seq":1841,"at_ms":1759900001500,"boot_us":905140900,
+   "src":"s3d","level":"warn","message":"2026-10-10T12:00:01Z WARN  [n1] ..."}}
+```
+
 ### `rollout status`
 
 ```json
