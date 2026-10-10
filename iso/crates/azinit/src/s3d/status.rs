@@ -893,6 +893,31 @@ mod tests {
     }
 
     #[test]
+    fn only_a_moved_away_copy_is_purged_and_not_before_its_seven_days_unless_asked() {
+        // RC31: `bucket move --finish` deleted the old copy through S3, as tombstones under the
+        // bucket's retention on a block that stops loading the row once the knob is gone: they
+        // stayed for ever
+        let day = 86_400;
+        assert!(
+            purge_moved_allowed(false, Some(0), 30 * day, true).is_err(),
+            "a bucket of this block"
+        );
+        assert!(
+            purge_moved_allowed(true, Some(0), day, false).is_err(),
+            "one day after the switch"
+        );
+        assert!(
+            purge_moved_allowed(true, Some(0), day, true).is_ok(),
+            "--finish --yes"
+        );
+        assert!(purge_moved_allowed(true, Some(0), 8 * day, false).is_ok());
+        assert!(
+            purge_moved_allowed(true, None, 8 * day, false).is_err(),
+            "no switch time"
+        );
+    }
+
+    #[test]
     fn the_heartbeat_tells_when_the_node_s_turso_token_ends() {
         // RCONTROL17 RC7: the watcher pages 5 days before `node_status.token_until`
         let claims = azlin_proto::b64url(br#"{"iat":1,"exp":1900000000}"#);
