@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use azlin_proto::errors::AzlinError;
 use azlin_proto::raft::{ObjectMeta, RaftRequest, RaftResponse, MAX_OBJECT_SIZE, MAX_PARTS};
+use azlin_proto::rpc::UploadMeta;
 use bytes::Bytes;
 use futures::StreamExt;
 use s3s::dto::*;
@@ -194,6 +195,54 @@ impl AzlinS3 {
                 cx,
                 AzlinError::Internal,
                 &format!("unexpected apply result {other:?}"),
+            )),
+        }
+    }
+
+    /// `AccessDenied` unless `key` is inside the caller's prefix.
+    fn in_scope(&self, cx: &Ctx, key: &str) -> S3Result<()> {
+        if auth::key_in_scope(cx.caller.prefix(), key) {
+            return Ok(());
+        }
+        Err(errors::plain(
+            S3ErrorCode::AccessDenied,
+            auth::OUTSIDE_PREFIX,
+            &cx.rid,
+        ))
+    }
+
+    /// `AccessDenied` unless a listing of `prefix` stays inside the caller's prefix.
+    fn prefix_in_scope(&self, cx: &Ctx, prefix: &str) -> S3Result<()> {
+        if auth::prefix_in_scope(cx.caller.prefix(), prefix) {
+            return Ok(());
+        }
+        Err(errors::plain(
+            S3ErrorCode::AccessDenied,
+            auth::OUTSIDE_PREFIX,
+            &cx.rid,
+        ))
+    }
+
+    /// The upload `upload_id` of `bucket` if it was made for `key`, else `NoSuchUpload` (an upload
+    /// id names one key, as on AWS).
+    async fn upload_of(
+        &self,
+        cx: &Ctx,
+        bucket: &str,
+        upload_id: &str,
+        key: &str,
+    ) -> S3Result<UploadMeta> {
+        let up = self
+            .node
+            .upload_get(bucket, upload_id)
+            .await
+            .map_err(|e| self.node_err(cx, e))?;
+        match up {
+            Some(up) if auth::upload_for_key(&up.key, key) => Ok(up),
+            _ => Err(errors::plain(
+                S3ErrorCode::NoSuchUpload,
+                "no such upload",
+                &cx.rid,
             )),
         }
     }
@@ -636,6 +685,15 @@ impl S3 for AzlinS3 {
             let mut deleted = Vec::new();
             let mut errs = Vec::new();
             for o in input.delete.objects {
+                if !auth::key_in_scope(cx.caller.prefix(), &o.key) {
+                    errs.push(Error {
+                        code: Some("AccessDenied".into()),
+                        key: Some(o.key),
+                        message: Some(auth::OUTSIDE_PREFIX.into()),
+                        version_id: None,
+                    });
+                    continue;
+                }
                 match self
                     .propose(
                         &cx,
@@ -704,6 +762,7 @@ impl S3 for AzlinS3 {
                     &cx.rid,
                 ));
             }
+            self.in_scope(&cx, &src_key)?;
             let src = self.head_meta(&cx, &src_bucket, &src_key).await?;
             if let Some(c) = &input.copy_source_if_match {
                 if !cond_matches(c, &src.etag) {
@@ -808,6 +867,7 @@ impl S3 for AzlinS3 {
             let input = req.input;
             let max_keys = input.max_keys.unwrap_or(1000).clamp(0, 1000);
             let prefix = input.prefix.clone().unwrap_or_default();
+            self.prefix_in_scope(&cx, &prefix)?;
             let start_after = match &input.continuation_token {
                 Some(t) => Some(decode_token(t).ok_or_else(|| {
                     errors::plain(
@@ -897,6 +957,7 @@ impl S3 for AzlinS3 {
             let input = req.input;
             let max_keys = input.max_keys.unwrap_or(1000).clamp(0, 1000);
             let prefix = input.prefix.clone().unwrap_or_default();
+            self.prefix_in_scope(&cx, &prefix)?;
             let page = if max_keys == 0 {
                 azlin_proto::raft::ListPage::default()
             } else {
@@ -1062,7 +1123,18 @@ impl S3 for AzlinS3 {
                 ));
             }
             let declared = input.content_length.unwrap_or(0).max(0) as u64;
-            self.quota_precheck(&cx, &input.bucket, declared)?;
+            let early = match self
+                .upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
+                .await
+            {
+                Ok(_) => self.quota_precheck(&cx, &input.bucket, declared),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = early {
+                // as PutObject: answer after a bounded part of the body, so the client reads the XML
+                Self::drain(input.body, 16 << 20).await;
+                return Err(e);
+            }
             let body = Self::body_stream(input.body);
             let (chunks, md5, sha, size) = datapath::write_body(&self.node, body, MAX_OBJECT_SIZE)
                 .await
@@ -1126,6 +1198,8 @@ impl S3 for AzlinS3 {
         let cx = self.ctx(&req, "CompleteMultipartUpload")?;
         let r = async {
             let input = req.input;
+            self.upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
+                .await?;
             let parts: Vec<(u32, String)> = input
                 .multipart_upload
                 .and_then(|m| m.parts)
@@ -1194,6 +1268,8 @@ impl S3 for AzlinS3 {
         let cx = self.ctx(&req, "AbortMultipartUpload")?;
         let r = async {
             let input = req.input;
+            self.upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
+                .await?;
             match self
                 .propose(
                     &cx,
@@ -1230,17 +1306,8 @@ impl S3 for AzlinS3 {
         let r = async {
             let input = req.input;
             let up = self
-                .node
-                .upload_get(&input.bucket, &input.upload_id)
-                .await
-                .map_err(|e| self.node_err(&cx, e))?;
-            let Some(up) = up else {
-                return Err(errors::plain(
-                    S3ErrorCode::NoSuchUpload,
-                    "no such upload",
-                    &cx.rid,
-                ));
-            };
+                .upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
+                .await?;
             let marker = input.part_number_marker.unwrap_or(0);
             let max = input.max_parts.unwrap_or(1000).clamp(0, 1000) as usize;
             let mut parts: Vec<Part> = up
@@ -1283,6 +1350,7 @@ impl S3 for AzlinS3 {
         let r = async {
             let input = req.input;
             let prefix = input.prefix.clone().unwrap_or_default();
+            self.prefix_in_scope(&cx, &prefix)?;
             let max = input.max_uploads.unwrap_or(1000).clamp(0, 1000) as usize;
             let rows = self.node.uploads_list(&input.bucket, &prefix, max + 1);
             let truncated = rows.len() > max;

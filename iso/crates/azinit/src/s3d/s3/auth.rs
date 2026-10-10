@@ -41,15 +41,16 @@ pub fn key_in_scope(granted: Option<&str>, key: &str) -> bool {
     granted.map_or(true, |p| key.starts_with(p))
 }
 
-/// Whether a listing of `prefix` stays inside the granted prefix. Today listings are not checked.
-pub fn prefix_in_scope(_granted: Option<&str>, _prefix: &str) -> bool {
-    true
+/// Whether a listing of `prefix` stays inside the granted prefix: it names the granted prefix or one
+/// under it (a shorter one would list the neighbours' names).
+pub fn prefix_in_scope(granted: Option<&str>, prefix: &str) -> bool {
+    granted.map_or(true, |p| prefix.starts_with(p))
 }
 
-/// Whether the upload made for `upload_key` may be used through `key`. Today any upload of the
-/// bucket is.
-pub fn upload_for_key(_upload_key: &str, _key: &str) -> bool {
-    true
+/// Whether the upload made for `upload_key` may be used through `key`: an upload id names one key,
+/// another key finds no such upload (as on AWS).
+pub fn upload_for_key(upload_key: &str, key: &str) -> bool {
+    upload_key == key
 }
 
 /// The secret of a key ID's epoch word. A word of a generation newer than every trusted one is a
