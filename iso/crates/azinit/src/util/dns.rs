@@ -32,7 +32,7 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -471,6 +471,9 @@ struct Inner {
     stale: AtomicU64,
     failed: AtomicU64,
     last_error: Mutex<Option<String>>,
+    /// Since when a fallback tier answers and the primary does not (unix seconds; 0 while the
+    /// primary answers). The heartbeat reports it for the watcher's `dns-fallback` alert.
+    fallback_since: AtomicI64,
 }
 
 impl Inner {
@@ -652,6 +655,7 @@ impl NodeResolver {
                 stale: AtomicU64::new(0),
                 failed: AtomicU64::new(0),
                 last_error: Mutex::new(None),
+                fallback_since: AtomicI64::new(0),
             }),
         }
     }
@@ -691,10 +695,17 @@ impl NodeResolver {
         }
         let mut errors = Vec::new();
         let mut nxdomain = false;
-        for (tier, count) in i.tiers.iter().zip(&i.answered_by) {
+        for (index, (tier, count)) in i.tiers.iter().zip(&i.answered_by).enumerate() {
             match tokio::time::timeout(i.opts.tier_timeout, tier.lookup_ip(&host)).await {
                 Ok(Ok(addrs)) if !addrs.is_empty() => {
                     count.fetch_add(1, Ordering::Relaxed);
+                    // the primary (tier 0) answering ends a fallback stretch; a fallback's answer
+                    // starts one unless it runs already
+                    if index == 0 {
+                        i.fallback_since.store(0, Ordering::Relaxed);
+                    } else if i.fallback_since.load(Ordering::Relaxed) == 0 {
+                        i.fallback_since.store(now.max(1), Ordering::Relaxed);
+                    }
                     if !errors.is_empty() {
                         log::warn!(target: "azlin::dns", "{host}: answered by the {} ({})", tier.label(), errors.join("; "));
                     }
@@ -964,13 +975,14 @@ impl NodeResolver {
     /// after one of the primary, cleared by the primary's next answer (the watcher's
     /// `dns-fallback` alert).
     pub fn fallback_since(&self) -> Option<i64> {
-        None
+        let v = self.inner.fallback_since.load(Ordering::Relaxed);
+        (v > 0).then_some(v)
     }
 
     /// Since when the node serves a name from a stale answer: the oldest of [`Self::stale_names`]
     /// (the watcher's `dns-stale` alert).
     pub fn oldest_stale_since(&self) -> Option<i64> {
-        None
+        self.stale_names().iter().map(|s| s.stale_since).min()
     }
 
     pub fn status(&self) -> serde_json::Value {

@@ -10,6 +10,7 @@
 
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -41,14 +42,25 @@ pub fn firewall_failed_since(
     status: &serde_json::Value,
     now: i64,
 ) -> Option<i64> {
-    let _ = (prev, status, now);
-    None
+    let failed = status["firewall"]["state"].as_str() == Some("failed");
+    azlin_proto::alerts::since(prev, failed, now)
 }
 
 /// Since when init's SNTP sync fails, from its status `status` (the watcher's `time-sync` alert).
 pub fn time_sync_failed_since(status: &serde_json::Value) -> Option<i64> {
-    let _ = status;
-    None
+    status[TIME_KEY][SYNC_FAILED_SINCE]
+        .as_i64()
+        .filter(|t| *t > 0)
+}
+
+/// Since when init's firewall is `failed` as this s3d first saw it (unix seconds; 0: it is not).
+static FIREWALL_FAILED_SINCE: AtomicI64 = AtomicI64::new(0);
+
+/// What init's status says for the alerts: since when its firewall failed and since when its
+/// SNTP sync fails (the heartbeat writes both into `node_status.conditions`).
+pub fn init_conditions() -> (Option<i64>, Option<i64>) {
+    let fw = FIREWALL_FAILED_SINCE.load(Ordering::Relaxed);
+    ((fw > 0).then_some(fw), time_sync_failed_since(&status_json()))
 }
 
 /// An event from a change of init's network extras (it reaches Turso as a `node_events` row).
@@ -256,6 +268,9 @@ fn tick(node: &Node, seen: &mut Seen) {
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
     if let Some(status) = status {
+        let prev = Some(FIREWALL_FAILED_SINCE.load(Ordering::Relaxed)).filter(|t| *t > 0);
+        let since = firewall_failed_since(prev, &status, now);
+        FIREWALL_FAILED_SINCE.store(since.unwrap_or(0), Ordering::Relaxed);
         for e in status_events(&seen.status, &status) {
             match e.kind {
                 "firewall" => log::log!(target: "azlin::firewall", e.level, "{}", e.message),

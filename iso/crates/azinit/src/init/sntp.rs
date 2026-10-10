@@ -8,6 +8,7 @@
 //! rest, REVIEW-INIT-2026-10.md I9).
 
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::parse;
@@ -71,12 +72,35 @@ fn query(server: &str) -> Result<i64, String> {
     query_addrs(&addrs, Duration::from_secs(3))
 }
 
-/// Sets the clock from the first server that answers; retries for `timeout`. `servers` is what
-/// `azlin_proto::node_toml::ntp_servers` made of node.toml (none: nothing to ask).
+/// Since when no server answers a sync (unix seconds by the clock of that moment; 0 while the
+/// last sync worked or before the first). s3d reports it through init's status file.
+static FAILING_SINCE: AtomicI64 = AtomicI64::new(0);
+
+/// Since when the sync fails; none while it works.
+pub fn failing_since() -> Option<i64> {
+    let v = FAILING_SINCE.load(Ordering::Relaxed);
+    (v > 0).then_some(v)
+}
+
+/// Sets the clock from the first of `servers` that answers within `timeout`, and notes the
+/// outcome: a failure starts (or continues) the failing stretch the watcher alerts on, a success
+/// ends it and counts the clock as set for this boot. No servers (SNTP off): nothing to note.
 pub fn sync(servers: &[String], timeout: Duration) -> bool {
     if servers.is_empty() {
         return false;
     }
+    let ok = sync_once(servers, timeout);
+    let next = azlin_proto::alerts::since(failing_since(), !ok, crate::util::now());
+    FAILING_SINCE.store(next.map(|t| t.max(1)).unwrap_or(0), Ordering::Relaxed);
+    if ok {
+        super::status::set_clock_ok();
+    }
+    ok
+}
+
+/// Sets the clock from the first server that answers; retries for `timeout`. `servers` is what
+/// `azlin_proto::node_toml::ntp_servers` made of node.toml.
+fn sync_once(servers: &[String], timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     let mut round = 0;
     while Instant::now() < deadline {
@@ -112,8 +136,12 @@ pub fn sync(servers: &[String], timeout: Duration) -> bool {
 /// The `time` object of init's status file for s3d ([`crate::s3d::netops::TIME_KEY`]): since when
 /// the sync fails, null while it works.
 pub fn time_status(failing_since: Option<i64>) -> serde_json::Value {
-    let _ = failing_since;
-    serde_json::Value::Null
+    let mut m = serde_json::Map::new();
+    m.insert(
+        crate::s3d::netops::SYNC_FAILED_SINCE.to_string(),
+        serde_json::json!(failing_since),
+    );
+    serde_json::Value::Object(m)
 }
 
 /// Keeps the clock within a second of the servers, every 30 minutes.
