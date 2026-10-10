@@ -1275,13 +1275,18 @@ pub(crate) fn serve_builder(
 async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Port) {
     let service = s3_service(&node);
     loop {
-        let (stream, _peer) = match listener.accept().await {
+        let (stream, peer) = match listener.accept().await {
             Ok(x) => x,
             Err(e) => {
                 log::warn!("s3 accept: {e}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             }
+        };
+        let Some(slot) = s3::limits::CONNECTIONS.try_open(peer.ip()) else {
+            s3::limits::refused_connection(peer.ip());
+            drop(stream);
+            continue;
         };
         if matches!(port, S3Port::Fallback)
             && !tls::plain_allowed(&node.cfg.tls, node.tls.loaded().is_some())
@@ -1297,6 +1302,7 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Po
         let open = OpenConnection::new(&node);
         tokio::spawn(async move {
             let _open = open;
+            let _slot = slot;
             let conn = serve_builder(Duration::from_secs(HEADER_READ_SECS));
             let served = match acceptor {
                 None => {

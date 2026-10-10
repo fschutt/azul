@@ -12,7 +12,7 @@ use s3s::auth::{S3Auth, SecretKey};
 use s3s::path::S3Path;
 use s3s::{S3Error, S3ErrorCode, S3Result};
 
-use super::errors;
+use super::{errors, limits};
 use crate::s3d::Node;
 use crate::util::now;
 
@@ -228,6 +228,7 @@ impl S3Access for Auth {
                 &rid,
             ));
         };
+        let access_key = creds.access_key.clone();
         if creds.access_key.starts_with(TEMP_PREFIX) {
             if let Ok((_, word, _)) = creds::parse_access_key_id(&creds.access_key) {
                 // a rotation this node has not polled yet: poll before judging (§4.9)
@@ -288,6 +289,16 @@ impl S3Access for Auth {
                 perms: Perms::parse(&row.perms).unwrap_or(Perms::Ro),
             }
         };
+        // at most MAX_REQUESTS_PER_KEY in flight on one key; the slot is freed with the request
+        let Some(slot) = limits::REQUESTS.try_enter(&access_key) else {
+            return Err(errors::azlin(
+                AzlinError::Unavailable,
+                "too many requests in flight on this key",
+                &alt,
+                &rid,
+            ));
+        };
+        cx.extensions_mut().insert(slot);
         let op = cx.s3_op().name().to_string();
         let (bucket, key) = match cx.s3_path() {
             S3Path::Root => (None, None),

@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod errors;
+pub mod limits;
 #[cfg(test)]
 mod front_tests;
 #[cfg(test)]
@@ -211,6 +212,20 @@ impl AzlinS3 {
         }
     }
 
+    /// One of the node's body-carrying slots ([`limits::writes`]), waiting up to
+    /// [`WRITE_WAIT_SECS`] for one; then `SlowDown`.
+    async fn write_slot(&self, cx: &Ctx) -> S3Result<tokio::sync::OwnedSemaphorePermit> {
+        let wait = std::time::Duration::from_secs(WRITE_WAIT_SECS);
+        match tokio::time::timeout(wait, limits::writes().clone().acquire_owned()).await {
+            Ok(Ok(permit)) => Ok(permit),
+            _ => Err(self.azlin(
+                cx,
+                AzlinError::Unavailable,
+                "too many uploads at once on this node",
+            )),
+        }
+    }
+
     /// `AccessDenied` unless `key` is inside the caller's prefix.
     fn in_scope(&self, cx: &Ctx, key: &str) -> S3Result<()> {
         if auth::key_in_scope(cx.caller.prefix(), key) {
@@ -334,6 +349,9 @@ fn check_read_conditions(
     }
     Ok(())
 }
+
+/// How long a PUT or UploadPart waits for one of the node's write slots before `SlowDown`.
+pub const WRITE_WAIT_SECS: u64 = 30;
 
 /// A request body that sends nothing for this long ends its request with `RequestTimeout`.
 pub const BODY_IDLE_SECS: u64 = 60;
@@ -523,6 +541,13 @@ impl S3 for AzlinS3 {
                 Self::drain(input.body, 16 << 20).await;
                 return Err(e);
             }
+            let _write = match self.write_slot(&cx).await {
+                Ok(w) => w,
+                Err(e) => {
+                    Self::drain(input.body, 16 << 20).await;
+                    return Err(e);
+                }
+            };
             let body = Self::body_stream(input.body);
             let (chunks, md5, sha, size) = datapath::write_body(&self.node, body, MAX_OBJECT_SIZE)
                 .await
@@ -615,6 +640,8 @@ impl S3 for AzlinS3 {
         req: S3Request<GetObjectInput>,
     ) -> S3Result<S3Response<GetObjectOutput>> {
         let cx = self.ctx(&req, "GetObject")?;
+        // the key's request slot stays taken until the body is sent
+        let slot = req.extensions.get::<limits::KeySlot>().cloned();
         let r = async {
             let input = req.input;
             let meta = self.head_meta(&cx, &input.bucket, &input.key).await?;
@@ -641,7 +668,7 @@ impl S3 for AzlinS3 {
                 StreamingBlob::from_bytes(Bytes::new())
             } else {
                 let rx = datapath::read_stream(self.node.clone(), meta.chunks.clone(), start, end);
-                StreamingBlob::wrap(RecvStream(rx))
+                StreamingBlob::wrap(RecvStream(rx, slot))
             };
             let mut out = GetObjectOutput {
                 body: Some(body),
@@ -1203,11 +1230,19 @@ impl S3 for AzlinS3 {
                 Ok(_) => self.quota_precheck(&cx, &input.bucket, declared),
                 Err(e) => Err(e),
             };
-            if let Err(e) = early {
-                // as PutObject: answer after a bounded part of the body, so the client reads the XML
-                Self::drain(input.body, 16 << 20).await;
-                return Err(e);
-            }
+            let early = match early {
+                Ok(()) => self.write_slot(&cx).await.map(Some),
+                Err(e) => Err(e),
+            };
+            let _write = match early {
+                Ok(w) => w,
+                Err(e) => {
+                    // as PutObject: answer after a bounded part of the body, so the client reads
+                    // the XML
+                    Self::drain(input.body, 16 << 20).await;
+                    return Err(e);
+                }
+            };
             let body = Self::body_stream(input.body);
             let (chunks, md5, sha, size) = datapath::write_body(&self.node, body, MAX_OBJECT_SIZE)
                 .await
@@ -1459,7 +1494,10 @@ impl S3 for AzlinS3 {
 }
 
 /// An object body: the data path's channel as a `Stream` (`Send + Sync`, as s3s wants).
-struct RecvStream(tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>>);
+struct RecvStream(
+    tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>>,
+    #[allow(dead_code)] Option<limits::KeySlot>,
+);
 
 impl futures::Stream for RecvStream {
     type Item = Result<Bytes, NodeError>;
