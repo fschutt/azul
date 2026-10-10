@@ -250,6 +250,15 @@ pub struct KmsgRecord<'a> {
     pub message: &'a str,
 }
 
+impl KmsgRecord<'_> {
+    /// Whether the kernel wrote the line. The kernel gives every line written from userspace
+    /// (init's own among them) a facility of at least 1, so the facility tells them apart
+    /// whatever the text says.
+    pub fn from_kernel(&self) -> bool {
+        !self.message.starts_with("azlin-init:")
+    }
+}
+
 pub fn kmsg_record(record: &str) -> Option<KmsgRecord<'_>> {
     // continuation lines (" SUBSYSTEM=...") follow the first newline
     let first = record.split('\n').next()?;
@@ -660,6 +669,18 @@ mod tests {
         assert_eq!(r.message, "a;b,c");
         assert_eq!(kmsg_record("garbage"), None);
         assert_eq!(kmsg_record("x,1,2;m"), None);
+    }
+
+    #[test]
+    fn a_kmsg_line_is_the_kernel_s_by_its_facility_not_by_its_text() {
+        let kernel = kmsg_record("6,339,5140900,-;NET: Registered PF_PACKET protocol family");
+        assert!(kernel.expect("a record").from_kernel());
+        let init = kmsg_record("12,7,99;azlin-init: x").expect("init's");
+        assert!(!init.from_kernel(), "init's own line, in the ring already");
+        let other = kmsg_record("14,8,100;a line another program wrote").expect("other");
+        assert!(!other.from_kernel(), "userspace, whatever it says");
+        let posing = kmsg_record("4,9,101;azlin-init: a driver line that starts so").expect("k");
+        assert!(posing.from_kernel(), "the kernel's, whatever it says");
     }
 
     #[test]
