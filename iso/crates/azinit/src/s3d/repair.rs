@@ -677,6 +677,35 @@ mod tests {
     }
 
     #[test]
+    fn a_chunk_without_k_other_pieces_is_lost_and_never_holds_the_repair_or_the_gate() {
+        // 2+1: slot 2 missing, two others: rebuildable
+        let one = vec![loc("d0"), loc("d0"), None];
+        assert!(rebuildable(&one, 2, 2));
+        // two missing: one piece left, lost for good
+        let two = vec![loc("d0"), None, None];
+        assert!(!rebuildable(&two, 2, 2) && !rebuildable(&two, 1, 2));
+        let st = RepairState::default();
+        assert!(st.busy(1000));
+        // a pass that ends with only lost chunks left is a finished repair (SRV17's gate: 0 left)
+        st.lost.store(3, Ordering::Relaxed);
+        st.pass_done(0);
+        assert!(!st.running.load(Ordering::Relaxed));
+        assert_eq!(st.bytes_left.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            st.lost.load(Ordering::Relaxed),
+            3,
+            "reported, not waited for"
+        );
+        assert!(st.busy(4096));
+        st.pass_done(4096);
+        assert!(
+            st.running.load(Ordering::Relaxed),
+            "rebuildable bytes left: still running"
+        );
+        assert_eq!(st.bytes_left.load(Ordering::Relaxed), 4096);
+    }
+
+    #[test]
     fn a_finished_repair_leaves_nothing_for_the_upgrade_gate_to_wait_for() {
         // chaos mixed-versions: n2 repaired 38 chunks after its re-exec, then waited "own repair
         // still running" for the rest of the run, because bytes_left kept the first pass's figure

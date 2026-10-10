@@ -1380,6 +1380,61 @@ mod tests {
     }
 
     #[test]
+    fn repair_pages_through_the_missing_pieces_and_the_gate_waits_only_for_rebuildable_ones() {
+        let mut db = MetaDb::open_memory().unwrap();
+        // chunk(seed): slot 2 missing, two locators left: rebuildable in a 2+1 block
+        for seed in 1..=5u8 {
+            let put = RaftRequest::Put {
+                bucket: "b".into(),
+                key: format!("k{seed}"),
+                meta: meta("e", seed),
+                if_match: None,
+                if_none_match_any: false,
+                quota_bytes: 0,
+            };
+            apply(&mut db, seed as u64, put);
+        }
+        let (page, next) = db.missing_for_slot(2, None, 2).unwrap();
+        assert_eq!(page.iter().map(|id| id[0]).collect::<Vec<_>>(), vec![1, 2]);
+        let (rest, end) = db.missing_for_slot(2, next, 10).unwrap();
+        assert_eq!(
+            rest.iter().map(|id| id[0]).collect::<Vec<_>>(),
+            vec![3, 4, 5]
+        );
+        assert_eq!(end, None, "the end: the next pass starts over");
+        assert_eq!(db.missing_rebuildable(2, 100).unwrap(), Some(true));
+        // a block whose missing pieces all belong to chunks that kept one locator (lost)
+        let mut lost_db = MetaDb::open_memory().unwrap();
+        let mut lost = chunk(9);
+        lost.pieces = vec![lost.pieces[0].clone(), None, None];
+        let m = ObjectMeta {
+            chunks: vec![lost],
+            ..meta("e", 9)
+        };
+        let put = RaftRequest::Put {
+            bucket: "b".into(),
+            key: "lost".into(),
+            meta: m,
+            if_match: None,
+            if_none_match_any: false,
+            quota_bytes: 0,
+        };
+        apply(&mut lost_db, 1, put);
+        assert_eq!(lost_db.missing_count(None).unwrap(), 2);
+        let open = lost_db.missing_rebuildable(2, 100).unwrap();
+        assert_eq!(open, Some(false), "nothing the gate could wait for");
+        // more rows than the scan reads and none rebuildable among them: unknown, the gate waits
+        assert_eq!(lost_db.missing_rebuildable(2, 1).unwrap(), None);
+        assert_eq!(
+            MetaDb::open_memory()
+                .unwrap()
+                .missing_rebuildable(2, 1)
+                .unwrap(),
+            Some(false)
+        );
+    }
+
+    #[test]
     fn the_slot_audit_walks_every_piece_of_a_slot_in_id_order() {
         let mut db = MetaDb::open_memory().unwrap();
         for seed in 1..=5u8 {
