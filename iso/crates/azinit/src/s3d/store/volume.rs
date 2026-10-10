@@ -181,6 +181,31 @@ mod tests {
     }
 
     #[test]
+    fn a_needle_is_present_only_where_its_locator_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Volume::open_or_create(dir.path(), false, 3).unwrap();
+        let payload = vec![7u8; 5000];
+        let hash = *blake3::hash(&payload).as_bytes();
+        let o = v.append([4; 16], &payload, 0).unwrap();
+        v.sync().unwrap();
+        let path = volume_path(dir.path(), false, 3);
+        assert!(needle_present(&path, o, 5000, &[4; 16], &hash).unwrap());
+        let other = needle_present(&path, o, 5000, &[5; 16], &hash).unwrap();
+        assert!(!other, "another chunk's piece");
+        let len = needle_present(&path, o, 4999, &[4; 16], &hash).unwrap();
+        assert!(!len, "another length");
+        let h = needle_present(&path, o, 5000, &[4; 16], &[0; 32]).unwrap();
+        assert!(!h, "another hash");
+        let past = needle_present(&path, o + 4096 * 8, 5000, &[4; 16], &hash).unwrap();
+        assert!(!past, "past the end of the volume");
+        let inside = needle_present(&path, o + 1, 5000, &[4; 16], &hash).unwrap();
+        assert!(!inside, "no header at that offset");
+        let gone = volume_path(dir.path(), false, 9);
+        let missing = needle_present(&gone, o, 5000, &[4; 16], &hash).unwrap();
+        assert!(!missing, "no such volume (a replacement node's fresh disk)");
+    }
+
+    #[test]
     fn torn_write_is_truncated() {
         let dir = tempfile::tempdir().unwrap();
         let mut v = Volume::open_or_create(dir.path(), false, 1).unwrap();

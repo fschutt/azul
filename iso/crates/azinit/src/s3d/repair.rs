@@ -325,6 +325,50 @@ pub fn smart_snapshot(dir: &std::path::Path) -> Smart {
 mod tests {
     use super::*;
 
+    fn loc(disk: &str) -> Option<azlin_proto::raft::Locator> {
+        Some(azlin_proto::raft::Locator {
+            disk: disk.into(),
+            volume: 1,
+            offset: 0,
+            len: 64,
+            blake3: [1; 32],
+        })
+    }
+
+    #[test]
+    fn a_piece_is_marked_missing_only_while_the_chunk_keeps_k_other_pieces() {
+        // 2+1: three locators, one mark leaves two
+        let full = vec![loc("d0"), loc("d0"), loc("d0")];
+        assert!(mark_keeps_k(&full, 2, 2));
+        // one already missing: a second mark would leave one, below k, while the bytes may still
+        // be on a disk that did not mount: the locator stays
+        let one_gone = vec![loc("d0"), None, loc("d0")];
+        assert!(!mark_keeps_k(&one_gone, 2, 2));
+        assert!(
+            mark_keeps_k(&one_gone, 1, 2),
+            "the missing slot itself: nothing changes"
+        );
+        // 4+2: a third mark is refused
+        let two_gone = vec![loc("d"), loc("d"), None, None, loc("d"), loc("d")];
+        assert!(!mark_keeps_k(&two_gone, 0, 4));
+        let one_of_six_gone = vec![loc("d"), loc("d"), None, loc("d"), loc("d"), loc("d")];
+        assert!(mark_keeps_k(&one_of_six_gone, 0, 4));
+        assert!(!mark_keeps_k(&full, 7, 2), "a slot outside the chunk");
+    }
+
+    #[test]
+    fn a_newcomer_serves_only_after_its_first_slot_audit_and_an_old_node_at_once() {
+        let st = AuditState::default();
+        assert!(!st.gating(), "a node that had a Raft log serves at once");
+        st.newcomer.store(true, Ordering::Relaxed);
+        assert!(st.gating(), "a fresh node in a slot audits first");
+        st.pass_finished(10, 10, 0, 1_000);
+        assert!(!st.gating(), "after its first full pass");
+        assert_eq!(st.passes.load(Ordering::Relaxed), 1);
+        assert_eq!(st.last_absent.load(Ordering::Relaxed), 10);
+        assert_eq!(st.last_pass_at.load(Ordering::Relaxed), 1_000);
+    }
+
     #[test]
     fn a_finished_repair_leaves_nothing_for_the_upgrade_gate_to_wait_for() {
         // chaos mixed-versions: n2 repaired 38 chunks after its re-exec, then waited "own repair

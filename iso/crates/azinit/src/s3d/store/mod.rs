@@ -453,6 +453,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_piece_is_present_on_the_store_that_wrote_it_and_absent_on_a_fresh_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&[dir.path().join("azlin-data0")], 64 * 1024).unwrap();
+        let data = Bytes::from(vec![3u8; 9000]);
+        let loc = store.put_piece([8; 16], data, false).await.unwrap();
+        assert!(store.has_piece([8; 16], &loc).await.unwrap());
+        let other = store.has_piece([9; 16], &loc).await.unwrap();
+        assert!(!other, "another chunk id at that place");
+        // a replacement node: the same disk labels, fresh disks
+        let fresh_dir = tempfile::tempdir().unwrap();
+        let fresh = Store::open(&[fresh_dir.path().join("azlin-data0")], 64 * 1024).unwrap();
+        let old = fresh.has_piece([8; 16], &loc).await.unwrap();
+        assert!(!old, "the old node's locator on a fresh disk");
+        let mut elsewhere = loc.clone();
+        elsewhere.disk = "azlin-data7".into();
+        let unknown = store.has_piece([8; 16], &elsewhere).await.unwrap();
+        assert!(!unknown, "a disk this node does not have");
+    }
+
+    #[tokio::test]
     async fn put_get_corrupt() {
         let dir = tempfile::tempdir().unwrap();
         let d0 = dir.path().join("azlin-data0");

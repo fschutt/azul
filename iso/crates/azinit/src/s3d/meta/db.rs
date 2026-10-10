@@ -1273,6 +1273,36 @@ mod tests {
     }
 
     #[test]
+    fn the_slot_audit_walks_every_piece_of_a_slot_in_id_order() {
+        let mut db = MetaDb::open_memory().unwrap();
+        for seed in 1..=5u8 {
+            let put = RaftRequest::Put {
+                bucket: "b".into(),
+                key: format!("k{seed}"),
+                meta: meta("e", seed),
+                if_match: None,
+                if_none_match_any: false,
+                quota_bytes: 0,
+            };
+            apply(&mut db, seed as u64, put);
+        }
+        // chunk(seed): slot 0 on d0, slot 1 on d1, slot 2 missing
+        let (first, next) = db.pieces_of_slot(1, None, None, 2).unwrap();
+        let ids = |v: &[(ChunkRef, Locator)]| v.iter().map(|(c, _)| c.id[0]).collect::<Vec<_>>();
+        assert_eq!(ids(&first), vec![1, 2]);
+        let (rest, end) = db.pieces_of_slot(1, None, next, 10).unwrap();
+        assert_eq!(ids(&rest), vec![3, 4, 5]);
+        assert_eq!(end, None, "the end of the table");
+        assert!(rest.iter().all(|(_, l)| l.disk == "d1"));
+        let (none, _) = db.pieces_of_slot(2, None, None, 10).unwrap();
+        assert!(none.is_empty(), "slot 2 holds nothing");
+        let (on_d0, _) = db.pieces_of_slot(0, Some("d0"), None, 10).unwrap();
+        assert_eq!(on_d0.len(), 5, "the evacuator's filter by disk");
+        let (on_d1, _) = db.pieces_of_slot(0, Some("d1"), None, 10).unwrap();
+        assert!(on_d1.is_empty());
+    }
+
+    #[test]
     fn conditional_writes_in_log_order() {
         let mut db = MetaDb::open_memory().unwrap();
         let put = |etag: &str, seed, if_match: Option<&str>, none: bool| RaftRequest::Put {
