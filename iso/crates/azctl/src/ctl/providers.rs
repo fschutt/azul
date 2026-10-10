@@ -791,6 +791,37 @@ pub fn pool_origins(
         .collect()
 }
 
+/// The failover domain's name (D36, §7.12): `envs.<env>.failover_domain`, else
+/// [`DEFAULT_FAILOVER_DOMAIN`].
+pub fn failover_domain(cfg: &CtlConfig, env: &str) -> String {
+    cfg.envs
+        .get(env)
+        .and_then(|e| e.failover_domain.clone())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| DEFAULT_FAILOVER_DOMAIN.into())
+}
+
+/// The failover domain the plan names (§7.12).
+pub const DEFAULT_FAILOVER_DOMAIN: &str = "azlin-dns-failover.com";
+
+/// The failover domain's zone at Hetzner DNS: `hetzner.failover_zone_id`; a secrets repo from
+/// before has it as `cloudflare.failover_zone_id` (the old template's place), still read, with a
+/// warning. None: the failover domain is not configured.
+pub fn failover_zone(cfg: &CtlConfig, env: &str) -> Option<String> {
+    if let Some(z) =
+        secrets::provider(cfg, env, "hetzner", "failover_zone_id").filter(|z| !z.is_empty())
+    {
+        return Some(z);
+    }
+    let old =
+        secrets::provider(cfg, env, "cloudflare", "failover_zone_id").filter(|z| !z.is_empty())?;
+    say!(
+        "warning: {env}/cloudflare.failover_zone_id is read for now; move it: `azctl secrets set \
+         {env}/hetzner.failover_zone_id {old}`"
+    );
+    Some(old)
+}
+
 /// Whether the nodes answer on IPv6. No: s3d binds IPv4 only (`0.0.0.0`, s3d/mod.rs) and the Robot
 /// firewall is IPv4 (firewall.rs). Until they do, `lb sync` publishes no AAAA record for a node - a
 /// client that prefers IPv6 would dial an address nothing listens on - and removes one left from
@@ -1026,15 +1057,8 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
         }
     }
     // the failover domain at Hetzner DNS (§7.12): node records only, skipped until configured
-    if let Some(fz) = secrets::provider(&api.cfg, &api.env, "hetzner", "failover_zone_id")
-        .filter(|z| !z.is_empty())
-    {
-        let fdomain = api
-            .cfg
-            .envs
-            .get(&api.env)
-            .and_then(|e| e.failover_domain.clone())
-            .unwrap_or_else(|| "azlin-dns-failover.com".into());
+    if let Some(fz) = failover_zone(&api.cfg, &api.env) {
+        let fdomain = failover_domain(&api.cfg, &api.env);
         let existing = api
             .call(
                 Provider::HetznerDns,

@@ -520,6 +520,9 @@ pub enum CertCmd {
         /// Another ACME directory URL.
         #[arg(long)]
         directory: Option<String>,
+        /// The failover domain's certificate (D36): DNS-01 at Hetzner DNS, into tls_domain_certs.
+        #[arg(long)]
+        failover: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -529,6 +532,9 @@ pub enum CertCmd {
         staging: bool,
         #[arg(long)]
         directory: Option<String>,
+        /// The failover domain's certificate (D36); not configured: nothing to do.
+        #[arg(long)]
+        failover: bool,
         /// Issue even when nothing is due.
         #[arg(long)]
         force: bool,
@@ -3115,11 +3121,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 CertCmd::Status => {
                     let d = cert::status_doc(&cfg, &e, &ctl).await?;
                     out::emit(&d, cert::status_text)?;
-                    return Ok(finding(d.blocks.iter().all(|b| !b.due)));
+                    return Ok(finding(d.all_fresh()));
                 }
                 CertCmd::Issue {
                     staging,
                     directory,
+                    failover,
                     dry_run,
                 } => {
                     let o = cert::IssueOpts {
@@ -3127,12 +3134,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         directory,
                         only_when_due: false,
                         dry_run,
+                        failover,
                     };
                     (Some(o), None)
                 }
                 CertCmd::Renew {
                     staging,
                     directory,
+                    failover,
                     force,
                     dry_run,
                 } => {
@@ -3141,6 +3150,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         directory,
                         only_when_due: !force,
                         dry_run,
+                        failover,
                     };
                     (Some(o), None)
                 }
@@ -3164,7 +3174,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     } else {
                         let until = a.result["not_after"].as_i64().unwrap_or(0);
                         let until = azlin_proto::time::rfc3339(until);
-                        format!("sealed into tls_certs; valid until {until}\n")
+                        let table = if a.result["domain"].is_string() {
+                            "tls_domain_certs"
+                        } else {
+                            "tls_certs"
+                        };
+                        format!("sealed into {table}; valid until {until}\n")
                     }
                 })
             })?;

@@ -60,8 +60,16 @@ pub fn seal_domain_rows(
     key_pem: &str,
     not_after: i64,
 ) -> anyhow::Result<Vec<Stmt>> {
-    let _ = (blocks, domain, chain_pem, key_pem, not_after, INSERT_DOMAIN);
-    Ok(Vec::new())
+    blocks
+        .iter()
+        .map(|b| {
+            let sealed = azlin_proto::keys::seal_to_b64(&b.box_pubkey, key_pem.as_bytes())?;
+            Ok(Stmt::new(
+                INSERT_DOMAIN,
+                args![b.id, domain, chain_pem, sealed, not_after],
+            ))
+        })
+        .collect()
 }
 
 /// What `cert status` shows for one block.
@@ -161,9 +169,46 @@ async fn current(ctl: &Ctl) -> anyhow::Result<(Vec<Block>, Vec<(i64, String)>)> 
     Ok((blocks, rows))
 }
 
+/// Every block's `tls_domain_certs` chain for `domain` (none: no row; a database before the
+/// table: none at all).
+async fn current_domain(ctl: &Ctl, domain: &str) -> anyhow::Result<Vec<(i64, String)>> {
+    let rows = match ctl
+        .rows(
+            "select block_id, cert_pem from tls_domain_certs where domain = ?",
+            args![domain],
+        )
+        .await
+    {
+        Ok(rows) => rows,
+        Err(e) if e.to_string().contains("no such table") => {
+            say!("tls_domain_certs does not exist yet: `azctl schema apply`");
+            Vec::new()
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| {
+            let id = r.get("block_id")?.parse().ok()?;
+            Some((id, r.get("cert_pem")?.clone()))
+        })
+        .collect())
+}
+
 /// `cert status`.
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusDoc {
+    pub domain: String,
+    pub names: Vec<String>,
+    pub blocks: Vec<CertState>,
+    /// The failover domain's certificate (D36), when its zone is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failover: Option<DomainStatus>,
+}
+
+/// One extra domain's certificate in `cert status`.
+#[derive(Debug, Clone, Serialize)]
+pub struct DomainStatus {
     pub domain: String,
     pub names: Vec<String>,
     pub blocks: Vec<CertState>,
@@ -172,16 +217,49 @@ pub struct StatusDoc {
 pub async fn status_doc(cfg: &CtlConfig, env: &str, ctl: &Ctl) -> anyhow::Result<StatusDoc> {
     let (blocks, rows) = current(ctl).await?;
     let domain = cfg.domain(env);
+    let failover = match super::providers::failover_zone(cfg, env) {
+        Some(_) => {
+            let fdomain = super::providers::failover_domain(cfg, env);
+            let rows = current_domain(ctl, &fdomain).await?;
+            Some(DomainStatus {
+                names: cert_names(&fdomain),
+                blocks: states(&blocks, &rows, now()),
+                domain: fdomain,
+            })
+        }
+        None => None,
+    };
     Ok(StatusDoc {
         names: cert_names(&domain),
         domain,
         blocks: states(&blocks, &rows, now()),
+        failover,
     })
+}
+
+impl StatusDoc {
+    /// Whether nothing is due: the main certificate and the failover domain's.
+    pub fn all_fresh(&self) -> bool {
+        let fresh = |b: &[CertState]| b.iter().all(|s| !s.due);
+        fresh(&self.blocks) && self.failover.as_ref().is_none_or(|f| fresh(&f.blocks))
+    }
 }
 
 pub fn status_text(d: &StatusDoc) -> String {
     let mut out = format!("certificate for {}\n", d.names.join(", "));
-    for b in &d.blocks {
+    block_lines(&mut out, &d.blocks, "`azctl cert issue`");
+    if let Some(f) = &d.failover {
+        out.push_str(&format!(
+            "failover certificate (D36) for {}\n",
+            f.names.join(", ")
+        ));
+        block_lines(&mut out, &f.blocks, "`azctl cert issue --failover`");
+    }
+    out
+}
+
+fn block_lines(out: &mut String, blocks: &[CertState], issue: &str) {
+    for b in blocks {
         let line = match (b.not_after, b.days_left) {
             (Some(na), Some(days)) => format!(
                 "  {:<8} valid until {} ({days} days){}\n",
@@ -189,14 +267,13 @@ pub fn status_text(d: &StatusDoc) -> String {
                 azlin_proto::time::rfc3339(na),
                 if b.due { ", renewal due" } else { "" }
             ),
-            _ => format!("  {:<8} none: `azctl cert issue`\n", b.block),
+            _ => format!("  {:<8} none: {issue}\n", b.block),
         };
         out.push_str(&line);
     }
-    if d.blocks.is_empty() {
+    if blocks.is_empty() {
         out.push_str("  no blocks yet\n");
     }
-    out
 }
 
 /// `cert issue` and `cert renew`.
@@ -209,6 +286,20 @@ pub struct IssueOpts {
     /// `renew`: only when a block's certificate is due (or missing).
     pub only_when_due: bool,
     pub dry_run: bool,
+    /// The failover domain's certificate (D36: DNS-01 at Hetzner DNS, `tls_domain_certs`) instead
+    /// of the main one.
+    pub failover: bool,
+}
+
+/// The ACME directory `o` names.
+fn directory_of(o: &IssueOpts) -> String {
+    o.directory.clone().unwrap_or_else(|| {
+        if o.staging {
+            acme::LETS_ENCRYPT_STAGING.to_string()
+        } else {
+            acme::LETS_ENCRYPT.to_string()
+        }
+    })
 }
 
 /// The Cloudflare zone of the environment's domain (`cloudflare.zone_id`, else `cloudflare_zone`).
@@ -233,6 +324,9 @@ fn account(env: &str) -> anyhow::Result<acme::AccountKey> {
 }
 
 pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyhow::Result<Action> {
+    if o.failover {
+        return issue_failover(cfg, env, ctl, o).await;
+    }
     let domain = cfg.domain(env);
     let names = cert_names(&domain);
     let (blocks, rows) = current(ctl).await?;
@@ -242,13 +336,7 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
         .filter(|s| s.due)
         .map(|s| s.block.clone())
         .collect();
-    let directory = o.directory.clone().unwrap_or_else(|| {
-        if o.staging {
-            acme::LETS_ENCRYPT_STAGING.to_string()
-        } else {
-            acme::LETS_ENCRYPT.to_string()
-        }
-    });
+    let directory = directory_of(&o);
     let name = if o.only_when_due {
         "cert renew"
     } else {
@@ -391,6 +479,138 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
         "not_before": issued.not_before,
         "not_after": issued.not_after,
         "blocks": block_names,
+        "dns_calls": api.calls().len(),
+    }));
+    Ok(a)
+}
+
+/// `cert issue --failover` and `cert renew --failover` (D36, §7.12): `*.<failover domain>` and the
+/// domain, DNS-01 at Hetzner DNS (`hetzner.failover_zone_id`), sealed into `tls_domain_certs` for
+/// every block; the nodes serve it to a handshake for `n<ID>.<failover domain>`. One certificate per
+/// domain: the failover domain's renews when Cloudflare is down, and the main one when Hetzner DNS
+/// is. Not configured: nothing to do (not an error, so a scheduled renew runs it everywhere).
+async fn issue_failover(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    o: IssueOpts,
+) -> anyhow::Result<Action> {
+    let fdomain = super::providers::failover_domain(cfg, env);
+    let names = cert_names(&fdomain);
+    let name = if o.only_when_due {
+        "cert renew"
+    } else {
+        "cert issue"
+    };
+    let mut a = Action::new(
+        name,
+        o.dry_run,
+        format!(
+            "Issue the failover domain's certificate for {} and seal it into tls_domain_certs",
+            names.join(", ")
+        ),
+    );
+    let Some(zone_id) = super::providers::failover_zone(cfg, env) else {
+        a.summary = format!(
+            "The failover domain is not configured ({env}/hetzner.failover_zone_id is empty): \
+             nothing to issue"
+        );
+        a.details = json!({ "names": names, "configured": false });
+        if o.dry_run {
+            return Ok(a);
+        }
+        a.finish(json!({ "issued": false, "configured": false }));
+        return Ok(a);
+    };
+    let blocks = ctl.blocks().await?;
+    let rows = current_domain(ctl, &fdomain).await?;
+    let st = states(&blocks, &rows, now());
+    let due: Vec<String> = st
+        .iter()
+        .filter(|s| s.due)
+        .map(|s| s.block.clone())
+        .collect();
+    if o.only_when_due && due.is_empty() {
+        let next = st.iter().filter_map(|s| s.days_left).min();
+        a.summary = "Nothing to renew: every block's failover certificate is in its first two \
+                     thirds"
+            .into();
+        a.details = json!({ "names": names, "blocks": st, "due": due });
+        if o.dry_run {
+            return Ok(a);
+        }
+        a.finish(json!({ "issued": false, "days_left": next }));
+        return Ok(a);
+    }
+    let directory = directory_of(&o);
+    a.steps.push(format!(
+        "ACME account at {directory} (key in the keychain as {})",
+        secret_name(env, "acme-account")
+    ));
+    a.steps.push(format!(
+        "new order for {}; two TXT records {} at Hetzner DNS zone {zone_id}",
+        names.join(", "),
+        acme::challenge_name(&fdomain)
+    ));
+    a.steps.push("answer the dns-01 challenges, remove the TXT records, send the CSR of a fresh P-256 key, download the chain".into());
+    a.steps.push(format!(
+        "tls_domain_certs for {} under {fdomain}: nodes serve it for n<ID>.{fdomain} at their next poll",
+        if blocks.is_empty() {
+            "no block yet".to_string()
+        } else {
+            blocks.iter().map(|b| b.name.clone()).collect::<Vec<_>>().join(", ")
+        }
+    ));
+    a.warnings
+        .push("Let's Encrypt issues at most 5 certificates for the same names per week".into());
+    a.details = json!({
+        "names": names,
+        "directory": directory,
+        "zone": zone_id,
+        "blocks": st,
+        "due": due,
+    });
+    if o.dry_run {
+        return Ok(a);
+    }
+    let account = account(env)?;
+    let api = Api::new(cfg.clone(), env.to_string(), false);
+    let dns = acme::HetznerDns {
+        api: &api,
+        zone_id,
+        zone_name: fdomain.clone(),
+    };
+    let http = acme::LiveHttp(super::testing::http_client());
+    let issued = acme::issue(
+        &http,
+        &dns,
+        &account,
+        &directory,
+        &names,
+        &Default::default(),
+    )
+    .await?;
+    let stmts = seal_domain_rows(
+        &blocks,
+        &fdomain,
+        &issued.chain_pem,
+        &issued.key_pem,
+        issued.not_after,
+    )?;
+    ctl.client.execute_many(&stmts).await?;
+    let until = azlin_proto::time::rfc3339(issued.not_after);
+    ctl.rollout_log(
+        "ctl",
+        "cert-issue",
+        Some(&format!("{}: until {until}", names.join(", "))),
+    )
+    .await?;
+    a.finish(json!({
+        "issued": true,
+        "domain": fdomain,
+        "not_before": issued.not_before,
+        "not_after": issued.not_after,
+        "blocks": blocks.iter().map(|b| b.name.clone()).collect::<Vec<_>>(),
         "dns_calls": api.calls().len(),
     }));
     Ok(a)

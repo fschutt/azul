@@ -169,16 +169,47 @@ pub const FAILOVER_DOMAIN_KEY: &str = "failover_domain";
 
 /// Whether `d` can be a DNS domain: two or more labels of letters, digits and hyphens.
 pub fn valid_domain(d: &str) -> bool {
-    let _ = d;
-    false
+    let labels: Vec<&str> = d.split('.').collect();
+    d.len() <= 253
+        && labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// A node's URL on the failover domain: its public URL's scheme and port, the host
 /// `<node name>.<domain>` (`https://n1.s3.azlin.io` -> `https://n1.azlin-dns-failover.com`). None
 /// for a node addressed by IP or a domain that cannot be one.
 pub fn failover_url(public_url: &str, node_name: &str, domain: &str) -> Option<String> {
-    let _ = (public_url, node_name, domain);
-    None
+    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    if !valid_domain(&domain) || !valid_domain(&format!("{node_name}.{domain}")) {
+        return None;
+    }
+    let (scheme, rest) = public_url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    if authority.starts_with('[') {
+        return None; // an IPv6 address
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h, Some(p)),
+        _ => (authority, None),
+    };
+    if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!(
+        "{scheme}://{}.{domain}{port}",
+        node_name.to_ascii_lowercase()
+    ))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

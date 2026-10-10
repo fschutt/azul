@@ -1,5 +1,6 @@
 //! S3 over TLS (D13, §7.1, §4.7): one certificate per block, issued centrally (`azctl cert issue`,
-//! ACME DNS-01) and stored in `tls_certs` with its key sealed to the block key. The node unseals and
+//! ACME DNS-01) and stored in `tls_certs` with its key sealed to the block key; one more per extra
+//! domain (D36: the failover domain's, `tls_domain_certs`), served by SNI. The node unseals and
 //! checks it on every control poll and swaps it into the TLS listener's resolver: the next handshake
 //! serves the new certificate, without a restart.
 //!
@@ -12,6 +13,7 @@
 //! node.toml `[tls] plain_port` is the first boot's fallback: plain HTTP S3 on that port too, until
 //! the first certificate is loaded ([`plain_allowed`]).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -214,7 +216,13 @@ pub fn plain_allowed(cfg: &TlsConfig, cert_loaded: bool) -> bool {
     !cfg.enabled || !cert_loaded || cfg.plain_after_cert
 }
 
-/// The listener's certificate: replaced whole when a poll brings a new `tls_certs` row.
+/// The most extra domains a node serves certificates for (D36 needs one: the failover domain); a
+/// Turso writer cannot grow the node's memory with rows.
+pub const MAX_DOMAINS: usize = 8;
+
+/// The listener's certificates: the block's (`tls_certs`) for every name, and one per extra domain
+/// (`tls_domain_certs`, D36) for a handshake whose SNI is in that domain; each replaced whole when a
+/// poll brings a new row.
 #[derive(Debug, Default)]
 pub struct BlockCert {
     current: RwLock<Option<Loaded>>,
@@ -222,6 +230,10 @@ pub struct BlockCert {
     seen: Mutex<Option<String>>,
     /// Why the last row was refused (for `/admin/status`).
     refused: Mutex<Option<String>>,
+    /// The extra domains' certificates, by domain (lower case).
+    domains: RwLock<BTreeMap<String, Loaded>>,
+    domains_seen: Mutex<BTreeMap<String, String>>,
+    domains_refused: Mutex<BTreeMap<String, String>>,
 }
 
 impl BlockCert {
@@ -284,8 +296,100 @@ impl BlockCert {
         roots: &RootCertStore,
         now: i64,
     ) -> Result<bool, String> {
-        let _ = (row, block_key, names, roots, now);
-        Ok(false)
+        let domain = row.domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        if !azlin_proto::control::valid_domain(&domain) {
+            return Err(format!("{}: not a domain", row.domain));
+        }
+        let judged = format!(
+            "{}:{}:{}",
+            fingerprint(row.cert_pem.as_bytes()),
+            fingerprint(row.key_sealed.as_bytes()),
+            names.join(",")
+        );
+        {
+            let mut seen = self.domains_seen.lock().unwrap_or_else(|p| p.into_inner());
+            if seen.get(&domain).map(String::as_str) == Some(judged.as_str()) {
+                return Ok(false);
+            }
+            if seen.len() >= MAX_DOMAINS && !seen.contains_key(&domain) {
+                return Err(format!("{domain}: more than {MAX_DOMAINS} extra domains"));
+            }
+            seen.insert(domain.clone(), judged);
+        }
+        let checked = block_key
+            .unseal_b64(&row.key_sealed)
+            .map_err(|e| format!("the key does not unseal with this block's key: {e}"))
+            .and_then(|key| check(&row.cert_pem, &key, names, roots, now));
+        let mut refused = self
+            .domains_refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match checked {
+            Ok(loaded) => {
+                self.domains
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(domain.clone(), loaded);
+                refused.remove(&domain);
+                Ok(true)
+            }
+            Err(e) => {
+                refused.insert(domain, e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// Stops serving the extra domains `keep` does not name (their rows are gone).
+    pub fn keep_domains(&self, keep: &[String]) {
+        let keep: Vec<String> = keep
+            .iter()
+            .map(|d| d.trim().trim_end_matches('.').to_ascii_lowercase())
+            .collect();
+        let gone = |d: &String| !keep.contains(d);
+        self.domains
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|d, _| !gone(d));
+        self.domains_seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|d, _| !gone(d));
+        self.domains_refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|d, _| !gone(d));
+    }
+
+    /// The extra domains' certificates served now.
+    pub fn loaded_domains(&self) -> Vec<(String, Loaded)> {
+        self.domains
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(d, l)| (d.clone(), l.clone()))
+            .collect()
+    }
+
+    /// The certificate for a handshake's SNI: the extra domain's (the longest that holds the name),
+    /// else the block's - also without SNI (a client dialling an address).
+    pub fn pick(&self, sni: Option<&str>) -> Option<Arc<CertifiedKey>> {
+        if let Some(name) = sni {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            let domains = self.domains.read().unwrap_or_else(|p| p.into_inner());
+            let found = domains
+                .iter()
+                .filter(|(d, _)| name == **d || name.ends_with(&format!(".{d}")))
+                .max_by_key(|(d, _)| d.len());
+            if let Some((_, l)) = found {
+                return Some(l.key.clone());
+            }
+        }
+        self.current
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|l| l.key.clone())
     }
 
     /// The certificate served now.
@@ -304,7 +408,7 @@ impl BlockCert {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        match self.loaded() {
+        let one = |l: Option<&Loaded>, refused: Option<String>| match l {
             Some(l) => json!({
                 "loaded": true,
                 "not_after": l.not_after,
@@ -314,17 +418,27 @@ impl BlockCert {
                 "refused": refused,
             }),
             None => json!({ "loaded": false, "refused": refused }),
+        };
+        let mut v = one(self.loaded().as_ref(), refused);
+        let loaded = self.loaded_domains();
+        let refused = self
+            .domains_refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let mut domains = serde_json::Map::new();
+        for d in loaded.iter().map(|(d, _)| d).chain(refused.keys()) {
+            let l = loaded.iter().find(|(x, _)| x == d).map(|(_, l)| l);
+            domains.insert(d.clone(), one(l, refused.get(d).cloned()));
         }
+        v["domains"] = serde_json::Value::Object(domains);
+        v
     }
 }
 
 impl ResolvesServerCert for BlockCert {
-    fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        self.current
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(|l| l.key.clone())
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.pick(hello.server_name())
     }
 }
 

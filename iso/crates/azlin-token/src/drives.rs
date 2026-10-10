@@ -417,6 +417,58 @@ fn node_row_signed(held: &[MasterKey], n: &Node, sig: &rowsig::RowSig) -> bool {
     held.iter().any(signed_by)
 }
 
+/// The failover domain (D36, §7.12) the refresh names: node config `failover_domain`, signed by a
+/// master this server holds once generations exist (a Turso writer cannot send clients to a domain
+/// of its own); empty, missing or not a domain: off.
+pub async fn failover_domain<H: HttpPost>(
+    svc: &Service<H>,
+    enforcing: bool,
+) -> Result<Option<String>, Response> {
+    let key = azlin_proto::control::FAILOVER_DOMAIN_KEY;
+    let rows = match svc
+        .db
+        .query(
+            "select value, version, sig from node_config where key = ?",
+            args![key],
+        )
+        .await
+    {
+        Ok(rows) => rows,
+        // a database before `schema apply` made the table: off
+        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such") => {
+            return Ok(None)
+        }
+        Err(e) => return Err(db_err(e)),
+    };
+    let Some(r) = rows.first() else {
+        return Ok(None);
+    };
+    let value = r
+        .str("value")
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if value.is_empty() || !azlin_proto::control::valid_domain(&value) {
+        return Ok(None);
+    }
+    if enforcing {
+        let sig = rows::row_sig(r);
+        let msg = rowsig::config_msg(key, &r.str("value"), sig.version);
+        let held = svc.config().masters();
+        let signed = sig.sig.as_deref().is_some_and(|s| {
+            held.iter()
+                .any(|m| keys::ed::verify_b64(&m.public_b64(), &msg, s).is_ok())
+        });
+        if !signed {
+            crate::log_err(&format!(
+                "node_config {key} is not signed by a master this server holds: ignored"
+            ));
+            return Ok(None);
+        }
+    }
+    Ok(Some(value))
+}
+
 /// The node list for a drive, ordered by release (D53).
 pub async fn node_list<H: HttpPost>(
     svc: &Service<H>,
@@ -460,6 +512,12 @@ pub async fn node_list<H: HttpPost>(
         })
         .collect();
     let ordered = ControlSnapshot::ordered_nodes(&nodes, &statuses, canary);
+    let fdomain = failover_domain(svc, enforcing).await?;
+    let failover_of = |n: &Node| {
+        fdomain
+            .as_deref()
+            .and_then(|d| azlin_proto::control::failover_url(&n.public_url, &n.name, d))
+    };
     let list: Vec<J> = ordered
         .iter()
         .map(|n| {
@@ -473,7 +531,7 @@ pub async fn node_list<H: HttpPost>(
                 .next()
                 .unwrap_or("")
                 .to_string();
-            json!({
+            let mut entry = json!({
                 "name": n.name,
                 "url": n.public_url,
                 "host": host,
@@ -484,10 +542,18 @@ pub async fn node_list<H: HttpPost>(
                 // S3 over iroh: a node's iroh endpoint id is its Ed25519 identity, stored base64 as
                 // sign_pubkey, written the way iroh writes ids (hex)
                 "iroh_id": azlin_proto::b64_decode(&n.sign_pubkey).map(|k| azlin_proto::hex(&k)),
-            })
+            });
+            // D36: the node's name on the failover domain, when it is on
+            if let Some(u) = failover_of(n) {
+                entry["failover_url"] = json!(u);
+            }
+            entry
         })
         .collect();
-    let urls: Vec<String> = ordered.iter().map(|n| n.public_url.clone()).collect();
+    // the primary names first, then the failover domain's (D36): a client that cannot resolve
+    // the first ones tries the others
+    let mut urls: Vec<String> = ordered.iter().map(|n| n.public_url.clone()).collect();
+    urls.extend(ordered.iter().filter_map(|n| failover_of(n)));
     let _ = semver_key("0");
     Ok((list, urls))
 }

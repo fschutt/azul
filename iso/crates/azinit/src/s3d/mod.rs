@@ -1379,6 +1379,30 @@ async fn tls_loop(node: Arc<Node>) {
             }
             _ => {}
         }
+        // the extra domains' certificates (D36: the failover domain's), for n<ID>.<domain>
+        if let Some(block_key) = &st.block_key {
+            let rows: Vec<_> = st
+                .snap
+                .tls_domain_certs
+                .iter()
+                .take(tls::MAX_DOMAINS)
+                .collect();
+            for row in &rows {
+                let names = vec![format!("{}.{}", node.name, row.domain.to_ascii_lowercase())];
+                match node.tls.install_domain(row, block_key, &names, &roots, t) {
+                    Ok(true) => {
+                        let until = azlin_proto::time::rfc3339(row.not_after);
+                        log::warn!(target: "azlin::tls", "serving the {} certificate for {} until {until}", row.domain, names.join(", "));
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        log::error!(target: "azlin::tls", "the {} certificate in tls_domain_certs is refused: {e}", row.domain)
+                    }
+                }
+            }
+            let keep: Vec<String> = rows.iter().map(|r| r.domain.clone()).collect();
+            node.tls.keep_domains(&keep);
+        }
         if let Some(l) = node.tls.loaded() {
             let day = t.div_euclid(86_400);
             if l.not_after - t < tls::EXPIRY_WARN_SECS && day != warned_day {
