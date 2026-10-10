@@ -120,39 +120,50 @@ impl StateMachine {
 }
 
 impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
+    /// RC16: `VACUUM INTO` through a second connection (a consistent read of the WAL database; the
+    /// apply loop goes on), the snapshot's log id and membership read back from the copy itself.
     async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<u64>> {
         let me = self.clone();
-        let info = self
-            .blocking(move |db| {
-                let (last_log_id, last_membership) = StateMachine::read_applied(db)?;
-                let snapshot_id = match &last_log_id {
-                    Some(l) => format!("{}-{}", l.leader_id, l.index),
-                    None => "empty".into(),
-                };
-                let meta = SnapshotMeta {
-                    last_log_id,
-                    last_membership,
-                    snapshot_id,
-                };
-                let file = snapshot_file(&meta);
-                let path = me.snap_dir.join(&file);
-                db.vacuum_into(&path).map_err(io_err)?;
-                let info = SnapInfo { meta, file };
-                std::fs::write(
-                    me.snap_dir.join("current.json"),
-                    serde_json::to_vec(&info).map_err(io_err)?,
-                )?;
-                // keep only the current snapshot file
-                for e in std::fs::read_dir(&me.snap_dir)?.flatten() {
-                    let n = e.file_name().to_string_lossy().to_string();
-                    if n.starts_with("snap-") && n != info.file {
-                        let _ = std::fs::remove_file(e.path());
+        let info = tokio::task::spawn_blocking(move || -> std::io::Result<SnapInfo> {
+            let building = me.snap_dir.join("building.db");
+            {
+                let reader = MetaDb::open_reader(&me.db_path).map_err(io_err)?;
+                reader.vacuum_into(&building).map_err(io_err)?;
+            }
+            let (last_log_id, last_membership) = {
+                let copy = MetaDb::open_reader(&building).map_err(io_err)?;
+                StateMachine::read_applied(&copy)?
+            };
+            let snapshot_id = match &last_log_id {
+                Some(l) => format!("{}-{}", l.leader_id, l.index),
+                None => "empty".into(),
+            };
+            let meta = SnapshotMeta {
+                last_log_id,
+                last_membership,
+                snapshot_id,
+            };
+            let file = snapshot_file(&meta);
+            std::fs::rename(&building, me.snap_dir.join(&file))?;
+            let info = SnapInfo { meta, file };
+            std::fs::write(
+                me.snap_dir.join("current.json"),
+                serde_json::to_vec(&info).map_err(io_err)?,
+            )?;
+            // keep only the current snapshot file
+            for e in std::fs::read_dir(&me.snap_dir)?.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.starts_with("snap-") && n != info.file {
+                    if let Err(err) = std::fs::remove_file(e.path()) {
+                        log::warn!(target: "azlin::raft_snapshot", "an old snapshot {n} stays: {err}");
                     }
                 }
-                Ok(info)
-            })
-            .await
-            .map_err(|e| StorageIOError::write_snapshot(None, &e))?;
+            }
+            Ok(info)
+        })
+        .await
+        .map_err(|e| StorageIOError::write_snapshot(None, &io_err(e)))?
+        .map_err(|e| StorageIOError::write_snapshot(None, &e))?;
         let file = tokio::fs::File::open(self.snap_dir.join(&info.file))
             .await
             .map_err(|e| StorageIOError::read_snapshot(None, &e))?;
@@ -260,13 +271,20 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             let file = snapshot_file(&meta);
             let kept = me.snap_dir.join(&file);
             std::fs::copy(&incoming, &kept)?;
-            // Replace the state machine under the lock: close, swap, reopen.
+            // Replace the state machine under the lock: close, drop the old WAL (it must never be
+            // replayed onto the new file), then one rename over meta.db (RC17: a crash leaves the
+            // old database or the new one, never none), reopen.
             let mut guard = me.db.lock().unwrap_or_else(|p| p.into_inner());
             let placeholder = MetaDb::open_memory().map_err(io_err)?;
             let old = std::mem::replace(&mut *guard, placeholder);
             drop(old);
-            for suffix in ["", "-wal", "-shm"] {
-                let _ = std::fs::remove_file(format!("{}{suffix}", me.db_path.display()));
+            for suffix in ["-wal", "-shm"] {
+                let path = format!("{}{suffix}", me.db_path.display());
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
             }
             std::fs::rename(&incoming, &me.db_path)?;
             let db = MetaDb::open(&me.db_path).map_err(io_err)?;
@@ -395,6 +413,10 @@ mod tests {
         let mut incoming = follower.begin_receiving_snapshot().await.unwrap();
         let mut from = snap.snapshot;
         tokio::io::copy(&mut from, &mut incoming).await.unwrap();
+        // what openraft does once the last chunk is in
+        tokio::io::AsyncWriteExt::shutdown(&mut incoming)
+            .await
+            .unwrap();
         follower
             .install_snapshot(&snap.meta, incoming)
             .await

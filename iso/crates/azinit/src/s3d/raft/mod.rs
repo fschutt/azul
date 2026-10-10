@@ -121,7 +121,10 @@ impl RaftNode {
             install_snapshot_timeout: 60_000,
             // RC15: 64 entries of at most MAX_CHUNKS_PER_ENTRY refs per append
             max_payload_entries: 64,
-            snapshot_policy: openraft::SnapshotPolicy::LogsSinceLast(5000),
+            // RC16: a snapshot every 50k entries (each copies meta.db); followers further behind
+            // than 100k entries get the snapshot, nearer ones the log
+            snapshot_policy: openraft::SnapshotPolicy::LogsSinceLast(50_000),
+            replication_lag_threshold: 100_000,
             max_in_snapshot_log_to_keep: 1000,
             purge_batch_size: 256,
             ..Default::default()

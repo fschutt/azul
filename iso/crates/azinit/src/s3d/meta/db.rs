@@ -104,6 +104,14 @@ impl MetaDb {
         Ok(MetaDb { conn })
     }
 
+    /// A second connection to a meta.db another one writes (WAL): the snapshot builder reads a
+    /// consistent copy through it without the state machine's mutex (RC16). No schema statements.
+    pub fn open_reader(path: &Path) -> Result<MetaDb> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(30))?;
+        Ok(MetaDb { conn })
+    }
+
     pub fn open_memory() -> Result<MetaDb> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
