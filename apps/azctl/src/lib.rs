@@ -26,6 +26,13 @@
 //! the local environment stays in the sidebar on every page, with Start / Stop beside it
 //! (polled with `dev status --quick`).
 //!
+//! Every table of the control database an operator needs has its view ([`cover`], iso/docs/
+//! REVIEW-AZCTL-2026-10.md "Coverage"): the placement per datacenter with a warning for a block
+//! that cannot lose one, the operator's actions and a node's own log and boots, vouchers, bans and
+//! the cash checkouts waiting, the certificates with their renewal job, the nodes' Turso tokens,
+//! the failover domain (D36) and its switch, the runtime knobs, the buckets, the cold archive, the
+//! drive pool.
+//!
 //! AZCTL STAYS THE ONE IMPLEMENTATION: every page runs `azctl --json --env <env> ...` as a
 //! subprocess on an azul Thread ([`runner`]) and renders the document it prints
 //! (iso/docs/AZCTL-JSON.md, [`model`]). A paid or destructive action is PLANNED first (its
