@@ -454,7 +454,10 @@ fn without_endpoints_the_apps_use_local_by_default_but_the_file_does_not_name_it
     assert!(look.uses_local && !look.names_local);
     let profile = r#"{"endpoints": {"profile": "local"}}"#;
     let p = apps_config_of(path, Some(profile), false, token);
-    assert!(p.uses_local && !p.names_local, "a profile alone names no token server");
+    assert!(
+        p.uses_local && !p.names_local,
+        "a profile alone names no token server"
+    );
     let trailing = r#"{"endpoints": {"token": "http://127.0.0.1:8081/"}}"#;
     assert!(apps_config_of(path, Some(trailing), false, token).names_local);
 }
