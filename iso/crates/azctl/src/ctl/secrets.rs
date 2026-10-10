@@ -467,6 +467,24 @@ pub const TOKEN_SERVER_SECRETS: &[(&str, &str)] = &[
     ("turso_database", "TURSO_DATABASE"),
 ];
 
+/// The watcher Worker's secrets: `(key in <env>/watcher.yaml, Worker secret)`.
+pub const WATCHER_SECRETS: &[(&str, &str)] = &[];
+
+/// What `secrets push <name>` installs: the secrets repo file, its keys and their Worker secrets,
+/// and the Worker's folder under `iso/azworker/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PushTarget {
+    pub file: &'static str,
+    pub secrets: &'static [(&'static str, &'static str)],
+    pub worker: &'static str,
+}
+
+/// The push target `name` (`token-server`, `watcher`).
+pub fn push_target(name: &str) -> Option<PushTarget> {
+    let _ = name;
+    None
+}
+
 /// Turso's Platform API for node tokens (§4.9): `<env>/token-server.turso_api_token`,
 /// `turso_org` and `turso_database`, all three or none.
 pub fn turso_platform_from(
@@ -1578,6 +1596,57 @@ mod tests {
                 assert_eq!(vars, top, "{worker}: the vars of [env.{name}]");
             }
         }
+    }
+
+    #[test]
+    fn the_watcher_secrets_come_from_watcher_yaml_and_no_worker_has_a_secret_among_its_vars() {
+        let vars: Vec<&str> = WATCHER_SECRETS.iter().map(|(_, v)| *v).collect();
+        for v in [
+            "CONTROL_URL",
+            "CONTROL_TOKEN",
+            "DISCORD_WEBHOOK",
+            "ALERT_WEBHOOK",
+            "ALERT_SECOND",
+            "ALERT_MAIL_FROM",
+            "ALERT_MAIL_TO",
+            "HEALTHCHECKS_PING",
+        ] {
+            assert!(vars.contains(&v), "{v}: {vars:?}");
+        }
+        let template = TEMPLATES
+            .iter()
+            .find(|(_, f, _)| *f == "watcher.yaml")
+            .map(|(_, _, t)| *t)
+            .unwrap_or_default();
+        for (key, _) in WATCHER_SECRETS {
+            assert!(
+                template.contains(&format!("{key}:")),
+                "watcher.yaml names {key}: {template}"
+            );
+        }
+        // the Workers runtime hands vars and secrets over alike: a secret in [vars] would be
+        // plain text in wrangler.toml and the dashboard
+        for (worker, secrets) in [("watcher", WATCHER_SECRETS), ("token", TOKEN_SERVER_SECRETS)] {
+            let (top, envs) = worker_vars(worker);
+            for set in std::iter::once(&top).chain(envs.iter().map(|(_, v)| v)) {
+                for (_, var) in secrets {
+                    assert!(!set.contains(*var), "{worker}: {var} is a [vars] entry");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn secrets_push_knows_both_workers_and_pushes_from_their_folders() {
+        let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        for (name, worker, file) in [("token-server", "token", "token-server"), ("watcher", "watcher", "watcher")] {
+            let t = push_target(name).expect(name);
+            assert_eq!((t.worker, t.file), (worker, file));
+            let dir = iso.join("azworker").join(t.worker);
+            assert!(dir.join("wrangler.toml").is_file(), "{}", dir.display());
+        }
+        assert_eq!(push_target("token-server").map(|t| t.secrets), Some(TOKEN_SERVER_SECRETS));
+        assert!(push_target("meet").is_none());
     }
 
     #[test]

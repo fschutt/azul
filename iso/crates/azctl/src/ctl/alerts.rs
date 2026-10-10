@@ -5,7 +5,8 @@
 //! the file `azctl secrets push watcher` installs into the Worker). Every message is a notice of
 //! `azlin_proto::alerts`: the text table's words and ids, nothing else.
 
-use azlin_proto::alerts::{self, Notice, SecondMode};
+use azlin_proto::alerts::{self, Class, Mute, Notice, PageRow, SecondMode};
+use serde::Serialize;
 
 use super::config::{secret_name, CtlConfig};
 use super::{keychain, secrets};
@@ -142,3 +143,127 @@ pub async fn ping(http: &reqwest::Client, ch: &Channels, ok: bool) {
         Err(e) => say!("(healthchecks ping: {})", e.without_url()),
     }
 }
+
+// ---- `azctl alerts` ---------------------------------------------------------------------------
+
+/// The most resolved pages `alerts list` shows.
+pub const HISTORY_ROWS: usize = 200;
+/// The longest mute: a longer silence is a decision for the rules, not a mute.
+pub const MAX_MUTE_SECS: i64 = 30 * 86_400;
+
+/// One page as `azctl alerts list` and AzCtl's Alerts page show it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct AlertRow {
+    pub id: i64,
+    pub key: String,
+    pub class: String,
+    pub severity: String,
+    pub node: Option<i64>,
+    pub block: Option<i64>,
+    /// The notice, from the text table.
+    pub text: String,
+    /// What to do, from the text table.
+    pub todo: String,
+    pub opened_at: i64,
+    /// When a channel took its notice; none while it waits.
+    pub delivered_at: Option<i64>,
+    pub resolved_at: Option<i64>,
+    /// A mute holds its notice back right now.
+    pub muted: bool,
+}
+
+/// A mute in force.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct MuteRow {
+    pub class: String,
+    pub node: Option<i64>,
+    pub block: Option<i64>,
+    pub until: i64,
+}
+
+/// Which channels this machine knows (the Worker has its own copies; `azctl alerts test` checks
+/// those).
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct ChannelsDoc {
+    pub discord: bool,
+    pub webhook: bool,
+    pub ping: bool,
+}
+
+/// `azctl alerts list`.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct AlertsDoc {
+    /// The open pages, the most severe first.
+    pub open: Vec<AlertRow>,
+    /// The resolved pages of the window, the newest first.
+    pub history: Vec<AlertRow>,
+    pub mutes: Vec<MuteRow>,
+    /// When the watcher last ran (its `service_status` row).
+    pub watcher_ran_at: Option<i64>,
+    pub channels: ChannelsDoc,
+}
+
+/// The document of `pages` (the open ones and the window's resolved ones) and `mutes` at `now`.
+/// A page from before the alerts has no class and is left out.
+pub fn alerts_doc(
+    pages: &[PageRow],
+    mutes: &[Mute],
+    watcher_ran_at: Option<i64>,
+    channels: ChannelsDoc,
+    now: i64,
+) -> AlertsDoc {
+    let _ = (pages, mutes, now);
+    AlertsDoc {
+        watcher_ran_at,
+        channels,
+        ..Default::default()
+    }
+}
+
+/// The text of `alerts list`.
+pub fn alerts_text(d: &AlertsDoc) -> String {
+    let _ = d;
+    String::new()
+}
+
+/// One class of the rule table (`azctl alerts rules`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct RuleRow {
+    pub class: String,
+    pub severity: String,
+    /// `node`, `block` or `control plane`.
+    pub subject: String,
+    pub when: String,
+    /// The notice's words; `{node}` and `{block}` stand for the ids.
+    pub notice: String,
+    pub todo: String,
+    pub dedup_secs: i64,
+    pub clear_secs: i64,
+    pub event: bool,
+}
+
+/// The rule table, every class in order.
+pub fn rules() -> Vec<RuleRow> {
+    Vec::new()
+}
+
+pub fn rules_text(rows: &[RuleRow]) -> String {
+    let _ = rows;
+    String::new()
+}
+
+/// When a mute of `duration` (`2h`, `30m`, `1d`) set at `now` ends; at most [`MAX_MUTE_SECS`].
+pub fn mute_until(duration: &str, now: i64) -> Result<i64, String> {
+    let _ = (duration, now);
+    Err(String::new())
+}
+
+/// The class named `id`, or why not (with the classes there are).
+pub fn parse_class(id: &str) -> Result<Class, String> {
+    let _ = id;
+    Err(String::new())
+}
+
+#[cfg(test)]
+#[path = "alerts_tests.rs"]
+mod tests;
