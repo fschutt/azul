@@ -151,6 +151,12 @@ pub const CATALOGUE: &[Scenario] = &[
         quick: true,
     },
     Scenario {
+        name: "node-refuses-writes",
+        about: "one node refuses every piece write: the block writes on, the node repairs after",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
         name: "rolling-upgrade",
         about: "a signed test release rolls out node by node under load (M7): gate, drain, re-exec, soak",
         needs_proxy: false,
@@ -882,6 +888,53 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                 ..Default::default()
             };
             finish(cx, &mut suite, load, exp).await;
+        }
+        "node-refuses-writes" => {
+            // one node refuses every piece write, as a node with read-only disks would: the
+            // block keeps writing with k + m - 1 pieces, the node counts the pieces it misses,
+            // and the repair fills them in once the fault is cleared
+            let load = cx.load(name);
+            tokio::time::sleep(cx.hold(3)).await;
+            let n = dev.nodes[1].clone();
+            let status = dh::admin_json(&n, "/admin/status").await;
+            let before = status["missing_pieces"].as_i64().unwrap_or(0);
+            suite
+                .run(&format!("{} refuses every piece write", n.name), || async {
+                    dh::set_fault(&n, json!({"refuse_writes": true})).await?;
+                    Ok("set".into())
+                })
+                .await;
+            tokio::time::sleep(cx.hold(8)).await;
+            let what = format!(
+                "the block writes on without {}, which counts the pieces it misses",
+                n.name
+            );
+            suite
+                .run(&what, || async {
+                    let st = dh::admin_json(&n, "/admin/status").await;
+                    let missing = st["missing_pieces"].as_i64().unwrap_or(0);
+                    let disks = st["disks"].as_array().cloned().unwrap_or_default();
+                    let failed = disks.iter().any(|d| d["failed"] == true);
+                    let took = format!("missing pieces {before} -> {missing}: it took the writes");
+                    expect(missing > before, took)?;
+                    let marked = format!("a disk was marked failed: {}", st["disks"]);
+                    expect(!failed, marked)?;
+                    let n = missing - before;
+                    Ok(format!("{n} piece(s) to repair, its disks untouched"))
+                })
+                .await;
+            let _ = dh::set_fault(&n, json!({"clear": true})).await;
+            finish(
+                cx,
+                &mut suite,
+                load,
+                Expect {
+                    nodes_down: 0,
+                    m,
+                    ..Default::default()
+                },
+            )
+            .await;
         }
         "clock-skew" => {
             let load = cx.load(name);

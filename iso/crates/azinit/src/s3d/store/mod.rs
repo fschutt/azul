@@ -553,6 +553,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_node_that_refuses_writes_fails_every_piece_write_and_leaves_its_disks_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |label: &str| dir.path().join(label);
+        let disks = [at("azlin-data0"), at("azlin-data1")];
+        let store = Store::open(&disks, 64 * 1024).unwrap();
+        let data = Bytes::from(vec![3u8; 1000]);
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        store.faults.refuse_writes.store(true, relaxed);
+        for i in 0..4u8 {
+            let refused = store.put_piece([i; 16], data.clone(), false).await;
+            assert!(refused.is_err(), "write {i}: {refused:?}");
+        }
+        let cold = store.put_piece([9; 16], data.clone(), true).await;
+        assert!(cold.is_err(), "a cold write too");
+        let named = store.put_piece_on("azlin-data1", [8; 16], data.clone(), false);
+        let on = named.await;
+        assert!(on.is_err(), "a write to a named disk too");
+        let failed = store.disks().iter().any(|d| d.failed.load(relaxed));
+        assert!(!failed, "the node refuses; its disks did not fail");
+        store.faults.clear();
+        let loc = store.put_piece([5; 16], data.clone(), false).await.unwrap();
+        let back = store.get_piece(&loc).await.unwrap();
+        assert_eq!(back, data, "writes again once cleared");
+    }
+
+    #[tokio::test]
     async fn put_get_corrupt() {
         let dir = tempfile::tempdir().unwrap();
         let d0 = dir.path().join("azlin-data0");
