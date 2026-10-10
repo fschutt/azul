@@ -1142,12 +1142,7 @@ async fn move_to_server(
         toml.master_keys = vec![m.anchor()];
     }
     let moved_path = toml_path.with_extension("moved.toml");
-    std::fs::write(&moved_path, toml.to_toml())?;
-    #[cfg(unix)]
-    std::fs::set_permissions(
-        &moved_path,
-        std::os::unix::fs::PermissionsExt::from_mode(0o600),
-    )?;
+    super::config::write_private(&moved_path, toml.to_toml().as_bytes())?;
     p.did(format!("wrote {}", moved_path.display()));
     let image = fleet::image_ref(
         ctl,

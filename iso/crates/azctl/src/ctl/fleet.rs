@@ -1177,13 +1177,7 @@ async fn provision_steps(
     let toml_path = super::config::config_dir()
         .join("nodes")
         .join(format!("{name}.toml"));
-    std::fs::create_dir_all(toml_path.parent().expect("parent"))?;
-    std::fs::write(&toml_path, toml.to_toml())?;
-    #[cfg(unix)]
-    std::fs::set_permissions(
-        &toml_path,
-        std::os::unix::fs::PermissionsExt::from_mode(0o600),
-    )?;
+    super::config::write_private(&toml_path, toml.to_toml().as_bytes())?;
     p.did(format!("wrote {} (0600)", toml_path.display()));
     say!(
         "node {} ({name}) registered; node.toml at {}",

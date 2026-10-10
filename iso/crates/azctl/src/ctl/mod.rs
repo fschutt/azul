@@ -2038,7 +2038,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             .await?;
                     }
                     let path = out_path.unwrap_or_else(|| format!("node-{name}.toml"));
-                    std::fs::write(&path, toml.to_toml())?;
+                    let text = toml.to_toml();
+                    config::write_private(std::path::Path::new(&path), text.as_bytes())?;
                     let a = done(
                         "node add",
                         format!("node {} id {} slot {} -> {path} (keep it secret: it holds the seed and the Turso token)", node.name, node.id, node.slot),
