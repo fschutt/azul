@@ -508,3 +508,75 @@ fn a_drive_takes_at_most_64_devices() {
         .iter()
         .all(|w| !w.contains("into drive_tokens")));
 }
+
+#[test]
+fn the_router_answers_every_request_with_a_status_and_a_body_and_never_panics() {
+    let long = "x".repeat(70_000);
+    let paths = [
+        "/",
+        "//",
+        "/v1",
+        "/v1/drives",
+        "/v1/drives/",
+        "/v1/drives/d_x",
+        "/v1/drives/../etc",
+        "/v1/drives/d_x/credentials",
+        "/v1/drives/d_x/keys/AZK",
+        "/v1/drives/d_x/restore/r",
+        "/v1/drives/d_x/recovery_keys/rk",
+        "/v1/checkout/ck",
+        "/v1/checkout/ck/pay",
+        "/v1/pay/<script>",
+        "/v1/webhook/provider",
+        "/v1/tokens/issue",
+        "/v1/tokens/keys",
+        "/v1/recovery/lookup",
+        "/v1/recovery/challenge",
+        "/v1/vouchers/redeem",
+        "/v1/dev/tick",
+        "/v1/drives/\u{0}/claim",
+        "/v1/drives/d_\u{1F600}/lockdown",
+        long.as_str(),
+    ];
+    let bodies = [
+        "",
+        "{",
+        "null",
+        "[]",
+        "1e999",
+        "\"x\"",
+        r#"{"tier": 5}"#,
+        r#"{"months": -1}"#,
+        r#"{"blinded": ["a"], "checkout_id": "", "issue_key": "k", "key_id": "x"}"#,
+        r#"{"as_of": "not a time", "prefix": null}"#,
+        r#"{"signature": "", "nonce": ""}"#,
+        r#"{"recovery_pubkey": "AAAA", "challenge": "rc1.9.x.g0:00"}"#,
+    ];
+    for dev in [false, true] {
+        let svc = crate::tests::service(dev);
+        for method in ["GET", "POST", "DELETE", "PUT", "get", ""] {
+            for path in paths {
+                for body in bodies {
+                    let mut req = crate::tests::post(path, body);
+                    req.method = method.to_string();
+                    req.headers = vec![("authorization".into(), "Bearer dt_f.0.x".into())];
+                    req.client_ip = Some("192.0.2.1".into());
+                    let r = ready(svc.handle(req, T));
+                    assert!(
+                        (200..600).contains(&r.status),
+                        "{method} {path} {body}: {}",
+                        r.status
+                    );
+                    let json = r
+                        .headers
+                        .iter()
+                        .any(|(k, v)| k == "content-type" && v.contains("json"));
+                    if json && r.status != 204 {
+                        let parsed: Result<J, _> = serde_json::from_slice(&r.body);
+                        assert!(parsed.is_ok(), "{method} {path} {body}: not JSON");
+                    }
+                }
+            }
+        }
+    }
+}
