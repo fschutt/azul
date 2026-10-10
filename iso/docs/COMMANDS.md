@@ -1683,6 +1683,50 @@ Options:
   -h, --help       Print help
 ```
 
+### `azctl finance`
+
+Azlin's own VAT (iso/docs/TAX-PLAN.md): revenue, the UStVA, the OSS return, the DATEV export, the
+evidence, the rates, the deadlines, the costs, a projection
+
+```
+azctl finance [OPTIONS] <COMMAND>
+
+Commands:
+  summary    Revenue, net and VAT by month and country; the thresholds; the next deadlines
+  ustva      The UStVA's Kennzahlen of a month or a quarter (YYYY-MM, YYYY-Qn) for Mein ELSTER
+  oss        The OSS return of a quarter (YYYY-Qn) and the BZSt portal's CSV
+  datev      The DATEV batch (EXTF Buchungsstapel) for the tax advisor; one fiscal year per file
+  journal    The bookings between two days, and the check of the whole hash chain
+  evidence   Sales whose country evidence needs a look, conflicts, sales in blocked countries
+  rates      The rates table, the changes to come, the sales straddling one
+  deadlines  The filing calendar with the amounts to pay
+  costs      The monthly costs: the Hetzner servers from Robot and Cloud, the rest from finance.toml
+  project    The revenue-vs-cost projection, and the same months through a merchant of record
+  post       Book the payment events the token server has not posted yet
+  filed      Record a return as filed, with its figures (ustva | oss | zm | ust_annual)
+  settings   The tax settings: the OSS registration's first day, Ist or Soll, countries sold or blocked
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+- `finance ustva <period> [--input-vat EUR] [--special-prepayment EUR]`: Kz 81 / 45 / 21 / 66 /
+  39 / 83 to type into Mein ELSTER (azctl never submits, TAX-PLAN.md §10).
+- `finance oss <quarter> [--csv FILE]`: the return's lines, corrections and total; `--csv` writes
+  the BZSt portal's import file (exit 1 when a correction lacks the figures filed before).
+- `finance datev --from YYYY-MM-DD --to YYYY-MM-DD --out FILE`: Windows-1252, the accounts and
+  keys of `~/.config/azlin/finance.toml` `[datev]` (confirm them with the advisor, §12).
+- `finance journal [--from D] [--to D]`, `finance rates [--check]`: a broken hash chain, or TEDB
+  disagreeing with the rates table, is a finding (exit 1).
+- `finance project [--months N] [--start N] [--new N] [--growth %] [--churn %] [--yearly %]
+  [--fill %] [--vat %]`: overrides `finance.toml` `[project]`.
+- `finance post`, `finance filed <kind> <period> [--reference R] [--paid D] [--note ..]`,
+  `finance settings [--oss-since D] [--taxation ist|soll] [--sell CC] [--block CC]`: actions
+  (`--dry-run` plans, `--yes` runs; a member state can never be blocked).
+
 ### `azctl authority`
 
 Requests from police, prosecutors and courts (§18.10): record, see what we hold, respond
