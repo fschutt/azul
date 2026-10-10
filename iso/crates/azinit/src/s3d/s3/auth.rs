@@ -137,14 +137,20 @@ pub fn ban_refusal(
 /// What a request that names a key or prefix outside its credential's prefix is told.
 pub const OUTSIDE_PREFIX: &str = "key outside the granted prefix";
 
-/// Whether a request is SigV4 query auth (a presigned URL): its query names `X-Amz-Signature`.
+/// Whether a request is query auth (a presigned URL): its query names `X-Amz-Signature` (SigV4) or
+/// `Signature` (SigV2), in any case. The names are decoded as s3s decodes them ([`s3s::OrderedQs`]),
+/// so an encoded name (`X-Amz-%53ignature`) that s3s verifies as a presigned URL counts here too; a
+/// query s3s cannot parse counts as presigned (s3s refuses it anyway).
 pub fn is_presigned(query: Option<&str>) -> bool {
-    query.is_some_and(|q| {
-        q.split('&').any(|kv| {
-            kv.split('=')
-                .next()
-                .is_some_and(|k| k.eq_ignore_ascii_case("X-Amz-Signature"))
-        })
+    let Some(q) = query else {
+        return false;
+    };
+    let Ok(qs) = s3s::OrderedQs::parse(q) else {
+        return true;
+    };
+    let pairs: &[(String, String)] = qs.as_ref();
+    pairs.iter().any(|(k, _)| {
+        k.eq_ignore_ascii_case("X-Amz-Signature") || k.eq_ignore_ascii_case("Signature")
     })
 }
 
@@ -184,14 +190,9 @@ fn session_token(cx: &S3AccessContext<'_>) -> Option<String> {
     {
         return Some(v.to_string());
     }
-    // Presigned URLs carry it in the query.
-    cx.uri().query().and_then(|q| {
-        q.split('&').find_map(|kv| {
-            let (k, v) = kv.split_once('=')?;
-            (k == "X-Amz-Security-Token")
-                .then(|| azlin_proto::sigv4::uri_decode(v).unwrap_or_default())
-        })
-    })
+    // Presigned URLs carry it in the query, decoded as s3s decoded (and verified) it.
+    let qs = s3s::OrderedQs::parse(cx.uri().query()?).ok()?;
+    qs.get_unique("X-Amz-Security-Token").map(String::from)
 }
 
 #[async_trait::async_trait]
