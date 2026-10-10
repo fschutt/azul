@@ -118,7 +118,7 @@ pub struct CtlConfig {
     pub hetzner: HetznerConfig,
 }
 
-/// Which of Hetzner's two DNS APIs holds the zones (`hetzner.dns_api`, NETOPS17): the DNS Console's
+/// Which of Hetzner's two DNS APIs holds the zones (`hetzner.dns_api`): the DNS Console's
 /// API (`dns.hetzner.com/api/v1`, an `Auth-API-Token`) or the Cloud API's zones
 /// (`api.hetzner.cloud/v1/zones/{zone}/rrsets`, a project token). Hetzner moved DNS into the Console
 /// and announced the end of the old API; until a live server confirms which one the account's
@@ -200,8 +200,8 @@ pub struct EnvConfig {
     /// `azlin_proto::node_toml::DEFAULT_NTP`; `off`: none).
     #[serde(default)]
     pub ntp: Vec<String>,
-    /// Whether `node provision` turns the node firewall on (node.toml `[firewall] enabled`,
-    /// NETOPS17): for servers without Hetzner's firewall in front (the 10G uplink). Off by default.
+    /// Whether `node provision` turns the node firewall on (node.toml `[firewall] enabled`): for
+    /// servers without Hetzner's firewall in front (the 10G uplink). Off by default.
     #[serde(default)]
     pub node_firewall: bool,
 }

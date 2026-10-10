@@ -993,7 +993,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // background work
     tokio::spawn(membership_loop(node.clone()));
     tokio::spawn(pins_loop(node.clone()));
-    // own DNS zones, forget requests (NETOPS17)
+    // own DNS zones, forget requests, the firewall's peers, init's network status
     tokio::spawn(netops::netops_loop(node.clone()));
     tokio::spawn(repair::run(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));

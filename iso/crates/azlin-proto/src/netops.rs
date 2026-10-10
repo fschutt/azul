@@ -1,4 +1,4 @@
-//! The node's network operations the operator steers through Turso (NETOPS17). Nodes poll Turso
+//! The node's network operations the operator steers through Turso. Nodes poll Turso
 //! and take no commands over ssh; the operator's channel is the signed `node_config` table
 //! (`Ctl::node_config_set` signs a row, every node verifies it at its poll):
 //!
@@ -140,8 +140,8 @@ pub fn url_host(url: &str) -> Option<String> {
 /// address each).
 pub const MAX_PEERS: usize = 256;
 
-/// The addresses the node `me`'s firewall opens the cluster port to (`/run/azlin/firewall/peers.json`,
-/// NETOPS17): every other node of the block, its public IPv4 (`ipv4`, else the host of
+/// The addresses the node `me`'s firewall opens the cluster port to (`/run/azlin/firewall/peers.json`):
+/// every other node of the block, its public IPv4 (`ipv4`, else the host of
 /// `cluster_addr` when that is an IPv4 address); sorted, no repeats, at most [`MAX_PEERS`].
 pub fn peers_of(snap: &ControlSnapshot, me: i64) -> Vec<String> {
     let mut out: Vec<std::net::Ipv4Addr> = Vec::new();
@@ -170,7 +170,7 @@ pub const MAX_OWN_ZONES: usize = 16;
 /// The zones a node calls its own (an NXDOMAIN for a name in them keeps its stale answer, RFC 8767
 /// for every other name): the parent domain of the block endpoint's host and of every node's
 /// public URL host (`b1.s3.azlin.io` -> `s3.azlin.io`: every node and block name), and the
-/// failover domain (`node_config` `failover_domain`, D36). No IP address, no single label, no
+/// failover domain (`node_config` `failover_domain`). No IP address, no single label, no
 /// top-level domain alone; at most [`MAX_OWN_ZONES`].
 pub fn own_zones(snap: &ControlSnapshot) -> Vec<String> {
     let parent = |host: String| -> Option<String> {

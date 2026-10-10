@@ -1,4 +1,4 @@
-//! The optional node firewall (NETOPS17, node.toml `[firewall] enabled`, off by default): one
+//! The optional node firewall (node.toml `[firewall] enabled`, off by default): one
 //! nf_tables table `inet azlin` that init applies through netlink ([`super::nl`]) right after the
 //! network is up, before s3d starts. For servers without a Hetzner firewall in front (Robot's is
 //! not available with the 10G uplink).

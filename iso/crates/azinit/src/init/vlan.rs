@@ -1,4 +1,4 @@
-//! The vSwitch VLAN (NETOPS17, node.toml `[vswitch]`, opt-in): `vlan<id>` on the uplink with the
+//! The vSwitch VLAN (node.toml `[vswitch]`, opt-in): `vlan<id>` on the uplink with the
 //! node's private address. Without `[vswitch]` nothing happens and the node is addressed as
 //! before (its public IP).
 

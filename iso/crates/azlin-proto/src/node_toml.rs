@@ -53,15 +53,15 @@ pub struct NodeToml {
     /// S3 over TLS with the block's certificate (D13, §7.1); off: plain HTTP on `ports.s3`.
     #[serde(default)]
     pub tls: Tls,
-    /// The node's own netfilter ruleset (NETOPS17, PLAN §8.1): off by default.
+    /// The node's own netfilter ruleset: off by default.
     #[serde(default)]
     pub firewall: Firewall,
-    /// The vSwitch (NETOPS17, opt-in): a VLAN on the uplink that carries the cluster port.
+    /// The vSwitch (opt-in): a VLAN on the uplink that carries the cluster port.
     #[serde(default)]
     pub vswitch: Option<Vswitch>,
 }
 
-/// The optional node firewall (NETOPS17): nf_tables rules init applies at boot, for servers
+/// The optional node firewall: nf_tables rules init applies at boot, for servers
 /// without a Hetzner firewall in front (the 10G uplink has no Robot firewall). Open to everyone:
 /// the S3 port(s), the iroh UDP port; the cluster port only from the block's peers (a set s3d
 /// keeps current from Turso); the admin port from `admin_from`; replies to the node's own
@@ -88,7 +88,7 @@ fn default_vswitch_mtu() -> u16 {
     DEFAULT_VSWITCH_MTU
 }
 
-/// The vSwitch (NETOPS17, opt-in, PLAN §8.1 "vSwitch"): Robot's VLAN between the block's
+/// The vSwitch (opt-in): Robot's VLAN between the block's
 /// dedicated servers. init brings up `vlan<id>` on the uplink with `address`; the cluster port
 /// is dialed at a peer's private address when both nodes have one (Turso `node_config`
 /// `vswitch_addr:<node id>`), else at its public one.

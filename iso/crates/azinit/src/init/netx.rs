@@ -1,4 +1,4 @@
-//! The optional network extras init sets up after the network (NETOPS17): the node firewall
+//! The optional network extras init sets up after the network: the node firewall
 //! ([`super::firewall`]) and, with the vSwitch, its VLAN ([`super::vlan`]). Two hook points in
 //! init's main: [`NetExtras::boot`] right after the network is configured (before s3d starts, so
 //! no port is open unfiltered once the firewall is on) and [`NetExtras::tick`] in the main loop.

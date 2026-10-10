@@ -1,7 +1,7 @@
 //! ACME (RFC 8555) for the block certificate (D13, §7.1): one wildcard certificate per environment
 //! (`*.s3-trial.azlin.io` and `s3-trial.azlin.io`), validated with DNS-01 at Cloudflare and issued by
 //! Let's Encrypt; the failover domain's (D36) the same way with DNS-01 at Hetzner DNS
-//! ([`HetznerDns`], either of Hetzner's DNS APIs, `hetzner.dns_api`). `azctl cert issue` seals it into `tls_certs` for every block (§4.7; the
+//! ([`HetznerDns`], either of Hetzner's DNS APIs, `hetzner.dns_api`). `azctl cert issue` seals it into `tls_certs` for every block (the
 //! failover domain's into `tls_domain_certs`); the nodes swap it in at their next poll.
 //!
 //! Hand-rolled on what the workspace already has, no ACME crate: the account key is ECDSA P-256
@@ -169,7 +169,7 @@ pub fn hetzner_txt_record(zone_id: &str, name: &str, value: &str) -> Value {
     json!({"zone_id": zone_id, "type": "TXT", "name": name, "value": value, "ttl": 60})
 }
 
-/// TXT records at Hetzner DNS: DNS-01 for the failover domain's certificate (D36), whose zone
+/// TXT records at Hetzner DNS: DNS-01 for the failover domain's certificate, whose zone
 /// lives there, through the API `hetzner.dns_api` names (the DNS Console's `/records` or the Cloud
 /// API's RRSets, [`super::hetzner_dns`]; the `hetzner.dns_token` needs the zone).
 pub struct HetznerDns<'a> {

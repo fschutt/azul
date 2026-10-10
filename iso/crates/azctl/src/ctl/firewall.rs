@@ -455,7 +455,7 @@ async fn cloud_firewall(api: &Api, name: &str, body: Value) -> anyhow::Result<()
     Ok(())
 }
 
-// ---- `azctl firewall status` (NETOPS17): Hetzner's firewall, the node's own, or neither -------
+// ---- `azctl firewall status`: Hetzner's firewall, the node's own, or neither ------------------
 
 /// What stands in front of a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -1180,7 +1180,7 @@ async fn provision_steps(
     }
     let env_cfg = cfg.env_config(env);
     toml.dns = env_cfg.node_dns();
-    // the node firewall (NETOPS17): opt-in per environment; the admin port open to admin_from,
+    // the node firewall is opt-in per environment; the admin port opens to admin_from,
     // the cluster port to the block's other nodes until s3d's first poll names them
     let peers = ctl
         .nodes(Some(block.id))

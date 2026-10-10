@@ -1,4 +1,4 @@
-//! A minimal netlink client for PID 1 (NETOPS17): the nf_tables batches of the optional node
+//! A minimal netlink client for PID 1: the nf_tables batches of the optional node
 //! firewall (`NETLINK_NETFILTER`, [`super::firewall`]) and the VLAN link of the vSwitch
 //! (`NETLINK_ROUTE`, [`super::vlan`]). Messages are built as bytes by [`Msg`] (pure, tested), sent
 //! on one socket with a receive timeout, and every message that asked for an acknowledgement is

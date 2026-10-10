@@ -131,7 +131,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
     });
     v["tls"] = node.tls_status();
     v["dns"] = node.dns.status();
-    // init's node firewall and vSwitch VLAN (NETOPS17)
+    // init's node firewall and vSwitch VLAN
     v["net"] = super::netops::status_json();
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
     v["release_floor"] = json!({ "highest": floor.highest, "allow": floor.allow });

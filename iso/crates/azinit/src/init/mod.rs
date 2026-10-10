@@ -68,7 +68,7 @@ pub const S3D_DIRS: [&str; 6] = [
     crate::s3d::admin::CONFIG_DIR,
     S3D_HOME,
     LOGSHIP_DIR,
-    // the block's peers for the node firewall (NETOPS17)
+    // the block's peers for the node firewall
     firewall::PEERS_DIR,
 ];
 
@@ -424,7 +424,7 @@ pub fn main(args: &[String]) {
             initwarn!("hostname {name}: {e}");
         }
     }
-    // NETOPS17: the vSwitch VLAN and the node firewall, before anything listens; both opt-in in
+    // the vSwitch VLAN and the node firewall, before anything listens; both opt-in in
     // node.toml, neither ever stops the boot (a failure is logged and tried again)
     let mut extras = netx::NetExtras::boot(node);
 
@@ -553,7 +553,7 @@ pub fn main(args: &[String]) {
                     }
                 }
                 config::answer_node_toml_changes(cfg.source);
-                // the firewall's peers from s3d, retries of the firewall and the VLAN (NETOPS17)
+                // the firewall's peers from s3d, retries of the firewall and the VLAN
                 extras.tick();
                 let new_disks = disks::handle_requests(supervisor::S3D_UID, &mut data_dirs);
                 if !new_disks.is_empty() {

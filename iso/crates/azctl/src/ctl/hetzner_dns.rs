@@ -1,8 +1,8 @@
-//! Hetzner DNS through either of its two APIs (`hetzner.dns_api` in ctl.toml, NETOPS17): the DNS
+//! Hetzner DNS through either of its two APIs (`hetzner.dns_api` in ctl.toml): the DNS
 //! Console's API ([`Legacy`], `dns.hetzner.com/api/v1`, one record per value, an `Auth-API-Token`)
 //! or the Cloud API's zones ([`Cloud`], `api.hetzner.cloud/v1/zones/{zone}/rrsets`, one RRSet per
-//! name and type, a project token). `lb sync` keeps the failover domain's node records with it
-//! (D36, §7.12), `cert issue --failover` its DNS-01 TXT records (acme.rs), and `azctl dns check`
+//! name and type, a project token). `lb sync` keeps the failover domain's node records with it,
+//! `cert issue --failover` its DNS-01 TXT records (acme.rs), and `azctl dns check`
 //! asks both APIs which one answers the configured token.
 //!
 //! UNVERIFIED: the Cloud API's shapes here (the `rrsets` list and its pagination, `POST

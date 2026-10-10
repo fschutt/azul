@@ -19,7 +19,7 @@
 //! The tiers are `n0-dns-resolver` resolvers, the crate iroh resolves with (already in the lock,
 //! DoT and DoH compiled in).
 //!
-//! An NXDOMAIN (NETOPS17): for a name in the operator's own zones ([`NodeResolver::set_own_zones`]:
+//! An NXDOMAIN: for a name in the operator's own zones ([`NodeResolver::set_own_zones`]:
 //! the block domain with every node and block name, the failover domain) the stale answer is still
 //! served - an NXDOMAIN there is a broken zone, not a decision - and the name is listed in
 //! `/admin/status` `dns.stale_names` until a tier answers again or the operator says "this name

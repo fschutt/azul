@@ -1,4 +1,4 @@
-//! The nodes' network operations (NETOPS17): `azctl dns stale` (the names each node serves from a
+//! The nodes' network operations: `azctl dns stale` (the names each node serves from a
 //! stale answer, from its `/admin/status`) and `azctl dns forget <name> [--node <id>|--all]` (the
 //! operator's word that a name really does not exist any more: the signed `node_config` row
 //! `dns_forget:<name>`, azlin_proto::netops::DnsForget, which the nodes apply at their next poll).

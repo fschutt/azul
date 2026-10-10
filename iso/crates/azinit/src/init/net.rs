@@ -927,7 +927,7 @@ fn take_renewal(iface: &str, held: &mut Lease, new: Lease, node_dns: &[String]) 
     *held = new;
 }
 
-/// Renews the leases as RFC 2131 §4.4.5 says (REVIEW-INIT D2): at T1 a REQUEST to the lease's
+/// Renews the leases as RFC 2131 §4.4.5 says: at T1 a REQUEST to the lease's
 /// server, from T2 the REQUEST broadcast, after the lease ran out (or a NAK) a new DISCOVER;
 /// a failed try is repeated after half the time left (60 s at least). The current address stays
 /// while a renewal fails. `node_dns`: node.toml's resolvers (none: a new lease's are written to

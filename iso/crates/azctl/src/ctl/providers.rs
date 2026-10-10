@@ -1371,7 +1371,7 @@ pub async fn failover_records_present(
 
 /// The node records on the failover domain at Hetzner DNS (§7.12): each of `wanted` (names in
 /// `domain`) as `n<ID>` in the zone `zone_id` of `fdomain`, TTL 1 day, one address per name;
-/// through the API `hetzner.dns_api` names (legacy or the Cloud API's zones, NETOPS17); changes
+/// through the API `hetzner.dns_api` names (legacy or the Cloud API's zones); changes
 /// go into `plan`.
 pub async fn sync_failover_records(
     api: &Api,

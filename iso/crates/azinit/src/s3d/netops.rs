@@ -1,4 +1,4 @@
-//! The node's side of the operator's network operations (NETOPS17), run at every control poll:
+//! The node's side of the operator's network operations, run at every control poll:
 //!
 //! - the zones the resolver calls the operator's own (an NXDOMAIN there keeps a stale answer,
 //!   azlin_proto::netops::own_zones);

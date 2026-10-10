@@ -396,7 +396,7 @@ mod tests {
         Err(rustls::Error::General("no progress".into()))
     }
 
-    /// NETOPS17: the pin check holds for inbound connections too (F16 fixed the outbound side).
+    /// The pin check holds for inbound connections too, not only for the peers this node dials.
     /// With no firewall in front of the cluster port (a 10G-uplink server without the optional
     /// node firewall), mutual TLS is the only wall: the server takes a client only with the key
     /// of a node of the block, proven in the handshake; a stranger's key or no certificate at all
