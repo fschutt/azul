@@ -11,6 +11,7 @@ pub mod health;
 pub mod log;
 pub mod logship;
 pub mod net;
+pub mod panic;
 pub mod parse;
 pub mod power;
 pub mod ring;
@@ -146,61 +147,37 @@ pub const EARLY_MOUNTS: [EarlyMount; 6] = [
 /// mounted yet): a second run of init (I1's re-execution, `azinit init` by hand) must not mount a
 /// new tmpfs over `/run`, which would hide node.toml, s3d's directories and the log ring (I18).
 pub fn mounts_to_do(mounts: Option<&str>) -> Vec<EarlyMount> {
-    let _ = mounts;
-    EARLY_MOUNTS.to_vec()
+    EARLY_MOUNTS
+        .iter()
+        .filter(|m| !mounts.is_some_and(|t| parse::mounts_lists(t, m.target, Some(m.fstype))))
+        .copied()
+        .collect()
 }
+
+/// Re-executions of init in one boot before a panic is left to reboot the node.
+pub const MAX_RUNS: u32 = 3;
 
 /// The arguments init re-executes itself with after a panic in run `run` (I1), or none when the
 /// runs of this boot are used up (the abort then panics the kernel, which reboots the node).
 pub fn next_run_argv(exe: &str, run: u32) -> Option<Vec<String>> {
-    let _ = (exe, run);
-    None
+    let next = run.checked_add(1)?;
+    (next <= MAX_RUNS).then(|| vec![exe.to_string(), format!("--run={next}")])
 }
 
-fn early_mounts() {
-    let _ = std::fs::create_dir_all("/proc");
-    let _ = std::fs::create_dir_all("/sys");
-    let _ = std::fs::create_dir_all("/dev");
-    let _ = std::fs::create_dir_all("/run");
-    let _ = std::fs::create_dir_all("/tmp");
-    let _ = sys::mount(
-        "proc",
-        "/proc",
-        "proc",
-        libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV,
-        "",
-    );
-    let _ = sys::mount(
-        "sysfs",
-        "/sys",
-        "sysfs",
-        libc::MS_NOSUID | libc::MS_NOEXEC | libc::MS_NODEV,
-        "",
-    );
-    let _ = sys::mount("devtmpfs", "/dev", "devtmpfs", libc::MS_NOSUID, "mode=0755");
-    let _ = sys::mount(
-        "tmpfs",
-        "/run",
-        "tmpfs",
-        libc::MS_NOSUID | libc::MS_NODEV,
-        "mode=0755",
-    );
-    let _ = sys::mount(
-        "tmpfs",
-        "/tmp",
-        "tmpfs",
-        libc::MS_NOSUID | libc::MS_NODEV,
-        "mode=1777",
-    );
-    let _ = std::fs::create_dir_all("/dev/pts");
-    let _ = std::fs::create_dir_all("/dev/shm");
-    let _ = sys::mount(
-        "tmpfs",
-        "/dev/shm",
-        "tmpfs",
-        libc::MS_NOSUID | libc::MS_NODEV,
-        "mode=1777",
-    );
+/// The first mounts, each only when it is not there yet (I18). Returns what went wrong, for the log
+/// (which needs `/dev` first).
+fn early_mounts() -> Vec<String> {
+    let mut problems = Vec::new();
+    let mounted = std::fs::read_to_string("/proc/self/mounts").ok();
+    for m in mounts_to_do(mounted.as_deref()) {
+        if let Err(e) = std::fs::create_dir_all(m.target) {
+            problems.push(format!("{}: {e}", m.target));
+        }
+        if let Err(e) = sys::mount(m.source, m.target, m.fstype, m.flags, m.data) {
+            problems.push(format!("mount {} at {}: {e}", m.fstype, m.target));
+        }
+    }
+    problems
 }
 
 fn sysctls() {
@@ -348,9 +325,10 @@ pub fn main(args: &[String]) {
         .find_map(|a| a.strip_prefix("--run="))
         .and_then(|n| n.parse::<u32>().ok())
         .unwrap_or(0);
-    early_mounts();
+    let mount_problems = early_mounts();
     log::open();
     let boot = boot_key(run);
+    panic::install(run);
     status::init(&boot, crate::s3d::upgrade::cmdline_value("azlin.slot"));
     // the ring and the kernel's lines before anything else can go wrong (I6)
     ring::start(boot.clone());
@@ -360,6 +338,11 @@ pub fn main(args: &[String]) {
         azlin_proto::version(),
         std::process::id()
     );
+    for p in &mount_problems {
+        initwarn!("{p}");
+    }
+    // a run before this one (this boot's, re-executed) may have left its panic in the tmpfs ring
+    ring::report_panics(std::path::Path::new(ring::TMP_ROOT));
     // before anything that can hang (I2): config, DHCP, the metadata service, SNTP, the disks
     let wd = watchdog::start();
     if let Err(e) = sys::set_hostname("azlin") {
@@ -431,9 +414,15 @@ pub fn main(args: &[String]) {
     }
     status::set_phase(status::TIME);
 
-    let mut data_dirs = disks::mount_data(supervisor::S3D_UID);
+    disks::mount_data(supervisor::S3D_UID);
+    // every data disk mounted now, also the ones a run before this one mounted (I1)
+    let mut data_dirs = std::fs::read_to_string("/proc/self/mounts")
+        .map(|m| parse::data_mounts(&m))
+        .unwrap_or_default();
     if let Some(first) = data_dirs.first() {
         ring::attach(first);
+        // a panic of an earlier boot's init (the abort after its third run) sits in the disk ring
+        ring::report_panics(&std::path::Path::new(first).join(ring::DISK_DIR));
     } else {
         initwarn!("no azlin-data* filesystem found; s3d will run without disks");
     }

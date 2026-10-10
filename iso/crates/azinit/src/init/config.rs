@@ -21,28 +21,46 @@ pub enum Source {
 
 /// The sources that need no network, in order.
 pub fn local() -> Option<(Source, String)> {
-    if let Ok(s) = std::fs::read_to_string(FW_CFG) {
+    if let Ok(s) = crate::util::safe_fs::read_regular_string(std::path::Path::new(FW_CFG), 1 << 20)
+    {
         if !s.trim().is_empty() {
             return Some((Source::FwCfg, s));
         }
     }
-    if let Some(dev) = disks::find_fat_label("AZLINESP") {
-        let _ = std::fs::create_dir_all(ESP_MOUNT);
-        if super::sys::mount(
-            &dev,
+    let esps = disks::find_fat_labels("AZLINESP");
+    if esps.len() > 1 {
+        // which one the firmware booted cannot be told here: the first, and a warning (I16)
+        crate::initwarn!(
+            "several AZLINESP volumes ({}): node.toml and upgrades use {}",
+            esps.join(", "),
+            esps.first().map(String::as_str).unwrap_or("?")
+        );
+    }
+    let dev = esps.first()?;
+    // a run before this one (I1) mounted it already (I18)
+    if !disks::mounted_as(ESP_MOUNT, Some("vfat")) {
+        if let Err(e) = std::fs::create_dir_all(ESP_MOUNT) {
+            crate::initwarn!("{ESP_MOUNT}: {e}");
+        }
+        if let Err(e) = super::sys::mount(
+            dev,
             ESP_MOUNT,
             "vfat",
             libc::MS_RDONLY | libc::MS_NOATIME,
             "",
-        )
-        .is_ok()
-        {
-            if let Ok(s) = std::fs::read_to_string(format!("{ESP_MOUNT}/azlin/node.toml")) {
-                return Some((Source::Esp, s));
-            }
+        ) {
+            crate::initwarn!("mount {dev} at {ESP_MOUNT}: {e}");
+            return None;
         }
     }
-    None
+    let path = std::path::PathBuf::from(format!("{ESP_MOUNT}/azlin/node.toml"));
+    match crate::util::safe_fs::read_regular_string(&path, 1 << 20) {
+        Ok(s) => Some((Source::Esp, s)),
+        Err(e) => {
+            crate::initwarn!("{}: {e}", path.display());
+            None
+        }
+    }
 }
 
 /// s3d's node.toml changes (`/run/azlin/config/`, §4.8 "node.toml changes at runtime"): every ESP's

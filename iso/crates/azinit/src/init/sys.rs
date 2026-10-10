@@ -274,6 +274,14 @@ pub fn sockaddr_in(addr: std::net::Ipv4Addr) -> libc::sockaddr {
     unsafe { std::mem::transmute::<libc::sockaddr_in, libc::sockaddr>(sin) }
 }
 
+/// `execv(path, argv)`: replaces this process; returns only the error.
+pub fn execv(path: &std::ffi::CStr, argv: &[std::ffi::CString]) -> io::Error {
+    let mut ptrs: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
+    ptrs.push(std::ptr::null());
+    unsafe { libc::execv(path.as_ptr(), ptrs.as_ptr()) };
+    errno()
+}
+
 /// Keep the process alive forever (the last resort when nothing else can run).
 pub fn sleep_forever() -> ! {
     loop {

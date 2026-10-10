@@ -294,8 +294,17 @@ pub fn mount_source<'a>(mounts: &'a str, target: &str) -> Option<&'a str> {
 /// The data disks mounted already (`/proc/self/mounts`): `/data/<label>` with a data label, in
 /// label order. After init re-executed itself (I1) these are the disks s3d keeps.
 pub fn data_mounts(mounts: &str) -> Vec<String> {
-    let _ = mounts;
-    Vec::new()
+    let mut out: Vec<String> = mounts
+        .lines()
+        .filter_map(|l| {
+            let at = l.split_whitespace().nth(1)?;
+            let label = at.strip_prefix("/data/")?;
+            valid_data_label(label).then(|| at.to_string())
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// The body of an HTTP/1.x answer whose status is 200.

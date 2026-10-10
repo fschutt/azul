@@ -275,6 +275,36 @@ impl Store {
     }
 }
 
+/// Reports the `panic-<run>.txt` a panicking run of init left in any boot's directory under `root`
+/// (`panic.rs`) as a warning, and marks each one reported.
+pub fn report_panics(root: &Path) {
+    for dir in boot_dirs(root) {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let path = e.path();
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            if !(name.starts_with("panic-") && name.ends_with(".txt")) {
+                continue;
+            }
+            let text = safe_fs::read_regular_string(&path, 16 * 1024).unwrap_or_default();
+            crate::initwarn!(
+                "an earlier run of init panicked (boot {}): {}",
+                boot_of(&dir).unwrap_or("?"),
+                text.trim()
+            );
+            if let Err(e) = std::fs::rename(&path, path.with_extension("reported")) {
+                crate::initwarn!("{}: {e}", path.display());
+            }
+        }
+    }
+}
+
 /// The biggest segment a reader takes (a segment is cut at [`SEGMENT_BYTES`] plus one line).
 const READ_CAP: u64 = SEGMENT_BYTES + 2 * LINE_BYTES as u64 + 4096;
 

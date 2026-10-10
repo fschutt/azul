@@ -83,6 +83,8 @@ fn drop_privileges(uid: u32, bind_cap: bool) -> std::io::Result<()> {
 pub struct Supervisor {
     pub name: &'static str,
     source: Source,
+    /// The panic hook's slot for this child's pid (`panic.rs`).
+    slot: usize,
     exe: String,
     args: Vec<String>,
     bind_cap: bool,
@@ -111,6 +113,7 @@ impl Supervisor {
     fn new(
         name: &'static str,
         source: Source,
+        slot: usize,
         args: Vec<String>,
         bind_cap: bool,
         retry_spawn: bool,
@@ -121,6 +124,7 @@ impl Supervisor {
         Supervisor {
             name,
             source,
+            slot,
             exe,
             args,
             bind_cap,
@@ -136,6 +140,7 @@ impl Supervisor {
         Supervisor::new(
             "s3d",
             Source::S3d,
+            super::panic::S3D,
             Self::args_for(node_toml, data_dirs),
             true,
             false,
@@ -146,6 +151,7 @@ impl Supervisor {
         Supervisor::new(
             "logship",
             Source::Logship,
+            super::panic::LOGSHIP,
             vec![
                 "logship".to_string(),
                 "--node-toml".into(),
@@ -185,6 +191,7 @@ impl Supervisor {
                 if let Some(err) = c.stderr.take() {
                     super::log::forward(self.source, self.name, err);
                 }
+                super::panic::set_child(self.slot, Some(c.id()));
                 self.child = Some(c);
                 self.last_start = Instant::now();
                 self.restart_at = None;
@@ -209,6 +216,7 @@ impl Supervisor {
             return false;
         }
         self.child = None;
+        super::panic::set_child(self.slot, None);
         if self.last_start.elapsed() > Duration::from_secs(600) {
             self.failures = 0;
         }
@@ -255,6 +263,7 @@ impl Supervisor {
         let Some(mut c) = self.child.take() else {
             return;
         };
+        super::panic::set_child(self.slot, None);
         if let Err(e) = super::sys::kill(c.id() as i32, libc::SIGTERM) {
             initwarn!("{}: SIGTERM: {e}", self.name);
         }
