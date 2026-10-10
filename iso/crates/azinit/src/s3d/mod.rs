@@ -1323,8 +1323,7 @@ const H2_MAX_STREAMS: u32 = 64;
 pub(crate) fn serve_builder(
     head: Duration,
 ) -> hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor> {
-    let mut b =
-        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    let mut b = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
     b.http1()
         .timer(hyper_util::rt::TokioTimer::new())
         .header_read_timeout(head);
@@ -1435,6 +1434,12 @@ async fn tls_loop(node: Arc<Node>) {
         }
         // the extra domains' certificates (D36: the failover domain's), for n<ID>.<domain>
         if let Some(block_key) = &st.block_key {
+            // the name `lb sync` and the refresh use there: the nodes row's (`n<ID>`)
+            let label = st
+                .my_node
+                .as_ref()
+                .map(|n| n.name.clone())
+                .unwrap_or_else(|| node.name.clone());
             let rows: Vec<_> = st
                 .snap
                 .tls_domain_certs
@@ -1442,7 +1447,7 @@ async fn tls_loop(node: Arc<Node>) {
                 .take(tls::MAX_DOMAINS)
                 .collect();
             for row in &rows {
-                let names = vec![format!("{}.{}", node.name, row.domain.to_ascii_lowercase())];
+                let names = vec![format!("{label}.{}", row.domain.to_ascii_lowercase())];
                 match node.tls.install_domain(row, block_key, &names, &roots, t) {
                     Ok(true) => {
                         let until = azlin_proto::time::rfc3339(row.not_after);

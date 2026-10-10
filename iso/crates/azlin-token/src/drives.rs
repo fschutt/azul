@@ -555,7 +555,7 @@ pub async fn node_list<H: HttpPost>(
                 "iroh_addrs": iroh_addrs,
             });
             // D36: the node's name on the failover domain, when it is on
-            if let Some(u) = failover_of(n) {
+            if let Some(u) = failover_of(*n) {
                 entry["failover_url"] = json!(u);
             }
             entry
@@ -564,7 +564,7 @@ pub async fn node_list<H: HttpPost>(
     // the primary names first, then the failover domain's (D36): a client that cannot resolve
     // the first ones tries the others
     let mut urls: Vec<String> = ordered.iter().map(|n| n.public_url.clone()).collect();
-    urls.extend(ordered.iter().filter_map(|n| failover_of(n)));
+    urls.extend(ordered.iter().filter_map(|n| failover_of(*n)));
     let _ = semver_key("0");
     Ok((list, urls))
 }
