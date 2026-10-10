@@ -32,6 +32,8 @@ pub struct RepairState {
     pub audit: AuditState,
     /// Where the cold mover goes on (the rowid of the last tombstone it read, RC25).
     pub cold_cursor: std::sync::atomic::AtomicI64,
+    /// Restore requests applied here (RC26).
+    pub restores: AppliedRestores,
 }
 
 /// Pieces the audit checks per second at most (node_config `audit_rate_per_sec`): one 64-byte
@@ -602,14 +604,73 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
             .map(|d| t - d > CANCELLED_BUCKET_SECS)
             .unwrap_or(false)
     }) {
-        let _ = node
+        if let Err(e) = node
             .propose(RaftRequest::BucketPurge {
                 bucket: b.name.clone(),
                 at: t,
             })
-            .await;
+            .await
+        {
+            log::warn!(target: "azlin::retention", "purging the cancelled bucket {}: {e} (the next tick tries again)", b.name);
+        }
     }
     Ok(r)
+}
+
+/// Restore requests this node applied (RC26): one whose status update did not reach Turso is not
+/// applied again, only its status is written again. Bounded; the oldest go first.
+#[derive(Default)]
+pub struct AppliedRestores {
+    ids: std::sync::Mutex<std::collections::VecDeque<String>>,
+}
+
+pub const APPLIED_RESTORES_MAX: usize = 1000;
+
+impl AppliedRestores {
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|x| x == id)
+    }
+
+    pub fn insert(&self, id: String) {
+        let mut ids = self.ids.lock().unwrap_or_else(|p| p.into_inner());
+        if ids.len() >= APPLIED_RESTORES_MAX {
+            ids.pop_front();
+        }
+        ids.push_back(id);
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// A restore request's status, written with three tries; a failure is logged (the request stays
+/// queued in Turso and is not applied again here: [`AppliedRestores`]).
+async fn set_restore_status(
+    client: &crate::util::http::ControlClient,
+    sql: &str,
+    args: Vec<azlin_proto::hrana::Value>,
+    id: &str,
+) {
+    let mut last = String::new();
+    for attempt in 0..3u64 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
+        }
+        match client.execute(sql, args.clone()).await {
+            Ok(_) => return,
+            Err(e) => last = e.to_string(),
+        }
+    }
+    log::warn!(target: "azlin::restore", "restore {id}: the status did not reach Turso: {last}");
 }
 
 /// Restore requests queued by the token server (D38, §18.7): the leader applies them through Raft.
@@ -630,7 +691,8 @@ pub async fn restore_requests(node: &Node) {
         .await
     {
         Ok(r) => r,
-        Err(_) => return, // the table only exists once a restore was requested
+        // the table only exists once a restore was requested: nothing to do, nothing to report
+        Err(_) => return,
     };
     for r in rows.iter() {
         let bucket = r.str("bucket");
@@ -639,6 +701,10 @@ pub async fn restore_requests(node: &Node) {
         }
         let id = r.str("id");
         let t = now();
+        if node.repair.restores.contains(&id) {
+            // applied here before; only its status did not reach Turso
+            continue;
+        }
         // AZLINSEC17 fix 5: only a request the token server signed (a Turso writer could otherwise
         // tombstone any prefix of any bucket of this block)
         let (prefix, as_of, at) = (r.str("prefix"), r.i64("as_of"), r.i64("requested_at"));
@@ -647,9 +713,7 @@ pub async fn restore_requests(node: &Node) {
         if let Err(why) = st.trust.check_row(&msg, sig.as_deref(), t, st.overlap) {
             let sql = "update restore_requests set status = 'refused', error = ? where id = ? and status = 'queued'";
             let error = format!("refused: {why}");
-            let _ = client
-                .execute(sql, azlin_proto::args![error, id.clone()])
-                .await;
+            set_restore_status(client, sql, azlin_proto::args![error, id.clone()], &id).await;
             log::warn!(target: "azlin::restore", "restore {id}: refused ({why})");
             continue;
         }
@@ -666,9 +730,12 @@ pub async fn restore_requests(node: &Node) {
             Ok(other) => ("failed", None, Some(format!("{other:?}"))),
             Err(e) => ("failed", None, Some(e.to_string())),
         };
-        let _ = client
-            .execute("update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?", azlin_proto::args![status, t, objects, error, id.clone()])
-            .await;
+        if status == "done" {
+            node.repair.restores.insert(id.clone());
+        }
+        let sql = "update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?";
+        let values = azlin_proto::args![status, t, objects, error, id.clone()];
+        set_restore_status(client, sql, values, &id).await;
         log::warn!(target: "azlin::restore", "restore {id}: {status} {}", objects.map(|o| format!("{o} objects")).unwrap_or_default());
     }
 }
