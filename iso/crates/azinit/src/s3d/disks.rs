@@ -1,8 +1,8 @@
-//! Disk operations at runtime (§7.14): evacuate a disk so it can be pulled, rebalance after a disk was
-//! added, and pick up disks that appeared after start. Every move is a local copy (read the piece,
-//! append it on another disk, record the new locator through Raft as `ColdMoved` does), so the block's
-//! redundancy never drops; a pulled disk after a finished evacuation holds nothing the node still
-//! references.
+//! Disk work while the node runs: evacuate a disk so it can be pulled, rebalance after a disk was
+//! added, and pick up disks that appeared after start. Every move is a local copy: read the piece,
+//! append it on another disk, and record the new locator through Raft (as a `ColdMoved` entry). So
+//! the block's redundancy never drops, and after a finished evacuation the pulled disk holds
+//! nothing the node still uses.
 #![cfg_attr(
     not(test),
     deny(
@@ -29,24 +29,39 @@ use super::Node;
 
 /// Where s3d asks init for mounts and unmounts (the image; process mode has no init).
 pub const REQUEST_DIR: &str = "/run/azlin/disks";
+/// Moves recorded per Raft entry.
 const BATCH: usize = 64;
+/// Pieces listed from meta.db per query.
 const SCAN: usize = 4096;
 
+/// How an evacuation or a rebalance is going, as `GET /admin/disks` shows it.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Progress {
+    /// The disk's label, or `*` for a rebalance.
     pub label: String,
+    /// Pieces moved and recorded so far.
     pub moved: u64,
+    /// Bytes moved so far.
     pub bytes: u64,
+    /// `running`, `done` or `error`. A second evacuation of a disk is refused while it is
+    /// `running`.
     pub state: String,
+    /// Why it failed, when `state` is `error`.
     pub error: Option<String>,
+    /// Unix seconds when it started.
     pub started_at: i64,
 }
 
+/// The node's disk work, shown by `GET /admin/disks` ([`DiskOps::snapshot`]).
 #[derive(Default)]
 pub struct DiskOps {
+    /// The evacuations of this run, by disk label.
     pub evacuations: Mutex<HashMap<String, Progress>>,
+    /// Disks whose evacuation finished: the store has let go of them, and they can be pulled.
     pub evacuated: Mutex<Vec<String>>,
+    /// A rebalance is running. Keeps a second one from starting.
     pub rebalancing: AtomicBool,
+    /// How the last rebalance ended.
     pub last_rebalance: Mutex<Option<Progress>>,
 }
 
@@ -78,9 +93,10 @@ impl DiskOps {
     }
 }
 
-/// Moves every piece of this node's slot off `from` (onto `to`, or round-robin over the writable disks),
-/// at most `limit_bytes`. Returns `(pieces, bytes, unreadable)`: a piece that does not read there is
-/// marked missing (RC28), so the repair rebuilds it from the peers before the disk is forgotten.
+/// Moves every piece of this node's slot off `from`, onto `to` or round-robin over the writable
+/// disks, at most `limit_bytes`, at the repair rate. Returns `(pieces, bytes, unreadable)`. A piece
+/// that does not read there is marked missing, so the repair rebuilds it from the peers before the
+/// disk is forgotten.
 async fn move_pieces(
     node: &Node,
     from: &str,
@@ -99,7 +115,7 @@ async fn move_pieces(
     let started = Instant::now();
     let (mut moved, mut bytes, mut unreadable) = (0u64, 0u64, 0u64);
     let mut cursor: Option<[u8; 16]> = None;
-    // RC19: an evacuation's progress as a status event once a minute
+    // An evacuation reports its progress as a status event once a minute.
     let mut reported = Instant::now();
     loop {
         let (batch, next) = node
@@ -115,8 +131,8 @@ async fn move_pieces(
             let data = match node.store.get_piece(&loc).await {
                 Ok(d) => d,
                 Err(e) => {
-                    // unreadable here: marked missing now (RC28), so the repair rebuilds it from
-                    // the peers; the leader keeps the locator if the chunk would fall below k
+                    // Unreadable here: mark it missing now, so the repair rebuilds it from the
+                    // peers. The leader keeps the locator if the chunk would fall below k.
                     log::warn!(
                         target: "azlin::disk_move",
                         "disk move: {} v{}@{}: {e}; marked for repair",
@@ -295,8 +311,8 @@ pub fn resume(node: &Arc<Node>) {
     }
 }
 
-/// Moves pieces from the fullest disk to the emptiest until every disk is within 5 % of the mean fill
-/// (a new disk takes new writes on its own; this spreads the old ones, §7.14).
+/// Moves pieces from the fullest disk to the emptiest until every disk is within 5 % of the mean
+/// fill. A new disk takes new writes on its own; this spreads the old data.
 pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
     if node.disks.rebalancing.swap(true, Ordering::Relaxed) {
         return Ok(());
@@ -393,6 +409,8 @@ pub async fn rescan(node: &Node) -> Vec<String> {
     added
 }
 
+/// Asks init for `what` (`rescan`, `umount-<label>`) by creating a file of that name. s3d cannot
+/// mount or unmount itself. In process mode there is no request directory, and nothing happens.
 fn request_init(what: &str) {
     if Path::new(REQUEST_DIR).is_dir() {
         if let Err(e) = std::fs::write(Path::new(REQUEST_DIR).join(what), b"") {
