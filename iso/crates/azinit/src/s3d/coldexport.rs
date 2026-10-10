@@ -44,7 +44,9 @@ struct IndexEntry {
     len: u32,
 }
 
-fn target(node: &Node) -> Option<(String, String, S3Client)> {
+/// The export target: `(endpoint recorded, bucket, client, HTTP client)`; the stand-in is this
+/// node's own S3 port, dialled at the loopback (AZINITREVIEW gap 5).
+fn target(node: &Node) -> Option<(String, String, S3Client, reqwest::Client)> {
     let st = node.control.get();
     let block = st.block()?;
     let endpoint = st.config("cold_export_endpoint").map(String::from);
@@ -70,6 +72,7 @@ fn target(node: &Node) -> Option<(String, String, S3Client)> {
                     ak,
                     &String::from_utf8_lossy(&secret),
                 ),
+                node.http.clone(),
             ))
         }
         _ => {
@@ -86,10 +89,12 @@ fn target(node: &Node) -> Option<(String, String, S3Client)> {
             )
             .with_gen(es.gen());
             let c = creds::issue(&es.secret, &p);
+            let (url, http) = node.self_target();
             Some((
                 node.public_url(),
                 bucket.clone(),
-                S3Client::new(&node.public_url(), &bucket, &c),
+                S3Client::new(&url, &bucket, &c),
+                http,
             ))
         }
     }
@@ -111,7 +116,7 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
     if long.is_empty() {
         return Ok(out);
     }
-    let (endpoint, target_bucket, s3) =
+    let (endpoint, target_bucket, s3, http) =
         target(node).ok_or("no export target and no epoch secret")?;
     let since = if all {
         0
@@ -239,7 +244,7 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
         let r: Row<'_> = r;
         let key = r.str("object_key");
         let (st1, _, _) = crate::util::http::send_signed(
-            &node.http,
+            &http,
             s3.put_object(
                 now(),
                 &key,
@@ -250,7 +255,7 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
         )
         .await?;
         let (st2, _, _) = crate::util::http::send_signed(
-            &node.http,
+            &http,
             s3.put_object(
                 now(),
                 &format!("{key}.index.json"),

@@ -190,8 +190,8 @@ pub const FALLBACK_NTP: [&str; 4] = [
 ];
 
 /// The NTP servers to ask for `node.toml`'s `ntp`: the list (blank entries dropped), else
-/// [`DEFAULT_NTP`]; `["off"]` asks none - a VM keeps its host's clock, and a node without a way
-/// out would otherwise wait for an answer at every boot.
+/// [`DEFAULT_NTP`], then [`FALLBACK_NTP`]; `["off"]` asks none - a VM keeps its host's clock, and
+/// a node without a way out would otherwise wait for an answer at every boot.
 pub fn ntp_servers(configured: &[String]) -> Vec<String> {
     if configured
         .iter()
@@ -204,11 +204,17 @@ pub fn ntp_servers(configured: &[String]) -> Vec<String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    if given.is_empty() {
+    let mut servers = if given.is_empty() {
         DEFAULT_NTP.iter().map(|s| s.to_string()).collect()
     } else {
         given
+    };
+    for ip in FALLBACK_NTP {
+        if !servers.iter().any(|s| s == ip) {
+            servers.push(ip.to_string());
+        }
     }
+    servers
 }
 
 impl NodeToml {

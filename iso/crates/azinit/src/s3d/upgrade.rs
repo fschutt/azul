@@ -124,16 +124,79 @@ pub fn release_sources(
     node_ips: &[IpAddr],
     mirror: Option<&str>,
 ) -> Vec<Source> {
-    let _ = (block_host, node_ips, mirror);
-    vec![Source {
+    let mut out = vec![Source {
         url: url.to_string(),
         pin: None,
-    }]
+    }];
+    let host = crate::util::http::host_of(url);
+    if let (Some(host), Some(block_host)) = (host, block_host) {
+        if host.parse::<IpAddr>().is_err() && host.eq_ignore_ascii_case(block_host) {
+            for ip in node_ips {
+                out.push(Source {
+                    url: url.to_string(),
+                    pin: Some((host.clone(), SocketAddr::new(*ip, 0))),
+                });
+            }
+        }
+    }
+    if let Some(m) = mirror.and_then(|m| crate::util::http::rebase(url, m)) {
+        if m != url {
+            out.push(Source { url: m, pin: None });
+        }
+    }
+    out
 }
 
+/// The largest release file a node downloads (a kernel with its initramfs is about 60 MiB).
+const MAX_RELEASE_FILE_BYTES: usize = 512 * 1024 * 1024;
+
+/// A release file from the first of [`release_sources`] that serves it.
 async fn fetch(node: &Node, url: &str) -> Result<Vec<u8>, String> {
-    let r = node
-        .http
+    let (block_host, ips, mirror) = {
+        let st = node.control.get();
+        let ips: Vec<IpAddr> = st
+            .snap
+            .nodes
+            .iter()
+            .filter_map(|n| n.ipv4.as_deref()?.parse::<IpAddr>().ok())
+            .collect();
+        (
+            st.block()
+                .and_then(|b| crate::util::http::host_of(&b.endpoint)),
+            ips,
+            st.config("release_mirror").map(String::from),
+        )
+    };
+    let mut errors = Vec::new();
+    for src in release_sources(url, block_host.as_deref(), &ips, mirror.as_deref()) {
+        let http = match &src.pin {
+            None => node.http.clone(),
+            Some(pin) => crate::util::http::build_client_pinned(
+                Duration::from_secs(60),
+                Some(&node.dns),
+                std::slice::from_ref(pin),
+            ),
+        };
+        match get_capped(&http, &src.url).await {
+            Ok(bytes) => {
+                if !errors.is_empty() {
+                    let from = match &src.pin {
+                        Some((host, addr)) => format!("{host} at {}", addr.ip()),
+                        None => src.url.clone(),
+                    };
+                    log::warn!(target: "azlin::upgrade", "{url}: fetched from {from} after: {}", errors.join("; "));
+                }
+                return Ok(bytes);
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+    Err(errors.join("; "))
+}
+
+/// GET `url`, at most [`MAX_RELEASE_FILE_BYTES`].
+async fn get_capped(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    let mut r = http
         .get(url)
         .send()
         .await
@@ -141,10 +204,20 @@ async fn fetch(node: &Node, url: &str) -> Result<Vec<u8>, String> {
     if !r.status().is_success() {
         return Err(format!("{url}: {}", r.status()));
     }
-    r.bytes()
-        .await
-        .map(|b| b.to_vec())
-        .map_err(|e| e.to_string())
+    let too_big = || format!("{url}: larger than {MAX_RELEASE_FILE_BYTES} bytes");
+    if r.content_length()
+        .is_some_and(|n| n > MAX_RELEASE_FILE_BYTES as u64)
+    {
+        return Err(too_big());
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = r.chunk().await.map_err(|e| format!("{url}: {e}"))? {
+        if out.len().saturating_add(chunk.len()) > MAX_RELEASE_FILE_BYTES {
+            return Err(too_big());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }
 
 /// Fetches and verifies the release; downloads this target's kernel when running from the image.

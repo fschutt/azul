@@ -1,6 +1,7 @@
 //! The native HTTP transport for the Hrana client (reqwest + rustls with the bundled webpki roots).
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,6 +37,25 @@ pub fn build_client(timeout: Duration) -> reqwest::Client {
 /// "DNS": fallback resolvers and a serve-stale cache), so Turso, the token server and the release
 /// mirror stay reachable when the primary resolvers fail.
 pub fn build_client_with(timeout: Duration, dns: Option<&NodeResolver>) -> reqwest::Client {
+    finish(builder(timeout, dns))
+}
+
+/// [`build_client_with`] with `pins`: each host dialled at its address whatever DNS says, the TLS
+/// name still the host (a pinned port 0 is the URL's): a node's calls to itself, a release file
+/// from the block's nodes by IP.
+pub fn build_client_pinned(
+    timeout: Duration,
+    dns: Option<&NodeResolver>,
+    pins: &[(String, SocketAddr)],
+) -> reqwest::Client {
+    let mut b = builder(timeout, dns);
+    for (host, addr) in pins {
+        b = b.resolve(host, *addr);
+    }
+    finish(b)
+}
+
+fn builder(timeout: Duration, dns: Option<&NodeResolver>) -> reqwest::ClientBuilder {
     let mut b = reqwest::Client::builder()
         .use_rustls_tls()
         .timeout(timeout)
@@ -44,6 +64,10 @@ pub fn build_client_with(timeout: Duration, dns: Option<&NodeResolver>) -> reqwe
     if let Some(r) = dns {
         b = b.dns_resolver(Arc::new(r.clone()));
     }
+    b
+}
+
+fn finish(b: reqwest::ClientBuilder) -> reqwest::Client {
     // `build` fails only when the TLS backend cannot be set up: rustls with the bundled webpki roots
     // and the process-wide aws-lc-rs provider (`install_crypto_provider`, first thing in main)
     b.build().expect("reqwest client")
@@ -135,8 +159,17 @@ pub fn host_of(url: &str) -> Option<String> {
 /// `https://b1.example/azlin-releases/v1/x` on `https://mirror.example` is
 /// `https://mirror.example/azlin-releases/v1/x` (a mirror serves the same paths).
 pub fn rebase(url: &str, base: &str) -> Option<String> {
-    let _ = (url, base);
-    None
+    let (_, rest) = url.split_once("://")?;
+    let (scheme, authority) = base.split_once("://")?;
+    if scheme.is_empty() || authority.trim_end_matches('/').is_empty() {
+        return None;
+    }
+    let path_at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if path_at == 0 {
+        return None;
+    }
+    let path = rest.get(path_at..).filter(|p| !p.is_empty()).unwrap_or("/");
+    Some(format!("{}{path}", base.trim_end_matches('/')))
 }
 
 #[cfg(test)]

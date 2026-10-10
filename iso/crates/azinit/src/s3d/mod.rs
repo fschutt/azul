@@ -159,6 +159,22 @@ impl Node {
             .unwrap_or_else(|| format!("http://{}", self.s3_addr))
     }
 
+    /// The URL and the client for a request to this node's own S3 port ([`self_url`]): the
+    /// loopback, the public host as the TLS name.
+    pub fn self_target(&self) -> (String, reqwest::Client) {
+        let ip = if self.s3_addr.ip().is_unspecified() {
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        } else {
+            self.s3_addr.ip()
+        };
+        let local = SocketAddr::new(ip, self.s3_addr.port());
+        let (url, pin) = self_url(&self.public_url(), self.cfg.tls.enabled, local);
+        let pins: Vec<(String, SocketAddr)> = pin.into_iter().collect();
+        let http =
+            crate::util::http::build_client_pinned(Duration::from_secs(60), Some(&self.dns), &pins);
+        (url, http)
+    }
+
     /// Other nodes of the block, for `x-azlin-alt-endpoints` (§7.11 layer 2).
     pub fn alt_endpoints(&self) -> Vec<String> {
         self.control
@@ -995,8 +1011,16 @@ pub fn self_url(
     tls: bool,
     local: SocketAddr,
 ) -> (String, Option<(String, SocketAddr)>) {
-    let _ = (tls, local);
-    (public_url.to_string(), None)
+    if !tls {
+        return (format!("http://{local}"), None);
+    }
+    match crate::util::http::host_of(public_url) {
+        Some(host) if host.parse::<std::net::IpAddr>().is_err() => (
+            format!("https://{host}:{}", local.port()),
+            Some((host, local)),
+        ),
+        _ => (public_url.to_string(), None),
+    }
 }
 
 /// node.toml's `master_keys` (§4.9); an entry that does not parse is logged and skipped.

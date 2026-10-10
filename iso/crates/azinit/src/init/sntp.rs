@@ -16,25 +16,60 @@ fn parse_reply(buf: &[u8]) -> Result<i64, String> {
     if buf.len() < 48 {
         return Err("short reply".into());
     }
-    let secs = u32::from_be_bytes([buf[40], buf[41], buf[42], buf[43]]) as u64;
+    let (Some(&flags), Some(&stratum), Some(ts)) = (buf.first(), buf.get(1), buf.get(40..44))
+    else {
+        return Err("short reply".into());
+    };
+    // mode 4 (server) or 5 (broadcast); stratum 0 is a kiss-of-death
+    if !matches!(flags & 0x07, 4 | 5) {
+        return Err(format!("not a server reply (mode {})", flags & 0x07));
+    }
+    if stratum == 0 {
+        return Err("kiss-of-death".into());
+    }
+    let word: [u8; 4] = ts.try_into().map_err(|_| "short reply".to_string())?;
+    let secs = u32::from_be_bytes(word) as u64;
     if secs == 0 {
         return Err("kiss-of-death".into());
     }
-    Ok((secs - NTP_EPOCH_OFFSET) as i64)
+    secs.checked_sub(NTP_EPOCH_OFFSET)
+        .map(|s| s as i64)
+        .ok_or_else(|| format!("a time before 1970 ({secs})"))
 }
 
 /// The time from the first of `addrs` that answers within `timeout` each.
 fn query_addrs(addrs: &[SocketAddr], timeout: Duration) -> Result<i64, String> {
-    let addr = addrs.first().ok_or("no address")?;
-    let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    let mut errors = Vec::new();
+    for addr in addrs {
+        match query_addr(*addr, timeout) {
+            Ok(t) => return Ok(t),
+            Err(e) => errors.push(format!("{addr}: {e}")),
+        }
+    }
+    if errors.is_empty() {
+        return Err("no address".into());
+    }
+    Err(errors.join("; "))
+}
+
+fn query_addr(addr: SocketAddr, timeout: Duration) -> Result<i64, String> {
+    let bind = if addr.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let sock = UdpSocket::bind(bind).map_err(|e| e.to_string())?;
     sock.set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
     let mut pkt = [0u8; 48];
     pkt[0] = 0x23; // LI 0, version 4, client
     sock.send_to(&pkt, addr).map_err(|e| e.to_string())?;
     let mut buf = [0u8; 48];
-    let (n, _) = sock.recv_from(&mut buf).map_err(|e| e.to_string())?;
-    parse_reply(&buf[..n])
+    let (n, from) = sock.recv_from(&mut buf).map_err(|e| e.to_string())?;
+    if from != addr {
+        return Err(format!("an answer from {from}"));
+    }
+    parse_reply(buf.get(..n).unwrap_or(&[]))
 }
 
 fn query(server: &str) -> Result<i64, String> {
