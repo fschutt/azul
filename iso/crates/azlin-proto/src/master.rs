@@ -579,8 +579,14 @@ pub fn merge_remembered(
     remembered: &[GenerationRow],
     rows: &[GenerationRow],
 ) -> Vec<GenerationRow> {
-    let _ = remembered;
-    rows.to_vec()
+    let mut out: Vec<GenerationRow> = remembered.to_vec();
+    for r in rows {
+        if !out.iter().any(|m| m.gen == r.gen) {
+            out.push(r.clone());
+        }
+    }
+    out.sort_by_key(|r| r.gen);
+    out
 }
 
 /// `g<N>:<rest>` -> `(N, rest)`; `None` without the prefix.
