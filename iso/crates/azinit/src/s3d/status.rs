@@ -316,17 +316,26 @@ where
     B: http_body::Body<Data = Bytes>,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    let _ = (limit, ADMIN_BODY_SECS);
-    super::cluster::collect_capped(body, 1024 * 1024)
-        .await
-        .map_err(|e| (StatusCode::PAYLOAD_TOO_LARGE, e))
+    match tokio::time::timeout(limit, super::cluster::collect_capped(body, ADMIN_BODY_MAX)).await {
+        Ok(Ok(b)) => Ok(b),
+        Ok(Err(e)) => Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("{e}: an admin request's body is at most {ADMIN_BODY_MAX} bytes"),
+        )),
+        Err(_) => Err((
+            StatusCode::REQUEST_TIMEOUT,
+            format!("the body did not arrive within {} s", limit.as_secs_f32()),
+        )),
+    }
 }
 
 /// The admin port's HTTP/1 settings: a request's head within `head`, else hyper closes the
 /// connection.
 fn admin_http1(head: Duration) -> hyper::server::conn::http1::Builder {
-    let _ = (head, ADMIN_HEADER_SECS, MAX_ADMIN_CONNECTIONS);
-    hyper::server::conn::http1::Builder::new()
+    let mut b = hyper::server::conn::http1::Builder::new();
+    b.timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(head);
+    b
 }
 
 fn reply(status: StatusCode, body: String, content_type: &str) -> Response<Full<Bytes>> {
@@ -363,16 +372,10 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             "text/plain",
         );
     }
-    // an admin request's body is small (a token hash, a label, a version): 1 MiB at most
-    let body = match super::cluster::collect_capped(req.into_body(), 1024 * 1024).await {
+    let limit = Duration::from_secs(ADMIN_BODY_SECS);
+    let body = match admin_body(req.into_body(), limit).await {
         Ok(b) => b,
-        Err(e) => {
-            return reply(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                format!("{e}\n"),
-                "text/plain",
-            )
-        }
+        Err((status, why)) => return reply(status, format!("{why}\n"), "text/plain"),
     };
     match (method.as_str(), path.as_str()) {
         ("GET", "/admin/status") => reply(
@@ -678,12 +681,18 @@ pub async fn serve_waiting(
     listener: tokio::net::TcpListener,
     disks: usize,
 ) -> tokio::net::TcpListener {
+    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_ADMIN_CONNECTIONS));
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
         tokio::spawn(async move {
+            let _permit = permit;
             let svc = hyper::service::service_fn(move |req: Request<Incoming>| async move {
                 let body = if req.uri().path() == "/admin/status" {
                     json!({"ready": false, "reason": "waiting for the control plane", "disks": (0..disks).map(|i| json!({"label": format!("azlin-data{i}"), "failed": false})).collect::<Vec<_>>()}).to_string()
@@ -696,31 +705,49 @@ pub async fn serve_waiting(
                     "text/plain",
                 ))
             });
-            let _ = hyper::server::conn::http1::Builder::new()
-                .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
-                .await;
+            let io = hyper_util::rt::TokioIo::new(stream);
+            let head = Duration::from_secs(ADMIN_HEADER_SECS);
+            // a connection's error is the client's (a reset, a head that never came)
+            if let Err(e) = admin_http1(head).serve_connection(io, svc).await {
+                log::debug!("admin conn while waiting: {e}");
+            }
         });
     }
 }
 
+/// Serves the admin port: at most [`MAX_ADMIN_CONNECTIONS`] at once, each request's head within
+/// [`ADMIN_HEADER_SECS`] and its body within [`ADMIN_BODY_SECS`].
 pub async fn serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
+    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_ADMIN_CONNECTIONS));
+    let mut refused_at: Option<std::time::Instant> = None;
     loop {
-        let (stream, _) = match listener.accept().await {
+        let (stream, peer) = match listener.accept().await {
             Ok(x) => x,
             Err(_) => {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             }
         };
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            if refused_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                log::warn!(target: "azlin::admin", "admin port: {MAX_ADMIN_CONNECTIONS} connections open, refusing {peer} (and others for a minute)");
+                refused_at = Some(std::time::Instant::now());
+            }
+            drop(stream);
+            continue;
+        };
         let node = node.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             let svc = hyper::service::service_fn(move |req| {
                 let node = node.clone();
                 async move { Ok::<_, std::convert::Infallible>(handle(node, req).await) }
             });
-            let _ = hyper::server::conn::http1::Builder::new()
-                .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
-                .await;
+            let io = hyper_util::rt::TokioIo::new(stream);
+            let head = Duration::from_secs(ADMIN_HEADER_SECS);
+            if let Err(e) = admin_http1(head).serve_connection(io, svc).await {
+                log::debug!("admin conn {peer}: {e}");
+            }
         });
     }
 }
