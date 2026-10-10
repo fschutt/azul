@@ -19,7 +19,12 @@ use super::secrets;
 pub enum Provider {
     Robot,
     Cloud,
+    /// The DNS Console's API (`dns.hetzner.com`, `hetzner.dns_api = legacy`).
     HetznerDns,
+    /// The Cloud API's DNS zones (`api.hetzner.cloud/v1/zones`, `hetzner.dns_api = cloud`): the
+    /// same host as [`Provider::Cloud`], its own fixtures folder and token (`hetzner.dns_token`,
+    /// else `hetzner.cloud_token`).
+    HetznerCloudDns,
     Cloudflare,
 }
 
@@ -29,6 +34,7 @@ impl Provider {
             Provider::Robot => "https://robot-ws.your-server.de",
             Provider::Cloud => "https://api.hetzner.cloud/v1",
             Provider::HetznerDns => "https://dns.hetzner.com/api/v1",
+            Provider::HetznerCloudDns => "https://api.hetzner.cloud/v1",
             Provider::Cloudflare => "https://api.cloudflare.com/client/v4",
         }
     }
@@ -37,6 +43,7 @@ impl Provider {
             Provider::Robot => "hetzner-robot",
             Provider::Cloud => "hetzner-cloud",
             Provider::HetznerDns => "hetzner-dns",
+            Provider::HetznerCloudDns => "hetzner-cloud-dns",
             Provider::Cloudflare => "cloudflare",
         }
     }
@@ -202,6 +209,18 @@ impl Api {
                         .ok_or_else(|| missing(&env, "hetzner.dns_token"))?,
                 ),
             )),
+            // a Cloud project token for the project that holds the zone: the DNS token when one
+            // is set, else the servers' token (one project for both)
+            Provider::HetznerCloudDns => Ok((
+                None,
+                Some(
+                    secrets::provider(&self.cfg, &env, "hetzner", "dns_token")
+                        .filter(|t| !t.is_empty())
+                        .or_else(|| secrets::provider(&self.cfg, &env, "hetzner", "cloud_token"))
+                        .filter(|t| !t.is_empty())
+                        .ok_or_else(|| missing(&env, "hetzner.dns_token"))?,
+                ),
+            )),
             Provider::Cloudflare => Ok((
                 None,
                 Some(
@@ -219,12 +238,15 @@ impl Api {
         path: &str,
         body: Option<Value>,
     ) -> anyhow::Result<Value> {
-        self.calls.lock().expect("lock").push(Call {
-            provider: p,
-            method: method.into(),
-            path: path.into(),
-            body: body.clone(),
-        });
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Call {
+                provider: p,
+                method: method.into(),
+                path: path.into(),
+                body: body.clone(),
+            });
         match &self.transport {
             Transport::DryRun => {
                 if method == "GET" {
@@ -302,8 +324,93 @@ impl Api {
     }
 
     pub fn calls(&self) -> Vec<Call> {
-        self.calls.lock().expect("lock").clone()
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
+
+    /// A read-only `GET` that reports what came back instead of failing on it (`dns check`): the
+    /// status (none: no answer, or no credential to send), the body and the error. A fixture
+    /// answers 200 when it exists; a dry run reads through like [`Api::call`].
+    pub async fn probe(&self, p: Provider, path: &str) -> Probe {
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Call {
+                provider: p,
+                method: "GET".into(),
+                path: path.into(),
+                body: None,
+            });
+        let transport = match (&self.transport, &self.reads) {
+            (Transport::DryRun, Some(reads)) => reads,
+            (t, _) => t,
+        };
+        match transport {
+            Transport::DryRun | Transport::Fixtures { .. } => match self.fixture(p, "GET", path) {
+                Some(body) => Probe {
+                    status: Some(200),
+                    body,
+                    error: None,
+                },
+                None => Probe {
+                    status: None,
+                    body: Value::Null,
+                    error: Some(format!("no fixture for GET {path}")),
+                },
+            },
+            Transport::Live { http } | Transport::Mock { http, .. } => {
+                let mock = match transport {
+                    Transport::Mock { base, .. } => Some(base.as_str()),
+                    _ => None,
+                };
+                let bearer = match self.auth(p) {
+                    Ok((_, b)) => b,
+                    Err(e) if mock.is_none() => {
+                        return Probe {
+                            status: None,
+                            body: Value::Null,
+                            error: Some(format!("{e:#}")),
+                        }
+                    }
+                    Err(_) => None,
+                };
+                // a probe answers within 15 s whatever the client's own timeout is
+                let mut req = http
+                    .get(call_url(p, mock, path))
+                    .timeout(std::time::Duration::from_secs(15));
+                if let Some(t) = bearer {
+                    req = if p == Provider::HetznerDns {
+                        req.header("Auth-API-Token", t)
+                    } else {
+                        req.bearer_auth(t)
+                    };
+                }
+                match req.send().await {
+                    Ok(r) => {
+                        let status = r.status().as_u16();
+                        let body: Value = r.json().await.unwrap_or(Value::Null);
+                        Probe {
+                            status: Some(status),
+                            body,
+                            error: None,
+                        }
+                    }
+                    Err(e) => Probe {
+                        status: None,
+                        body: Value::Null,
+                        error: Some(e.to_string()),
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// What a [`Api::probe`] got back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Probe {
+    pub status: Option<u16>,
+    pub body: Value,
+    pub error: Option<String>,
 }
 
 /// A provider credential the secrets repo lacks.

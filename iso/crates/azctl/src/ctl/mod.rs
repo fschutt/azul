@@ -28,6 +28,7 @@ pub mod failover;
 pub mod finance;
 pub mod firewall;
 pub mod fleet;
+pub mod hetzner_dns;
 pub mod incident;
 pub mod inputs;
 pub mod keychain;
