@@ -164,8 +164,21 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
             "delete from restore_requests where status in ('done', 'failed', 'refused') and requested_at < ?",
             args![now - kept::RESTORES_SECS],
         ),
+        // checkouts never paid (RC9): their evidence while the checkout still names it
+        Stmt::new(
+            format!("delete from tax_evidence where checkout_id in (select id from checkouts where {UNPAID})"),
+            args![now - kept::UNPAID_CHECKOUTS_SECS],
+        ),
+        Stmt::new(
+            format!("delete from checkouts where {UNPAID}"),
+            args![now - kept::UNPAID_CHECKOUTS_SECS],
+        ),
     ]
 }
+
+/// A checkout that was never paid and is older than the argument: `pending`, never approved,
+/// no payment event (a sale, kept 10 years, always has one).
+const UNPAID: &str = "status = 'pending' and approved_at is null and created_at < ? and not exists (select 1 from payment_events pe where pe.checkout_id = checkouts.id)";
 
 /// The `node_events` kind of a failure of the [`Service::upkeep`] (node tokens, block secrets).
 pub const EVENT_UPKEEP: &str = "token_upkeep";

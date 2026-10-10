@@ -1380,27 +1380,48 @@ pub async fn diagnostics<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let body = req.json();
-    let s = |k: &str| {
+    let field = |k: &str| {
         body.get(k)
             .and_then(|v| v.as_str())
             .unwrap_or("")
-            .chars()
-            .take(64)
-            .collect::<String>()
+            .to_string()
     };
-    let (code, ver, os, block) = (s("code"), s("app_version"), s("os"), s("block"));
-    if code.is_empty() {
-        return Err(Response::error(400, "bad_request", "code required"));
+    let (code, ver, os, block) = (
+        field("code"),
+        field("app_version"),
+        field("os"),
+        field("block"),
+    );
+    // anonymous by design (PLAN.md 13.9), so bounded: codes and versions only, and at most
+    // DIAGNOSTICS_ROWS_A_DAY rows a day (RCONTROL17 RC9)
+    let word = |s: &str, max: usize, extra: &str| {
+        s.len() <= max
+            && s.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(c))
+    };
+    let ok = !code.is_empty()
+        && word(&code, 40, "_")
+        && word(&ver.to_ascii_lowercase(), 32, "._+-")
+        && word(&os.to_ascii_lowercase(), 32, "._-")
+        && word(&block, 32, "-");
+    if !ok {
+        let why = "code: [a-z0-9_] up to 40; app_version, os: up to 32 of [A-Za-z0-9._-]; block: a block name";
+        return Err(Response::error(400, "bad_request", why));
     }
+    let day = azlin_proto::time::ymd(now);
     svc.db
         .execute(
-            "insert into client_error_rollups(day, code, app_version, os, block, count) values(?,?,?,?,?,1) on conflict(day, code, app_version, os, block) do update set count = count + 1",
-            args![azlin_proto::time::ymd(now), code, ver, os, block],
+            "insert into client_error_rollups(day, code, app_version, os, block, count) select ?, ?, ?, ?, ?, 1 where (select count(*) from client_error_rollups where day = ?) < ? on conflict(day, code, app_version, os, block) do update set count = count + 1",
+            args![day.clone(), code, ver, os, block, day, DIAGNOSTICS_ROWS_A_DAY],
         )
         .await
         .map_err(db_err)?;
     Ok(Response::json(204, J::Null))
 }
+
+/// How many different `(code, version, OS, block)` rows the diagnostics count a day; past it a
+/// day counts nothing new (RCONTROL17 RC9).
+pub const DIAGNOSTICS_ROWS_A_DAY: i64 = 1000;
 
 pub fn _value(v: Value) -> Value {
     v
