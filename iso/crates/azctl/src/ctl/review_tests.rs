@@ -396,3 +396,37 @@ fn no_command_turns_a_done_change_into_an_error_because_its_log_row_failed() {
         "the probe finds one"
     );
 }
+
+// ---- H8 / M4: files that hold secrets are private from their first byte and replaced whole ----------
+
+#[cfg(unix)]
+#[test]
+fn a_secret_file_is_private_from_its_first_byte_and_replaced_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("nodes").join("n5.toml");
+    super::config::write_private(&p, b"seed = \"x\"\n").unwrap();
+    let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "{mode:o}");
+    super::config::write_private(&p, b"seed = \"y\"\n").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"seed = \"y\"\n");
+    let left = std::fs::read_dir(p.parent().unwrap()).unwrap().count();
+    assert_eq!(left, 1, "no temp file stays behind");
+}
+
+#[test]
+fn every_node_toml_azctl_writes_goes_through_the_private_writer() {
+    for (name, src) in [
+        ("mod.rs", include_str!("mod.rs")),
+        ("fleet.rs", include_str!("fleet.rs")),
+        ("sites.rs", include_str!("sites.rs")),
+    ] {
+        let flat: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            !flat.contains("std::fs::write(&path, toml.to_toml())")
+                && !flat.contains("std::fs::write(&toml_path, toml.to_toml())")
+                && !flat.contains("std::fs::write(&moved_path, toml.to_toml())"),
+            "{name} writes a node.toml (seed, Turso token) with the default mode"
+        );
+    }
+}
