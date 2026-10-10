@@ -252,6 +252,12 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: PaymentsCmd,
     },
+    /// Azlin's own VAT (iso/docs/TAX-PLAN.md): revenue, the UStVA, the OSS return, the DATEV
+    /// export, the evidence, the rates, the deadlines, the costs, a projection.
+    Finance {
+        #[command(subcommand)]
+        cmd: FinanceCmd,
+    },
     /// Requests from police, prosecutors and courts (§18.10): record, see what we hold, respond.
     Authority {
         #[command(subcommand)]
@@ -672,6 +678,129 @@ pub enum PaymentsCmd {
     StopMandate {
         id: i64,
         /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FinanceCmd {
+    /// Revenue, net and VAT by month and country; the thresholds; the next deadlines.
+    Summary {
+        #[arg(long)]
+        year: Option<i64>,
+    },
+    /// The UStVA's Kennzahlen of a month or a quarter (YYYY-MM, YYYY-Qn) for Mein ELSTER.
+    Ustva {
+        period: String,
+        /// Kz 66, the input VAT of the period's cost invoices, in EUR.
+        #[arg(long)]
+        input_vat: Option<String>,
+        /// Kz 39, the special prepayment credited (the year's last return), in EUR.
+        #[arg(long)]
+        special_prepayment: Option<String>,
+    },
+    /// The OSS return of a quarter (YYYY-Qn) and the BZSt portal's CSV.
+    Oss {
+        quarter: String,
+        /// Write the CSV to this file.
+        #[arg(long)]
+        csv: Option<String>,
+    },
+    /// The DATEV batch (EXTF Buchungsstapel) for the tax advisor; one fiscal year per file.
+    Datev {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        out: String,
+    },
+    /// The bookings between two days, and the check of the whole hash chain.
+    Journal {
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// Sales whose country evidence needs a look, conflicts, sales in blocked countries.
+    Evidence {
+        #[arg(long, default_value_t = 90)]
+        days: i64,
+    },
+    /// The rates table, the changes to come, the sales straddling one.
+    Rates {
+        /// Compare the table with the Commission's TEDB.
+        #[arg(long)]
+        check: bool,
+    },
+    /// The filing calendar with the amounts to pay.
+    Deadlines,
+    /// The monthly costs: the Hetzner servers from Robot and Cloud, the rest from finance.toml.
+    Costs,
+    /// The revenue-vs-cost projection, and the same months through a merchant of record.
+    Project {
+        #[arg(long)]
+        months: Option<u32>,
+        /// Paying subscribers at the start.
+        #[arg(long)]
+        start: Option<f64>,
+        /// New subscribers in the first month.
+        #[arg(long)]
+        new: Option<f64>,
+        /// Monthly growth of the new subscribers, per cent.
+        #[arg(long)]
+        growth: Option<f64>,
+        /// Monthly churn, per cent.
+        #[arg(long)]
+        churn: Option<f64>,
+        /// The share of new subscribers prepaying a year, per cent.
+        #[arg(long)]
+        yearly: Option<f64>,
+        /// The share of the quota in use, per cent.
+        #[arg(long)]
+        fill: Option<f64>,
+        /// The country mix's VAT, per cent.
+        #[arg(long)]
+        vat: Option<f64>,
+    },
+    /// Book the payment events the token server has not posted yet.
+    Post {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Record a return as filed, with its figures (ustva | oss | zm | ust_annual).
+    Filed {
+        kind: String,
+        period: String,
+        /// The BZSt's reference number, the ELSTER transfer ticket.
+        #[arg(long)]
+        reference: Option<String>,
+        /// The day it was paid (YYYY-MM-DD).
+        #[arg(long)]
+        paid: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        input_vat: Option<String>,
+        #[arg(long)]
+        special_prepayment: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The tax settings: the OSS registration's first day, Ist or Soll, countries sold or blocked.
+    Settings {
+        #[arg(long)]
+        oss_since: Option<String>,
+        /// ist | soll
+        #[arg(long)]
+        taxation: Option<String>,
+        /// A country outside the EU to sell to (repeatable).
+        #[arg(long)]
+        sell: Vec<String>,
+        /// A country outside the EU to block at checkout (repeatable).
+        #[arg(long)]
+        block: Vec<String>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -3322,6 +3451,129 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     live_guard_unless(dry_run, &e, yes)?;
                     let a = payments::stop_mandate(&ctl, id, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+            }
+        }
+        Cmd::Finance { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = ctl_for(&cfg, &e)?;
+            let done = |a: &Action| action_text(a, |a| format!("{}: done\n", a.summary));
+            match cmd {
+                FinanceCmd::Summary { year } => {
+                    let d = finance::summary(&ctl, year).await?;
+                    out::emit(&d, finance::summary_text)?;
+                }
+                FinanceCmd::Ustva {
+                    period,
+                    input_vat,
+                    special_prepayment,
+                } => {
+                    let (input, special) = (input_vat.as_deref(), special_prepayment.as_deref());
+                    let d = finance::ustva(&ctl, &period, input, special).await?;
+                    out::emit(&d, finance::ustva_text)?;
+                }
+                FinanceCmd::Oss { quarter, csv } => {
+                    let d = finance::oss(&ctl, &quarter, csv.as_deref()).await?;
+                    out::emit(&d, finance::oss_text)?;
+                    // a CSV asked for and not written is a finding
+                    return Ok(finding(csv.is_none() || d.csv_path.is_some()));
+                }
+                FinanceCmd::Datev { from, to, out: file } => {
+                    let d = finance::datev(&ctl, &from, &to, &file).await?;
+                    out::emit(&d, finance::datev_text)?;
+                }
+                FinanceCmd::Journal { from, to } => {
+                    let d = finance::journal(&ctl, from.as_deref(), to.as_deref()).await?;
+                    out::emit(&d, finance::journal_text)?;
+                    return Ok(finding(d.verified));
+                }
+                FinanceCmd::Evidence { days } => {
+                    let d = finance::evidence(&ctl, days).await?;
+                    out::emit(&d, finance::evidence_text)?;
+                }
+                FinanceCmd::Rates { check } => {
+                    let d = finance::rates_cmd(&ctl, check).await?;
+                    out::emit(&d, finance::rates_text)?;
+                    return Ok(finding(d.check.as_ref().is_none_or(|c| c.ok)));
+                }
+                FinanceCmd::Deadlines => {
+                    let d = finance::deadlines_cmd(&ctl).await?;
+                    out::emit(&d, finance::deadlines_text)?;
+                }
+                FinanceCmd::Costs => {
+                    let api = providers::Api::new(cfg.clone(), e.clone(), false);
+                    let d = finance::costs(&api).await?;
+                    out::emit(&d, finance::costs_text)?;
+                }
+                FinanceCmd::Project {
+                    months,
+                    start,
+                    new,
+                    growth,
+                    churn,
+                    yearly,
+                    fill,
+                    vat,
+                } => {
+                    let share = |p: Option<f64>| p.map(|p| p / 100.0);
+                    let o = finance::ProjectOverrides {
+                        months,
+                        start_subscribers: start,
+                        new_per_month: new,
+                        growth: share(growth),
+                        churn: share(churn),
+                        yearly_share: share(yearly),
+                        fill: share(fill),
+                        vat_permille: vat.map(|v| (v * 10.0).round() as u32),
+                    };
+                    let api = providers::Api::new(cfg.clone(), e.clone(), false);
+                    let d = finance::project_cmd(&ctl, &api, &o).await?;
+                    out::emit(&d, finance::project_text)?;
+                }
+                FinanceCmd::Post { dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = finance::post(&ctl, dry_run).await?;
+                    out::emit(&a, done)?;
+                }
+                FinanceCmd::Filed {
+                    kind,
+                    period,
+                    reference,
+                    paid,
+                    note,
+                    input_vat,
+                    special_prepayment,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let args = finance::FiledArgs {
+                        kind,
+                        period,
+                        reference,
+                        paid,
+                        note,
+                        input_vat,
+                        special_prepayment,
+                    };
+                    let a = finance::filed(&ctl, &args, yes, dry_run).await?;
+                    out::emit(&a, done)?;
+                }
+                FinanceCmd::Settings {
+                    oss_since,
+                    taxation,
+                    sell,
+                    block,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let args = finance::SettingsArgs {
+                        oss_since,
+                        taxation,
+                        sell,
+                        block,
+                    };
+                    let a = finance::set_settings(&ctl, &args, yes, dry_run).await?;
+                    out::emit(&a, done)?;
                 }
             }
         }

@@ -345,7 +345,7 @@ const EVENTS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amoun
 
 /// `insert into tax_journal(...)` with [`JOURNAL_COLUMNS`].
 fn insert_sql() -> String {
-    let marks = vec!["?"; JOURNAL_COLUMNS.len()].join(", ");
+    let marks = ["?"; JOURNAL_COLUMNS.len()].join(", ");
     format!(
         "insert into tax_journal({}) values({marks})",
         JOURNAL_COLUMNS.join(", ")

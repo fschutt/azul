@@ -23,10 +23,16 @@ use azlin_tax::rates::{self, RateChange};
 use azlin_tax::returns::{self, CountrySum, Declared, MonthSum, OssReturn, Ustva};
 use azlin_tax::tedb::Difference;
 use azlin_tax::threshold::{self, ThresholdStatus};
+use azlin_proto::args;
+use azlin_proto::hrana::{HranaError, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::config;
+use super::control::Ctl;
+use super::out::{self, Action};
+use super::providers::{self, Api, Provider};
+use azinit::util::now;
 
 // ---- the settings file -----------------------------------------------------------------------
 
@@ -691,7 +697,11 @@ pub fn evidence_doc(
         *rules.entry(e.rule.as_str().to_string()).or_default() += 1;
     }
     let pick = |keep: &dyn Fn(&Entry) -> bool| -> Vec<EntryRow> {
-        sales.iter().filter(|e| keep(***e)).map(|e| entry_row(e)).collect()
+        sales
+            .iter()
+            .filter(|e| keep(e))
+            .map(|e| entry_row(e))
+            .collect()
     };
     let blocked = |e: &Entry| {
         e.scheme == Scheme::NonEu && policy_of(settings, e.country) == foreign::Policy::Block
@@ -1122,6 +1132,846 @@ pub fn project_doc(
         break_even,
         notes,
     }
+}
+
+// ---- finance datev, finance deadlines (documents) ------------------------------------------
+
+/// `finance datev --from D --to D --out FILE`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DatevDoc {
+    pub from: String,
+    pub to: String,
+    pub file: String,
+    pub entries: usize,
+    pub bytes: usize,
+    pub warnings: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+/// The upcoming deadlines.
+pub fn deadlines_doc(
+    today: Day,
+    cfg: &FinanceConfig,
+    settings: &BTreeMap<String, String>,
+    entries: &[Entry],
+    filings: &[FiledRow],
+) -> DeadlinesDoc {
+    DeadlinesDoc {
+        today: today.to_string(),
+        deadlines: deadline_rows(today, cfg, settings, entries, filings),
+        notes: vec![
+            "The UStVA's 10th and the ZM's 25th move to the next working day (§ 108 (3) AO); the \
+             OSS return and its payment at the end of the month do not (TAX-PLAN.md §9)."
+                .to_string(),
+            "Record each filing with `finance filed <kind> <period> --reference ..`: later OSS \
+             corrections need the figures as filed."
+                .to_string(),
+        ],
+    }
+}
+
+// ---- reading Turso -----------------------------------------------------------------------------
+
+fn missing_table(e: &HranaError) -> bool {
+    matches!(e, HranaError::Stmt(msg, _) if msg.contains("no such table"))
+}
+
+/// The journal between `from` and `to` (everything when none), in `seq` order; empty before the
+/// tax tables exist.
+pub async fn load_journal(
+    ctl: &Ctl,
+    from: Option<Day>,
+    to: Option<Day>,
+) -> anyhow::Result<Vec<Entry>> {
+    let (from, to) = (from.map_or(i64::MIN, |d| d.0), to.map_or(i64::MAX, |d| d.0));
+    let sql = "select * from tax_journal where day >= ? and day <= ? order by seq";
+    let rows = match ctl.client.query(sql, args![from, to]).await {
+        Ok(rows) => rows,
+        Err(e) if missing_table(&e) => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let entries: Vec<Entry> = rows
+        .iter()
+        .filter_map(azlin_token::tax::entry_of)
+        .collect();
+    if entries.len() != rows.len() {
+        let bad = rows.len() - entries.len();
+        let why = format!("{bad} tax_journal row(s) do not parse");
+        return Err(out::err(out::FAILED, why));
+    }
+    Ok(entries)
+}
+
+/// `tax_settings`, by key.
+pub async fn load_settings(ctl: &Ctl) -> anyhow::Result<BTreeMap<String, String>> {
+    let sql = "select key, value from tax_settings";
+    match ctl.client.query(sql, vec![]).await {
+        Ok(rows) => {
+            let pair = |r: Row<'_>| (r.str("key"), r.str("value"));
+            Ok(rows.iter().map(pair).collect())
+        }
+        Err(e) if missing_table(&e) => Ok(BTreeMap::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// `tax_filings`, oldest first.
+pub async fn load_filings(ctl: &Ctl) -> anyhow::Result<Vec<FiledRow>> {
+    let sql = "select * from tax_filings order by id";
+    match ctl.client.query(sql, vec![]).await {
+        Ok(rows) => Ok(rows.iter().map(filed_row).collect()),
+        Err(e) if missing_table(&e) => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn filed_row(r: Row<'_>) -> FiledRow {
+    FiledRow {
+        id: r.i64("id"),
+        return_kind: r.str("return_kind"),
+        period: r.str("period"),
+        figures: serde_json::from_str(&r.str("figures")).unwrap_or(Value::Null),
+        journal_seq_to: r.i64("journal_seq_to"),
+        filed_day: Day(r.i64("filed_day")).to_string(),
+        reference: r.opt_str("reference"),
+        paid_day: r.opt_i64("paid_day").map(|d| Day(d).to_string()),
+        note: r.opt_str("note"),
+    }
+}
+
+/// Everything the documents read.
+struct Books {
+    today: Day,
+    cfg: FinanceConfig,
+    entries: Vec<Entry>,
+    settings: BTreeMap<String, String>,
+    filings: Vec<FiledRow>,
+}
+
+async fn books(ctl: &Ctl) -> anyhow::Result<Books> {
+    Ok(Books {
+        today: Day::from_unix(now()),
+        cfg: load_config()?,
+        entries: load_journal(ctl, None, None).await?,
+        settings: load_settings(ctl).await?,
+        filings: load_filings(ctl).await?,
+    })
+}
+
+/// `2026-10`, `2026-Q4`, `2026`.
+pub fn period_arg(s: &str) -> anyhow::Result<Period> {
+    Period::parse(s).ok_or_else(|| {
+        let why = format!("{s:?} is no period: YYYY-MM, YYYY-Qn or YYYY");
+        out::err(out::USAGE, why)
+    })
+}
+
+/// `YYYY-MM-DD`.
+pub fn day_arg(s: &str) -> anyhow::Result<Day> {
+    let why = || out::err(out::USAGE, format!("{s:?} is no day: YYYY-MM-DD"));
+    Day::parse(s).ok_or_else(why)
+}
+
+/// `123.45` (EUR) as cents.
+pub fn euros_arg(s: &str) -> anyhow::Result<Cents> {
+    let why = || out::err(out::USAGE, format!("{s:?} is no amount in EUR"));
+    euros_to_cents(s).ok_or_else(why)
+}
+
+// ---- the read commands -------------------------------------------------------------------------
+
+/// `finance summary [--year Y]`.
+pub async fn summary(ctl: &Ctl, year: Option<i64>) -> anyhow::Result<SummaryDoc> {
+    let b = books(ctl).await?;
+    let year = year.unwrap_or_else(|| b.today.year());
+    let (e, s, f) = (&b.entries, &b.settings, &b.filings);
+    Ok(summary_doc(e, year, b.today, &b.cfg, s, f))
+}
+
+/// `finance ustva <period> [--input-vat EUR] [--special-prepayment EUR]`.
+pub async fn ustva(
+    ctl: &Ctl,
+    period: &str,
+    input_vat: Option<&str>,
+    special_prepayment: Option<&str>,
+) -> anyhow::Result<UstvaDoc> {
+    let period = period_arg(period)?;
+    if let Period::Year(_) = period {
+        return Err(out::err(out::USAGE, "the UStVA is a month or a quarter"));
+    }
+    let input_vat = input_vat.map(euros_arg).transpose()?.unwrap_or(0);
+    let special = special_prepayment.map(euros_arg).transpose()?.unwrap_or(0);
+    let b = books(ctl).await?;
+    let name = period.to_string();
+    let filed = b
+        .filings
+        .iter()
+        .find(|f| f.return_kind == "ustva" && f.period == name)
+        .cloned();
+    let doc = ustva_doc(&b.entries, period, input_vat, special, &b.cfg, filed);
+    Ok(doc)
+}
+
+/// `finance oss <quarter> [--csv FILE]`.
+pub async fn oss(ctl: &Ctl, quarter: &str, csv: Option<&str>) -> anyhow::Result<OssDoc> {
+    let why = || out::err(out::USAGE, format!("{quarter:?} is no quarter: YYYY-Qn"));
+    let q = Quarter::parse(quarter).ok_or_else(why)?;
+    let b = books(ctl).await?;
+    let filed = b
+        .filings
+        .iter()
+        .find(|f| f.return_kind == "oss" && f.period == q.to_string())
+        .cloned();
+    let mut doc = oss_doc(&b.entries, q, &declared_from(&b.filings), filed);
+    if let (Some(path), Some(text)) = (csv, doc.csv.as_deref()) {
+        std::fs::write(path, text)?;
+        doc.csv_path = Some(path.to_string());
+    }
+    Ok(doc)
+}
+
+/// `finance datev --from D --to D --out FILE`.
+pub async fn datev(ctl: &Ctl, from: &str, to: &str, file: &str) -> anyhow::Result<DatevDoc> {
+    let (from, to) = (day_arg(from)?, day_arg(to)?);
+    let cfg = load_config()?;
+    let entries = load_journal(ctl, Some(from), Some(to)).await?;
+    let text = azlin_tax::datev::batch(&entries, &cfg.datev, from, to, now())
+        .map_err(|why| out::err(out::REFUSED, why))?;
+    let bytes = azlin_tax::datev::cp1252(&text);
+    std::fs::write(file, &bytes)?;
+    let mut warnings = Vec::new();
+    if cfg.datev.berater.is_empty() || cfg.datev.mandant.is_empty() {
+        let w = "no Beraternummer / Mandantennummer in finance.toml [datev]: the advisor's import \
+                 asks for them";
+        warnings.push(w.to_string());
+    }
+    Ok(DatevDoc {
+        from: from.to_string(),
+        to: to.to_string(),
+        file: file.to_string(),
+        entries: entries.len(),
+        bytes: bytes.len(),
+        warnings,
+        notes: vec![
+            "A DATEV-Format Buchungsstapel (EXTF 700, format version 13, Windows-1252): the \
+             advisor imports it. The accounts and tax keys are finance.toml's [datev]: confirm \
+             them with the advisor and test-import the first batch (TAX-PLAN.md §12)."
+                .to_string(),
+        ],
+    })
+}
+
+/// `finance journal [--from D] [--to D]` (the whole chain is always verified).
+pub async fn journal(
+    ctl: &Ctl,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> anyhow::Result<JournalDoc> {
+    let from = from.map(day_arg).transpose()?;
+    let to = to.map(day_arg).transpose()?;
+    let all = load_journal(ctl, None, None).await?;
+    Ok(journal_doc(&all, from, to))
+}
+
+/// `finance evidence [--days 90]`.
+pub async fn evidence(ctl: &Ctl, days: i64) -> anyhow::Result<EvidenceDoc> {
+    let b = books(ctl).await?;
+    Ok(evidence_doc(&b.entries, b.today, days.max(1), &b.settings))
+}
+
+/// TEDB's standard rates on `day` (`finance rates --check`).
+pub async fn tedb_rates(day: Day) -> Result<Vec<(Country, u32)>, String> {
+    use azlin_tax::tedb;
+    let client = azinit::util::http::build_client(std::time::Duration::from_secs(30));
+    let answer = client
+        .post(tedb::ENDPOINT)
+        .header("content-type", "text/xml; charset=utf-8")
+        .header("soapaction", format!("\"{}\"", tedb::SOAP_ACTION))
+        .body(tedb::request(day))
+        .send()
+        .await
+        .map_err(|e| format!("TEDB: {e}"))?;
+    let status = answer.status();
+    let text = answer.text().await.map_err(|e| format!("TEDB: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("TEDB answered {status}"));
+    }
+    let rates = tedb::standard_rates(&text);
+    if rates.is_empty() {
+        return Err("TEDB's answer holds no standard rates".into());
+    }
+    Ok(rates)
+}
+
+/// `finance rates [--check]`.
+pub async fn rates_cmd(ctl: &Ctl, check: bool) -> anyhow::Result<RatesDoc> {
+    let entries = load_journal(ctl, None, None).await?;
+    let today = Day::from_unix(now());
+    let answer = if check {
+        Some(tedb_rates(today).await)
+    } else {
+        None
+    };
+    Ok(rates_doc(&entries, today, answer))
+}
+
+/// `finance deadlines`.
+pub async fn deadlines_cmd(ctl: &Ctl) -> anyhow::Result<DeadlinesDoc> {
+    let b = books(ctl).await?;
+    let (e, s, f) = (&b.entries, &b.settings, &b.filings);
+    Ok(deadlines_doc(b.today, &b.cfg, s, e, f))
+}
+
+/// The Hetzner servers as costs, from Robot and Cloud (the recorded fixtures in dev).
+async fn hetzner_costs(api: &Api, cfg: &FinanceConfig) -> anyhow::Result<Vec<CostLine>> {
+    let robot = providers::robot_servers(api).await?;
+    let products = if robot.is_empty() {
+        Vec::new()
+    } else {
+        let list = api
+            .call(Provider::Robot, "GET", "/order/server/product", None)
+            .await?;
+        list.as_array().cloned().unwrap_or_default()
+    };
+    let cloud = providers::cloud_servers(api).await?;
+    let types = &cfg.costs.cloud_types;
+    Ok(hetzner_lines(&robot, &products, &cloud, types))
+}
+
+/// `finance costs`.
+pub async fn costs(api: &Api) -> anyhow::Result<CostsDoc> {
+    let cfg = load_config()?;
+    let hetzner = if cfg.costs.hetzner {
+        hetzner_costs(api, &cfg).await.map_err(|e| format!("{e:#}"))
+    } else {
+        Ok(Vec::new())
+    };
+    Ok(costs_doc(&cfg, hetzner))
+}
+
+/// `finance project [...]`.
+pub async fn project_cmd(ctl: &Ctl, api: &Api, o: &ProjectOverrides) -> anyhow::Result<ProjectDoc> {
+    let costs = costs(api).await?;
+    let cfg = load_config()?;
+    let entries = load_journal(ctl, None, None).await?;
+    let vat = journal_vat(&entries, Day::from_unix(now()));
+    Ok(project_doc(&cfg, o, costs.monthly_cents, vat))
+}
+
+// ---- the actions -----------------------------------------------------------------------------
+
+/// `finance post [--dry-run]`: books what the token server's tick has not yet.
+pub async fn post(ctl: &Ctl, dry_run: bool) -> anyhow::Result<Action> {
+    let sql = "select count(*) as n from payment_events where kind in \
+               ('paid', 'sepa_return', 'chargeback', 'refund') and id > \
+               (select coalesce(max(event_id), 0) from tax_journal)";
+    let pending = match ctl.client.query(sql, vec![]).await {
+        Ok(rows) => rows.first().map_or(0, |r| r.i64("n")),
+        // no journal yet: every such event is pending
+        Err(e) if missing_table(&e) => {
+            let all = "select count(*) as n from payment_events where kind in \
+                       ('paid', 'sepa_return', 'chargeback', 'refund')";
+            let rows = ctl.client.query(all, vec![]).await?;
+            rows.first().map_or(0, |r| r.i64("n"))
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let summary = format!("Post {pending} payment event(s) into the tax journal");
+    let mut a = Action::new("finance post", dry_run, summary);
+    a.steps.push(
+        "book every paid and reversal event after the journal's last one, in order, sealed into \
+         the hash chain (TAX-PLAN.md §11)"
+            .into(),
+    );
+    let tick = "the token server's tick does the same on its own; this catches up";
+    a.steps.push(tick.to_string());
+    a.details = json!({ "pending": pending });
+    if dry_run {
+        return Ok(a);
+    }
+    let posted = azlin_token::tax::post(&ctl.client, now()).await?;
+    let detail = format!("{posted} entries");
+    ctl.rollout_log("ctl", "finance-post", Some(&detail)).await?;
+    a.finish(json!({ "posted": posted }));
+    Ok(a)
+}
+
+/// What `finance filed` records.
+#[derive(Debug, Clone, Default)]
+pub struct FiledArgs {
+    /// `ustva` | `oss` | `zm` | `ust_annual`.
+    pub kind: String,
+    pub period: String,
+    pub reference: Option<String>,
+    pub paid: Option<String>,
+    pub note: Option<String>,
+    pub input_vat: Option<String>,
+    pub special_prepayment: Option<String>,
+}
+
+/// The figures of a return as they are filed now.
+fn figures_of(b: &Books, a: &FiledArgs, period: Period) -> anyhow::Result<Value> {
+    let (kind, given) = (&a.kind, &a.period);
+    let wrong = || out::err(out::USAGE, format!("{kind} takes no period {given}"));
+    Ok(match (a.kind.as_str(), period) {
+        ("ustva", Period::Month(_) | Period::Quarter(_)) => {
+            let input = a.input_vat.as_deref().map(euros_arg).transpose()?.unwrap_or(0);
+            let special = a.special_prepayment.as_deref().map(euros_arg).transpose()?;
+            let u = returns::ustva(&b.entries, period, input, special.unwrap_or(0));
+            serde_json::to_value(u)?
+        }
+        ("oss", Period::Quarter(q)) => {
+            let declared = declared_from(&b.filings);
+            serde_json::to_value(returns::oss(&b.entries, q, &declared))?
+        }
+        ("zm", Period::Quarter(q)) => json!({ "lines": returns::zm(&b.entries, q) }),
+        ("ust_annual", Period::Year(y)) => {
+            let (from, to) = (Day::from_ymd(y, 1, 1), Day::from_ymd(y, 12, 31));
+            serde_json::to_value(returns::summary(&b.entries, from, to))?
+        }
+        ("ustva" | "oss" | "zm" | "ust_annual", _) => return Err(wrong()),
+        _ => {
+            let why = format!("{:?}: ustva, oss, zm or ust_annual", a.kind);
+            return Err(out::err(out::USAGE, why));
+        }
+    })
+}
+
+/// `finance filed <kind> <period> --reference R [--paid D] [--note ..]`: the return as filed.
+pub async fn filed(ctl: &Ctl, a: &FiledArgs, yes: bool, dry_run: bool) -> anyhow::Result<Action> {
+    let period = period_arg(&a.period)?;
+    let paid = a.paid.as_deref().map(day_arg).transpose()?;
+    let b = books(ctl).await?;
+    let figures = figures_of(&b, a, period)?;
+    let seq_to = b.entries.last().map_or(0, |e| e.seq);
+    let summary = format!(
+        "Record the {} return for {} as filed{}",
+        a.kind,
+        period,
+        a.reference
+            .as_deref()
+            .map(|r| format!(" (reference {r})"))
+            .unwrap_or_default()
+    );
+    let mut act = Action::new("finance filed", dry_run, summary);
+    act.steps.push(format!(
+        "keep the figures as filed (journal entries up to #{seq_to}) in tax_filings"
+    ));
+    let later = "later OSS corrections of this quarter build on these figures";
+    act.steps.push(later.to_string());
+    let name = period.to_string();
+    let again = b
+        .filings
+        .iter()
+        .any(|f| f.return_kind == a.kind && f.period == name);
+    if again {
+        act.warnings.push(
+            "a return of this period is recorded already: OSS corrections go into a later \
+             quarter's return, a corrected UStVA replaces the earlier one at the Finanzamt"
+                .into(),
+        );
+    }
+    if a.reference.is_none() {
+        let none = "no reference: the BZSt's reference number or the ELSTER ticket";
+        act.warnings.push(none.to_string());
+    }
+    act.details = json!({
+        "kind": a.kind,
+        "period": period.to_string(),
+        "reference": a.reference,
+        "paid_day": paid.map(|d| d.to_string()),
+        "journal_seq_to": seq_to,
+        "figures": figures,
+    });
+    if dry_run {
+        return Ok(act);
+    }
+    let question = format!("record the {} return for {period} as filed?", a.kind);
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    azlin_token::tax::ensure_tables(&ctl.client).await?;
+    let sql = "insert into tax_filings(return_kind, period, figures, journal_seq_to, filed_day, \
+               reference, paid_day, note) values(?, ?, ?, ?, ?, ?, ?, ?)";
+    let row = args![
+        a.kind.clone(),
+        period.to_string(),
+        figures.to_string(),
+        seq_to,
+        b.today.0,
+        a.reference.clone(),
+        paid.map(|d| d.0),
+        a.note.clone(),
+    ];
+    let r = ctl.client.query(sql, row).await?;
+    let detail = format!("{} {period}", a.kind);
+    ctl.rollout_log("ctl", "finance-filed", Some(&detail)).await?;
+    act.finish(json!({ "id": r.last_insert_rowid }));
+    Ok(act)
+}
+
+/// What `finance settings` changes.
+#[derive(Debug, Clone, Default)]
+pub struct SettingsArgs {
+    pub oss_since: Option<String>,
+    pub taxation: Option<String>,
+    pub sell: Vec<String>,
+    pub block: Vec<String>,
+}
+
+/// The `(key, value)` pairs of `a`, checked: a day, `ist` / `soll`, countries outside the EU
+/// (blocking a member state is not allowed, Regulation (EU) 2018/302 Art. 4).
+pub fn settings_changes(a: &SettingsArgs) -> anyhow::Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    if let Some(d) = &a.oss_since {
+        out.push(("oss_since".to_string(), day_arg(d)?.to_string()));
+    }
+    if let Some(t) = &a.taxation {
+        let t = t.trim().to_ascii_lowercase();
+        if t != "ist" && t != "soll" {
+            return Err(out::err(out::USAGE, "--taxation ist or soll"));
+        }
+        out.push(("taxation".to_string(), t));
+    }
+    let lists = [(&a.sell, "sell"), (&a.block, "block")];
+    for (codes, policy) in lists {
+        for code in codes {
+            let why = || out::err(out::USAGE, format!("{code:?} is no country code"));
+            let c = Country::parse(code).ok_or_else(why)?;
+            if let country::VatArea::Eu(_) = country::vat_area(c) {
+                let why = format!("{c} is in the EU VAT area: sold through the OSS");
+                return Err(out::err(out::REFUSED, why));
+            }
+            let key = format!("{}{c}", azlin_token::tax::POLICY_PREFIX);
+            out.push((key, policy.to_string()));
+        }
+    }
+    Ok(out)
+}
+
+/// `finance settings [--oss-since D] [--taxation ist|soll] [--sell CC] [--block CC]`.
+pub async fn set_settings(
+    ctl: &Ctl,
+    a: &SettingsArgs,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let changes = settings_changes(a)?;
+    if changes.is_empty() {
+        return Err(out::err(out::USAGE, "nothing to set"));
+    }
+    let summary = format!("Set {} tax setting(s)", changes.len());
+    let mut act = Action::new("finance settings", dry_run, summary);
+    for (k, v) in &changes {
+        act.steps.push(format!("{k} = {v}"));
+    }
+    if a.oss_since.is_some() {
+        act.warnings.push(
+            "the OSS registration's first day: from it every EU consumer's sale is taxed in the \
+             buyer's country (the EUR 10,000 threshold is waived, binding for two calendar \
+             years; TAX-PLAN.md §2). Register at the BZSt first."
+                .into(),
+        );
+    }
+    let map: BTreeMap<&str, &str> = changes
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    act.details = json!({ "settings": map });
+    if dry_run {
+        return Ok(act);
+    }
+    let sure = config::confirm("change the tax settings?", yes)?;
+    anyhow::ensure!(sure, "cancelled");
+    azlin_token::tax::ensure_tables(&ctl.client).await?;
+    let day = Day::from_unix(now()).0;
+    let sql = "insert into tax_settings(key, value, day) values(?, ?, ?) on conflict(key) do \
+               update set value = excluded.value, day = excluded.day";
+    for (k, v) in &changes {
+        ctl.client
+            .query(sql, args![k.clone(), v.clone(), day])
+            .await?;
+    }
+    ctl.rollout_log("ctl", "finance-settings", Some(&act.steps.join("; ")))
+        .await?;
+    act.finish(json!({ "set": changes.len() }));
+    Ok(act)
+}
+
+// ---- the text a person reads -----------------------------------------------------------------
+
+fn eur(c: Cents) -> String {
+    format!("EUR {}", money::euros(c))
+}
+
+fn deadline_lines(rows: &[DeadlineRow]) -> String {
+    let mut out = String::new();
+    for d in rows {
+        let amount = d.amount_cents.map(eur).unwrap_or_default();
+        let filed = if d.filed { "filed" } else { "" };
+        out.push_str(&format!(
+            "  {} {:<9} {:<10} ({} days) {amount} {filed}\n",
+            d.due,
+            d.filing,
+            d.period,
+            d.days_left
+        ));
+    }
+    out
+}
+
+pub fn summary_text(d: &SummaryDoc) -> String {
+    let mut out = format!(
+        "{} - {}: {} sale(s), {} reversal(s); gross {}, net {}, VAT {}\n",
+        d.from,
+        d.to,
+        d.sales,
+        d.reversals,
+        eur(d.gross_cents),
+        eur(d.net_cents),
+        eur(d.vat_cents)
+    );
+    out.push_str(&format!(
+        "OSS since: {}; {} sale(s) for review, {} conflict(s)\n",
+        d.oss_since.as_deref().unwrap_or("not registered"),
+        d.review,
+        d.conflicts
+    ));
+    for c in &d.countries {
+        out.push_str(&format!(
+            "  {} {:<14} gross {:>12} VAT {:>10}\n",
+            c.country,
+            c.scheme.as_str(),
+            eur(c.gross_cents),
+            eur(c.vat_cents)
+        ));
+    }
+    for t in &d.thresholds {
+        out.push_str(&format!(
+            "threshold {}: {} of {} this year ({:.0} %), {} last year\n",
+            t.name,
+            eur(t.current_cents),
+            eur(t.limit_cents),
+            t.share * 100.0,
+            eur(t.previous_cents)
+        ));
+    }
+    for f in &d.foreign {
+        out.push_str(&format!(
+            "outside the EU: {} {:?}, {:.0} % of its threshold ({:?})\n",
+            f.country,
+            f.level,
+            f.share * 100.0,
+            f.policy
+        ));
+    }
+    out.push_str("next deadlines:\n");
+    out.push_str(&deadline_lines(&d.deadlines));
+    for n in &d.notes {
+        out.push_str(&format!("note: {n}\n"));
+    }
+    out
+}
+
+pub fn ustva_text(d: &UstvaDoc) -> String {
+    let mut out = format!("UStVA {} (due {}):\n", d.period, d.due);
+    for l in &d.lines {
+        out.push_str(&format!("  Kz {:<7} {:>12}  {}\n", l.kz, l.value, l.label));
+    }
+    if let Some(f) = &d.filed {
+        let (day, reference) = (&f.filed_day, f.reference.as_deref().unwrap_or("-"));
+        out.push_str(&format!("filed on {day} ({reference})\n"));
+    }
+    for n in &d.notes {
+        out.push_str(&format!("note: {n}\n"));
+    }
+    out
+}
+
+pub fn oss_text(d: &OssDoc) -> String {
+    let r = &d.ret;
+    let total = eur(r.total_vat_cents);
+    let mut out = format!("OSS {} (due {}), to pay {total}:\n", d.quarter, d.due);
+    for l in &r.lines {
+        out.push_str(&format!(
+            "  {} {} net {} VAT {} ({} entries)\n",
+            l.country,
+            money::rate_text(l.rate_permille),
+            eur(l.net_cents),
+            eur(l.vat_cents),
+            l.entries
+        ));
+    }
+    for c in &r.corrections {
+        out.push_str(&format!(
+            "  correction {} {}: {}\n",
+            c.country,
+            c.period,
+            eur(c.delta_vat_cents)
+        ));
+    }
+    match (&d.csv_path, &d.csv_error) {
+        (Some(p), _) => out.push_str(&format!("CSV written to {p}\n")),
+        (None, Some(e)) => out.push_str(&format!("no CSV: {e}\n")),
+        (None, None) => {}
+    }
+    for n in &d.notes {
+        out.push_str(&format!("note: {n}\n"));
+    }
+    out
+}
+
+pub fn datev_text(d: &DatevDoc) -> String {
+    let mut out = format!(
+        "DATEV batch {} - {}: {} booking(s), {} bytes in {}\n",
+        d.from,
+        d.to,
+        d.entries,
+        d.bytes,
+        d.file
+    );
+    for w in &d.warnings {
+        out.push_str(&format!("warning: {w}\n"));
+    }
+    out
+}
+
+pub fn journal_text(d: &JournalDoc) -> String {
+    let mut out = String::new();
+    for e in &d.entries {
+        out.push_str(&format!(
+            "#{:<5} {} {:<8} {:<15} {} {:>4} {:>12} {}\n",
+            e.seq,
+            e.day,
+            e.kind,
+            e.scheme,
+            e.country,
+            e.rate_permille,
+            eur(e.gross_cents),
+            e.evidence
+        ));
+    }
+    let verdict = match &d.error {
+        None => "the chain verifies".to_string(),
+        Some(e) => format!("THE CHAIN IS BROKEN: {e}"),
+    };
+    let (shown, total) = (d.entries.len(), d.total);
+    out.push_str(&format!("{shown} of {total} entries; {verdict}\n"));
+    out
+}
+
+pub fn evidence_text(d: &EvidenceDoc) -> String {
+    let mut out = format!("{} sale(s) since {}\n", d.sales, d.from);
+    let lists = [
+        ("for review", &d.review),
+        ("conflicts", &d.conflicts),
+        ("in blocked countries", &d.blocked),
+    ];
+    for (what, rows) in lists {
+        out.push_str(&format!("{what}: {}\n", rows.len()));
+        for e in rows {
+            let (seq, day, evidence) = (e.seq, &e.day, &e.evidence);
+            let line = format!("  #{seq} {day} {evidence} {} {}\n", e.rule, e.country);
+            out.push_str(&line);
+        }
+    }
+    out
+}
+
+pub fn rates_text(d: &RatesDoc) -> String {
+    let mut out = format!("standard rates on {}:\n", d.day);
+    for r in &d.table {
+        out.push_str(&format!(
+            "  {} {:>6} since {} ({})\n",
+            r.country,
+            money::rate_text(r.rate_permille),
+            r.since,
+            r.source
+        ));
+    }
+    for s in &d.straddling {
+        out.push_str(&format!(
+            "straddles: #{} {} paid {} for {} month(s): {} -> {} on {}, {} more VAT\n",
+            s.seq,
+            s.country,
+            s.paid_day,
+            s.months,
+            s.from_permille,
+            s.to_permille,
+            s.change_day,
+            eur(s.extra_vat_cents)
+        ));
+    }
+    if let Some(c) = &d.check {
+        match (&c.error, c.ok) {
+            (Some(e), _) => out.push_str(&format!("TEDB check failed: {e}\n")),
+            (None, true) => out.push_str("TEDB agrees with the table\n"),
+            (None, false) => {
+                for x in &c.differences {
+                    out.push_str(&format!(
+                        "TEDB DIFFERS: {} ours {:?} TEDB {:?}\n",
+                        x.country,
+                        x.ours,
+                        x.tedb
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn deadlines_text(d: &DeadlinesDoc) -> String {
+    format!("today {}:\n{}", d.today, deadline_lines(&d.deadlines))
+}
+
+pub fn costs_text(d: &CostsDoc) -> String {
+    let mut out = String::new();
+    for i in &d.items {
+        let note = i.note.as_deref().unwrap_or_default();
+        let amount = eur(i.monthly_cents);
+        let line = format!("  {amount:>12}  {} [{}] {note}\n", i.name, i.source);
+        out.push_str(&line);
+    }
+    out.push_str(&format!(
+        "{} a month; {} per stored TB beyond it; {} a year for the VAT work\n",
+        eur(d.monthly_cents),
+        eur(d.per_tb_month_cents),
+        eur(d.compliance_yearly_cents)
+    ));
+    if let Some(e) = &d.hetzner_error {
+        out.push_str(&format!("Hetzner not read: {e}\n"));
+    }
+    out
+}
+
+const PROJECT_HEAD: &str =
+    "month  subscribers      gross        VAT       fees      costs     margin\n";
+
+pub fn project_text(d: &ProjectDoc) -> String {
+    let mut out = String::from(PROJECT_HEAD);
+    for r in &d.projection.rows {
+        out.push_str(&format!(
+            "{:>5} {:>12.0} {:>10} {:>10} {:>10} {:>10} {:>10}\n",
+            r.month,
+            r.subscribers,
+            money::euros(r.gross_cents),
+            money::euros(r.vat_cents),
+            money::euros(r.fees_cents),
+            money::euros(r.costs_cents),
+            money::euros(r.margin_cents)
+        ));
+    }
+    let p = &d.projection;
+    let (months, margin) = (p.rows.len(), eur(p.margin_cents));
+    out.push_str(&format!("margin over {months} months: {margin}\n"));
+    for m in &p.mor {
+        out.push_str(&format!(
+            "through {}: margin {} ({} more ourselves)\n",
+            m.route.as_str(),
+            eur(m.margin_cents),
+            eur(m.ours_minus_mor_cents)
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
