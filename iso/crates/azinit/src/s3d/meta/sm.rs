@@ -329,6 +329,88 @@ fn short(req: &RaftRequest) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::s3d::raft::RaftNode;
+    use std::time::Duration;
+
+    fn entry(index: u64, key: &str) -> Entry {
+        Entry {
+            log_id: LogId::new(openraft::CommittedLeaderId::new(1, 1), index),
+            payload: EntryPayload::Normal(RaftRequest::Put {
+                bucket: "b".into(),
+                key: key.into(),
+                meta: azlin_proto::raft::ObjectMeta {
+                    size: 1,
+                    etag: "e".into(),
+                    ..Default::default()
+                },
+                if_match: None,
+                if_none_match_any: false,
+                quota_bytes: 0,
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_is_built_while_the_state_machine_keeps_applying() {
+        // RC16: VACUUM INTO held the state machine's mutex for the whole copy: on a big meta.db the
+        // apply loop and every metadata read stopped for minutes, every 5000 entries
+        let dir = tempfile::tempdir().unwrap();
+        let mut sm =
+            StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snaps")).unwrap();
+        sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+            .await
+            .unwrap();
+        let busy = sm.db.clone();
+        let guard = busy.lock().unwrap();
+        let mut builder = sm.clone();
+        let built = tokio::time::timeout(Duration::from_secs(10), builder.build_snapshot()).await;
+        drop(guard);
+        let snap = built
+            .expect("built while the state machine was busy")
+            .unwrap();
+        assert_eq!(snap.meta.last_log_id.map(|l| l.index), Some(2));
+        assert!(dir.path().join("snaps").join("snap-2.db").exists());
+        let c = RaftNode::config(false);
+        let every = match c.snapshot_policy {
+            openraft::SnapshotPolicy::LogsSinceLast(n) => n,
+            _ => 0,
+        };
+        assert!(every >= 50_000, "a snapshot every {every} entries");
+        assert!(c.replication_lag_threshold > every);
+    }
+
+    #[tokio::test]
+    async fn an_installed_snapshot_replaces_meta_db_in_one_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut leader =
+            StateMachine::open(&dir.path().join("l.db"), &dir.path().join("ls")).unwrap();
+        leader
+            .apply(vec![entry(1, "k1"), entry(2, "k2")])
+            .await
+            .unwrap();
+        let snap = leader.build_snapshot().await.unwrap();
+        let mut follower =
+            StateMachine::open(&dir.path().join("f.db"), &dir.path().join("fs")).unwrap();
+        follower.apply(vec![entry(1, "old")]).await.unwrap();
+        let mut incoming = follower.begin_receiving_snapshot().await.unwrap();
+        let mut from = snap.snapshot;
+        tokio::io::copy(&mut from, &mut incoming).await.unwrap();
+        follower
+            .install_snapshot(&snap.meta, incoming)
+            .await
+            .unwrap();
+        let db = follower.lock();
+        assert!(
+            db.object("b", "k2", false).unwrap().is_some(),
+            "the leader's state"
+        );
+        assert!(db.object("b", "old", false).unwrap().is_none());
+        drop(db);
+        assert!(
+            !dir.path().join("fs").join("incoming.db").exists(),
+            "renamed, not copied"
+        );
+    }
 
     #[test]
     fn a_snapshot_id_from_the_leader_never_names_a_path() {
