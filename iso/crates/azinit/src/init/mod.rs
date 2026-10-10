@@ -195,26 +195,29 @@ fn early_mounts() -> Vec<String> {
     problems
 }
 
+/// The kernel settings init makes at boot.
+pub const SYSCTLS: [(&str, &str); 15] = [
+    ("vm.dirty_background_bytes", "67108864"),
+    ("vm.dirty_bytes", "536870912"),
+    ("net.core.default_qdisc", "fq"),
+    ("net.ipv4.tcp_congestion_control", "bbr"),
+    ("net.core.rmem_max", "16777216"),
+    ("net.core.wmem_max", "16777216"),
+    ("net.ipv4.tcp_rmem", "4096 262144 16777216"),
+    ("net.ipv4.tcp_wmem", "4096 262144 16777216"),
+    ("net.ipv4.tcp_notsent_lowat", "131072"),
+    ("net.ipv4.ip_unprivileged_port_start", "1024"),
+    ("kernel.panic", "10"),
+    // console gets emerg..warning (init logs at warning), the ring keeps everything
+    ("kernel.printk", "5 4 1 7"),
+    ("fs.file-max", "1048576"),
+    // root never follows a symlink or a hard link s3d planted in its own directories (I4)
+    ("fs.protected_symlinks", "1"),
+    ("fs.protected_hardlinks", "1"),
+];
+
 fn sysctls() {
-    for (k, v) in [
-        ("vm.dirty_background_bytes", "67108864"),
-        ("vm.dirty_bytes", "536870912"),
-        ("net.core.default_qdisc", "fq"),
-        ("net.ipv4.tcp_congestion_control", "bbr"),
-        ("net.core.rmem_max", "16777216"),
-        ("net.core.wmem_max", "16777216"),
-        ("net.ipv4.tcp_rmem", "4096 262144 16777216"),
-        ("net.ipv4.tcp_wmem", "4096 262144 16777216"),
-        ("net.ipv4.tcp_notsent_lowat", "131072"),
-        ("net.ipv4.ip_unprivileged_port_start", "1024"),
-        ("kernel.panic", "10"),
-        // console gets emerg..warning (init logs at warning), the ring keeps everything
-        ("kernel.printk", "5 4 1 7"),
-        ("fs.file-max", "1048576"),
-        // root never follows a symlink or a hard link s3d planted in its own directories (I4)
-        ("fs.protected_symlinks", "1"),
-        ("fs.protected_hardlinks", "1"),
-    ] {
+    for (k, v) in SYSCTLS {
         if let Err(e) = sys::sysctl(k, v) {
             initwarn!("sysctl {k}: {e}");
         }
@@ -616,6 +619,22 @@ mod tests {
         // another file system at a target is not the one init wants there
         let other = "none /tmp ramfs rw 0 0\n";
         assert!(mounts_to_do(Some(other)).iter().any(|m| m.target == "/tmp"));
+    }
+
+    #[test]
+    fn an_oops_reboots_the_node_and_inits_kmsg_lines_are_not_rate_limited() {
+        let has = |k: &str, v: &str| SYSCTLS.iter().any(|(sk, sv)| *sk == k && *sv == v);
+        assert!(
+            has("kernel.panic_on_oops", "1"),
+            "an oops leaves a half-dead kernel serving"
+        );
+        assert!(has("kernel.panic", "10"));
+        assert!(
+            has("kernel.printk_devkmsg", "on"),
+            "init's boot burst into /dev/kmsg"
+        );
+        assert!(has("fs.protected_symlinks", "1"));
+        assert!(has("fs.protected_hardlinks", "1"));
     }
 
     #[test]
