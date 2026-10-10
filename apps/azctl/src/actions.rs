@@ -56,6 +56,10 @@ pub enum ActionKind {
     FailoverDisable,
     /// `cert schedule`: the daily renewal job of this computer.
     CertSchedule,
+    /// `vswitch set`: the nodes onto the vSwitch, or off it.
+    VswitchSet,
+    /// `dns forget <name> --node <n>`: a stale name forgotten.
+    DnsForget,
 }
 
 impl ActionKind {
@@ -96,6 +100,8 @@ impl ActionKind {
             ActionKind::FailoverEnable => "dns failover enable",
             ActionKind::FailoverDisable => "dns failover disable",
             ActionKind::CertSchedule => "cert schedule",
+            ActionKind::VswitchSet => "vswitch set",
+            ActionKind::DnsForget => "dns forget",
         }
     }
 

@@ -113,6 +113,53 @@ pub struct CtlConfig {
     pub secrets: SecretsConfig,
     #[serde(default)]
     pub build: BuildConfig,
+    /// Hetzner settings that are not secrets (`[hetzner]`): which DNS API holds the zones.
+    #[serde(default)]
+    pub hetzner: HetznerConfig,
+}
+
+/// Which of Hetzner's two DNS APIs holds the zones (`hetzner.dns_api`): the DNS Console's
+/// API (`dns.hetzner.com/api/v1`, an `Auth-API-Token`) or the Cloud API's zones
+/// (`api.hetzner.cloud/v1/zones/{zone}/rrsets`, a project token). Hetzner moved DNS into the Console
+/// and announced the end of the old API; until a live server confirms which one the account's
+/// zone answers on, `legacy` stays the default. `azctl dns check` asks both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HetznerDnsApi {
+    #[default]
+    Legacy,
+    Cloud,
+}
+
+impl HetznerDnsApi {
+    /// `legacy` or `cloud` (any case, blanks trimmed).
+    pub fn parse(s: &str) -> Result<HetznerDnsApi, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "legacy" => Ok(HetznerDnsApi::Legacy),
+            "cloud" => Ok(HetznerDnsApi::Cloud),
+            other => Err(format!(
+                "hetzner.dns_api is legacy (dns.hetzner.com) or cloud (the Cloud API's zones), not {other:?}"
+            )),
+        }
+    }
+
+    /// The name `config set hetzner.dns_api` takes.
+    pub fn name(self) -> &'static str {
+        match self {
+            HetznerDnsApi::Legacy => "legacy",
+            HetznerDnsApi::Cloud => "cloud",
+        }
+    }
+}
+
+/// `[hetzner]` in ctl.toml: Hetzner settings that are not secrets (the tokens live in the secrets
+/// repo, `hetzner.yaml`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct HetznerConfig {
+    /// Which DNS API holds the failover zone ([`HetznerDnsApi`]); `lb sync`'s failover records and
+    /// `cert issue --failover`'s DNS-01 go through it.
+    #[serde(default)]
+    pub dns_api: HetznerDnsApi,
 }
 
 fn default_env() -> String {
@@ -153,6 +200,10 @@ pub struct EnvConfig {
     /// `azlin_proto::node_toml::DEFAULT_NTP`; `off`: none).
     #[serde(default)]
     pub ntp: Vec<String>,
+    /// Whether `node provision` turns the node firewall on (node.toml `[firewall] enabled`): for
+    /// servers without Hetzner's firewall in front (the 10G uplink). Off by default.
+    #[serde(default)]
+    pub node_firewall: bool,
 }
 
 /// What a provisioned node asks unless `dns` says otherwise: Hetzner's resolver (inside Hetzner's
@@ -241,7 +292,8 @@ impl CtlConfig {
         )
     }
 
-    /// `key=value` from `ctl config set`: dotted keys `env`, `envs.<env>.<field>`, `secrets.repo`, `build.<field>`.
+    /// `key=value` from `ctl config set`: dotted keys `env`, `envs.<env>.<field>`, `secrets.repo`,
+    /// `build.<field>`, `hetzner.dns_api`.
     pub fn set(&mut self, key: &str, value: &str) -> anyhow::Result<()> {
         let parts: Vec<&str> = key.split('.').collect();
         match parts.as_slice() {
@@ -252,6 +304,9 @@ impl CtlConfig {
             ["build", "cache_bucket"] => self.build.cache_bucket = some(value),
             ["build", "cache_endpoint"] => self.build.cache_endpoint = some(value),
             ["build", "container_runtime"] => self.build.container_runtime = some(value),
+            ["hetzner", "dns_api"] => {
+                self.hetzner.dns_api = HetznerDnsApi::parse(value).map_err(anyhow::Error::msg)?
+            }
             ["envs", env, field] => {
                 let e = self.envs.entry(env.to_string()).or_default();
                 match *field {
@@ -266,6 +321,13 @@ impl CtlConfig {
                     "admin_from" => e.admin_from = list(value),
                     "dns" => e.dns = list(value),
                     "ntp" => e.ntp = list(value),
+                    "node_firewall" => {
+                        e.node_firewall = match value.trim() {
+                            "true" | "on" | "yes" | "1" => true,
+                            "false" | "off" | "no" | "0" | "" => false,
+                            other => anyhow::bail!("envs.{env}.node_firewall is true or false, not {other:?}"),
+                        }
+                    }
                     other => anyhow::bail!("unknown field envs.{env}.{other}"),
                 }
             }
@@ -461,6 +523,8 @@ pub struct ConfigDoc {
     pub keychain: String,
     pub envs: BTreeMap<String, EnvConfig>,
     pub secrets: SecretsConfig,
+    /// `[hetzner]`: which DNS API holds the zones (`legacy` | `cloud`).
+    pub hetzner: HetznerConfig,
     pub effective: Effective,
     pub dev: Option<DevInfo>,
 }
@@ -502,6 +566,7 @@ pub fn config_doc(cfg: &CtlConfig, env: &str) -> ConfigDoc {
         keychain: keychain::describe(),
         envs: cfg.envs.clone(),
         secrets: cfg.secrets.clone(),
+        hetzner: cfg.hetzner.clone(),
         effective: Effective {
             env: env.to_string(),
             turso_url,

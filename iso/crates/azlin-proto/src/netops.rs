@@ -1,0 +1,521 @@
+//! The node's network operations the operator steers through Turso. Nodes poll Turso
+//! and take no commands over ssh; the operator's channel is the signed `node_config` table
+//! (`Ctl::node_config_set` signs a row, every node verifies it at its poll):
+//!
+//! - `dns_forget:<name>` = `<unix seconds> all` or `<unix seconds> <node id>,<node id>`: "this
+//!   name really does not exist any more - forget it" (`azctl dns forget`): the nodes it names drop
+//!   the name's stale answer from their resolver's cache and `dns-cache.json` ([`DnsForget`]);
+//!
+//! - `vswitch_addr:<node id>` = `<IPv4>`: the node's address on the vSwitch (`azctl vswitch set`),
+//!   written once its VLAN is up; a node dials a peer's cluster port there when both have one
+//!   ([`cluster_target`]);
+//!
+//! and the pure rules both sides share: which zones a node calls its own (an NXDOMAIN there keeps
+//! the stale answer, [`own_zones`]), which addresses its firewall opens the cluster port to
+//! ([`peers_of`]).
+
+use std::collections::BTreeMap;
+
+use crate::control::ControlSnapshot;
+
+/// The `node_config` key prefix of a forget request: `dns_forget:<name>`.
+pub const DNS_FORGET_PREFIX: &str = "dns_forget:";
+/// The most forget requests a node reads per poll (the newest).
+pub const MAX_FORGETS: usize = 64;
+/// A forget request older than this is ignored: a stale answer is served 7 days at most
+/// (`azinit::util::dns::SERVE_STALE_SECS`), after that the name is gone anyway.
+pub const FORGET_MAX_AGE_SECS: i64 = 7 * 86_400;
+
+/// `s` as a DNS name compares: trimmed, lower case, no trailing dot.
+pub fn normalize_name(s: &str) -> String {
+    s.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Whether `name` (normalized) can be a host name a node resolves: 1-253 bytes of labels of 1-63
+/// letters, digits, hyphens and underscores, not starting or ending with a hyphen.
+pub fn valid_dns_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
+/// A forget request (`azctl dns forget <name> [--node <id>|--all]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsForget {
+    /// The name, normalized.
+    pub name: String,
+    /// When the operator asked (unix seconds): a node applies each request once.
+    pub at: i64,
+    /// The nodes it is for; none: every node.
+    pub nodes: Option<Vec<i64>>,
+}
+
+impl DnsForget {
+    /// The `node_config` key.
+    pub fn key(&self) -> String {
+        format!("{DNS_FORGET_PREFIX}{}", self.name)
+    }
+
+    /// The `node_config` value: `<at> all` or `<at> <id>,<id>`.
+    pub fn value(&self) -> String {
+        match &self.nodes {
+            None => format!("{} all", self.at),
+            Some(ids) => {
+                let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+                format!("{} {}", self.at, ids.join(","))
+            }
+        }
+    }
+
+    /// A request from its row; none when the key or the value is not one (an emptied row is a
+    /// withdrawn request).
+    pub fn parse(key: &str, value: &str) -> Option<DnsForget> {
+        let name = normalize_name(key.strip_prefix(DNS_FORGET_PREFIX)?);
+        if !valid_dns_name(&name) {
+            return None;
+        }
+        let (at, scope) = value.trim().split_once(' ')?;
+        let at: i64 = at.parse().ok()?;
+        let nodes = match scope.trim() {
+            "all" => None,
+            list => {
+                let mut ids = Vec::new();
+                for id in list.split(',') {
+                    ids.push(id.trim().parse::<i64>().ok()?);
+                }
+                if ids.is_empty() {
+                    return None;
+                }
+                Some(ids)
+            }
+        };
+        Some(DnsForget { name, at, nodes })
+    }
+
+    /// Whether node `node_id` is to forget the name.
+    pub fn applies_to(&self, node_id: i64) -> bool {
+        self.nodes.as_ref().is_none_or(|ids| ids.contains(&node_id))
+    }
+}
+
+/// The forget requests in `config` (the `node_config` rows) for node `node_id`, at most
+/// [`FORGET_MAX_AGE_SECS`] old at `now`: the newest [`MAX_FORGETS`], oldest first.
+pub fn forgets_for(config: &BTreeMap<String, String>, node_id: i64, now: i64) -> Vec<DnsForget> {
+    let mut out: Vec<DnsForget> = config
+        .range(DNS_FORGET_PREFIX.to_string()..)
+        .take_while(|(k, _)| k.starts_with(DNS_FORGET_PREFIX))
+        .filter_map(|(k, v)| DnsForget::parse(k, v))
+        .filter(|f| f.applies_to(node_id) && now.saturating_sub(f.at) <= FORGET_MAX_AGE_SECS)
+        .collect();
+    out.sort_by_key(|f| f.at);
+    let extra = out.len().saturating_sub(MAX_FORGETS);
+    out.drain(..extra);
+    out
+}
+
+/// The host of a URL (`https://b1.s3.azlin.io:8443/x` -> `b1.s3.azlin.io`), lower case; none
+/// without `://` or for an empty host.
+pub fn url_host(url: &str) -> Option<String> {
+    let (_, rest) = url.trim().split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => match authority.rsplit_once(':') {
+            Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) => h,
+            _ => authority,
+        },
+    };
+    let host = normalize_name(host);
+    (!host.is_empty()).then_some(host)
+}
+
+/// The most peers a node's firewall set holds (a block has 3 to 6 nodes, a public and a private
+/// address each).
+pub const MAX_PEERS: usize = 256;
+
+/// The addresses the node `me`'s firewall opens the cluster port to (`/run/azlin/firewall/peers.json`):
+/// every other node of the block, its public IPv4 (`ipv4`, else the host of
+/// `cluster_addr` when that is an IPv4 address) and its vSwitch address; sorted, no repeats, at
+/// most [`MAX_PEERS`].
+pub fn peers_of(snap: &ControlSnapshot, me: i64) -> Vec<String> {
+    let mut out: Vec<std::net::Ipv4Addr> = Vec::new();
+    for n in snap.nodes.iter().filter(|n| n.id != me) {
+        let public = n
+            .ipv4
+            .as_deref()
+            .and_then(|ip| ip.trim().parse().ok())
+            .or_else(|| {
+                let host = n.cluster_addr.rsplit_once(':').map(|(h, _)| h)?;
+                host.trim().parse().ok()
+            });
+        if let Some(ip) = public {
+            out.push(ip);
+        }
+        if let Some(ip) = private_addr(&snap.node_config, n.id) {
+            out.push(ip);
+        }
+    }
+    out.sort();
+    out.dedup();
+    out.truncate(MAX_PEERS);
+    out.iter().map(|ip| ip.to_string()).collect()
+}
+
+/// The `node_config` key prefix of a node's vSwitch address: `vswitch_addr:<node id>`.
+pub const VSWITCH_ADDR_PREFIX: &str = "vswitch_addr:";
+
+/// The `node_config` key of node `id`'s vSwitch address.
+pub fn vswitch_key(id: i64) -> String {
+    format!("{VSWITCH_ADDR_PREFIX}{id}")
+}
+
+/// Node `id`'s vSwitch address from the `node_config` rows (none: no row, an emptied one, or one
+/// that is no private IPv4 address).
+pub fn private_addr(config: &BTreeMap<String, String>, id: i64) -> Option<std::net::Ipv4Addr> {
+    let ip: std::net::Ipv4Addr = config.get(&vswitch_key(id))?.trim().parse().ok()?;
+    ip.is_private().then_some(ip)
+}
+
+/// Where to dial a peer's cluster port: its vSwitch address (with `cluster_addr`'s port) when
+/// both this node (`mine`, only once its VLAN is up) and the peer (`theirs`) have one, else its
+/// `cluster_addr` as before.
+pub fn cluster_target(
+    cluster_addr: &str,
+    mine: Option<std::net::Ipv4Addr>,
+    theirs: Option<std::net::Ipv4Addr>,
+) -> String {
+    match (mine, theirs) {
+        (Some(_), Some(theirs)) => format!("{theirs}:{}", cluster_port(cluster_addr)),
+        _ => cluster_addr.to_string(),
+    }
+}
+
+/// The port of a `cluster_addr` (`host:port`, `[v6]:port`); 7000 when it names none.
+fn cluster_port(cluster_addr: &str) -> u16 {
+    let tail = match cluster_addr.rsplit_once(']') {
+        Some((_, after)) => after,
+        None => cluster_addr,
+    };
+    tail.rsplit_once(':')
+        .and_then(|(_, p)| p.parse().ok())
+        .unwrap_or(7000)
+}
+
+/// Every `host:port` a node's cluster port answers at: its `cluster_addr` and, with a vSwitch
+/// address, that one on the same port (the pins take the node's key at both).
+pub fn cluster_addrs(snap: &ControlSnapshot, node: &crate::control::Node) -> Vec<String> {
+    let mut out = vec![node.cluster_addr.clone()];
+    if let Some(p) = private_addr(&snap.node_config, node.id) {
+        out.push(format!("{p}:{}", cluster_port(&node.cluster_addr)));
+    }
+    out
+}
+
+/// The most VLAN ids Robot hands out for a vSwitch: 4000 to 4091.
+pub const HETZNER_VLAN_IDS: std::ops::RangeInclusive<u16> = 4000..=4091;
+
+/// A `[vswitch]` section a node can bring up: a VLAN id 1-4094, a private IPv4 address with a
+/// prefix of 8 to 30 bits, an MTU of 576 to 9000. The address and its prefix.
+pub fn validate_vswitch(v: &crate::node_toml::Vswitch) -> Result<(std::net::Ipv4Addr, u8), String> {
+    if !(1..=4094).contains(&v.vlan_id) {
+        return Err(format!("vlan_id {} is no VLAN id (1-4094; Robot's vSwitch uses 4000-4091)", v.vlan_id));
+    }
+    if !(576..=9000).contains(&v.mtu) {
+        return Err(format!("mtu {} is out of 576-9000 (Hetzner's vSwitch carries 1400)", v.mtu));
+    }
+    let (ip, prefix) = v
+        .address
+        .trim()
+        .split_once('/')
+        .ok_or_else(|| format!("address {:?} needs its prefix (10.42.0.11/24)", v.address))?;
+    let ip: std::net::Ipv4Addr = ip
+        .parse()
+        .map_err(|_| format!("address {:?} is no IPv4 address", v.address))?;
+    let prefix: u8 = prefix
+        .parse()
+        .ok()
+        .filter(|p| (8..=30).contains(p))
+        .ok_or_else(|| format!("address {:?}: the prefix is 8 to 30 bits", v.address))?;
+    if !ip.is_private() {
+        return Err(format!("address {ip} is not private (10/8, 172.16/12, 192.168/16)"));
+    }
+    let host_bits = 32 - u32::from(prefix);
+    let host = u32::from(ip) & (u32::MAX >> (32 - host_bits));
+    if host == 0 || host == (u32::MAX >> (32 - host_bits)) {
+        return Err(format!("address {ip}/{prefix} is the network or its broadcast address"));
+    }
+    Ok((ip, prefix))
+}
+
+/// The most zones [`own_zones`] names.
+pub const MAX_OWN_ZONES: usize = 16;
+
+/// The zones a node calls its own (an NXDOMAIN for a name in them keeps its stale answer, RFC 8767
+/// for every other name): the parent domain of the block endpoint's host and of every node's
+/// public URL host (`b1.s3.azlin.io` -> `s3.azlin.io`: every node and block name), and the
+/// failover domain (`node_config` `failover_domain`). No IP address, no single label, no
+/// top-level domain alone; at most [`MAX_OWN_ZONES`].
+pub fn own_zones(snap: &ControlSnapshot) -> Vec<String> {
+    let parent = |host: String| -> Option<String> {
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            return None;
+        }
+        let (_, zone) = host.split_once('.')?;
+        // a zone of two labels at least: never a top-level domain alone
+        (zone.contains('.') && valid_dns_name(zone)).then(|| zone.to_string())
+    };
+    let hosts = snap
+        .block
+        .iter()
+        .map(|b| b.endpoint.as_str())
+        .chain(snap.nodes.iter().map(|n| n.public_url.as_str()))
+        .filter_map(url_host);
+    let mut out: Vec<String> = Vec::new();
+    for zone in hosts.filter_map(parent) {
+        if !out.contains(&zone) && out.len() < MAX_OWN_ZONES {
+            out.push(zone);
+        }
+    }
+    if let Some(d) = snap.node_config.get(crate::control::FAILOVER_DOMAIN_KEY) {
+        let d = normalize_name(d);
+        if crate::control::valid_domain(&d) && !out.contains(&d) && out.len() < MAX_OWN_ZONES {
+            out.push(d);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::{Block, Node};
+
+    fn config(rows: &[(&str, &str)]) -> BTreeMap<String, String> {
+        rows.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_forget_request_names_its_nodes_or_all_and_round_trips_through_its_row() {
+        let all = DnsForget {
+            name: "n3.s3.azlin.io".into(),
+            at: 1_760_000_000,
+            nodes: None,
+        };
+        assert_eq!(all.key(), "dns_forget:n3.s3.azlin.io");
+        assert_eq!(all.value(), "1760000000 all");
+        assert_eq!(DnsForget::parse(&all.key(), &all.value()), Some(all.clone()));
+        assert!(all.applies_to(1) && all.applies_to(7));
+        let some = DnsForget {
+            name: "n3.s3.azlin.io".into(),
+            at: 1_760_000_000,
+            nodes: Some(vec![2, 5]),
+        };
+        assert_eq!(some.value(), "1760000000 2,5");
+        assert_eq!(DnsForget::parse(&some.key(), &some.value()), Some(some.clone()));
+        assert!(some.applies_to(5) && !some.applies_to(1));
+        // what is not a request
+        assert_eq!(DnsForget::parse("failover_domain", "1760000000 all"), None);
+        assert_eq!(DnsForget::parse("dns_forget:", "1760000000 all"), None);
+        assert_eq!(DnsForget::parse("dns_forget:n3..azlin.io", "1 all"), None);
+        assert_eq!(DnsForget::parse("dns_forget:n3.s3.azlin.io", "soon all"), None);
+        assert_eq!(DnsForget::parse("dns_forget:n3.s3.azlin.io", "1760000000"), None);
+        assert_eq!(DnsForget::parse("dns_forget:n3.s3.azlin.io", "1760000000 x,2"), None);
+        assert_eq!(DnsForget::parse("dns_forget:n3.s3.azlin.io", ""), None, "an emptied row: withdrawn");
+        assert_eq!(
+            DnsForget::parse("dns_forget:N3.S3.Azlin.io.", "1760000000 all").map(|f| f.name),
+            Some("n3.s3.azlin.io".to_string()),
+            "the name compares normalized"
+        );
+    }
+
+    #[test]
+    fn a_node_reads_the_requests_for_it_younger_than_a_week_and_at_most_sixty_four() {
+        let now = 1_760_000_000;
+        let cfg = config(&[
+            ("dns_forget:n3.s3.azlin.io", "1759999000 all"),
+            ("dns_forget:n4.s3.azlin.io", "1759999500 2"),
+            ("dns_forget:old.s3.azlin.io", "1759000000 all"),
+            ("dns_forget:bad", "garbage"),
+            ("failover_domain", "azlin-dns-failover.com"),
+        ]);
+        let mine = forgets_for(&cfg, 1, now);
+        assert_eq!(
+            mine.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            vec!["n3.s3.azlin.io"],
+            "not node 2's, not one older than a week, not a broken row"
+        );
+        let many: BTreeMap<String, String> = (0..100)
+            .map(|i| (format!("dns_forget:n{i}.s3.azlin.io"), format!("{} all", now - 100 + i)))
+            .collect();
+        let got = forgets_for(&many, 1, now);
+        assert_eq!(got.len(), MAX_FORGETS);
+        assert_eq!(got.first().map(|f| f.at), Some(now - 100 + 36), "the newest 64, oldest first");
+        assert_eq!(got.last().map(|f| f.at), Some(now - 1));
+    }
+
+    #[test]
+    fn a_dns_name_is_labels_of_letters_digits_hyphens_and_underscores() {
+        assert!(valid_dns_name("n3.s3.azlin.io"));
+        assert!(valid_dns_name("_acme-challenge.azlin-dns-failover.com"));
+        assert!(valid_dns_name("localhost"));
+        assert!(!valid_dns_name(""));
+        assert!(!valid_dns_name("a..b"));
+        assert!(!valid_dns_name("-a.b"));
+        assert!(!valid_dns_name("a b.c"));
+        assert!(!valid_dns_name("a/b"));
+        assert!(!valid_dns_name(&"a".repeat(64)));
+        assert!(!valid_dns_name(&format!("{}.io", "a.".repeat(130))));
+    }
+
+    fn node(id: i64, url: &str) -> Node {
+        Node {
+            id,
+            block_id: 1,
+            slot: id as u32,
+            name: format!("n{id}"),
+            sign_pubkey: String::new(),
+            box_pubkey: String::new(),
+            cluster_addr: format!("203.0.113.{id}:7000"),
+            public_url: url.into(),
+            desired_release: None,
+            created_at: 0,
+            ipv4: None,
+            ipv6: None,
+            site: None,
+            target: None,
+            datacenter: None,
+        }
+    }
+
+    #[test]
+    fn the_cluster_port_opens_to_every_other_node_s_public_ipv4() {
+        let mut snap = ControlSnapshot::default();
+        let mut a = node(1, "https://n1.s3.azlin.io");
+        a.ipv4 = Some("203.0.113.1".into());
+        let mut b = node(2, "https://n2.s3.azlin.io");
+        b.ipv4 = None; // its cluster_addr names it: 203.0.113.2:7000
+        let mut c = node(3, "https://n3.s3.azlin.io");
+        c.ipv4 = Some("203.0.113.3".into());
+        let mut d = node(4, "https://n4.s3.azlin.io");
+        d.ipv4 = None;
+        d.cluster_addr = "n4.internal:7000".into(); // a name: nothing to open by address
+        snap.nodes = vec![c, a, b, d];
+        assert_eq!(
+            peers_of(&snap, 1),
+            vec!["203.0.113.2".to_string(), "203.0.113.3".to_string()],
+            "not itself, sorted, no name"
+        );
+    }
+
+    #[test]
+    fn the_cluster_port_is_dialed_on_the_vswitch_when_both_nodes_have_an_address_there() {
+        let mut cfg = config(&[
+            ("vswitch_addr:1", "10.42.0.11"),
+            ("vswitch_addr:2", "10.42.0.12"),
+            ("vswitch_addr:3", ""),
+            ("vswitch_addr:4", "203.0.113.4"),
+            ("vswitch_addr:5", "not an address"),
+        ]);
+        let ip = |s: &str| s.parse::<std::net::Ipv4Addr>().unwrap();
+        assert_eq!(private_addr(&cfg, 1), Some(ip("10.42.0.11")));
+        assert_eq!(private_addr(&cfg, 3), None, "an emptied row: off");
+        assert_eq!(private_addr(&cfg, 4), None, "a public address is no vSwitch address");
+        assert_eq!(private_addr(&cfg, 5), None);
+        assert_eq!(private_addr(&cfg, 9), None);
+        assert_eq!(vswitch_key(2), "vswitch_addr:2");
+        let peer = "203.0.113.12:7000";
+        assert_eq!(
+            cluster_target(peer, Some(ip("10.42.0.11")), Some(ip("10.42.0.12"))),
+            "10.42.0.12:7000"
+        );
+        assert_eq!(cluster_target(peer, None, Some(ip("10.42.0.12"))), peer, "this node has none");
+        assert_eq!(cluster_target(peer, Some(ip("10.42.0.11")), None), peer, "the peer has none");
+        assert_eq!(cluster_target("[2001:db8::2]:7001", Some(ip("10.0.0.1")), Some(ip("10.0.0.2"))), "10.0.0.2:7001");
+        assert_eq!(cluster_target("n2.internal", Some(ip("10.0.0.1")), Some(ip("10.0.0.2"))), "10.0.0.2:7000", "no port: the default");
+        // the pins: the node's key at both addresses; the firewall: both addresses of every other node
+        let mut snap = ControlSnapshot::default();
+        let mut a = node(1, "https://n1.s3.azlin.io");
+        a.ipv4 = Some("203.0.113.11".into());
+        let mut b = node(2, "https://n2.s3.azlin.io");
+        b.ipv4 = Some("203.0.113.12".into());
+        snap.nodes = vec![a, b.clone()];
+        cfg.remove("vswitch_addr:4");
+        snap.node_config = cfg;
+        assert_eq!(cluster_addrs(&snap, &b), vec!["203.0.113.2:7000".to_string(), "10.42.0.12:7000".to_string()]);
+        assert_eq!(peers_of(&snap, 1), vec!["10.42.0.12".to_string(), "203.0.113.12".to_string()]);
+    }
+
+    #[test]
+    fn a_vswitch_section_needs_a_vlan_id_a_private_address_with_a_prefix_and_a_sane_mtu() {
+        use crate::node_toml::Vswitch;
+        let v = |vlan_id: u16, address: &str, mtu: u16| Vswitch {
+            vlan_id,
+            address: address.into(),
+            mtu,
+            iface: None,
+        };
+        assert_eq!(
+            validate_vswitch(&v(4000, "10.42.0.11/24", 1400)),
+            Ok(("10.42.0.11".parse().unwrap(), 24))
+        );
+        assert!(validate_vswitch(&v(0, "10.42.0.11/24", 1400)).is_err(), "VLAN 0 is untagged");
+        assert!(validate_vswitch(&v(4095, "10.42.0.11/24", 1400)).is_err());
+        assert!(validate_vswitch(&v(4000, "10.42.0.11", 1400)).is_err(), "a prefix is needed");
+        assert!(validate_vswitch(&v(4000, "203.0.113.5/24", 1400)).is_err(), "not private");
+        assert!(validate_vswitch(&v(4000, "10.42.0.0/24", 1400)).is_err(), "the network itself");
+        assert!(validate_vswitch(&v(4000, "10.42.0.255/24", 1400)).is_err(), "the broadcast address");
+        assert!(validate_vswitch(&v(4000, "10.42.0.11/31", 1400)).is_err());
+        assert!(validate_vswitch(&v(4000, "10.42.0.11/24", 100)).is_err());
+        assert!(validate_vswitch(&v(100, "192.168.7.2/16", 9000)).is_ok(), "not Hetzner's range, still a VLAN");
+    }
+
+    #[test]
+    fn a_node_calls_the_block_domain_and_the_failover_domain_its_own() {
+        let mut snap = ControlSnapshot::default();
+        snap.block = Some(Block {
+            id: 1,
+            name: "b1".into(),
+            endpoint: "https://b1.s3.azlin.io".into(),
+            box_pubkey: String::new(),
+            k: 2,
+            m: 1,
+            backend: "local".into(),
+            created_at: 0,
+        });
+        snap.nodes = vec![
+            node(1, "https://n1.s3.azlin.io"),
+            node(2, "https://N2.S3.azlin.io:8443/"),
+            node(3, "http://203.0.113.3:9000"),
+        ];
+        snap.node_config
+            .insert("failover_domain".into(), "Azlin-DNS-Failover.com.".into());
+        assert_eq!(
+            own_zones(&snap),
+            vec!["s3.azlin.io".to_string(), "azlin-dns-failover.com".to_string()]
+        );
+        // a dev block addressed by IP: no zone; a bare top-level domain never
+        let mut dev = ControlSnapshot::default();
+        dev.nodes = vec![node(1, "http://127.0.0.1:9001"), node(2, "http://localhost:9002")];
+        assert!(own_zones(&dev).is_empty());
+        let mut short = ControlSnapshot::default();
+        short.nodes = vec![node(1, "https://azlin.io")];
+        assert!(own_zones(&short).is_empty(), "the parent of azlin.io is io");
+        assert_eq!(url_host("https://b1.s3.azlin.io:8443/x").as_deref(), Some("b1.s3.azlin.io"));
+        assert_eq!(url_host("http://[2001:db8::1]:9000").as_deref(), Some("2001:db8::1"));
+        assert_eq!(url_host("b1.s3.azlin.io"), None);
+    }
+}

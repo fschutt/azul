@@ -352,4 +352,91 @@ mod tests {
         let dns = ServerName::try_from("n1.internal").unwrap();
         assert!(v.check_at(&cert_a, &dns).is_ok(), "a host name, any case");
     }
+
+    /// One in-memory TLS handshake between `client` and `server`: Ok when both finish.
+    fn handshake(
+        client: &mut rustls::ClientConnection,
+        server: &mut rustls::ServerConnection,
+    ) -> Result<(), rustls::Error> {
+        for _ in 0..20 {
+            let mut buf = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut buf).unwrap();
+            }
+            let mut rd = &buf[..];
+            while !rd.is_empty() {
+                server.read_tls(&mut rd).unwrap();
+            }
+            server.process_new_packets()?;
+            let mut buf = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut buf).unwrap();
+            }
+            let mut rd = &buf[..];
+            while !rd.is_empty() {
+                client.read_tls(&mut rd).unwrap();
+            }
+            client.process_new_packets()?;
+            if !client.is_handshaking() && !server.is_handshaking() {
+                // TLS 1.3: the client's certificate reaches the server after the client is done
+                let mut buf = Vec::new();
+                while client.wants_write() {
+                    client.write_tls(&mut buf).unwrap();
+                }
+                let mut rd = &buf[..];
+                while !rd.is_empty() {
+                    server.read_tls(&mut rd).unwrap();
+                }
+                server.process_new_packets()?;
+                return Ok(());
+            }
+        }
+        Err(rustls::Error::General("no progress".into()))
+    }
+
+    /// The pin check holds for inbound connections too, not only for the peers this node dials.
+    /// With no firewall in front of the cluster port (a 10G-uplink server without the optional
+    /// node firewall), mutual TLS is the only wall: the server takes a client only with the key
+    /// of a node of the block, proven in the handshake; a stranger's key or no certificate at all
+    /// ends the handshake.
+    #[test]
+    fn an_inbound_peer_needs_the_key_of_a_node_of_the_block_and_a_stranger_or_no_certificate_is_refused() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let (server_id, member, stranger) = (
+            Seed::generate().identity(),
+            Seed::generate().identity(),
+            Seed::generate().identity(),
+        );
+        let (server_cert, server_key) = node_identity(&server_id, "n1").unwrap();
+        let block = Arc::new(Pins::default());
+        block.set_nodes(vec![
+            ("10.0.0.1:7000".into(), server_id.verifying_key().to_bytes()),
+            ("10.0.0.2:7000".into(), member.verifying_key().to_bytes()),
+        ]);
+        let server_cfg = server_config(server_cert, server_key, block.clone()).unwrap();
+        let dial = |who: &ed25519_dalek::SigningKey, name: &str| {
+            let (cert, key) = node_identity(who, name).unwrap();
+            let cfg = client_config(cert, key, block.clone()).unwrap();
+            let to = ServerName::from(std::net::IpAddr::from([10, 0, 0, 1]));
+            let mut client = rustls::ClientConnection::new(cfg, to).unwrap();
+            let mut server = rustls::ServerConnection::new(server_cfg.clone()).unwrap();
+            handshake(&mut client, &mut server)
+        };
+        assert!(dial(&member, "n2").is_ok(), "a node of the block gets in");
+        let e = dial(&stranger, "n9").unwrap_err();
+        assert!(e.to_string().contains("not a node of this block"), "{e}");
+        // a client without any certificate: client authentication is mandatory
+        let verifier: Arc<dyn ServerCertVerifier> = PinnedVerifier::new(block.clone());
+        let bare = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        let to = ServerName::from(std::net::IpAddr::from([10, 0, 0, 1]));
+        let mut client = rustls::ClientConnection::new(Arc::new(bare), to).unwrap();
+        let mut server = rustls::ServerConnection::new(server_cfg.clone()).unwrap();
+        assert!(handshake(&mut client, &mut server).is_err(), "no certificate, no connection");
+        // the node's own key from another address is still a node of the block inbound (the
+        // server learns the key, not the address): what dials it is a block member either way
+        assert!(PinnedVerifier::new(block).client_auth_mandatory());
+    }
 }

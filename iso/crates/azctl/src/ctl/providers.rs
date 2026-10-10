@@ -19,16 +19,22 @@ use super::secrets;
 pub enum Provider {
     Robot,
     Cloud,
+    /// The DNS Console's API (`dns.hetzner.com`, `hetzner.dns_api = legacy`).
     HetznerDns,
+    /// The Cloud API's DNS zones (`api.hetzner.cloud/v1/zones`, `hetzner.dns_api = cloud`): the
+    /// same host as [`Provider::Cloud`], its own fixtures folder and token (`hetzner.dns_token`,
+    /// else `hetzner.cloud_token`).
+    HetznerCloudDns,
     Cloudflare,
 }
 
 impl Provider {
-    fn base(&self) -> &'static str {
+    pub fn base(&self) -> &'static str {
         match self {
             Provider::Robot => "https://robot-ws.your-server.de",
             Provider::Cloud => "https://api.hetzner.cloud/v1",
             Provider::HetznerDns => "https://dns.hetzner.com/api/v1",
+            Provider::HetznerCloudDns => "https://api.hetzner.cloud/v1",
             Provider::Cloudflare => "https://api.cloudflare.com/client/v4",
         }
     }
@@ -37,6 +43,7 @@ impl Provider {
             Provider::Robot => "hetzner-robot",
             Provider::Cloud => "hetzner-cloud",
             Provider::HetznerDns => "hetzner-dns",
+            Provider::HetznerCloudDns => "hetzner-cloud-dns",
             Provider::Cloudflare => "cloudflare",
         }
     }
@@ -203,6 +210,18 @@ impl Api {
                 None,
                 Some(
                     secrets::provider(&self.cfg, &env, "hetzner", "dns_token")
+                        .ok_or_else(|| missing(&env, "hetzner.dns_token"))?,
+                ),
+            )),
+            // a Cloud project token for the project that holds the zone: the DNS token when one
+            // is set, else the servers' token (one project for both)
+            Provider::HetznerCloudDns => Ok((
+                None,
+                Some(
+                    secrets::provider(&self.cfg, &env, "hetzner", "dns_token")
+                        .filter(|t| !t.is_empty())
+                        .or_else(|| secrets::provider(&self.cfg, &env, "hetzner", "cloud_token"))
+                        .filter(|t| !t.is_empty())
                         .ok_or_else(|| missing(&env, "hetzner.dns_token"))?,
                 ),
             )),
@@ -419,6 +438,99 @@ fn describe(p: Provider, method: &str, path: &str, body: Option<&Value>) -> Stri
     } else {
         format!("{method} {} {path} ({})", p.dir(), fields.join(" "))
     }
+}
+
+impl Api {
+    /// A read-only `GET` that reports what came back instead of failing on it (`dns check`): the
+    /// status (none: no answer, or no credential to send), the body and the error. A fixture
+    /// answers 200 when it exists; a dry run reads through like [`Api::call`].
+    pub async fn probe(&self, p: Provider, path: &str) -> Probe {
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Call {
+                provider: p,
+                method: "GET".into(),
+                path: path.into(),
+                body: None,
+            });
+        let transport = match (&self.transport, &self.reads) {
+            (Transport::DryRun, Some(reads)) => reads,
+            (t, _) => t,
+        };
+        match transport {
+            Transport::DryRun | Transport::Fixtures { .. } => match self.fixture(p, "GET", path) {
+                Some(body) => Probe {
+                    status: Some(200),
+                    body,
+                    error: None,
+                },
+                None => Probe {
+                    status: None,
+                    body: Value::Null,
+                    error: Some(format!("no fixture for GET {path}")),
+                },
+            },
+            Transport::Live { http } | Transport::Mock { http, .. } => {
+                let mock = match transport {
+                    Transport::Mock { base, .. } => Some(base.as_str()),
+                    _ => None,
+                };
+                let (basic, bearer) = match self.auth(p) {
+                    Ok(creds) => creds,
+                    Err(e) if mock.is_none() => {
+                        return Probe {
+                            status: None,
+                            body: Value::Null,
+                            error: Some(format!("{e:#}")),
+                        }
+                    }
+                    Err(_) => (None, None),
+                };
+                // a probe answers within 15 s whatever the client's own timeout is
+                let mut req = http
+                    .get(call_url(p, mock, path))
+                    .timeout(std::time::Duration::from_secs(15));
+                if let Some((u, pw)) = basic {
+                    req = req.basic_auth(u, Some(pw));
+                }
+                if let Some(t) = bearer {
+                    req = if p == Provider::HetznerDns {
+                        req.header("Auth-API-Token", t)
+                    } else {
+                        req.bearer_auth(t)
+                    };
+                }
+                match req.send().await {
+                    Ok(r) => {
+                        let status = r.status().as_u16();
+                        let body: Value = r.json().await.unwrap_or(Value::Null);
+                        Probe {
+                            status: Some(status),
+                            body,
+                            error: None,
+                        }
+                    }
+                    Err(e) => Probe {
+                        status: None,
+                        body: Value::Null,
+                        error: Some(e.to_string()),
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// What a [`Api::probe`] got back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Probe {
+    /// The HTTP status (none: no answer, or no credential to send).
+    pub status: Option<u16>,
+    /// The answer's JSON (null when it was none).
+    pub body: Value,
+    /// Why there was no answer.
+    pub error: Option<String>,
 }
 
 /// A provider credential the secrets repo lacks.
@@ -1236,46 +1348,34 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
     Ok(plan)
 }
 
-/// The failover zone's records at Hetzner DNS (`GET /records?zone_id=`).
-async fn failover_existing(api: &Api, zone_id: &str) -> anyhow::Result<Vec<Value>> {
-    let existing = api
-        .call(
-            Provider::HetznerDns,
-            "GET",
-            &format!("/records?zone_id={zone_id}"),
-            None,
-        )
-        .await?;
-    Ok(existing["records"].as_array().cloned().unwrap_or_default())
-}
-
 /// A node record's name in the failover zone: `n1.<domain>` is `n1` there.
 fn failover_short(name: &str, domain: &str) -> String {
     name.trim_end_matches(&format!(".{domain}")).to_string()
 }
 
 /// How many of `wanted` (node records in `domain`, [`node_records`]) the failover zone has with
-/// the same address (`dns failover status`).
+/// the same address (`dns failover status`), through the configured Hetzner DNS API.
 pub async fn failover_records_present(
     api: &Api,
     zone_id: &str,
     domain: &str,
     wanted: &BTreeMap<(String, String), String>,
 ) -> anyhow::Result<usize> {
-    let existing = failover_existing(api, zone_id).await?;
+    let sets = super::hetzner_dns::zone(api, zone_id).record_sets().await?;
+    let have = super::hetzner_dns::by_key(&sets);
     Ok(wanted
         .iter()
         .filter(|((name, typ), content)| {
-            let short = failover_short(name, domain);
-            existing
-                .iter()
-                .any(|r| r["name"] == short && r["type"] == **typ && r["value"] == **content)
+            have.get(&(failover_short(name, domain), typ.clone()))
+                .is_some_and(|s| s.values.iter().any(|v| v == *content))
         })
         .count())
 }
 
 /// The node records on the failover domain at Hetzner DNS (§7.12): each of `wanted` (names in
-/// `domain`) as `n<ID>` in the zone `zone_id` of `fdomain`, TTL 1 day; changes go into `plan`.
+/// `domain`) as `n<ID>` in the zone `zone_id` of `fdomain`, TTL 1 day, one address per name;
+/// through the API `hetzner.dns_api` names (legacy or the Cloud API's zones); changes
+/// go into `plan`.
 pub async fn sync_failover_records(
     api: &Api,
     zone_id: &str,
@@ -1284,28 +1384,23 @@ pub async fn sync_failover_records(
     wanted: &BTreeMap<(String, String), String>,
     plan: &mut LbPlan,
 ) -> anyhow::Result<()> {
-    let existing = failover_existing(api, zone_id).await?;
+    let zone = super::hetzner_dns::zone(api, zone_id);
+    let sets = zone.record_sets().await?;
+    let have = super::hetzner_dns::by_key(&sets);
     for ((name, typ), content) in wanted {
         let short = failover_short(name, domain);
-        let body =
-            json!({"zone_id": zone_id, "type": typ, "name": short, "value": content, "ttl": 86400});
-        match existing
-            .iter()
-            .find(|r| r["name"] == short && r["type"] == *typ)
-        {
-            Some(r) if r["value"] != *content => {
+        let existing = have.get(&(short.clone(), typ.clone())).copied();
+        match existing {
+            Some(e) if e.values.len() == 1 && e.values.first() == Some(content) => {}
+            Some(e) => {
                 plan.updates
                     .push(format!("failover {typ} {short}.{fdomain}"));
-                let path = format!("/records/{}", r["id"].as_str().unwrap_or(""));
-                api.call(Provider::HetznerDns, "PUT", &path, Some(body))
-                    .await?;
+                zone.set_one(&short, typ, content, 86_400, Some(e)).await?;
             }
-            Some(_) => {}
             None => {
                 plan.creates
                     .push(format!("failover {typ} {short}.{fdomain}"));
-                api.call(Provider::HetznerDns, "POST", "/records", Some(body))
-                    .await?;
+                zone.set_one(&short, typ, content, 86_400, None).await?;
             }
         }
     }

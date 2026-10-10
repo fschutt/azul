@@ -1,6 +1,8 @@
 # Provider fixtures (§7.9, M6c)
 
-Recorded answers of the Hetzner Robot, Hetzner Cloud, Hetzner DNS and Cloudflare APIs, one file per
+Recorded answers of the Hetzner Robot, Hetzner Cloud, Hetzner DNS (`hetzner-dns`: the DNS Console's
+API; `hetzner-cloud-dns`: the Cloud API's zones, UNVERIFIED shapes, see its README) and Cloudflare
+APIs, one file per
 `<METHOD> <path>` (slashes become underscores). `AZLIN_PROVIDER_FIXTURES=iso/fixtures` makes every
 `ctl` provider command replay them instead of calling the API; `azctl test providers` runs the
 commands against them and checks the call sequences. `--dry-run` prints the calls and also answers

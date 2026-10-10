@@ -128,6 +128,12 @@ Options:
   -h, --help       Print help
 ```
 
+Keys: `env`, `secrets.repo`, `secrets.clone_dir`, `build.<field>`, `hetzner.dns_api` (`legacy` |
+`cloud`: which Hetzner DNS API holds the failover zone, `legacy` until `azctl dns check` says
+otherwise), `envs.<env>.<field>` (`turso_url`, `domain`, `failover_domain`, `hetzner_project`,
+`cloudflare_zone`, `token_server`, `healthchecks_ping`, `admin_port`, `admin_from`, `dns`, `ntp`,
+`node_firewall` (`true` | `false`: `node provision` turns the node firewall on)).
+
 ### `azctl schema`
 
 Apply `schema/control.sql` to the environment's database
@@ -2295,6 +2301,20 @@ Options:
   -h, --help       Print help
 ```
 
+#### `azctl firewall status`
+
+```
+azctl firewall status [--block <b1>] [OPTIONS]
+```
+
+Read-only. Per node: Robot's firewall (`GET /firewall/{server number}`: active, disabled, in process,
+unavailable with Robot's code for a server without one such as the 10G uplink) or the block's Cloud
+Firewall (applied or not), the node firewall (node.toml `[firewall]` in azctl's copy and the node's
+`/admin/status` `net.firewall.state`: on, off, failed with the reason), and what stands in front of
+it: both, Hetzner's, the node's, NEITHER (mutual TLS and the admin token only) or unknown. Per block a
+warning naming the nodes with neither. Exits 1 unless every node has one. `envs.<env>.node_firewall
+true` makes `node provision` turn the node firewall on.
+
 #### `azctl firewall sync`
 
 Robot's firewall per dedicated node, one Cloud Firewall per block of Cloud servers
@@ -2432,6 +2452,9 @@ azctl dns [OPTIONS] <COMMAND>
 Commands:
   rdns      
   failover  The failover domain (D36, §7.12): `enable`, `disable`, `status`
+  check     Which Hetzner DNS API answers the configured token (read-only) and whether `hetzner.dns_api` should change
+  stale     The names each node serves from a stale answer (its resolver's `dns.stale_names`)
+  forget    "This name really does not exist any more - forget it": the nodes drop its stale answer
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -2498,6 +2521,67 @@ azctl dns failover status [OPTIONS]
 The domain, whether the zone and the token are set, whether it is on, the node records wanted and
 present at Hetzner DNS, and every block's failover certificate. Exits 1 when it is on and a
 certificate is due or missing.
+
+#### `azctl dns check`
+
+```
+azctl dns check [OPTIONS]
+```
+
+Which of Hetzner's two DNS APIs answers the configured token: `GET /zones` at the DNS Console's API
+(`dns.hetzner.com/api/v1`, `Auth-API-Token: <env>/hetzner.dns_token`) and at the Cloud API's zones
+(`api.hetzner.cloud/v1/zones`, `Bearer <env>/hetzner.dns_token`, else `hetzner.cloud_token`).
+Read-only; needs no Turso. Per API: answers (how many zones, whether the failover zone
+`hetzner.failover_zone_id` or a zone named like the failover domain is among them), refuses the
+token (401/403), gone (404/410), another status, or no answer. Then the advice: keep
+`hetzner.dns_api`, or `azctl config set hetzner.dns_api cloud|legacy`. Exits 1 when the configured
+API is not the one that holds the zone. Run it on day one of a semi-live server.
+
+`hetzner.dns_api` (ctl.toml `[hetzner] dns_api`, `legacy` by default until verified) picks the API
+for `lb sync`'s failover records and `cert issue|renew --failover`'s DNS-01 TXT records
+(`azctl/src/ctl/hetzner_dns.rs`; the Cloud API's shapes are UNVERIFIED, see
+`iso/fixtures/hetzner-cloud-dns/README.md`).
+
+#### `azctl dns stale`
+
+```
+azctl dns stale [--node <n3|3>] [OPTIONS]
+```
+
+The names each node serves from a stale answer (its `/admin/status` `dns.stale_names`, through the
+admin port and token): the name, the addresses, when a resolver last answered, since when it is
+stale, whether a resolver said NXDOMAIN and whether the name is in the operator's own zones (those
+keep their stale answer over an NXDOMAIN; every other name loses it, RFC 8767). Each line names its
+`azctl dns forget` command.
+
+#### `azctl dns forget`
+
+```
+azctl dns forget <NAME> [--node <n3|3> | --all] [--dry-run] [OPTIONS]
+```
+
+"This name really does not exist any more - forget it": the signed `node_config` row
+`dns_forget:<name>` = `<unix seconds> all` (or `<ids>` with `--node`; neither: every node). Each
+node applies it once at its next poll (30 s): the name leaves its resolver's cache and
+`dns-cache.json`, a `dns_forget` event goes to Turso, the next lookup asks the resolvers. Asks the
+question in those words (`--yes` answers it; the AzCtl GUI asks it in a dialog first). Forgetting a
+name again later writes a newer time, which the nodes apply again.
+
+### `azctl vswitch`
+
+```
+azctl vswitch set --vlan <4000-4091> --subnet <10.42.0.0/24> [--mtu 1400] [--block <b1>] [--dry-run]
+azctl vswitch set --node <n3> --address <10.42.0.13/24> --vlan <id> [--dry-run]
+azctl vswitch set --off [--block <b1> | --node <n3>] [--dry-run]
+azctl vswitch status [--block <b1>]
+```
+
+The opt-in vSwitch (PLAN §8.1 "vSwitch"). Order the vSwitch in Robot and attach the block's servers
+first (the plan lists the steps as warnings). `set` plans, asks, then: per node `POST /admin/vswitch`
+with its admin token (node.toml `[vswitch]`; init brings up `vlan<id>`), waits until every VLAN is
+up (60 s each), then writes the signed rows `vswitch_addr:<id>`; a node dials a peer there only when
+both have one and it answers. `--off` empties the rows first, then removes the sections. `status`
+exits 1 when a node has a row but its VLAN is not up with that address.
 
 ### `azctl release`
 

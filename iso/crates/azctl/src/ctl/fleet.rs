@@ -1190,6 +1190,20 @@ async fn provision_steps(
     }
     let env_cfg = cfg.env_config(env);
     toml.dns = env_cfg.node_dns();
+    // the node firewall is opt-in per environment; the admin port opens to admin_from,
+    // the cluster port to the block's other nodes until s3d's first poll names them
+    let peers = ctl
+        .nodes(Some(block.id))
+        .await?
+        .into_iter()
+        .filter(|n| n.id != node.id)
+        .filter_map(|n| n.ipv4)
+        .collect();
+    toml.firewall = azlin_proto::node_toml::Firewall {
+        enabled: env_cfg.node_firewall,
+        admin_from: env_cfg.admin_from.clone(),
+        peers,
+    };
     toml.ntp = env_cfg.ntp;
     // the building the server stands in, from the provider (the failure domain of `block
     // placement`); a provider that does not answer leaves it for `node sync-datacenters`

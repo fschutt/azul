@@ -282,7 +282,7 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
             Row {
                 label: format!("{} {}", n.name, n.state),
                 cells: vec![
-                    text(n.name.clone()),
+                    crate::netops::node_cell(s, &b.name, &n.name),
                     text(n.slot.to_string()),
                     state_badge(&n.state),
                     text(or_dash(n.role.as_deref())),
@@ -368,11 +368,11 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
             Act::Live(b.name.clone()),
         )
     };
-    card_with(
-        &format!("Block {}", b.name),
-        vec![health_badge(&b.health), live_button],
-        body,
-    )
+    let mut head = vec![health_badge(&b.health)];
+    // a node with neither Hetzner's firewall nor its own, once the Network page checked
+    head.extend(crate::netops::block_badge(s, &b.name));
+    head.push(live_button);
+    card_with(&format!("Block {}", b.name), head, body)
 }
 
 fn overview(s: &AzCtl, app: &RefAny) -> Dom {
@@ -1137,6 +1137,7 @@ fn node_disks(col: &mut Dom, d: &DiskStatusDoc, app: &RefAny) {
 fn network(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     crate::cover::failover(&mut col, s, app);
+    crate::netops::network_cards(&mut col, s, app);
     let f = &s.forms;
     let net_running = s.fetching("net");
     col.add_child(card(
@@ -3539,6 +3540,7 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
         ));
     }
     col.add_child(card("azctl's configuration (config show)", cfg));
+    crate::netops::settings_card(&mut col, s, app);
     let mut dev = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::DEV_STATUS));
     dev.add_child(form_row(vec![
         button("Check the dev environment", "dev-status-run", app, Act::DevStatus),

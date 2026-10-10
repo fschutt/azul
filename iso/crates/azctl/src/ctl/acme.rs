@@ -1,7 +1,7 @@
 //! ACME (RFC 8555) for the block certificate (D13, §7.1): one wildcard certificate per environment
 //! (`*.s3-trial.azlin.io` and `s3-trial.azlin.io`), validated with DNS-01 at Cloudflare and issued by
 //! Let's Encrypt; the failover domain's (D36) the same way with DNS-01 at Hetzner DNS
-//! ([`HetznerDns`]). `azctl cert issue` seals it into `tls_certs` for every block (§4.7; the
+//! ([`HetznerDns`], either of Hetzner's DNS APIs, `hetzner.dns_api`). `azctl cert issue` seals it into `tls_certs` for every block (the
 //! failover domain's into `tls_domain_certs`); the nodes swap it in at their next poll.
 //!
 //! Hand-rolled on what the workspace already has, no ACME crate: the account key is ECDSA P-256
@@ -169,8 +169,9 @@ pub fn hetzner_txt_record(zone_id: &str, name: &str, value: &str) -> Value {
     json!({"zone_id": zone_id, "type": "TXT", "name": name, "value": value, "ttl": 60})
 }
 
-/// TXT records at Hetzner DNS (`/records`; the `hetzner.dns_token` needs the zone): DNS-01 for the
-/// failover domain's certificate (D36), whose zone lives there.
+/// TXT records at Hetzner DNS: DNS-01 for the failover domain's certificate, whose zone
+/// lives there, through the API `hetzner.dns_api` names (the DNS Console's `/records` or the Cloud
+/// API's RRSets, [`super::hetzner_dns`]; the `hetzner.dns_token` needs the zone).
 pub struct HetznerDns<'a> {
     pub api: &'a Api,
     pub zone_id: String,
@@ -183,23 +184,15 @@ impl Dns for HetznerDns<'_> {
     async fn add_txt(&self, name: &str, value: &str) -> anyhow::Result<String> {
         let relative = relative_name(name, &self.zone_name)
             .ok_or_else(|| anyhow::anyhow!("{name} is not in the zone {}", self.zone_name))?;
-        let body = hetzner_txt_record(&self.zone_id, &relative, value);
-        let r = self
-            .api
-            .call(Provider::HetznerDns, "POST", "/records", Some(body))
-            .await?;
-        r["record"]["id"]
-            .as_str()
-            .map(String::from)
-            .ok_or_else(|| anyhow::anyhow!("Hetzner DNS: no record id in {r}"))
+        super::hetzner_dns::zone(self.api, &self.zone_id)
+            .add_txt(&relative, value, 60)
+            .await
     }
 
     async fn remove_txt(&self, id: &str) -> anyhow::Result<()> {
-        let path = format!("/records/{id}");
-        self.api
-            .call(Provider::HetznerDns, "DELETE", &path, None)
-            .await?;
-        Ok(())
+        super::hetzner_dns::zone(self.api, &self.zone_id)
+            .remove_txt(id)
+            .await
     }
 }
 

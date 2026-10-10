@@ -103,6 +103,31 @@ pub async fn run(ctl: &Ctl) -> Suite {
         Ok(format!("{} creates, {} updates, {} deletes", plan.creates.len(), plan.updates.len(), plan.deletes.len()))
     })
     .await;
+    s.run("lb sync with hetzner.dns_api = cloud: the failover records as RRSets of the Cloud API's zone (UNVERIFIED shapes)", || async {
+        let mut api = api();
+        api.cfg.hetzner.dns_api = super::super::config::HetznerDnsApi::Cloud;
+        let plan = providers::lb_sync(&api, ctl, true).await.map_err(|e| e.to_string())?;
+        let calls = api.calls();
+        expect(
+            calls.iter().any(|c| c.provider == Provider::HetznerCloudDns && c.method == "POST" && c.path == "/zones/fz1/rrsets"),
+            "failover RRSets at the Cloud API".into(),
+        )?;
+        expect(
+            !calls.iter().any(|c| c.provider == Provider::HetznerDns),
+            "nothing at the legacy API".into(),
+        )?;
+        Ok(format!("{} creates", plan.creates.len()))
+    })
+    .await;
+    s.run("dns check: both Hetzner DNS APIs asked, read-only", || async {
+        let api = api();
+        let doc = super::super::hetzner_dns::check(&api, Some("fz1".into()), "azlin-dns-failover.com".into()).await;
+        let calls = api.calls();
+        expect(calls.iter().all(|c| c.method == "GET"), format!("read-only: {calls:?}"))?;
+        expect(doc.apis.len() == 2, format!("{} APIs asked", doc.apis.len()))?;
+        Ok(doc.advice)
+    })
+    .await;
     s.run("dns rdns: a PTR per node IP", || async {
         let api = api();
         // the dev nodes have 127.0.0.1; the Robot fixture answers for 203.0.113.10 only, so this checks

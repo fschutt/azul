@@ -97,6 +97,14 @@ pub enum Field {
     DeleteKeys,
     /// `drives delete-objects --reason`.
     DeleteReason,
+    /// `vswitch set --vlan`.
+    VswitchVlan,
+    /// `vswitch set --subnet`.
+    VswitchSubnet,
+    /// `vswitch set --mtu` (empty: 1400).
+    VswitchMtu,
+    /// `vswitch set --block` (empty: every block).
+    VswitchBlock,
 }
 
 /// Every on / off choice of the pages.

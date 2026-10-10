@@ -219,11 +219,16 @@ impl Client {
             return Some(a.clone());
         }
         drop(overrides);
-        self.control
-            .get()
-            .snap
-            .node(node as i64)
-            .map(|n| n.cluster_addr.clone())
+        // the vSwitch address when both sides have one and it answers, else the public one
+        let st = self.control.get();
+        let peer = st.snap.node(i64::try_from(node).ok()?)?;
+        let mine = super::netops::my_private(&st.snap, self.control.node_id);
+        let theirs = super::netops::peer_private(&st.snap, peer.id);
+        Some(azlin_proto::netops::cluster_target(
+            &peer.cluster_addr,
+            mine,
+            theirs,
+        ))
     }
 
     fn url(&self, node: u64, path: &str) -> Result<String, ClusterError> {

@@ -38,6 +38,17 @@ pub struct ConfigRequest {
     /// The node's renewed Turso token (§4.9 "Node Turso tokens", [`super::node_token`]).
     #[serde(default)]
     pub control_token: Option<String>,
+    /// The `[vswitch]` section set or removed (`POST /admin/vswitch`).
+    #[serde(default)]
+    pub vswitch: Option<VswitchChange>,
+}
+
+/// A change of node.toml's `[vswitch]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VswitchChange {
+    Set(azlin_proto::node_toml::Vswitch),
+    Remove,
 }
 
 impl ConfigRequest {
@@ -54,6 +65,16 @@ impl ConfigRequest {
         }
         if let Some(t) = &self.control_token {
             out = set_key(&out, "control_token", toml::Value::String(t.clone()))?;
+        }
+        match &self.vswitch {
+            Some(VswitchChange::Set(v)) => {
+                let value = toml::Value::try_from(v).map_err(|e| e.to_string())?;
+                out = set_key(&out, "vswitch", value)?;
+            }
+            Some(VswitchChange::Remove) => {
+                out = azlin_proto::node_toml::remove_key(&out, "vswitch")?;
+            }
+            None => {}
         }
         Ok(out)
     }
@@ -266,6 +287,7 @@ impl AdminToken {
             admin_token_sha256: Some(new.clone()),
             master_keys: None,
             control_token: None,
+            vswitch: None,
         };
         persist(&self.persist, &req).await?;
         *self.sha256.write().unwrap_or_else(|p| p.into_inner()) = Some(new);
@@ -328,6 +350,8 @@ mod tests {
             dev: Default::default(),
             iroh: Default::default(),
             tls: Default::default(),
+            firewall: Default::default(),
+            vswitch: None,
         };
         let p = dir.join("node.toml");
         std::fs::write(&p, n.to_toml()).unwrap();
@@ -337,6 +361,38 @@ mod tests {
     fn read(p: &Path) -> NodeToml {
         let text = std::fs::read_to_string(p).unwrap();
         NodeToml::parse(&text).unwrap()
+    }
+
+    #[test]
+    fn a_vswitch_request_sets_or_removes_the_section_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = node_toml(dir.path(), "old");
+        let v = azlin_proto::node_toml::Vswitch {
+            vlan_id: 4000,
+            address: "10.42.0.13/24".into(),
+            mtu: 1400,
+            iface: None,
+        };
+        let set = ConfigRequest {
+            id: "r2".into(),
+            vswitch: Some(VswitchChange::Set(v.clone())),
+            ..Default::default()
+        };
+        let text = set.apply(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let after = NodeToml::parse(&text).unwrap();
+        assert_eq!(after.vswitch, Some(v));
+        assert_eq!(after.admin_token_sha256, read(&p).admin_token_sha256, "the rest stays");
+        let off = ConfigRequest {
+            id: "r3".into(),
+            vswitch: Some(VswitchChange::Remove),
+            ..Default::default()
+        };
+        let back = NodeToml::parse(&off.apply(&text).unwrap()).unwrap();
+        assert_eq!(back.vswitch, None);
+        // the request as s3d leaves it for init
+        let json = serde_json::to_string(&set).unwrap();
+        let parsed: ConfigRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, set);
     }
 
     #[test]
@@ -357,6 +413,7 @@ mod tests {
             admin_token_sha256: Some(hash("new")),
             master_keys: Some(vec!["g1:AAAA".into()]),
             control_token: None,
+            vswitch: None,
         };
         let text = req.apply(&std::fs::read_to_string(&p).unwrap()).unwrap();
         let after = NodeToml::parse(&text).unwrap();

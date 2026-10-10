@@ -29,11 +29,13 @@ pub mod failover;
 pub mod finance;
 pub mod firewall;
 pub mod fleet;
+pub mod hetzner_dns;
 pub mod http;
 pub mod incident;
 pub mod inputs;
 pub mod keychain;
 pub mod net;
+pub mod netops;
 pub mod node_admin;
 pub mod node_logs;
 pub mod ops;
@@ -327,6 +329,13 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: DnsCmd,
     },
+    /// The opt-in vSwitch between the block's servers: `vswitch set` (node.toml [vswitch] through
+    /// each node's admin port, then the signed rows that move the cluster port onto it),
+    /// `vswitch status`.
+    Vswitch {
+        #[command(subcommand)]
+        cmd: VswitchCmd,
+    },
     /// Hetzner's firewall in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to
     /// the operator (`firewall sync --admin-from <cidr>`).
     Firewall {
@@ -509,6 +518,29 @@ pub enum DnsCmd {
         #[command(subcommand)]
         cmd: FailoverCmd,
     },
+    /// Which Hetzner DNS API answers the configured token (`GET /zones` at the DNS Console's API
+    /// and at the Cloud API's zones, read-only) and whether `hetzner.dns_api` should change.
+    Check,
+    /// The names each node serves from a stale answer (its resolver's `dns.stale_names`, through
+    /// the admin port), with the NXDOMAINs among them.
+    Stale {
+        /// One node (`n3` or `3`); all of them by default.
+        #[arg(long)]
+        node: Option<String>,
+    },
+    /// "This name really does not exist any more - forget it": the signed node_config row
+    /// `dns_forget:<name>`; the nodes drop its stale answer at their next poll.
+    Forget {
+        name: String,
+        /// Only this node (`n3` or `3`).
+        #[arg(long)]
+        node: Option<String>,
+        /// Every node (the default).
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -551,6 +583,50 @@ pub enum FirewallCmd {
         admin_from: Vec<String>,
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Per node: Robot's (or the Cloud) firewall, the node firewall (node.toml `[firewall]`), and
+    /// what stands in front of it; a warning for a block with a node that has neither. Read-only.
+    Status {
+        /// Only this block's nodes.
+        #[arg(long)]
+        block: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum VswitchCmd {
+    /// Put the block's nodes (or one node) on the vSwitch, or take them off it (`--off`). Order
+    /// the vSwitch in Robot and attach the servers first (the plan says how).
+    Set {
+        /// The VLAN id Robot shows for the vSwitch (4000-4091).
+        #[arg(long)]
+        vlan: Option<u16>,
+        /// A private subnet: each node gets the subnet plus its id (10.42.0.0/24: n3 is 10.42.0.3).
+        #[arg(long)]
+        subnet: Option<String>,
+        /// The vSwitch's MTU.
+        #[arg(long, default_value_t = 1400)]
+        mtu: u16,
+        /// Only this block's nodes.
+        #[arg(long)]
+        block: Option<String>,
+        /// Only this node (`n3` or `3`), with `--address` or the subnet.
+        #[arg(long)]
+        node: Option<String>,
+        /// The node's address with its prefix (10.42.0.13/24), with `--node`.
+        #[arg(long)]
+        address: Option<String>,
+        /// Off the vSwitch: the rows emptied first (the peers go back to the public addresses),
+        /// then [vswitch] removed.
+        #[arg(long)]
+        off: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Per node: the signed row, what its VLAN reports, whether the peers dial it there.
+    Status {
+        #[arg(long)]
+        block: Option<String>,
     },
 }
 
@@ -3314,8 +3390,40 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Dns { cmd } => {
             let e = env_of(&cfg, &env);
+            if let DnsCmd::Check = cmd {
+                // no Turso: the secrets repo's token and ctl.toml's `hetzner.dns_api` only
+                let api = providers::Api::new(cfg.clone(), e.clone(), false);
+                let zone_id = providers::failover_zone(&cfg, &e);
+                let domain = providers::failover_domain(&cfg, &e);
+                let doc = hetzner_dns::check(&api, zone_id, domain).await;
+                out::emit(&doc, hetzner_dns::check_text)?;
+                return Ok(finding(doc.ok));
+            }
+            if let DnsCmd::Stale { node } = &cmd {
+                let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+                let d = netops::stale(&ops, node.as_deref()).await?;
+                out::emit(&d, netops::stale_text)?;
+                return Ok(0);
+            }
             let ctl = ctl_for(&cfg, &e)?;
             match cmd {
+                DnsCmd::Check | DnsCmd::Stale { .. } => {}
+                DnsCmd::Forget {
+                    name,
+                    node,
+                    all,
+                    dry_run,
+                } => {
+                    let a = netops::forget(&ctl, &name, node.as_deref(), all, dry_run, yes).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!(
+                                "{} is forgotten at the nodes' next poll\n",
+                                a.result["name"].as_str().unwrap_or("?")
+                            )
+                        })
+                    })?;
+                }
                 DnsCmd::Rdns { dry_run } => {
                     live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
@@ -3378,6 +3486,54 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     }
                 },
             }
+        }
+        Cmd::Vswitch { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            match cmd {
+                VswitchCmd::Status { block } => {
+                    let d = netops::vswitch_status(&ops, block.as_deref()).await?;
+                    out::emit(&d, netops::vswitch_text)?;
+                    return Ok(finding(d.ok));
+                }
+                VswitchCmd::Set {
+                    vlan,
+                    subnet,
+                    mtu,
+                    block,
+                    node,
+                    address,
+                    off,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let o = netops::VswitchOpts {
+                        block,
+                        node,
+                        address,
+                        vlan,
+                        subnet,
+                        mtu,
+                        off,
+                        dry_run,
+                        yes,
+                    };
+                    let a = netops::vswitch_set(&ops, &o).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |_| "the vSwitch is set; `azctl vswitch status` shows it\n".to_string())
+                    })?;
+                }
+            }
+        }
+        Cmd::Firewall {
+            cmd: FirewallCmd::Status { block },
+        } => {
+            let e = env_of(&cfg, &env);
+            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            let api = providers::Api::new(cfg.clone(), e.clone(), false);
+            let d = firewall::status_doc(&ops, &api, block.as_deref()).await?;
+            out::emit(&d, firewall::status_text)?;
+            return Ok(finding(d.ok));
         }
         Cmd::Firewall {
             cmd:

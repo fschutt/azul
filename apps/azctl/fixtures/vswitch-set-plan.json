@@ -1,0 +1,8 @@
+{"contract":1,"command":"vswitch set","env":"dev","at":1760100000,
+ "action":"vswitch set","dry_run":true,
+ "summary":"3 node(s) onto the vSwitch VLAN 4000 (MTU 1400)",
+ "steps":["n1: POST /admin/vswitch with its admin token: node.toml [vswitch] vlan_id 4000, address 10.42.0.1/24, mtu 1400; init brings up vlan4000 on the uplink",
+          "n1: wait until its /admin/status says the VLAN is up (60 s)",
+          "n1: node_config vswitch_addr:1 = 10.42.0.1, signed: a peer with an address on the vSwitch dials it there once it answers"],
+ "warnings":["by hand, before: Robot -> Server -> vSwitches: order a vSwitch (it gets a VLAN id 4000-4091); it is free for dedicated servers in one location group"],
+ "costs_money":false,"destructive":false,"done":false,"details":{"steps":[]},"result":null}

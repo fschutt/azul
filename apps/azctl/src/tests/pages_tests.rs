@@ -51,8 +51,8 @@ fn each_page_fetches_its_commands() {
     assert_eq!(keys(&Page::Disks.fetches(&f)), ["disks"]);
     assert_eq!(
         keys(&Page::Network.fetches(&f)),
-        ["failover"],
-        "the checks run on a button; the failover domain's state shows"
+        ["failover", "vswitch", "dns-stale"],
+        "the checks run on a button; the failover domain's, the vSwitch's and the stale names' state shows"
     );
     assert!(Page::SelfTest.fetches(&f).is_empty(), "the test runs on a button");
     assert_eq!(

@@ -195,6 +195,8 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         ));
     }
     extra.push(("dns", node.dns.status()));
+    // init's node firewall and vSwitch VLAN
+    extra.push(("net", super::netops::status_json()));
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
     extra.push((
         "release_floor",
@@ -288,6 +290,7 @@ async fn master_keys(node: &Node, body: &[u8]) -> Result<Vec<u32>, AdminError> {
         admin_token_sha256: None,
         master_keys: Some(pins.iter().map(Pin::anchor).collect()),
         control_token: None,
+        vswitch: None,
     };
     admin::persist(&node.admin.persist, &req).await?;
     let gens: Vec<u32> = pins.iter().map(|p| p.gen).collect();
@@ -367,6 +370,10 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 Err(e) => admin_error(&e),
             }
         }
+        ("POST", "/admin/vswitch") => match super::netops::set_vswitch(&node, &body).await {
+            Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
+            Err(e) => admin_error(&e),
+        },
         ("POST", "/admin/master-keys") => match master_keys(&node, &body).await {
             Ok(gens) => {
                 let body = json!({ "anchored": gens }).to_string();

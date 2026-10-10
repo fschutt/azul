@@ -110,11 +110,34 @@ pub fn dhcp_request(
     requested: Option<Ipv4Addr>,
     server: Option<Ipv4Addr>,
 ) -> Vec<u8> {
+    dhcp_packet(xid, mac, kind, Ipv4Addr::UNSPECIFIED, true, requested, server)
+}
+
+/// A DHCPREQUEST that renews or rebinds a lease (RFC 2131 §4.3.2, §4.4.5): `ciaddr` is the
+/// address held, no requested address (option 50) and no server identifier (option 54), the
+/// broadcast flag off (the answer comes to `ciaddr`). Renewing sends it to the lease's server,
+/// rebinding to everyone.
+pub fn dhcp_renew_request(xid: u32, mac: [u8; 6], ciaddr: Ipv4Addr) -> Vec<u8> {
+    dhcp_packet(xid, mac, 3, ciaddr, false, None, None)
+}
+
+/// A BOOTREQUEST of DHCP message type `kind`.
+fn dhcp_packet(
+    xid: u32,
+    mac: [u8; 6],
+    kind: u8,
+    ciaddr: Ipv4Addr,
+    broadcast: bool,
+    requested: Option<Ipv4Addr>,
+    server: Option<Ipv4Addr>,
+) -> Vec<u8> {
     let mut p = Vec::with_capacity(300);
     p.extend_from_slice(&[1, 1, 6, 0]); // BOOTREQUEST, ethernet, hlen 6, hops
     p.extend_from_slice(&xid.to_be_bytes());
-    p.extend_from_slice(&[0, 0, 0x80, 0]); // secs, flags: broadcast
-    p.extend_from_slice(&[0; 16]); // ciaddr, yiaddr, siaddr, giaddr
+    // secs, flags (the broadcast bit: no address to answer to yet)
+    p.extend_from_slice(&[0, 0, if broadcast { 0x80 } else { 0 }, 0]);
+    p.extend_from_slice(&ciaddr.octets());
+    p.extend_from_slice(&[0; 12]); // yiaddr, siaddr, giaddr
     p.extend_from_slice(&mac);
     p.extend_from_slice(&[0; 10]); // the rest of chaddr
     p.extend_from_slice(&[0; 192]); // sname, file

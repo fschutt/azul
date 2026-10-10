@@ -10,6 +10,7 @@ pub mod datapath;
 pub mod disks;
 pub mod ec;
 pub mod meta;
+pub mod netops;
 pub mod node_token;
 pub mod raft;
 pub mod release_floor;
@@ -1143,6 +1144,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // background work
     tokio::spawn(membership_loop(node.clone()));
     tokio::spawn(pins_loop(node.clone()));
+    // own DNS zones, forget requests, the firewall's peers, init's network status
+    tokio::spawn(netops::netops_loop(node.clone()));
     tokio::spawn(repair::run(node.clone()));
     tokio::spawn(repair::audit_loop(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));
@@ -1391,16 +1394,19 @@ async fn membership_loop(node: Arc<Node>) {
 }
 
 fn refresh_pins(control: &Control, pins: &Pins) {
-    let nodes: Vec<(String, [u8; 32])> = control
-        .get()
+    let st = control.get();
+    // a node's key at each address it answers at: its cluster_addr and its vSwitch address
+    let nodes: Vec<(String, [u8; 32])> = st
         .snap
         .nodes
         .iter()
         .filter_map(|n| {
-            azlin_proto::keys::ed::verifying_key_from_b64(&n.sign_pubkey)
-                .ok()
-                .map(|k| (n.cluster_addr.clone(), k.to_bytes()))
+            let key = azlin_proto::keys::ed::verifying_key_from_b64(&n.sign_pubkey).ok()?;
+            let key = key.to_bytes();
+            let addrs = azlin_proto::netops::cluster_addrs(&st.snap, n);
+            Some(addrs.into_iter().map(move |a| (a, key)))
         })
+        .flatten()
         .collect();
     pins.set_nodes(nodes);
 }

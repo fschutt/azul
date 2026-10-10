@@ -131,6 +131,19 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 | init/mod.rs:30-31, upgrade.rs:18, s3d/upgrade.rs:25, s3d/disks.rs:19, ... | `/run/azlin/*`, `/sys/firmware/qemu_fw_cfg/...`, `/dev/kmsg`, `/etc/resolv.conf` | image-internal paths between init and s3d | low (guarded by `is_dir()` in process mode) | - | DESIGN |
 | s3d/mod.rs:768; azlin-proto node_toml.rs `Dev::poll_interval_secs` | control poll 10 s (the doc says 30 s in production) | Turso poll | low/med | node.toml `control.poll_secs` | OPEN |
 
+### 2.x The network extras (NETOPS17)
+
+| Where | Value | What | Change it with |
+|---|---|---|---|
+| init/firewall.rs | table `inet azlin`, set `peers4`, `RETRY_SECS` 60, `MAX_PEERS` 256, `MAX_ADMIN_FROM` 16 | the node firewall | node.toml `[firewall]` (`enabled`, `admin_from`, `peers`) |
+| init/firewall.rs | UDP 67 -> 68 accepted, ICMP and ICMPv6 accepted | DHCP replies, path MTU, IPv6 neighbour discovery | code |
+| s3d/netops.rs | `/run/azlin/firewall/peers.json`, `/run/azlin/netx.json` | s3d -> init peers, init -> s3d status | code |
+| init/vlan.rs | `vlan<id>`, `RETRY_SECS` 60 | the vSwitch link | node.toml `[vswitch]` |
+| azlin-proto node_toml.rs | `DEFAULT_VSWITCH_MTU` 1400 | Hetzner's vSwitch MTU | node.toml `[vswitch] mtu`, `vswitch set --mtu` |
+| azlin-proto netops.rs | `vswitch_addr:<id>`, `dns_forget:<name>`, `FORGET_MAX_AGE_SECS` 7 days, `MAX_FORGETS` 64 | Turso node_config keys | `azctl vswitch set`, `azctl dns forget` |
+| azctl providers.rs | `https://api.hetzner.cloud/v1` for DNS zones (`hetzner-cloud-dns`) | the Cloud API's DNS | `AZLIN_PROVIDER_API`, `hetzner.dns_api` |
+| azctl hetzner_dns.rs | `CLOUD_PER_PAGE` 50, `MAX_PAGES` 40 | record listings | code |
+
 ## 3. Shared crates (azlin-proto, azlin-client)
 
 | file:line | value | what it is | risk | config key | status |

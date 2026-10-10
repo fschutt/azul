@@ -1,0 +1,186 @@
+//! The optional network extras init sets up after the network: the node firewall
+//! ([`super::firewall`]) and, with the vSwitch, its VLAN ([`super::vlan`]). Two hook points in
+//! init's main: [`NetExtras::boot`] right after the network is configured (before s3d starts, so
+//! no port is open unfiltered once the firewall is on) and [`NetExtras::tick`] in the main loop.
+//! Neither ever fails or blocks longer than a netlink deadline (5 s).
+//!
+//! What they did goes to [`STATUS_FILE`] (root's, world-readable): s3d shows it in
+//! `/admin/status` `net` and turns a failure into an event that reaches Turso
+//! (`s3d::netops`); init's own warnings reach Turso through the log ring and logship.
+
+use std::net::Ipv4Addr;
+use std::path::Path;
+
+use azlin_proto::node_toml::NodeToml;
+use serde_json::{json, Value};
+
+use super::firewall::{self, Firewall, Kernel};
+
+/// The extras' status for s3d (`{"firewall": {...}, "vswitch": {...}}`), defined with its reader.
+pub use crate::s3d::netops::STATUS_FILE;
+
+/// The extras of this boot.
+pub struct NetExtras {
+    /// The node firewall's state; its status goes to the status file.
+    pub firewall: Firewall,
+    /// The vSwitch VLAN's state; its status goes to the status file.
+    pub vlan: super::vlan::Vlan,
+    /// The status last written (without its time).
+    written: Option<Value>,
+    /// Why the peers file was last refused (said once).
+    peers_error: Option<String>,
+    /// Why the status file was last not written (said once).
+    status_error: Option<String>,
+    /// node.toml's (length, modified) when last read: a change of `[vswitch]` or `[firewall]`
+    /// at runtime (`POST /admin/vswitch`) is applied without a reboot.
+    node_seen: Option<(u64, i64)>,
+    /// node.toml's sections as last applied.
+    applied: (Option<azlin_proto::node_toml::Vswitch>, azlin_proto::node_toml::Firewall),
+}
+
+/// The largest node.toml init reads back.
+const MAX_NODE_TOML_BYTES: u64 = 1024 * 1024;
+
+/// (length, modified) of `path`.
+fn seen(path: &Path) -> Option<(u64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|m| (m.len(), m.mtime()))
+}
+
+impl NetExtras {
+    /// The VLAN up (when node.toml has `[vswitch]`), then the firewall applied (when `[firewall]
+    /// enabled`); the status written.
+    pub fn boot(node: Option<&NodeToml>) -> NetExtras {
+        let vlan = super::vlan::Vlan::boot(node.and_then(|n| n.vswitch.as_ref()), node);
+        let firewall = Firewall::boot(node, &mut Kernel, super::liveness::mono());
+        let mut x = NetExtras {
+            firewall,
+            vlan,
+            written: None,
+            peers_error: None,
+            status_error: None,
+            node_seen: seen(Path::new(super::NODE_TOML)),
+            applied: (
+                node.and_then(|n| n.vswitch.clone()),
+                node.map(|n| n.firewall.clone()).unwrap_or_default(),
+            ),
+        };
+        x.write_status();
+        x
+    }
+
+    /// The peers s3d left (when the file changed), a retry of a failed firewall or VLAN, the
+    /// status written when it changed.
+    pub fn tick(&mut self) {
+        self.follow_node_toml();
+        let peers = if self.firewall.enabled {
+            self.read_peers()
+        } else {
+            None
+        };
+        self.firewall
+            .tick(peers, &mut Kernel, super::liveness::mono());
+        self.vlan.tick(super::liveness::mono());
+        self.write_status();
+    }
+
+    /// node.toml's `[vswitch]` and `[firewall]` applied again when they changed (init rewrote
+    /// the file for a request of s3d).
+    fn follow_node_toml(&mut self) {
+        let path = Path::new(super::NODE_TOML);
+        let now_seen = seen(path);
+        if now_seen.is_none() || now_seen == self.node_seen {
+            return;
+        }
+        self.node_seen = now_seen;
+        let node = match crate::util::safe_fs::read_regular_string(path, MAX_NODE_TOML_BYTES)
+            .map_err(|e| e.to_string())
+            .and_then(|t| NodeToml::parse(&t).map_err(|e| e.to_string()))
+        {
+            Ok(n) => n,
+            Err(e) => {
+                crate::initwarn!("{}: {e}; the VLAN and the firewall stay as they are", super::NODE_TOML);
+                return;
+            }
+        };
+        let now = super::liveness::mono();
+        if node.vswitch != self.applied.0 {
+            self.vlan.reconfigure(
+                node.vswitch.as_ref(),
+                Some(&node),
+                &super::net::interfaces(),
+                &mut super::vlan::Kernel,
+                now,
+            );
+        }
+        if node.firewall != self.applied.1 {
+            self.firewall = Firewall::boot(Some(&node), &mut Kernel, now);
+        }
+        self.applied = (node.vswitch.clone(), node.firewall.clone());
+    }
+
+    /// [`firewall::PEERS_FILE`] when it changed since the last read and holds a valid list.
+    fn read_peers(&mut self) -> Option<Vec<Ipv4Addr>> {
+        let path = Path::new(firewall::PEERS_FILE);
+        let now_seen = seen(path);
+        if now_seen.is_none() || now_seen == self.firewall.peers_seen {
+            return None;
+        }
+        self.firewall.peers_seen = now_seen;
+        let parsed = crate::util::safe_fs::read_regular(path, firewall::MAX_PEERS_BYTES)
+            .map_err(|e| e.to_string())
+            .and_then(|b| firewall::parse_peers(&b));
+        match parsed {
+            Ok(p) => {
+                self.peers_error = None;
+                Some(p)
+            }
+            Err(e) => {
+                if self.peers_error.as_deref() != Some(e.as_str()) {
+                    crate::initwarn!(
+                        "firewall: {}: {e}; the cluster port keeps its peers",
+                        firewall::PEERS_FILE
+                    );
+                }
+                self.peers_error = Some(e);
+                None
+            }
+        }
+    }
+
+    /// The status for s3d, written when it changed.
+    pub fn status(&self) -> Value {
+        json!({
+            "firewall": self.firewall.status_json(),
+            "vswitch": self.vlan.status_json(),
+        })
+    }
+
+    fn write_status(&mut self) {
+        let now = self.status();
+        if self.written.as_ref() == Some(&now) {
+            return;
+        }
+        let mut doc = now.clone();
+        if let Some(o) = doc.as_object_mut() {
+            o.insert("at".to_string(), json!(crate::util::now()));
+        }
+        let body = doc.to_string();
+        match crate::util::safe_fs::write_atomic_mode(Path::new(STATUS_FILE), body.as_bytes(), 0o644)
+        {
+            Ok(()) => {
+                self.written = Some(now);
+                self.status_error = None;
+            }
+            Err(e) => {
+                let e = e.to_string();
+                if self.status_error.as_deref() != Some(e.as_str()) {
+                    crate::initwarn!("{STATUS_FILE}: {e}; s3d does not see the firewall's state");
+                }
+                self.status_error = Some(e);
+            }
+        }
+    }
+}

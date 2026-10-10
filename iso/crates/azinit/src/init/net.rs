@@ -235,6 +235,8 @@ fn bind_to_device(sock: &UdpSocket, iface: &str) -> io::Result<()> {
 /// Where a DHCP exchange sends and receives (a UDP socket on port 68; a fake in the tests).
 pub trait DhcpLink {
     fn send(&mut self, pkt: &[u8]) -> io::Result<()>;
+    /// To one server (`to`:67), not broadcast: a renewal (RFC 2131 §4.4.5 RENEWING).
+    fn send_to(&mut self, pkt: &[u8], to: Ipv4Addr) -> io::Result<()>;
     /// One datagram, waiting at most `wait`; an error when none came.
     fn recv(&mut self, buf: &mut [u8], wait: Duration) -> io::Result<usize>;
 }
@@ -246,6 +248,9 @@ impl DhcpLink for Udp {
         self.0
             .send_to(pkt, SocketAddrV4::new(Ipv4Addr::BROADCAST, 67))
             .map(|_| ())
+    }
+    fn send_to(&mut self, pkt: &[u8], to: Ipv4Addr) -> io::Result<()> {
+        self.0.send_to(pkt, SocketAddrV4::new(to, 67)).map(|_| ())
     }
     fn recv(&mut self, buf: &mut [u8], wait: Duration) -> io::Result<usize> {
         self.0
@@ -332,13 +337,122 @@ pub fn exchange(
     Err(io::Error::new(io::ErrorKind::TimedOut, why))
 }
 
+/// What the renewal thread does for a lease held `elapsed` seconds of `lease_secs` (RFC 2131
+/// §4.4.5): wait until T1 (half the lease), then RENEW (a REQUEST to the lease's server; with no
+/// server named, straight to rebinding), from T2 (7/8) REBIND (the REQUEST broadcast), once the
+/// lease ran out DISCOVER again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenewStep {
+    /// Nothing to do for this many seconds.
+    Wait(u64),
+    Renew,
+    Rebind,
+    Discover,
+}
+
+/// The step for a lease held `elapsed` of `lease_secs` seconds.
+pub fn renew_step(elapsed: u64, lease_secs: u32, has_server: bool) -> RenewStep {
+    let lease = u64::from(lease_secs);
+    if lease == 0 || elapsed >= lease {
+        return RenewStep::Discover;
+    }
+    let t1 = lease / 2;
+    let t2 = lease.saturating_mul(7) / 8;
+    if elapsed < t1 {
+        return RenewStep::Wait(t1 - elapsed);
+    }
+    if elapsed < t2 && has_server {
+        return RenewStep::Renew;
+    }
+    RenewStep::Rebind
+}
+
+/// How long after a failed RENEW or REBIND the next one goes (RFC 2131 §4.4.5): half the time
+/// left until T2 (renewing) or until the lease runs out (rebinding), 60 s at least.
+pub fn renew_retry_secs(step: RenewStep, elapsed: u64, lease_secs: u32) -> u64 {
+    let lease = u64::from(lease_secs);
+    let until = match step {
+        RenewStep::Renew => lease.saturating_mul(7) / 8,
+        _ => lease,
+    };
+    (until.saturating_sub(elapsed) / 2).max(60)
+}
+
+/// What a renewal exchange got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Renewed {
+    /// DHCPACK: the lease, renewed (maybe with new options).
+    Ack(Lease),
+    /// DHCPNAK: the address is no longer ours; DISCOVER.
+    Nak,
+}
+
+/// One RENEW (`to` the lease's server) or REBIND (`to` none: broadcast) of `lease` over `link`
+/// until `deadline`; the REQUEST is sent again after each 3 s without an answer.
+pub fn renew_exchange(
+    link: &mut dyn DhcpLink,
+    mac: [u8; 6],
+    lease: &Lease,
+    to: Option<Ipv4Addr>,
+    xid_base: u32,
+    deadline: Instant,
+) -> io::Result<Renewed> {
+    let mut attempt = 0u32;
+    let mut last_error: Option<io::Error> = None;
+    while Instant::now() < deadline {
+        attempt = attempt.saturating_add(1);
+        let xid = xid_base.wrapping_add(attempt);
+        let req = parse::dhcp_renew_request(xid, mac, lease.addr);
+        let sent = match to {
+            Some(server) => link.send_to(&req, server),
+            None => link.send(&req),
+        };
+        if let Err(e) = sent {
+            last_error = Some(e);
+            pause(attempt, deadline);
+            continue;
+        }
+        match wait_reply(link, xid, &[5, 6], deadline) {
+            Some((5, new)) => return Ok(Renewed::Ack(new)),
+            Some((6, _)) => return Ok(Renewed::Nak),
+            _ => pause(attempt, deadline),
+        }
+    }
+    let why = match (to, last_error) {
+        (_, Some(e)) => format!("no answer to the renewal (the last send failed: {e})"),
+        (Some(s), None) => format!("no answer from the lease's server {s}"),
+        (None, None) => "no server answered the rebinding request".to_string(),
+    };
+    Err(io::Error::new(io::ErrorKind::TimedOut, why))
+}
+
+/// A UDP socket on port 68 of `iface`, broadcast allowed.
+fn dhcp_socket(iface: &str) -> io::Result<UdpSocket> {
+    let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68))?;
+    sock.set_broadcast(true)?;
+    bind_to_device(&sock, iface)?;
+    Ok(sock)
+}
+
+/// One RENEW (`to`: the lease's server) or REBIND (`to`: none) of `lease` on `iface`, 20 s.
+fn renew_on(iface: &str, lease: &Lease, to: Option<Ipv4Addr>) -> io::Result<Renewed> {
+    let sock = dhcp_socket(iface)?;
+    let xid = (crate::util::now() as u32).wrapping_mul(2_654_435_761);
+    renew_exchange(
+        &mut Udp(sock),
+        mac(iface),
+        lease,
+        to,
+        xid,
+        Instant::now() + Duration::from_secs(20),
+    )
+}
+
 /// One DHCP exchange with retries; the lease is applied by the caller.
 pub fn dhcp(iface: &str, timeout: Duration) -> io::Result<Lease> {
     let mac = mac(iface);
     let deadline = Instant::now() + timeout;
-    let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68))?;
-    sock.set_broadcast(true)?;
-    bind_to_device(&sock, iface)?;
+    let sock = dhcp_socket(iface)?;
     let xid = (crate::util::now() as u32).wrapping_mul(2_654_435_761);
     exchange(&mut Udp(sock), mac, xid, deadline)
 }
@@ -371,6 +485,12 @@ mod dhcp_tests {
         fail_sends: u32,
         noise: bool,
         pending: Vec<Vec<u8>>,
+        /// Where unicast requests went.
+        unicast: Vec<Ipv4Addr>,
+        /// Answer REQUESTs with a NAK.
+        nak: bool,
+        /// Every packet sent.
+        sent: Vec<Vec<u8>>,
     }
 
     fn answer(req: &[u8], kind: u8) -> Vec<u8> {
@@ -384,14 +504,23 @@ mod dhcp_tests {
     }
 
     impl DhcpLink for Fake {
+        fn send_to(&mut self, pkt: &[u8], to: Ipv4Addr) -> io::Result<()> {
+            self.unicast.push(to);
+            self.send(pkt)
+        }
         fn send(&mut self, pkt: &[u8]) -> io::Result<()> {
             if self.fail_sends > 0 {
                 self.fail_sends -= 1;
                 return Err(io::Error::from_raw_os_error(libc::ENETDOWN));
             }
+            self.sent.push(pkt.to_vec());
             let kind = pkt.get(242).copied().unwrap_or(0);
-            self.pending
-                .push(answer(pkt, if kind == 1 { 2 } else { 5 }));
+            let reply = match kind {
+                1 => 2,
+                _ if self.nak => 6,
+                _ => 5,
+            };
+            self.pending.push(answer(pkt, reply));
             Ok(())
         }
         fn recv(&mut self, buf: &mut [u8], wait: Duration) -> io::Result<usize> {
@@ -430,6 +559,9 @@ mod dhcp_tests {
                 fail_sends: 0,
                 noise: true,
                 pending: vec![],
+                unicast: vec![],
+                nak: false,
+                sent: vec![],
             };
             exchange(
                 &mut link,
@@ -449,6 +581,9 @@ mod dhcp_tests {
                 fail_sends: 2,
                 noise: false,
                 pending: vec![],
+                unicast: vec![],
+                nak: false,
+                sent: vec![],
             };
             exchange(
                 &mut link,
@@ -459,6 +594,90 @@ mod dhcp_tests {
         })
         .expect("finished");
         assert_eq!(r.map(|l| l.addr).ok(), Some(Ipv4Addr::new(10, 0, 2, 15)));
+    }
+
+    #[test]
+    fn a_lease_renews_at_t1_rebinds_at_t2_and_starts_over_when_it_ran_out() {
+        // a day's lease: T1 at 12 h, T2 at 21 h
+        assert_eq!(renew_step(0, 86_400, true), RenewStep::Wait(43_200));
+        assert_eq!(renew_step(43_199, 86_400, true), RenewStep::Wait(1));
+        assert_eq!(renew_step(43_200, 86_400, true), RenewStep::Renew);
+        assert_eq!(renew_step(75_599, 86_400, true), RenewStep::Renew);
+        assert_eq!(renew_step(75_600, 86_400, true), RenewStep::Rebind);
+        assert_eq!(renew_step(86_400, 86_400, true), RenewStep::Discover);
+        assert_eq!(
+            renew_step(43_200, 86_400, false),
+            RenewStep::Rebind,
+            "no server named in the lease: nobody to ask directly"
+        );
+        assert_eq!(renew_step(0, 0, true), RenewStep::Discover, "a zero lease");
+        assert_eq!(
+            renew_step(0, 30, true),
+            RenewStep::Wait(15),
+            "short leases renew at their own T1"
+        );
+    }
+
+    fn held() -> Lease {
+        Lease {
+            addr: Ipv4Addr::new(10, 0, 2, 15),
+            mask: Ipv4Addr::new(255, 255, 255, 0),
+            router: Some(Ipv4Addr::new(10, 0, 2, 2)),
+            dns: vec![],
+            server: Some(Ipv4Addr::new(10, 0, 2, 2)),
+            lease_secs: 86_400,
+        }
+    }
+
+    fn fake(nak: bool) -> Fake {
+        Fake {
+            fail_sends: 0,
+            noise: false,
+            pending: vec![],
+            unicast: vec![],
+            nak,
+            sent: vec![],
+        }
+    }
+
+    #[test]
+    fn a_renewal_asks_the_lease_s_server_directly_with_the_held_address() {
+        let mut link = fake(false);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let lease = held();
+        let r = renew_exchange(&mut link, [2, 0, 0, 0, 0, 1], &lease, lease.server, 9, deadline);
+        assert!(matches!(r, Ok(Renewed::Ack(l)) if l.addr == lease.addr), "{:?}", link.sent.len());
+        assert_eq!(link.unicast, vec![Ipv4Addr::new(10, 0, 2, 2)], "unicast to the lease's server");
+        let req = &link.sent[0];
+        assert_eq!(&req[12..16], &[10, 0, 2, 15], "ciaddr: the address held");
+        assert_eq!(req[10] & 0x80, 0, "no broadcast flag: the answer comes to ciaddr");
+        let opts = &req[240..];
+        assert!(!opts.windows(2).any(|w| w == [50, 4]), "no requested address while renewing");
+        assert!(!opts.windows(2).any(|w| w == [54, 4]), "no server identifier while renewing");
+        assert_eq!(&opts[..3], &[53, 1, 3], "a DHCPREQUEST");
+        // rebinding: the same request, broadcast
+        let mut link = fake(false);
+        let r = renew_exchange(&mut link, [2, 0, 0, 0, 0, 1], &lease, None, 9, deadline);
+        assert!(matches!(r, Ok(Renewed::Ack(_))));
+        assert!(link.unicast.is_empty(), "rebinding broadcasts");
+    }
+
+    #[test]
+    fn a_nak_while_renewing_sends_the_node_back_to_discover() {
+        let mut link = fake(true);
+        let lease = held();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let r = renew_exchange(&mut link, [2, 0, 0, 0, 0, 1], &lease, lease.server, 9, deadline);
+        assert!(matches!(r, Ok(Renewed::Nak)), "{r:?}");
+        let r = renew_exchange(
+            &mut fake(false),
+            [2, 0, 0, 0, 0, 1],
+            &lease,
+            lease.server,
+            9,
+            Instant::now(),
+        );
+        assert!(r.is_err(), "past the deadline nothing is asked");
     }
 
     #[test]
@@ -691,38 +910,94 @@ pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lea
     (resolvers, leases)
 }
 
-/// Renews leases at half their time; failures keep the current address (the next renewal retries).
-pub fn renewal_thread(leases: Vec<(String, Lease)>) {
+/// A renewed lease taken: the address applied when it changed (an error logged), resolv.conf
+/// rewritten when node.toml names no resolvers and the lease's changed.
+fn take_renewal(iface: &str, held: &mut Lease, new: Lease, node_dns: &[String]) {
+    if new.addr != held.addr || new.mask != held.mask {
+        initlog!("{iface}: new address {} (was {})", new.addr, held.addr);
+        if let Err(e) = apply_lease(iface, &new) {
+            initwarn!("{iface}: apply the renewed lease: {e}");
+        }
+    }
+    if node_dns.is_empty() && !new.dns.is_empty() && new.dns != held.dns {
+        let servers: Vec<String> = new.dns.iter().map(|d| d.to_string()).collect();
+        initlog!("{iface}: the lease names other resolvers now");
+        write_resolv_conf(&servers);
+    }
+    *held = new;
+}
+
+/// Renews the leases as RFC 2131 §4.4.5 says: at T1 a REQUEST to the lease's
+/// server, from T2 the REQUEST broadcast, after the lease ran out (or a NAK) a new DISCOVER;
+/// a failed try is repeated after half the time left (60 s at least). The current address stays
+/// while a renewal fails. `node_dns`: node.toml's resolvers (none: a new lease's are written to
+/// resolv.conf).
+pub fn renewal_thread(leases: Vec<(String, Lease)>, node_dns: Vec<String>) {
     if leases.is_empty() {
         return;
     }
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("dhcp-renew".into())
         .spawn(move || {
-            let mut leases = leases;
+            // (interface, lease, held since, no try before)
+            let mut held: Vec<(String, Lease, Instant, Option<Instant>)> = leases
+                .into_iter()
+                .map(|(i, l)| (i, l, Instant::now(), None))
+                .collect();
             loop {
-                let wait = leases
-                    .iter()
-                    .map(|(_, l)| l.lease_secs / 2)
-                    .min()
-                    .unwrap_or(1800)
-                    .clamp(60, 86_400);
-                std::thread::sleep(Duration::from_secs(wait as u64));
-                for (iface, lease) in leases.iter_mut() {
-                    match dhcp(iface, Duration::from_secs(30)) {
-                        Ok(new) => {
-                            if new.addr != lease.addr {
-                                initlog!("{iface}: new address {} (was {})", new.addr, lease.addr);
-                                let _ = apply_lease(iface, &new);
-                            }
-                            *lease = new;
+                let mut wait = 3_600u64;
+                for (iface, lease, since, not_before) in held.iter_mut() {
+                    if let Some(t) = *not_before {
+                        let left = t.saturating_duration_since(Instant::now()).as_secs();
+                        if left > 0 {
+                            wait = wait.min(left);
+                            continue;
                         }
-                        Err(e) => initwarn!("{iface}: dhcp renewal: {e}"),
+                    }
+                    let elapsed = since.elapsed().as_secs();
+                    let step = renew_step(elapsed, lease.lease_secs, lease.server.is_some());
+                    let result = match step {
+                        RenewStep::Wait(secs) => {
+                            wait = wait.min(secs);
+                            continue;
+                        }
+                        RenewStep::Renew => renew_on(iface, lease, lease.server),
+                        RenewStep::Rebind => renew_on(iface, lease, None),
+                        RenewStep::Discover => dhcp(iface, Duration::from_secs(30)).map(Renewed::Ack),
+                    };
+                    let result = match result {
+                        Ok(Renewed::Nak) => {
+                            initwarn!("{iface}: the DHCP server took the lease back (NAK); asking for a new one");
+                            dhcp(iface, Duration::from_secs(30)).map(Renewed::Ack)
+                        }
+                        other => other,
+                    };
+                    match result {
+                        Ok(Renewed::Ack(new)) => {
+                            take_renewal(iface, lease, new, &node_dns);
+                            *since = Instant::now();
+                            *not_before = None;
+                            if let RenewStep::Wait(secs) =
+                                renew_step(0, lease.lease_secs, lease.server.is_some())
+                            {
+                                wait = wait.min(secs);
+                            }
+                        }
+                        Ok(Renewed::Nak) => {}
+                        Err(e) => {
+                            let retry = renew_retry_secs(step, elapsed, lease.lease_secs);
+                            initwarn!("{iface}: dhcp renewal: {e}; the address stays, next try in {retry} s");
+                            *not_before = Some(Instant::now() + Duration::from_secs(retry));
+                            wait = wait.min(retry);
+                        }
                     }
                 }
+                std::thread::sleep(Duration::from_secs(wait.clamp(10, 86_400)));
             }
-        })
-        .ok();
+        });
+    if let Err(e) = spawned {
+        initwarn!("dhcp-renew: no thread ({e}): the DHCP leases are not renewed");
+    }
 }
 
 #[cfg(test)]

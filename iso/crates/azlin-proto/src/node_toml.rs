@@ -53,6 +53,58 @@ pub struct NodeToml {
     /// S3 over TLS with the block's certificate (D13, §7.1); off: plain HTTP on `ports.s3`.
     #[serde(default)]
     pub tls: Tls,
+    /// The node's own netfilter ruleset: off by default.
+    #[serde(default)]
+    pub firewall: Firewall,
+    /// The vSwitch (opt-in): a VLAN on the uplink that carries the cluster port.
+    #[serde(default)]
+    pub vswitch: Option<Vswitch>,
+}
+
+/// The optional node firewall: nf_tables rules init applies at boot, for servers
+/// without a Hetzner firewall in front (the 10G uplink has no Robot firewall). Open to everyone:
+/// the S3 port(s), the iroh UDP port; the cluster port only from the block's peers (a set s3d
+/// keeps current from Turso); the admin port from `admin_from`; replies to the node's own
+/// connections, DHCP and ICMP. A failure to apply is an event, never a stop: the node keeps
+/// serving behind mutual TLS and the admin token.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct Firewall {
+    /// init applies the ruleset at boot (off: no table, nothing filtered).
+    #[serde(default)]
+    pub enabled: bool,
+    /// Where the admin port is open from (IPv4 CIDRs); empty: from anywhere (the admin token
+    /// guards it, as on a server without any firewall).
+    #[serde(default)]
+    pub admin_from: Vec<String>,
+    /// The block's other nodes at provisioning (IPv4): the cluster port's set until s3d's first
+    /// poll names them.
+    #[serde(default)]
+    pub peers: Vec<String>,
+}
+
+/// The vSwitch MTU Hetzner documents for a VLAN between dedicated servers.
+pub const DEFAULT_VSWITCH_MTU: u16 = 1400;
+
+fn default_vswitch_mtu() -> u16 {
+    DEFAULT_VSWITCH_MTU
+}
+
+/// The vSwitch (opt-in): Robot's VLAN between the block's
+/// dedicated servers. init brings up `vlan<id>` on the uplink with `address`; the cluster port
+/// is dialed at a peer's private address when both nodes have one (Turso `node_config`
+/// `vswitch_addr:<node id>`), else at its public one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Vswitch {
+    /// The VLAN id Robot shows for the vSwitch (4000-4091).
+    pub vlan_id: u16,
+    /// This node's address on it with its prefix (`10.42.0.11/24`).
+    pub address: String,
+    /// The VLAN link's MTU ([`DEFAULT_VSWITCH_MTU`] unless set).
+    #[serde(default = "default_vswitch_mtu")]
+    pub mtu: u16,
+    /// The uplink (none: the first `[[net]]` interface, else the first interface).
+    #[serde(default)]
+    pub iface: Option<String>,
 }
 
 /// S3 over TLS (D13, §7.1): the block's certificate comes from `tls_certs` (issued by `azctl cert
@@ -254,6 +306,16 @@ pub fn set_key(text: &str, key: &str, value: toml::Value) -> Result<String, Stri
     Ok(out)
 }
 
+/// `text` (a node.toml) without its top-level `key`; every other key kept, and the result must
+/// still parse as a [`NodeToml`] (`[vswitch]` removed at runtime).
+pub fn remove_key(text: &str, key: &str) -> Result<String, String> {
+    let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    table.remove(key);
+    let out = toml::to_string_pretty(&table).map_err(|e| e.to_string())?;
+    NodeToml::parse(&out).map_err(|e| format!("not a node.toml any more: {e}"))?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +347,8 @@ mod tests {
                 port: Some(0),
             },
             tls: Tls::default(),
+            firewall: Firewall::default(),
+            vswitch: None,
         };
         let s = n.to_toml();
         let back = NodeToml::parse(&s).unwrap();
@@ -332,6 +396,8 @@ mod tests {
                 plain_after_cert: false,
                 extra_roots: vec![],
             },
+            firewall: Firewall::default(),
+            vswitch: None,
         };
         // a key from a newer release this one does not know
         let text = format!("future_knob = 3\n{}", n.to_toml());
@@ -361,6 +427,62 @@ mod tests {
     }
 
     #[test]
+    fn a_node_toml_from_before_has_no_firewall_and_no_vswitch_and_both_sections_round_trip() {
+        let mut n = NodeToml {
+            node_id: 3,
+            seed: Seed::generate(),
+            control_token: "eyJ".into(),
+            control_url: None,
+            admin_token_sha256: None,
+            master_keys: vec![],
+            net: vec![],
+            dns: vec![],
+            dns_fallback: vec![],
+            ntp: vec![],
+            ports: Ports::default(),
+            data_dirs: vec![],
+            bind: None,
+            dev: Dev::default(),
+            iroh: Iroh::default(),
+            tls: Tls::default(),
+            firewall: Firewall::default(),
+            vswitch: None,
+        };
+        let text = n.to_toml();
+        assert!(!text.contains("[vswitch]"), "no vSwitch, no section: {text}");
+        let old = text.split("[firewall]").next().unwrap();
+        let back = NodeToml::parse(old).unwrap();
+        assert!(!back.firewall.enabled, "a node.toml from before: the firewall is off");
+        assert_eq!(back.vswitch, None, "and no vSwitch");
+        n.firewall = Firewall {
+            enabled: true,
+            admin_from: vec!["198.51.100.7/32".into()],
+            peers: vec!["203.0.113.11".into(), "203.0.113.12".into()],
+        };
+        n.vswitch = Some(Vswitch {
+            vlan_id: 4000,
+            address: "10.42.0.13/24".into(),
+            mtu: DEFAULT_VSWITCH_MTU,
+            iface: None,
+        });
+        let back = NodeToml::parse(&n.to_toml()).unwrap();
+        assert_eq!(back.firewall, n.firewall);
+        assert_eq!(back.vswitch, n.vswitch);
+        let v: Vswitch = toml::from_str("vlan_id = 4001\naddress = \"10.42.0.1/24\"\n").unwrap();
+        assert_eq!(v.mtu, 1400, "Hetzner's vSwitch MTU unless set");
+    }
+
+    #[test]
+    fn remove_key_drops_one_section_and_keeps_every_other_key() {
+        let text = "future_knob = 3\nnode_id = 3\nseed = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ncontrol_token = \"eyJ\"\n\n[vswitch]\nvlan_id = 4000\naddress = \"10.42.0.13/24\"\n";
+        let out = remove_key(text, "vswitch").unwrap();
+        assert!(!out.contains("vswitch") && !out.contains("vlan_id"), "{out}");
+        assert!(out.contains("future_knob"), "unknown keys stay: {out}");
+        assert!(remove_key("not = [toml", "x").is_err());
+        assert!(remove_key(text, "node_id").is_err(), "the result must still be a node.toml");
+    }
+
+    #[test]
     fn a_node_toml_without_a_tls_section_serves_plain_http_as_before() {
         let n = NodeToml {
             node_id: 2,
@@ -379,6 +501,8 @@ mod tests {
             dev: Dev::default(),
             iroh: Iroh::default(),
             tls: Tls::default(),
+            firewall: Firewall::default(),
+            vswitch: None,
         };
         let text = n.to_toml();
         let old = text.split("[tls]").next().unwrap();

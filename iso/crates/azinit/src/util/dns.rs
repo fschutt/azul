@@ -17,9 +17,14 @@
 //! that restarts during an outage still finds Turso.
 //!
 //! The tiers are `n0-dns-resolver` resolvers, the crate iroh resolves with (already in the lock,
-//! DoT and DoH compiled in). Unlike RFC 8767 a stale answer is served over an NXDOMAIN as well: the
-//! names a node dials are our own infrastructure, and an NXDOMAIN for one of them is a broken zone,
-//! not a decision.
+//! DoT and DoH compiled in).
+//!
+//! An NXDOMAIN: for a name in the operator's own zones ([`NodeResolver::set_own_zones`]:
+//! the block domain with every node and block name, the failover domain) the stale answer is still
+//! served - an NXDOMAIN there is a broken zone, not a decision - and the name is listed in
+//! `/admin/status` `dns.stale_names` until a tier answers again or the operator says "this name
+//! really does not exist any more" (`azctl dns forget`, [`NodeResolver::forget`]). Every other name
+//! follows RFC 8767: an NXDOMAIN drops its stale answer, from the cache and from [`CACHE_FILE`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -53,12 +58,33 @@ const PERSIST_EVERY_SECS: i64 = 3600;
 /// What a tier answers.
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
+/// Why a tier gave no address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TierError {
+    /// The name does not exist (NXDOMAIN): an answer, not an outage.
+    NxDomain,
+    /// Anything else: SERVFAIL, a refusal, a timeout, no route, a name without addresses.
+    Failed(String),
+}
+
+impl fmt::Display for TierError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TierError::NxDomain => f.write_str("NXDOMAIN (the name does not exist)"),
+            TierError::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+/// What a tier answers for a name's addresses.
+pub type IpAnswer<'a> = Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, TierError>> + Send + 'a>>;
+
 /// One tier of nameservers: the real ones are `n0-dns-resolver` resolvers, the tests' are fakes.
 pub trait Upstream: Send + Sync {
     /// `primary`, `encrypted fallback`, `plain fallback`: in the log and in `/admin/status`.
     fn label(&self) -> &str;
     /// The addresses of `host` (IPv4 first).
-    fn lookup_ip<'a>(&'a self, host: &'a str) -> Answer<'a, Vec<IpAddr>>;
+    fn lookup_ip<'a>(&'a self, host: &'a str) -> IpAnswer<'a>;
     /// The TXT records of `host` (iroh's address lookup), each a list of character strings.
     fn lookup_txt<'a>(&'a self, host: &'a str) -> Answer<'a, Vec<Vec<Box<[u8]>>>> {
         let _ = host;
@@ -82,6 +108,19 @@ pub struct Entry {
 struct CacheFile {
     #[serde(default)]
     names: BTreeMap<String, Entry>,
+    /// The forget requests applied (`dns_forget:<name>` -> the request's time), so a restart
+    /// does not apply one again ([`NodeResolver::forget_request`]).
+    #[serde(default)]
+    forgotten: BTreeMap<String, i64>,
+}
+
+/// What [`CACHE_FILE`] holds once read.
+#[derive(Default)]
+struct Loaded {
+    /// The last good answers, seeded.
+    names: BTreeMap<String, Entry>,
+    /// The forget requests applied before (name -> the request's time).
+    forgotten: BTreeMap<String, i64>,
 }
 
 /// [`NodeResolver::with_options`]'s knobs; the defaults are the production values.
@@ -315,20 +354,13 @@ impl Upstream for N0Tier {
         &self.label
     }
 
-    fn lookup_ip<'a>(&'a self, host: &'a str) -> Answer<'a, Vec<IpAddr>> {
+    fn lookup_ip<'a>(&'a self, host: &'a str) -> IpAnswer<'a> {
         Box::pin(async move {
             let (v4, v6) = tokio::join!(
                 self.resolver.lookup_ipv4(host),
                 self.resolver.lookup_ipv6(host)
             );
-            // IPv4 first, and only IPv4 when there is any: the nodes reach the internet over IPv4
-            match (v4, v6) {
-                (Ok(a), _) if !a.is_empty() => Ok(a.into_iter().map(IpAddr::V4).collect()),
-                (_, Ok(a)) if !a.is_empty() => Ok(a.into_iter().map(IpAddr::V6).collect()),
-                (Err(e), _) => Err(e.to_string()),
-                (Ok(_), Err(e)) => Err(e.to_string()),
-                (Ok(_), Ok(_)) => Err("no address".to_string()),
-            }
+            combine_families(v4.map_err(tier_error), v6.map_err(tier_error))
         })
     }
 
@@ -347,12 +379,85 @@ impl Upstream for N0Tier {
     }
 }
 
+/// A resolver error as a tier's: NXDOMAIN apart from every other failure.
+fn tier_error(e: n0_dns_resolver::Error) -> TierError {
+    match e {
+        n0_dns_resolver::Error::NxDomain { .. } => TierError::NxDomain,
+        other => TierError::Failed(other.to_string()),
+    }
+}
+
+/// A name's addresses from its A and AAAA lookups: IPv4 first, and only IPv4 when there is any (the
+/// nodes reach the internet over IPv4); an NXDOMAIN of either family when neither has an address
+/// (the name does not exist, whatever the type).
+pub fn combine_families(
+    v4: Result<Vec<Ipv4Addr>, TierError>,
+    v6: Result<Vec<std::net::Ipv6Addr>, TierError>,
+) -> Result<Vec<IpAddr>, TierError> {
+    match (v4, v6) {
+        (Ok(a), _) if !a.is_empty() => Ok(a.into_iter().map(IpAddr::V4).collect()),
+        (_, Ok(a)) if !a.is_empty() => Ok(a.into_iter().map(IpAddr::V6).collect()),
+        (Err(TierError::NxDomain), _) | (_, Err(TierError::NxDomain)) => Err(TierError::NxDomain),
+        (Err(e), _) | (Ok(_), Err(e)) => Err(e),
+        (Ok(_), Ok(_)) => Err(TierError::Failed("no address".to_string())),
+    }
+}
+
+/// Why a name is served from a stale answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StaleMark {
+    /// When its first stale answer was served (unix seconds).
+    since: i64,
+    /// A tier said NXDOMAIN (a name of the operator's zones: kept until `dns forget`).
+    nxdomain: bool,
+    /// What the tiers said last.
+    error: String,
+}
+
+/// A name served stale (`/admin/status` `dns.stale_names`, `azctl dns stale`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StaleName {
+    /// The name as the cache keys it.
+    pub name: String,
+    /// The addresses served for it.
+    pub addrs: Vec<IpAddr>,
+    /// When a tier last answered it (unix seconds).
+    pub answered_at: i64,
+    /// Since when it is served stale.
+    pub stale_since: i64,
+    /// A tier said the name does not exist.
+    pub nxdomain: bool,
+    /// The name is in the operator's own zones ([`NodeResolver::set_own_zones`]).
+    pub own: bool,
+    /// What the tiers said last.
+    pub error: String,
+}
+
+/// The most own zones kept ([`NodeResolver::set_own_zones`]).
+pub const MAX_OWN_ZONES: usize = 16;
+
+/// Whether `host` (normalized) is one of `zones` or a name under one, on whole labels.
+fn own_in(zones: &[String], host: &str) -> bool {
+    zones.iter().any(|z| {
+        host == z
+            || host
+                .strip_suffix(z.as_str())
+                .is_some_and(|rest| rest.ends_with('.'))
+    })
+}
+
 #[derive(Default)]
 struct State {
     names: BTreeMap<String, Entry>,
     failed_at: BTreeMap<String, i64>,
     /// When [`CACHE_FILE`] was last written.
     persisted_at: i64,
+    /// The names whose last lookup was served stale (bounded like `names`: only cached names).
+    stale: BTreeMap<String, StaleMark>,
+    /// The operator's own zones: an NXDOMAIN under them keeps the stale answer.
+    own_zones: Vec<String>,
+    /// The forget requests applied: name -> the request's time (kept in [`CACHE_FILE`]).
+    forgotten: BTreeMap<String, i64>,
 }
 
 struct Inner {
@@ -399,45 +504,61 @@ fn normalize(host: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// The last good answers in `path` younger than `stale_for`, each marked as seeded.
-fn load(path: &Path, now: i64, stale_for: i64) -> BTreeMap<String, Entry> {
+/// The last good answers in `path` younger than `stale_for`, each marked as seeded, and the forget
+/// requests applied within the same window.
+fn load(path: &Path, now: i64, stale_for: i64) -> Loaded {
     let too_big = std::fs::metadata(path)
         .map(|m| m.len() > MAX_CACHE_FILE_BYTES)
         .unwrap_or(false);
     if too_big {
         log::warn!(target: "azlin::dns", "{}: larger than {MAX_CACHE_FILE_BYTES} bytes; starting with an empty cache", path.display());
-        return BTreeMap::new();
+        return Loaded::default();
     }
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return BTreeMap::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
         Err(e) => {
             log::warn!(target: "azlin::dns", "{}: {e}; starting with an empty cache", path.display());
-            return BTreeMap::new();
+            return Loaded::default();
         }
     };
     match serde_json::from_slice::<CacheFile>(&bytes) {
-        Ok(f) => f
-            .names
-            .into_iter()
-            .filter(|(_, e)| !e.addrs.is_empty() && now.saturating_sub(e.at) <= stale_for)
-            .take(MAX_NAMES)
-            .map(|(name, mut e)| {
-                e.seeded = true;
-                (normalize(&name), e)
-            })
-            .collect(),
+        Ok(f) => Loaded {
+            names: f
+                .names
+                .into_iter()
+                .filter(|(_, e)| !e.addrs.is_empty() && now.saturating_sub(e.at) <= stale_for)
+                .take(MAX_NAMES)
+                .map(|(name, mut e)| {
+                    e.seeded = true;
+                    (normalize(&name), e)
+                })
+                .collect(),
+            forgotten: f
+                .forgotten
+                .into_iter()
+                .filter(|(_, at)| now.saturating_sub(*at) <= stale_for)
+                .take(MAX_NAMES)
+                .map(|(name, at)| (normalize(&name), at))
+                .collect(),
+        },
         Err(e) => {
             log::warn!(target: "azlin::dns", "{}: {e}; starting with an empty cache", path.display());
-            BTreeMap::new()
+            Loaded::default()
         }
     }
 }
 
-/// Writes `names` to `path` through a temporary file, so a crash leaves the old file or the new one.
-fn save(path: &Path, names: &BTreeMap<String, Entry>) -> Result<(), String> {
+/// Writes `names` and `forgotten` to `path` through a temporary file, so a crash leaves the old
+/// file or the new one.
+fn save(
+    path: &Path,
+    names: &BTreeMap<String, Entry>,
+    forgotten: &BTreeMap<String, i64>,
+) -> Result<(), String> {
     let file = CacheFile {
         names: names.clone(),
+        forgotten: forgotten.clone(),
     };
     let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
@@ -507,7 +628,7 @@ impl NodeResolver {
     ) -> NodeResolver {
         let answered_by = tiers.iter().map(|_| AtomicU64::new(0)).collect();
         let now = (opts.clock)();
-        let names = path
+        let Loaded { names, forgotten } = path
             .as_deref()
             .map(|p| load(p, now, opts.serve_stale_secs))
             .unwrap_or_default();
@@ -520,8 +641,9 @@ impl NodeResolver {
                 answered_by,
                 state: Mutex::new(State {
                     names,
-                    failed_at: BTreeMap::new(),
+                    forgotten,
                     persisted_at: now,
+                    ..State::default()
                 }),
                 path,
                 opts,
@@ -568,6 +690,7 @@ impl NodeResolver {
             }
         }
         let mut errors = Vec::new();
+        let mut nxdomain = false;
         for (tier, count) in i.tiers.iter().zip(&i.answered_by) {
             match tokio::time::timeout(i.opts.tier_timeout, tier.lookup_ip(&host)).await {
                 Ok(Ok(addrs)) if !addrs.is_empty() => {
@@ -579,7 +702,10 @@ impl NodeResolver {
                     return Ok(addrs);
                 }
                 Ok(Ok(_)) => errors.push(format!("{}: no address", tier.label())),
-                Ok(Err(e)) => errors.push(format!("{}: {e}", tier.label())),
+                Ok(Err(e)) => {
+                    nxdomain |= e == TierError::NxDomain;
+                    errors.push(format!("{}: {e}", tier.label()))
+                }
                 Err(_) => errors.push(format!(
                     "{}: no answer within {} ms",
                     tier.label(),
@@ -611,8 +737,16 @@ impl NodeResolver {
         }
         if let Some(e) = cached {
             let age = now.saturating_sub(e.at);
+            if nxdomain && !self.is_own(&host) {
+                // RFC 8767: an NXDOMAIN is an answer; only the operator's own names keep theirs
+                self.drop_name(&host);
+                i.failed.fetch_add(1, Ordering::Relaxed);
+                log::warn!(target: "azlin::dns", "{error}: {host} is not in the operator's zones, its last good answer from {age} s ago is dropped (RFC 8767)");
+                return Err(error);
+            }
             if age <= i.opts.serve_stale_secs {
                 i.stale.fetch_add(1, Ordering::Relaxed);
+                self.mark_stale(&host, now, nxdomain, &error);
                 log::warn!(target: "azlin::dns", "every resolver failed ({error}); serving the answer from {age} s ago");
                 return Ok(e.addrs);
             }
@@ -622,12 +756,83 @@ impl NodeResolver {
         Err(error)
     }
 
+    /// `host` served stale now: since its first stale answer; an NXDOMAIN once seen stays noted.
+    fn mark_stale(&self, host: &str, now: i64, nxdomain: bool, error: &str) {
+        let mut st = self.inner.state();
+        let (since, seen) = st
+            .stale
+            .get(host)
+            .map(|m| (m.since, m.nxdomain))
+            .unwrap_or((now, false));
+        st.stale.insert(
+            host.to_string(),
+            StaleMark {
+                since,
+                nxdomain: nxdomain || seen,
+                error: error.chars().take(300).collect(),
+            },
+        );
+        // only cached names are marked, and the cache holds MAX_NAMES: this bound never bites
+        while st.stale.len() > MAX_NAMES {
+            let oldest = st
+                .stale
+                .iter()
+                .min_by_key(|(_, m)| m.since)
+                .map(|(n, _)| n.clone());
+            match oldest {
+                Some(n) => st.stale.remove(&n),
+                None => break,
+            };
+        }
+    }
+
+    /// Drops `host` (normalized) from the cache and writes [`CACHE_FILE`] without it; whether it
+    /// was cached.
+    fn drop_name(&self, host: &str) -> bool {
+        self.drop_name_for(host, None)
+    }
+
+    /// [`NodeResolver::drop_name`], noting the forget request of `at` when given (bounded: the
+    /// oldest goes first past [`MAX_NAMES`]).
+    fn drop_name_for(&self, host: &str, at: Option<i64>) -> bool {
+        let i = &self.inner;
+        let (had, names, forgotten) = {
+            let mut st = i.state();
+            st.failed_at.remove(host);
+            st.stale.remove(host);
+            let had = st.names.remove(host).is_some();
+            if let Some(at) = at {
+                st.forgotten.insert(host.to_string(), at);
+                while st.forgotten.len() > MAX_NAMES {
+                    let oldest = st
+                        .forgotten
+                        .iter()
+                        .min_by_key(|(_, at)| **at)
+                        .map(|(n, _)| n.clone());
+                    match oldest {
+                        Some(n) => st.forgotten.remove(&n),
+                        None => break,
+                    };
+                }
+            }
+            st.persisted_at = (i.opts.clock)();
+            (had, st.names.clone(), st.forgotten.clone())
+        };
+        if let Some(p) = &i.path {
+            if let Err(e) = save(p, &names, &forgotten) {
+                log::warn!(target: "azlin::dns", "{CACHE_FILE}: {e}");
+            }
+        }
+        had
+    }
+
     /// Keeps a good answer, and writes [`CACHE_FILE`] when it changed (else at most hourly).
     fn remember(&self, host: &str, addrs: &[IpAddr], now: i64) {
         let i = &self.inner;
         let snapshot = {
             let mut st = i.state();
             st.failed_at.remove(host);
+            st.stale.remove(host);
             let changed = st.names.get(host).map(|e| e.addrs != addrs).unwrap_or(true);
             st.names.insert(
                 host.to_string(),
@@ -644,7 +849,10 @@ impl NodeResolver {
                     .min_by_key(|(_, e)| e.at)
                     .map(|(n, _)| n.clone());
                 match oldest {
-                    Some(n) => st.names.remove(&n),
+                    Some(n) => {
+                        st.stale.remove(&n);
+                        st.names.remove(&n)
+                    }
                     None => break,
                 };
             }
@@ -654,10 +862,10 @@ impl NodeResolver {
                 return;
             }
             st.persisted_at = now;
-            st.names.clone()
+            (st.names.clone(), st.forgotten.clone())
         };
         if let Some(p) = &i.path {
-            if let Err(e) = save(p, &snapshot) {
+            if let Err(e) = save(p, &snapshot.0, &snapshot.1) {
                 log::warn!(target: "azlin::dns", "{CACHE_FILE}: {e}");
             }
         }
@@ -679,6 +887,78 @@ impl NodeResolver {
         Err(format!("{host} TXT: {}", errors.join("; ")))
     }
 
+    /// The operator's own zones (s3d sets them on every control poll: the block domain, the
+    /// failover domain): an NXDOMAIN for a name in one of them keeps its stale answer; every other
+    /// name loses it (RFC 8767). At most [`MAX_OWN_ZONES`], lower case, no trailing dot.
+    pub fn set_own_zones(&self, zones: Vec<String>) {
+        let mut own: Vec<String> = Vec::new();
+        for z in zones {
+            let z = normalize(&z);
+            if !z.is_empty() && !own.contains(&z) && own.len() < MAX_OWN_ZONES {
+                own.push(z);
+            }
+        }
+        self.inner.state().own_zones = own;
+    }
+
+    /// Whether `host` is in one of the operator's own zones.
+    pub fn is_own(&self, host: &str) -> bool {
+        let host = normalize(host);
+        own_in(&self.inner.state().own_zones, &host)
+    }
+
+    /// The operator's word that `host` really does not exist any more (`azctl dns forget`): its
+    /// last good answer leaves the cache and [`CACHE_FILE`] now; the next lookup asks the tiers.
+    /// Whether the name was cached. Logged as a `dns_forget` event (it reaches Turso).
+    pub fn forget(&self, host: &str) -> bool {
+        let host = normalize(host);
+        let had = self.drop_name(&host);
+        if had {
+            log::warn!(target: "azlin::dns_forget", "{host}: its last good answer is forgotten on the operator's word (azctl dns forget); the resolvers decide from now on");
+        } else {
+            log::warn!(target: "azlin::dns_forget", "{host}: asked to forget it (azctl dns forget), it was not cached");
+        }
+        had
+    }
+
+    /// A forget request of the operator (`node_config` `dns_forget:<name>`, made at `at`): applied
+    /// once - the request's time is kept with the cache in [`CACHE_FILE`], so a poll or a restart
+    /// that sees it again does nothing. `Some(was cached)` when applied now, none when it was
+    /// applied before.
+    pub fn forget_request(&self, host: &str, at: i64) -> Option<bool> {
+        let host = normalize(host);
+        let applied = self.inner.state().forgotten.get(&host).copied();
+        if applied.is_some_and(|done| done >= at) {
+            return None;
+        }
+        let had = self.drop_name_for(&host, Some(at));
+        log::warn!(target: "azlin::dns_forget", "{host}: forgotten on the operator's word (azctl dns forget, asked at {at}){}", if had { "" } else { "; it was not cached" });
+        Some(had)
+    }
+
+    /// The names served stale now, oldest first.
+    pub fn stale_names(&self) -> Vec<StaleName> {
+        let st = self.inner.state();
+        let mut out: Vec<StaleName> = st
+            .stale
+            .iter()
+            .filter_map(|(name, m)| {
+                let e = st.names.get(name)?;
+                Some(StaleName {
+                    name: name.clone(),
+                    addrs: e.addrs.clone(),
+                    answered_at: e.at,
+                    stale_since: m.since,
+                    nxdomain: m.nxdomain,
+                    own: own_in(&st.own_zones, name),
+                    error: m.error.clone(),
+                })
+            })
+            .collect();
+        out.sort_by_key(|s| s.stale_since);
+        out
+    }
+
     /// `/admin/status.dns`.
     pub fn status(&self) -> serde_json::Value {
         let i = &self.inner;
@@ -686,7 +966,11 @@ impl NodeResolver {
         for (t, n) in i.tiers.iter().zip(&i.answered_by) {
             by.insert(t.label().to_string(), json!(n.load(Ordering::Relaxed)));
         }
+        let stale_names = self.stale_names();
+        let own_zones = i.state().own_zones.clone();
         json!({
+            "stale_names": stale_names,
+            "own_zones": own_zones,
             "tiers": i.tiers.iter().map(|t| t.label()).collect::<Vec<_>>(),
             "lookups": i.lookups.load(Ordering::Relaxed),
             "cached": i.cached.load(Ordering::Relaxed),
@@ -808,6 +1092,8 @@ mod tests {
     enum Mode {
         Answer(Vec<IpAddr>),
         Fail,
+        /// The name does not exist.
+        NxDomain,
         /// A black hole: never answers.
         Hang,
     }
@@ -822,14 +1108,17 @@ mod tests {
         fn label(&self) -> &str {
             self.label
         }
-        fn lookup_ip<'a>(&'a self, _host: &'a str) -> Answer<'a, Vec<IpAddr>> {
+        fn lookup_ip<'a>(&'a self, _host: &'a str) -> IpAnswer<'a> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let mode = self.mode.lock().unwrap().clone();
             Box::pin(async move {
                 match mode {
                     Mode::Answer(a) => Ok(a),
-                    Mode::Fail => Err("SERVFAIL".to_string()),
-                    Mode::Hang => std::future::pending::<Result<Vec<IpAddr>, String>>().await,
+                    Mode::Fail => Err(TierError::Failed("SERVFAIL".to_string())),
+                    Mode::NxDomain => Err(TierError::NxDomain),
+                    Mode::Hang => {
+                        std::future::pending::<Result<Vec<IpAddr>, TierError>>().await
+                    }
                 }
             })
         }
@@ -1071,6 +1360,142 @@ mod tests {
         assert_eq!(r.lookup("[::1]").await, Ok(vec![ip("::1")]));
         assert_eq!(r.lookup("localhost").await, Ok(vec![ip("127.0.0.1")]));
         assert_eq!(primary.calls(), 0);
+    }
+
+    fn cached_names(path: &Path) -> Vec<String> {
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        v["names"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn an_nxdomain_drops_the_stale_answer_of_a_name_outside_the_operators_zones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        let (p, primary) = tier("primary", Mode::Answer(vec![ip("10.0.0.7")]));
+        let (f, _) = tier("plain fallback", Mode::Hang);
+        let (r, clock) = resolver(vec![p, f], Some(path.clone()), 1_000);
+        r.set_own_zones(strings(&["s3.azlin.io", "azlin-dns-failover.com"]));
+        r.lookup("db-org.turso.io").await.unwrap();
+        primary.set(Mode::NxDomain);
+        clock.at(1_000 + 3_600);
+        assert!(
+            r.lookup("db-org.turso.io").await.is_err(),
+            "RFC 8767: an NXDOMAIN is an answer, the stale one is not served over it"
+        );
+        assert_eq!(r.status()["names"], 0, "the stale answer is gone from the cache");
+        assert!(
+            !cached_names(&path).contains(&"db-org.turso.io".to_string()),
+            "and from dns-cache.json"
+        );
+        assert!(r.stale_names().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_nxdomain_for_a_node_or_block_name_keeps_serving_its_stale_answer_and_lists_it() {
+        let (p, primary) = tier("primary", Mode::Answer(vec![ip("203.0.113.12")]));
+        let (r, clock) = resolver(vec![p], None, 1_000);
+        r.set_own_zones(strings(&["S3.Azlin.io.", "azlin-dns-failover.com"]));
+        assert!(r.is_own("n3.s3.azlin.io") && r.is_own("b1.s3.azlin.io"));
+        assert!(r.is_own("n3.azlin-dns-failover.com"));
+        assert!(!r.is_own("db-org.turso.io") && !r.is_own("evils3.azlin.io"));
+        r.lookup("n3.s3.azlin.io").await.unwrap();
+        primary.set(Mode::NxDomain);
+        clock.at(1_000 + 3_600);
+        assert_eq!(
+            r.lookup("n3.s3.azlin.io").await,
+            Ok(vec![ip("203.0.113.12")]),
+            "an NXDOMAIN in the operator's zone is a broken zone: the node keeps its peer"
+        );
+        let stale = r.stale_names();
+        assert_eq!(stale.len(), 1);
+        let s = &stale[0];
+        assert_eq!(s.name, "n3.s3.azlin.io");
+        assert_eq!((s.nxdomain, s.own, s.answered_at, s.stale_since), (true, true, 1_000, 4_600));
+        assert_eq!(r.status()["stale_names"][0]["name"], "n3.s3.azlin.io");
+    }
+
+    #[tokio::test]
+    async fn an_outage_serves_any_name_stale_and_a_fresh_answer_takes_it_off_the_list() {
+        let (p, primary) = tier("primary", Mode::Answer(vec![ip("10.0.0.7")]));
+        let (r, clock) = resolver(vec![p], None, 1_000);
+        r.lookup("db-org.turso.io").await.unwrap();
+        primary.set(Mode::Fail);
+        clock.at(2_000);
+        assert_eq!(r.lookup("db-org.turso.io").await, Ok(vec![ip("10.0.0.7")]));
+        let stale = r.stale_names();
+        assert_eq!(stale.len(), 1);
+        assert!(!stale[0].nxdomain && !stale[0].own);
+        assert!(stale[0].error.contains("SERVFAIL"), "{:?}", stale[0]);
+        primary.set(Mode::Answer(vec![ip("10.0.0.8")]));
+        clock.at(2_000 + STALE_RETRY_SECS);
+        assert_eq!(r.lookup("db-org.turso.io").await, Ok(vec![ip("10.0.0.8")]));
+        assert!(r.stale_names().is_empty(), "answered again: not stale");
+    }
+
+    #[tokio::test]
+    async fn the_operator_forgets_a_name_from_the_cache_and_dns_cache_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        let (p, primary) = tier("primary", Mode::Answer(vec![ip("203.0.113.12")]));
+        let (r, clock) = resolver(vec![p], Some(path.clone()), 1_000);
+        r.set_own_zones(strings(&["s3.azlin.io"]));
+        r.lookup("n3.s3.azlin.io").await.unwrap();
+        r.lookup("n4.s3.azlin.io").await.unwrap();
+        primary.set(Mode::NxDomain);
+        clock.at(1_000 + 3_600);
+        r.lookup("n3.s3.azlin.io").await.unwrap();
+        assert!(r.forget("N3.S3.azlin.io."), "the name was cached");
+        assert!(!r.forget("n3.s3.azlin.io"), "a second time: nothing left");
+        assert!(r.stale_names().is_empty());
+        assert_eq!(cached_names(&path), vec!["n4.s3.azlin.io".to_string()], "the file at once");
+        clock.at(1_000 + 3_600 + STALE_RETRY_SECS);
+        assert!(r.lookup("n3.s3.azlin.io").await.is_err(), "the tiers decide again");
+    }
+
+    #[tokio::test]
+    async fn a_forget_request_is_applied_once_even_across_a_restart_and_a_newer_one_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        let (p, _) = tier("primary", Mode::Answer(vec![ip("203.0.113.12")]));
+        let (r, clock) = resolver(vec![p], Some(path.clone()), 1_000);
+        r.lookup("n3.s3.azlin.io").await.unwrap();
+        assert_eq!(r.forget_request("n3.s3.azlin.io", 900), Some(true), "applied, it was cached");
+        assert_eq!(r.forget_request("n3.s3.azlin.io", 900), None, "the next poll sees it again");
+        clock.at(1_000 + MIN_TTL_SECS);
+        r.lookup("n3.s3.azlin.io").await.unwrap();
+        drop(r);
+        // the node restarts: the request is still in node_config, the answer is cached again
+        let (p, primary) = tier("primary", Mode::Fail);
+        let (r, _) = resolver(vec![p], Some(path.clone()), 2_000);
+        assert_eq!(r.forget_request("n3.s3.azlin.io", 900), None, "applied before the restart");
+        assert_eq!(
+            r.lookup("n3.s3.azlin.io").await,
+            Ok(vec![ip("203.0.113.12")]),
+            "the answer cached after the request stays"
+        );
+        assert_eq!(primary.calls(), 1);
+        assert_eq!(r.forget_request("n3.s3.azlin.io", 1_900), Some(true), "a newer request applies");
+    }
+
+    #[test]
+    fn a_name_without_addresses_in_either_family_is_nxdomain_when_one_family_says_so() {
+        let v4 = || Ok(vec![Ipv4Addr::new(10, 0, 0, 7)]);
+        let none4 = || Ok::<Vec<Ipv4Addr>, TierError>(Vec::new());
+        let none6 = || Ok::<Vec<std::net::Ipv6Addr>, TierError>(Vec::new());
+        let nx6 = || Err::<Vec<std::net::Ipv6Addr>, TierError>(TierError::NxDomain);
+        assert_eq!(combine_families(v4(), nx6()), Ok(vec![ip("10.0.0.7")]));
+        assert_eq!(combine_families(Err(TierError::NxDomain), nx6()), Err(TierError::NxDomain));
+        assert_eq!(combine_families(none4(), nx6()), Err(TierError::NxDomain));
+        assert_eq!(
+            combine_families(Err(TierError::Failed("timeout".into())), nx6()),
+            Err(TierError::NxDomain),
+            "one family's NXDOMAIN says the name does not exist"
+        );
+        assert_eq!(
+            combine_families(Err(TierError::Failed("timeout".into())), none6()),
+            Err(TierError::Failed("timeout".into()))
+        );
+        assert!(matches!(combine_families(none4(), none6()), Err(TierError::Failed(_))));
     }
 
     #[test]

@@ -231,6 +231,8 @@ mod tests {
             dev: Default::default(),
             iroh: Default::default(),
             tls: Default::default(),
+            firewall: Default::default(),
+            vswitch: None,
         };
         let req = persist_request("eyJnew");
         assert!(!req.id.is_empty());

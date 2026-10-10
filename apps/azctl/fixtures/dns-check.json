@@ -1,0 +1,6 @@
+{"contract":1,"command":"dns check","env":"dev","at":1760100000,
+ "configured":"legacy","zone_id":"fz1","domain":"azlin-dns-failover.com",
+ "apis":[{"api":"legacy","url":"https://dns.hetzner.com/api/v1/zones","answer":{"state":"gone","status":410}},
+         {"api":"cloud","url":"https://api.hetzner.cloud/v1/zones?per_page=50","answer":{"state":"answered","zones":1,"zone_found":true}}],
+ "recommended":"cloud","ok":false,
+ "advice":"the cloud API holds the failover zone and the configured legacy API does not: `azctl config set hetzner.dns_api cloud`"}

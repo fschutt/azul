@@ -108,6 +108,14 @@ pub enum Body {
     NodeLogs(NodeLogsDoc),
     /// `block placement` (RCLUSTER17): where each block's nodes stand.
     Placement(PlacementDoc),
+    /// `dns check`: which Hetzner DNS API answers the configured token.
+    DnsCheck(crate::netops::DnsCheckDoc),
+    /// `firewall status`: what stands in front of every node.
+    Firewall(crate::netops::FirewallDoc),
+    /// `vswitch status`: every node's row and VLAN.
+    Vswitch(crate::netops::VswitchDoc),
+    /// `dns stale`: the names each node serves from a stale answer.
+    DnsStale(crate::netops::StaleDoc),
     /// A command AzCtl shows as it came (a document of a command it has no page for).
     Other(Value),
 }
@@ -1265,8 +1273,18 @@ pub struct ConfigDoc {
     pub keychain: String,
     pub envs: std::collections::BTreeMap<String, EnvConfig>,
     pub secrets: SecretsConfig,
+    /// `[hetzner]`: which DNS API holds the zones.
+    pub hetzner: HetznerSettings,
     pub effective: Effective,
     pub dev: Option<DevSummary>,
+}
+
+/// `config show`'s `hetzner`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct HetznerSettings {
+    /// `legacy` or `cloud`.
+    pub dns_api: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -1887,6 +1905,10 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "bucket list" => Body::Buckets(read(v)?),
         "node logs" => Body::NodeLogs(read(v)?),
         "block placement" => Body::Placement(read(v)?),
+        "dns check" => Body::DnsCheck(read(v)?),
+        "firewall status" => Body::Firewall(read(v)?),
+        "vswitch status" => Body::Vswitch(read(v)?),
+        "dns stale" => Body::DnsStale(read(v)?),
         c if crate::finance::handles(c) => {
             Body::Finance(Box::new(crate::finance::read_body(c, v)?))
         }
