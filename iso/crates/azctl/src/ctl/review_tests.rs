@@ -1080,3 +1080,153 @@ fn every_certificate_row_azctl_writes_is_signed_at_its_next_version() {
         "the domain is signed too"
     );
 }
+
+#[test]
+fn a_drive_shows_its_pick_ups_and_how_many_recovery_keys_it_has_never_a_key() {
+    use azlin_proto::hrana::Value;
+    let c = rows(
+        &["claims", "until"],
+        vec![vec![Value::Integer(2), Value::Integer(5_000)]],
+    );
+    let claims = super::incident::claims_of(&c).unwrap();
+    assert_eq!((claims.used, claims.max, claims.until), (2, 3, Some(5_000)));
+    assert!(super::incident::claims_of(&rows(&["claims", "until"], vec![])).is_none());
+    let k = rows(
+        &["n", "newest"],
+        vec![vec![Value::Integer(2), Value::Integer(86_400)]],
+    );
+    let r = super::incident::recovery_of(&k, true);
+    assert_eq!(
+        (r.count, r.legacy, r.newest_created_at),
+        (2, true, Some(86_400))
+    );
+    let none = super::incident::recovery_of(
+        &rows(&["n", "newest"], vec![vec![Value::Integer(0), Value::Null]]),
+        false,
+    );
+    assert_eq!((none.count, none.newest_created_at), (0, None));
+}
+
+#[test]
+fn every_nodes_turso_token_shows_when_it_ends_in_use_and_sealed_next() {
+    use azlin_proto::hrana::Value;
+    let day = 86_400;
+    let nodes = vec![
+        (1, "n1".to_string()),
+        (2, "n2".to_string()),
+        (3, "n3".to_string()),
+    ];
+    let sealed = rows(
+        &["node_id", "not_after"],
+        vec![vec![Value::Integer(1), Value::Integer(40 * day)]],
+    );
+    let status = rows(
+        &["node_id", "token_until"],
+        vec![
+            vec![Value::Integer(1), Value::Integer(10 * day)],
+            vec![Value::Integer(2), Value::Integer(3 * day)],
+        ],
+    );
+    let t = super::secrets::node_tokens_of(&nodes, &sealed, &status, day);
+    assert_eq!(t.len(), 3);
+    assert_eq!(t[0].node, "n1");
+    assert_eq!(t[0].in_use_until, Some(10 * day));
+    assert_eq!(t[0].next_until, Some(40 * day));
+    assert_eq!(t[0].days_left, Some(9), "of the token in use");
+    assert_eq!(t[1].next_until, None, "no renewal sealed yet");
+    assert_eq!(t[1].days_left, Some(2));
+    assert_eq!(
+        (t[2].in_use_until, t[2].days_left),
+        (None, None),
+        "it reported none"
+    );
+}
+
+#[test]
+fn the_daily_renewal_job_is_found_where_cert_schedule_writes_it() {
+    let st = super::cert::schedule_state("/home/op", "trial", true, |p| {
+        p.ends_with("Library/LaunchAgents/io.azlin.cert-renew.trial.plist")
+    });
+    assert!(st.installed, "{st:?}");
+    assert!(st.file.ends_with("io.azlin.cert-renew.trial.plist"));
+    let none = super::cert::schedule_state("/home/op", "trial", false, |_| false);
+    assert!(!none.installed);
+    assert!(none.file.contains(".config/systemd/user/"), "{}", none.file);
+}
+
+#[test]
+fn the_runtime_knobs_are_listed_and_a_sealed_value_shows_only_its_size() {
+    use azlin_proto::hrana::Value;
+    let r = rows(
+        &["key", "value", "version", "signed"],
+        vec![
+            vec![
+                "delete_rate_per_10s".into(),
+                "2000".into(),
+                Value::Integer(5),
+                Value::Integer(1),
+            ],
+            vec![
+                "remote_s3:4:secret_sealed".into(),
+                "c2VjcmV0".into(),
+                Value::Integer(6),
+                Value::Integer(1),
+            ],
+            vec![
+                "failover_domain".into(),
+                "".into(),
+                Value::Integer(7),
+                Value::Integer(0),
+            ],
+        ],
+    );
+    let d = super::control::config_list(&r);
+    assert_eq!(d.knobs.len(), 3);
+    assert_eq!(d.knobs[0].value.as_deref(), Some("2000"));
+    assert!(d.knobs[0].signed);
+    assert_eq!(d.knobs[1].value, None, "never a sealed value");
+    assert_eq!(d.knobs[1].sealed_bytes, Some(8));
+    assert!(!d.knobs[2].signed, "an unsigned row: the nodes refuse it");
+}
+
+#[test]
+fn the_drive_pool_shows_its_ready_slots_per_tier_and_the_oldest_day() {
+    use azlin_proto::hrana::Value;
+    let r = rows(
+        &["tier", "slots", "oldest"],
+        vec![
+            vec!["100GB".into(), Value::Integer(12), Value::Integer(20_000)],
+            vec!["1TB".into(), Value::Integer(0), Value::Null],
+        ],
+    );
+    let p = super::connections::pool_of(&r);
+    assert_eq!(p[0].tier, "100GB");
+    assert_eq!(p[0].slots, 12);
+    assert_eq!(
+        p[0].oldest_at,
+        Some(20_000 * 86_400),
+        "a pool day is unix days"
+    );
+    assert_eq!(p[1].oldest_at, None);
+}
+
+#[test]
+fn the_cold_archive_shows_per_block_what_is_out_and_what_waits_for_its_upload() {
+    use azlin_proto::hrana::Value;
+    let r = rows(
+        &["block_id", "bundles", "bytes", "pending", "last_upload"],
+        vec![vec![
+            Value::Integer(1),
+            Value::Integer(30),
+            Value::Integer(9_000_000),
+            Value::Integer(2),
+            Value::Integer(1_759_000_000),
+        ]],
+    );
+    let blocks = vec![(1, "b1".to_string())];
+    let c = super::ops::cold_of(&r, &blocks);
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].block, "b1");
+    assert_eq!((c[0].bundles, c[0].bytes, c[0].pending), (30, 9_000_000, 2));
+    assert_eq!(c[0].last_upload_at, Some(1_759_000_000));
+}
