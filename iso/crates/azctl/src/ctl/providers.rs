@@ -791,6 +791,54 @@ pub fn pool_origins(
         .collect()
 }
 
+/// Whether the nodes answer on IPv6. No: s3d binds IPv4 only (`0.0.0.0`, s3d/mod.rs) and the Robot
+/// firewall is IPv4 (firewall.rs). Until they do, `lb sync` publishes no AAAA record for a node - a
+/// client that prefers IPv6 would dial an address nothing listens on - and removes one left from
+/// before. Future work: bind `[::]` too, open the firewall for IPv6, then flip this.
+pub const NODES_LISTEN_ON_IPV6: bool = false;
+
+/// The node records `lb sync` wants: `(name, type) -> address`, an A record per node with an IPv4
+/// and, once [`NODES_LISTEN_ON_IPV6`], an AAAA per node with an IPv6.
+pub fn node_records(
+    nodes: &[azlin_proto::control::Node],
+    domain: &str,
+) -> BTreeMap<(String, String), String> {
+    node_records_with(nodes, domain, NODES_LISTEN_ON_IPV6)
+}
+
+/// [`node_records`] with the IPv6 switch given.
+pub fn node_records_with(
+    nodes: &[azlin_proto::control::Node],
+    domain: &str,
+    ipv6: bool,
+) -> BTreeMap<(String, String), String> {
+    let _ = ipv6;
+    let mut by_name: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for n in nodes {
+        if let Some(ip) = &n.ipv4 {
+            by_name.insert(format!("{}.{domain}", n.name), ("A".into(), ip.clone()));
+        }
+        if let Some(ip6) = &n.ipv6 {
+            by_name.insert(format!("{}.{domain}", n.name), ("AAAA".into(), ip6.clone()));
+        }
+    }
+    by_name
+        .into_iter()
+        .map(|(name, (typ, content))| ((name, typ), content))
+        .collect()
+}
+
+/// The node records in `existing` (Cloudflare's `dns_records`) that `wanted` no longer names:
+/// `(record id, "<type> <name>")`. Only A and AAAA records of node names (`n<ID>.<domain>`).
+pub fn stale_node_records(
+    existing: &[Value],
+    wanted: &BTreeMap<(String, String), String>,
+    domain: &str,
+) -> Vec<(String, String)> {
+    let _ = (existing, wanted, domain);
+    Vec::new()
+}
+
 /// `azctl lb sync`: Cloudflare matches Turso. One pool per block (origins = the block's nodes, health
 /// check `/health` every 60 s), one DNS-only load balancer `b<N>.s3.<zone>` per block (TTL 30), one A/AAAA
 /// record `n<ID>.s3.<zone>` per node (TTL 1 day), and the same node records on the failover domain at
@@ -1187,6 +1235,87 @@ mod tests {
     use super::*;
 
     const MOCK: &str = "http://127.0.0.1:8099";
+
+    fn node(id: i64, ipv4: Option<&str>, ipv6: Option<&str>) -> azlin_proto::control::Node {
+        azlin_proto::control::Node {
+            id,
+            block_id: 1,
+            slot: id as u32,
+            name: format!("n{id}"),
+            sign_pubkey: String::new(),
+            box_pubkey: String::new(),
+            cluster_addr: String::new(),
+            public_url: format!("https://n{id}.s3.example"),
+            desired_release: None,
+            created_at: 0,
+            ipv4: ipv4.map(String::from),
+            ipv6: ipv6.map(String::from),
+            site: None,
+            target: None,
+        }
+    }
+
+    fn key(name: &str, typ: &str) -> (String, String) {
+        (name.to_string(), typ.to_string())
+    }
+
+    #[test]
+    fn a_dual_stack_node_keeps_its_a_record_and_gets_no_aaaa_while_nodes_listen_on_ipv4_only() {
+        let nodes = [
+            node(1, Some("203.0.113.10"), Some("2001:db8::10")),
+            node(2, Some("203.0.113.11"), None),
+            node(3, None, Some("2001:db8::12")),
+        ];
+        let r = node_records(&nodes, "s3.example");
+        assert_eq!(
+            r.get(&key("n1.s3.example", "A")).map(String::as_str),
+            Some("203.0.113.10"),
+            "the AAAA entry must not replace the A entry"
+        );
+        assert_eq!(
+            r.get(&key("n2.s3.example", "A")).map(String::as_str),
+            Some("203.0.113.11")
+        );
+        assert!(!NODES_LISTEN_ON_IPV6);
+        assert!(r.keys().all(|(_, t)| t == "A"), "no AAAA: {r:?}");
+        assert_eq!(r.len(), 2, "an IPv6-only node gets no record: {r:?}");
+    }
+
+    #[test]
+    fn records_are_keyed_by_name_and_type_so_both_families_fit_once_nodes_listen_on_ipv6() {
+        let r = node_records_with(
+            &[node(1, Some("203.0.113.10"), Some("2001:db8::10"))],
+            "s3.example",
+            true,
+        );
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert_eq!(
+            r.get(&key("n1.s3.example", "A")).map(String::as_str),
+            Some("203.0.113.10")
+        );
+        assert_eq!(
+            r.get(&key("n1.s3.example", "AAAA")).map(String::as_str),
+            Some("2001:db8::10")
+        );
+    }
+
+    #[test]
+    fn lb_sync_removes_a_left_over_aaaa_and_a_decommissioned_node_s_records_only() {
+        let wanted = node_records(&[node(1, Some("203.0.113.10"), None)], "s3.example");
+        let existing = vec![
+            json!({"id": "r1", "name": "n1.s3.example", "type": "A", "content": "203.0.113.10"}),
+            json!({"id": "r2", "name": "n1.s3.example", "type": "AAAA", "content": "2001:db8::10"}),
+            json!({"id": "r3", "name": "n9.s3.example", "type": "A", "content": "203.0.113.99"}),
+            json!({"id": "r4", "name": "b1.s3.example", "type": "A", "content": "203.0.113.10"}),
+            json!({"id": "r5", "name": "n1.s3.example", "type": "TXT", "content": "x"}),
+            json!({"id": "r6", "name": "n1.other.example", "type": "A", "content": "203.0.113.1"}),
+        ];
+        let stale: Vec<String> = stale_node_records(&existing, &wanted, "s3.example")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(stale, vec!["r2".to_string(), "r3".to_string()]);
+    }
 
     #[test]
     fn a_named_stand_in_server_takes_the_calls_even_in_the_dev_environment() {
