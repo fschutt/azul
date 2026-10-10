@@ -2121,7 +2121,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     live_guard_unless(dry_run, &e, yes)?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     let ops = ops::Ops::new(cfg.clone(), e.clone())?;
-                    sites::node_move(
+                    let a = sites::node_move(
                         &cfg,
                         &e,
                         &ops,
@@ -2148,6 +2148,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         },
                     )
                     .await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 NodeCmd::SetSite { node, site, target } => {
                     sites::node_set_site(&ctl, &node, site.as_deref(), target.as_deref()).await?;

@@ -39,7 +39,7 @@ renaming or removing one, or changing its type, bumps the contract.
   for a person (`secrets get`, `release keygen`, `jwt`) refuse `--json` (kind `refused`). azctl
   reads secrets from the keychain and the secrets repo as it always does.
 - **Every command answers with a document under `--json`.** A command without a document of its
-  own prints `{"exit": <code>}` in the envelope (`test ...`, `build ...`, `node move`,
+  own prints `{"exit": <code>}` in the envelope (`test ...`, `build ...`,
   `bucket move`, `site drain`, `release prepare | publish`, `secrets init | edit | push`); one whose
   text has no structure prints `{"text": "..."}` (`site status`); the small mutating commands
   (`config set`, `bucket create | set | delete`, `key revoke`, `node add`, `node-config`, ...) answer
@@ -839,6 +839,7 @@ Each answers with the action document; `details` and `result` per command:
 |---|---|---|
 | `block order --type sx65-2 --count 3 [--locations fsn1] [--uplink-10g]` | `{"server_type","count","locations":[..],"uplink_10g","products":[{"id","name","price_monthly_net","price_setup_net","locations":[..]}],"chosen":{"id","name","location","price_monthly_net"} or null,"total_monthly_net":string or null}` | `{"transactions":[{"id","status"}]}` |
 | `node provision <server> --block b --slot s [--cloud cx32 --location fsn1] [--ip ..] [--site ..] [--target ..]` | `{"block","slot","name","hostname","server":{"provider":"hetzner-robot"/"hetzner-cloud","id"/"name","type","location","ip"},"site","target","image_url","data_disks":[..],"slot_taken_by":string or null,"refuses":[string]}` (`refuses`: what makes the run refuse, empty when it can go) | `{"node_id","node_toml":path,"healthy":bool}` |
+| `node move <node> <new-server> --boot-disk .. [--cloud cx32] [--ip ..] [--keep-data] [--cancel-old]` | `{"node","block","slot","new_server","cloud","location","target","site","boot_disk":{"device","data_partition"},"keep_data","node_toml":path or null,"cancel_old"}`; no node.toml on this computer: a warning, the run refuses; a stop before the nodes row changes undrains the node again | `{"node","ip","healthy":true,"old_server_cancelled":bool}` |
 | `node replace <old> <new-server> --boot-disk .. [--cancel-old]` | `{"old","block","slot","new_server","cancel_old","provision":{the provision plan's details, the old slot counted free}}`; the first step removes the old node (one transaction); a refusing provision plan refuses before anything changes | `{"removed","node","provision":{the provision result},"old_server_cancelled":bool}` |
 | `overflow up --endpoint .. --bucket .. [--access-key ..] [--name b-overflow] [--layout 2+1] [--server-type cx32] [--location fsn1]` | `{"name","layout","endpoint","bucket","access_key","secret_source","block_endpoint","servers":{"count","type","location","provider"}}` | `{"block_id","nodes":[name]}` |
 | `rollout start <version> [--block b] [--no-wait]` | `{"version","blocks":[..],"order":[{"block","node","from","to"}]}` | `{"set":[{"block","node"}],"complete":bool}`; every row the nodes act on is signed first, and each upgraded node not anchored to the keychain's generation is anchored (a failure is a warning; AZLINSEC17) |
