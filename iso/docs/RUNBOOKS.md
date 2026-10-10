@@ -37,6 +37,25 @@ azctl secrets list | get <name> | edit <file> | rotate <name> | add-recipient <a
 azctl secrets push token-server --env trial    # installs the Worker's secrets with wrangler
 ```
 
+**The token Worker in production (RCONTROL17).**
+- **Rate limits:** the Worker's own limit is per isolate (RC10). Set Cloudflare rate-limiting
+  rules on the token hostname: `/v1/checkout`, `/v1/recovery/*`, `/v1/drives/*/claim` and
+  `/v1/drives/*/diagnostics`, about 20 requests per 10 minutes per IP each, action block.
+- **Logs:** the Worker writes its errors with `console.error` (RC6), naming no drive and no
+  checkout. Keep Workers Logs / Logpush off for the token Worker (D37: stored request logs would
+  join a checkout's poll and the first refresh by IP and time); `wrangler tail --env live`
+  shows them live. Failures of the periodic work also become error events of node 0, which the
+  watcher pages on (`token-server:errors`).
+- **Seal targets:** the token server and `azctl` seal secrets only to block and node rows a
+  master signed, or to the keychain's block key (RC1, RC2). "nothing sealed for block(s) [..]: no
+  master signed their rows" in the log or a page means a `blocks` / `nodes` row was changed in
+  Turso, or not signed yet: `azctl secrets status`, then `azctl secrets anchor --all` (signs the
+  rows a held generation signed); never sign a row you did not write.
+- **The watcher's control pages** (RC7): `cert:<block>:expiring` (14 days left: `azctl cert
+  renew`), `secrets:<block>:ending` (the next epoch has no sealed secret: `azctl block
+  secret-rotate <block>`), `token:<node>:ending` (5 days left: `azctl node token renew`),
+  `token-server:errors` (`wrangler tail`).
+
 ## Signed rows (AZLINSEC17): the order of an upgrade
 
 Every row a node acts on carries a token-master generation's signature, and a node refuses a row
@@ -354,6 +373,11 @@ azctl link list
 ```
 
 Nodes poll `link_blocks` and refuse the listed links and objects.
+
+`azctl reports add` keeps a reported link's key (its `#k=...` / `#m=...&k=...` fragment) sealed
+to this keychain's moderation key (`<env>/moderation-key`, made on first use), never in the
+clear; `azctl reports show <id>` opens it here (RCONTROL17 RC14). A second operator machine
+needs the same key: `azctl secrets get` it from the first, `keychain` it on the second.
 
 ## A hacked user (§18.6, §18.7)
 
