@@ -254,7 +254,45 @@ impl DhcpLink for Udp {
     }
 }
 
-/// DISCOVER, OFFER, REQUEST, ACK over `link` until `deadline`.
+/// The first reply for `xid` of one of `kinds`, waiting at most 3 s and not past `deadline`, whatever
+/// else arrives meanwhile.
+fn wait_reply(
+    link: &mut dyn DhcpLink,
+    xid: u32,
+    kinds: &[u8],
+    deadline: Instant,
+) -> Option<(u8, Lease)> {
+    let until = (Instant::now() + Duration::from_secs(3)).min(deadline);
+    let mut buf = [0u8; 1500];
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        match link.recv(&mut buf, left) {
+            Ok(n) => {
+                if let Some((kind, lease)) = parse::dhcp_reply(buf.get(..n).unwrap_or(&[]), xid) {
+                    if kinds.contains(&kind) {
+                        return Some((kind, lease));
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// A pause between attempts (500 ms, 1 s, ... 3 s), not past `deadline`.
+fn pause(attempt: u32, deadline: Instant) {
+    let wait = Duration::from_millis(500 * u64::from(attempt.min(6)))
+        .min(deadline.saturating_duration_since(Instant::now()));
+    std::thread::sleep(wait);
+}
+
+/// DISCOVER, OFFER, REQUEST, ACK over `link` until `deadline` (REVIEW-INIT I8): each wait for an
+/// answer ends after 3 s or at the deadline, whatever arrives meanwhile, and a failed send is
+/// tried again after a pause instead of ending the exchange.
 pub fn exchange(
     link: &mut dyn DhcpLink,
     mac: [u8; 6],
@@ -262,48 +300,36 @@ pub fn exchange(
     deadline: Instant,
 ) -> io::Result<Lease> {
     let mut attempt = 0u32;
+    let mut last_error: Option<io::Error> = None;
     while Instant::now() < deadline {
         super::watchdog::alive();
-        attempt += 1;
+        attempt = attempt.saturating_add(1);
         let xid = xid_base.wrapping_add(attempt);
-        link.send(&parse::dhcp_request(xid, mac, 1, None, None))?;
-        let mut buf = [0u8; 1500];
-        let offer = loop {
-            match link.recv(&mut buf, Duration::from_secs(3)) {
-                Ok(n) => {
-                    if let Some((2, lease)) = parse::dhcp_reply(buf.get(..n).unwrap_or(&[]), xid) {
-                        break Some(lease);
-                    }
-                }
-                Err(_) => break None,
-            }
-        };
-        let Some(offer) = offer else {
-            std::thread::sleep(Duration::from_millis(500 * attempt.min(6) as u64));
+        if let Err(e) = link.send(&parse::dhcp_request(xid, mac, 1, None, None)) {
+            last_error = Some(e);
+            pause(attempt, deadline);
+            continue;
+        }
+        let Some((_, offer)) = wait_reply(link, xid, &[2], deadline) else {
+            pause(attempt, deadline);
             continue;
         };
-        link.send(&parse::dhcp_request(
-            xid,
-            mac,
-            3,
-            Some(offer.addr),
-            offer.server,
-        ))?;
-        let ack = loop {
-            match link.recv(&mut buf, Duration::from_secs(3)) {
-                Ok(n) => match parse::dhcp_reply(buf.get(..n).unwrap_or(&[]), xid) {
-                    Some((5, lease)) => break Some(lease),
-                    Some((6, _)) => break None,
-                    _ => {}
-                },
-                Err(_) => break None,
-            }
-        };
-        if let Some(lease) = ack {
-            return Ok(lease);
+        let request = parse::dhcp_request(xid, mac, 3, Some(offer.addr), offer.server);
+        if let Err(e) = link.send(&request) {
+            last_error = Some(e);
+            pause(attempt, deadline);
+            continue;
+        }
+        match wait_reply(link, xid, &[5, 6], deadline) {
+            Some((5, lease)) => return Ok(lease),
+            _ => pause(attempt, deadline),
         }
     }
-    Err(io::Error::new(io::ErrorKind::TimedOut, "no DHCP lease"))
+    let why = match last_error {
+        Some(e) => format!("no DHCP lease (the last send failed: {e})"),
+        None => "no DHCP lease".to_string(),
+    };
+    Err(io::Error::new(io::ErrorKind::TimedOut, why))
 }
 
 /// One DHCP exchange with retries; the lease is applied by the caller.
@@ -318,9 +344,23 @@ pub fn dhcp(iface: &str, timeout: Duration) -> io::Result<Lease> {
 }
 
 /// The interfaces DHCP is tried on when node.toml names none, in order: (name, physical, carrier).
-pub fn dhcp_order(ifaces: Vec<(String, bool, bool)>) -> Vec<String> {
+pub fn dhcp_order(mut ifaces: Vec<(String, bool, bool)>) -> Vec<String> {
+    ifaces.sort_by_key(|(name, physical, carrier)| (!*carrier, !*physical, name.clone()));
     ifaces.into_iter().map(|(n, _, _)| n).collect()
 }
+
+/// Whether `iface` is a device (not a bridge, veth or tunnel) and whether it has a carrier now.
+fn physical_and_carrier(iface: &str) -> (bool, bool) {
+    let base = format!("/sys/class/net/{iface}");
+    let physical = std::path::Path::new(&base).join("device").exists();
+    let carrier = std::fs::read_to_string(format!("{base}/carrier"))
+        .map(|c| c.trim() == "1")
+        .unwrap_or(false);
+    (physical, carrier)
+}
+
+/// At most this many interfaces are tried with DHCP when node.toml names none.
+const DHCP_TRIES: usize = 4;
 
 #[cfg(test)]
 mod dhcp_tests {
@@ -457,46 +497,73 @@ pub fn write_resolv_conf(dns: &[String]) {
 
 /// Configures every `[[net]]` of node.toml; with none, DHCP on the first interface (Hetzner Cloud, QEMU).
 /// Returns the DNS servers in use and the leases (for renewal).
+/// A lease taken on `iface`: logged, applied, its resolvers used when none are named.
+fn take_lease(
+    iface: &str,
+    lease: Lease,
+    resolvers: &mut Vec<String>,
+    leases: &mut Vec<(String, Lease)>,
+) {
+    initlog!(
+        "{iface}: dhcp {}/{} via {:?}",
+        lease.addr,
+        prefix_of_mask(lease.mask),
+        lease.router
+    );
+    if let Err(e) = apply_lease(iface, &lease) {
+        initwarn!("{iface}: apply lease: {e}");
+    }
+    if resolvers.is_empty() {
+        *resolvers = lease.dns.iter().map(|d| d.to_string()).collect();
+    }
+    leases.push((iface.to_string(), lease));
+}
+
 pub fn configure(nets: &[Net], dns: &[String]) -> (Vec<String>, Vec<(String, Lease)>) {
     let mut resolvers: Vec<String> = dns.to_vec();
     let mut leases = Vec::new();
-    let nets: Vec<Net> = if nets.is_empty() {
-        interfaces()
-            .into_iter()
-            .take(1)
-            .map(|iface| Net {
-                iface,
-                dhcp: true,
-                ..Default::default()
-            })
-            .collect()
-    } else {
-        nets.to_vec()
-    };
-    let _ = link_up("lo");
-    for n in &nets {
+    if let Err(e) = link_up("lo") {
+        initwarn!("lo: up: {e}");
+    }
+    if nets.is_empty() {
+        // no [[net]] (Hetzner Cloud, QEMU): DHCP on the interfaces in order until one answers (I8)
+        let candidates = interfaces();
+        for c in &candidates {
+            if let Err(e) = link_up(c) {
+                initwarn!("{c}: up: {e}");
+            }
+        }
+        let order = dhcp_order(
+            candidates
+                .into_iter()
+                .map(|i| {
+                    let (physical, carrier) = physical_and_carrier(&i);
+                    (i, physical, carrier)
+                })
+                .collect(),
+        );
+        if order.is_empty() {
+            initwarn!("no network interface but lo: no network, no metadata service");
+        }
+        for (k, iface) in order.iter().take(DHCP_TRIES).enumerate() {
+            let wait = Duration::from_secs(if k == 0 { 60 } else { 15 });
+            match dhcp(iface, wait) {
+                Ok(lease) => {
+                    take_lease(iface, lease, &mut resolvers, &mut leases);
+                    break;
+                }
+                Err(e) => initwarn!("{iface}: {e}"),
+            }
+        }
+    }
+    for n in nets {
         if let Err(e) = link_up(&n.iface) {
             initwarn!("{}: up: {e}", n.iface);
             continue;
         }
         if n.dhcp {
             match dhcp(&n.iface, Duration::from_secs(60)) {
-                Ok(lease) => {
-                    initlog!(
-                        "{}: dhcp {}/{} via {:?}",
-                        n.iface,
-                        lease.addr,
-                        prefix_of_mask(lease.mask),
-                        lease.router
-                    );
-                    if let Err(e) = apply_lease(&n.iface, &lease) {
-                        initwarn!("{}: apply lease: {e}", n.iface);
-                    }
-                    if resolvers.is_empty() {
-                        resolvers = lease.dns.iter().map(|d| d.to_string()).collect();
-                    }
-                    leases.push((n.iface.clone(), lease));
-                }
+                Ok(lease) => take_lease(&n.iface, lease, &mut resolvers, &mut leases),
                 Err(e) => initwarn!("{}: {e}", n.iface),
             }
         }
