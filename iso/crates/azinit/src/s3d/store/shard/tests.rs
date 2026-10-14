@@ -3,11 +3,11 @@ use crate::s3d::store::faults::DiskFault;
 use azlin_proto::shard::data_ranges;
 use ed25519_dalek::SigningKey;
 
-fn key() -> SigningKey {
+pub(super) fn key() -> SigningKey {
     SigningKey::from_bytes(&[7; 32])
 }
 
-fn cfg() -> ShardConfig {
+pub(super) fn cfg() -> ShardConfig {
     ShardConfig {
         volume_bytes: 256 * 1024,
         preallocate: true,
@@ -25,7 +25,7 @@ fn cfg() -> ShardConfig {
     }
 }
 
-fn specs(root: &Path, ids: &[u32]) -> Vec<DiskSpec> {
+pub(super) fn specs(root: &Path, ids: &[u32]) -> Vec<DiskSpec> {
     ids.iter()
         .map(|&id| DiskSpec {
             id,
@@ -35,17 +35,17 @@ fn specs(root: &Path, ids: &[u32]) -> Vec<DiskSpec> {
         .collect()
 }
 
-fn open(root: &Path, ids: &[u32], cfg: ShardConfig) -> ShardStore {
+pub(super) fn open(root: &Path, ids: &[u32], cfg: ShardConfig) -> ShardStore {
     ShardStore::open(specs(root, ids), key(), Arc::new(Faults::default()), cfg).unwrap()
 }
 
 /// The tests' placement groups: the first two bytes of the chunk id. The store takes the PG it is
 /// given; the map's placement computes the real one.
-fn pg_of(chunk: &[u8; 16]) -> u32 {
+pub(super) fn pg_of(chunk: &[u8; 16]) -> u32 {
     u32::from(chunk[0]) | (u32::from(chunk[1] & 0x3f) << 8)
 }
 
-fn chunk(n: u32) -> [u8; 16] {
+pub(super) fn chunk(n: u32) -> [u8; 16] {
     let h = blake3::hash(&n.to_le_bytes());
     let mut c = [0u8; 16];
     c.copy_from_slice(&h.as_bytes()[..16]);
@@ -53,7 +53,7 @@ fn chunk(n: u32) -> [u8; 16] {
 }
 
 /// A shard's bytes, made from its chunk and position, so a reader can tell them from any others.
-fn payload(chunk: &[u8; 16], pos: u8, len: usize) -> Vec<u8> {
+pub(super) fn payload(chunk: &[u8; 16], pos: u8, len: usize) -> Vec<u8> {
     let mut h = blake3::Hasher::new();
     h.update(chunk);
     h.update(&[pos]);
@@ -62,7 +62,7 @@ fn payload(chunk: &[u8; 16], pos: u8, len: usize) -> Vec<u8> {
     out
 }
 
-fn put_req(disk: u32, chunk: [u8; 16], pos: u8, bytes: &[u8]) -> PutShard {
+pub(super) fn put_req(disk: u32, chunk: [u8; 16], pos: u8, bytes: &[u8]) -> PutShard {
     PutShard {
         from: 9,
         disk,
@@ -81,13 +81,19 @@ fn put_req(disk: u32, chunk: [u8; 16], pos: u8, bytes: &[u8]) -> PutShard {
     }
 }
 
-async fn put(store: &ShardStore, disk: u32, chunk: [u8; 16], pos: u8, len: usize) -> Receipt {
+pub(super) async fn put(
+    store: &ShardStore,
+    disk: u32,
+    chunk: [u8; 16],
+    pos: u8,
+    len: usize,
+) -> Receipt {
     let bytes = payload(&chunk, pos, len);
     let req = put_req(disk, chunk, pos, &bytes);
     store.put(&req, Bytes::from(bytes)).await.unwrap()
 }
 
-fn skey(chunk: [u8; 16], pos: u8) -> ShardKey {
+pub(super) fn skey(chunk: [u8; 16], pos: u8) -> ShardKey {
     ShardKey {
         pg: pg_of(&chunk),
         chunk,

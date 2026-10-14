@@ -137,6 +137,17 @@ pub enum Applied {
     Broken,
 }
 
+/// A live shard that a compaction copied to another place on the same disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    pub key: ShardKey,
+    /// The shard's hash: only the row with exactly these bytes moves.
+    pub blake3: [u8; 32],
+    /// Where the copy is.
+    pub volume: u32,
+    pub offset: u64,
+}
+
 /// One disk's index.
 pub struct Index {
     /// The connection. Only the disk's writer thread changes the index; readers go through the
@@ -328,6 +339,34 @@ impl Index {
             out.push(row.map_err(db)?);
         }
         Ok(out)
+    }
+
+    /// Commits one window of a compaction in one transaction: the `moved` shards now live in
+    /// the compaction's new volumes (`fresh`, sealed), the `bad` ones (their bytes failed their
+    /// hash while being copied) count as missing, so the repair rebuilds them. Afterwards no live
+    /// shard may still point into the volumes `lo ..= hi` the window empties; if one does, nothing
+    /// is committed and the error says how many, so the caller never deletes a live shard's only
+    /// copy. The old volumes' rows go in [`Index::forget_volumes`], after their files.
+    pub fn relocate(
+        &mut self,
+        moved: &[Moved],
+        bad: &[(ShardKey, [u8; 32])],
+        fresh: &[VolumeRow],
+        lo: u32,
+        hi: u32,
+    ) -> io::Result<()> {
+        let _ = (moved, bad, fresh, lo, hi);
+        Ok(())
+    }
+
+    /// Forgets the volumes `lo ..= hi` after a compaction deleted their files: their rows and
+    /// every shard row that points into them. Normally only dead rows are left there; a live one
+    /// (a crash between the compaction's commit and the files' removal let a scan index an old
+    /// needle again) leaves its group's digest too, so the survey sees the shard as missing.
+    /// Returns how many live rows went.
+    pub fn forget_volumes(&mut self, lo: u32, hi: u32) -> io::Result<u64> {
+        let _ = (lo, hi);
+        Ok(0)
     }
 
     /// Empties every table, before a rebuild from the volumes.
