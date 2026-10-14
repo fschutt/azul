@@ -49,7 +49,7 @@ pub struct Receipt {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReceiptError {
     /// An encoded receipt is exactly [`RECEIPT_LEN`] bytes.
-    #[error("a receipt is {RECEIPT_LEN} bytes, not {0}")]
+    #[error("a receipt of {0} bytes: it has a fixed length")]
     Length(usize),
     /// The signature is not the given key's over this receipt.
     #[error("the receipt's signature does not verify")]

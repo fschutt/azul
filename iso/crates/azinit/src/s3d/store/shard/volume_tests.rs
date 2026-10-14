@@ -248,3 +248,25 @@ fn a_volume_file_that_is_a_symlink_is_refused_not_followed() {
     assert!(scan(&volume_path(dir.path(), 1), 0, 0, |_| Ok(())).is_err());
     assert!(Volume::create(dir.path(), 1, 1 << 20, true).is_err());
 }
+
+#[test]
+fn a_broken_needle_marked_void_keeps_the_walk_going_and_holds_no_shard() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Volume::create(dir.path(), 1, 1 << 20, true).unwrap();
+    let b = data(20_000, 2);
+    put(&mut v, 1, &data(100, 1));
+    let ob = put(&mut v, 2, &b);
+    let oc = put(&mut v, 3, &data(100, 3));
+    v.sync().unwrap();
+    let path = volume_path(dir.path(), 1);
+    poke(&path, ob + shard_payload_at(20_000) + 5, b"torn");
+    let (found, _) = all(&path, 0, 0);
+    assert!(!found[1].intact);
+    void_needle(&path, ob, &found[1].header).unwrap();
+    let (found, end) = all(&path, 0, 0);
+    assert_eq!(found.len(), 3, "the walk goes on past it");
+    assert!(found[1].header.is_void());
+    assert_eq!(found[1].header.len, 20_000, "it keeps its length");
+    assert_eq!(found[2].offset, oc);
+    assert_eq!(end.end, v.end);
+}

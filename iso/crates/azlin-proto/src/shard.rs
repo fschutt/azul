@@ -182,10 +182,10 @@ pub struct ShardInfo {
     pub len: u32,
     /// BLAKE3 of the shard's bytes.
     pub blake3: [u8; 32],
-    /// Bytes of the whole chunk.
-    pub chunk_len: u32,
-    /// BLAKE3 of the whole chunk.
-    pub chunk_blake3: [u8; 32],
+    /// Bytes of the whole chunk, from the shard's header: only a whole-shard read reads it.
+    pub chunk_len: Option<u32>,
+    /// BLAKE3 of the whole chunk, from the shard's header (whole-shard reads only).
+    pub chunk_blake3: Option<[u8; 32]>,
     /// When it was written, unix seconds.
     pub written_at: i64,
 }

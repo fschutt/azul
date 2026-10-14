@@ -1,0 +1,737 @@
+use super::*;
+use crate::s3d::store::faults::DiskFault;
+use azlin_proto::shard::data_ranges;
+use ed25519_dalek::SigningKey;
+
+fn key() -> SigningKey {
+    SigningKey::from_bytes(&[7; 32])
+}
+
+fn cfg() -> ShardConfig {
+    ShardConfig {
+        volume_bytes: 256 * 1024,
+        preallocate: true,
+        queue_bytes: 16 << 20,
+        queue_wait: Duration::from_secs(2),
+        read: ReadConfig {
+            threads: 2,
+            queue: 64,
+            direct: false,
+        },
+        index: IndexConfig {
+            cache_kib: 1024,
+            ram_cached: false,
+        },
+    }
+}
+
+fn specs(root: &Path, ids: &[u32]) -> Vec<DiskSpec> {
+    ids.iter()
+        .map(|&id| DiskSpec {
+            id,
+            dir: root.join(format!("azlin-data{id}")),
+            index: None,
+        })
+        .collect()
+}
+
+fn open(root: &Path, ids: &[u32], cfg: ShardConfig) -> ShardStore {
+    ShardStore::open(specs(root, ids), key(), Arc::new(Faults::default()), cfg).unwrap()
+}
+
+/// The tests' placement groups: the first two bytes of the chunk id. The store takes the PG it is
+/// given; the map's placement computes the real one.
+fn pg_of(chunk: &[u8; 16]) -> u32 {
+    u32::from(chunk[0]) | (u32::from(chunk[1] & 0x3f) << 8)
+}
+
+fn chunk(n: u32) -> [u8; 16] {
+    let h = blake3::hash(&n.to_le_bytes());
+    let mut c = [0u8; 16];
+    c.copy_from_slice(&h.as_bytes()[..16]);
+    c
+}
+
+/// A shard's bytes, made from its chunk and position, so a reader can tell them from any others.
+fn payload(chunk: &[u8; 16], pos: u8, len: usize) -> Vec<u8> {
+    let mut h = blake3::Hasher::new();
+    h.update(chunk);
+    h.update(&[pos]);
+    let mut out = vec![0u8; len];
+    h.finalize_xof().fill(&mut out);
+    out
+}
+
+fn put_req(disk: u32, chunk: [u8; 16], pos: u8, bytes: &[u8]) -> PutShard {
+    PutShard {
+        from: 9,
+        disk,
+        key: ShardKey {
+            pg: pg_of(&chunk),
+            chunk,
+            pos,
+        },
+        bucket: 4,
+        epoch: 21,
+        k: 4,
+        m: 2,
+        blake3: *blake3::hash(bytes).as_bytes(),
+        chunk_len: (4 * bytes.len()) as u32,
+        chunk_blake3: [3; 32],
+    }
+}
+
+async fn put(store: &ShardStore, disk: u32, chunk: [u8; 16], pos: u8, len: usize) -> Receipt {
+    let bytes = payload(&chunk, pos, len);
+    let req = put_req(disk, chunk, pos, &bytes);
+    store.put(&req, Bytes::from(bytes)).await.unwrap()
+}
+
+fn skey(chunk: [u8; 16], pos: u8) -> ShardKey {
+    ShardKey {
+        pg: pg_of(&chunk),
+        chunk,
+        pos,
+    }
+}
+
+#[tokio::test]
+async fn a_put_is_durable_and_answered_with_a_receipt_the_node_key_verifies() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let c = chunk(1);
+    let r = put(&store, 1, c, 2, 30_000).await;
+    assert_eq!(
+        (r.epoch, r.bucket, r.chunk, r.pos, r.disk),
+        (21, 4, c, 2, 1)
+    );
+    let bytes = payload(&c, 2, 30_000);
+    assert_eq!(r.len, 30_000);
+    assert_eq!(r.blake3, *blake3::hash(&bytes).as_bytes());
+    assert_eq!(r.verify(&key().verifying_key()), Ok(()));
+    let (info, got) = store.get(Some(1), &skey(c, 2), None).await.unwrap();
+    assert_eq!(&got[..], &bytes[..]);
+    assert_eq!(
+        (info.disk, info.bucket, info.epoch, info.k, info.m),
+        (1, 4, 21, 4, 2)
+    );
+    assert_eq!(
+        info.chunk_blake3,
+        Some([3; 32]),
+        "a whole read has the chunk's hash"
+    );
+    assert_eq!(info.chunk_len, Some(120_000));
+    let any = store.get(None, &skey(c, 2), None).await.unwrap();
+    assert_eq!(any.0.disk, 1, "found without naming the disk");
+    let has = store.has(None, &skey(c, 2)).await.unwrap().unwrap();
+    assert!(has.same_shard(&r), "has answers with a fresh receipt");
+    assert!(store.has(None, &skey(c, 3)).await.unwrap().is_none());
+    let missing = store.get(Some(1), &skey(c, 3), None).await;
+    assert!(matches!(missing, Err(GetError::Missing)), "{missing:?}");
+}
+
+#[tokio::test]
+async fn a_repeat_with_the_same_bytes_gets_its_receipt_again_and_other_bytes_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let c = chunk(2);
+    let first = put(&store, 1, c, 0, 5000).await;
+    let bytes = payload(&c, 0, 5000);
+    let mut again = put_req(1, c, 0, &bytes);
+    again.epoch = 22;
+    let second = store.put(&again, Bytes::from(bytes)).await.unwrap();
+    assert!(second.same_shard(&first), "the same receipt");
+    assert_eq!(
+        second.epoch, 21,
+        "the epoch the shard was first placed under"
+    );
+    let other = payload(&c, 9, 5000);
+    let refused = store
+        .put(&put_req(1, c, 0, &other), Bytes::from(other))
+        .await;
+    match refused {
+        Err(PutError::Conflict(h)) => assert_eq!(h, first.blake3, "the hash it holds"),
+        e => panic!("{e:?}"),
+    }
+    let dump = String::from_utf8(store.index_dump(1).await.unwrap()).unwrap();
+    assert_eq!(dump.matches("shard ").count(), 1, "one needle:\n{dump}");
+}
+
+#[tokio::test]
+async fn a_put_that_does_not_match_its_claims_is_refused_before_anything_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let c = chunk(3);
+    let bytes = payload(&c, 0, 1000);
+    let mut wrong_hash = put_req(1, c, 0, &bytes);
+    wrong_hash.blake3 = [0; 32];
+    let r = store.put(&wrong_hash, Bytes::from(bytes.clone())).await;
+    assert!(matches!(r, Err(PutError::Bad(_))), "{r:?}");
+    let mut bad_code = put_req(1, c, 0, &bytes);
+    bad_code.k = 0;
+    let r = store.put(&bad_code, Bytes::from(bytes.clone())).await;
+    assert!(matches!(r, Err(PutError::Bad(_))), "{r:?}");
+    let mut outside = put_req(1, c, 6, &bytes);
+    outside.key.pos = 6;
+    let r = store.put(&outside, Bytes::from(bytes.clone())).await;
+    assert!(
+        matches!(r, Err(PutError::Bad(_))),
+        "position 6 of a 4+2 code: {r:?}"
+    );
+    let r = store
+        .put(&put_req(5, c, 0, &bytes), Bytes::from(bytes))
+        .await;
+    assert!(matches!(r, Err(PutError::UnknownDisk)), "{r:?}");
+    let dump = String::from_utf8(store.index_dump(1).await.unwrap()).unwrap();
+    assert!(!dump.contains("shard "), "nothing written:\n{dump}");
+}
+
+#[tokio::test]
+async fn shards_fill_volumes_one_after_another_and_all_read_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let mut receipts = Vec::new();
+    for i in 0..30 {
+        receipts.push(put(&store, 1, chunk(100 + i), 1, 20_000).await);
+    }
+    let vols = volume::volume_numbers(&volume::shard_dir(&dir.path().join("azlin-data1"))).unwrap();
+    assert!(vols.len() >= 2, "volumes rotate at 256 KiB: {vols:?}");
+    for (i, r) in receipts.iter().enumerate() {
+        let (_, got) = store.get(Some(1), &skey(r.chunk, 1), None).await.unwrap();
+        assert_eq!(&got[..], &payload(&chunk(100 + i as u32), 1, 20_000)[..]);
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_shard_is_gone_and_stays_gone_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = chunk(4);
+    {
+        let store = open(dir.path(), &[1], cfg());
+        put(&store, 1, c, 0, 3000).await;
+        put(&store, 1, chunk(5), 0, 3000).await;
+        assert!(store.delete(1, &skey(c, 0)).await.unwrap(), "killed");
+        assert!(
+            !store.delete(1, &skey(c, 0)).await.unwrap(),
+            "nothing left to kill"
+        );
+        let gone = store.get(Some(1), &skey(c, 0), None).await;
+        assert!(matches!(gone, Err(GetError::Missing)), "{gone:?}");
+    }
+    let store = open(dir.path(), &[1], cfg());
+    assert!(store.has(Some(1), &skey(c, 0)).await.unwrap().is_none());
+    assert!(store
+        .has(Some(1), &skey(chunk(5), 0))
+        .await
+        .unwrap()
+        .is_some());
+    let again = put(&store, 1, c, 0, 3000).await;
+    assert_eq!(again.chunk, c, "a deleted shard may be written again");
+}
+
+/// The per-disk index is only a cache of the needle headers: deleted with all its files, it is
+/// rebuilt from the volumes, row for row, with the same digests and volume counts.
+#[tokio::test]
+async fn the_index_rebuilds_byte_identically_from_the_needles() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = {
+        let store = open(dir.path(), &[1], cfg());
+        for i in 0..40u32 {
+            let len = 1000 + (i as usize * 7919) % 70_000;
+            put(&store, 1, chunk(200 + i), (i % 6) as u8, len).await;
+        }
+        for i in [3u32, 9, 17, 31] {
+            let k = skey(chunk(200 + i), (i % 6) as u8);
+            assert!(store.delete(1, &k).await.unwrap());
+        }
+        put(&store, 1, chunk(209), 3, 4444).await;
+        store.index_dump(1).await.unwrap()
+    };
+    let shards = dir.path().join("azlin-data1").join(volume::SHARD_DIR);
+    for name in ["index.db", "index.db-wal", "index.db-shm"] {
+        let _ = std::fs::remove_file(shards.join(name));
+    }
+    let store = open(dir.path(), &[1], cfg());
+    let after = store.index_dump(1).await.unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&after),
+        String::from_utf8_lossy(&before),
+        "the rebuilt index"
+    );
+    let (_, got) = store
+        .get(Some(1), &skey(chunk(209), 3), None)
+        .await
+        .unwrap();
+    assert_eq!(&got[..], &payload(&chunk(209), 3, 4444)[..]);
+}
+
+#[tokio::test]
+async fn a_corrupt_needle_is_found_on_read_and_the_other_shards_still_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (chunk(6), chunk(7));
+    {
+        let store = open(dir.path(), &[1], cfg());
+        put(&store, 1, a, 0, 200_000).await;
+        put(&store, 1, b, 0, 1000).await;
+        let (path, offset, _) = store.locate(1, &skey(a, 0)).await.unwrap();
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let at = offset + azlin_proto::needle::shard_payload_at(200_000) + 70_000;
+        f.seek(SeekFrom::Start(at)).unwrap();
+        f.write_all(b"rot").unwrap();
+        let bad = store.get(Some(1), &skey(a, 0), None).await;
+        assert!(matches!(bad, Err(GetError::Corrupt)), "{bad:?}");
+        let block = store.get(Some(1), &skey(a, 0), Some((65_536, 100))).await;
+        assert!(
+            matches!(block, Err(GetError::Corrupt)),
+            "block 1: {block:?}"
+        );
+        let (_, fine) = store
+            .get(Some(1), &skey(a, 0), Some((10, 100)))
+            .await
+            .unwrap();
+        assert_eq!(
+            &fine[..],
+            &payload(&a, 0, 200_000)[10..110],
+            "block 0 is intact"
+        );
+        let (_, other) = store.get(Some(1), &skey(b, 0), None).await.unwrap();
+        assert_eq!(other.len(), 1000);
+    }
+    let shards = dir.path().join("azlin-data1").join(volume::SHARD_DIR);
+    for name in ["index.db", "index.db-wal", "index.db-shm"] {
+        let _ = std::fs::remove_file(shards.join(name));
+    }
+    let store = open(dir.path(), &[1], cfg());
+    let rebuilt = store.get(Some(1), &skey(a, 0), None).await;
+    assert!(
+        matches!(rebuilt, Err(GetError::Missing)),
+        "a rebuild checks the newest volumes and leaves a broken shard out: {rebuilt:?}"
+    );
+    assert!(store.get(Some(1), &skey(b, 0), None).await.is_ok());
+}
+
+/// Small files live in 4 MiB pack objects. Reading one is a few KiB of one data shard: one read of
+/// one 64 KiB block on one disk, and no decoding while the data shards are healthy.
+#[tokio::test]
+async fn a_small_range_read_touches_one_shard_on_one_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg();
+    c.volume_bytes = 8 << 20;
+    let store = open(dir.path(), &[1, 2, 3, 4, 5, 6], c);
+    let data = payload(&[1; 16], 0, 4 << 20);
+    let layout = crate::s3d::ec::Layout::new(4, 2);
+    let shards = crate::s3d::ec::encode(layout, &data).unwrap();
+    let id = chunk(8);
+    for (pos, shard) in shards.iter().enumerate() {
+        let mut req = put_req(pos as u32 + 1, id, pos as u8, shard);
+        req.chunk_len = data.len() as u32;
+        store.put(&req, Bytes::from(shard.clone())).await.unwrap();
+    }
+    let (off, len) = ((3 << 19) as u32, 10_000u32);
+    let ranges = data_ranges(data.len() as u32, 4, off, len);
+    assert_eq!(ranges.len(), 1, "inside one data shard");
+    let r = ranges[0];
+    let disk = u32::from(r.pos) + 1;
+    let (_, got) = store
+        .get(Some(disk), &skey(id, r.pos), Some((r.offset, r.len)))
+        .await
+        .unwrap();
+    assert_eq!(&got[..], &data[off as usize..(off + len) as usize]);
+    for s in store.stats() {
+        if s.disk == disk {
+            assert_eq!((s.read.reads, s.read.preads), (1, 1), "disk {}", s.disk);
+            assert_eq!(s.read.bytes, 65_536, "one block");
+        } else {
+            assert_eq!(s.read.reads, 0, "disk {} is not touched", s.disk);
+        }
+    }
+}
+
+#[tokio::test]
+async fn shards_of_a_pg_are_listed_in_chunk_order_with_their_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let mut ids = Vec::new();
+    for i in 0..5u8 {
+        let mut c = [0u8; 16];
+        c[0] = 0x21;
+        c[1] = 0x01;
+        c[2] = 50 - i;
+        ids.push(c);
+        put(&store, 1, c, 0, 2000).await;
+    }
+    put(&store, 1, chunk(9), 0, 2000).await;
+    let pg = pg_of(&ids[0]);
+    let page = store.list_pg(1, pg, None, 3).await.unwrap();
+    let got: Vec<u8> = page.entries.iter().map(|e| e.chunk[2]).collect();
+    assert_eq!(got, vec![46, 47, 48]);
+    assert!(page.more);
+    let last = page.entries.last().map(|e| (e.chunk, e.pos));
+    let rest = store.list_pg(1, pg, last, 3).await.unwrap();
+    assert_eq!(rest.entries.len(), 2);
+    assert!(!rest.more);
+    let mut want = PgDigest::default();
+    for c in &ids {
+        want.add(c);
+    }
+    assert_eq!(store.digest(1, pg).await.unwrap(), want);
+}
+
+/// Each disk takes at most its queue of bytes; past that a put waits a moment and is then told
+/// to go elsewhere, so a slow disk cannot fill the server's memory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_beyond_a_disk_s_queue_are_answered_busy_and_its_memory_stays_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg();
+    c.volume_bytes = 16 << 20;
+    c.queue_bytes = 1 << 20;
+    c.queue_wait = Duration::from_millis(50);
+    let store = Arc::new(open(dir.path(), &[1], c));
+    let slow = DiskFault {
+        slow_io_ms: Some(300),
+        ..Default::default()
+    };
+    store.faults().set("azlin-data1", slow);
+    let tasks: Vec<_> = (0..30u32)
+        .map(|i| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let id = chunk(300 + i);
+                let bytes = payload(&id, 0, 100_000);
+                let req = put_req(1, id, 0, &bytes);
+                store.put(&req, Bytes::from(bytes)).await
+            })
+        })
+        .collect();
+    let mut peak = 0;
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        peak = peak.max(store.stats()[0].queued_bytes);
+    }
+    let mut busy = 0;
+    let mut stored = 0;
+    for t in tasks {
+        match t.await.unwrap() {
+            Ok(_) => stored += 1,
+            Err(PutError::Busy(_)) => busy += 1,
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    assert!(peak <= 1 << 20, "at most the queue's bytes wait: {peak}");
+    assert!(busy > 0, "past the queue a put is told to go elsewhere");
+    assert!(stored > 0);
+}
+
+#[tokio::test]
+async fn a_disk_whose_writes_fail_takes_no_more_shards_but_still_serves_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let c = chunk(10);
+    put(&store, 1, c, 0, 1000).await;
+    let fail = DiskFault {
+        fail_writes: true,
+        ..Default::default()
+    };
+    store.faults().set("azlin-data1", fail);
+    let id = chunk(11);
+    let bytes = payload(&id, 0, 1000);
+    let r = store
+        .put(&put_req(1, id, 0, &bytes), Bytes::from(bytes.clone()))
+        .await;
+    assert!(matches!(r, Err(PutError::Busy(_))), "{r:?}");
+    store.faults().clear();
+    let r = store
+        .put(&put_req(1, id, 0, &bytes), Bytes::from(bytes))
+        .await;
+    assert!(
+        matches!(r, Err(PutError::Busy(_))),
+        "failed until the operator acts: {r:?}"
+    );
+    assert!(store.stats()[0].failed);
+    let (_, got) = store.get(Some(1), &skey(c, 0), None).await.unwrap();
+    assert_eq!(got.len(), 1000, "what it holds is still read");
+}
+
+#[tokio::test]
+async fn a_disk_opened_under_another_map_id_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = open(dir.path(), &[1], cfg());
+        put(&store, 1, chunk(12), 0, 1000).await;
+    }
+    let moved = vec![DiskSpec {
+        id: 2,
+        dir: dir.path().join("azlin-data1"),
+        index: None,
+    }];
+    let r = ShardStore::open(moved, key(), Arc::new(Faults::default()), cfg());
+    assert!(
+        r.is_err(),
+        "map disk 1's shards must never be served as disk 2's"
+    );
+    let none = ShardStore::open(vec![], key(), Arc::new(Faults::default()), cfg()).unwrap();
+    assert!(
+        none.disk_ids().is_empty(),
+        "a server with no disks in the map yet"
+    );
+}
+
+#[tokio::test]
+async fn the_index_may_live_on_another_device_than_its_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssd = tempfile::tempdir().unwrap();
+    let spec = vec![DiskSpec {
+        id: 1,
+        dir: dir.path().join("azlin-data1"),
+        index: Some(ssd.path().join("disk1.db")),
+    }];
+    let store = ShardStore::open(spec, key(), Arc::new(Faults::default()), cfg()).unwrap();
+    put(&store, 1, chunk(13), 0, 1000).await;
+    assert!(ssd.path().join("disk1.db").exists());
+    let on_disk = dir
+        .path()
+        .join("azlin-data1")
+        .join(volume::SHARD_DIR)
+        .join("index.db");
+    assert!(!on_disk.exists());
+}
+
+fn on_ssd(root: &Path, ssd: &Path) -> Vec<DiskSpec> {
+    vec![DiskSpec {
+        id: 1,
+        dir: root.join("azlin-data1"),
+        index: Some(ssd.join("disk1.db")),
+    }]
+}
+
+fn lose_ssd(ssd: &Path) {
+    for name in ["disk1.db", "disk1.db-wal", "disk1.db-shm"] {
+        let _ = std::fs::remove_file(ssd.join(name));
+    }
+}
+
+/// The indexes live on the server's one SSD. When it dies, every disk's index comes back from its
+/// copy on the disk itself and the volumes written since: minutes, where a scan of a full 16 TB
+/// disk takes about a day.
+#[tokio::test]
+async fn an_index_lost_with_the_ssd_comes_back_from_its_copy_and_the_volumes_written_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssd = tempfile::tempdir().unwrap();
+    let open_ssd = || {
+        ShardStore::open(
+            on_ssd(dir.path(), ssd.path()),
+            key(),
+            Arc::new(Faults::default()),
+            cfg(),
+        )
+        .unwrap()
+    };
+    let before = {
+        let store = open_ssd();
+        assert_eq!(store.stats()[0].opened, Opened::Rebuilt, "a new disk");
+        for i in 0..20u32 {
+            put(&store, 1, chunk(400 + i), 0, 9000 + i as usize * 1000).await;
+        }
+        let copied = store.copy_index(1).await.unwrap();
+        assert!(copied > 0);
+        for i in 20..40u32 {
+            put(&store, 1, chunk(400 + i), 0, 9000 + i as usize * 1000).await;
+        }
+        for i in [2u32, 25] {
+            assert!(store.delete(1, &skey(chunk(400 + i), 0)).await.unwrap());
+        }
+        store.index_dump(1).await.unwrap()
+    };
+    {
+        let store = open_ssd();
+        assert_eq!(
+            store.stats()[0].opened,
+            Opened::Kept,
+            "a clean restart keeps it"
+        );
+    }
+    lose_ssd(ssd.path());
+    let store = open_ssd();
+    assert_eq!(store.stats()[0].opened, Opened::FromCopy);
+    let after = store.index_dump(1).await.unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&after),
+        String::from_utf8_lossy(&before)
+    );
+    let (_, got) = store
+        .get(Some(1), &skey(chunk(439), 0), None)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 9000 + 39 * 1000, "written after the copy");
+}
+
+#[tokio::test]
+async fn a_broken_index_copy_is_not_used_and_the_index_is_rebuilt_from_the_volumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssd = tempfile::tempdir().unwrap();
+    let open_ssd = || {
+        ShardStore::open(
+            on_ssd(dir.path(), ssd.path()),
+            key(),
+            Arc::new(Faults::default()),
+            cfg(),
+        )
+        .unwrap()
+    };
+    let before = {
+        let store = open_ssd();
+        for i in 0..10u32 {
+            put(&store, 1, chunk(500 + i), 1, 7000).await;
+        }
+        store.copy_index(1).await.unwrap();
+        store.index_dump(1).await.unwrap()
+    };
+    let copy = dir
+        .path()
+        .join("azlin-data1")
+        .join(volume::SHARD_DIR)
+        .join(INDEX_COPY);
+    std::fs::write(&copy, vec![0x77; 20_000]).unwrap();
+    lose_ssd(ssd.path());
+    let store = open_ssd();
+    assert_eq!(store.stats()[0].opened, Opened::Rebuilt);
+    let after = store.index_dump(1).await.unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&after),
+        String::from_utf8_lossy(&before)
+    );
+}
+
+// ---- kill -9 during group commits ----------------------------------------------------------------
+
+const CRASH_DIR: &str = "AZLIN_SHARD_CRASH_DIR";
+const CRASH_ROUND: &str = "AZLIN_SHARD_CRASH_ROUND";
+
+fn crash_cfg() -> ShardConfig {
+    let mut c = cfg();
+    c.volume_bytes = 1 << 20;
+    c
+}
+
+/// The child of the crash test: writes shards from 16 tasks on 2 disks until it is killed, and
+/// prints each receipt the moment it has it. Without the environment variable it does nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "run by kill_9_during_group_commits_loses_no_receipted_shard"]
+async fn crash_child_writes_shards_until_killed() {
+    let Ok(root) = std::env::var(CRASH_DIR) else {
+        return;
+    };
+    let round: u32 = std::env::var(CRASH_ROUND).unwrap().parse().unwrap();
+    let store = Arc::new(open(Path::new(&root), &[1, 2], crash_cfg()));
+    let out = Arc::new(std::sync::Mutex::new(std::io::stdout()));
+    let tasks: Vec<_> = (0..16u32)
+        .map(|t| {
+            let (store, out) = (store.clone(), out.clone());
+            tokio::spawn(async move {
+                for n in 0..100_000u32 {
+                    let id = chunk(round * 10_000_000 + t * 100_000 + n);
+                    let len = 1 + (blake3::hash(&id).as_bytes()[0] as usize) * 700;
+                    let bytes = payload(&id, (n % 6) as u8, len);
+                    let req = put_req(1 + (n % 2), id, (n % 6) as u8, &bytes);
+                    if let Ok(r) = store.put(&req, Bytes::from(bytes)).await {
+                        use std::io::Write;
+                        let mut o = out.lock().unwrap();
+                        writeln!(o, "RECEIPT {}", azlin_proto::hex(&r.encode())).unwrap();
+                        o.flush().unwrap();
+                    }
+                }
+            })
+        })
+        .collect();
+    for t in tasks {
+        let _ = t.await;
+    }
+}
+
+/// `kill -9` while 16 writers keep the group commits busy, four times in a row on the same disks:
+/// every shard a receipt was printed for is there afterwards, with its bytes, and the index the
+/// restarts recovered equals one rebuilt from the needles.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kill_9_during_group_commits_loses_no_receipted_shard() {
+    use std::io::BufRead;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let mut receipts: Vec<Receipt> = Vec::new();
+    for round in 0..4u32 {
+        let mut child = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "s3d::store::shard::tests::crash_child_writes_shards_until_killed",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CRASH_DIR, dir.path())
+            .env(CRASH_ROUND, round.to_string())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<Receipt>();
+        let lines = std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if let Some(hex) = line.strip_prefix("RECEIPT ") {
+                    let bytes = azlin_proto::hex_decode(hex).unwrap();
+                    let _ = tx.send(Receipt::decode(&bytes).unwrap());
+                }
+            }
+        });
+        let want = 40 + 25 * round as usize;
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let mut seen = 0;
+        while seen < want && std::time::Instant::now() < deadline {
+            if let Ok(r) = rx.recv_timeout(Duration::from_millis(100)) {
+                receipts.push(r);
+                seen += 1;
+            }
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        lines.join().unwrap();
+        receipts.extend(rx.try_iter());
+        assert!(seen >= want, "round {round}: only {seen} receipts in 60 s");
+
+        let store = open(dir.path(), &[1, 2], crash_cfg());
+        for r in &receipts {
+            assert_eq!(r.verify(&key().verifying_key()), Ok(()));
+            let k = skey(r.chunk, r.pos);
+            let got = store.get(Some(r.disk), &k, None).await;
+            let (_, bytes) = got.unwrap_or_else(|e| panic!("round {round}: {r:?} lost: {e:?}"));
+            assert_eq!(*blake3::hash(&bytes).as_bytes(), r.blake3);
+            assert_eq!(&bytes[..], &payload(&r.chunk, r.pos, r.len as usize)[..]);
+        }
+    }
+    let store = open(dir.path(), &[1, 2], crash_cfg());
+    let live = [
+        store.index_dump(1).await.unwrap(),
+        store.index_dump(2).await.unwrap(),
+    ];
+    drop(store);
+    for d in [1, 2] {
+        let shards = dir
+            .path()
+            .join(format!("azlin-data{d}"))
+            .join(volume::SHARD_DIR);
+        for name in ["index.db", "index.db-wal", "index.db-shm"] {
+            let _ = std::fs::remove_file(shards.join(name));
+        }
+    }
+    let store = open(dir.path(), &[1, 2], crash_cfg());
+    for (i, d) in [1u32, 2].iter().enumerate() {
+        let rebuilt = store.index_dump(*d).await.unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&rebuilt),
+            String::from_utf8_lossy(&live[i]),
+            "disk {d}: the index the restarts kept equals the rebuilt one"
+        );
+    }
+}

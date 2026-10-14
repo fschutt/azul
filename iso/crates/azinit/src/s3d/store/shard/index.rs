@@ -1,0 +1,669 @@
+//! The index of one disk's shards: a SQLite file that is a cache of the needle headers in the
+//! disk's volumes. It answers where a shard is (and the hashes of its blocks, for range reads),
+//! which shards a placement group has, the PG's digest for the light scrub, and how full each
+//! volume is.
+//!
+//! The index can always be rebuilt from the volumes alone, so the write path never waits for it:
+//! the volume append is synced before a receipt goes out, the index is written after. It runs in
+//! WAL mode with `synchronous = normal`: a commit costs no flush, and a power cut may lose the last
+//! commits but never leaves a half one. Each volume's row says how far it is indexed, in the same
+//! transaction as the rows, so after a crash the disk scans only what came after.
+//!
+//! A needle changes the index the same way whether the writer just appended it or a rebuild scan
+//! found it ([`Index::apply`]), so a rebuilt index is identical to the one it replaces.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use azlin_proto::needle::shard_needle_size;
+use azlin_proto::shard::{PgDigest, ShardKey, MAX_LIST};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+
+use super::volume::Found;
+
+/// The layout of the tables; an index of another version is rebuilt.
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = r#"
+create table if not exists meta(key text primary key, value integer not null);
+create table if not exists shards(
+  pg integer not null, chunk blob not null, pos integer not null,
+  bucket integer not null, volume integer not null, offset integer not null, len integer not null,
+  k integer not null, m integer not null,
+  blake3 blob not null, blocks blob not null, epoch integer not null, written_at integer not null,
+  dead integer not null default 0,
+  primary key (pg, chunk, pos)) without rowid;
+create table if not exists pg_digest(pg integer primary key, shards integer not null, digest blob not null);
+create table if not exists volumes(id integer primary key, bytes integer not null, live integer not null,
+  dead integer not null, sealed integer not null);
+"#;
+
+/// How much of an index on an HDD is mapped into memory, so its pages stay in the page cache.
+/// Above the index of a full 16 TB disk (about 2 GB), so all of it.
+const RAM_MMAP: u64 = 4 << 30;
+
+/// How a disk's index is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexConfig {
+    /// SQLite's page cache for the index, in KiB: bounded per disk, so twelve indexes cannot take
+    /// the server's memory.
+    pub cache_kib: u32,
+    /// The index lives on an HDD (the server has no SSD): its file is mapped into memory, so its
+    /// pages stay in the page cache and a lookup does not cost a seek on the disk.
+    pub ram_cached: bool,
+}
+
+impl Default for IndexConfig {
+    fn default() -> IndexConfig {
+        IndexConfig {
+            cache_kib: 16 * 1024,
+            ram_cached: false,
+        }
+    }
+}
+
+/// One shard as the index knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Which shard.
+    pub key: ShardKey,
+    /// The bucket its chunk belongs to.
+    pub bucket: u64,
+    /// The volume its needle is in.
+    pub volume: u32,
+    /// Where its needle starts in the volume.
+    pub offset: u64,
+    /// Its payload's length.
+    pub len: u32,
+    /// Data shards of its chunk's code.
+    pub k: u8,
+    /// Parity shards of its chunk's code.
+    pub m: u8,
+    /// BLAKE3 of its payload.
+    pub blake3: [u8; 32],
+    /// The needle's block table, so a range read checks its blocks without reading the needle's
+    /// header first.
+    pub blocks: Vec<u8>,
+    /// The epoch it was placed under.
+    pub epoch: u64,
+    /// When it was written, unix seconds.
+    pub written_at: i64,
+    /// A tombstone killed it; its bytes wait for compaction.
+    pub dead: bool,
+}
+
+/// One volume as the index knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VolumeRow {
+    /// The volume's number.
+    pub id: u32,
+    /// Where its needles end, as far as they are indexed.
+    pub bytes: u64,
+    /// Bytes of its live shards' needles.
+    pub live: u64,
+    /// Bytes of dead needles: killed shards, tombstones, repeats, broken ones. Compaction picks
+    /// volumes by it.
+    pub dead: u64,
+    /// The volume takes no more appends.
+    pub sealed: bool,
+}
+
+/// One change to the index, in the order the disk made them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// A volume exists (it gets its row before its first needle).
+    Volume(u32),
+    /// A needle of `volume`, as the writer appended it or a scan found it.
+    Needle { volume: u32, found: Found },
+    /// A volume takes no more appends.
+    Seal(u32),
+}
+
+/// What a needle did to the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applied {
+    /// A new live shard.
+    Stored,
+    /// The same shard with the same bytes is live already: the first needle stays.
+    Duplicate,
+    /// The key is live with other bytes: this needle is ignored.
+    Conflict,
+    /// A tombstone killed the live shard with its hash.
+    Killed,
+    /// A tombstone found no live shard with its hash.
+    Nothing,
+    /// The payload did not match its hashes, or the needle was marked void: not indexed.
+    Broken,
+}
+
+/// One disk's index.
+pub struct Index {
+    /// The connection. Only the disk's writer thread changes the index; readers go through the
+    /// disk's lock.
+    conn: Connection,
+    /// Where the file is, for the log lines.
+    path: PathBuf,
+}
+
+fn db(e: rusqlite::Error) -> io::Error {
+    io::Error::other(e)
+}
+
+impl Index {
+    /// Opens the index at `path`. The flag says it must be rebuilt from the volumes: there was no
+    /// index yet, or the old one failed its integrity check or has another layout (it is moved
+    /// aside as `<name>.broken-<time>` and an event says so).
+    pub fn open(path: &Path, cfg: IndexConfig) -> io::Result<(Index, bool)> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        if path.exists() {
+            match Index::open_checked(path, cfg) {
+                Ok(ix) => return Ok((ix, false)),
+                Err(why) => {
+                    crate::event!(
+                        log::Level::Error,
+                        "shard_index",
+                        "{}: {why}; moved aside, rebuilding it from the volumes",
+                        path.display()
+                    );
+                    move_aside(path)?;
+                }
+            }
+        }
+        let ix = Index::connect(path, cfg)?;
+        ix.conn
+            .execute(
+                "insert or replace into meta(key, value) values('schema', ?1)",
+                params![SCHEMA_VERSION],
+            )
+            .map_err(db)?;
+        Ok((ix, true))
+    }
+
+    /// A second connection to an index [`Index::open`] has opened and checked, for lookups while
+    /// the writer has the first. WAL lets it read the last commit while a new one is written.
+    pub fn open_reader(path: &Path, cfg: IndexConfig) -> io::Result<Index> {
+        Index::connect(path, cfg)
+    }
+
+    fn open_checked(path: &Path, cfg: IndexConfig) -> Result<Index, String> {
+        let ix = Index::connect(path, cfg).map_err(|e| e.to_string())?;
+        let check: String = ix
+            .conn
+            .query_row("pragma quick_check", [], |r| r.get(0))
+            .map_err(|e| format!("integrity check: {e}"))?;
+        if check != "ok" {
+            return Err(format!("integrity check: {check}"));
+        }
+        let version: Option<i64> = ix
+            .conn
+            .query_row("select value from meta where key = 'schema'", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| format!("schema: {e}"))?;
+        if version != Some(SCHEMA_VERSION) {
+            return Err(format!("layout {version:?}, not {SCHEMA_VERSION}"));
+        }
+        Ok(ix)
+    }
+
+    fn connect(path: &Path, cfg: IndexConfig) -> io::Result<Index> {
+        let conn = Connection::open(path).map_err(db)?;
+        conn.busy_timeout(Duration::from_secs(30)).map_err(db)?;
+        let mmap = if cfg.ram_cached { RAM_MMAP } else { 0 };
+        conn.execute_batch(&format!(
+            "pragma journal_mode = wal; pragma synchronous = normal; pragma temp_store = memory; \
+             pragma cache_size = -{}; pragma mmap_size = {mmap};",
+            cfg.cache_kib
+        ))
+        .map_err(db)?;
+        conn.execute_batch(SCHEMA).map_err(db)?;
+        Ok(Index {
+            conn,
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// Applies `changes` in one transaction and returns what each needle did, in order.
+    pub fn apply(&mut self, changes: &[Change]) -> io::Result<Vec<Applied>> {
+        let tx = self.conn.transaction().map_err(db)?;
+        let mut out = Vec::new();
+        for change in changes {
+            match change {
+                Change::Volume(v) => ensure_volume(&tx, *v).map_err(db)?,
+                Change::Seal(v) => {
+                    ensure_volume(&tx, *v).map_err(db)?;
+                    tx.execute("update volumes set sealed = 1 where id = ?1", params![v])
+                        .map_err(db)?;
+                }
+                Change::Needle { volume, found } => {
+                    out.push(apply_needle(&tx, *volume, found).map_err(db)?)
+                }
+            }
+        }
+        tx.commit().map_err(db)?;
+        Ok(out)
+    }
+
+    /// The shard under `key`, live or dead.
+    pub fn get(&self, key: &ShardKey) -> io::Result<Option<Entry>> {
+        self.conn
+            .prepare_cached(
+                "select pg, chunk, pos, bucket, volume, offset, len, k, m, blake3, blocks, epoch, \
+                 written_at, dead from shards where pg = ?1 and chunk = ?2 and pos = ?3",
+            )
+            .and_then(|mut st| {
+                st.query_row(params![key.pg, key.chunk, key.pos], entry)
+                    .optional()
+            })
+            .map_err(db)
+    }
+
+    /// The shard under `key` if it is live.
+    pub fn live(&self, key: &ShardKey) -> io::Result<Option<Entry>> {
+        Ok(self.get(key)?.filter(|e| !e.dead))
+    }
+
+    /// A page of the live shards of `pg` in (chunk, position) order, starting after `after`, at
+    /// most `limit` (capped at [`MAX_LIST`]); the flag says more follow.
+    pub fn list_pg(
+        &self,
+        pg: u32,
+        after: Option<([u8; 16], u8)>,
+        limit: u32,
+    ) -> io::Result<(Vec<Entry>, bool)> {
+        let limit = limit.clamp(1, MAX_LIST);
+        // no `after`: every chunk id (16 bytes) sorts after the empty blob
+        let (chunk, pos): (Vec<u8>, i64) = match after {
+            Some((c, p)) => (c.to_vec(), i64::from(p)),
+            None => (Vec::new(), -1),
+        };
+        let mut st = self
+            .conn
+            .prepare_cached(
+                "select pg, chunk, pos, bucket, volume, offset, len, k, m, blake3, blocks, epoch, \
+                 written_at, dead from shards where pg = ?1 and dead = 0 \
+                 and (chunk > ?2 or (chunk = ?2 and pos > ?3)) order by chunk, pos limit ?4",
+            )
+            .map_err(db)?;
+        let rows = st
+            .query_map(params![pg, chunk, pos, limit.saturating_add(1)], entry)
+            .map_err(db)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(db)?);
+        }
+        let more = out.len() > limit as usize;
+        out.truncate(limit as usize);
+        Ok((out, more))
+    }
+
+    /// The live shards of `pg` and the digest of their chunk ids.
+    pub fn digest(&self, pg: u32) -> io::Result<PgDigest> {
+        Ok(read_digest(&self.conn, pg).map_err(db)?.unwrap_or_default())
+    }
+
+    /// Every volume the index knows, by number.
+    pub fn volumes(&self) -> io::Result<Vec<VolumeRow>> {
+        let mut st = self
+            .conn
+            .prepare_cached("select id, bytes, live, dead, sealed from volumes order by id")
+            .map_err(db)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(VolumeRow {
+                    id: r.get(0)?,
+                    bytes: unsigned(r.get(1)?),
+                    live: unsigned(r.get(2)?),
+                    dead: unsigned(r.get(3)?),
+                    sealed: r.get::<_, i64>(4)? != 0,
+                })
+            })
+            .map_err(db)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(db)?);
+        }
+        Ok(out)
+    }
+
+    /// Empties every table, before a rebuild from the volumes.
+    pub fn clear(&mut self) -> io::Result<()> {
+        self.conn
+            .execute_batch(
+                "begin; delete from shards; delete from pg_digest; delete from volumes; commit;",
+            )
+            .map_err(db)
+    }
+
+    /// Every row of every table as text, in key order: two indexes with the same dump hold the
+    /// same shards, digests and volumes. A rebuild is checked against it.
+    pub fn dump(&self) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut st = self
+            .conn
+            .prepare(
+                "select pg, chunk, pos, bucket, volume, offset, len, k, m, blake3, blocks, epoch, \
+                 written_at, dead from shards order by pg, chunk, pos",
+            )
+            .map_err(db)?;
+        for e in st.query_map([], entry).map_err(db)? {
+            let e = e.map_err(db)?;
+            writeln!(
+                out,
+                "shard {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                e.key.pg,
+                azlin_proto::hex(&e.key.chunk),
+                e.key.pos,
+                e.bucket,
+                e.volume,
+                e.offset,
+                e.len,
+                e.k,
+                e.m,
+                azlin_proto::hex(&e.blake3),
+                azlin_proto::hex(&e.blocks),
+                e.epoch,
+                e.written_at,
+                u8::from(e.dead)
+            )?;
+        }
+        let mut st = self
+            .conn
+            .prepare("select pg, shards, digest from pg_digest order by pg")
+            .map_err(db)?;
+        let digests = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, u32>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            })
+            .map_err(db)?;
+        for d in digests {
+            let (pg, n, digest) = d.map_err(db)?;
+            writeln!(out, "pg {pg} {n} {}", azlin_proto::hex(&digest))?;
+        }
+        for v in self.volumes()? {
+            writeln!(
+                out,
+                "volume {} {} {} {} {}",
+                v.id,
+                v.bytes,
+                v.live,
+                v.dead,
+                u8::from(v.sealed)
+            )?;
+        }
+        Ok(out)
+    }
+
+    /// Writes a consistent copy of the index to `target`, which must not exist yet: SQLite's
+    /// `VACUUM INTO` reads one snapshot of the index while the writer goes on (WAL).
+    pub fn copy_to(&self, target: &Path) -> io::Result<()> {
+        let name = target.to_str().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "the copy's path is not UTF-8")
+        })?;
+        self.conn
+            .execute("vacuum into ?1", params![name])
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// SQLite's page cache in KiB, as configured.
+    pub fn cache_kib(&self) -> io::Result<i64> {
+        let pages: i64 = self
+            .conn
+            .query_row("pragma cache_size", [], |r| r.get(0))
+            .map_err(db)?;
+        // a negative cache size is in KiB
+        Ok(pages.saturating_neg())
+    }
+
+    /// Where the index file is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// A stored integer that is never negative, as the unsigned number it stands for.
+fn unsigned(v: i64) -> u64 {
+    u64::try_from(v).unwrap_or(0)
+}
+
+/// SQLite integers are signed: a u64 is stored with the same 64 bits and read back the same way,
+/// so every value round-trips (the order of values past i64::MAX is not used anywhere).
+fn signed(v: u64) -> i64 {
+    v as i64
+}
+
+fn entry(r: &Row) -> rusqlite::Result<Entry> {
+    Ok(Entry {
+        key: ShardKey {
+            pg: r.get(0)?,
+            chunk: r.get(1)?,
+            pos: r.get(2)?,
+        },
+        bucket: r.get::<_, i64>(3)? as u64,
+        volume: r.get(4)?,
+        offset: unsigned(r.get(5)?),
+        len: r.get(6)?,
+        k: r.get(7)?,
+        m: r.get(8)?,
+        blake3: r.get(9)?,
+        blocks: r.get(10)?,
+        epoch: r.get::<_, i64>(11)? as u64,
+        written_at: r.get(12)?,
+        dead: r.get::<_, i64>(13)? != 0,
+    })
+}
+
+fn ensure_volume(c: &Connection, volume: u32) -> rusqlite::Result<()> {
+    c.execute(
+        "insert or ignore into volumes(id, bytes, live, dead, sealed) values(?1, 0, 0, 0, 0)",
+        params![volume],
+    )?;
+    Ok(())
+}
+
+/// Adds to a volume's live and dead bytes.
+fn count(c: &Connection, volume: u32, live: i64, dead: i64) -> rusqlite::Result<()> {
+    c.execute(
+        "update volumes set live = max(live + ?2, 0), dead = max(dead + ?3, 0) where id = ?1",
+        params![volume, live, dead],
+    )?;
+    Ok(())
+}
+
+fn read_digest(c: &Connection, pg: u32) -> rusqlite::Result<Option<PgDigest>> {
+    c.query_row(
+        "select shards, digest from pg_digest where pg = ?1",
+        params![pg],
+        |r| {
+            Ok(PgDigest {
+                shards: unsigned(r.get(0)?),
+                digest: r.get(1)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// Adds `chunk` to the digest of `pg`, or takes it away. A PG without live shards has no row.
+fn change_digest(c: &Connection, pg: u32, chunk: &[u8; 16], add: bool) -> rusqlite::Result<()> {
+    let mut d = read_digest(c, pg)?.unwrap_or_default();
+    if add {
+        d.add(chunk);
+    } else {
+        d.remove(chunk);
+    }
+    if d.shards == 0 {
+        c.execute("delete from pg_digest where pg = ?1", params![pg])?;
+    } else {
+        c.execute(
+            "insert or replace into pg_digest(pg, shards, digest) values(?1, ?2, ?3)",
+            params![pg, signed(d.shards), d.digest],
+        )?;
+    }
+    Ok(())
+}
+
+/// What one needle does to the index. The rules decide by the index alone, never by when the
+/// needle was written, so the writer and a rebuild agree.
+fn apply_needle(c: &Connection, volume: u32, f: &Found) -> rusqlite::Result<Applied> {
+    let h = &f.header;
+    let size = signed(shard_needle_size(h.len));
+    ensure_volume(c, volume)?;
+    c.execute(
+        "update volumes set bytes = max(bytes, ?2) where id = ?1",
+        params![volume, signed(f.offset).saturating_add(size)],
+    )?;
+    let held: Option<([u8; 32], bool, u32, u32)> = c
+        .query_row(
+            "select blake3, dead, volume, len from shards where pg = ?1 and chunk = ?2 and pos = ?3",
+            params![h.pg, h.chunk, h.pos],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    if h.is_tombstone() {
+        // the tombstone's own bytes are dead from the start
+        count(c, volume, 0, size)?;
+        return match held {
+            Some((hash, false, at, len)) if hash == h.blake3 => {
+                c.execute(
+                    "update shards set dead = 1 where pg = ?1 and chunk = ?2 and pos = ?3",
+                    params![h.pg, h.chunk, h.pos],
+                )?;
+                let killed = signed(shard_needle_size(len));
+                count(c, at, killed.saturating_neg(), killed)?;
+                change_digest(c, h.pg, &h.chunk, false)?;
+                Ok(Applied::Killed)
+            }
+            _ => Ok(Applied::Nothing),
+        };
+    }
+    if h.is_void() || !f.intact {
+        count(c, volume, 0, size)?;
+        return Ok(Applied::Broken);
+    }
+    match held {
+        Some((hash, false, _, _)) => {
+            count(c, volume, 0, size)?;
+            Ok(if hash == h.blake3 {
+                Applied::Duplicate
+            } else {
+                Applied::Conflict
+            })
+        }
+        _ => {
+            c.execute(
+                "insert or replace into shards(pg, chunk, pos, bucket, volume, offset, len, \
+                 k, m, blake3, blocks, epoch, written_at, dead) \
+                 values(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0)",
+                params![
+                    h.pg,
+                    h.chunk,
+                    h.pos,
+                    signed(h.bucket),
+                    volume,
+                    signed(f.offset),
+                    h.len,
+                    h.k,
+                    h.m,
+                    h.blake3,
+                    f.table,
+                    signed(h.epoch),
+                    h.written_at
+                ],
+            )?;
+            count(c, volume, size, 0)?;
+            change_digest(c, h.pg, &h.chunk, true)?;
+            Ok(Applied::Stored)
+        }
+    }
+}
+
+/// Renames a broken index to `<name>.broken-<unix time>` (one is kept: an older one is deleted)
+/// and removes its WAL files, which belong to it.
+fn move_aside(path: &Path) -> io::Result<()> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let prefix = format!("{name}.broken-");
+    if let Some(dir) = path.parent() {
+        for e in std::fs::read_dir(dir)?.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&prefix) {
+                std::fs::remove_file(e.path())?;
+            }
+        }
+    }
+    std::fs::rename(
+        path,
+        path.with_file_name(format!("{prefix}{}", crate::util::now())),
+    )?;
+    remove_wal(path)
+}
+
+/// Removes the index at `path` with its WAL files; files that are not there are fine.
+pub fn remove(path: &Path) -> io::Result<()> {
+    remove_file(path)?;
+    remove_wal(path)
+}
+
+/// Removes the WAL files of the index at `path`, which belong to that file alone.
+fn remove_wal(path: &Path) -> io::Result<()> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    for ext in ["-wal", "-shm"] {
+        remove_file(&path.with_file_name(format!("{name}{ext}")))?;
+    }
+    Ok(())
+}
+
+fn remove_file(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `path` lies on a rotating disk (Linux, from sysfs); none where that cannot be told.
+#[cfg(target_os = "linux")]
+pub fn on_rotational(path: &Path) -> Option<bool> {
+    let st = rustix::fs::stat(path).ok()?;
+    // st_dev is a u64 or a c_ulong, depending on the target
+    #[allow(clippy::useless_conversion)]
+    let dev = rustix::fs::Dev::from(st.st_dev);
+    let base = PathBuf::from(format!(
+        "/sys/dev/block/{}:{}",
+        rustix::fs::major(dev),
+        rustix::fs::minor(dev)
+    ));
+    // a whole disk has its own queue; a partition's is its disk's
+    for q in [
+        base.join("queue/rotational"),
+        base.join("../queue/rotational"),
+    ] {
+        if let Ok(s) = std::fs::read_to_string(&q) {
+            return Some(s.trim() == "1");
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn on_rotational(_path: &Path) -> Option<bool> {
+    None
+}
+
+#[cfg(test)]
+#[path = "index_tests.rs"]
+mod tests;

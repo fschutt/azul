@@ -15,6 +15,7 @@
 )]
 
 pub mod caller;
+pub mod shards;
 pub mod tls;
 
 use std::future::Future;

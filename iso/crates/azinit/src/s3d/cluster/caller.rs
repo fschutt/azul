@@ -56,6 +56,20 @@ pub fn check(rpc: &'static str, caller: Option<u64>, claimed: Option<u64>) -> Re
     }
 }
 
+/// [`check`] for an RPC handler: a refusal is reported ([`Refusals::report`]) and becomes the 403
+/// the caller gets.
+pub fn admit(
+    refusals: &Refusals,
+    rpc: &'static str,
+    caller: Option<u64>,
+    claimed: Option<u64>,
+) -> Result<(), (http::StatusCode, String)> {
+    check(rpc, caller, claimed).map_err(|m| {
+        refusals.report(&m);
+        (http::StatusCode::FORBIDDEN, m.to_string())
+    })
+}
+
 /// The slot whose own node alone may propose `req`. A rebuilt piece's new locator and cold moves
 /// are recorded by the node that holds the piece. Other entries name no sender: any node of the
 /// block forwards client writes to the leader, and any reader that finds a piece missing marks it

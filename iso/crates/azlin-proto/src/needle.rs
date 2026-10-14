@@ -52,6 +52,10 @@ pub const SHARD_HEADER_LEN: usize = 128;
 /// A shard needle with this flag is a delete record: it has no payload and kills the shard its
 /// header names (same chunk, position and shard hash).
 pub const FLAG_TOMBSTONE: u8 = 1;
+/// A shard needle with this flag holds no shard: after a crash its payload was found torn, so the
+/// disk marked it in place. It keeps its length, so a walk over the volume goes on past it, and a
+/// later rebuild of the index reads the same decision from the disk instead of making its own.
+pub const FLAG_VOID: u8 = 2;
 /// The largest shard payload: a whole chunk, which is what a shard is when k = 1.
 pub const MAX_SHARD_LEN: u32 = crate::raft::CHUNK_SIZE as u32;
 /// k and m share one byte of the header, 4 bits each.
@@ -106,7 +110,8 @@ pub fn needle_size(len: u32) -> u64 {
 /// disk's index is a cache of these headers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShardHeader {
-    /// [`FLAG_TOMBSTONE`] or nothing; other bits are refused, so a later format cannot be misread.
+    /// [`FLAG_TOMBSTONE`], [`FLAG_VOID`] or nothing; other bits are refused, so a later format
+    /// cannot be misread.
     pub flags: u8,
     /// Which shard of the chunk this is, below `k + m`.
     pub pos: u8,
@@ -140,12 +145,19 @@ impl ShardHeader {
         self.flags & FLAG_TOMBSTONE != 0
     }
 
+    pub fn is_void(&self) -> bool {
+        self.flags & FLAG_VOID != 0
+    }
+
     /// Why this header is not one a writer may store, if it is not: unknown flags, a code outside
     /// 1..=15 data and 0..=15 parity shards, a position outside the code, a payload or chunk that
     /// is too long, or a tombstone with a payload.
     pub fn problem(&self) -> Option<&'static str> {
-        if self.flags & !FLAG_TOMBSTONE != 0 {
+        if self.flags & !(FLAG_TOMBSTONE | FLAG_VOID) != 0 {
             return Some("unknown flags");
+        }
+        if self.is_tombstone() && self.is_void() {
+            return Some("a delete record is never void");
         }
         if self.k == 0 || self.k > MAX_CODE_PART || self.m > MAX_CODE_PART {
             return Some("the code needs 1 to 15 data shards and at most 15 parity shards");
@@ -446,6 +458,30 @@ mod tests {
         assert_eq!(tomb.problem(), None);
         assert!(ShardHeader::decode(&tomb.encode()).unwrap().is_tombstone());
         assert_eq!(sample().problem(), None);
+    }
+
+    #[test]
+    fn a_void_needle_keeps_its_length_and_holds_no_shard() {
+        let void = ShardHeader {
+            flags: FLAG_VOID,
+            ..sample()
+        };
+        assert_eq!(
+            void.problem(),
+            None,
+            "a void needle keeps its payload length"
+        );
+        let back = ShardHeader::decode(&void.encode()).unwrap();
+        assert!(back.is_void());
+        assert!(!back.is_tombstone());
+        assert_eq!(back.len, sample().len);
+        assert!(!sample().is_void());
+        let both = ShardHeader {
+            flags: FLAG_VOID | FLAG_TOMBSTONE,
+            len: 0,
+            ..sample()
+        };
+        assert!(both.problem().is_some(), "a delete record is never void");
     }
 
     #[test]
