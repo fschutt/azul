@@ -193,6 +193,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "fault_state": node.store.faults.status(),
         "clock_offset": node.cfg.dev.clock_offset_secs,
         "master_trust": node.control.trust_json(),
+        "cluster_map": node.control.map().map(|m| m.status_json()),
     });
     // the object json! made: insert, never index (a Value index is IndexMut)
     let mut extra: Vec<(&str, serde_json::Value)> = vec![("tls", node.tls_status())];

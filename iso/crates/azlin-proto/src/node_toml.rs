@@ -59,6 +59,35 @@ pub struct NodeToml {
     /// The vSwitch (opt-in): a VLAN on the uplink that carries the cluster port.
     #[serde(default)]
     pub vswitch: Option<Vswitch>,
+    /// The cluster map: which cluster's maps this node reads and the operator map keys it trusts.
+    #[serde(default)]
+    pub map: MapToml,
+}
+
+/// node.toml's `[map]`: where the node's trust in the cluster map starts.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MapToml {
+    /// The operator's map keys, `g<N>:<base64 Ed25519 public key>` (`azctl map key show`). Empty:
+    /// a dev build trusts the first key it sees and pins it; a release build takes no map until
+    /// one is anchored.
+    #[serde(default)]
+    pub keys: Vec<String>,
+    /// The cluster whose maps this node reads (`eu1`).
+    #[serde(default = "default_map_cluster")]
+    pub cluster: String,
+}
+
+fn default_map_cluster() -> String {
+    "eu1".to_string()
+}
+
+impl Default for MapToml {
+    fn default() -> Self {
+        MapToml {
+            keys: Vec::new(),
+            cluster: default_map_cluster(),
+        }
+    }
 }
 
 /// The optional node firewall: nf_tables rules init applies at boot, for servers
@@ -349,6 +378,7 @@ mod tests {
             tls: Tls::default(),
             firewall: Firewall::default(),
             vswitch: None,
+            map: Default::default(),
         };
         let s = n.to_toml();
         let back = NodeToml::parse(&s).unwrap();
@@ -398,6 +428,7 @@ mod tests {
             },
             firewall: Firewall::default(),
             vswitch: None,
+            map: Default::default(),
         };
         // a key from a newer release this one does not know
         let text = format!("future_knob = 3\n{}", n.to_toml());
@@ -447,6 +478,7 @@ mod tests {
             tls: Tls::default(),
             firewall: Firewall::default(),
             vswitch: None,
+            map: Default::default(),
         };
         let text = n.to_toml();
         assert!(
@@ -515,6 +547,7 @@ mod tests {
             tls: Tls::default(),
             firewall: Firewall::default(),
             vswitch: None,
+            map: Default::default(),
         };
         let text = n.to_toml();
         let old = text.split("[tls]").next().unwrap();

@@ -1,0 +1,588 @@
+//! A server's hardware as its node reports it, and what the operator keeps about it.
+//!
+//! - **Inventory** ([`Inventory`]): disks, NICs, RAM, clock, firewall, release. A freshly booted
+//!   node writes it to `node_inventory`, signed with its node key, so `azctl server confirm` can
+//!   show "12 disks found" and check the server ([`crate::hwcheck`]).
+//! - **Disk tags** ([`disk_tag`]): the map names a disk by a keyed hash of its serial that only
+//!   the node can compute, so serials never appear in the map or in plain Turso rows. The serials
+//!   go to Turso sealed to the operator's inventory key.
+//! - **Admission** ([`admit`]): refuses SMR disks, non-enterprise models and bad SMART counters,
+//!   and turns a disk's age into a lower weight.
+//! - **Burn-in records** ([`BurnInRecord`]): the node's signed statement that it wrote and read a
+//!   disk end to end. A disk becomes `In` only with a passed record of our own node for that
+//!   exact serial ([`crate::placement::gate`]).
+//! - **Operator inventory and assets** ([`ServerInfo`], [`DiskInfo`], [`Asset`]): providers, IPMI
+//!   addresses, notes, prices and write-off terms. Only the operator reads them: they are sealed
+//!   to the operator's inventory key. IPMI credentials are never here (they live in the secrets
+//!   repo).
+
+use serde::{Deserialize, Serialize};
+
+use crate::keys::{ed, Seed};
+use crate::rowsig::Msg;
+
+/// A node's inventory JSON may be at most this long; a reader refuses longer ones unparsed.
+pub const MAX_INVENTORY_BYTES: usize = 64 * 1024;
+/// At most this many disks and NICs in one report (a 24-bay chassis with spares fits easily).
+pub const MAX_INV_DISKS: usize = 64;
+pub const MAX_INV_NICS: usize = 16;
+
+/// What one disk is used for on its server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiskRole {
+    /// Holds shards (an HDD, or a directory in process mode).
+    Data,
+    /// The SSD for the per-disk indexes and the metadata Raft log.
+    Ssd,
+    /// The boot device (the USB stick or the small boot disk).
+    Boot,
+}
+
+/// The SMART counters admission and monitoring look at. `None` where the disk did not say.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartSummary {
+    /// SMART could be read at all (false behind a RAID volume or a bridge without pass-through).
+    pub readable: bool,
+    /// The overall health verdict (RETURN STATUS).
+    #[serde(default)]
+    pub passed: Option<bool>,
+    /// Attribute 5.
+    #[serde(default)]
+    pub reallocated: Option<u64>,
+    /// Attribute 197.
+    #[serde(default)]
+    pub pending: Option<u64>,
+    /// Attribute 187.
+    #[serde(default)]
+    pub uncorrectable: Option<u64>,
+    /// Attribute 198.
+    #[serde(default)]
+    pub offline_uncorrectable: Option<u64>,
+    /// Attribute 188.
+    #[serde(default)]
+    pub command_timeouts: Option<u64>,
+    /// Attribute 199.
+    #[serde(default)]
+    pub crc_errors: Option<u64>,
+    #[serde(default)]
+    pub temp_c: Option<i64>,
+    /// Attribute 9.
+    #[serde(default)]
+    pub power_on_hours: Option<u64>,
+}
+
+/// One disk as the node sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvDisk {
+    /// [`disk_tag`] of its serial: how the map and the operator name it.
+    pub tag: String,
+    /// The kernel's name (`sda`), or the directory in process mode.
+    pub dev: String,
+    pub model: String,
+    #[serde(default)]
+    pub firmware: String,
+    pub size_bytes: u64,
+    pub rotational: bool,
+    /// `/sys/block/<d>/queue/zoned`: `none`, `host-aware` or `host-managed`.
+    #[serde(default)]
+    pub zoned: String,
+    /// `sata`, `sas`, `nvme`, `virtio`, `dir` (process mode).
+    #[serde(default)]
+    pub transport: String,
+    /// The device is a RAID controller's virtual disk, not the disk itself.
+    #[serde(default)]
+    pub raid_virtual: bool,
+    /// ATA IDENTIFY says TRIM (word 169): on a spinning disk, almost always drive-managed SMR.
+    #[serde(default)]
+    pub trim: Option<bool>,
+    #[serde(default)]
+    pub smart: Option<SmartSummary>,
+    pub role: DiskRole,
+}
+
+/// One network interface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nic {
+    pub name: String,
+    /// The negotiated speed (`/sys/class/net/<n>/speed`); `None` when the driver does not say.
+    #[serde(default)]
+    pub speed_mbps: Option<u32>,
+    pub up: bool,
+}
+
+/// What a node reports about its hardware.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inventory {
+    pub node_id: u64,
+    pub reported_at: i64,
+    /// The release it runs.
+    pub release: String,
+    /// The A/B slot it booted from; `None` on a direct kernel boot or in process mode.
+    #[serde(default)]
+    pub boot_slot: Option<String>,
+    /// A process-mode node: its "disks" are directories, nothing is real hardware.
+    #[serde(default)]
+    pub process_mode: bool,
+    pub disks: Vec<InvDisk>,
+    pub nics: Vec<Nic>,
+    pub ram_bytes: u64,
+    /// ECC memory, when the platform says (EDAC); `None` when it cannot be told.
+    #[serde(default)]
+    pub ecc: Option<bool>,
+    #[serde(default)]
+    pub cpus: u32,
+    /// The clock was set from NTP (or the time check passed).
+    #[serde(default)]
+    pub clock_synced: Option<bool>,
+    /// The node's own firewall is on and applied; `None` when it is not configured.
+    #[serde(default)]
+    pub firewall: Option<bool>,
+}
+
+impl Inventory {
+    pub fn data_disks(&self) -> impl Iterator<Item = &InvDisk> {
+        self.disks.iter().filter(|d| d.role == DiskRole::Data)
+    }
+
+    /// The fastest link any up NIC negotiated, Mbit/s.
+    pub fn link_mbps(&self) -> Option<u32> {
+        self.nics
+            .iter()
+            .filter(|n| n.up)
+            .filter_map(|n| n.speed_mbps)
+            .max()
+    }
+
+    /// The report's bounds: what a reader checks before it uses one.
+    pub fn bounded(&self) -> Result<(), String> {
+        if self.disks.len() > MAX_INV_DISKS || self.nics.len() > MAX_INV_NICS {
+            return Err(format!(
+                "at most {MAX_INV_DISKS} disks and {MAX_INV_NICS} NICs in a report"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The tag of a disk: the first 16 hex characters of BLAKE3, keyed with a key derived from the
+/// node's seed, over the serial. Stable for the disk's life on this node; nobody without the
+/// seed can tell which serial it stands for.
+pub fn disk_tag(seed: &Seed, serial: &str) -> String {
+    let key = blake3::derive_key("azlin disk tag v1", &seed.0);
+    let h = blake3::keyed_hash(&key, serial.trim().as_bytes());
+    let hex = crate::hex(h.as_bytes());
+    hex.get(..16).unwrap_or(&hex).to_string()
+}
+
+/// One `node_inventory` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventoryRow {
+    pub node_id: u64,
+    pub reported_at: i64,
+    /// The [`Inventory`] as JSON.
+    pub body: String,
+    /// The serials by tag (`{"<tag>": "<serial>"}`), sealed to the operator's inventory key;
+    /// `None` while the node knows no such key.
+    pub serials_sealed: Option<String>,
+    /// The node key's Ed25519 signature over [`inventory_msg`], base64.
+    pub sig: String,
+}
+
+/// What a `node_inventory` row's signature covers.
+pub fn inventory_msg(
+    node_id: u64,
+    reported_at: i64,
+    body: &str,
+    serials_sealed: Option<&str>,
+) -> Vec<u8> {
+    Msg::new("node_inventory")
+        .int(i64::try_from(node_id).unwrap_or(-1))
+        .int(reported_at)
+        .text(body)
+        .opt_text(serials_sealed)
+        .bytes()
+}
+
+impl InventoryRow {
+    /// The node's signed row of `inv`.
+    pub fn sign(
+        seed: &Seed,
+        inv: &Inventory,
+        serials_sealed: Option<String>,
+    ) -> Result<InventoryRow, String> {
+        let body = serde_json::to_string(inv).map_err(|e| e.to_string())?;
+        let msg = inventory_msg(
+            inv.node_id,
+            inv.reported_at,
+            &body,
+            serials_sealed.as_deref(),
+        );
+        Ok(InventoryRow {
+            node_id: inv.node_id,
+            reported_at: inv.reported_at,
+            sig: ed::sign_b64(&seed.identity(), &msg),
+            body,
+            serials_sealed,
+        })
+    }
+
+    /// The inventory, after the signature check against the node's key (`nodes.sign_pubkey`)
+    /// and the size bounds.
+    pub fn verify(&self, sign_pubkey: &str) -> Result<Inventory, String> {
+        if self.body.len() > MAX_INVENTORY_BYTES {
+            return Err(format!(
+                "the report is longer than {MAX_INVENTORY_BYTES} bytes"
+            ));
+        }
+        let msg = inventory_msg(
+            self.node_id,
+            self.reported_at,
+            &self.body,
+            self.serials_sealed.as_deref(),
+        );
+        ed::verify_b64(sign_pubkey, &msg, &self.sig).map_err(|_| {
+            "the report's signature does not verify under the node's key".to_string()
+        })?;
+        let inv: Inventory =
+            serde_json::from_str(&self.body).map_err(|e| format!("the report: {e}"))?;
+        if inv.node_id != self.node_id {
+            return Err("the report names another node".to_string());
+        }
+        inv.bounded()?;
+        Ok(inv)
+    }
+}
+
+/// Model prefixes of drive-managed or host-managed SMR disks seen in the field (WD Red EFAX,
+/// Seagate desktop DM00x and the 2.5" LM lines, Toshiba P300 / MQ04, WD and HGST host-managed).
+pub const SMR_MODELS: &[&str] = &[
+    "WDC WD20EFAX",
+    "WDC WD30EFAX",
+    "WDC WD40EFAX",
+    "WDC WD60EFAX",
+    "WD20EFAX",
+    "WD30EFAX",
+    "WD40EFAX",
+    "WD60EFAX",
+    "ST2000DM008",
+    "ST3000DM007",
+    "ST4000DM004",
+    "ST6000DM003",
+    "ST8000DM004",
+    "ST5000LM000",
+    "ST4000LM024",
+    "ST2000LM015",
+    "TOSHIBA DT02ABA",
+    "DT02ABA",
+    "TOSHIBA MQ04",
+    "MQ04",
+    "HSH721414",
+    "HSH721415",
+    "HSH721416",
+    "HSMR",
+];
+
+/// Model prefixes of enterprise CMR families (allow-list): WD / HGST Ultrastar, WD Gold, Seagate
+/// Exos and enterprise NM lines, Toshiba MG.
+pub const ENTERPRISE_CMR_MODELS: &[&str] = &[
+    "WDC WUH72",
+    "WUH72",
+    "WDC WUS72",
+    "WUS72",
+    "HGST HUH72",
+    "HUH72",
+    "HGST HUS72",
+    "HUS72",
+    "WDC WD161KRYZ",
+    "WD161KRYZ",
+    "WD141KRYZ",
+    "WD121KRYZ",
+    "WD102KRYZ",
+    "WD8004FRYZ",
+    "ST8000NM",
+    "ST10000NM",
+    "ST12000NM",
+    "ST14000NM",
+    "ST16000NM",
+    "ST18000NM",
+    "ST20000NM",
+    "ST22000NM",
+    "ST24000NM",
+    "TOSHIBA MG0",
+    "TOSHIBA MG1",
+    "MG06",
+    "MG07",
+    "MG08",
+    "MG09",
+    "MG10",
+];
+
+fn model_on(list: &[&str], model: &str) -> bool {
+    let m = model.trim().to_ascii_uppercase();
+    list.iter().any(|p| m.starts_with(&p.to_ascii_uppercase()))
+}
+
+pub fn smr_model(model: &str) -> bool {
+    model_on(SMR_MODELS, model)
+}
+
+pub fn enterprise_cmr_model(model: &str) -> bool {
+    model_on(ENTERPRISE_CMR_MODELS, model)
+}
+
+/// A disk's weight by age: 1000 new, falling linearly to 500 at 70,000 power-on hours and
+/// staying there. An old disk holds less, so its loss costs less to repair; age is never a
+/// refusal.
+pub fn age_weight_milli(power_on_hours: u64) -> u32 {
+    let h = power_on_hours.min(70_000);
+    1000 - u32::try_from(h * 500 / 70_000).unwrap_or(500)
+}
+
+/// Whether a disk may enter burn-in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "verdict")]
+pub enum Verdict {
+    /// It may, with this weight.
+    Admit {
+        weight_milli: u32,
+    },
+    Refuse {
+        why: String,
+    },
+}
+
+/// Admission of one data disk. Process-mode "disks" (directories) are admitted at full weight.
+pub fn admit(d: &InvDisk, process_mode: bool) -> Verdict {
+    let refuse = |why: String| Verdict::Refuse { why };
+    if process_mode || d.transport == "dir" {
+        return Verdict::Admit { weight_milli: 1000 };
+    }
+    if d.raid_virtual {
+        return refuse(format!(
+            "{} is a RAID controller's virtual disk, not the disk itself",
+            d.dev
+        ));
+    }
+    let zoned = d.zoned.trim();
+    if !zoned.is_empty() && zoned != "none" {
+        return refuse(format!("{} is a zoned ({zoned}) SMR disk", d.dev));
+    }
+    if smr_model(&d.model) {
+        return refuse(format!("{} ({}) is a known SMR model", d.dev, d.model));
+    }
+    if d.rotational && d.trim == Some(true) {
+        return refuse(format!(
+            "{} ({}) spins and supports TRIM: almost always drive-managed SMR",
+            d.dev, d.model
+        ));
+    }
+    if !enterprise_cmr_model(&d.model) {
+        return refuse(format!(
+            "{} ({}) is not on the enterprise CMR list (NAS and desktop models are refused)",
+            d.dev, d.model
+        ));
+    }
+    let Some(s) = d.smart.as_ref().filter(|s| s.readable) else {
+        return refuse(format!(
+            "SMART is not readable on {}: put the controller in HBA mode",
+            d.dev
+        ));
+    };
+    if s.passed == Some(false) {
+        return refuse(format!("{}: SMART overall health failed", d.dev));
+    }
+    let over = |v: Option<u64>, limit: u64| v.is_some_and(|v| v > limit);
+    if over(s.reallocated, 10) {
+        return refuse(format!(
+            "{}: {} reallocated sectors",
+            d.dev,
+            s.reallocated.unwrap_or(0)
+        ));
+    }
+    for (name, v) in [
+        ("pending sectors", s.pending),
+        ("reported uncorrectable errors", s.uncorrectable),
+        ("offline uncorrectable sectors", s.offline_uncorrectable),
+    ] {
+        if over(v, 0) {
+            return refuse(format!("{}: {} {name}", d.dev, v.unwrap_or(0)));
+        }
+    }
+    Verdict::Admit {
+        weight_milli: age_weight_milli(s.power_on_hours.unwrap_or(0)),
+    }
+}
+
+/// How a burn-in run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BurnInResult {
+    Passed,
+    Failed,
+    Aborted,
+}
+
+/// A node's signed statement about one burn-in run of one disk. The node that ran it signs it
+/// with its node key; `azctl map plan` lets a disk become `In` only with a passed record of the
+/// disk's own server for that exact serial.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BurnInRecord {
+    pub serial: String,
+    /// [`disk_tag`] of the serial on this node.
+    pub tag: String,
+    pub model: String,
+    pub capacity_bytes: u64,
+    pub node_id: u64,
+    /// Unique per run (`br_<random>`).
+    pub run_id: String,
+    pub started_at: i64,
+    pub finished_at: i64,
+    pub result: BurnInResult,
+    pub smart_before: SmartSummary,
+    pub smart_after: SmartSummary,
+    /// What failed, in a sentence; empty when it passed.
+    #[serde(default)]
+    pub reason: String,
+}
+
+fn opt_u(v: Option<u64>) -> Option<i64> {
+    v.map(|v| i64::try_from(v).unwrap_or(i64::MAX))
+}
+
+fn smart_fields(m: Msg, s: &SmartSummary) -> Msg {
+    m.int(i64::from(s.readable))
+        .opt_int(s.passed.map(i64::from))
+        .opt_int(opt_u(s.reallocated))
+        .opt_int(opt_u(s.pending))
+        .opt_int(opt_u(s.uncorrectable))
+        .opt_int(opt_u(s.offline_uncorrectable))
+        .opt_int(opt_u(s.command_timeouts))
+        .opt_int(opt_u(s.crc_errors))
+        .opt_int(s.temp_c)
+        .opt_int(opt_u(s.power_on_hours))
+}
+
+impl BurnInRecord {
+    /// What the signature covers: every field, typed and in a fixed order.
+    pub fn msg(&self) -> Vec<u8> {
+        let result = match self.result {
+            BurnInResult::Passed => "passed",
+            BurnInResult::Failed => "failed",
+            BurnInResult::Aborted => "aborted",
+        };
+        let m = Msg::new("burnin_records")
+            .text(&self.serial)
+            .text(&self.tag)
+            .text(&self.model)
+            .int(i64::try_from(self.capacity_bytes).unwrap_or(i64::MAX))
+            .int(i64::try_from(self.node_id).unwrap_or(-1))
+            .text(&self.run_id)
+            .int(self.started_at)
+            .int(self.finished_at)
+            .text(result);
+        let m = smart_fields(m, &self.smart_before);
+        smart_fields(m, &self.smart_after)
+            .text(&self.reason)
+            .bytes()
+    }
+
+    /// The node's signature (base64).
+    pub fn sign(&self, seed: &Seed) -> String {
+        ed::sign_b64(&seed.identity(), &self.msg())
+    }
+
+    pub fn verifies(&self, sign_pubkey: &str, sig: &str) -> bool {
+        ed::verify_b64(sign_pubkey, &self.msg(), sig).is_ok()
+    }
+}
+
+/// One `burnin_records` row: the searchable columns in the clear, the record (with its serial)
+/// sealed to the operator's inventory key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BurnInRow {
+    pub run_id: String,
+    pub node_id: u64,
+    pub disk_tag: String,
+    pub result: BurnInResult,
+    pub started_at: i64,
+    pub finished_at: i64,
+    /// The [`BurnInRecord`] as JSON, sealed to the operator's inventory key.
+    pub body_sealed: String,
+    /// The node's signature over [`BurnInRecord::msg`].
+    pub sig: String,
+}
+
+/// What the operator keeps about a server: never in the map, sealed in `operator_inventory`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo {
+    /// `rackrental`, `leaseweb`, `hetzner`, `colo`, `other`.
+    pub provider: String,
+    /// The provider's order or contract number.
+    #[serde(default)]
+    pub provider_ref: String,
+    /// The building or site, as the provider names it.
+    #[serde(default)]
+    pub site: String,
+    #[serde(default)]
+    pub public_addrs: Vec<String>,
+    #[serde(default)]
+    pub private_addrs: Vec<String>,
+    /// The IPMI / iDRAC address (its credentials live in the secrets repo).
+    #[serde(default)]
+    pub ipmi_addr: String,
+    /// The uplink the contract promises, Gbit/s.
+    #[serde(default)]
+    pub link_gbit: u32,
+    #[serde(default)]
+    pub notes: String,
+}
+
+/// What the operator keeps about a disk: its serial and model, by the disk's tag.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskInfo {
+    pub serial: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+/// The money side of a server or disk, for the books and the write-off: one sealed row in
+/// `assets`, linked to the server id or the disk's tag (its serial is inside).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asset {
+    /// `server` or `disk`.
+    pub kind: String,
+    #[serde(default)]
+    pub server_id: Option<u64>,
+    #[serde(default)]
+    pub disk_serial: Option<String>,
+    /// What was paid once, in cents, and in which currency (`EUR`).
+    #[serde(default)]
+    pub purchase_price_cents: Option<i64>,
+    #[serde(default)]
+    pub currency: String,
+    /// `YYYY-MM-DD`.
+    #[serde(default)]
+    pub purchase_date: Option<String>,
+    #[serde(default)]
+    pub invoice_ref: String,
+    #[serde(default)]
+    pub supplier: String,
+    /// For a rented server: the monthly rent in cents, and the terms (notice period, minimum).
+    #[serde(default)]
+    pub monthly_rent_cents: Option<i64>,
+    #[serde(default)]
+    pub contract_terms: String,
+    /// `straight-line`, `immediate` (a low-value asset) or `none` (rented).
+    #[serde(default)]
+    pub depreciation_method: String,
+    #[serde(default)]
+    pub useful_life_months: Option<u32>,
+    /// `reverse-charge` (an EU supplier such as Rack Rental), `domestic-19`, `domestic-7`, `none`.
+    #[serde(default)]
+    pub vat_treatment: String,
+    #[serde(default)]
+    pub notes: String,
+}

@@ -299,6 +299,8 @@ pub struct Control {
     /// The last poll found no `nodes` row for this node: it was replaced or drained out of the
     /// block.
     removed: std::sync::atomic::AtomicBool,
+    /// The cluster map, read after every control poll ([`super::map`]); None in tests.
+    map: Option<Arc<super::map::MapState>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -355,6 +357,25 @@ impl Control {
             sticky: RwLock::new(sticky),
             sticky_path,
             removed: std::sync::atomic::AtomicBool::new(false),
+            map: None,
+        }
+    }
+
+    /// Reads the cluster map with every control poll.
+    pub fn with_map(mut self, map: Arc<super::map::MapState>) -> Self {
+        self.map = Some(map);
+        self
+    }
+
+    /// The cluster map state, when this node reads one.
+    pub fn map(&self) -> Option<&Arc<super::map::MapState>> {
+        self.map.as_ref()
+    }
+
+    /// One map poll; a node without a control plane keeps the cached map.
+    async fn poll_map(&self) {
+        if let (Some(m), Some(c)) = (&self.map, &self.client) {
+            m.poll(c, now()).await;
         }
     }
 
@@ -532,10 +553,14 @@ impl Control {
             log::warn!(target: "azlin::control_poll", "control: initial poll failed: {e}; serving from cache");
             *self.last_error.write().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
         }
+        self.poll_map().await;
         let me = self.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(me.poll_interval).await;
+                // the map is read whether or not the rest of the poll went through: it has its
+                // own rows and its own cache
+                me.poll_map().await;
                 match me.poll_once().await {
                     Ok(()) => *me.last_error.write().unwrap_or_else(|p| p.into_inner()) = None,
                     Err(e) => {
