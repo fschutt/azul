@@ -1,5 +1,15 @@
-//! The shard RPCs between servers.
+//! The shard RPCs between servers: an ingest server, a repairing disk or a reader puts, gets and
+//! checks shards on another server's disks over the cluster's mutual TLS. The paths and bodies are
+//! in [`azlin_proto::shard`]; [`handle`] answers them for this server's disks, and the calls on
+//! [`Client`] send them.
+//!
+//! Every request names its sender, which must be the node the TLS handshake proved, so a server can
+//! only ever speak for itself (a refusal is a `cluster_identity` event). A put is also checked
+//! against the map: it must come under the server's current epoch, name its chunk's own placement
+//! group, and go to a disk that may hold that position now. Reads are not checked against the map:
+//! a disk serves what it holds, wherever the map has moved its placement group since.
 
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,72 +21,242 @@ use azlin_proto::shard::{
 use bytes::Bytes;
 use http::StatusCode;
 
-use super::caller::Refusals;
+use super::caller::{admit, Refusals};
 use super::{Client, ClusterError};
-use crate::s3d::store::shard::ShardStore;
+use crate::s3d::store::shard::{GetError, PutError, ShardStore};
 
-/// What the shard RPCs need to know about the cluster map.
+/// How long a put may take: a 4 MiB shard over a slow link, a full write queue, one batch.
+const PUT_SECS: u64 = 30;
+/// How long a get may take: a 4 MiB shard behind a queue of reads on an HDD.
+const GET_SECS: u64 = 30;
+/// How long has, list and digest may take: index lookups.
+const SMALL_SECS: u64 = 5;
+
+/// What the shard RPCs need to know about the cluster map. The node implements it over its newest
+/// verified map; the tests over a fixed one.
 pub trait MapView: Send + Sync {
+    /// The newest map epoch this server accepted, and the BLAKE3 of that map's bytes; none before
+    /// the first map.
     fn current(&self) -> Option<(u64, [u8; 32])>;
+    /// The chunk's placement group under the current map.
     fn pg_of(&self, chunk: &[u8; 16]) -> u32;
+    /// Whether this server's disk `disk` may take shard `pos` of placement group `pg` now: it is
+    /// the position's home, or the substitute the placement names while the home is down.
     fn may_hold(&self, disk: u32, pg: u32, pos: u8) -> bool;
+    /// A request came under a newer epoch than [`MapView::current`]: fetch that map.
     fn saw_newer(&self, epoch: u64) {
         let _ = epoch;
     }
 }
 
-/// The server's shard disks and its view of the map.
+/// The server's shard disks and its view of the map: what [`handle`] answers with.
 pub struct ShardService {
+    /// This server's shard disks.
     pub store: Arc<ShardStore>,
+    /// Where shards may go now.
     pub map: Arc<dyn MapView>,
 }
 
+type RpcResult = Result<Bytes, (StatusCode, String)>;
+
+fn bad(e: impl std::fmt::Display) -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, e.to_string())
+}
+
+/// A failed lookup: 404 for a disk this server does not have, 503 for anything else (the caller
+/// tries another server or later).
+fn unavailable(e: io::Error) -> (StatusCode, String) {
+    if e.kind() == io::ErrorKind::NotFound {
+        (StatusCode::NOT_FOUND, e.to_string())
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, e.to_string())
+    }
+}
+
+/// Answers one shard RPC. `caller` is the node the connection's handshake proved (none for a
+/// connection that proves nothing).
 pub async fn handle(
-    _svc: &ShardService,
-    _caller: Option<u64>,
-    _refusals: &Refusals,
-    _method: &str,
-    _path: &str,
-    _body: Bytes,
-) -> Result<Bytes, (StatusCode, String)> {
-    Err((StatusCode::NOT_IMPLEMENTED, "not built yet".into()))
+    svc: &ShardService,
+    caller: Option<u64>,
+    refusals: &Refusals,
+    method: &str,
+    path: &str,
+    body: Bytes,
+) -> RpcResult {
+    if method != "POST" {
+        return Err((StatusCode::METHOD_NOT_ALLOWED, "shard rpcs are POST".into()));
+    }
+    match path {
+        shard::PUT => put(svc, caller, refusals, body).await,
+        shard::GET => {
+            let req: GetShard = rpc::decode(&body).map_err(bad)?;
+            admit(refusals, "shard get", caller, Some(req.from))?;
+            let (head, payload) = match svc.store.get(req.disk, &req.key, req.range).await {
+                Ok((info, bytes)) => (GetReply::Found(info), bytes),
+                Err(GetError::Missing) => (GetReply::Missing, Bytes::new()),
+                Err(GetError::Corrupt) => (GetReply::Corrupt, Bytes::new()),
+                Err(GetError::Busy(why)) => (GetReply::Busy(why), Bytes::new()),
+                Err(GetError::Bad(why)) => return Err(bad(why)),
+            };
+            Ok(Bytes::from(shard::frame(&head, &payload)))
+        }
+        shard::HAS => {
+            let req: HasShard = rpc::decode(&body).map_err(bad)?;
+            admit(refusals, "shard has", caller, Some(req.from))?;
+            let receipt = svc
+                .store
+                .has(req.disk, &req.key)
+                .await
+                .map_err(unavailable)?;
+            Ok(Bytes::from(rpc::encode(&receipt)))
+        }
+        shard::LIST => {
+            let req: ListPg = rpc::decode(&body).map_err(bad)?;
+            admit(refusals, "shard list", caller, Some(req.from))?;
+            let page = svc
+                .store
+                .list_pg(req.disk, req.pg, req.after, req.limit)
+                .await
+                .map_err(unavailable)?;
+            Ok(Bytes::from(rpc::encode(&page)))
+        }
+        shard::DIGEST => {
+            let req: DigestPg = rpc::decode(&body).map_err(bad)?;
+            admit(refusals, "shard digest", caller, Some(req.from))?;
+            let digest = svc
+                .store
+                .digest(req.disk, req.pg)
+                .await
+                .map_err(unavailable)?;
+            Ok(Bytes::from(rpc::encode(&digest)))
+        }
+        _ => Err((StatusCode::NOT_FOUND, "no such shard rpc".into())),
+    }
+}
+
+async fn put(
+    svc: &ShardService,
+    caller: Option<u64>,
+    refusals: &Refusals,
+    body: Bytes,
+) -> RpcResult {
+    let (head, at) = shard::unframe(&body).map_err(bad)?;
+    let req: PutShard = rpc::decode(head).map_err(bad)?;
+    admit(refusals, "shard put", caller, Some(req.from))?;
+    // unframe found the head inside the body, so its end is within it
+    if at > body.len() {
+        return Err(bad("the shard's bytes are missing"));
+    }
+    let payload = body.slice(at..);
+    let reply = place(svc, &req, payload).await?;
+    Ok(Bytes::from(rpc::encode(&reply)))
+}
+
+/// The map's checks of a put, then the store.
+async fn place(
+    svc: &ShardService,
+    req: &PutShard,
+    payload: Bytes,
+) -> Result<PutReply, (StatusCode, String)> {
+    let Some((epoch, hash)) = svc.map.current() else {
+        return Ok(PutReply::Busy("this server has no cluster map yet".into()));
+    };
+    if req.epoch < epoch {
+        return Ok(PutReply::StaleMap { epoch, hash });
+    }
+    if req.epoch > epoch {
+        svc.map.saw_newer(req.epoch);
+        return Ok(PutReply::Busy(format!(
+            "this server is fetching map epoch {}",
+            req.epoch
+        )));
+    }
+    if svc.map.pg_of(&req.key.chunk) != req.key.pg {
+        return Err(bad("the placement group is not the chunk's"));
+    }
+    if !svc.store.has_disk(req.disk) || !svc.map.may_hold(req.disk, req.key.pg, req.key.pos) {
+        return Ok(PutReply::NotCandidate);
+    }
+    Ok(match svc.store.put(req, payload).await {
+        Ok(receipt) => PutReply::Stored(receipt),
+        Err(PutError::UnknownDisk) => PutReply::NotCandidate,
+        Err(PutError::Full) => PutReply::Full,
+        Err(PutError::Busy(why)) => PutReply::Busy(why),
+        Err(PutError::Conflict(blake3)) => PutReply::Conflict { blake3 },
+        Err(PutError::Bad(why)) => return Err(bad(why)),
+    })
 }
 
 impl Client {
+    /// This node's id, as its shard requests name their sender.
+    fn me(&self) -> u64 {
+        u64::try_from(self.control.node_id).unwrap_or(0)
+    }
+
+    /// Puts a shard on `node`'s disk `req.disk`; `from` is filled in with this node's id.
     pub async fn put_shard(
         &self,
-        _node: u64,
-        _req: PutShard,
-        _payload: &[u8],
+        node: u64,
+        mut req: PutShard,
+        payload: &[u8],
     ) -> Result<PutReply, ClusterError> {
-        let _ = Duration::from_secs(1);
-        Err(ClusterError::Unreachable("not built yet".into()))
+        req.from = self.me();
+        let url = self.url(node, shard::PUT)?;
+        let body = shard::frame(&req, payload);
+        let answer = self
+            .send(
+                self.http.post(url).body(body),
+                Duration::from_secs(PUT_SECS),
+            )
+            .await?;
+        rpc::decode(&answer).map_err(ClusterError::Decode)
     }
 
+    /// Reads a shard (or a range of it) from `node`: the answer's head, and the bytes when found.
     pub async fn get_shard(
         &self,
-        _node: u64,
-        _req: GetShard,
+        node: u64,
+        mut req: GetShard,
     ) -> Result<(GetReply, Bytes), ClusterError> {
-        Err(ClusterError::Unreachable("not built yet".into()))
+        req.from = self.me();
+        let url = self.url(node, shard::GET)?;
+        let answer = self
+            .send(
+                self.http.post(url).body(rpc::encode(&req)),
+                Duration::from_secs(GET_SECS),
+            )
+            .await?;
+        let (head, at) = shard::unframe(&answer).map_err(ClusterError::Decode)?;
+        let reply: GetReply = rpc::decode(head).map_err(ClusterError::Decode)?;
+        if at > answer.len() {
+            return Err(ClusterError::Decode("the shard's bytes are missing".into()));
+        }
+        Ok((reply, answer.slice(at..)))
     }
 
+    /// A fresh receipt if `node` holds the shard.
     pub async fn has_shard(
         &self,
-        _node: u64,
-        _req: HasShard,
+        node: u64,
+        mut req: HasShard,
     ) -> Result<Option<Receipt>, ClusterError> {
-        Err(ClusterError::Unreachable("not built yet".into()))
+        req.from = self.me();
+        let wait = Duration::from_secs(SMALL_SECS);
+        self.post(node, shard::HAS, &req, wait).await
     }
 
-    pub async fn list_pg(&self, _node: u64, _req: ListPg) -> Result<ListReply, ClusterError> {
-        let _ = rpc::encode(&());
-        Err(ClusterError::Unreachable("not built yet".into()))
+    /// A page of a placement group's live shards on one of `node`'s disks.
+    pub async fn list_pg(&self, node: u64, mut req: ListPg) -> Result<ListReply, ClusterError> {
+        req.from = self.me();
+        let wait = Duration::from_secs(SMALL_SECS);
+        self.post(node, shard::LIST, &req, wait).await
     }
 
-    pub async fn pg_digest(&self, _node: u64, _req: DigestPg) -> Result<PgDigest, ClusterError> {
-        let _ = shard::PREFIX;
-        Err(ClusterError::Unreachable("not built yet".into()))
+    /// A placement group's digest on one of `node`'s disks.
+    pub async fn pg_digest(&self, node: u64, mut req: DigestPg) -> Result<PgDigest, ClusterError> {
+        req.from = self.me();
+        let wait = Duration::from_secs(SMALL_SECS);
+        self.post(node, shard::DIGEST, &req, wait).await
     }
 }
 

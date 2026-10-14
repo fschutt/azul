@@ -444,6 +444,14 @@ impl ShardStore {
             .collect()
     }
 
+    /// Whether map disk `id` is one of the open disks.
+    pub fn has_disk(&self, id: u32) -> bool {
+        self.disks
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains_key(&id)
+    }
+
     fn disk(&self, id: u32) -> Option<Arc<ShardDisk>> {
         self.disks
             .read()
