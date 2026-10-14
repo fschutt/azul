@@ -133,8 +133,8 @@ fn commit(
     faults: &Faults,
     batch: Vec<WriteReq>,
 ) {
-    if let Some(ms) = faults.slow_io_ms(label) {
-        std::thread::sleep(Duration::from_millis(ms));
+    if let Some(wait) = faults.io_delay(label) {
+        std::thread::sleep(wait);
     }
     let mut results: Vec<(oneshot::Sender<io::Result<Locator>>, io::Result<Locator>)> =
         Vec::with_capacity(batch.len());
@@ -143,6 +143,10 @@ fn commit(
     for req in batch {
         if let Some(err) = faults.write_error(label) {
             results.push((req.reply, Err(err)));
+            continue;
+        }
+        if let Err(e) = faults.crash_point("before_append") {
+            results.push((req.reply, Err(e)));
             continue;
         }
         let vol = if req.cold { &mut *cold } else { &mut *hot };
@@ -157,7 +161,8 @@ fn commit(
         }
         let flags = if req.cold { FLAG_COLD } else { 0 };
         let r = vol
-            .append(req.chunk_id, &req.data, flags)
+            .append_via(req.chunk_id, &req.data, flags, faults, label)
+            .and_then(|offset| faults.crash_point("after_append").map(|()| offset))
             .map(|offset| Locator {
                 disk: label.to_string(),
                 volume: vol.number,
@@ -175,7 +180,15 @@ fn commit(
     let sync_err = [(touched_hot, &*hot), (touched_cold, &*cold)]
         .iter()
         .filter(|(t, _)| *t)
-        .find_map(|(_, v)| v.sync().err().map(|e| e.to_string()));
+        .find_map(|(_, v)| v.sync_via(faults, label).err().map(|e| e.to_string()));
+    // the batch is on disk and no reply has gone out yet: the window a receipt must not cover
+    let sync_err = match sync_err {
+        None if touched_hot || touched_cold => faults
+            .crash_point("after_fsync")
+            .err()
+            .map(|e| e.to_string()),
+        other => other,
+    };
     for (reply, r) in results {
         let r = match (&sync_err, r) {
             (Some(e), Ok(_)) => Err(io::Error::other(format!("fdatasync: {e}"))),

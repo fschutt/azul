@@ -27,7 +27,10 @@ use azlin_proto::raft::Locator;
 use bytes::Bytes;
 use tokio::sync::Semaphore;
 
-pub use faults::{DiskFault, Faults};
+pub use faults::{
+    CrashArm, DiskFault, EioRule, FakeIdentify, FakeSmart, Faults, Latency, Misdirect, PowerCut,
+    SlowThenDead, TornWrite,
+};
 use writer::DiskWriter;
 
 /// Volumes rotate at 4 GiB; tests use smaller ones.
@@ -339,8 +342,12 @@ impl Store {
         let faults = self.faults.clone();
         let label = disk.label.clone();
         let res = tokio::task::spawn_blocking(move || {
-            if let Some(ms) = faults.slow_io_ms(&label) {
-                std::thread::sleep(std::time::Duration::from_millis(ms));
+            if let Some(wait) = faults.io_delay(&label) {
+                std::thread::sleep(wait);
+            }
+            let span = volume::needle_size(loc.len);
+            if let Some(e) = faults.read_fault(&label, &path, loc.offset, span) {
+                return Err(e);
             }
             let mut data = volume::read_needle(&path, loc.offset, loc.len, &loc.blake3)?;
             if faults.take_bitflip(&label) {
@@ -405,7 +412,14 @@ impl Store {
             .map_err(|_| StoreError::NoDisk)?;
         let path = volume::volume_path(&disk.dir, volume::is_cold(loc.volume), loc.volume);
         let (offset, len, blake3) = (loc.offset, loc.len, loc.blake3);
+        let faults = self.faults.clone();
+        let label = disk.label.clone();
         let res = tokio::task::spawn_blocking(move || {
+            // only the header is read: a bad sector there fails the check like a real one
+            let header = volume::HEADER_LEN as u64;
+            if let Some(e) = faults.read_fault(&label, &path, offset, header) {
+                return Err(e);
+            }
             volume::needle_present(&path, offset, len, &chunk_id, &blake3)
         })
         .await

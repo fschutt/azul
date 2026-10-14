@@ -190,6 +190,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "errors": node.stats.errors.load(Ordering::Relaxed),
         "s3_connections": node.stats.open_connections(),
         "faults": node.store.faults.snapshot(),
+        "fault_state": node.store.faults.status(),
         "clock_offset": node.cfg.dev.clock_offset_secs,
         "master_trust": node.control.trust_json(),
     });
@@ -656,15 +657,61 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             if let Some(b) = v.get("blackhole_peers").and_then(|c| c.as_bool()) {
                 node.cluster.blackhole.store(b, Ordering::Relaxed);
             }
+            // one disk (`disk` + `fault`) or several (`disks`: label -> fault)
+            let mut wanted: Vec<(String, serde_json::Value)> = Vec::new();
             if let Some(disk) = v.get("disk").and_then(|d| d.as_str()) {
-                match serde_json::from_value::<super::store::DiskFault>(
-                    v.get("fault").cloned().unwrap_or(json!({})),
-                ) {
-                    Ok(f) => node.store.faults.set(disk, f),
+                let fault = v.get("fault").cloned().unwrap_or(json!({}));
+                wanted.push((disk.to_string(), fault));
+            }
+            if let Some(map) = v.get("disks").and_then(|d| d.as_object()) {
+                wanted.extend(map.iter().map(|(k, f)| (k.clone(), f.clone())));
+            }
+            for (disk, fault) in wanted {
+                match serde_json::from_value::<super::store::DiskFault>(fault) {
+                    Ok(f) => {
+                        if f.torn_write.as_ref().map(|t| t.crash).unwrap_or(false) {
+                            node.store
+                                .faults
+                                .abort_on_crash
+                                .store(true, Ordering::SeqCst);
+                        }
+                        node.store.faults.set(&disk, f)
+                    }
                     Err(e) => {
-                        return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain")
+                        return reply(
+                            StatusCode::BAD_REQUEST,
+                            format!("{disk}: {e}\n"),
+                            "text/plain",
+                        )
                     }
                 }
+            }
+            if let Some(arm) = v.get("crash_at") {
+                let armed = serde_json::from_value::<super::store::CrashArm>(arm.clone())
+                    .map_err(|e| e.to_string())
+                    .and_then(|a| node.store.faults.arm_crash(a));
+                if let Err(e) = armed {
+                    return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain");
+                }
+                node.store
+                    .faults
+                    .abort_on_crash
+                    .store(true, Ordering::SeqCst);
+            }
+            if let Some(t) = v.get("track_unsynced").and_then(|c| c.as_bool()) {
+                node.store.faults.set_track_unsynced(t);
+            }
+            if v.get("smart_report_now")
+                .and_then(|c| c.as_bool())
+                .unwrap_or(false)
+            {
+                node.store
+                    .faults
+                    .smart_report_due
+                    .store(true, Ordering::Relaxed);
+            }
+            if let Some(n) = v.get("corrupt_parity").and_then(|c| c.as_u64()) {
+                node.store.faults.corrupt_parity.store(n, Ordering::Relaxed);
             }
             if let Some(off) = v.get("clock_offset").and_then(|c| c.as_i64()) {
                 crate::util::set_clock_offset(off);
@@ -676,6 +723,22 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 if let Some(disk) = node.store.disk(d) {
                     disk.failed.store(true, Ordering::Relaxed);
                 }
+            }
+            if let Some(how) = v.get("power_cut") {
+                let how = match serde_json::from_value::<super::store::PowerCut>(how.clone()) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain")
+                    }
+                };
+                // the power goes: no reply, no shutdown, no goodbye to the peers. What was cut
+                // goes to stderr, the node's log file in process mode, for the chaos harness.
+                let cuts = node.store.faults.power_cut(&how);
+                eprintln!(
+                    "simulated power cut: {}",
+                    serde_json::to_string(&cuts).unwrap_or_default()
+                );
+                std::process::abort();
             }
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
         }
@@ -843,10 +906,15 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         if events_this_minute.0 != t / 60 {
             events_this_minute = (t / 60, 0);
         }
-        if t - last_disk >= 3600 {
+        // a test can ask for the report now, to see fake SMART counters climb in seconds
+        let smart_due = node.store.faults.take_smart_report();
+        if smart_due || t - last_disk >= 3600 {
             last_disk = t;
             for d in node.store.disks() {
-                let smart = super::repair::smart_snapshot(&d.dir);
+                let smart = match node.store.faults.smart(&d.label) {
+                    Some(fake) => fake.to_basic(),
+                    None => super::repair::smart_snapshot(&d.dir),
+                };
                 stmts.push(Stmt::new(
                     "insert or replace into disk_health(node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                     args![

@@ -17,10 +17,12 @@
 //! fails, and the file is truncated to the last good needle.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 pub use azlin_proto::needle::{needle_size, NeedleHeader, FLAG_COLD, HEADER_LEN};
+
+use super::faults::{write_all_at, Faults};
 
 pub fn volume_path(dir: &Path, cold: bool, volume: u32) -> PathBuf {
     dir.join(if cold { "cold" } else { "volumes" })
@@ -50,6 +52,8 @@ pub struct Volume {
     pub number: u32,
     /// The file, open for reading and appending.
     pub file: File,
+    /// Where the file is: the fault layer keys bad ranges and unsynced tails by it.
+    pub path: PathBuf,
     /// The append position: the length up to the last intact needle. The disk's writer starts a
     /// new volume when the next needle would pass its size limit.
     pub len: u64,
@@ -67,11 +71,46 @@ impl Volume {
         let len = recover_tail(&mut file)?;
         file.set_len(len)?;
         file.seek(SeekFrom::Start(len))?;
-        Ok(Volume { number, file, len })
+        Ok(Volume {
+            number,
+            file,
+            path,
+            len,
+        })
     }
 
     /// Appends one needle; returns its offset. The caller syncs (group commit).
     pub fn append(&mut self, chunk_id: [u8; 16], payload: &[u8], flags: u8) -> io::Result<u64> {
+        self.append_with(chunk_id, payload, flags, |f, offset, buf| {
+            write_all_at(f, offset, buf)
+        })
+    }
+
+    /// Appends one needle through the fault layer of disk `label`, as the disk's writer does.
+    pub fn append_via(
+        &mut self,
+        chunk_id: [u8; 16],
+        payload: &[u8],
+        flags: u8,
+        faults: &Faults,
+        label: &str,
+    ) -> io::Result<u64> {
+        let path = self.path.clone();
+        self.append_with(chunk_id, payload, flags, |f, offset, buf| {
+            faults.write_at(label, &path, f, offset, buf)
+        })
+    }
+
+    /// Builds the needle and writes it at the append position with `write`. The position moves
+    /// only when the write worked, so the next needle overwrites what a failed, partial write
+    /// left there instead of following it.
+    fn append_with(
+        &mut self,
+        chunk_id: [u8; 16],
+        payload: &[u8],
+        flags: u8,
+        write: impl FnOnce(&File, u64, &[u8]) -> io::Result<()>,
+    ) -> io::Result<u64> {
         let header = NeedleHeader {
             flags,
             len: payload.len() as u32,
@@ -84,13 +123,18 @@ impl Volume {
         buf.extend_from_slice(&header.encode());
         buf.extend_from_slice(payload);
         buf.resize(total as usize, 0);
-        self.file.write_all(&buf)?;
+        write(&self.file, offset, &buf)?;
         self.len += total;
         Ok(offset)
     }
 
     pub fn sync(&self) -> io::Result<()> {
         fdatasync(&self.file)
+    }
+
+    /// fdatasync through the fault layer of disk `label`.
+    pub fn sync_via(&self, faults: &Faults, label: &str) -> io::Result<()> {
+        faults.sync(label, &self.path, &self.file)
     }
 }
 
@@ -213,6 +257,7 @@ pub fn read_needle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn header_roundtrip_and_crc() {
