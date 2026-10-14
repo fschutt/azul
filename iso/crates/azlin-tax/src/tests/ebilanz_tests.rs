@@ -69,6 +69,8 @@ fn company() -> Company {
         vat_id: "DE123456789".into(),
         phone: String::new(),
         email: String::new(),
+        register_court: "Amtsgericht München".into(),
+        register_number: "HRB 123456".into(),
     }
 }
 

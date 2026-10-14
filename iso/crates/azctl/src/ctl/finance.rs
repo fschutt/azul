@@ -295,6 +295,8 @@ pub fn filing_settings(cfg: &FinanceConfig, settings: &BTreeMap<String, String>)
         extension: cfg.filing.extension,
         oss: oss_since(settings).is_some(),
         zm: cfg.filing.zm,
+        company: true,
+        founded: None,
     }
 }
 
@@ -305,6 +307,12 @@ fn filing_name(f: Filing) -> (&'static str, &'static str) {
         Filing::Oss => ("oss", "oss"),
         Filing::Zm => ("zm", "zm"),
         Filing::AnnualVat => ("annual_vat", "ust_annual"),
+        Filing::CorporateTax => ("corporate_tax", "kst"),
+        Filing::TradeTax => ("trade_tax", "gewst"),
+        Filing::AnnualStatements => ("annual_statements", "statements"),
+        Filing::Adoption => ("adoption", "adoption"),
+        Filing::Deposit => ("deposit", "deposit"),
+        Filing::Transparency => ("transparency", "transparency"),
     }
 }
 

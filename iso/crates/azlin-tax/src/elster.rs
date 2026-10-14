@@ -54,6 +54,9 @@ pub struct Company {
     /// The business phone and email ELSTER may contact; empty leaves them out.
     pub phone: String,
     pub email: String,
+    /// The register court and number (Handelsregister), for the deposit of the statements.
+    pub register_court: String,
+    pub register_number: String,
 }
 
 /// What an envelope carries.

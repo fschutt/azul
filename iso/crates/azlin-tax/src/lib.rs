@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod annual;
 pub mod assets;
 pub mod booking;
 pub mod books;
