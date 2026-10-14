@@ -1,7 +1,7 @@
 //! Finds and mounts the data disks. init looks at every block device, reads its superblock, and
 //! mounts each XFS file system labelled `azlin-data*` at `/data/<label>` for s3d. It also tunes
-//! those disks for large sequential reads (`mq-deadline`, 4 MiB read-ahead). The ESP is found the
-//! same way, by its FAT label.
+//! those disks for the store's random shard reads (`mq-deadline`, 128 KiB read-ahead). The ESP is
+//! found the same way, by its FAT label.
 //!
 //! Every read and mount has a time limit, so one dying disk cannot stop the boot.
 
@@ -116,7 +116,7 @@ fn parent_disk(dev: &str) -> String {
 }
 
 /// The block queue settings of a data disk.
-pub const DATA_QUEUE: [(&str, &str); 2] = [("scheduler", "mq-deadline"), ("read_ahead_kb", "4096")];
+pub const DATA_QUEUE: [(&str, &str); 2] = [("scheduler", "mq-deadline"), ("read_ahead_kb", "128")];
 
 fn tune(disk: &str) {
     for (knob, value) in DATA_QUEUE {
