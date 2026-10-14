@@ -32,6 +32,7 @@ pub mod heal;
 pub mod members;
 pub mod overlay;
 pub mod plan;
+pub mod scrub;
 pub mod stray;
 
 use std::collections::{BTreeMap, HashMap};
@@ -112,8 +113,10 @@ pub struct PassReport {
 pub struct PgEngine {
     /// This server's view of its own disks' liveness; the compaction sets maintenance here.
     pub overlay: LocalOverlay,
-    /// The disks' and the link's background budgets.
-    pub budgets: Budgets,
+    /// The disks' and the link's background budgets, shared with the scrubs' blocking scans.
+    pub budgets: Arc<Budgets>,
+    /// Where each disk's scrubs are.
+    pub scrub: scrub::ScrubState,
     /// Wakes the loop: `azctl repair now`, a disk that failed.
     pub kick: Notify,
     /// Repair is paused until then (unix seconds); 0 when it runs. Survey and health go on.
@@ -154,7 +157,11 @@ impl PgEngine {
             .unwrap_or(0);
         PgEngine {
             overlay: LocalOverlay::default(),
-            budgets: Budgets::new(azlin_proto::pghealth::DiskSpeed::HDD, LINK_BYTES_PER_SEC),
+            budgets: Arc::new(Budgets::new(
+                azlin_proto::pghealth::DiskSpeed::HDD,
+                LINK_BYTES_PER_SEC,
+            )),
+            scrub: scrub::ScrubState::default(),
             kick: Notify::new(),
             paused_until: AtomicI64::new(paused_until),
             focus: Mutex::new(Vec::new()),
@@ -175,7 +182,7 @@ impl PgEngine {
     #[cfg(test)]
     pub fn for_tests() -> PgEngine {
         PgEngine {
-            budgets: Budgets::unlimited(),
+            budgets: Arc::new(Budgets::unlimited()),
             ..PgEngine::new(None)
         }
     }
@@ -526,6 +533,12 @@ impl PgEngine {
                 .filter(|g| !g.clean)
                 .filter(|g| (0..6).any(|p| view.home(g.pg, p) == Some(*disk)))
                 .count();
+            let scrubbed = members
+                .store
+                .paths(*disk)
+                .map(|(dir, _)| self.scrub.get(*disk, &dir))
+                .or_else(|| self.scrub.all().get(disk).cloned())
+                .unwrap_or_default();
             out.push(DiskHealth {
                 disk: *disk,
                 label: labels
@@ -533,8 +546,12 @@ impl PgEngine {
                     .cloned()
                     .unwrap_or_else(|| format!("disk{disk}")),
                 condition,
+                light_scrub_at: scrubbed.light_done_at,
+                deep_scrub_at: scrubbed.deep_done_at,
+                deep_permille: scrubbed.deep_permille(),
+                findings: scrubbed.findings,
                 rebuilding_pgs: u32::try_from(rebuilding).unwrap_or(u32::MAX),
-                ..DiskHealth::default()
+                compaction: None,
             });
         }
         out
@@ -584,6 +601,53 @@ pub async fn run(node: Arc<Node>) {
         let report = node.pg.pass(&members, map, t).await;
         if report.busy {
             wait = Duration::from_secs(5);
+        }
+    }
+}
+
+/// How often the scrub takes its next step on each disk.
+const SCRUB_PACE: Duration = Duration::from_secs(10);
+
+/// The scrubs' loop on a node: one volume per disk per step, all disks side by side, each within
+/// its own disk's budget, and none while groups are short of shards (repair goes first).
+pub async fn scrub_loop(node: Arc<Node>) {
+    loop {
+        tokio::time::sleep(SCRUB_PACE).await;
+        if node.draining.load(Ordering::Relaxed) {
+            continue;
+        }
+        let Some(svc) = node.shards.get() else {
+            continue;
+        };
+        let h = node.pg.health();
+        let repairing = h
+            .backlog
+            .iter()
+            .any(|(p, n)| *n > 0 && *p <= Priority::Degraded);
+        if repairing && !node.pg.paused(now()) {
+            continue;
+        }
+        let t = now();
+        let steps = svc.store.disk_ids().into_iter().map(|disk| {
+            let store = svc.store.clone();
+            let engine = node.pg.clone();
+            async move {
+                let r = scrub::step(&store, &engine.scrub, engine.budgets.clone(), disk, t).await;
+                (disk, r)
+            }
+        });
+        for (disk, r) in futures::future::join_all(steps).await {
+            match r {
+                Ok(s) if s.forgotten > 0 => node.pg.repair_now(None),
+                Ok(_) => {}
+                // a disk taken out meanwhile (a compaction) has nothing to scrub
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => crate::event!(
+                    log::Level::Error,
+                    "scrub",
+                    "disk {disk}: the scrub step failed: {e}"
+                ),
+            }
         }
     }
 }

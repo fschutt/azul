@@ -242,3 +242,42 @@ fn forgetting_a_volume_that_still_has_a_live_row_takes_it_out_of_the_digest() {
     assert_eq!(ix.digest(fc.header.pg).unwrap().shards, before - 1);
     assert!(ix.get(&key_of(&fc)).unwrap().is_none());
 }
+
+#[tokio::test]
+async fn a_forgotten_shard_reads_as_absent_and_a_rebuilt_index_agrees() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = chunk(1);
+    let r = {
+        let store = open(dir.path(), &[1], cfg());
+        let r = put(&store, 1, a, 0, 1000).await;
+        let before = store.digest(1, pg_of(&a)).await.unwrap();
+        assert!(
+            !store.forget(1, &skey(a, 0), Some([9; 32])).await.unwrap(),
+            "other bytes"
+        );
+        assert!(store.forget(1, &skey(a, 0), Some(r.blake3)).await.unwrap());
+        let held = store.peek(1, vec![skey(a, 0)]).await.unwrap();
+        assert_eq!(
+            held[0],
+            Held::Absent,
+            "not deleted: absent, so it is rebuilt"
+        );
+        assert_eq!(
+            store.digest(1, pg_of(&a)).await.unwrap().shards,
+            before.shards - 1
+        );
+        assert!(!store.forget(1, &skey(a, 0), None).await.unwrap(), "once");
+        r
+    };
+    // the index is rebuilt from the needles: the voided needle stays out
+    let shard_dir = dir.path().join("azlin-data1").join("shards");
+    std::fs::remove_file(shard_dir.join("index.db")).unwrap();
+    for leftover in ["index.db-wal", "index.db-shm", INDEX_COPY] {
+        let _ = std::fs::remove_file(shard_dir.join(leftover));
+    }
+    let store = open(dir.path(), &[1], cfg());
+    let held = store.peek(1, vec![skey(a, 0)]).await.unwrap();
+    assert_eq!(held[0], Held::Absent);
+    let again = put(&store, 1, a, 0, 1000).await;
+    assert_eq!(again.blake3, r.blake3, "the shard can be written again");
+}

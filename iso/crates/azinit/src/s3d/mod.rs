@@ -1256,6 +1256,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(repair::run(node.clone()));
     tokio::spawn(repair::audit_loop(node.clone()));
     tokio::spawn(pg::run(node.clone()));
+    tokio::spawn(pg::scrub_loop(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));
     tokio::spawn(inventory::report_loop(node.clone()));
     tokio::spawn(repair::retention_loop(node.clone()));

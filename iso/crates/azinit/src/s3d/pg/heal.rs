@@ -490,7 +490,7 @@ async fn rebuild(
             "disk {d}: shard {p} of chunk {} in group {pg} does not fit its chunk; replaced",
             azlin_proto::hex(&n.chunk)
         );
-        if let Err(e) = cx.members.delete_local(d, &key(pg, n.chunk, p)).await {
+        if let Err(e) = cx.members.forget_local(d, &key(pg, n.chunk, p), None).await {
             out.errors.push(e);
             continue;
         }

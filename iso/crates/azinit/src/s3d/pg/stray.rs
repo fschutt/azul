@@ -185,13 +185,13 @@ async fn copy_home(
         Ok(r) => r,
         Err(ReadFail::Missing) => return false,
         Err(ReadFail::Corrupt) => {
-            // a broken copy is worth nothing: the group's repair rebuilds the shard at home
-            out.errors.push(format!(
-                "disk {disk}: the copy of shard {} of chunk {} is broken; deleted",
-                k.pos,
-                azlin_proto::hex(&k.chunk)
-            ));
-            return true;
+            // a broken copy is worth nothing: it is taken out, and the group's repair rebuilds
+            // the shard at home from the others
+            if let Err(e) = members.forget_local(disk, k, None).await {
+                out.errors.push(e);
+            }
+            out.left = out.left.saturating_add(1);
+            return false;
         }
         Err(ReadFail::Unavailable(e)) => {
             out.left = out.left.saturating_add(1);

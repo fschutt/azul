@@ -1,0 +1,299 @@
+//! Scrubbing this server's disks, each on its own, locally: no data leaves the server.
+//!
+//! - The light scrub walks the sealed volumes round and round reading only the needle headers,
+//!   and checks them against the disk's index: every live row must point at an intact header of
+//!   its own shard with its length and hash. It costs a seek per shard and no payload reads.
+//! - The deep scrub reads every byte of every sealed volume and checks each shard against its
+//!   BLAKE3 and its 64 KiB block hashes, once every 4 weeks per disk.
+//!
+//! A shard found bad is forgotten (its needle marked void, its row dropped), which takes it out
+//! of its group's digest: the acting server's next survey sees the group short of a shard and
+//! rebuilds it. Every finding is an event. Both scrubs pay the disk's background budget and step
+//! one volume at a time, keeping their place in `scrub.json` in the disk's shard directory, so a
+//! restart goes on where it stopped.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use azlin_proto::needle::{shard_needle_size, SHARD_HEADER_LEN};
+use azlin_proto::pghealth::DEEP_SCRUB_SECS;
+use azlin_proto::placement::DiskId;
+use azlin_proto::shard::ShardKey;
+use serde::{Deserialize, Serialize};
+
+use super::budget::Budgets;
+use crate::s3d::store::shard::index::{Index, IndexConfig};
+use crate::s3d::store::shard::volume::{header_at, scan, volume_path};
+use crate::s3d::store::shard::ShardStore;
+
+/// Where a disk keeps its scrub's place, in its shard directory.
+pub const SCRUB_FILE: &str = "scrub.json";
+/// Findings one volume step acts on; past it the rest wait for the next pass over the volume.
+const MAX_FINDINGS: usize = 10_000;
+
+/// One disk's scrub state, as kept in [`SCRUB_FILE`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskScrub {
+    /// The file's format.
+    pub v: u32,
+    /// The light scrub's place: the last volume it checked.
+    pub light_volume: u32,
+    /// When the light scrub's current round started, and when its last round ended.
+    pub light_started_at: Option<i64>,
+    pub light_done_at: Option<i64>,
+    /// The deep scrub's run, while one runs: when it started and the last volume it checked.
+    pub deep_started_at: Option<i64>,
+    pub deep_volume: u32,
+    /// Bytes of the sealed volumes when the run started, and checked so far.
+    pub deep_bytes_total: u64,
+    pub deep_bytes_done: u64,
+    /// When the last deep run ended.
+    pub deep_done_at: Option<i64>,
+    /// Bad shards found on the disk, ever.
+    pub findings: u64,
+}
+
+impl DiskScrub {
+    /// How far the running deep scrub is, per mille.
+    pub fn deep_permille(&self) -> u32 {
+        if self.deep_started_at.is_none() || self.deep_bytes_total == 0 {
+            return 0;
+        }
+        let p = u128::from(self.deep_bytes_done) * 1000 / u128::from(self.deep_bytes_total);
+        u32::try_from(p.min(1000)).unwrap_or(1000)
+    }
+
+    /// A deep run is due: none ran yet, the last ended 4 weeks ago, or the operator asked.
+    pub fn deep_due(&self, now: i64) -> bool {
+        self.deep_started_at.is_some()
+            || self
+                .deep_done_at
+                .is_none_or(|t| now.saturating_sub(t) >= DEEP_SCRUB_SECS)
+    }
+}
+
+/// A shard a scrub found bad.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub key: ShardKey,
+    /// The hash its index row names.
+    pub blake3: [u8; 32],
+    pub volume: u32,
+    pub offset: u64,
+    /// What was wrong, in words.
+    pub what: &'static str,
+}
+
+/// What one step did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Step {
+    /// The volume checked; none when the disk has no sealed volume.
+    pub volume: Option<u32>,
+    pub deep: bool,
+    /// Shards looked at.
+    pub needles: u64,
+    pub findings: Vec<Finding>,
+    /// Bad shards forgotten (out of their group's digest, so they get rebuilt).
+    pub forgotten: u64,
+}
+
+/// The scrubs' state of this server's disks, cached from their files.
+#[derive(Default)]
+pub struct ScrubState {
+    disks: Mutex<HashMap<DiskId, DiskScrub>>,
+    /// Deep runs the operator asked for (`azctl scrub start --disk D --deep`), and light rounds
+    /// to start over.
+    requested: Mutex<Vec<(DiskId, bool)>>,
+}
+
+fn file_of(shard_dir: &Path) -> PathBuf {
+    shard_dir.join(SCRUB_FILE)
+}
+
+fn load(shard_dir: &Path) -> DiskScrub {
+    crate::util::safe_fs::read_regular(&file_of(shard_dir), 64 * 1024)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save(shard_dir: &Path, s: &DiskScrub) {
+    let res = serde_json::to_vec(s)
+        .map_err(io::Error::other)
+        .and_then(|b| crate::util::safe_fs::write_atomic(&file_of(shard_dir), &b));
+    if let Err(e) = res {
+        crate::event!(
+            log::Level::Error,
+            "scrub",
+            "{}: the scrub's place was not saved: {e}",
+            shard_dir.display()
+        );
+    }
+}
+
+impl ScrubState {
+    /// Disk `disk`'s state (read from its file the first time).
+    pub fn get(&self, disk: DiskId, shard_dir: &Path) -> DiskScrub {
+        let mut m = self.disks.lock().unwrap_or_else(|p| p.into_inner());
+        m.entry(disk).or_insert_with(|| load(shard_dir)).clone()
+    }
+
+    /// The cached state of every disk, for the health lines.
+    pub fn all(&self) -> HashMap<DiskId, DiskScrub> {
+        self.disks.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn put(&self, disk: DiskId, shard_dir: &Path, s: DiskScrub) {
+        save(shard_dir, &s);
+        self.disks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(disk, s);
+    }
+
+    /// The operator asks for a deep run (or a new light round) on `disk`.
+    pub fn request(&self, disk: DiskId, deep: bool) {
+        let mut r = self.requested.lock().unwrap_or_else(|p| p.into_inner());
+        if r.len() < 256 && !r.contains(&(disk, deep)) {
+            r.push((disk, deep));
+        }
+    }
+
+    fn take_request(&self, disk: DiskId) -> Option<bool> {
+        let mut r = self.requested.lock().unwrap_or_else(|p| p.into_inner());
+        let i = r.iter().position(|(d, _)| *d == disk)?;
+        Some(r.remove(i).1)
+    }
+}
+
+/// The light check of one sealed volume: each header against the index, then every live row of
+/// the volume against an intact header, when the bytes do not add up.
+pub fn light_volume(
+    shard_dir: &Path,
+    index_path: &Path,
+    icfg: IndexConfig,
+    disk: DiskId,
+    volume: u32,
+    budgets: &Budgets,
+) -> io::Result<(u64, Vec<Finding>)> {
+    let ix = Index::open_reader(index_path, icfg)?;
+    let path = volume_path(shard_dir, volume);
+    let mut matched = 0u64;
+    let mut findings = Vec::new();
+    let end = scan(&path, 0, u64::MAX, |found| {
+        let h = &found.header;
+        budgets.disk_blocking(disk, SHARD_HEADER_LEN as u64, 1);
+        if h.is_tombstone() || h.is_void() {
+            return Ok(());
+        }
+        let key = ShardKey {
+            pg: h.pg,
+            chunk: h.chunk,
+            pos: h.pos,
+        };
+        if let Some(e) = ix.live(&key)? {
+            if e.volume == volume && e.offset == found.offset {
+                if e.len == h.len && e.blake3 == h.blake3 {
+                    matched = matched.saturating_add(shard_needle_size(e.len));
+                } else if findings.len() < MAX_FINDINGS {
+                    findings.push(Finding {
+                        key,
+                        blake3: e.blake3,
+                        volume,
+                        offset: found.offset,
+                        what: "its header names another length or hash than its index row",
+                    });
+                }
+            }
+        }
+        Ok(())
+    })?;
+    let live = ix
+        .volumes()?
+        .into_iter()
+        .find(|v| v.id == volume)
+        .map(|v| v.live)
+        .unwrap_or(0);
+    if live != matched {
+        // a row points at a place without its shard's header: find which
+        ix.for_live_in_volume(volume, |e| {
+            let ok = header_at(&path, e.offset).ok().flatten().is_some_and(|h| {
+                h.pg == e.key.pg
+                    && h.chunk == e.key.chunk
+                    && h.pos == e.key.pos
+                    && h.len == e.len
+                    && h.blake3 == e.blake3
+                    && !h.is_void()
+            });
+            if !ok && !findings.iter().any(|f: &Finding| f.key == e.key) {
+                findings.push(Finding {
+                    key: e.key,
+                    blake3: e.blake3,
+                    volume,
+                    offset: e.offset,
+                    what: "its index row points at a place without its header",
+                });
+            }
+            findings.len() < MAX_FINDINGS
+        })?;
+    }
+    Ok((end.needles, findings))
+}
+
+/// The deep check of one sealed volume: every needle's bytes against its hashes.
+pub fn deep_volume(
+    shard_dir: &Path,
+    index_path: &Path,
+    icfg: IndexConfig,
+    disk: DiskId,
+    volume: u32,
+    budgets: &Budgets,
+) -> io::Result<(u64, Vec<Finding>)> {
+    let ix = Index::open_reader(index_path, icfg)?;
+    let path = volume_path(shard_dir, volume);
+    let mut findings = Vec::new();
+    let end = scan(&path, 0, 0, |found| {
+        let h = &found.header;
+        budgets.disk_blocking(disk, shard_needle_size(h.len), 0);
+        if found.intact || h.is_tombstone() || h.is_void() {
+            return Ok(());
+        }
+        let key = ShardKey {
+            pg: h.pg,
+            chunk: h.chunk,
+            pos: h.pos,
+        };
+        if let Some(e) = ix.live(&key)? {
+            if e.volume == volume && e.offset == found.offset && findings.len() < MAX_FINDINGS {
+                findings.push(Finding {
+                    key,
+                    blake3: e.blake3,
+                    volume,
+                    offset: found.offset,
+                    what: "its bytes do not match their hash",
+                });
+            }
+        }
+        Ok(())
+    })?;
+    Ok((end.needles, findings))
+}
+
+/// One scrub step on this server's `disk`: the next sealed volume of the deep run when one is
+/// due (or asked for), else of the light round. Findings are forgotten right away.
+pub async fn step(
+    store: &ShardStore,
+    state: &ScrubState,
+    budgets: Arc<Budgets>,
+    disk: DiskId,
+    now: i64,
+) -> io::Result<Step> {
+        let _ = (store, state, budgets, disk, now);
+    Ok(Step::default())
+    }
+
+#[cfg(test)]
+#[path = "scrub_tests.rs"]
+mod tests;

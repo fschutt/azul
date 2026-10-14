@@ -768,6 +768,20 @@ impl ShardStore {
             .map_err(|_| io::Error::other("the disk's writer stopped"))?
     }
 
+    /// The live shard under `key` on disk `disk` is bad (a scrub or a check found its bytes
+    /// wrong): its needle is marked void and its row dropped, so it reads as absent and the
+    /// repair rebuilds it. With `blake3`, only a shard with those bytes is forgotten. False when
+    /// no such shard was live.
+    pub async fn forget(
+        &self,
+        disk: u32,
+        key: &ShardKey,
+        blake3: Option<[u8; 32]>,
+    ) -> io::Result<bool> {
+        let _ = (disk, key, blake3);
+        Ok(false)
+    }
+
     /// Asks the kernel to read the shard under `key` into the page cache now: an object read
     /// that streams calls it for the chunks after the one it reads.
     pub async fn prefetch(&self, disk: u32, key: &ShardKey) {

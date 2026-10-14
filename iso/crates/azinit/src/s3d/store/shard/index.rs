@@ -118,6 +118,17 @@ pub enum Change {
     Needle { volume: u32, found: Found },
     /// A volume takes no more appends.
     Seal(u32),
+    /// A live shard whose bytes were found bad (a scrub, a check): its row goes, so it reads as
+    /// absent and the repair rebuilds it. It is not a deletion: a deleted shard leaves a dead
+    /// row, which the repair never brings back. The needle was marked void first, so a rebuild
+    /// from the volumes agrees.
+    Forget {
+        key: ShardKey,
+        blake3: [u8; 32],
+        volume: u32,
+        offset: u64,
+        len: u32,
+    },
 }
 
 /// What a needle did to the index.
@@ -252,6 +263,26 @@ impl Index {
                 }
                 Change::Needle { volume, found } => {
                     out.push(apply_needle(&tx, *volume, found).map_err(db)?)
+                }
+                Change::Forget {
+                    key,
+                    blake3,
+                    volume,
+                    offset,
+                    len,
+                } => {
+                    let gone = tx
+                        .execute(
+                            "delete from shards where pg = ?1 and chunk = ?2 and pos = ?3 \
+                             and blake3 = ?4 and volume = ?5 and offset = ?6 and dead = 0",
+                            params![key.pg, key.chunk, key.pos, blake3, volume, signed(*offset)],
+                        )
+                        .map_err(db)?;
+                    if gone > 0 {
+                        change_digest(&tx, key.pg, &key.chunk, false).map_err(db)?;
+                        let size = signed(shard_needle_size(*len));
+                        count(&tx, *volume, size.saturating_neg(), size).map_err(db)?;
+                    }
                 }
             }
         }
@@ -448,6 +479,30 @@ impl Index {
         .map_err(db)?;
         tx.commit().map_err(db)?;
         Ok(live.len() as u64)
+    }
+
+    /// Calls `f` with every live shard whose needle is in `volume`, row by row (a scan of the
+    /// whole table: only the light scrub uses it, when a volume's live bytes disagree with its
+    /// needles). `f` returns false to stop.
+    pub fn for_live_in_volume(
+        &self,
+        volume: u32,
+        mut f: impl FnMut(&Entry) -> bool,
+    ) -> io::Result<()> {
+        let mut st = self
+            .conn
+            .prepare(
+                "select pg, chunk, pos, bucket, volume, offset, len, k, m, blake3, blocks, epoch, \
+                 written_at, dead from shards where volume = ?1 and dead = 0",
+            )
+            .map_err(db)?;
+        let rows = st.query_map(params![volume], entry).map_err(db)?;
+        for row in rows {
+            if !f(&row.map_err(db)?) {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Empties every table, before a rebuild from the volumes.

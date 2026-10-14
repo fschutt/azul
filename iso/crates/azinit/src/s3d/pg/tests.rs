@@ -49,9 +49,9 @@ pub(crate) fn map12() -> ClusterMap {
     m
 }
 
-pub(crate) fn store12(dir: &Path) -> Arc<ShardStore> {
+pub(crate) fn store12(dir: &Path, volume_bytes: u64) -> Arc<ShardStore> {
     let cfg = ShardConfig {
-        volume_bytes: 4 << 20,
+        volume_bytes,
         preallocate: false,
         queue_bytes: 16 << 20,
         queue_wait: Duration::from_secs(2),
@@ -85,8 +85,13 @@ pub(crate) struct Stage0 {
 
 impl Stage0 {
     pub fn new() -> Stage0 {
+        Stage0::with_volume(4 << 20)
+    }
+
+    /// Volumes of `bytes` each: small ones seal after a few shards, for the scrubs.
+    pub fn with_volume(bytes: u64) -> Stage0 {
         let dir = tempfile::tempdir().unwrap();
-        let store = store12(dir.path());
+        let store = store12(dir.path(), bytes);
         Stage0 {
             _dir: dir,
             store,
