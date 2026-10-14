@@ -1178,6 +1178,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_caller_right_after_a_forced_poll_gets_the_next_one_instead_of_none() {
+        // A bucket made a moment after the last forced poll (a signup, then its first request):
+        // its node must poll once more, a little later, rather than answer that the bucket is
+        // not on this block.
+        let f = fx();
+        let c = control(&f, vec![], None, master::DEFAULT_OVERLAP_SECS);
+        c.refresh_now().await;
+        let first = (*c.last_forced.lock().await).unwrap();
+        let asked = std::time::Instant::now();
+        c.refresh_now().await;
+        let second = (*c.last_forced.lock().await).unwrap();
+        assert!(second > first && second >= asked, "the second caller got a poll of its own");
+        assert!(asked.elapsed() < Duration::from_secs(3), "within the spacing");
+    }
+
+    #[tokio::test]
     async fn forced_polls_are_one_at_a_time_and_never_a_queue_of_callers() {
         // Callers must not each wait for the lock, then 2 s, then poll themselves: 50 requests for
         // an unknown bucket would wait 100 s in line.
