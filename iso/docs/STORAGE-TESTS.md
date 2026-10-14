@@ -176,7 +176,7 @@ azctl test chaos --store --fault-proxy               # with the proxy, for the l
 | `forged-map` | a map signed by a key nobody vouched for is inserted into Turso as the next epoch | every node refuses it (the signature does not verify) and keeps its epoch; placement does not change | map_refused | map-refused | placement (P1) | 0 | yes |
 | `repair-priority` | two disks die under load | the PGs at 4 of 6 are all back at 5 of 6 before the repair of PGs at 5 of 6 finishes (redundancy left decides the order) | pg_degraded | - | ingest, repair (P3, P4) | 0 |  |
 | `repair-budget` | one disk dies while readers keep the disks busy | repair stays within its background budget (bytes per second per disk); user GETs stay within 3x their latency before the failure | repair_finished | - | ingest, repair (P3, P4) | 0 |  |
-| `pg-at-4-pages` | two disks die and repair is paused; the node's clock is moved past one hour | exactly one page for PGs at 4 of 6 for more than an hour; it resolves once repair runs | pg_degraded | pg-degraded | ingest, repair (P3, P4) | 0 |  |
+| `pg-at-4-pages` | two disks die and repair is paused; the node's clock is moved past one hour | exactly one page for PGs at 4 of 6 for more than an hour; it resolves once repair runs | pg_degraded | pg-at-risk | ingest, repair (P3, P4) | 0 |  |
 | `dc-down-substitutes` | one datacenter of three (one server) is unreachable for longer than 5 minutes | before 5 minutes writes wait and retry; after it, new chunks go 3 + 3 into the other two datacenters and are acked at 5; existing data reads at 4 of 6; when the datacenter returns, the substitutes move home | pg_degraded | dc-loss | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
 | `server-drain` | `azctl server drain` on one of three servers under load | its shards are copied away by backfill while it serves; no PG drops below 6 of 6 because of the drain; then it is removed and nothing is lost | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
 | `conn-reset-mid-shard` | 5 % of the shard RPC transfers between servers are reset | the ingest retries the same (chunk, position), then the next candidate; every acknowledged object reads back | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
@@ -292,8 +292,8 @@ three hours, once the canary had run.
 | `quota_refused` | the S3 front | quota at the boundary (where it writes one) |
 
 Alerts the scenarios expect: `disk-failed`, `chunks-lost`, `dc-loss`, `map-refused` (exist);
-`pg-degraded` (a PG at 4 of 6 for over an hour, critical) and `offsite-lag` (to add with the PG
-engine and the copier); `canary-failed`, `canary-stalled` (added with the canary).
+`pg-at-risk` (a PG at 4 of 6 for over an hour, critical; the PG engine's class) and `offsite-lag`
+(to add with the copier); `canary-failed`, `canary-stalled` (added with the canary).
 
 ## 8. What the tests expect from the store's phases
 
@@ -306,8 +306,10 @@ engine and the copier); `canary-failed`, `canary-stalled` (added with the canary
   usable signed map (`cluster_map.usable`) counts as having placement before it reports `store_v1`.
 - Admin endpoints: `/admin/scrub-now {"deep": bool}`, `/admin/repair-pause {"on": bool}`,
   `/admin/gc-now`; `mark_disk_failed` keeps a disk out of placement across fault clears.
-- `azctl check --all` -> `findings: [{class: wrong_parity | bad_hash | stale_epoch | missing_shard,
-  chunk}]`; `azctl offsite repair | restore --node <n>`; `azctl disk burn-in <disk id> --quick` ->
+- `azctl check --deep --sample <n>`: the chunk checks (`chunk`, `shards[].state` = ok / missing /
+  corrupt / mismatch, `parity_ok`, `chunk_hash_ok`) wherever the document nests them; the scenarios
+  read them as wrong_parity, bad_hash, missing_shard, header_mismatch, and expect a shard placed
+  under an epoch its group has moved on from to show as a stale state (`stale_epoch`); `azctl offsite repair | restore --node <n>`; `azctl disk burn-in <disk id> --quick` ->
   `passed`; `azctl turso export --out <f>` / `restore --from <f>`; `azctl test client --mode-a
   <scenario>`; `azctl dev add-server --dc <name>`; `map apply` refuses a third unsettled epoch with
   an error naming "unsettled".

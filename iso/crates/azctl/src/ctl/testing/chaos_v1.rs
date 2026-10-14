@@ -984,7 +984,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         injects: "two disks die and repair is paused; the node's clock is moved past one hour",
         expect: "exactly one page for PGs at 4 of 6 for more than an hour; it resolves once repair runs",
         events: &[k::PG_DEGRADED],
-        alert: Some("pg-degraded"),
+        alert: Some("pg-at-risk"),
         needs: HEALS,
         stage: Stage::Zero,
         quick: false,
@@ -1767,23 +1767,69 @@ async fn own(r: &Run<'_>, suite: &mut Suite) {
     }
 }
 
-/// The findings of `azctl check --all`: (class, chunk). The classes are `wrong_parity`,
-/// `bad_hash`, `stale_epoch` and `missing_shard`.
+/// Every chunk check in an `azctl check` document: the objects with a `chunk` and its `shards`,
+/// wherever the document nests them (per node, per sample).
+fn chunk_checks(v: &Value, out: &mut Vec<Value>) {
+    match v {
+        Value::Object(m) => {
+            if m.contains_key("chunk") && m.get("shards").is_some_and(|s| s.is_array()) {
+                out.push(v.clone());
+            }
+            for x in m.values() {
+                chunk_checks(x, out);
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| chunk_checks(x, out)),
+        _ => {}
+    }
+}
+
+/// The classes of one chunk check: `wrong_parity` (the parity recomputed from the data differs),
+/// `bad_hash` (a shard's bytes fail its own hash), `missing_shard`, `stale_epoch` (a shard placed
+/// under an epoch the group has moved on from) and `header_mismatch`.
+fn chunk_classes(c: &Value) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if c["parity_ok"] == false || c["chunk_hash_ok"] == false {
+        out.push("wrong_parity");
+    }
+    let states: Vec<String> = c["shards"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s["state"].as_str().map(str::to_ascii_lowercase))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (state, class) in [
+        ("corrupt", "bad_hash"),
+        ("missing", "missing_shard"),
+        ("stale", "stale_epoch"),
+        ("mismatch", "header_mismatch"),
+    ] {
+        if states.iter().any(|s| s.contains(state)) {
+            out.push(class);
+        }
+    }
+    out
+}
+
+/// The findings of `azctl check --deep` over every chunk: (class, chunk).
 async fn check_findings() -> Result<Vec<(String, String)>, String> {
-    let doc = azctl(&["check", "--all"]).await?;
-    let findings = doc["findings"].as_array().cloned().unwrap_or_default();
-    Ok(findings
+    let doc = azctl(&["check", "--deep", "--sample", "1000000"]).await?;
+    let mut checks = Vec::new();
+    chunk_checks(&doc, &mut checks);
+    Ok(checks
         .iter()
-        .map(|f| {
-            (
-                f["class"].as_str().unwrap_or("").to_string(),
-                f["chunk"].as_str().unwrap_or("").to_string(),
-            )
+        .flat_map(|c| {
+            let chunk = c["chunk"].as_str().unwrap_or("").to_string();
+            chunk_classes(c)
+                .into_iter()
+                .map(move |class| (class.to_string(), chunk.clone()))
         })
         .collect())
 }
 
-/// Runs repair now and waits until `azctl check --all` finds nothing.
+/// Runs repair now and waits until `azctl check` finds nothing.
 async fn repaired_and_clean(r: &Run<'_>) -> Result<String, String> {
     let deadline = Instant::now() + Duration::from_secs(300);
     loop {
@@ -4635,14 +4681,14 @@ async fn pg_at_4_pages(r: &Run<'_>, suite: &mut Suite) {
     let later = azinit::util::now() + 3700;
     suite
         .run(
-            "an hour later there is exactly one pg-degraded page",
+            "an hour later there is exactly one pg-at-risk page",
             || async {
                 let open = sv::open_alerts_at(r.dev(), later).await?;
-                let n = open.iter().filter(|a| *a == "pg-degraded").count();
+                let n = open.iter().filter(|a| *a == "pg-at-risk").count();
                 if n == 1 {
                     Ok(format!("{open:?}"))
                 } else {
-                    Err(format!("{n} pg-degraded in {open:?}"))
+                    Err(format!("{n} pg-at-risk in {open:?}"))
                 }
             },
         )
@@ -4653,7 +4699,7 @@ async fn pg_at_4_pages(r: &Run<'_>, suite: &mut Suite) {
             sv::wait_pgs(r.dev(), 5, Duration::from_secs(900)).await?;
             tokio::time::sleep(Duration::from_secs(15)).await;
             let open = sv::open_alerts_at(r.dev(), later + 120).await?;
-            if open.iter().any(|a| a == "pg-degraded") {
+            if open.iter().any(|a| a == "pg-at-risk") {
                 Err(format!("still open: {open:?}"))
             } else {
                 Ok(format!("resolved; open {open:?}"))
@@ -4825,6 +4871,23 @@ mod tests {
         for s in chaos::CATALOGUE {
             assert!(find(s.name).is_none(), "{} is in both catalogues", s.name);
         }
+    }
+
+    /// `azctl check`'s chunk checks (STOREP4's ChunkCheck) map onto the classes the scenarios
+    /// look for, wherever the document nests them.
+    #[test]
+    fn a_chunk_check_names_its_findings_by_class() {
+        let doc = json!({"nodes": [{"chunks": [
+            {"chunk": "aa", "pg": 1, "parity_ok": false, "chunk_hash_ok": true,
+             "shards": [{"pos": 0, "disk": 1, "state": "ok"}, {"pos": 4, "disk": 5, "state": "ok"}]},
+            {"chunk": "bb", "pg": 2, "parity_ok": null, "chunk_hash_ok": null,
+             "shards": [{"pos": 1, "disk": 2, "state": "corrupt"}, {"pos": 2, "disk": null, "state": "missing"}]},
+        ]}]});
+        let mut checks = Vec::new();
+        chunk_checks(&doc, &mut checks);
+        assert_eq!(checks.len(), 2);
+        assert_eq!(chunk_classes(&checks[0]), vec!["wrong_parity"]);
+        assert_eq!(chunk_classes(&checks[1]), vec!["bad_hash", "missing_shard"]);
     }
 
     #[test]
