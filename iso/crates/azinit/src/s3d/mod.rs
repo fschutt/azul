@@ -14,6 +14,7 @@ pub mod netops;
 pub mod node_token;
 pub mod raft;
 pub mod release_floor;
+pub mod map;
 pub mod remote;
 pub mod repair;
 pub mod s3;
@@ -1070,7 +1071,13 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         max_age,
     )
     .with_trust(anchors, pins, overlap)
-    .allow_tofu(dev_build());
+    .allow_tofu(dev_build())
+    .with_map(Arc::new(map::MapState::load(
+        &cfg.map.cluster,
+        map::anchors(&cfg.map.keys),
+        dev_build(),
+        Some(dirs[0].clone()),
+    )));
     let control = Arc::new(control);
     control.start().await;
     // the admin port answers 503 "waiting for the control plane" meanwhile, so a booted node is visible
