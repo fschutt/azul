@@ -298,6 +298,25 @@ mod tests {
     use super::*;
     use azinit::util::logrec::Source;
 
+    #[test]
+    fn node_logs_takes_its_since_as_a_duration_like_azctl_logs() {
+        use clap::Parser;
+        let since = |v: &str| {
+            let argv = ["azctl", "node", "logs", "n1", "--since", v];
+            match super::super::Cli::try_parse_from(argv).map(|c| c.cmd) {
+                Ok(super::super::Cmd::Node {
+                    cmd: super::super::NodeCmd::Logs { since, .. },
+                }) => since,
+                other => panic!("node logs: {:?}", other.err()),
+            }
+        };
+        assert_eq!(since("30m"), Some(1800));
+        assert_eq!(since("2h"), Some(7200));
+        assert_eq!(since("90"), Some(90), "plain seconds as before");
+        let bad = ["azctl", "node", "logs", "n1", "--since", "soon"];
+        assert!(super::super::Cli::try_parse_from(bad).is_err());
+    }
+
     fn rec(seq: u64, level: Level, msg: &str) -> String {
         Record {
             seq,
