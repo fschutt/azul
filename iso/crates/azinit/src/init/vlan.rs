@@ -351,6 +351,7 @@ mod tests {
             tls: Tls::default(),
             firewall: Firewall::default(),
             vswitch: Some(vs(None)),
+            map: Default::default(),
         }
     }
 

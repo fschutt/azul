@@ -1,0 +1,376 @@
+//! The node's hardware report, disk admission, the burn-in gate and the configuration check.
+
+use std::collections::BTreeMap;
+
+use crate::hwcheck::{self, Context, Level};
+use crate::inventory::{
+    admit, age_weight_milli, disk_tag, BurnInRecord, BurnInResult, DiskRole, InvDisk, Inventory,
+    InventoryRow, Nic, SmartSummary, Verdict,
+};
+use crate::keys::Seed;
+use crate::placement::gate::{self, Evidence, GateRefusal};
+use crate::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
+
+fn clean_smart(hours: u64) -> SmartSummary {
+    SmartSummary {
+        readable: true,
+        passed: Some(true),
+        reallocated: Some(0),
+        pending: Some(0),
+        uncorrectable: Some(0),
+        offline_uncorrectable: Some(0),
+        command_timeouts: Some(0),
+        crc_errors: Some(0),
+        temp_c: Some(34),
+        power_on_hours: Some(hours),
+    }
+}
+
+fn hdd(seed: &Seed, i: usize, model: &str) -> InvDisk {
+    InvDisk {
+        tag: disk_tag(seed, &format!("SER{i:04}")),
+        dev: format!("sd{}", (b'a' + i as u8) as char),
+        model: model.to_string(),
+        firmware: "PCGNW232".into(),
+        size_bytes: 16_000_000_000_000,
+        rotational: true,
+        zoned: "none".into(),
+        transport: "sata".into(),
+        raid_virtual: false,
+        trim: Some(false),
+        smart: Some(clean_smart(20_000)),
+        role: DiskRole::Data,
+    }
+}
+
+/// The stage-0 box as it should be: 12 x 16 TB Ultrastar, a 240 GB SSD, 10 Gbit/s, 64 GB ECC.
+fn t640(seed: &Seed) -> Inventory {
+    let mut disks: Vec<InvDisk> = (0..12)
+        .map(|i| hdd(seed, i, "WDC WUH721816ALE6L4"))
+        .collect();
+    disks.push(InvDisk {
+        tag: disk_tag(seed, "SSD0001"),
+        dev: "sdm".into(),
+        model: "INTEL SSDSC2KB240G8".into(),
+        firmware: String::new(),
+        size_bytes: 240_000_000_000,
+        rotational: false,
+        zoned: "none".into(),
+        transport: "sata".into(),
+        raid_virtual: false,
+        trim: Some(true),
+        smart: Some(clean_smart(100)),
+        role: DiskRole::Ssd,
+    });
+    Inventory {
+        node_id: 4,
+        reported_at: 1_760_000_000,
+        release: "v1.4.0".into(),
+        boot_slot: Some("a".into()),
+        process_mode: false,
+        disks,
+        nics: vec![Nic {
+            name: "eno1".into(),
+            speed_mbps: Some(10_000),
+            up: true,
+        }],
+        ram_bytes: 64_000_000_000,
+        ecc: Some(true),
+        cpus: 16,
+        clock_synced: Some(true),
+        firewall: Some(true),
+    }
+}
+
+#[test]
+fn a_disk_tag_hides_the_serial_and_only_the_node_can_make_it() {
+    let a = Seed([1; 32]);
+    let b = Seed([2; 32]);
+    let t = disk_tag(&a, "ZL2ABCDE");
+    assert_eq!(t.len(), 16);
+    assert!(!t.contains("ZL2"));
+    assert_eq!(t, disk_tag(&a, " ZL2ABCDE "), "stable");
+    assert_ne!(
+        t,
+        disk_tag(&b, "ZL2ABCDE"),
+        "another node's key gives another tag"
+    );
+}
+
+#[test]
+fn a_reported_inventory_counts_only_with_the_nodes_signature() {
+    let seed = Seed([7; 32]);
+    let inv = t640(&seed);
+    let row = InventoryRow::sign(&seed, &inv, Some("sealed".into())).expect("signs");
+    let pubkey = crate::b64(seed.identity().verifying_key().as_bytes());
+    assert_eq!(row.verify(&pubkey).expect("verifies"), inv);
+    let mut forged = row.clone();
+    forged.body = forged
+        .body
+        .replace("\"ram_bytes\":64000000000", "\"ram_bytes\":640000000000");
+    assert!(forged.verify(&pubkey).is_err(), "a changed body");
+    let mut swapped = row.clone();
+    swapped.serials_sealed = Some("other".into());
+    assert!(
+        swapped.verify(&pubkey).is_err(),
+        "the sealed serials are signed too"
+    );
+    let other = crate::b64(Seed([8; 32]).identity().verifying_key().as_bytes());
+    assert!(row.verify(&other).is_err(), "another node's key");
+}
+
+#[test]
+fn smr_desktop_and_failing_disks_are_refused_with_the_reason() {
+    let seed = Seed([3; 32]);
+    let good = hdd(&seed, 0, "WDC WUH721816ALE6L4");
+    assert_eq!(admit(&good, false), Verdict::Admit { weight_milli: 858 });
+    let refused = |d: &InvDisk| matches!(admit(d, false), Verdict::Refuse { .. });
+    assert!(
+        refused(&hdd(&seed, 1, "WDC WD40EFAX-68JH4N1")),
+        "a known SMR model"
+    );
+    let mut zoned = good.clone();
+    zoned.zoned = "host-managed".into();
+    assert!(refused(&zoned));
+    let mut dm_smr = good.clone();
+    dm_smr.trim = Some(true);
+    assert!(refused(&dm_smr), "a spinning disk with TRIM");
+    assert!(refused(&hdd(&seed, 2, "ST4000VN008-2DR166")), "a NAS model");
+    let mut pending = good.clone();
+    pending.smart.as_mut().expect("smart").pending = Some(8);
+    assert!(refused(&pending));
+    let mut few = good.clone();
+    few.smart.as_mut().expect("smart").reallocated = Some(4);
+    assert!(!refused(&few), "a few reallocated sectors are tolerated");
+    let mut blind = good.clone();
+    blind.smart = None;
+    assert!(refused(&blind), "no SMART");
+    let mut volume = good.clone();
+    volume.raid_virtual = true;
+    assert!(refused(&volume), "a RAID volume");
+    assert_eq!(age_weight_milli(0), 1000);
+    assert_eq!(age_weight_milli(70_000), 500);
+    assert_eq!(age_weight_milli(200_000), 500, "age is never a refusal");
+}
+
+#[test]
+fn the_configuration_check_is_green_for_the_box_the_design_assumes() {
+    let seed = Seed([4; 32]);
+    let rows = hwcheck::check(&t640(&seed), &Context::default());
+    assert!(rows.iter().all(|r| r.level == Level::Green), "{rows:#?}");
+    for id in [
+        "ssd", "hba", "disks", "link", "ram", "clock", "firewall", "headroom", "release",
+    ] {
+        assert!(rows.iter().any(|r| r.id == id), "{id}");
+    }
+}
+
+#[test]
+fn the_configuration_check_names_each_problem_and_its_fix() {
+    let seed = Seed([5; 32]);
+    let mut inv = t640(&seed);
+    inv.disks.retain(|d| d.role != DiskRole::Ssd);
+    inv.nics[0].speed_mbps = Some(1000);
+    inv.ram_bytes = 24_000_000_000;
+    inv.clock_synced = Some(false);
+    inv.firewall = None;
+    inv.disks[0].raid_virtual = true;
+    inv.release = "v1.3.0".into();
+    let cx = Context {
+        fill_permille: Some(790),
+        current_release: Some("v1.4.0"),
+        ..Context::default()
+    };
+    let rows = hwcheck::check(&inv, &cx);
+    let level = |id: &str| rows.iter().find(|r| r.id == id).map(|r| r.level);
+    assert_eq!(
+        level("ssd"),
+        Some(Level::Amber),
+        "no SSD: indexes on the HDDs"
+    );
+    assert_eq!(level("hba"), Some(Level::Red));
+    assert_eq!(
+        level("link"),
+        Some(Level::Red),
+        "10 Gbit/s is a requirement"
+    );
+    assert_eq!(level("ram"), Some(Level::Red));
+    assert_eq!(level("clock"), Some(Level::Red));
+    assert_eq!(level("firewall"), Some(Level::Amber));
+    assert_eq!(
+        level("headroom"),
+        Some(Level::Amber),
+        "79 %: room for one dead disk"
+    );
+    assert_eq!(level("release"), Some(Level::Amber));
+    assert!(rows
+        .iter()
+        .filter(|r| r.level != Level::Green)
+        .all(|r| !r.fix.is_empty()));
+    assert_eq!(hwcheck::worst(&rows), Level::Red);
+}
+
+#[test]
+fn the_configuration_check_tells_whether_the_rule_can_be_met() {
+    let seed = Seed([6; 32]);
+    let inv = t640(&seed);
+    let mut map = ClusterMap::first("eu1", Rule::ONE_SERVER, 0);
+    map.dcs.push(Dc {
+        id: 1,
+        name: "ams1".into(),
+        metro: "ams".into(),
+    });
+    map.servers.push(Server {
+        id: 4,
+        dc: 1,
+        name: "ams1-s1".into(),
+        sign_pubkey: String::new(),
+        cluster_addr: String::new(),
+        public_url: String::new(),
+    });
+    for (i, d) in inv.data_disks().take(5).enumerate() {
+        map.disks.push(Disk {
+            id: i as u32 + 1,
+            server: 4,
+            tag: d.tag.clone(),
+            capacity_gb: 16_000,
+            state: DiskState::In,
+            weight_milli: 1000,
+        });
+    }
+    let cx = Context {
+        map: Some(&map),
+        server: Some(4),
+        ..Context::default()
+    };
+    let rule = |rows: &[hwcheck::Row]| rows.iter().find(|r| r.id == "rule").map(|r| r.level);
+    assert_eq!(
+        rule(&hwcheck::check(&inv, &cx)),
+        Some(Level::Red),
+        "5 disks cannot hold 6 shards"
+    );
+    map.disks.push(Disk {
+        id: 6,
+        server: 4,
+        tag: "t6".into(),
+        capacity_gb: 16_000,
+        state: DiskState::In,
+        weight_milli: 1000,
+    });
+    let cx = Context {
+        map: Some(&map),
+        server: Some(4),
+        ..Context::default()
+    };
+    assert_eq!(rule(&hwcheck::check(&inv, &cx)), Some(Level::Green));
+}
+
+fn gate_map(seed: &Seed) -> ClusterMap {
+    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 0);
+    m.dcs.push(Dc {
+        id: 1,
+        name: "ams1".into(),
+        metro: String::new(),
+    });
+    m.servers.push(Server {
+        id: 4,
+        dc: 1,
+        name: "s4".into(),
+        sign_pubkey: crate::b64(seed.identity().verifying_key().as_bytes()),
+        cluster_addr: String::new(),
+        public_url: String::new(),
+    });
+    m.disks.push(Disk {
+        id: 1,
+        server: 4,
+        tag: disk_tag(seed, "SER0001"),
+        capacity_gb: 16_000,
+        state: DiskState::In,
+        weight_milli: 1000,
+    });
+    m
+}
+
+fn record(seed: &Seed, serial: &str, result: BurnInResult) -> Evidence {
+    let r = BurnInRecord {
+        serial: serial.into(),
+        tag: disk_tag(seed, "SER0001"),
+        model: "WDC WUH721816ALE6L4".into(),
+        capacity_bytes: 16_000_000_000_000,
+        node_id: 4,
+        run_id: "br_1".into(),
+        started_at: 1,
+        finished_at: 300_000,
+        result,
+        smart_before: clean_smart(10),
+        smart_after: clean_smart(90),
+        reason: String::new(),
+    };
+    let sig = r.sign(seed);
+    Evidence { record: r, sig }
+}
+
+#[test]
+fn the_plan_refuses_in_without_a_burn_in_record() {
+    let seed = Seed([9; 32]);
+    let m = gate_map(&seed);
+    let serials = BTreeMap::from([(1, "SER0001".to_string())]);
+    let stopped = gate::check(None, &m, &[], &serials);
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0].refusal, GateRefusal::NoRecord);
+    let ok = gate::check(
+        None,
+        &m,
+        &[record(&seed, "SER0001", BurnInResult::Passed)],
+        &serials,
+    );
+    assert!(ok.is_empty(), "{ok:?}");
+    // a disk that was In before is not asked again
+    assert!(gate::check(Some(&m), &m, &[], &serials).is_empty());
+}
+
+#[test]
+fn the_plan_refuses_a_record_for_another_serial() {
+    let seed = Seed([10; 32]);
+    let m = gate_map(&seed);
+    let serials = BTreeMap::from([(1, "SER0001".to_string())]);
+    let other = record(&seed, "SER9999", BurnInResult::Passed);
+    let stopped = gate::check(None, &m, &[other], &serials);
+    assert!(
+        matches!(stopped[0].refusal, GateRefusal::OtherSerial { .. }),
+        "{stopped:?}"
+    );
+    // a record another node signed for this tag does not count either
+    let thief = Seed([11; 32]);
+    let mut forged = record(&seed, "SER0001", BurnInResult::Passed);
+    forged.sig = forged.record.sign(&thief);
+    let stopped = gate::check(None, &m, &[forged], &serials);
+    assert_eq!(stopped[0].refusal, GateRefusal::BadSignature);
+    // no serial in the inventory: nothing can be matched
+    let stopped = gate::check(
+        None,
+        &m,
+        &[record(&seed, "SER0001", BurnInResult::Passed)],
+        &BTreeMap::new(),
+    );
+    assert_eq!(stopped[0].refusal, GateRefusal::UnknownSerial);
+}
+
+#[test]
+fn the_plan_refuses_a_failed_burn_in() {
+    let seed = Seed([12; 32]);
+    let m = gate_map(&seed);
+    let serials = BTreeMap::from([(1, "SER0001".to_string())]);
+    let mut failed = record(&seed, "SER0001", BurnInResult::Failed);
+    failed.record.reason = "312 reads slower than 1 s".into();
+    failed.sig = failed.record.sign(&seed);
+    let stopped = gate::check(None, &m, &[failed], &serials);
+    assert!(matches!(
+        stopped[0].refusal,
+        GateRefusal::NotPassed {
+            result: BurnInResult::Failed,
+            ..
+        }
+    ));
+    assert!(stopped[0].refusal.to_string().contains("312 reads"));
+}
