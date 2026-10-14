@@ -174,7 +174,9 @@ pub fn upcoming(today: Day, s: &FilingSettings) -> Vec<Deadline> {
     for year in today.year() - 1..=today.year() + 1 {
         let p = Period::Year(year);
         add(Filing::AnnualVat, p, annual_vat_due(year), NOTE_ANNUAL);
-        if s.company {
+        // a company's years start with its founding
+        let existed = s.founded.is_none_or(|f| year >= f.year());
+        if s.company && existed {
             let returns = annual_vat_due(year);
             add(Filing::CorporateTax, p, returns, NOTE_CORPORATE);
             add(Filing::TradeTax, p, returns, NOTE_TRADE);
