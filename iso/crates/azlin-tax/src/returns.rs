@@ -58,8 +58,8 @@ pub struct Ustva {
     pub entries: usize,
 }
 
-/// The UStVA of `period` from `entries`; `input_vat` (Kz 66) and `special_prepayment` (Kz 39) come
-/// from the bookkeeping.
+/// The UStVA of `period` from `entries` with only Kz 66 for the purchase side: `input_vat` and
+/// `special_prepayment` (Kz 39) are given.
 #[must_use]
 pub fn ustva(
     entries: &[Entry],
@@ -67,6 +67,26 @@ pub fn ustva(
     input_vat: Cents,
     special_prepayment: Cents,
 ) -> Ustva {
+    let purchases = PurchaseVat {
+        kz66_cents: input_vat,
+        ..PurchaseVat::default()
+    };
+    ustva_with(entries, period, &purchases, special_prepayment)
+}
+
+/// The UStVA of `period`: the sales from `entries`, the purchase side from the purchase invoices
+/// (`purchases`, [`crate::purchases::purchase_vat`]), `special_prepayment` (Kz 39) given. A
+/// § 13b service is owed (Kz 47, 85) and deducted (Kz 67) in the same return, and so is an
+/// intra-EU acquisition (the form's tax on Kz 89, Kz 61), so only the German input VAT (Kz 66)
+/// lowers what is paid.
+#[must_use]
+pub fn ustva_with(
+    entries: &[Entry],
+    period: Period,
+    purchases: &PurchaseVat,
+    special_prepayment: Cents,
+) -> Ustva {
+    let p = purchases;
     let (from, to) = (period.first_day(), period.last_day());
     let mine: Vec<&Entry> = entries.iter().filter(|e| within(e, from, to)).collect();
     // gross per German rate, and per member state / country and rate for Kz 45 (gross method)
@@ -111,31 +131,24 @@ pub fn ustva(
         other_rates,
         kz45_euros: money::whole_euros(kz45_net),
         kz21_euros: money::whole_euros(kz21_net),
-        kz46_euros: 0,
-        kz47_cents: 0,
-        kz84_euros: 0,
-        kz85_cents: 0,
-        kz89_euros: 0,
-        kz89_tax_cents: 0,
-        kz61_cents: 0,
-        kz66_cents: input_vat,
-        kz67_cents: 0,
+        kz46_euros: p.kz46_euros,
+        kz47_cents: p.kz47_cents,
+        kz84_euros: p.kz84_euros,
+        kz85_cents: p.kz85_cents,
+        kz89_euros: p.kz89_euros,
+        kz89_tax_cents: p.kz89_tax_cents,
+        kz61_cents: p.kz61_cents,
+        kz66_cents: p.kz66_cents,
+        kz67_cents: p.kz67_cents,
         kz39_cents: special_prepayment,
-        kz83_cents: kz81_tax + other_tax - input_vat - special_prepayment,
+        kz83_cents: kz81_tax + other_tax + p.kz47_cents + p.kz85_cents + p.kz89_tax_cents
+            - p.kz66_cents
+            - p.kz61_cents
+            - p.kz67_cents
+            - special_prepayment,
         booked_vat_cents: booked,
         entries: mine.len(),
     }
-}
-
-/// The UStVA of `period` with the purchase side from the purchase invoices.
-#[must_use]
-pub fn ustva_with(
-    entries: &[Entry],
-    period: Period,
-    purchases: &PurchaseVat,
-    special_prepayment: Cents,
-) -> Ustva {
-    ustva(entries, period, purchases.kz66_cents, special_prepayment)
 }
 
 /// The rate of Kz 81 (19 %).

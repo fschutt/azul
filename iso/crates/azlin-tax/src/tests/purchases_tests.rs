@@ -239,7 +239,7 @@ fn the_purchase_kennzahlen_reach_the_ustva_and_only_the_deductible_vat_lowers_kz
 fn the_known_suppliers_carry_their_vat_treatment_and_category() {
     let ws = known_supplier("rackrental").expect("Rack Rental");
     assert_eq!(
-        (ws.treatment, ws.category, ws.country.as_str()),
+        (ws.treatment, ws.category, ws.country),
         (Treatment::ReverseChargeEu, Category::Hosting, "NL")
     );
     let h = known_supplier("Hetzner Online GmbH").expect("Hetzner");
