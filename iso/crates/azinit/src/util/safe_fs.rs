@@ -130,6 +130,27 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[test]
+    fn every_file_s3d_replaces_is_on_disk_before_its_rename() {
+        // A rename over a file whose new bytes are still in the page cache leaves an empty file
+        // after a power cut (XFS): the control cache, the remembered generations, the pins, the
+        // release floor. A node then boots without what it trusted.
+        let sources = [
+            ("s3d/control.rs", include_str!("../s3d/control.rs")),
+            ("s3d/release_floor.rs", include_str!("../s3d/release_floor.rs")),
+            ("s3d/repair.rs", include_str!("../s3d/repair.rs")),
+            ("util/dns.rs", include_str!("dns.rs")),
+        ];
+        for (name, src) in sources {
+            let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+            let flat: String = code.split_whitespace().collect();
+            assert!(
+                !flat.contains("std::fs::rename(&tmp"),
+                "{name} renames a temporary file it did not sync: use safe_fs::write_atomic"
+            );
+        }
+    }
+
     /// Runs `f` on a thread and gives up after 5 s (a reader that blocks forever must not hang the
     /// test run).
     fn within_5s<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
