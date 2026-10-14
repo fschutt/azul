@@ -939,7 +939,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         injects: "the newest epoch's row vanishes from Turso, so an older signed map is the newest a poll sees (lost rows, or a rollback attempt)",
         expect: "every node keeps the epoch it holds and refuses the older map as older; placement does not change",
         events: &[k::MAP_REFUSED],
-        alert: None,
+        alert: Some("map-refused"),
         needs: &[f::PLACEMENT],
         stage: Stage::Zero,
         quick: true,
@@ -950,7 +950,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         injects: "a map signed by a key nobody vouched for is inserted into Turso as the next epoch",
         expect: "every node refuses it (the signature does not verify) and keeps its epoch; placement does not change",
         events: &[k::MAP_REFUSED],
-        alert: None,
+        alert: Some("map-refused"),
         needs: &[f::PLACEMENT],
         stage: Stage::Zero,
         quick: true,
@@ -4475,6 +4475,7 @@ async fn maps(r: &Run<'_>, suite: &mut Suite) {
                     )
                 })
                 .await;
+            worst_moment(r, suite).await;
             // the chain in Turso matches the nodes again, for the scenarios after this one
             if let Err(e) = super::super::map::publish(&r.dev().ctl(), &signed).await {
                 say!("  republishing epoch {}: {e:#}", next.epoch);
@@ -4506,6 +4507,7 @@ async fn maps(r: &Run<'_>, suite: &mut Suite) {
                     nodes_hold(r.dev(), row.epoch, &row.hash, Some(Duration::from_secs(70)))
                 })
                 .await;
+            worst_moment(r, suite).await;
             if let Err(e) = delete_row(r, &row.cluster, forged.epoch).await {
                 say!("  removing the forged row: {e}");
             }

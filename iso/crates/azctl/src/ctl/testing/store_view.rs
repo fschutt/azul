@@ -92,9 +92,10 @@ pub mod kind {
     pub const STORE_RECOVERED: &str = "store_recovered";
     /// A receipt or a commit with receipts was refused (forged, replayed, wrong epoch or disk).
     pub const RECEIPT_REFUSED: &str = "receipt_refused";
-    /// A map was refused (bad signature, an older epoch, a fork, a broken chain): the node's map
-    /// poll logs it under `map`.
-    pub const MAP_REFUSED: &str = "map";
+    /// A map was refused as forged, older than the node's, forked or off the hash chain: the
+    /// node logs it under `map_refused` and the watcher pages (`map-refused`); a lesser refusal
+    /// (an unknown key, a bad body) is a `map` warning.
+    pub const MAP_REFUSED: &str = "map_refused";
     /// The off-site copier failed to copy, or its lag passed the threshold.
     pub const OFFSITE_ERROR: &str = "offsite_error";
     pub const OFFSITE_LAG: &str = "offsite_lag";
