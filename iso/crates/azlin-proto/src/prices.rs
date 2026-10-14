@@ -929,6 +929,8 @@ pub enum Closed {
     CapacityUnknown,
     /// The active ladder has no such tier.
     NotSold,
+    /// The token server cannot issue the tier's period tokens yet (no issuer key for the year).
+    NotReady,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

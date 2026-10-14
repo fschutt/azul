@@ -34,6 +34,8 @@ pub mod tax;
 pub mod tiers;
 pub mod upkeep;
 
+pub use tiers::PriceConfig;
+
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -162,6 +164,9 @@ pub mod kept {
     /// Checkouts never paid (`pending`) and their tax evidence (RC9): no sale, nothing to keep.
     /// 90 days: a late bank transfer's webhook must still find its checkout.
     pub const UNPAID_CHECKOUTS_SECS: i64 = 90 * 86_400;
+    /// `quota_usage` and `capacity_refusals`: more than a year, so the fill and the demand can be
+    /// compared with the year before.
+    pub const CAPACITY_HISTORY_SECS: i64 = 400 * 86_400;
 }
 
 /// The deletes of the token server's retention at `now` (RCONTROL17 RC12): every table that only
@@ -206,6 +211,14 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
         Stmt::new(
             format!("delete from checkouts where {UNPAID}"),
             args![now - kept::UNPAID_CHECKOUTS_SECS],
+        ),
+        Stmt::new(
+            "delete from quota_usage where at < ?",
+            args![now - kept::CAPACITY_HISTORY_SECS],
+        ),
+        Stmt::new(
+            "delete from capacity_refusals where day < ?",
+            args![(now - kept::CAPACITY_HISTORY_SECS).div_euclid(86_400)],
         ),
     ]
 }
@@ -512,6 +525,20 @@ pub struct State {
     pub pool_refilling: bool,
     /// When [`upkeep`] last ran (block secrets ahead, node tokens).
     pub last_upkeep: i64,
+    /// The price view ([`tiers::view`]): the verified ladders, the map's capacity, the sold quota.
+    pub prices: Option<std::sync::Arc<tiers::PriceView>>,
+    /// When reading the price view last failed (the last good one serves meanwhile).
+    pub prices_failed_at: i64,
+    /// The highest ladder version this server took: a lower newest version later means rows were
+    /// deleted, and the view it had stays.
+    pub ladder_high_water: u64,
+    /// The newest cluster-map epoch this server took, so deleted rows cannot roll it back.
+    pub map_memory: Option<azlin_proto::placement::sign::MapMemory>,
+    /// The usable capacity of that map: what the capacity gate sells against.
+    pub capacity: Option<azlin_proto::prices::Capacity>,
+    /// When the fill of the watched tiers was last read, and what it was.
+    pub last_fill_at: i64,
+    pub fills: Vec<tiers::FillReport>,
 }
 
 pub struct Service<H: HttpPost> {
@@ -520,6 +547,9 @@ pub struct Service<H: HttpPost> {
     pub state: Mutex<State>,
     /// Where node Turso tokens are minted ([`upkeep`]); none: they are not renewed here.
     pub platform: Option<upkeep::TursoPlatform>,
+    /// The operator key's anchors and the cluster: what the price ladders and the map are
+    /// verified with ([`tiers`]).
+    pub prices: PriceConfig,
 }
 
 /// The most client addresses the in-memory rate limit remembers (RCONTROL17 RC10); past it the
@@ -543,7 +573,15 @@ impl<H: HttpPost> Service<H> {
             cfg: Mutex::new(cfg),
             state: Mutex::new(st),
             platform: None,
+            prices: PriceConfig::default(),
         }
+    }
+
+    /// The price ladders and the cluster map count only when the operator's key, anchored here,
+    /// signed them ([`tiers`]).
+    pub fn with_prices(mut self, prices: PriceConfig) -> Self {
+        self.prices = prices;
+        self
     }
 
     /// Node tokens are renewed through Turso's Platform API ([`upkeep::renew_node_tokens`]).
@@ -773,6 +811,8 @@ impl<H: HttpPost> Service<H> {
             Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => {}
             Err(e) => fail(format!("retention: {e}")),
         }
+        // the price view, the capacity gate, the growth and fill alerts (capacity_status)
+        problems.extend(tiers::report(self, now).await);
         problems.extend(self.upkeep(now).await);
         self.record(&problems, now).await;
         // the token server's own heartbeat: the watcher alerts when the upkeep stops and before
@@ -831,10 +871,7 @@ impl<H: HttpPost> Service<H> {
         }
         let segs: Vec<&str> = req.path.trim_matches('/').split('/').collect();
         let r: ApiResult = match (req.method.as_str(), segs.as_slice()) {
-            ("GET", ["v1", "tiers"]) => {
-                let cash = self.config().cash.is_some();
-                Ok(Response::json(200, tiers::ladder(cash)))
-            }
+            ("GET", ["v1", "tiers"]) => Ok(tiers::answer(self, now).await),
             ("GET", ["health"]) | ("GET", ["v1", "health"]) => {
                 Ok(Response::text(200, "ok\n", "text/plain"))
             }
