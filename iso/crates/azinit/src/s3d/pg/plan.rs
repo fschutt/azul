@@ -203,9 +203,38 @@ pub struct GroupState {
 /// Surveys the groups `pgs` (the ones this server acts for). A holder whose digests cannot be
 /// read counts as holding nothing, so its groups are listed and healed; the errors come back.
 pub async fn survey(members: &Members, view: &View, pgs: &[u32]) -> (Vec<GroupState>, Vec<String>) {
-        let _ = (members, view, pgs);
-    (Vec::new(), Vec::new())
+    let mut asks: BTreeMap<DiskId, Vec<u32>> = BTreeMap::new();
+    let mut holders: Vec<(u32, Vec<DiskId>)> = Vec::with_capacity(pgs.len());
+    for &pg in pgs {
+        let hs = view.holders(pg);
+        for d in &hs {
+            asks.entry(*d).or_default().push(pg);
+        }
+        holders.push((pg, hs));
     }
+    let mut digests: HashMap<(DiskId, u32), PgDigest> = HashMap::new();
+    let mut errors = Vec::new();
+    for (disk, list) in asks {
+        for part in list.chunks(MAX_DIGESTS) {
+            match members.digests(disk, part.to_vec()).await {
+                Ok(ds) => {
+                    for (pg, d) in part.iter().zip(ds) {
+                        digests.insert((disk, *pg), d);
+                    }
+                }
+                Err(e) => {
+                    errors.push(e);
+                    break;
+                }
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(holders.len());
+    for (pg, hs) in holders {
+        out.push(classify(view, pg, &hs, &digests));
+    }
+    (out, errors)
+}
 
 /// One group's state from its holders' digests.
 fn classify(

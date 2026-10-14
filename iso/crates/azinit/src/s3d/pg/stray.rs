@@ -64,9 +64,43 @@ pub async fn push_strays(
     full: bool,
     stop: &AtomicBool,
 ) -> Pushed {
-        let _ = (members, view, budgets, disk, full, stop);
-    Pushed::default()
+    let mut out = Pushed::default();
+    let groups = match stray_groups(members, view, disk, full).await {
+        Ok(g) => g,
+        Err(e) => {
+            out.errors.push(e);
+            return out;
+        }
+    };
+    for pg in groups {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let mut after = None;
+        loop {
+            let page = match members.list(disk, pg, after, MAX_LIST).await {
+                Ok(p) => p,
+                Err(e) => {
+                    out.errors.push(e);
+                    break;
+                }
+            };
+            if let Some(last) = page.entries.last() {
+                after = Some((last.chunk, last.pos));
+            }
+            let strays: Vec<&ListEntry> = page
+                .entries
+                .iter()
+                .filter(|e| view.home(pg, usize::from(e.pos)) != Some(disk))
+                .collect();
+            push_page(members, view, budgets, disk, pg, &strays, &mut out).await;
+            if !page.more || page.entries.is_empty() || stop.load(Ordering::Relaxed) {
+                break;
+            }
+        }
     }
+    out
+}
 
 /// One page of strays: ask their homes, copy what is absent, delete what is safe.
 async fn push_page(

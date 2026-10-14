@@ -342,8 +342,156 @@ impl PgEngine {
 
     /// One pass over the groups this server acts for, under `map` at `now`.
     pub async fn pass(&self, members: &Members, map: Arc<ClusterMap>, now: i64) -> PassReport {
-        let _ = (members, map, now);
-        PassReport::default()
+        self.stop.store(false, Ordering::Relaxed);
+        let me = members.me;
+        let entries: Vec<(Subject, Liveness)> = self.overlay.entries(&map, me, &members.store, now);
+        let earlier = self.maps_for(map.clone());
+        let view = View::build(map, me, &entries, now, &earlier);
+        let acting = view.acting_pgs();
+        let (groups, survey_errors) = survey(members, &view, &acting).await;
+        let mut histogram = Histogram::default();
+        for g in &groups {
+            histogram.add(g.estimate);
+        }
+        let at_risk_since = self.track_risk(&groups, now);
+
+        let focus: Vec<Focus> =
+            std::mem::take(&mut *self.focus.lock().unwrap_or_else(|p| p.into_inner()));
+        let focused = |pg: u32| -> bool {
+            focus.iter().any(|f| match f {
+                Focus::Pg(p) => *p == pg,
+                Focus::Disk(d) => view.holders(pg).contains(d),
+            })
+        };
+        let mut tasks: Vec<Task> = groups
+            .iter()
+            .filter(|g| !g.clean)
+            .map(|g| Task {
+                pg: g.pg,
+                priority: g.priority,
+                bytes_at_risk: g.shards,
+            })
+            .collect();
+        order(&mut tasks);
+        if !focus.is_empty() {
+            // the focus's groups first, each in its own order
+            tasks.sort_by_key(|t| !focused(t.pg));
+        }
+        let mut backlog: BTreeMap<Priority, u64> = BTreeMap::new();
+        let mut missing_shards = 0u64;
+        for g in groups.iter().filter(|g| !g.clean) {
+            *backlog.entry(g.priority).or_default() += 1;
+            let lacking = u64::from(6u8.saturating_sub(g.estimate.min(6)));
+            missing_shards = missing_shards.saturating_add(lacking.saturating_mul(g.shards));
+        }
+
+        let mut report = PassReport {
+            groups: Vec::new(),
+            tasks: tasks.clone(),
+            histogram,
+            ..PassReport::default()
+        };
+        let paused = self.paused(now);
+        let mut lost = 0u64;
+        let mut errors: Vec<String> = survey_errors;
+        if !paused {
+            let cx = Ctx {
+                members,
+                view: &view,
+                budgets: &self.budgets,
+                now,
+                stop: &self.stop,
+            };
+            let mut runs = futures::stream::iter(tasks.iter().map(|t| {
+                let cx = &cx;
+                let pg = t.pg;
+                async move { (pg, heal_pg(cx, pg).await) }
+            }))
+            .buffered(PARALLEL);
+            while let Some((pg, h)) = runs.next().await {
+                self.repaired.fetch_add(h.rebuilt, Ordering::Relaxed);
+                self.count_bytes(now, h.bytes);
+                lost = lost.saturating_add(h.lost);
+                errors.extend(h.errors.iter().take(ERRORS_SHOWN).cloned());
+                report.healed.push((pg, h));
+            }
+            drop(runs);
+            for disk in members.store.disk_ids() {
+                if self.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let full = {
+                    let scans = self.full_scans.lock().unwrap_or_else(|p| p.into_inner());
+                    scans.get(&disk).is_none_or(|(key, at)| {
+                        *key != view.key || now.saturating_sub(*at) > FULL_STRAY_SECS
+                    })
+                };
+                let p = push_strays(members, &view, &self.budgets, disk, full, &self.stop).await;
+                if full && p.errors.is_empty() && !self.stop.load(Ordering::Relaxed) {
+                    self.full_scans
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(disk, (view.key, now));
+                }
+                self.repaired.fetch_add(p.copied, Ordering::Relaxed);
+                self.count_bytes(now, p.bytes);
+                errors.extend(p.errors.iter().take(ERRORS_SHOWN).cloned());
+                report.pushed.push((disk, p));
+            }
+        }
+        self.lost.store(lost, Ordering::Relaxed);
+        if lost > 0 {
+            crate::event!(
+                log::Level::Error,
+                "piece_lost",
+                "{lost} chunks have fewer than 4 shards in the groups this server acts for; \
+                 they need the off-site copy"
+            );
+        }
+        if !errors.is_empty() {
+            crate::event!(
+                log::Level::Warn,
+                "pg_repair",
+                "a repair pass met {} problems, among them: {}",
+                errors.len(),
+                errors
+                    .iter()
+                    .take(ERRORS_SHOWN)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
+        }
+        let rebuilt_now: u64 = report.healed.iter().map(|(_, h)| h.rebuilt).sum();
+        let pushed_now: u64 = report.pushed.iter().map(|(_, p)| p.copied).sum();
+        let settled = tasks.is_empty();
+        if settled {
+            self.settled();
+        }
+        report.busy =
+            !settled && (rebuilt_now > 0 || pushed_now > 0) || self.stop.load(Ordering::Relaxed);
+        let disks = self.disk_lines(members, &view, &entries, &groups);
+        let bytes_left = missing_shards.saturating_mul(SHARD_BYTES);
+        let rate = self.rate();
+        *self.health.lock().unwrap_or_else(|p| p.into_inner()) = PgHealth {
+            at: now,
+            epoch: Some(view.epoch()),
+            acting_pgs: u32::try_from(acting.len()).unwrap_or(u32::MAX),
+            histogram,
+            at_risk_since,
+            lost_chunks: lost,
+            backlog,
+            bytes_left,
+            rate,
+            eta_secs: eta_secs(bytes_left, rate),
+            repaired: self.repaired.load(Ordering::Relaxed),
+            paused,
+            survey_at: Some(now),
+            settled,
+            disks,
+        };
+        report.groups = groups;
+        report
     }
 
     /// One line per disk the map lists for this server.

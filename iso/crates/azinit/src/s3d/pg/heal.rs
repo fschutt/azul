@@ -101,9 +101,113 @@ struct Need {
 
 /// Heals group `pg`: the merge of its holders' listings, then the rebuilds.
 pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
-        let _ = (cx, pg);
-    Healed::default()
+    let mut out = Healed {
+        worst: SHARDS as u8,
+        ..Healed::default()
+    };
+    let holders = cx.view.holders(pg);
+    let homes: Vec<Option<DiskId>> = (0..SHARDS).map(|p| cx.view.home(pg, p)).collect();
+    let mut cursors: Vec<Cursor> = holders
+        .iter()
+        .map(|d| Cursor {
+            disk: *d,
+            buf: VecDeque::new(),
+            after: None,
+            done: false,
+        })
+        .collect();
+    let mut batch: Vec<Need> = Vec::new();
+    loop {
+        if cx.stop.load(Ordering::Relaxed) {
+            out.errors.push("stopped: the view changed".into());
+            break;
+        }
+        let mut failed_home = None;
+        for c in cursors.iter_mut() {
+            if let Err(e) = c.fill(cx.members, pg).await {
+                // a home that cannot be listed would look empty: nothing of this group is
+                // rebuilt until it answers again
+                if homes.contains(&Some(c.disk)) {
+                    failed_home = Some(e);
+                    break;
+                }
+                out.errors.push(e);
+                c.done = true;
+                c.buf.clear();
+            }
+        }
+        if let Some(e) = failed_home {
+            out.errors.push(e);
+            return out;
+        }
+        let Some(next) = cursors
+            .iter()
+            .filter_map(|c| c.buf.front().map(|e| e.chunk))
+            .min()
+        else {
+            break;
+        };
+        let mut present: Vec<(DiskId, u8)> = Vec::new();
+        for c in cursors.iter_mut() {
+            loop {
+                while c.buf.front().is_some_and(|e| e.chunk == next) {
+                    if let Some(e) = c.buf.pop_front() {
+                        present.push((c.disk, e.pos));
+                    }
+                }
+                // a chunk's entries may run on into the holder's next page
+                if c.buf.is_empty() && !c.done {
+                    if let Err(e) = c.fill(cx.members, pg).await {
+                        out.errors.push(e);
+                        c.done = true;
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        out.chunks = out.chunks.saturating_add(1);
+        let mut positions: Vec<u8> = present.iter().map(|(_, p)| *p).collect();
+        positions.sort_unstable();
+        positions.dedup();
+        // at most 6 distinct positions, so the cast keeps every bit
+        out.worst = out.worst.min(positions.len() as u8);
+        let mut missing = Vec::new();
+        for (pos, home) in homes.iter().enumerate() {
+            let pos8 = pos as u8;
+            let Some(home) = home else {
+                continue;
+            };
+            if present.contains(&(*home, pos8)) {
+                continue;
+            }
+            if cx.view.away.contains(home) || positions.contains(&pos8) {
+                out.waiting = out.waiting.saturating_add(1);
+                continue;
+            }
+            missing.push(pos8);
+        }
+        if missing.is_empty() {
+            continue;
+        }
+        if positions.len() < DATA_SHARDS {
+            out.lost = out.lost.saturating_add(1);
+            continue;
+        }
+        batch.push(Need {
+            chunk: next,
+            present,
+            missing,
+        });
+        if batch.len() >= BATCH {
+            run_batch(cx, pg, &homes, std::mem::take(&mut batch), &mut out).await;
+        }
     }
+    if !batch.is_empty() {
+        run_batch(cx, pg, &homes, batch, &mut out).await;
+    }
+    out
+}
 
 fn key(pg: u32, chunk: [u8; 16], pos: u8) -> ShardKey {
     ShardKey { pg, chunk, pos }
