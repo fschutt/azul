@@ -18,6 +18,7 @@ pub mod country;
 pub mod datev;
 pub mod day;
 pub mod deadlines;
+pub mod ebilanz;
 pub mod elster;
 pub mod evidence;
 pub mod export;
