@@ -1,5 +1,5 @@
 use super::*;
-use crate::s3d::store::faults::DiskFault;
+use crate::s3d::store::faults::{CrashArm, DiskFault, PowerCut, TornWrite};
 use azlin_proto::shard::data_ranges;
 use ed25519_dalek::SigningKey;
 
@@ -734,4 +734,134 @@ async fn kill_9_during_group_commits_loses_no_receipted_shard() {
             "disk {d}: the index the restarts kept equals the rebuilt one"
         );
     }
+}
+
+// ---- the fault layer on the shard store ------------------------------------------------------
+
+/// One lying disk: its fdatasync says yes and does nothing, so a power cut takes a shard it had
+/// already receipted. The store reopens without it and what came before the lie is intact. This
+/// is why the ack rule wants 5 receipts on 5 different disks: one lying disk loses one shard of a
+/// chunk, never the chunk.
+#[tokio::test]
+async fn a_lying_fsync_loses_receipted_shards_at_a_power_cut_and_the_disk_reopens_without_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = chunk(40);
+    let lost = chunk(41);
+    {
+        let store = open(dir.path(), &[1], cfg());
+        put(&store, 1, before, 0, 20_000).await;
+        let lie = DiskFault {
+            lying_fsync: true,
+            ..Default::default()
+        };
+        store.faults().set("azlin-data1", lie);
+        let r = put(&store, 1, lost, 0, 20_000).await;
+        assert_eq!(
+            r.verify(&key().verifying_key()),
+            Ok(()),
+            "receipted under the lie"
+        );
+        let cuts = store.faults().power_cut(&PowerCut::default());
+        assert!(
+            !cuts.is_empty(),
+            "the tail the disk lied about is cut: {cuts:?}"
+        );
+    }
+    let store = open(dir.path(), &[1], cfg());
+    let (_, got) = store.get(Some(1), &skey(before, 0), None).await.unwrap();
+    assert_eq!(got.len(), 20_000, "the shard from before the lie is intact");
+    let gone = store.get(Some(1), &skey(lost, 0), None).await;
+    assert!(
+        matches!(gone, Err(GetError::Missing) | Err(GetError::Corrupt)),
+        "an index entry past the volume's end is a missing shard, not an I/O error: {gone:?}"
+    );
+}
+
+/// A write that lands only in part fails its put and the disk; after a reopen the torn needle is
+/// never served and the disk takes shards again.
+#[tokio::test]
+async fn a_torn_shard_write_fails_the_put_and_is_never_served_after_a_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let whole = chunk(42);
+    let torn = chunk(43);
+    {
+        let store = open(dir.path(), &[1], cfg());
+        put(&store, 1, whole, 0, 9_000).await;
+        let tear = DiskFault {
+            torn_write: Some(TornWrite {
+                after_writes: 0,
+                keep_bytes: Some(300),
+                crash: false,
+            }),
+            ..Default::default()
+        };
+        store.faults().set("azlin-data1", tear);
+        let bytes = payload(&torn, 0, 9_000);
+        let r = store
+            .put(&put_req(1, torn, 0, &bytes), Bytes::from(bytes))
+            .await;
+        assert!(matches!(r, Err(PutError::Busy(_))), "{r:?}");
+        assert!(store.stats()[0].failed, "a failed write fails the disk");
+    }
+    let store = open(dir.path(), &[1], cfg());
+    let (_, got) = store.get(Some(1), &skey(whole, 0), None).await.unwrap();
+    assert_eq!(got.len(), 9_000);
+    let r = store.get(Some(1), &skey(torn, 0), None).await;
+    assert!(
+        matches!(r, Err(GetError::Missing) | Err(GetError::Corrupt)),
+        "{r:?}"
+    );
+    put(&store, 1, chunk(44), 0, 9_000).await;
+}
+
+/// A crash between a batch's sync and its answers: no receipt went out, but the shard is on
+/// the disk. After the restart the writer's retry of the same shard gets its receipt and the
+/// same bytes, so a crash there costs a retry, never the shard.
+#[tokio::test]
+async fn a_crash_after_the_sync_and_before_the_answer_costs_a_retry_never_the_shard() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = chunk(45);
+    {
+        let store = open(dir.path(), &[1], cfg());
+        let arm = CrashArm {
+            point: "after_fsync".into(),
+            after: 0,
+        };
+        store.faults().arm_crash(arm).unwrap();
+        let bytes = payload(&id, 0, 5_000);
+        let r = store
+            .put(&put_req(1, id, 0, &bytes), Bytes::from(bytes))
+            .await;
+        assert!(r.is_err(), "no receipt for a batch that crashed: {r:?}");
+    }
+    let store = open(dir.path(), &[1], cfg());
+    let again = put(&store, 1, id, 0, 5_000).await;
+    assert_eq!(
+        again.blake3,
+        *blake3::hash(&payload(&id, 0, 5_000)).as_bytes()
+    );
+    let (_, got) = store.get(Some(1), &skey(id, 0), None).await.unwrap();
+    assert_eq!(&got[..], &payload(&id, 0, 5_000)[..]);
+}
+
+/// A read that hits a bad sector is an I/O error, never other bytes.
+#[tokio::test]
+async fn a_bad_sector_under_a_shard_is_an_error_never_other_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let id = chunk(46);
+    put(&store, 1, id, 0, 12_000).await;
+    let bad = DiskFault {
+        read_eio: Some(crate::s3d::store::faults::EioRule {
+            ranges: vec![(0, 1 << 30)],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    store.faults().set("azlin-data1", bad);
+    let r = store.get(Some(1), &skey(id, 0), None).await;
+    assert!(r.is_err(), "{r:?}");
+    store.faults().clear();
+    let (_, got) = store.get(Some(1), &skey(id, 0), None).await.unwrap();
+    assert_eq!(&got[..], &payload(&id, 0, 12_000)[..]);
 }

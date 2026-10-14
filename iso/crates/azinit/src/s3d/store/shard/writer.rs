@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use azlin_proto::needle::{ShardHeader, FLAG_TOMBSTONE};
 use azlin_proto::shard::ShardKey;
@@ -171,8 +171,8 @@ impl Answer {
 
 /// Appends a batch, syncs it, indexes it, answers it.
 fn commit(st: &mut WriterState, batch: Vec<Job>) {
-    if let Some(ms) = st.faults.slow_io_ms(&st.label) {
-        std::thread::sleep(Duration::from_millis(ms));
+    if let Some(wait) = st.faults.io_delay(&st.label) {
+        std::thread::sleep(wait);
     }
     if st.status.failed.load(Ordering::Relaxed) {
         for job in batch {
@@ -334,12 +334,16 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
         }
     }
     if failure.is_none() && wrote {
+        let (faults, label) = (&st.faults, st.label.as_str());
         let synced = retired
             .iter()
             .chain(st.current.iter())
-            .try_for_each(Volume::sync);
+            .try_for_each(|v| v.sync_via(faults, label));
         if let Err(e) = synced {
             failure = Some(format!("fdatasync: {e}"));
+        } else if let Err(e) = faults.crash_point("after_fsync") {
+            // synced, and no answer has gone out: the window no receipt may cover
+            failure = Some(e.to_string());
         }
     }
     if let Some(why) = &failure {
@@ -446,10 +450,16 @@ fn append(
             retired.push(old);
         }
     }
+    if let Err(e) = st.faults.crash_point("before_append") {
+        return Err(Appended::Failed(e.to_string()));
+    }
     let Some(vol) = st.current.as_mut() else {
         return Err(Appended::Failed("no volume to append to".into()));
     };
-    match vol.append(header, table, payload) {
+    let appended = vol
+        .append_via(header, table, payload, &st.faults, &st.label)
+        .and_then(|offset| st.faults.crash_point("after_append").map(|()| offset));
+    match appended {
         Ok(offset) => {
             st.status
                 .puts

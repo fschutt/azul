@@ -22,6 +22,7 @@ use azlin_proto::needle::{
     BLOCK_HASH_LEN, FLAG_VOID, MAX_SHARD_LEN, SHARD_HEADER_LEN,
 };
 
+use crate::s3d::store::faults::{write_all_at, Faults};
 use crate::s3d::store::volume::{fdatasync, open_with};
 
 /// The directory of a disk that holds its shard volumes (and its index, unless that lives on an
@@ -77,6 +78,8 @@ pub struct Volume {
     pub number: u32,
     /// The file, open for reading and writing.
     file: File,
+    /// Where the file is: the fault layer keys bad ranges and unsynced tails by it.
+    path: PathBuf,
     /// The most bytes the volume may hold: its preallocated length, or the configured volume
     /// size for a file that grows.
     pub capacity: u64,
@@ -109,6 +112,7 @@ impl Volume {
         Ok(Volume {
             number,
             file,
+            path,
             capacity,
             end: 0,
         })
@@ -123,6 +127,7 @@ impl Volume {
         Ok(Volume {
             number,
             file,
+            path,
             capacity: capacity.max(len),
             end,
         })
@@ -143,6 +148,33 @@ impl Volume {
         table: &[u8],
         payload: &[u8],
     ) -> io::Result<u64> {
+        self.append_with(header, table, payload, write_all_at)
+    }
+
+    /// Appends one needle through the fault layer of disk `label`, as the disk's writer does.
+    pub fn append_via(
+        &mut self,
+        header: &ShardHeader,
+        table: &[u8],
+        payload: &[u8],
+        faults: &Faults,
+        label: &str,
+    ) -> io::Result<u64> {
+        let path = self.path.clone();
+        self.append_with(header, table, payload, |f, offset, buf| {
+            faults.write_at(label, &path, f, offset, buf)
+        })
+    }
+
+    /// Builds the needle and writes it at the end with one `write`, so a fault (or a crash)
+    /// acts on the needle as a whole. The end moves only when the write worked.
+    fn append_with(
+        &mut self,
+        header: &ShardHeader,
+        table: &[u8],
+        payload: &[u8],
+        write: impl FnOnce(&File, u64, &[u8]) -> io::Result<()>,
+    ) -> io::Result<u64> {
         if payload.len() != header.len as usize || table.len() as u64 != shard_table_len(header.len)
         {
             return Err(io::Error::new(
@@ -160,11 +192,12 @@ impl Volume {
         let used = shard_payload_at(header.len) + u64::from(header.len);
         // less than 4 KiB: the needle is `used` rounded up to 4 KiB
         let pad = usize::try_from(size.saturating_sub(used)).unwrap_or(0);
-        self.file.seek(SeekFrom::Start(self.end))?;
-        self.file.write_all(&header.encode())?;
-        self.file.write_all(table)?;
-        self.file.write_all(payload)?;
-        self.file.write_all(ZEROS.get(..pad).unwrap_or_default())?;
+        let mut needle = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+        needle.extend_from_slice(&header.encode());
+        needle.extend_from_slice(table);
+        needle.extend_from_slice(payload);
+        needle.extend_from_slice(ZEROS.get(..pad).unwrap_or_default());
+        write(&self.file, self.end, &needle)?;
         let at = self.end;
         self.end = self.end.saturating_add(size);
         Ok(at)
@@ -173,6 +206,11 @@ impl Volume {
     /// `fdatasync`: everything appended so far is on the disk.
     pub fn sync(&self) -> io::Result<()> {
         fdatasync(&self.file)
+    }
+
+    /// `fdatasync` through the fault layer of disk `label`: a lying disk answers without it.
+    pub fn sync_via(&self, faults: &Faults, label: &str) -> io::Result<()> {
+        faults.sync(label, &self.path, &self.file)
     }
 
     /// Zeros up to [`TAIL_CLEAR`] bytes after the end (within the file) and syncs them, so what an

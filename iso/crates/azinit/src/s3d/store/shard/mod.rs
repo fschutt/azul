@@ -610,7 +610,12 @@ impl ShardStore {
         let entry = answer
             .await
             .map_err(|_| PutError::Busy("the disk's writer stopped".into()))??;
-        Ok(self.receipt(disk.id, &entry))
+        let receipt = self.receipt(disk.id, &entry);
+        // signed and not yet sent: a crash here leaves a durable shard nobody has a receipt for
+        self.faults
+            .crash_point("after_receipt")
+            .map_err(|e| PutError::Busy(e.to_string()))?;
+        Ok(receipt)
     }
 
     /// The receipt for a stored shard, signed now.

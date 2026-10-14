@@ -23,7 +23,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
 
 use azlin_proto::needle::{
     shard_payload_at, ShardHeader, ALIGN, BLOCK, BLOCK_HASH_LEN, MAX_SHARD_LEN, SHARD_HEADER_LEN,
@@ -529,8 +528,16 @@ fn read_span(shared: &Shared, volume: u32, start: u64, end: u64) -> io::Result<(
     if let Some(e) = shared.faults.read_error(&shared.label) {
         return Err(e);
     }
-    if let Some(ms) = shared.faults.slow_io_ms(&shared.label) {
-        std::thread::sleep(Duration::from_millis(ms));
+    if let Some(wait) = shared.faults.io_delay(&shared.label) {
+        std::thread::sleep(wait);
+    }
+    let path = volume_path(&shared.dir, volume);
+    if let Some(e) =
+        shared
+            .faults
+            .read_fault(&shared.label, &path, start, end.saturating_sub(start))
+    {
+        return Err(e);
     }
     let (file, direct) = shared.file(volume)?;
     let (base, stop) = if direct {
