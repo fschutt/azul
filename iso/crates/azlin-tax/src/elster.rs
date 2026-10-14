@@ -85,25 +85,43 @@ pub struct Check {
 /// `s` escaped for XML text and attributes.
 #[must_use]
 pub fn escape(s: &str) -> String {
-    todo!("RED")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The UStVA's period code: the month `01`..`12`, or `41`..`44` for a quarter.
 #[must_use]
 pub fn zeitraum(period: Period) -> Option<String> {
-    todo!("RED")
+    match period {
+        Period::Month(m) => Some(format!("{:02}", m.month)),
+        Period::Quarter(q) => Some(format!("4{}", q.q)),
+        Period::Year(_) => None,
+    }
 }
 
 /// Whether `s` is a tax number in ELSTER's 13-digit form.
 #[must_use]
 pub fn valid_tax_number(s: &str) -> bool {
-    todo!("RED")
+    s.len() == 13 && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Whether `s` looks like an EU VAT ID: two capital letters, then 2 to 12 letters or digits.
 #[must_use]
 pub fn valid_vat_id(s: &str) -> bool {
-    todo!("RED")
+    let b = s.as_bytes();
+    (7..=14).contains(&b.len())
+        && b.iter().take(2).all(u8::is_ascii_uppercase)
+        && b.iter().skip(2).all(u8::is_ascii_alphanumeric)
 }
 
 fn element(name: &str, value: &str) -> String {
@@ -119,7 +137,77 @@ pub fn ustva_xml(
     created: Day,
     corrected: bool,
 ) -> Result<String, String> {
-    todo!("RED")
+    if !valid_tax_number(&c.tax_number) {
+        return Err(format!(
+            "{:?} is not a tax number in ELSTER's 13-digit form (finance.toml [company] tax_number)",
+            c.tax_number
+        ));
+    }
+    let zr = zeitraum(u.period).ok_or("the UStVA is a month or a quarter")?;
+    let year = u.period.first_day().year();
+    // (Kennzahl, value) in ascending order; zero values stay out, Kz 83 never does
+    let mut kz: Vec<(u32, String)> = vec![(9, manufacturer_id.to_string())];
+    if corrected {
+        kz.push((10, "1".into()));
+    }
+    let euros = |e: i64| (e != 0).then(|| e.to_string());
+    let cents = |c: Cents| (c != 0).then(|| money::euros(c));
+    let mut kz86 = 0;
+    for (rate, net, _) in &u.other_rates {
+        if *rate == 70 {
+            kz86 += *net;
+        } else {
+            return Err(format!(
+                "a German rate of {} has no Kennzahl here",
+                money::rate_text(*rate)
+            ));
+        }
+    }
+    let optional = [
+        (21, euros(u.kz21_euros)),
+        (39, cents(u.kz39_cents)),
+        (45, euros(u.kz45_euros)),
+        (46, euros(u.kz46_euros)),
+        (47, cents(u.kz47_cents)),
+        (61, cents(u.kz61_cents)),
+        (66, cents(u.kz66_cents)),
+        (67, cents(u.kz67_cents)),
+        (81, euros(u.kz81_euros)),
+        (83, Some(money::euros(u.kz83_cents))),
+        (84, euros(u.kz84_euros)),
+        (85, cents(u.kz85_cents)),
+        (86, euros(money::whole_euros(kz86))),
+        (89, euros(u.kz89_euros)),
+    ];
+    kz.extend(optional.into_iter().filter_map(|(n, v)| v.map(|v| (n, v))));
+    let fields: String = kz
+        .iter()
+        .map(|(n, v)| element(&format!("Kz{n:02}"), v))
+        .collect();
+    let (y, m, dd) = created.ymd();
+    let mut supplier = vec![
+        element("Name", &c.name),
+        element("Strasse", &c.street),
+        element("PLZ", &c.zip),
+        element("Ort", &c.city),
+    ];
+    if !c.phone.is_empty() {
+        supplier.push(element("Telefon", &c.phone));
+    }
+    if !c.email.is_empty() {
+        supplier.push(element("Email", &c.email));
+    }
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <Anmeldungssteuern xmlns=\"{USTVA_NAMESPACE}\" version=\"{USTVA_VERSION}\">\
+         <Erstellungsdatum>{y:04}{m:02}{dd:02}</Erstellungsdatum>\
+         <DatenLieferant>{}</DatenLieferant>\
+         <Steuerfall><Umsatzsteuervoranmeldung><Jahr>{year}</Jahr><Zeitraum>{zr}</Zeitraum>\
+         <Steuernummer>{}</Steuernummer>{fields}</Umsatzsteuervoranmeldung></Steuerfall>\
+         </Anmeldungssteuern>\n",
+        supplier.concat(),
+        escape(&c.tax_number),
+    ))
 }
 
 /// The ELSTER transfer envelope around `payload` (an XML document; its declaration is dropped)
@@ -132,13 +220,66 @@ pub fn envelope(
     product_version: &str,
     test: bool,
 ) -> Result<String, String> {
-    todo!("RED")
+    if !valid_tax_number(&c.tax_number) {
+        return Err(format!(
+            "{:?} is not a tax number in ELSTER's 13-digit form",
+            c.tax_number
+        ));
+    }
+    let office = c.tax_number.get(0..4).unwrap_or_default();
+    let (procedure, data) = match kind {
+        DataKind::Ustva => ("ElsterAnmeldung", "UStVA"),
+        DataKind::Bilanz => ("ElsterBilanz", "Bilanz"),
+    };
+    let body = match payload.trim_start().strip_prefix("<?xml") {
+        Some(rest) => rest.split_once("?>").map_or(rest, |(_, b)| b).trim(),
+        None => payload.trim(),
+    };
+    let test_mark = if test {
+        format!("<Testmerker>{TEST_MARK}</Testmerker>")
+    } else {
+        String::new()
+    };
+    let supplier = escape(&c.name);
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <Elster xmlns=\"{ELSTER_NAMESPACE}\"><TransferHeader version=\"11\">\
+         <Verfahren>{procedure}</Verfahren><DatenArt>{data}</DatenArt><Vorgang>send-Auth</Vorgang>\
+         {test_mark}<HerstellerID>{}</HerstellerID><DatenLieferant>{supplier}</DatenLieferant>\
+         <Datei><Verschluesselung>CMSEncryptedData</Verschluesselung><Kompression>GZIP</Kompression>\
+         <TransportSchluessel/></Datei></TransferHeader><DatenTeil><Nutzdatenblock>\
+         <NutzdatenHeader version=\"11\"><NutzdatenTicket>1</NutzdatenTicket>\
+         <Empfaenger id=\"F\">{office}</Empfaenger><Hersteller><ProduktName>AzCtl</ProduktName>\
+         <ProduktVersion>{}</ProduktVersion></Hersteller></NutzdatenHeader>\
+         <Nutzdaten>{body}</Nutzdaten></Nutzdatenblock></DatenTeil></Elster>\n",
+        escape(manufacturer_id),
+        escape(product_version),
+    ))
 }
 
 /// The ZM lines as ELSTER's CSV import 3.0: the buyer's VAT ID, the sum in whole euros, `S` for
 /// a service (all our EU business sales are services).
 pub fn zm_csv(lines: &[ZmLine]) -> Result<String, String> {
-    todo!("RED")
+    if lines.len() > ZM_MAX_LINES {
+        return Err(format!(
+            "{} lines: one ZM import takes at most {ZM_MAX_LINES}",
+            lines.len()
+        ));
+    }
+    let mut out = String::from(
+        "#v3.0\n#ve3.2.1\nUmsatzsteuer-Identifikationsnummer (USt-IdNr.),Summe (Euro),Art der Leistung\n",
+    );
+    for l in lines {
+        if !valid_vat_id(&l.vat_id) {
+            return Err(format!("{:?} is no VAT ID the ZM takes", l.vat_id));
+        }
+        out.push_str(&format!(
+            "{},{},S\n",
+            l.vat_id,
+            money::whole_euros(l.net_cents)
+        ));
+    }
+    Ok(out)
 }
 
 /// The dry run of a UStVA: what stops it, and what deserves a look. `previous` is the return
@@ -151,7 +292,75 @@ pub fn ustva_checks(
     today: Day,
     c: &Company,
 ) -> Vec<Check> {
-    todo!("RED")
+    let mut out = Vec::new();
+    let mut add = |level: Level, text: String| out.push(Check { level, text });
+    if !valid_tax_number(&c.tax_number) {
+        add(
+            Level::Error,
+            "no tax number in ELSTER's 13-digit form in finance.toml [company]".into(),
+        );
+    }
+    if today <= u.period.last_day() {
+        add(
+            Level::Error,
+            format!(
+                "the period ends on {}: file it afterwards",
+                u.period.last_day()
+            ),
+        );
+    }
+    if filed {
+        add(
+            Level::Error,
+            "this period was filed already: send it again only as a corrected return (Kz 10)"
+                .into(),
+        );
+    }
+    if u.kz67_cents != u.kz47_cents + u.kz85_cents {
+        add(
+            Level::Warn,
+            format!(
+                "Kz 67 deducts EUR {} of the EUR {} owed under § 13b (Kz 47 + 85): a business \
+                 with full input VAT deducts all of it",
+                money::euros(u.kz67_cents),
+                money::euros(u.kz47_cents + u.kz85_cents)
+            ),
+        );
+    }
+    if u.kz61_cents != u.kz89_tax_cents {
+        add(
+            Level::Warn,
+            "Kz 61 does not deduct the VAT owed on the intra-EU acquisitions (Kz 89)".into(),
+        );
+    }
+    if let Some(p) = previous {
+        let (now, before) = (u.kz83_cents, p.kz83_cents);
+        let jump = (now - before).abs() > JUMP_FLOOR_CENTS
+            && (now.abs() > before.abs() * JUMP_FACTOR || before.abs() > now.abs() * JUMP_FACTOR);
+        if jump {
+            add(
+                Level::Warn,
+                format!(
+                    "Kz 83 is EUR {} against EUR {} for the last period: check the bookings",
+                    money::euros(now),
+                    money::euros(before)
+                ),
+            );
+        }
+    }
+    if u.kz83_cents < 0 {
+        add(
+            Level::Info,
+            "a refund: the tax office may ask for the invoices before paying it".into(),
+        );
+    }
+    if u.entries == 0 && u.kz66_cents == 0 && u.kz46_euros == 0 && u.kz84_euros == 0 {
+        add(
+            Level::Info,
+            "a nil return: it is due all the same (§ 18 (1) UStG)".into(),
+        );
+    }
+    out
 }
 
 #[cfg(test)]
