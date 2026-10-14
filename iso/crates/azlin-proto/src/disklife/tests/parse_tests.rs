@@ -68,6 +68,25 @@ fn a_short_answer_has_only_the_attributes_that_fit() {
 }
 
 #[test]
+fn the_returned_registers_say_whether_the_disk_refused_a_command() {
+    let mut s = vec![0u8; 22];
+    s[0] = 0x72;
+    s[7] = 14;
+    s[8] = 0x09;
+    s[9] = 0x0c;
+    s[21] = 0x50;
+    assert_eq!(
+        ata_status_error(&s),
+        Some(false),
+        "status 0x50: ready, no error"
+    );
+    s[21] = 0x51;
+    s[11] = 0x04;
+    assert_eq!(ata_status_error(&s), Some(true), "ERR, ABRT: aborted");
+    assert_eq!(ata_status_error(&[0x70, 0, 0]), None);
+}
+
+#[test]
 fn byte_363_says_whether_a_self_test_runs_and_how_much_is_left() {
     let mut d = [0u8; 512];
     d[363] = 0xF3;
@@ -418,6 +437,7 @@ fn no_parser_panics_on_any_bytes() {
             let b = bytes.as_slice();
             let _ = ata_smart_summary(b, None);
             let _ = ata_return_status(b);
+            let _ = ata_status_error(b);
             let _ = ata_test_now(b);
             let _ = ata_selftest_log(b);
             let _ = ata_identity(b);

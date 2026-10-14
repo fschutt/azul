@@ -38,9 +38,35 @@ pub fn ata(
     smart: bool,
     data_in: bool,
 ) -> Command {
-    let _ = (ATA_16, command, feature, count, lba_low, smart, data_in);
+    // byte 1: the ATA protocol (PIO data-in 4, non-data 3); byte 2: for data, T_DIR (from the
+    // disk), BYT_BLOK (counted in blocks) and T_LENGTH 2 (the count is in the sector count
+    // field); without data, CK_COND so the registers come back in the sense data
+    let (protocol, flags) = if data_in {
+        (4u8, 0x08 | 0x04 | 0x02)
+    } else {
+        (3u8, 0x20)
+    };
+    // every SMART command carries 0x4F and 0xC2 in LBA mid and LBA high
+    let (mid, high) = if smart { (0x4F, 0xC2) } else { (0, 0) };
     Command {
-        cdb: Vec::new(),
+        cdb: vec![
+            ATA_16,
+            protocol << 1,
+            flags,
+            0,
+            feature,
+            0,
+            count,
+            0,
+            lba_low,
+            0,
+            mid,
+            0,
+            high,
+            0,
+            command,
+            0,
+        ],
         data_in,
     }
 }
@@ -78,26 +104,39 @@ pub fn identify() -> Command {
 
 /// LOG SENSE (10) of `page` / `subpage`, cumulative values, at most 512 bytes back.
 pub fn log_sense(page: u8, subpage: u8) -> Command {
-    let _ = (page, subpage);
+    // PC 01b (cumulative values) in the top bits of byte 2; 512 bytes at most (bytes 7-8)
     Command {
-        cdb: Vec::new(),
+        cdb: vec![
+            0x4D,
+            0,
+            0x40 | (page & 0x3F),
+            subpage,
+            0,
+            0,
+            0,
+            0x02,
+            0x00,
+            0,
+        ],
         data_in: true,
     }
 }
 
 /// INQUIRY (6): the standard data, or with `vpd` that VPD page.
 pub fn inquiry(vpd: Option<u8>) -> Command {
-    let _ = vpd;
-    Command {
-        cdb: Vec::new(),
-        data_in: true,
-    }
+    let cdb = match vpd {
+        None => vec![0x12, 0, 0, 0, 96, 0],
+        Some(page) => vec![0x12, 1, page, 0, 252, 0],
+    };
+    Command { cdb, data_in: true }
 }
 
 /// READ DEFECT DATA (10) of the grown list, its 4-byte header only (the count is all we use).
 pub fn read_grown_defects() -> Command {
+    // byte 2: the grown list (GLIST) in the bytes-from-index format (4); a disk that keeps
+    // another format answers in it and says which in the header
     Command {
-        cdb: Vec::new(),
+        cdb: vec![0x37, 0, 0x08 | 0x04, 0, 0, 0, 0, 0, 4, 0],
         data_in: true,
     }
 }
@@ -105,9 +144,15 @@ pub fn read_grown_defects() -> Command {
 /// SEND DIAGNOSTIC (6): starts a background self-test (short or extended), or with `None` aborts
 /// the background self-test running.
 pub fn scsi_self_test(kind: Option<TestKind>) -> Command {
-    let _ = kind;
+    // the self-test code in the top 3 bits of byte 1: background short 1, background extended 2,
+    // abort the background test 4
+    let code: u8 = match kind {
+        Some(TestKind::Short) => 1,
+        Some(TestKind::Long) => 2,
+        None => 4,
+    };
     Command {
-        cdb: Vec::new(),
+        cdb: vec![0x1D, code << 5, 0, 0, 0, 0],
         data_in: false,
     }
 }

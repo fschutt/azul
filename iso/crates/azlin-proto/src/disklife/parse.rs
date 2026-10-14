@@ -159,6 +159,16 @@ pub fn ata_return_status(sense: &[u8]) -> Option<bool> {
     }
 }
 
+/// Whether the ATA registers in the sense data report an error (the status register's ERR bit
+/// or a non-zero error register): the disk refused a non-data command. None without the
+/// descriptor.
+pub fn ata_status_error(sense: &[u8]) -> Option<bool> {
+    let d = sense_descriptors(sense)
+        .into_iter()
+        .find(|d| d.first() == Some(&0x09) && d.len() >= 14)?;
+    Some(byte(d, 13)? & 0x01 != 0 || byte(d, 3)? != 0)
+}
+
 /// The self-test running now, from byte 363 of SMART READ DATA: (running, percent left).
 pub fn ata_test_now(data: &[u8]) -> (bool, Option<u8>) {
     match byte(data, 363) {
