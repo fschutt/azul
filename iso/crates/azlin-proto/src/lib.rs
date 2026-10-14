@@ -29,12 +29,15 @@ pub mod control;
 pub mod creds;
 pub mod errors;
 pub mod hrana;
+pub mod hwcheck;
+pub mod inventory;
 pub mod keys;
 pub mod master;
 pub mod needle;
 pub mod netops;
 pub mod node_toml;
 pub mod paging;
+pub mod placement;
 pub mod raft;
 pub mod release;
 pub mod retry;
@@ -50,6 +53,9 @@ pub mod watcher;
 
 pub use errors::AzlinError;
 
+#[cfg(test)]
+#[path = "tests/inventory_tests.rs"]
+mod inventory_tests;
 #[cfg(test)]
 #[path = "tests/md5_tests.rs"]
 mod md5_tests;

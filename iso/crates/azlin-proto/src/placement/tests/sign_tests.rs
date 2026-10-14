@@ -1,0 +1,249 @@
+//! The map's trust: only maps the operator's map key signed count, a node never goes back to an
+//! older epoch or over to a fork, and a rotated key takes over through the chain.
+
+use super::vectors::{even, grid};
+use crate::master::{self, GenerationRow, Pin};
+use crate::placement::map::{ClusterMap, Rule, ZERO_HASH};
+use crate::placement::sign::{
+    accept, canonical, key_trust, map_hash_hex, verify_row, MapKey, MapMemory, MapRow, Refusal,
+    KEY_OVERLAP_SECS, MAX_BODY,
+};
+
+const T0: i64 = 1_760_000_000;
+
+fn chain(key: &MapKey, n: u64) -> Vec<(ClusterMap, MapRow)> {
+    let mut out = Vec::new();
+    let mut m = grid(1, 1, 12, Rule::ONE_SERVER, even);
+    m.cluster = "eu1".into();
+    m.created_at = T0;
+    for _ in 0..n {
+        let row = key.sign(&m).expect("signs");
+        out.push((m.clone(), row));
+        m = m.successor(T0);
+    }
+    out
+}
+
+fn anchored(key: &MapKey) -> crate::master::Trust {
+    key_trust(&[key.pin(0)], &[], &[key.root_row(T0)], false)
+}
+
+fn memory(m: &ClusterMap) -> MapMemory {
+    MapMemory {
+        cluster: m.cluster.clone(),
+        epoch: m.epoch,
+        hash: map_hash_hex(m),
+    }
+}
+
+#[test]
+fn a_map_signed_by_the_anchored_key_is_taken() {
+    let key = MapKey::generate(0);
+    let maps = chain(&key, 3);
+    let rows: Vec<MapRow> = maps.iter().map(|(_, r)| r.clone()).collect();
+    let out = accept(&anchored(&key), None, "eu1", &rows, T0);
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    let (row, map) = out.take.expect("the newest");
+    assert_eq!((row.epoch, map.epoch), (3, 3));
+    assert_eq!(
+        map.prev,
+        map_hash_hex(&maps[1].0),
+        "the chain links epoch 3 to epoch 2"
+    );
+}
+
+#[test]
+fn a_forged_map_is_refused() {
+    let key = MapKey::generate(0);
+    let trust = anchored(&key);
+    let (map, row) = chain(&key, 1).remove(0);
+    // signed by someone else's key under the anchored generation's number
+    let thief = MapKey::generate(0);
+    let forged = thief.sign(&map).expect("signs");
+    assert_eq!(
+        verify_row(&trust, &forged, T0),
+        Err(Refusal::BadSignature { key_gen: 0 })
+    );
+    // a valid row whose body was changed afterwards (one more disk for a rogue server)
+    let mut bigger = map.clone();
+    bigger.disks[0].capacity_gb = 99_000;
+    let mut tampered = row.clone();
+    tampered.body = serde_json::to_string(&bigger).expect("json");
+    assert_eq!(
+        verify_row(&trust, &tampered, T0),
+        Err(Refusal::HashMismatch)
+    );
+    tampered.hash = map_hash_hex(&bigger);
+    assert_eq!(
+        verify_row(&trust, &tampered, T0),
+        Err(Refusal::BadSignature { key_gen: 0 })
+    );
+    let mut unsigned = row.clone();
+    unsigned.sig = String::new();
+    assert_eq!(verify_row(&trust, &unsigned, T0), Err(Refusal::Unsigned));
+    // a generation nobody vouched for
+    let mut other_gen = thief.sign(&map).expect("signs");
+    other_gen.key_gen = 7;
+    assert_eq!(
+        verify_row(&trust, &other_gen, T0),
+        Err(Refusal::UntrustedKey { key_gen: 7 })
+    );
+    let out = accept(&trust, None, "eu1", &[forged], T0);
+    assert!(out.take.is_none());
+    assert!(
+        out.refused[0].refusal.alerts(),
+        "a forged signature alerts the operator"
+    );
+}
+
+#[test]
+fn a_node_without_an_anchored_map_key_takes_no_map() {
+    let key = MapKey::generate(0);
+    let (_, row) = chain(&key, 1).remove(0);
+    let release = key_trust(&[], &[], &[key.root_row(T0)], false);
+    assert_eq!(verify_row(&release, &row, T0), Err(Refusal::NoTrustedKey));
+    // a dev build trusts the first key it sees, once
+    let dev = key_trust(&[], &[], &[key.root_row(T0)], true);
+    assert!(verify_row(&dev, &row, T0).is_ok());
+}
+
+#[test]
+fn an_old_epoch_is_refused_after_the_newest_was_deleted_from_turso() {
+    let key = MapKey::generate(0);
+    let maps = chain(&key, 3);
+    let held = memory(&maps[2].0);
+    // Turso lost epoch 3; epochs 1 and 2 are still there
+    let rows: Vec<MapRow> = maps[..2].iter().map(|(_, r)| r.clone()).collect();
+    let out = accept(&anchored(&key), Some(&held), "eu1", &rows, T0);
+    assert!(out.take.is_none(), "the node keeps epoch 3");
+    assert_eq!(out.refused.len(), 1);
+    assert_eq!(out.refused[0].epoch, 2);
+    assert_eq!(out.refused[0].refusal, Refusal::Older { held: 3 });
+    assert!(out.refused[0].refusal.alerts());
+}
+
+#[test]
+fn a_fork_is_refused() {
+    let key = MapKey::generate(0);
+    let maps = chain(&key, 2);
+    let held = memory(&maps[1].0);
+    // a different epoch 2 (same predecessor, other content), properly signed
+    let mut other = maps[1].0.clone();
+    other.disks[3].weight_milli = 500;
+    let fork = key.sign(&other).expect("signs");
+    let out = accept(&anchored(&key), Some(&held), "eu1", &[fork.clone()], T0);
+    assert!(out.take.is_none());
+    assert!(matches!(out.refused[0].refusal, Refusal::Fork { .. }));
+    assert!(out.refused[0].refusal.alerts());
+    // and an epoch 3 built on the fork does not chain onto what the node holds
+    let on_fork = key.sign(&other.successor(T0)).expect("signs");
+    let out = accept(&anchored(&key), Some(&held), "eu1", &[on_fork], T0);
+    assert!(out.take.is_none());
+    assert_eq!(
+        out.refused[0].refusal,
+        Refusal::BrokenChain { prev_epoch: 2 }
+    );
+    // two different maps at one epoch in one poll: neither is taken
+    let out = accept(&anchored(&key), None, "eu1", &[maps[1].1.clone(), fork], T0);
+    assert_eq!(out.take.map(|(r, _)| r.epoch), None);
+}
+
+#[test]
+fn a_rotated_key_takes_over_through_the_chain() {
+    let k0 = MapKey::generate(0);
+    let k1 = MapKey::generate(1);
+    let rows = vec![k0.root_row(T0), k0.vouch(&k1, T0 + 3600)];
+    let trust = key_trust(&[k0.pin(0)], &[], &rows, false);
+    assert_eq!(trust.trusted.len(), 2, "{:?}", trust.refused);
+    let maps = chain(&k0, 1);
+    let next = maps[0].0.successor(T0 + 3600);
+    let row = k1.sign(&next).expect("signs");
+    let out = accept(
+        &trust,
+        Some(&memory(&maps[0].0)),
+        "eu1",
+        &[maps[0].1.clone(), row],
+        T0 + 3600,
+    );
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    assert_eq!(out.take.map(|(r, _)| (r.epoch, r.key_gen)), Some((2, 1)));
+    // a key that vouches for itself under another number is not part of the chain
+    let rogue = MapKey::generate(2);
+    let self_vouched = rogue.vouch(&rogue, T0);
+    let trust = key_trust(&[k0.pin(0)], &[], &[k0.root_row(T0), self_vouched], false);
+    assert_eq!(trust.trusted.len(), 1);
+}
+
+#[test]
+fn a_retired_key_signs_no_new_epoch() {
+    let k0 = MapKey::generate(0);
+    let k1 = MapKey::generate(1);
+    let rows = vec![k0.root_row(T0), k0.vouch(&k1, T0 + 3600)];
+    let trust = key_trust(&[k0.pin(0)], &[], &rows, false);
+    let (_, row) = chain(&k0, 1).remove(0);
+    let late = T0 + 3600 + KEY_OVERLAP_SECS;
+    assert_eq!(
+        verify_row(&trust, &row, late),
+        Err(Refusal::RetiredKey { key_gen: 0 })
+    );
+    assert!(verify_row(&trust, &row, late - 1).is_ok());
+}
+
+#[test]
+fn a_map_key_vouch_never_counts_as_a_token_master_vouch() {
+    let k0 = MapKey::generate(0);
+    let k1 = MapKey::generate(1);
+    let row: GenerationRow = k0.vouch(&k1, T0);
+    assert!(
+        !row.vouch_verifies(&k0.public_b64()),
+        "the token-master domain refuses it"
+    );
+    let anchors = [Pin {
+        gen: 0,
+        pubkey: k0.public_b64(),
+        activated_at: 0,
+    }];
+    let as_master = master::evaluate(&anchors, &[], &[k0.root_row(T0), row]);
+    assert_eq!(as_master.trusted.len(), 1);
+}
+
+#[test]
+fn the_bytes_do_not_depend_on_the_json_order_and_the_chain_names_them() {
+    let m = grid(1, 2, 3, Rule::ONE_SERVER, even);
+    let mut shuffled = m.clone();
+    shuffled.disks.reverse();
+    shuffled.servers.reverse();
+    assert_eq!(canonical(&m), canonical(&shuffled));
+    let next = m.successor(T0);
+    assert_eq!(next.epoch, 2);
+    assert_eq!(next.prev, map_hash_hex(&m));
+    assert_eq!(m.prev, ZERO_HASH);
+    let mut changed = m.clone();
+    changed.disks[0].weight_milli = 999;
+    assert_ne!(canonical(&m), canonical(&changed), "every field is signed");
+}
+
+#[test]
+fn a_huge_body_is_refused_before_it_is_parsed() {
+    let key = MapKey::generate(0);
+    let (_, mut row) = chain(&key, 1).remove(0);
+    row.body = format!("{{\"x\":\"{}\"}}", "a".repeat(MAX_BODY));
+    assert!(matches!(
+        verify_row(&anchored(&key), &row, T0),
+        Err(Refusal::BadBody { .. })
+    ));
+}
+
+#[test]
+fn a_key_entry_round_trips_and_its_anchor_parses() {
+    let k = MapKey::generate(3);
+    let back = MapKey::from_entry(&k.entry()).expect("parses");
+    assert_eq!(back.public_b64(), k.public_b64());
+    assert_eq!(back.gen, 3);
+    let pin = Pin::parse_anchor(&k.anchor()).expect("an anchor");
+    assert_eq!(pin.pubkey, k.public_b64());
+    assert!(
+        !format!("{k:?}").contains(&k.entry()),
+        "Debug never prints the key"
+    );
+}

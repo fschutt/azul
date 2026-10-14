@@ -1,0 +1,15 @@
+{
+ "contract": 1,
+ "command": "server status",
+ "env": "dev",
+ "at": 1760500000,
+ "server": 4,
+ "name": "ams1-s2",
+ "waiting": true,
+ "reported_at": null,
+ "inventory": null,
+ "check": [],
+ "worst": null,
+ "confirmed": null,
+ "disks": []
+}

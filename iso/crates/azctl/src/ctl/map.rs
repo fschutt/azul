@@ -1,0 +1,1239 @@
+//! `azctl map`: the cluster map from the operator's side.
+//!
+//! The next epoch is prepared as a DRAFT on this machine (`<config>/<env>/map-draft.json`): `map
+//! init`, `map rule`, `map dc add`, `server add` / `confirm` / `drain` / `remove` and `disk
+//! add` / `state` / `weight` / `replace` all edit it. `map plan` is the dry run against the
+//! published epoch: the shard positions that move, the bytes and the time at the link's speed,
+//! what the layout survives, and the burn-in gate (a disk becomes `In` only with a passed burn-in
+//! record of its own server for its serial). `map apply` signs the draft with the operator's map
+//! key (keychain `<env>/map-key`, never the token master) and inserts it into `cluster_maps`; the
+//! nodes take it on their next poll, and `map progress` shows how far it spread.
+//!
+//! The pure editing steps are functions over the draft, so the tests drive them without Turso.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use azlin_proto::args;
+use azlin_proto::control::rows;
+use azlin_proto::inventory::{admit, BurnInRecord, DiskRole, Inventory, Verdict};
+use azlin_proto::master::{GenerationRow, Trust};
+use azlin_proto::placement::diff::{self, Plan};
+use azlin_proto::placement::gate::{self, Evidence, Stopped};
+use azlin_proto::placement::map::{
+    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Rule, Server, ServerId,
+};
+use azlin_proto::placement::sign::{self, MapKey, MapRow};
+use serde::{Deserialize, Serialize};
+
+use azinit::util::now;
+
+use super::config::{config_dir, secret_name};
+use super::control::Ctl;
+use super::keychain;
+use super::out::{self, Action};
+
+pub const DEFAULT_CLUSTER: &str = "eu1";
+
+/// The link speed `map plan` estimates with when the operator names none: 10 Gbit/s at 80 %.
+pub const DEFAULT_LINK_BYTES_PER_SEC: u64 = 1_000_000_000;
+
+/// A server `server add` registered that has not reported its hardware yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingServer {
+    /// The node id and name `server add` registered.
+    pub id: ServerId,
+    pub name: String,
+    /// The datacenter it goes into.
+    pub dc: DcId,
+    /// When it was added, unix seconds.
+    pub added_at: i64,
+}
+
+/// A disk `server confirm` or `disk replace` refused, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedDisk {
+    /// The server and the disk (its tag, its device name, its model) that admission refused.
+    pub server: ServerId,
+    pub tag: String,
+    pub dev: String,
+    pub model: String,
+    /// Admission's reason, shown to the operator.
+    pub why: String,
+}
+
+/// The next epoch in preparation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Draft {
+    /// The file's format version.
+    pub v: u32,
+    /// The published epoch the draft builds on (0: nothing published yet) and its hash; `map
+    /// apply` refuses a draft whose base is no longer the newest epoch.
+    pub base_epoch: u64,
+    pub base_hash: String,
+    /// The next epoch's map.
+    pub map: ClusterMap,
+    /// Servers waiting for their first hardware report.
+    #[serde(default)]
+    pub pending: Vec<PendingServer>,
+    /// Serials by map disk id, from the servers' sealed reports: what the burn-in gate matches.
+    /// The draft lives only on the operator's machine.
+    #[serde(default)]
+    pub serials: BTreeMap<DiskId, String>,
+    /// Disks that `server confirm` refused, with the reason, until the server is confirmed again.
+    #[serde(default)]
+    pub refused: Vec<RefusedDisk>,
+}
+
+impl Draft {
+    /// A draft on top of `published` (or the first epoch of `cluster`).
+    pub fn on(published: Option<&ClusterMap>, cluster: &str, now: i64) -> Draft {
+        match published {
+            Some(m) => Draft {
+                v: 1,
+                base_epoch: m.epoch,
+                base_hash: sign::map_hash_hex(m),
+                map: m.successor(now),
+                pending: Vec::new(),
+                serials: BTreeMap::new(),
+                refused: Vec::new(),
+            },
+            None => Draft {
+                v: 1,
+                base_epoch: 0,
+                base_hash: String::new(),
+                map: ClusterMap::first(cluster, Rule::ONE_SERVER, now),
+                pending: Vec::new(),
+                serials: BTreeMap::new(),
+                refused: Vec::new(),
+            },
+        }
+    }
+}
+
+pub fn draft_path(env: &str) -> PathBuf {
+    config_dir().join(env).join("map-draft.json")
+}
+
+pub fn load_draft(env: &str) -> anyhow::Result<Option<Draft>> {
+    let p = draft_path(env);
+    match std::fs::read(&p) {
+        Ok(b) => Ok(Some(
+            serde_json::from_slice(&b).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?,
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(anyhow::anyhow!("{}: {e}", p.display())),
+    }
+}
+
+pub fn save_draft(env: &str, d: &Draft) -> anyhow::Result<()> {
+    let p = draft_path(env);
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(d)?)?;
+    std::fs::rename(&tmp, &p)?;
+    Ok(())
+}
+
+pub fn discard_draft(env: &str) -> anyhow::Result<()> {
+    match std::fs::remove_file(draft_path(env)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+// ---- editing the draft ------------------------------------------------------------------------
+
+fn bad(msg: impl Into<String>) -> anyhow::Error {
+    out::err(out::USAGE, msg.into())
+}
+
+/// The datacenter named `name`, added when new.
+pub fn ensure_dc(map: &mut ClusterMap, name: &str, metro: &str) -> DcId {
+    if let Some(d) = map.dcs.iter().find(|d| d.name == name) {
+        return d.id;
+    }
+    let id = map.next_dc_id();
+    map.dcs.push(Dc {
+        id,
+        name: name.to_string(),
+        metro: metro.to_string(),
+    });
+    id
+}
+
+pub fn set_rule(map: &mut ClusterMap, name: &str) -> anyhow::Result<()> {
+    map.rule = Rule::named(name).ok_or_else(|| {
+        bad(format!(
+            "no rule {name}: one-server, three-servers, three-dcs-one-server, three-dcs-two-servers, three-dcs, many-dcs"
+        ))
+    })?;
+    Ok(())
+}
+
+/// Adds a server (or updates its dialing details when it is there already).
+pub fn put_server(map: &mut ClusterMap, s: Server) -> anyhow::Result<()> {
+    if map.dc(s.dc).is_none() {
+        return Err(bad(format!("datacenter {} is not in the map", s.dc)));
+    }
+    match map.servers.iter_mut().find(|x| x.id == s.id) {
+        Some(x) => *x = s,
+        None => map.servers.push(s),
+    }
+    Ok(())
+}
+
+pub fn set_disk_state(map: &mut ClusterMap, disk: DiskId, state: DiskState) -> anyhow::Result<()> {
+    let k = map
+        .disk_mut(disk)
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no disk {disk} in the map")))?;
+    if !k.state.may_become(state) {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "disk {disk} is {}; it cannot become {} (new -> burn-in -> in -> draining -> out; out is final)",
+                k.state.as_str(),
+                state.as_str()
+            ),
+        ));
+    }
+    k.state = state;
+    Ok(())
+}
+
+pub fn set_disk_weight(
+    map: &mut ClusterMap,
+    disk: DiskId,
+    weight_milli: u32,
+) -> anyhow::Result<()> {
+    if weight_milli > azlin_proto::placement::map::MAX_WEIGHT_MILLI {
+        return Err(bad(
+            "weight_milli is at most 10000 (1000 = the disk's full share)",
+        ));
+    }
+    let k = map
+        .disk_mut(disk)
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no disk {disk} in the map")))?;
+    k.weight_milli = weight_milli;
+    Ok(())
+}
+
+/// Adds a disk of `server` as `New` (burn-in follows); returns its id.
+pub fn add_disk(
+    map: &mut ClusterMap,
+    server: ServerId,
+    tag: &str,
+    capacity_gb: u32,
+    weight_milli: u32,
+) -> anyhow::Result<DiskId> {
+    if map.server(server).is_none() {
+        return Err(out::err(
+            out::NOT_FOUND,
+            format!("no server {server} in the map"),
+        ));
+    }
+    if map
+        .disks_of(server)
+        .any(|k| k.tag == tag && k.state != DiskState::Out)
+    {
+        return Err(out::err(
+            out::REFUSED,
+            format!("server {server} has disk {tag} already"),
+        ));
+    }
+    let id = map.next_disk_id();
+    map.disks.push(Disk {
+        id,
+        server,
+        tag: tag.to_string(),
+        capacity_gb,
+        state: DiskState::New,
+        weight_milli,
+    });
+    Ok(id)
+}
+
+/// `server drain`: every disk of the server that takes shards starts draining (its shards are
+/// copied away while it still serves reads). The number of disks that changed.
+pub fn drain_server(map: &mut ClusterMap, server: ServerId) -> anyhow::Result<usize> {
+    if map.server(server).is_none() {
+        return Err(out::err(
+            out::NOT_FOUND,
+            format!("no server {server} in the map"),
+        ));
+    }
+    let mut n = 0;
+    for k in map.disks.iter_mut().filter(|k| k.server == server) {
+        match k.state {
+            DiskState::In => {
+                k.state = DiskState::Draining;
+                n += 1;
+            }
+            DiskState::New | DiskState::BurnIn => {
+                k.state = DiskState::Out;
+                n += 1;
+            }
+            DiskState::Draining | DiskState::Out => {}
+        }
+    }
+    Ok(n)
+}
+
+/// `server remove`: the server's disks go `Out`. Without `force` only a server whose disks are
+/// already draining in the published map (so its shards had an epoch to move away) is taken:
+/// redundancy never drops by a removal. `force` is for a dead server whose shards are rebuilt.
+pub fn remove_server(
+    published: Option<&ClusterMap>,
+    map: &mut ClusterMap,
+    server: ServerId,
+    force: bool,
+) -> anyhow::Result<usize> {
+    if map.server(server).is_none() {
+        return Err(out::err(
+            out::NOT_FOUND,
+            format!("no server {server} in the map"),
+        ));
+    }
+    if !force {
+        let still_in: Vec<DiskId> = published
+            .map(|m| {
+                m.disks_of(server)
+                    .filter(|k| k.state == DiskState::In)
+                    .map(|k| k.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !still_in.is_empty() {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "server {server} still holds shards on disks {still_in:?} in the published map: `server drain {server}`, `map apply`, wait for the moves, then remove (--force for a dead server)"
+                ),
+            ));
+        }
+    }
+    let mut n = 0;
+    for k in map
+        .disks
+        .iter_mut()
+        .filter(|k| k.server == server && k.state != DiskState::Out)
+    {
+        k.state = DiskState::Out;
+        n += 1;
+    }
+    map.meta_voters.retain(|v| *v != server);
+    Ok(n)
+}
+
+/// What `server confirm` did with a server's reported disks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Confirmed {
+    /// Disks put into the draft, now in burn-in: (disk id, tag, weight_milli).
+    pub added: Vec<(DiskId, String, u32)>,
+    /// Disks admission refused.
+    pub refused: Vec<RefusedDisk>,
+    /// Disks the draft has already.
+    pub known: Vec<String>,
+}
+
+/// GB of a disk for its weight: the reported size, rounded down.
+fn capacity_gb(size_bytes: u64) -> u32 {
+    u32::try_from(size_bytes / 1_000_000_000).unwrap_or(u32::MAX)
+}
+
+/// `server confirm`: every data disk of the report that admission takes goes into the draft and
+/// straight into burn-in (`New` -> `BurnIn`); SMR, desktop and failing disks are refused with the
+/// reason. `serials` (tag -> serial, unsealed) is kept for the burn-in gate.
+pub fn confirm_server(
+    draft: &mut Draft,
+    server: ServerId,
+    inv: &Inventory,
+    serials: &BTreeMap<String, String>,
+) -> anyhow::Result<Confirmed> {
+    if draft.map.server(server).is_none() {
+        return Err(out::err(
+            out::NOT_FOUND,
+            format!("server {server} is not in the draft: `server add` first"),
+        ));
+    }
+    let mut out = Confirmed::default();
+    draft.refused.retain(|r| r.server != server);
+    for d in inv.disks.iter().filter(|d| d.role == DiskRole::Data) {
+        if draft
+            .map
+            .disks_of(server)
+            .any(|k| k.tag == d.tag && k.state != DiskState::Out)
+        {
+            out.known.push(d.tag.clone());
+            continue;
+        }
+        match admit(d, inv.process_mode) {
+            Verdict::Refuse { why } => {
+                let r = RefusedDisk {
+                    server,
+                    tag: d.tag.clone(),
+                    dev: d.dev.clone(),
+                    model: d.model.clone(),
+                    why,
+                };
+                draft.refused.push(r.clone());
+                out.refused.push(r);
+            }
+            Verdict::Admit { weight_milli } => {
+                let id = add_disk(
+                    &mut draft.map,
+                    server,
+                    &d.tag,
+                    capacity_gb(d.size_bytes),
+                    weight_milli,
+                )?;
+                set_disk_state(&mut draft.map, id, DiskState::BurnIn)?;
+                if let Some(s) = serials.get(&d.tag) {
+                    draft.serials.insert(id, s.clone());
+                }
+                out.added.push((id, d.tag.clone(), weight_milli));
+            }
+        }
+    }
+    draft.pending.retain(|p| p.id != server);
+    Ok(out)
+}
+
+/// Disks in burn-in whose burn-in passed (the gate lets them in) become `In`. Returns their ids.
+pub fn promote_burned_in(draft: &mut Draft, evidence: &[Evidence]) -> Vec<DiskId> {
+    let candidates: Vec<DiskId> = draft
+        .map
+        .disks
+        .iter()
+        .filter(|k| k.state == DiskState::BurnIn)
+        .map(|k| k.id)
+        .collect();
+    let mut promoted = Vec::new();
+    for id in candidates {
+        let mut trial = draft.map.clone();
+        if let Some(k) = trial.disk_mut(id) {
+            k.state = DiskState::In;
+        }
+        let only: Vec<Stopped> = gate::check(Some(&draft.map), &trial, evidence, &draft.serials)
+            .into_iter()
+            .filter(|s| s.disk == id)
+            .collect();
+        if only.is_empty() {
+            if let Some(k) = draft.map.disk_mut(id) {
+                k.state = DiskState::In;
+            }
+            promoted.push(id);
+        }
+    }
+    promoted
+}
+
+/// `disk replace`: the old disk drains (or, `dead`, goes out at once), and the server's newest
+/// report's data disk that the map does not know yet is enrolled (admission, then burn-in).
+pub fn replace_disk(
+    draft: &mut Draft,
+    old: DiskId,
+    dead: bool,
+    inv: &Inventory,
+    serials: &BTreeMap<String, String>,
+) -> anyhow::Result<Confirmed> {
+    let server = draft
+        .map
+        .disk(old)
+        .map(|k| k.server)
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no disk {old} in the map")))?;
+    let next = if dead {
+        DiskState::Out
+    } else {
+        DiskState::Draining
+    };
+    let state = draft
+        .map
+        .disk(old)
+        .map(|k| k.state)
+        .unwrap_or(DiskState::Out);
+    if state == DiskState::In || dead {
+        set_disk_state(&mut draft.map, old, next)?;
+    } else if state != DiskState::Draining && state != DiskState::Out {
+        set_disk_state(&mut draft.map, old, DiskState::Out)?;
+    }
+    confirm_server(draft, server, inv, serials)
+}
+
+/// The disk whose serial is `serial` (from the draft's serials).
+pub fn disk_by_serial(draft: &Draft, serial: &str) -> Option<DiskId> {
+    draft
+        .serials
+        .iter()
+        .find(|(_, s)| s.trim() == serial.trim())
+        .map(|(id, _)| *id)
+}
+
+// ---- the plan ---------------------------------------------------------------------------------
+
+/// One line of what the draft changes against the published map.
+fn changes(old: Option<&ClusterMap>, new: &ClusterMap) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(old) = old else {
+        out.push(format!("the first epoch of cluster {}", new.cluster));
+        return out;
+    };
+    if old.rule != new.rule {
+        out.push(format!("rule {} -> {}", old.rule.name(), new.rule.name()));
+    }
+    for d in &new.dcs {
+        if old.dc(d.id).is_none() {
+            out.push(format!("datacenter {} ({}) joins", d.name, d.id));
+        }
+    }
+    for s in &new.servers {
+        if old.server(s.id).is_none() {
+            out.push(format!("server {} ({}) joins", s.name, s.id));
+        }
+    }
+    for k in &new.disks {
+        match old.disk(k.id) {
+            None => out.push(format!(
+                "disk {} on server {} joins as {}",
+                k.id,
+                k.server,
+                k.state.as_str()
+            )),
+            Some(o) if o.state != k.state => out.push(format!(
+                "disk {}: {} -> {}",
+                k.id,
+                o.state.as_str(),
+                k.state.as_str()
+            )),
+            Some(o) if o.weight_milli != k.weight_milli => out.push(format!(
+                "disk {}: weight {} -> {}",
+                k.id, o.weight_milli, k.weight_milli
+            )),
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+/// A gate refusal as the plan shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GateRow {
+    /// The disk that may not become `In`, its server, and why.
+    pub disk: DiskId,
+    pub server: ServerId,
+    pub why: String,
+}
+
+/// `map plan`: everything the operator reads before `map apply`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanDoc {
+    /// The cluster, the published epoch and the draft's.
+    pub cluster: String,
+    pub from_epoch: u64,
+    pub to_epoch: u64,
+    /// The draft's rule by name.
+    pub rule: String,
+    /// What the draft changes, a line each.
+    pub changes: Vec<String>,
+    /// The moves and the survival; None when the draft cannot be placed (see `error`).
+    pub plan: Option<Plan>,
+    /// Why the draft cannot be placed or checked, when it cannot.
+    pub error: Option<String>,
+    /// Disks that would become `In` without a passed burn-in of their own: `map apply` refuses.
+    pub gate: Vec<GateRow>,
+    /// What the cluster stores, what the moves copy, at what speed, and how long that takes.
+    pub stored_bytes: u64,
+    pub bytes_to_move: u64,
+    pub link_bytes_per_sec: u64,
+    pub seconds: u64,
+    /// Servers waiting for their first report, and disks refused at confirm.
+    pub pending: Vec<PendingServer>,
+    pub refused_disks: Vec<RefusedDisk>,
+    /// The draft can be signed as it is.
+    pub ok: bool,
+    /// The plan's warnings, the gate's refusals, the waiting servers, in sentences.
+    pub warnings: Vec<String>,
+}
+
+/// The plan of `draft` against `published`.
+pub fn plan_doc(
+    published: Option<&ClusterMap>,
+    draft: &Draft,
+    evidence: &[Evidence],
+    stored_bytes: u64,
+    link_bytes_per_sec: u64,
+) -> PlanDoc {
+    let new = &draft.map;
+    let gate: Vec<GateRow> = gate::check(published, new, evidence, &draft.serials)
+        .into_iter()
+        .map(|s| GateRow {
+            disk: s.disk,
+            server: new.disk(s.disk).map(|k| k.server).unwrap_or(0),
+            why: s.refusal.to_string(),
+        })
+        .collect();
+    let mut warnings = Vec::new();
+    let (plan, error) = match new.validate() {
+        Err(e) => (None, Some(e.to_string())),
+        Ok(()) => match diff::plan(published, new) {
+            Ok(p) => (Some(p), None),
+            Err(e) => (None, Some(e.to_string())),
+        },
+    };
+    if let Some(p) = &plan {
+        warnings.extend(p.warnings.iter().cloned());
+    }
+    for g in &gate {
+        warnings.push(format!("disk {} may not become in: {}", g.disk, g.why));
+    }
+    for p in &draft.pending {
+        warnings.push(format!(
+            "server {} ({}) has not reported its hardware yet",
+            p.name, p.id
+        ));
+    }
+    let bytes = plan
+        .as_ref()
+        .map(|p| p.bytes_to_move(stored_bytes))
+        .unwrap_or(0);
+    let unchanged =
+        published.is_some_and(|m| sign::canonical(&with_epoch(m, new)) == sign::canonical(new));
+    if unchanged {
+        warnings.push("the draft changes nothing against the published epoch".to_string());
+    }
+    PlanDoc {
+        cluster: new.cluster.clone(),
+        from_epoch: published.map(|m| m.epoch).unwrap_or(0),
+        to_epoch: new.epoch,
+        rule: new.rule.name().to_string(),
+        changes: changes(published, new),
+        ok: error.is_none() && gate.is_empty() && !unchanged,
+        plan,
+        error,
+        gate,
+        stored_bytes,
+        bytes_to_move: bytes,
+        link_bytes_per_sec,
+        seconds: diff::seconds_at(bytes, link_bytes_per_sec),
+        pending: draft.pending.clone(),
+        refused_disks: draft.refused.clone(),
+        warnings,
+    }
+}
+
+/// `m` as if it were at `new`'s epoch (to tell a draft that changes nothing).
+fn with_epoch(m: &ClusterMap, new: &ClusterMap) -> ClusterMap {
+    let mut c = m.clone();
+    c.epoch = new.epoch;
+    c.prev = new.prev.clone();
+    c.created_at = new.created_at;
+    c
+}
+
+pub fn plan_text(d: &PlanDoc) -> String {
+    let mut t = format!(
+        "cluster {}: epoch {} -> {} (rule {})\n",
+        d.cluster, d.from_epoch, d.to_epoch, d.rule
+    );
+    for c in &d.changes {
+        t.push_str(&format!("  {c}\n"));
+    }
+    if let Some(p) = &d.plan {
+        t.push_str(&format!(
+            "moves: {} shard positions in {} groups ({}.{} %), {:.2}x the fewest possible\n",
+            p.moved,
+            p.groups_touched,
+            p.moved_permille() / 10,
+            p.moved_permille() % 10,
+            f64::from(p.ratio_permille()) / 1000.0
+        ));
+        if d.bytes_to_move > 0 {
+            t.push_str(&format!(
+                "about {} GB to copy, {} at {} MB/s\n",
+                d.bytes_to_move / 1_000_000_000,
+                duration(d.seconds),
+                d.link_bytes_per_sec / 1_000_000
+            ));
+        }
+        let s = &p.survival;
+        t.push_str(&format!(
+            "survives: a disk {}, a server {}, a datacenter {}\n",
+            yes_no(s.survives_disk),
+            yes_no(s.survives_server),
+            if s.datacenters >= 3 {
+                yes_no(s.survives_dc)
+            } else {
+                "n/a (fewer than 3)"
+            }
+        ));
+    }
+    if let Some(e) = &d.error {
+        t.push_str(&format!("cannot be placed: {e}\n"));
+    }
+    for w in &d.warnings {
+        t.push_str(&format!("  warning: {w}\n"));
+    }
+    t.push_str(if d.ok {
+        "ready: `azctl map apply`\n"
+    } else {
+        "not ready to apply\n"
+    });
+    t
+}
+
+/// `3 d 4 h`, `5 h 20 min`, `12 min`, `40 s`.
+pub fn duration(secs: u64) -> String {
+    let (d, h, m) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
+    if d > 0 {
+        format!("{d} d {h} h")
+    } else if h > 0 {
+        format!("{h} h {m} min")
+    } else if m > 0 {
+        format!("{m} min")
+    } else {
+        format!("{secs} s")
+    }
+}
+
+fn yes_no(b: bool) -> &'static str {
+    if b {
+        "yes"
+    } else {
+        "NO"
+    }
+}
+
+// ---- Turso: the published map, the keys, burn-in records ---------------------------------------
+
+/// The map-key rows.
+pub async fn key_rows(ctl: &Ctl) -> anyhow::Result<Vec<GenerationRow>> {
+    let r = ctl
+        .client
+        .query("select * from map_keys order by gen", vec![])
+        .await?;
+    Ok(r.iter().map(rows::row_generation).collect())
+}
+
+/// What azctl trusts: its own key's generations (the keychain's) as anchors, then the chain.
+pub fn own_trust(env: &str, key_rows: &[GenerationRow]) -> Trust {
+    let anchors: Vec<azlin_proto::master::Pin> = key_rows
+        .iter()
+        .filter(|r| r.vouched_by.is_none())
+        .take(1)
+        .map(|r| azlin_proto::master::Pin {
+            gen: r.gen,
+            pubkey: r.pubkey.clone(),
+            activated_at: r.activated_at,
+        })
+        .collect();
+    let mut t = sign::key_trust(&anchors, &[], key_rows, false);
+    // a root row that is not this keychain's key is no anchor of ours
+    if let Some(k) = map_key(env) {
+        let ours = key_rows
+            .iter()
+            .any(|r| r.gen == k.gen && r.pubkey == k.public_b64())
+            || t.trusted.iter().any(|p| p.pubkey == k.public_b64());
+        if !ours {
+            t.trusted.clear();
+        }
+    }
+    t
+}
+
+/// The newest published map of `cluster` that verifies, with its row.
+pub async fn published(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+) -> anyhow::Result<Option<(MapRow, ClusterMap)>> {
+    let keys = key_rows(ctl).await?;
+    let trust = own_trust(env, &keys);
+    let r = ctl
+        .client
+        .query(
+            "select cluster, epoch, body, hash, key_gen, sig, created_at from cluster_maps where cluster = ? order by epoch desc limit 4",
+            args![cluster],
+        )
+        .await?;
+    let rows: Vec<MapRow> = r
+        .iter()
+        .map(|r| MapRow {
+            cluster: r.str("cluster"),
+            epoch: u64::try_from(r.i64("epoch")).unwrap_or(0),
+            body: r.str("body"),
+            hash: r.str("hash"),
+            key_gen: u32::try_from(r.i64("key_gen")).unwrap_or(u32::MAX),
+            sig: r.str("sig"),
+            created_at: r.i64("created_at"),
+        })
+        .collect();
+    let Some(newest) = rows.first() else {
+        return Ok(None);
+    };
+    let map = sign::verify_row(&trust, newest, now()).map_err(|e| {
+        out::err(
+            out::REFUSED,
+            format!(
+                "the newest published map (epoch {}) does not verify: {e}",
+                newest.epoch
+            ),
+        )
+    })?;
+    Ok(Some((newest.clone(), map)))
+}
+
+/// The draft, or a new one on top of the published map.
+pub async fn draft(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+) -> anyhow::Result<(Draft, Option<ClusterMap>)> {
+    let published = published(ctl, env, cluster).await?.map(|(_, m)| m);
+    let d = match load_draft(env)? {
+        Some(d) => d,
+        None => Draft::on(published.as_ref(), cluster, now()),
+    };
+    Ok((d, published))
+}
+
+/// The burn-in records of the draft's servers, unsealed with the inventory key (records that do
+/// not open are skipped with a line; the gate then reports the disk as without a record).
+pub async fn evidence(ctl: &Ctl, env: &str, draft: &Draft) -> anyhow::Result<Vec<Evidence>> {
+    let Some(key) = super::servers::inventory_key(env, false)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for s in &draft.map.servers {
+        let rs = ctl
+            .rows(
+                "select body_sealed, sig from burnin_records where node_id = ? order by finished_at desc limit 64",
+                args![i64::from(s.id)],
+            )
+            .await?;
+        for r in rs {
+            let sealed = r.get("body_sealed").cloned().unwrap_or_default();
+            let sig = r.get("sig").cloned().unwrap_or_default();
+            let opened = key
+                .unseal_b64(&sealed)
+                .map_err(|e| e.to_string())
+                .and_then(|b| {
+                    serde_json::from_slice::<BurnInRecord>(&b).map_err(|e| e.to_string())
+                });
+            match opened {
+                Ok(record) => out.push(Evidence { record, sig }),
+                Err(e) => say!("a burn-in record of server {} does not open: {e}", s.id),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What the cluster stores (the nodes' used bytes), for the plan's byte estimate.
+pub async fn stored_bytes(ctl: &Ctl) -> u64 {
+    match ctl.statuses().await {
+        Ok(st) => st
+            .iter()
+            .map(|s| u64::try_from(s.disk_used.unwrap_or(0)).unwrap_or(0))
+            .sum(),
+        Err(_) => 0,
+    }
+}
+
+// ---- the map key --------------------------------------------------------------------------------
+
+fn key_name(env: &str) -> String {
+    secret_name(env, "map-key")
+}
+
+/// The operator's current map key from the keychain.
+pub fn map_key(env: &str) -> Option<MapKey> {
+    let s = keychain::get(&key_name(env))?;
+    MapKey::from_entry(&s).ok()
+}
+
+/// `map key init`: a first map key (generation 0) in the keychain and its root row in
+/// `map_keys`. A key that exists is kept.
+pub async fn key_init(ctl: &Ctl, env: &str) -> anyhow::Result<(MapKey, bool)> {
+    let rows = key_rows(ctl).await?;
+    if let Some(k) = map_key(env) {
+        if !rows.iter().any(|r| r.gen == k.gen) {
+            insert_key_row(ctl, &k.root_row(now())).await?;
+        }
+        return Ok((k, false));
+    }
+    if let Some(r) = rows.first() {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "map_keys has generation {} already, but this keychain has no map key: copy `{}` from the machine that made it",
+                r.gen,
+                key_name(env)
+            ),
+        ));
+    }
+    let k = MapKey::generate(0);
+    keychain::set(&key_name(env), &k.entry()).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+    insert_key_row(ctl, &k.root_row(now())).await?;
+    Ok((k, true))
+}
+
+async fn insert_key_row(ctl: &Ctl, r: &GenerationRow) -> anyhow::Result<()> {
+    ctl.client
+        .execute(
+            "insert into map_keys (gen, pubkey, vouched_by, vouch, activated_at, created_at) values (?, ?, ?, ?, ?, ?)",
+            args![r.gen, r.pubkey.as_str(), r.vouched_by, r.vouch.clone(), r.activated_at, now()],
+        )
+        .await?;
+    Ok(())
+}
+
+/// `map key rotate`: the next generation, vouched for by the current key, becomes the keychain's
+/// key (the old one stays as `<env>/map-key-g<N>`). The caller re-signs the current map with it.
+pub async fn key_rotate(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
+    let old = map_key(env).ok_or_else(|| {
+        out::err(
+            out::NOT_CONFIGURED,
+            "no map key in this keychain: `azctl map key init`",
+        )
+    })?;
+    let next = MapKey::generate(old.gen.saturating_add(1));
+    let row = old.vouch(&next, now());
+    keychain::set(
+        &secret_name(env, &format!("map-key-g{}", old.gen)),
+        &old.entry(),
+    )
+    .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+    insert_key_row(ctl, &row).await?;
+    keychain::set(&key_name(env), &next.entry()).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+    Ok(next)
+}
+
+/// Inserts a signed row; an existing (cluster, epoch) is refused by the primary key, so two
+/// operators cannot publish one epoch twice.
+pub async fn publish(ctl: &Ctl, row: &MapRow) -> anyhow::Result<()> {
+    ctl.client
+        .execute(
+            "insert into cluster_maps (cluster, epoch, body, hash, key_gen, sig, created_at) values (?, ?, ?, ?, ?, ?, ?)",
+            args![row.cluster.as_str(), row.epoch, row.body.as_str(), row.hash.as_str(), row.key_gen, row.sig.as_str(), row.created_at],
+        )
+        .await
+        .map_err(|e| out::err(out::REFUSED, format!("cluster_maps: {e} (did someone publish epoch {} meanwhile? `azctl map show`)", row.epoch)))?;
+    Ok(())
+}
+
+/// `map apply`: the plan, then (with --yes) the signature and the insert.
+pub async fn apply(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+    link: u64,
+    yes: bool,
+    dry_run: bool,
+    dev_skip_burnin: bool,
+) -> anyhow::Result<Action> {
+    let (mut d, published) = draft(ctl, env, cluster).await?;
+    if d.base_epoch != published.as_ref().map(|m| m.epoch).unwrap_or(0) {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "the draft builds on epoch {}, but epoch {} is published now: `azctl map draft --discard` and redo the changes",
+                d.base_epoch,
+                published.as_ref().map(|m| m.epoch).unwrap_or(0)
+            ),
+        ));
+    }
+    let ev = evidence(ctl, env, &d).await?;
+    let mut promoted = promote_burned_in(&mut d, &ev);
+    if dev_skip_burnin && env == "dev" {
+        // the dev stack's process-mode "disks" are directories: nothing to burn in
+        for k in d
+            .map
+            .disks
+            .iter_mut()
+            .filter(|k| k.state == DiskState::BurnIn)
+        {
+            k.state = DiskState::In;
+            promoted.push(k.id);
+        }
+    }
+    let mut plan = plan_doc(published.as_ref(), &d, &ev, stored_bytes(ctl).await, link);
+    if dev_skip_burnin {
+        if env != "dev" {
+            return Err(out::err(
+                out::REFUSED,
+                "--dev-skip-burnin is for the dev environment's process-mode disks only",
+            ));
+        }
+        plan.warnings
+            .push("dev: the burn-in gate is skipped".to_string());
+        plan.gate.clear();
+        plan.ok = plan.error.is_none();
+    }
+    let mut a = Action::new(
+        "map apply",
+        dry_run,
+        format!(
+            "sign and publish cluster {} epoch {}",
+            d.map.cluster, d.map.epoch
+        ),
+    );
+    a.destructive = true;
+    a.steps = vec![
+        format!("check the draft against epoch {}", plan.from_epoch),
+        format!("sign epoch {} with the map key", plan.to_epoch),
+        "insert it into cluster_maps; every node takes it on its next poll".to_string(),
+    ];
+    for id in &promoted {
+        a.steps.push(format!("disk {id} passed burn-in: in"));
+    }
+    a.warnings = plan.warnings.clone();
+    a.details = serde_json::to_value(&plan)?;
+    if !plan.ok {
+        return Err(out::err(
+            out::REFUSED,
+            format!("the draft cannot be applied:\n{}", plan_text(&plan)),
+        ));
+    }
+    if dry_run {
+        return Ok(a);
+    }
+    if !super::config::confirm(&format!("sign and publish epoch {}?", d.map.epoch), yes)? {
+        return Err(out::err(out::REFUSED, "cancelled"));
+    }
+    let key = match map_key(env) {
+        Some(k) => k,
+        None if env == "dev" => key_init(ctl, env).await?.0,
+        None => return Err(out::err(out::NOT_CONFIGURED, "no map key in this keychain: `azctl map key init` (or copy it from the machine that has it)")),
+    };
+    if key_rows(ctl).await?.is_empty() {
+        insert_key_row(ctl, &key.root_row(now())).await?;
+    }
+    d.map.created_at = now();
+    let row = key
+        .sign(&d.map)
+        .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+    publish(ctl, &row).await?;
+    discard_draft(env)?;
+    a.finish(serde_json::json!({ "epoch": row.epoch, "hash": row.hash, "key_gen": row.key_gen }));
+    Ok(a)
+}
+
+/// One node's view of the map, for `map progress`.
+#[derive(Debug, Clone, Serialize)]
+pub struct NodeEpoch {
+    /// The node.
+    pub node_id: i64,
+    pub name: String,
+    /// The map epoch its last heartbeat named, and when that was.
+    pub epoch: Option<u64>,
+    pub reported_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProgressDoc {
+    /// The cluster and its newest published epoch.
+    pub cluster: String,
+    pub epoch: Option<u64>,
+    /// Nodes that hold the newest epoch, of all that report one.
+    pub current: usize,
+    /// Every node's epoch.
+    pub nodes: Vec<NodeEpoch>,
+    /// Shard moves left: the PG engine reports them (a later phase); none until then.
+    pub moves_left: Option<u64>,
+}
+
+pub async fn progress(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<ProgressDoc> {
+    let epoch = published(ctl, env, cluster).await?.map(|(r, _)| r.epoch);
+    let nodes = ctl.nodes(None).await?;
+    let rs = ctl
+        .rows(
+            "select node_id, map_epoch, reported_at from node_status",
+            vec![],
+        )
+        .await?;
+    let mut out = Vec::new();
+    for n in nodes {
+        let r = rs
+            .iter()
+            .find(|r| r.get("node_id").map(String::as_str) == Some(n.id.to_string().as_str()));
+        out.push(NodeEpoch {
+            node_id: n.id,
+            name: n.name.clone(),
+            epoch: r
+                .and_then(|r| r.get("map_epoch"))
+                .and_then(|v| v.parse().ok()),
+            reported_at: r
+                .and_then(|r| r.get("reported_at"))
+                .and_then(|v| v.parse().ok()),
+        });
+    }
+    Ok(ProgressDoc {
+        cluster: cluster.to_string(),
+        epoch,
+        current: out
+            .iter()
+            .filter(|n| n.epoch.is_some() && n.epoch == epoch)
+            .count(),
+        nodes: out,
+        moves_left: None,
+    })
+}
+
+pub fn progress_text(p: &ProgressDoc) -> String {
+    let mut t = match p.epoch {
+        Some(e) => format!(
+            "cluster {} epoch {}: {} of {} nodes hold it\n",
+            p.cluster,
+            e,
+            p.current,
+            p.nodes.len()
+        ),
+        None => format!("cluster {}: no map published\n", p.cluster),
+    };
+    for n in &p.nodes {
+        t.push_str(&format!(
+            "  {:<10} {}\n",
+            n.name,
+            n.epoch
+                .map(|e| format!("epoch {e}"))
+                .unwrap_or_else(|| "-".into())
+        ));
+    }
+    t
+}
+
+/// `map show`: the draft, the published epoch and what differs.
+#[derive(Debug, Clone, Serialize)]
+pub struct ShowDoc {
+    pub cluster: String,
+    /// The newest published map, its hash and the map-key generation that signed it.
+    pub published: Option<ClusterMap>,
+    pub published_hash: Option<String>,
+    pub key_gen: Option<u32>,
+    /// The draft on this machine, and what it changes.
+    pub draft: Option<Draft>,
+    pub changes: Vec<String>,
+    /// Per server: disks by state, for the tree view.
+    pub servers: Vec<ServerSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerSummary {
+    /// The server, its name and its datacenter's name.
+    pub id: ServerId,
+    pub name: String,
+    pub dc: String,
+    /// Its disks that are not out, then by state.
+    pub disks: usize,
+    pub in_disks: usize,
+    pub burn_in: usize,
+    pub draining: usize,
+    /// The capacity of its `In` disks.
+    pub capacity_gb: u64,
+    /// Still waiting for its first hardware report.
+    pub pending: bool,
+}
+
+pub fn summaries(d: &Draft) -> Vec<ServerSummary> {
+    d.map
+        .servers
+        .iter()
+        .map(|s| {
+            let ks: Vec<&Disk> = d.map.disks_of(s.id).collect();
+            let count = |st: DiskState| ks.iter().filter(|k| k.state == st).count();
+            ServerSummary {
+                id: s.id,
+                name: s.name.clone(),
+                dc: d.map.dc(s.dc).map(|x| x.name.clone()).unwrap_or_default(),
+                disks: ks.iter().filter(|k| k.state != DiskState::Out).count(),
+                in_disks: count(DiskState::In),
+                burn_in: count(DiskState::BurnIn) + count(DiskState::New),
+                draining: count(DiskState::Draining),
+                capacity_gb: ks
+                    .iter()
+                    .filter(|k| k.state == DiskState::In)
+                    .map(|k| u64::from(k.capacity_gb))
+                    .sum(),
+                pending: d.pending.iter().any(|p| p.id == s.id),
+            }
+        })
+        .collect()
+}
+
+pub async fn show(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<ShowDoc> {
+    let published = published(ctl, env, cluster).await?;
+    let draft = load_draft(env)?;
+    let base = Draft::on(published.as_ref().map(|(_, m)| m), cluster, now());
+    let shown = draft.as_ref().unwrap_or(&base);
+    Ok(ShowDoc {
+        cluster: cluster.to_string(),
+        changes: draft
+            .as_ref()
+            .map(|d| changes(published.as_ref().map(|(_, m)| m), &d.map))
+            .unwrap_or_default(),
+        servers: summaries(shown),
+        published_hash: published.as_ref().map(|(r, _)| r.hash.clone()),
+        key_gen: published.as_ref().map(|(r, _)| r.key_gen),
+        published: published.map(|(_, m)| m),
+        draft,
+    })
+}
+
+pub fn show_text(s: &ShowDoc) -> String {
+    let mut t = match &s.published {
+        Some(m) => format!(
+            "cluster {} epoch {} ({}), rule {}, signed by map key g{}\n",
+            s.cluster,
+            m.epoch,
+            s.published_hash
+                .as_deref()
+                .and_then(|h| h.get(..12))
+                .unwrap_or("-"),
+            m.rule.name(),
+            s.key_gen.unwrap_or(0)
+        ),
+        None => format!("cluster {}: no map published yet\n", s.cluster),
+    };
+    for v in &s.servers {
+        t.push_str(&format!(
+            "  {:<12} {:<8} {:>2} disks: {} in, {} in burn-in, {} draining, {} TB{}\n",
+            v.name,
+            v.dc,
+            v.disks,
+            v.in_disks,
+            v.burn_in,
+            v.draining,
+            v.capacity_gb / 1000,
+            if v.pending {
+                "  (waiting for its first report)"
+            } else {
+                ""
+            }
+        ));
+    }
+    match &s.draft {
+        Some(d) => {
+            t.push_str(&format!("draft of epoch {}:\n", d.map.epoch));
+            for c in &s.changes {
+                t.push_str(&format!("  {c}\n"));
+            }
+            t.push_str("`azctl map plan` to see what it moves\n");
+        }
+        None => t.push_str("no draft\n"),
+    }
+    t
+}
+
+/// The servers a fresh draft needs dialing details for come from their `nodes` rows.
+pub fn server_from_node(n: &azlin_proto::control::Node, dc: DcId) -> Server {
+    Server {
+        id: u32::try_from(n.id).unwrap_or(u32::MAX),
+        dc,
+        name: n.name.clone(),
+        sign_pubkey: n.sign_pubkey.clone(),
+        cluster_addr: n.cluster_addr.clone(),
+        public_url: n.public_url.clone(),
+    }
+}

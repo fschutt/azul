@@ -190,7 +190,8 @@ create table if not exists node_status (       -- the heartbeat, every 30 s
   repair_eta integer, last_scrub_at integer, disk_used integer, disk_total integer,
   started_at integer, ready integer, reported_at integer, failed_disks text,
   token_until integer,                  -- when the node's Turso token in use ends
-  conditions text);                     -- JSON (azlin_proto::alerts::NodeConditions): since when its DNS, firewall, clock and control copy are off
+  conditions text,                      -- JSON (azlin_proto::alerts::NodeConditions): since when its DNS, firewall, clock and control copy are off
+  map_epoch integer);                   -- the cluster-map epoch the node holds (`azctl map progress`)
 create table if not exists node_config (       -- changes that need no reboot (§7.7 rule 8), read on each poll
   key text primary key, value text not null,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
@@ -296,6 +297,52 @@ create table if not exists node_logs (         -- the node's log ring (kernel, i
   primary key (node_id, boot_id, seq));
 create index if not exists node_logs_at on node_logs(at);
 
+-- The cluster map (azlin_proto::placement): which disks hold which placement groups. Append-only:
+-- `azctl map apply` inserts one row per epoch and never changes one; nodes read the newest rows,
+-- check the operator map key's signature and the hash chain, and remember what they took.
+create table if not exists cluster_maps (
+  cluster text not null,                -- eu1: one chain of maps per cluster
+  epoch integer not null,               -- strictly increasing
+  body text not null,                   -- the map as JSON (placement::ClusterMap)
+  hash text not null,                   -- hex BLAKE3 of the canonical bytes; the next epoch's prev
+  key_gen integer not null,             -- the map-key generation that signed it
+  sig text not null,                    -- Ed25519 over the canonical bytes (placement::sign)
+  created_at integer not null,
+  primary key (cluster, epoch));
+create table if not exists map_keys (   -- the operator's map keys: one generation vouches for the next
+  gen integer primary key,
+  pubkey text not null,                 -- Ed25519, base64; node.toml [map] keys anchors the first
+  vouched_by integer, vouch text,       -- the previous generation's signature (null: the root)
+  activated_at integer not null, created_at integer not null);
+create table if not exists node_inventory (   -- a node's hardware report, newest only; the node writes its own row
+  node_id integer primary key,
+  reported_at integer not null,
+  body text not null,                   -- JSON (azlin_proto::inventory::Inventory): disks by tag, NICs, RAM, clock
+  serials_sealed text,                  -- {"<tag>": "<serial>"} sealed to the operator's inventory key
+  sig text not null);                   -- the node key's signature (inventory::inventory_msg)
+create table if not exists burnin_records (   -- a node's signed burn-in runs; `map plan` lets a disk In only with a passed one
+  run_id text primary key,
+  node_id integer not null,
+  disk_tag text not null,               -- the map's tag of the disk (no serial in the clear)
+  result text not null,                 -- passed | failed | aborted
+  started_at integer not null, finished_at integer not null,
+  body_sealed text not null,            -- the record (inventory::BurnInRecord, with its serial) sealed to the inventory key
+  sig text not null);                   -- the node key's signature over BurnInRecord::msg
+create table if not exists operator_inventory (   -- what only the operator reads: providers, IPMI addresses, serials, notes
+  id text primary key,                  -- server:<node id> | disk:<tag>
+  kind text not null,                   -- server | disk
+  server_id integer,                    -- the node id (both kinds)
+  disk_tag text,                        -- disks only
+  sealed text not null,                 -- inventory::ServerInfo / DiskInfo as JSON, sealed to the inventory key
+  updated_at integer not null);
+create table if not exists assets (     -- the money side for the books and the write-off (FIN23 builds on it)
+  id text primary key,                  -- server:<node id> | disk:<tag>
+  kind text not null,                   -- server | disk
+  server_id integer,
+  disk_tag text,                        -- the disk's map tag; its serial is inside the sealed body
+  sealed text not null,                 -- inventory::Asset as JSON (price, dates, invoice, supplier, rent, depreciation, VAT)
+  updated_at integer not null);
+
 -- RCONTROL17 RC11: an index for every query that runs often (Turso bills the rows a query reads).
 -- `schema apply` creates them after the tables and their newer columns (hrana::apply_schema).
 create index if not exists buckets_block on buckets(block_id);                 -- every node's poll
@@ -311,3 +358,5 @@ create index if not exists drive_tokens_drive on drive_tokens(drive);          -
 create index if not exists public_links_bucket on public_links(bucket);        -- lockdowns
 create index if not exists payment_events_checkout on payment_events(checkout_id);  -- reversals
 create index if not exists checkouts_mandate on checkouts(mandate_ref);        -- reversals, stopped mandates
+create index if not exists cluster_maps_newest on cluster_maps(cluster, epoch desc);  -- every node's poll
+create index if not exists burnin_records_disk on burnin_records(node_id, disk_tag);   -- map plan's gate

@@ -1,0 +1,362 @@
+//! The node's hardware report: its disks (by tag, with model, size, rotation, zoning, SMART),
+//! NICs and link speed, RAM, ECC, clock, firewall, release and boot slot, written to Turso's
+//! `node_inventory` row and signed with the node key. A freshly booted server reports itself
+//! this way, and `azctl server confirm` checks it (`azlin_proto::hwcheck`) before its disks go
+//! into the map. Serials never travel in the clear: the report names disks by
+//! `azlin_proto::inventory::disk_tag`, and the serials go sealed to the operator's inventory key
+//! (`node_config` key `inventory_pubkey`); without that key the node sends none.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use azlin_proto::args;
+use azlin_proto::inventory::{
+    disk_tag, DiskRole, InvDisk, Inventory, InventoryRow, Nic, SmartSummary, MAX_INV_DISKS,
+    MAX_INV_NICS,
+};
+
+use super::Node;
+use crate::util::now;
+
+/// How often the node looks at its hardware; it writes the row when something changed or the
+/// last write is older than [`REWRITE_SECS`].
+const LOOK_SECS: u64 = 600;
+const REWRITE_SECS: i64 = 6 * 3600;
+/// Block devices smaller than this are not SSD candidates (boot sticks, card readers).
+const MIN_SSD_BYTES: u64 = 64_000_000_000;
+
+fn sysfs(path: &str) -> Option<String> {
+    let s = std::fs::read_to_string(path).ok()?;
+    let t = s.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+/// The unit serial number of a block device: the driver's `serial`, else the SCSI VPD page 0x80
+/// (a 4-byte header, then the serial), else the WWID.
+fn serial_of(name: &str) -> Option<String> {
+    if let Some(s) = sysfs(&format!("/sys/block/{name}/device/serial")) {
+        return Some(s);
+    }
+    if let Ok(b) = std::fs::read(format!("/sys/block/{name}/device/vpd_pg80")) {
+        let s: String = b
+            .get(4..)
+            .unwrap_or_default()
+            .iter()
+            .filter(|c| c.is_ascii_graphic())
+            .map(|c| *c as char)
+            .collect();
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    sysfs(&format!("/sys/block/{name}/device/wwid"))
+}
+
+/// Model strings of RAID controllers' virtual disks.
+fn is_raid_volume(model: &str) -> bool {
+    let m = model.to_ascii_uppercase();
+    ["PERC", "VIRTUAL DISK", "MEGARAID", "LOGICAL VOLUME", "RAID"]
+        .iter()
+        .any(|p| m.contains(p))
+}
+
+fn smart_of(dev: &Path) -> Option<SmartSummary> {
+    #[cfg(target_os = "linux")]
+    {
+        let s = super::smart::read_device(dev)?;
+        let u = |v: Option<i64>| v.and_then(|v| u64::try_from(v).ok());
+        Some(SmartSummary {
+            readable: true,
+            passed: Some(s.healthy),
+            reallocated: u(s.reallocated),
+            pending: u(s.pending),
+            crc_errors: u(s.io_errors),
+            temp_c: s.temp_c,
+            power_on_hours: u(s.power_on_hours),
+            ..SmartSummary::default()
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dev;
+        None
+    }
+}
+
+/// One whole block device (`sda`, `nvme0n1`) as an inventory disk, and its serial.
+fn block_disk(
+    seed: &azlin_proto::keys::Seed,
+    name: &str,
+    role: DiskRole,
+) -> (InvDisk, Option<String>) {
+    let base = format!("/sys/block/{name}");
+    let model = sysfs(&format!("{base}/device/model")).unwrap_or_default();
+    let vendor = sysfs(&format!("{base}/device/vendor")).unwrap_or_default();
+    let model = if vendor.is_empty() || model.starts_with(&vendor) || vendor == "ATA" {
+        model
+    } else {
+        format!("{vendor} {model}")
+    };
+    let sectors: u64 = sysfs(&format!("{base}/size"))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let rotational = sysfs(&format!("{base}/queue/rotational")).as_deref() == Some("1");
+    let discard: u64 = sysfs(&format!("{base}/queue/discard_max_bytes"))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let transport = if name.starts_with("nvme") {
+        "nvme"
+    } else if name.starts_with("vd") {
+        "virtio"
+    } else if Path::new(&format!("{base}/device/sas_address")).exists() {
+        "sas"
+    } else {
+        "sata"
+    };
+    let serial = serial_of(name);
+    let tag = disk_tag(seed, serial.as_deref().unwrap_or(name));
+    let disk = InvDisk {
+        tag,
+        dev: name.to_string(),
+        raid_virtual: is_raid_volume(&model),
+        model,
+        firmware: sysfs(&format!("{base}/device/rev")).unwrap_or_default(),
+        size_bytes: sectors.saturating_mul(512),
+        rotational,
+        zoned: sysfs(&format!("{base}/queue/zoned")).unwrap_or_else(|| "none".into()),
+        transport: transport.to_string(),
+        trim: Some(discard > 0),
+        smart: smart_of(Path::new(&format!("/dev/{name}"))),
+        role,
+    };
+    (disk, serial)
+}
+
+fn nics() -> Vec<Nic> {
+    let Ok(rd) = std::fs::read_dir("/sys/class/net") else {
+        return Vec::new();
+    };
+    let mut out: Vec<Nic> = rd
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n != "lo" && !n.starts_with("veth") && !n.starts_with("docker"))
+        .map(|n| {
+            let base = format!("/sys/class/net/{n}");
+            Nic {
+                // `speed` is -1 (an error to read) while the link is down
+                speed_mbps: sysfs(&format!("{base}/speed")).and_then(|s| s.parse::<u32>().ok()),
+                up: sysfs(&format!("{base}/operstate")).as_deref() == Some("up"),
+                name: n,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out.truncate(MAX_INV_NICS);
+    out
+}
+
+fn ram_bytes() -> u64 {
+    let Ok(s) = std::fs::read_to_string("/proc/meminfo") else {
+        return 0;
+    };
+    s.lines()
+        .find_map(|l| l.strip_prefix("MemTotal:"))
+        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+        .map(|kb| kb.saturating_mul(1024))
+        .unwrap_or(0)
+}
+
+/// What the node finds now, and the serials by tag.
+pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
+    let seed = &node.cfg.seed;
+    let process_mode = super::upgrade::image_target().is_none();
+    let mut disks = Vec::new();
+    let mut serials = BTreeMap::new();
+    let mut data_devs: Vec<String> = Vec::new();
+    for d in node.store.disks() {
+        if process_mode {
+            // a directory stands in for a disk: its path is its serial
+            let serial = d.dir.display().to_string();
+            let tag = disk_tag(seed, &serial);
+            let (_, total) = d.usage();
+            serials.insert(tag.clone(), serial);
+            disks.push(InvDisk {
+                tag,
+                dev: d.label.clone(),
+                model: "process-mode directory".into(),
+                firmware: String::new(),
+                size_bytes: total,
+                rotational: false,
+                zoned: "none".into(),
+                transport: "dir".into(),
+                raid_virtual: false,
+                trim: None,
+                smart: None,
+                role: DiskRole::Data,
+            });
+            continue;
+        }
+        #[cfg(target_os = "linux")]
+        let dev = super::smart::device_for_mount(&d.dir);
+        #[cfg(not(target_os = "linux"))]
+        let dev: Option<std::path::PathBuf> = None;
+        let Some(name) = dev.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        else {
+            log::warn!(target: "azlin::inventory", "{}: no block device found behind it", d.dir.display());
+            continue;
+        };
+        let (disk, serial) = block_disk(seed, &name, DiskRole::Data);
+        if let Some(s) = serial {
+            serials.insert(disk.tag.clone(), s);
+        }
+        data_devs.push(name);
+        disks.push(disk);
+    }
+    if !process_mode {
+        // the other whole disks: an SSD for the indexes and the log, or the boot device
+        if let Ok(rd) = std::fs::read_dir("/sys/block") {
+            let mut names: Vec<String> = rd
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.starts_with("sd") || n.starts_with("nvme") || n.starts_with("vd"))
+                .filter(|n| !data_devs.contains(n))
+                .collect();
+            names.sort();
+            for name in names {
+                let size: u64 = sysfs(&format!("/sys/block/{name}/size"))
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0)
+                    .saturating_mul(512);
+                let rotational =
+                    sysfs(&format!("/sys/block/{name}/queue/rotational")).as_deref() == Some("1");
+                let role = if !rotational && size >= MIN_SSD_BYTES {
+                    DiskRole::Ssd
+                } else {
+                    DiskRole::Boot
+                };
+                let (disk, serial) = block_disk(seed, &name, role);
+                if let Some(s) = serial {
+                    serials.insert(disk.tag.clone(), s);
+                }
+                disks.push(disk);
+            }
+        }
+    }
+    disks.truncate(MAX_INV_DISKS);
+    let (firewall_failed, time_failed) = super::netops::init_conditions();
+    let inv = Inventory {
+        node_id: node.node_id,
+        reported_at: now(),
+        release: node.release.clone(),
+        boot_slot: super::upgrade::cmdline_value("azlin.slot"),
+        process_mode,
+        disks,
+        nics: nics(),
+        ram_bytes: ram_bytes(),
+        ecc: Path::new("/sys/devices/system/edac/mc/mc0")
+            .exists()
+            .then_some(true),
+        cpus: std::thread::available_parallelism()
+            .map(|n| u32::try_from(n.get()).unwrap_or(u32::MAX))
+            .unwrap_or(0),
+        // a process-mode node keeps the host's clock and has no firewall of its own
+        clock_synced: if process_mode {
+            Some(true)
+        } else {
+            Some(time_failed.is_none())
+        },
+        firewall: Some(node.cfg.firewall.enabled && firewall_failed.is_none()),
+    };
+    (inv, serials)
+}
+
+/// The signed row of what the node finds now.
+fn row(node: &Node) -> Result<(InventoryRow, String), String> {
+    let (inv, serials) = collect(node);
+    let snap = node.control.get();
+    let sealed = match snap.snap.config("inventory_pubkey") {
+        Some(pk) => {
+            let json = serde_json::to_vec(&serials).map_err(|e| e.to_string())?;
+            Some(
+                azlin_proto::keys::seal_to_b64(pk, &json)
+                    .map_err(|e| format!("inventory_pubkey: {e}"))?,
+            )
+        }
+        None => None,
+    };
+    // what changed is judged without the time and the sealed blob (fresh randomness each time)
+    let mut same = inv.clone();
+    same.reported_at = 0;
+    let fingerprint = serde_json::to_string(&same).map_err(|e| e.to_string())?;
+    Ok((
+        InventoryRow::sign(seed_of(node), &inv, sealed)?,
+        fingerprint,
+    ))
+}
+
+fn seed_of(node: &Node) -> &azlin_proto::keys::Seed {
+    &node.cfg.seed
+}
+
+/// Writes the row; returns whether it went through.
+async fn write(node: &Node, r: &InventoryRow) -> bool {
+    let Some(c) = node.control.client() else {
+        return false;
+    };
+    let res = c
+        .execute(
+            "insert into node_inventory (node_id, reported_at, body, serials_sealed, sig) values (?, ?, ?, ?, ?) on conflict(node_id) do update set reported_at = excluded.reported_at, body = excluded.body, serials_sealed = excluded.serials_sealed, sig = excluded.sig",
+            args![r.node_id, r.reported_at, r.body.as_str(), r.serials_sealed.clone(), r.sig.as_str()],
+        )
+        .await;
+    match res {
+        Ok(_) => true,
+        Err(e) => {
+            log::warn!(target: "azlin::inventory", "node_inventory: {e}; tried again in {LOOK_SECS} s");
+            false
+        }
+    }
+}
+
+/// Reports the hardware soon after start, then whenever it changes, at least every 6 hours.
+pub async fn report_loop(node: Arc<Node>) {
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let mut last: Option<(String, i64)> = None;
+    loop {
+        // sysfs reads and SMART ioctls block: off the async threads
+        let n = node.clone();
+        let made = tokio::task::spawn_blocking(move || row(&n)).await;
+        match made {
+            Ok(Ok((r, fingerprint))) => {
+                let due = match &last {
+                    Some((f, at)) => *f != fingerprint || now().saturating_sub(*at) >= REWRITE_SECS,
+                    None => true,
+                };
+                if due && write(&node, &r).await {
+                    last = Some((fingerprint, now()));
+                }
+            }
+            Ok(Err(e)) => log::warn!(target: "azlin::inventory", "the hardware report: {e}"),
+            Err(e) => log::error!(target: "azlin::inventory", "the hardware report panicked: {e}"),
+        }
+        tokio::time::sleep(Duration::from_secs(LOOK_SECS)).await;
+    }
+}
+
+#[cfg(test)]
+#[path = "inventory_tests.rs"]
+mod tests;

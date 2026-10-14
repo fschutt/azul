@@ -1,0 +1,421 @@
+//! The cluster map as a node sees it. Every control poll reads the operator's map keys and the
+//! newest signed maps of the node's cluster from Turso, checks them (a trusted map key, the
+//! epoch, the hash chain: `azlin_proto::placement::sign::accept`), and keeps the newest good one
+//! on the first data disk with its epoch and hash. Deleting rows in Turso therefore cannot roll a
+//! node back, a forged or forked map is refused with an event, and a node without Turso keeps
+//! the map it has. Placement uses it from the store and metadata phases on.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+use azlin_proto::args;
+use azlin_proto::control::rows;
+use azlin_proto::master::{self, GenerationRow, Pin, Trust};
+use azlin_proto::placement::sign::{self, MapMemory, MapRefusal, MapRow, MAX_BODY, POLL_ROWS};
+use azlin_proto::placement::ClusterMap;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::util::http::ControlClient;
+use crate::util::safe_fs;
+
+/// The map this node took last and its memory, on the first data disk.
+pub const MAP_FILE: &str = "cluster-map.json";
+/// The map keys trusted on first use (dev builds without anchors only).
+pub const MAP_PINS_FILE: &str = "map-trust.json";
+/// The map-key rows this node trusted, so deleting a newer key's row cannot bring back an older
+/// key.
+pub const MAP_KEYS_FILE: &str = "map-keys.json";
+
+/// At most this many map-key generations are read per poll.
+const MAX_KEY_ROWS: usize = 64;
+/// At most this many distinct refusals are remembered as already logged; then the memory starts
+/// over (a refusal is logged again at most once per this many others).
+const MAX_LOGGED: usize = 256;
+
+/// The map in use.
+#[derive(Debug, Clone)]
+pub struct Current {
+    /// The signed row as Turso had it (what the cache file keeps).
+    pub row: MapRow,
+    /// Its map, parsed and checked.
+    pub map: ClusterMap,
+    /// Its epoch and hash: what nothing older or forked may replace.
+    pub memory: MapMemory,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct MapFile {
+    /// The file's format version.
+    v: u32,
+    /// The epoch and hash taken last; kept even when the row no longer checks out.
+    memory: MapMemory,
+    /// The row itself, so a restart without Turso serves the same map.
+    row: MapRow,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PinsFile {
+    /// The file's format version.
+    v: u32,
+    /// The map keys trusted on first use and after.
+    pins: Vec<Pin>,
+}
+
+/// What the last poll found, for `/admin/status` and the heartbeat.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PollReport {
+    /// When the poll ran.
+    pub at: i64,
+    /// The epoch taken by this poll, if any.
+    pub took: Option<u64>,
+    /// The rows refused, and why.
+    pub refused: Vec<MapRefusal>,
+    /// The poll could not read Turso.
+    pub error: Option<String>,
+}
+
+/// The node's map state.
+pub struct MapState {
+    /// The cluster whose maps this node reads (node.toml `[map] cluster`).
+    cluster: String,
+    /// node.toml's `[map] keys`.
+    anchors: Vec<Pin>,
+    /// Trust on first use is allowed (dev builds only).
+    allow_tofu: bool,
+    /// The first data disk, where the files live; None in tests that keep nothing.
+    dir: Option<PathBuf>,
+    /// The map in use (or only the memory of it, after a cache that no longer checks out).
+    current: RwLock<Option<Arc<Current>>>,
+    /// The map-key rows trusted before ([`MAP_KEYS_FILE`]).
+    remembered: RwLock<Vec<GenerationRow>>,
+    /// Refusals already logged, so a bad row in Turso is one event, not one per poll.
+    logged: Mutex<HashSet<String>>,
+    /// The last poll, for `/admin/status`.
+    last: RwLock<PollReport>,
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
+    let bytes = std::fs::read(p).ok()?;
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::error!(target: "azlin::map", "{}: unreadable ({e})", p.display());
+            None
+        }
+    }
+}
+
+fn write_json<T: Serialize>(p: &Path, v: &T) {
+    let res = serde_json::to_vec_pretty(v)
+        .map_err(std::io::Error::other)
+        .and_then(|b| safe_fs::write_atomic(p, &b));
+    if let Err(e) = res {
+        log::error!(target: "azlin::map", "{}: {e}", p.display());
+    }
+}
+
+/// The `node_events` kind of a refusal: `map_refused` for the ones the watcher pages on
+/// (forged signatures, older epochs, forks, broken chains), `map` for the rest (no anchor yet,
+/// a key not trusted yet, a body that does not parse).
+pub fn event_kind(r: &azlin_proto::placement::sign::Refusal) -> &'static str {
+    if r.alerts() {
+        "map_refused"
+    } else {
+        "map"
+    }
+}
+
+/// node.toml's `[map] keys` as pins; an entry that does not parse is an event and is left out.
+pub fn anchors(keys: &[String]) -> Vec<Pin> {
+    keys.iter()
+        .filter_map(|k| match Pin::parse_anchor(k) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                log::error!(target: "azlin::map", "node.toml [map] keys: {e}");
+                None
+            }
+        })
+        .collect()
+}
+
+impl MapState {
+    /// The state from the files on the first data disk. A cached map whose body no longer
+    /// matches its hash is dropped with an event (the disk changed under us); its memory is
+    /// kept, so the node still refuses anything older.
+    pub fn load(
+        cluster: &str,
+        anchors: Vec<Pin>,
+        allow_tofu: bool,
+        dir: Option<PathBuf>,
+    ) -> MapState {
+        let mut current = None;
+        let mut remembered = Vec::new();
+        if let Some(d) = &dir {
+            if let Some(f) = read_json::<MapFile>(&d.join(MAP_FILE)) {
+                match f.row.parse() {
+                    Ok(map)
+                        if sign::map_hash_hex(&map) == f.memory.hash
+                            && map.epoch == f.memory.epoch =>
+                    {
+                        current = Some(Arc::new(Current {
+                            row: f.row,
+                            map,
+                            memory: f.memory,
+                        }));
+                    }
+                    Ok(_) | Err(_) => {
+                        log::error!(target: "azlin::map", "{}: the cached map does not match its hash; waiting for the next poll", d.join(MAP_FILE).display());
+                        // keep the memory alone: an empty body never installs, but it still
+                        // refuses older epochs
+                        current = Some(Arc::new(Current {
+                            row: MapRow {
+                                cluster: f.memory.cluster.clone(),
+                                epoch: f.memory.epoch,
+                                body: String::new(),
+                                hash: f.memory.hash.clone(),
+                                key_gen: 0,
+                                sig: String::new(),
+                                created_at: 0,
+                            },
+                            map: ClusterMap::first(
+                                &f.memory.cluster,
+                                azlin_proto::placement::Rule::ONE_SERVER,
+                                0,
+                            ),
+                            memory: f.memory,
+                        }));
+                    }
+                }
+            }
+            remembered =
+                read_json::<Vec<GenerationRow>>(&d.join(MAP_KEYS_FILE)).unwrap_or_default();
+        }
+        MapState {
+            cluster: cluster.to_string(),
+            anchors,
+            allow_tofu,
+            dir,
+            current: RwLock::new(current),
+            remembered: RwLock::new(remembered),
+            logged: Mutex::new(HashSet::new()),
+            last: RwLock::new(PollReport::default()),
+        }
+    }
+
+    /// The map in use; None before the first good map (or when only its memory survived).
+    pub fn current(&self) -> Option<Arc<Current>> {
+        let c = self
+            .current
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()?;
+        (!c.row.body.is_empty()).then_some(c)
+    }
+
+    /// The newest epoch this node took (even when only its memory survived).
+    pub fn memory(&self) -> Option<MapMemory> {
+        let c = self.current.read().unwrap_or_else(|p| p.into_inner());
+        c.as_ref().map(|c| c.memory.clone())
+    }
+
+    fn pins(&self) -> Vec<Pin> {
+        if !self.anchors.is_empty() {
+            return Vec::new();
+        }
+        self.dir
+            .as_ref()
+            .and_then(|d| read_json::<PinsFile>(&d.join(MAP_PINS_FILE)))
+            .map(|f| f.pins)
+            .unwrap_or_default()
+    }
+
+    /// The map keys this node trusts, given Turso's `map_keys` rows; remembers what it trusted.
+    pub fn trust(&self, rows: &[GenerationRow]) -> Trust {
+        let remembered = self
+            .remembered
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let merged = master::merge_remembered(&remembered, rows);
+        let pins = self.pins();
+        let trust = sign::key_trust(&self.anchors, &pins, &merged, self.allow_tofu);
+        let keep = sign::keys_to_remember(&trust, &merged);
+        if let Some(d) = &self.dir {
+            if !keep.is_empty() && keep != remembered {
+                write_json(&d.join(MAP_KEYS_FILE), &keep);
+            }
+            if self.anchors.is_empty() && !trust.trusted.is_empty() && trust.trusted != pins {
+                write_json(
+                    &d.join(MAP_PINS_FILE),
+                    &PinsFile {
+                        v: 1,
+                        pins: trust.trusted.clone(),
+                    },
+                );
+            }
+        }
+        if !keep.is_empty() {
+            *self.remembered.write().unwrap_or_else(|p| p.into_inner()) = keep;
+        }
+        trust
+    }
+
+    /// Judges one poll's rows: refusals become events (each once), a good newer map is saved
+    /// and installed.
+    pub fn judge(&self, keys: &[GenerationRow], rows: &[MapRow], now: i64) -> PollReport {
+        let trust = self.trust(keys);
+        let held = self.memory();
+        let out = sign::accept(&trust, held.as_ref(), &self.cluster, rows, now);
+        for r in &out.refused {
+            self.log_refusal(r);
+        }
+        let mut report = PollReport {
+            at: now,
+            took: None,
+            refused: out.refused,
+            error: None,
+        };
+        if let Some((row, map)) = out.take {
+            let memory = MapMemory {
+                cluster: self.cluster.clone(),
+                epoch: map.epoch,
+                hash: sign::map_hash_hex(&map),
+            };
+            if let Some(d) = &self.dir {
+                write_json(
+                    &d.join(MAP_FILE),
+                    &MapFile {
+                        v: 1,
+                        memory: memory.clone(),
+                        row: row.clone(),
+                    },
+                );
+            }
+            log::info!(target: "azlin::map", "cluster map {} epoch {} taken (signed by map key g{})", self.cluster, map.epoch, row.key_gen);
+            report.took = Some(map.epoch);
+            *self.current.write().unwrap_or_else(|p| p.into_inner()) =
+                Some(Arc::new(Current { row, map, memory }));
+        }
+        *self.last.write().unwrap_or_else(|p| p.into_inner()) = report.clone();
+        report
+    }
+
+    fn log_refusal(&self, r: &MapRefusal) {
+        let key = format!("{}:{:?}", r.epoch, r.refusal);
+        {
+            let mut logged = self.logged.lock().unwrap_or_else(|p| p.into_inner());
+            if logged.len() >= MAX_LOGGED {
+                logged.clear();
+            }
+            if !logged.insert(key) {
+                return;
+            }
+        }
+        if event_kind(&r.refusal) == "map_refused" {
+            crate::event!(
+                log::Level::Error,
+                "map_refused",
+                "cluster map {} epoch {} refused: {}",
+                self.cluster,
+                r.epoch,
+                r.refusal
+            );
+        } else {
+            crate::event!(
+                log::Level::Warn,
+                "map",
+                "cluster map {} epoch {} refused: {}",
+                self.cluster,
+                r.epoch,
+                r.refusal
+            );
+        }
+    }
+
+    /// One poll: the map keys, then the newest maps at or above the held epoch (bodies over
+    /// [`MAX_BODY`] arrive empty and are refused unparsed). A failed read keeps the map in use.
+    pub async fn poll(&self, c: &ControlClient, now: i64) -> PollReport {
+        let keys = c
+            .query(
+                &format!("select * from map_keys order by gen limit {MAX_KEY_ROWS}"),
+                vec![],
+            )
+            .await;
+        let floor = self.memory().map(|m| m.epoch).unwrap_or(0);
+        let maps = c
+            .query(
+                &format!(
+                    "select cluster, epoch, case when length(body) <= ? then body else '' end as body, hash, key_gen, sig, created_at from cluster_maps where cluster = ? and epoch >= ? order by epoch desc limit {POLL_ROWS}"
+                ),
+                args![MAX_BODY as i64, self.cluster.as_str(), floor],
+            )
+            .await;
+        let (keys, maps) = match (keys, maps) {
+            (Ok(k), Ok(m)) => (k, m),
+            (Err(e), _) | (_, Err(e)) => {
+                let msg = e.to_string();
+                let first = {
+                    let last = self.last.read().unwrap_or_else(|p| p.into_inner());
+                    last.error.as_deref() != Some(msg.as_str())
+                };
+                if first {
+                    log::warn!(target: "azlin::map", "cluster map: the poll failed ({msg}); keeping epoch {floor}");
+                }
+                let report = PollReport {
+                    at: now,
+                    took: None,
+                    refused: Vec::new(),
+                    error: Some(msg),
+                };
+                *self.last.write().unwrap_or_else(|p| p.into_inner()) = report.clone();
+                return report;
+            }
+        };
+        let keys: Vec<GenerationRow> = keys.iter().map(rows::row_generation).collect();
+        let maps: Vec<MapRow> = maps
+            .iter()
+            .map(|r| MapRow {
+                cluster: r.str("cluster"),
+                epoch: u64::try_from(r.i64("epoch")).unwrap_or(0),
+                body: r.str("body"),
+                hash: r.str("hash"),
+                key_gen: u32::try_from(r.i64("key_gen")).unwrap_or(u32::MAX),
+                sig: r.str("sig"),
+                created_at: r.i64("created_at"),
+            })
+            .collect();
+        self.judge(&keys, &maps, now)
+    }
+
+    /// For `/admin/status`: the epoch in use, its hash, and the last poll.
+    pub fn status_json(&self) -> serde_json::Value {
+        let last = self.last.read().unwrap_or_else(|p| p.into_inner()).clone();
+        let mem = self.memory();
+        json!({
+            "cluster": self.cluster,
+            "epoch": mem.as_ref().map(|m| m.epoch),
+            "hash": mem.as_ref().map(|m| m.hash.clone()),
+            "usable": self.current().is_some(),
+            "anchored": !self.anchors.is_empty(),
+            "last_poll": last,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "map_tests.rs"]
+mod tests;

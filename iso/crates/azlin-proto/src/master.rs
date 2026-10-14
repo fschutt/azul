@@ -257,9 +257,24 @@ pub fn access_key_message(row: &AccessKeyFields<'_>) -> Vec<u8> {
     m
 }
 
+/// The vouch domain of the token-master generations. Another chain of keys (the operator's map
+/// keys) signs its vouches under its own domain, so a vouch of one chain never counts in the other.
+pub const MASTER_VOUCH: &[u8] = b"azlin-master-vouch-v1";
+
 /// What a vouch covers: the new generation, its public key, the voucher, the activation time.
 pub fn vouch_message(gen: u32, pubkey_b64: &str, vouched_by: u32, activated_at: i64) -> Vec<u8> {
-    let mut m = b"azlin-master-vouch-v1".to_vec();
+    vouch_message_in(MASTER_VOUCH, gen, pubkey_b64, vouched_by, activated_at)
+}
+
+/// [`vouch_message`] under the vouch domain `domain`.
+pub fn vouch_message_in(
+    domain: &[u8],
+    gen: u32,
+    pubkey_b64: &str,
+    vouched_by: u32,
+    activated_at: i64,
+) -> Vec<u8> {
+    let mut m = domain.to_vec();
     m.extend_from_slice(&gen.to_be_bytes());
     push_str(&mut m, pubkey_b64.trim());
     m.extend_from_slice(&vouched_by.to_be_bytes());
@@ -315,10 +330,15 @@ impl GenerationRow {
 
     /// Whether the vouch verifies under the voucher's public key (false for a root).
     pub fn vouch_verifies(&self, voucher_pubkey_b64: &str) -> bool {
+        self.vouch_verifies_in(MASTER_VOUCH, voucher_pubkey_b64)
+    }
+
+    /// [`GenerationRow::vouch_verifies`] under the vouch domain `domain`.
+    pub fn vouch_verifies_in(&self, domain: &[u8], voucher_pubkey_b64: &str) -> bool {
         let (Some(by), Some(sig)) = (self.vouched_by, self.vouch.as_deref()) else {
             return false;
         };
-        let msg = vouch_message(self.gen, &self.pubkey, by, self.activated_at);
+        let msg = vouch_message_in(domain, self.gen, &self.pubkey, by, self.activated_at);
         ed::verify_b64(voucher_pubkey_b64, &msg, sig).is_ok()
     }
 }
@@ -401,6 +421,17 @@ pub fn evaluate_with(
     rows: &[GenerationRow],
     allow_tofu: bool,
 ) -> Trust {
+    evaluate_with_in(MASTER_VOUCH, anchors, pins, rows, allow_tofu)
+}
+
+/// [`evaluate_with`] for a chain whose vouches are signed under `domain`.
+pub fn evaluate_with_in(
+    domain: &[u8],
+    anchors: &[Pin],
+    pins: &[Pin],
+    rows: &[GenerationRow],
+    allow_tofu: bool,
+) -> Trust {
     if !allow_tofu && anchors.is_empty() && pins.is_empty() {
         return Trust {
             mode: TrustMode::Unanchored,
@@ -408,7 +439,7 @@ pub fn evaluate_with(
             refused: Vec::new(),
         };
     }
-    evaluate(anchors, pins, rows)
+    evaluate_in(domain, anchors, pins, rows)
 }
 
 /// Which generations to trust: the `anchors` (node.toml), else the `pins` (the pinned file), else the
@@ -416,6 +447,11 @@ pub fn evaluate_with(
 /// in order. Rows that conflict with a trusted key, or whose vouch is wrong or not by the newest
 /// trusted generation, are refused.
 pub fn evaluate(anchors: &[Pin], pins: &[Pin], rows: &[GenerationRow]) -> Trust {
+    evaluate_in(MASTER_VOUCH, anchors, pins, rows)
+}
+
+/// [`evaluate`] for a chain whose vouches are signed under `domain`.
+pub fn evaluate_in(domain: &[u8], anchors: &[Pin], pins: &[Pin], rows: &[GenerationRow]) -> Trust {
     let mut sorted: Vec<&GenerationRow> = rows.iter().collect();
     sorted.sort_by_key(|r| r.gen);
     let (mode, roots) = if !anchors.is_empty() {
@@ -461,7 +497,7 @@ pub fn evaluate(anchors: &[Pin], pins: &[Pin], rows: &[GenerationRow]) -> Trust 
         }
         let why = match row.vouched_by {
             Some(by) if by == newest.gen => {
-                if row.vouch_verifies(&newest.pubkey) {
+                if row.vouch_verifies_in(domain, &newest.pubkey) {
                     trusted.push(Pin {
                         gen: row.gen,
                         pubkey: row.pubkey.clone(),
@@ -501,6 +537,11 @@ impl Trust {
     /// voucher's trusted key). What a node remembers for [`merge_remembered`]; the anchors are
     /// node.toml's and need no row.
     pub fn rows_to_remember(&self, rows: &[GenerationRow]) -> Vec<GenerationRow> {
+        self.rows_to_remember_in(MASTER_VOUCH, rows)
+    }
+
+    /// [`Trust::rows_to_remember`] for a chain whose vouches are signed under `domain`.
+    pub fn rows_to_remember_in(&self, domain: &[u8], rows: &[GenerationRow]) -> Vec<GenerationRow> {
         let mut out: Vec<GenerationRow> = Vec::new();
         for p in &self.trusted {
             let took = rows.iter().find(|r| {
@@ -508,7 +549,7 @@ impl Trust {
                 r.gen == p.gen
                     && r.pubkey == p.pubkey
                     && r.activated_at == p.activated_at
-                    && voucher.is_some_and(|v| r.vouch_verifies(&v.pubkey))
+                    && voucher.is_some_and(|v| r.vouch_verifies_in(domain, &v.pubkey))
             });
             if let Some(r) = took {
                 out.push(r.clone());
