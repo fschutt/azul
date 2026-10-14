@@ -102,7 +102,7 @@ pub fn mounted_source(target: &str) -> Option<String> {
 }
 
 /// The whole disk of a partition (`sda1` -> `sda`, `vda` -> `vda`, `nvme0n1p1` -> `nvme0n1`).
-fn parent_disk(dev: &str) -> String {
+pub(crate) fn parent_disk(dev: &str) -> String {
     let p = Path::new("/sys/class/block").join(dev);
     if let Ok(real) = std::fs::read_link(&p) {
         if let Some(parent) = real.parent().and_then(|p| p.file_name()) {
@@ -208,6 +208,10 @@ pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
     // s3d writes only a few requests at a time. The bound keeps one call short anyway.
     for e in rd.flatten().take(64) {
         let name = e.file_name().to_string_lossy().to_string();
+        // SMART and self-test requests are the disk health reader's (`smartd`)
+        if crate::s3d::health::is_health_request(&name) {
+            continue;
+        }
         if let Err(err) = std::fs::remove_file(e.path()) {
             initwarn!("{}: {err}; not acted on", e.path().display());
             continue;
