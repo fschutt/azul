@@ -187,7 +187,7 @@ async fn queued_reads_are_served_in_disk_order_from_where_the_last_one_ended() {
     for t in tasks {
         t.await.unwrap().unwrap();
     }
-    let at = |i: &[usize]| i.iter().map(|&i| (1, offsets[i])).collect::<Vec<_>>();
+    let at = |i: &[usize]| i.iter().map(|&i| (1u32, offsets[i])).collect::<Vec<_>>();
     assert_eq!(r.served(), at(&[0, 2, 4, 6, 8]));
     r.pause(true);
     let tasks = submit(&[4, 0, 9]);
