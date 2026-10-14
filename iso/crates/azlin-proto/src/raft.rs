@@ -125,6 +125,10 @@ pub struct PartMeta {
 pub struct Proof {
     /// The upload session the chunk ids come from; the commit ends it and frees its reservation.
     pub session: [u8; 16],
+    /// Which object of the session this is (0 for an ingest server's write): chunk i must have
+    /// the id `ingest::chunk_id(nonce, object, i)`, so the cleanup of a failed session finds
+    /// every chunk it could have written.
+    pub object: u32,
     /// The shards' receipts as the writer collected them; empty once the leader checked them.
     pub receipts: Vec<Receipt>,
     /// Chunks saved with a position missing: (chunk id, bitmap of the positions without a
