@@ -1389,6 +1389,10 @@ fn purge_rows(tx: &Transaction<'_>, select: &str, p: impl rusqlite::Params) -> R
 }
 
 #[cfg(test)]
+#[path = "db_placed_tests.rs"]
+mod placed_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
