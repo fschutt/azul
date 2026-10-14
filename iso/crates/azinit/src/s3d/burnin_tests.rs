@@ -34,8 +34,8 @@ fn small() -> Config {
         direct: false,
         poll: Duration::from_millis(20),
         reading_wait: Duration::from_secs(5),
-        short_max: Duration::from_secs(10),
-        long_max: Duration::from_secs(10),
+        short_max: Duration::from_secs(2),
+        long_max: Duration::from_secs(2),
         halt_after: None,
     }
 }

@@ -5,7 +5,7 @@
 //! - the IPv4 and IPv6 interface and route ioctls of `init/net.rs`, on a socket of their family;
 //! - the watchdog's timeout (`init/watchdog.rs`) and the SCSI pass-through of `s3d/smart.rs`;
 //! - the signal handler that feeds init's self-pipe (`init/power.rs`);
-//! - `SO_BINDTODEVICE`, `kexec_file_load` and `execv`, which rustix does not offer;
+//! - `SO_BINDTODEVICE`, `kexec_file_load`, `ioprio_set` and `execv`, which rustix does not offer;
 //! - dropping a child's privileges between fork and exec (`init/supervisor.rs`).
 //!
 //! The structs are the kernel's own layouts for 64-bit Linux (x86_64 and aarch64). The tests at
@@ -655,6 +655,32 @@ pub fn kexec_file_load(kernel: BorrowedFd<'_>, cmdline: &CStr) -> io::Result<()>
             len as libc::c_ulong,
             cmdline.as_ptr(),
             KEXEC_FILE_NO_INITRAMFS,
+        )
+    };
+    if rc == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `ioprio_set`'s "who": a thread id, 0 for the calling thread.
+const IOPRIO_WHO_PROCESS: libc::c_long = 1;
+/// The best-effort I/O class; its levels run 0 (first) to 7 (last).
+const IOPRIO_CLASS_BE: libc::c_long = 2;
+const IOPRIO_CLASS_SHIFT: libc::c_long = 13;
+
+/// Puts the calling thread at the lowest best-effort I/O priority (level 7): the burn-in of one
+/// disk yields to the serving work on a live server. Not the idle class, which a busy disk would
+/// starve for days. rustix has no wrapper.
+pub fn lowest_io_priority() -> io::Result<()> {
+    let prio = (IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT) | 7;
+    // SAFETY: ioprio_set takes three integers (which, who, ioprio) and reads no memory of ours.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_ioprio_set,
+            IOPRIO_WHO_PROCESS,
+            0 as libc::c_long,
+            prio,
         )
     };
     if rc == -1 {
