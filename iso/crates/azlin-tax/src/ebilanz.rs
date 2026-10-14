@@ -669,14 +669,140 @@ pub fn instance(
     c: &Company,
     info: &Info,
 ) -> Instance {
-    todo!("RED")
+    let mut findings = Vec::new();
+    let (direct, detail) = values(all, ye, previous_equity, info, &mut findings);
+    let mut computed: BTreeMap<&'static str, Cents> = BTreeMap::new();
+    for concept in CONCEPTS {
+        compute(concept.name, &direct, &mut computed);
+    }
+    for (name, v) in &direct {
+        if concept(name).is_none() {
+            findings.push(format!("{name} = {v}: not in the generated taxonomy table"));
+        }
+    }
+    let total_assets = computed.get("bs.ass").copied().unwrap_or(0);
+    let total_el = computed.get("bs.eqLiab").copied().unwrap_or(0);
+    if total_assets != total_el {
+        findings.push(format!(
+            "the balance sheet does not balance in the taxonomy: {} against {}",
+            money::euros(total_assets),
+            money::euros(total_el)
+        ));
+    }
+    let tn = &c.tax_number;
+    let (from, to) = (info.fiscal_year_begin, info.fiscal_year_end);
+    let mut contexts = vec![
+        context(
+            "I-AKTJAHR",
+            tn,
+            &format!("<xbrli:instant>{to}</xbrli:instant>"),
+            "",
+        ),
+        context(
+            "D-AKTJAHR",
+            tn,
+            &format!(
+                "<xbrli:startDate>{from}</xbrli:startDate><xbrli:endDate>{to}</xbrli:endDate>"
+            ),
+            "",
+        ),
+    ];
+    // the asset schedule: the total and every position with assets, with their parents
+    let mut schedule = String::new();
+    if let Some(r) = register {
+        let mut positions: Vec<&'static str> = vec!["bs.ass.fixAss"];
+        for l in &r.lines {
+            let mut p = schedule_position(l.asset_account);
+            while !positions.contains(&p) && p != "bs.ass" && !p.is_empty() {
+                positions.push(p);
+                p = concept(p).map_or("", |c| c.parent);
+            }
+        }
+        for p in positions {
+            let id = format!("D-BAL-{p}-dim_taxBal-AKTJAHR");
+            let scenario = format!(
+                "<xbrli:scenario><xbrldi:explicitMember dimension=\"de-gaap-ci:dim_changes.nt.ass.gross\">de-gaap-ci:{p}</xbrldi:explicitMember><xbrldi:explicitMember dimension=\"de-gaap-ci:dim_taxTrans\">de-gaap-ci:dim_taxBal</xbrldi:explicitMember></xbrli:scenario>"
+            );
+            contexts.push(context(
+                &id,
+                tn,
+                &format!(
+                    "<xbrli:startDate>{from}</xbrli:startDate><xbrli:endDate>{to}</xbrli:endDate>"
+                ),
+                &scenario,
+            ));
+            let figures = schedule_figures(r, p);
+            for (member, required) in SCHEDULE_MEMBERS {
+                let v = figures.get(member).copied();
+                if v.is_some() || required {
+                    schedule.push_str(&fact(member, &id, v));
+                }
+            }
+        }
+    }
+    let mut facts = String::new();
+    for concept in CONCEPTS {
+        let v = computed.get(concept.name).copied();
+        if v.is_none() && concept.kind == Kind::Optional {
+            continue;
+        }
+        let ctx = if concept.instant {
+            "I-AKTJAHR"
+        } else {
+            "D-AKTJAHR"
+        };
+        facts.push_str(&fact(concept.name, ctx, v));
+    }
+    let mut accounts = String::new();
+    for (position, account, v) in &detail {
+        if *v == 0 {
+            continue;
+        }
+        accounts.push_str(&format!(
+            "<de-gaap-ci:detailedInformation.accountBalances>\
+             <de-gaap-ci:detailedInformation.accountbalances.positionName contextRef=\"D-AKTJAHR\">{position}</de-gaap-ci:detailedInformation.accountbalances.positionName>\
+             <de-gaap-ci:detailedInformation.accountbalances.accountNumber contextRef=\"D-AKTJAHR\">{account}</de-gaap-ci:detailedInformation.accountbalances.accountNumber>\
+             <de-gaap-ci:detailedInformation.accountbalances.accountDescription contextRef=\"D-AKTJAHR\">{}</de-gaap-ci:detailedInformation.accountbalances.accountDescription>\
+             <de-gaap-ci:detailedInformation.accountbalances.amount decimals=\"2\" contextRef=\"D-AKTJAHR\" unitRef=\"EUR\">{}</de-gaap-ci:detailedInformation.accountbalances.amount>\
+             <de-gaap-ci:detailedInformation.accountbalances.notPossible contextRef=\"D-AKTJAHR\">false</de-gaap-ci:detailedInformation.accountbalances.notPossible>\
+             </de-gaap-ci:detailedInformation.accountBalances>",
+            escape(&skr04::name(account)),
+            money::euros(*v)
+        ));
+    }
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <xbrli:xbrl xmlns:de-gcd=\"{GCD_NAMESPACE}\" xmlns:de-gaap-ci=\"{GAAP_NAMESPACE}\" \
+         xmlns:link=\"http://www.xbrl.org/2003/linkbase\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
+         xmlns:xbrli=\"http://www.xbrl.org/2003/instance\" xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" \
+         xmlns:iso4217=\"http://www.xbrl.org/2003/iso4217\" xmlns:xlink=\"http://www.w3.org/1999/xlink\">\
+         <link:schemaRef xlink:type=\"simple\" xlink:href=\"{GCD_SCHEMA}\"/>\
+         <link:schemaRef xlink:type=\"simple\" xlink:href=\"{GAAP_SCHEMA}\"/>\
+         {}<xbrli:unit id=\"EUR\"><xbrli:measure>iso4217:EUR</xbrli:measure></xbrli:unit>\
+         {}{schedule}{facts}{accounts}</xbrli:xbrl>\n",
+        contexts.concat(),
+        company_info(c, info),
+    );
+    Instance {
+        xml,
+        values: computed,
+        findings,
+    }
 }
 
 /// The instance inside ELSTER's E-Bilanz element, the payload of a `Bilanz` submission (see
 /// [`crate::elster::envelope`]).
 #[must_use]
 pub fn wrap_for_elster(xbrl: &str, closing: Day) -> String {
-    todo!("RED")
+    let body = match xbrl.trim_start().strip_prefix("<?xml") {
+        Some(rest) => rest.split_once("?>").map_or(rest, |(_, b)| b).trim(),
+        None => xbrl.trim(),
+    };
+    let (y, m, d) = closing.ymd();
+    format!(
+        "<ebilanz:EBilanz version=\"000002\" xmlns:ebilanz=\"http://rzf.fin-nrw.de/RMS/EBilanz/2016/XMLSchema\">\
+         <ebilanz:stichtag>{y:04}{m:02}{d:02}</ebilanz:stichtag>{body}</ebilanz:EBilanz>"
+    )
 }
 
 #[cfg(test)]
