@@ -227,8 +227,13 @@ fn sum(items: &[Item]) -> Cents {
 /// The servers `customers` need: enough for their stored TB, at least `min_servers`.
 #[must_use]
 pub fn servers_for(m: &Model, customers: u32) -> u32 {
-    let _ = (m, customers);
-    0
+    if m.tb_per_server <= 0.0 {
+        return m.min_servers.max(1);
+    }
+    let tb = f64::from(customers) * m.stored_tb_per_customer;
+    // a hair below the exact multiple, so 2 x 96.0 TB is two servers, not three
+    let needed = (tb / m.tb_per_server - 1e-9).ceil().max(0.0) as u32;
+    needed.max(m.min_servers)
 }
 
 /// The month at `customers`.
@@ -274,23 +279,48 @@ fn first_covering(m: &Model, extra: Cents) -> Option<Point> {
 /// The model's report for today's `inputs`.
 #[must_use]
 pub fn report(m: &Model, inputs: &Inputs) -> Report {
+    let yearly = sum(&m.yearly);
+    let yearly_monthly = (yearly as f64 / 12.0).round() as Cents;
+    let one_time = sum(&m.one_time);
+    let unpaid = (one_time - inputs.one_time_paid_cents).max(0);
     let now = point(m, inputs.customers);
+    let burn = now.margin_cents - yearly_monthly;
+    let runway_months = (burn < 0).then(|| {
+        let cash = (inputs.cash_cents - unpaid).max(0);
+        u32::try_from(cash / -burn).unwrap_or(u32::MAX)
+    });
+    let break_even = first_covering(m, 0);
+    let break_even_with_yearly = first_covering(m, yearly_monthly);
+    let mut notes = Vec::new();
+    if break_even.is_none() {
+        notes.push(
+            "a customer brings less than the per-customer and per-TB costs take: the model never \
+             breaks even - raise the prices or lower (e)"
+                .to_string(),
+        );
+    }
+    notes.push(
+        "Break-even counts the monthly fixed costs, the servers and the per-customer and per-TB \
+         costs; the one-time and yearly costs are shown apart, and the runway spreads the yearly \
+         ones over their months."
+            .to_string(),
+    );
     Report {
-        one_time_cents: 0,
-        yearly_cents: 0,
-        monthly_fixed_cents: 0,
-        per_server_cents: 0,
-        per_tb_cents: 0,
-        per_customer_cents: 0,
-        contribution_cents: 0,
-        break_even: None,
-        break_even_with_yearly: None,
+        one_time_cents: one_time,
+        yearly_cents: yearly,
+        monthly_fixed_cents: sum(&m.monthly_fixed),
+        per_server_cents: sum(&m.per_server),
+        per_tb_cents: sum(&m.per_tb),
+        per_customer_cents: sum(&m.per_customer),
+        contribution_cents: contribution(m).round() as Cents,
+        break_even,
+        break_even_with_yearly,
         now,
-        points: Vec::new(),
-        burn_cents: 0,
-        runway_months: None,
-        upfront_cents: 0,
-        notes: Vec::new(),
+        points: MILESTONES.iter().map(|n| point(m, *n)).collect(),
+        burn_cents: burn,
+        runway_months,
+        upfront_cents: unpaid + yearly,
+        notes,
     }
 }
 
