@@ -496,6 +496,28 @@ mod tests {
     }
 
     #[test]
+    fn a_peer_is_let_in_at_every_address_it_is_known_by() {
+        // a node whose cluster address is not its public IPv4 (a VM behind the host's NAT, where
+        // peers connect from the host's address; a server dialed at a second address) still
+        // reaches the cluster port of the others
+        let mut snap = ControlSnapshot::default();
+        let mut b = node(2, "http://127.0.0.1:9002");
+        b.ipv4 = Some("127.0.0.1".into());
+        b.cluster_addr = "10.0.2.2:17002".into();
+        let mut c = node(3, "https://n3.s3.azlin.io");
+        c.ipv4 = Some("203.0.113.3".into()); // dialed at 203.0.113.3:7000 too: one entry
+        snap.nodes = vec![node(1, "https://n1.s3.azlin.io"), b, c];
+        assert_eq!(
+            peers_of(&snap, 1),
+            vec![
+                "10.0.2.2".to_string(),
+                "127.0.0.1".to_string(),
+                "203.0.113.3".to_string()
+            ]
+        );
+    }
+
+    #[test]
     fn the_cluster_port_opens_to_every_other_node_s_public_ipv4() {
         let mut snap = ControlSnapshot::default();
         let mut a = node(1, "https://n1.s3.azlin.io");
