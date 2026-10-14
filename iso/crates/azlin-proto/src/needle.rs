@@ -15,9 +15,11 @@
 //! ```
 //!
 //! Version 2 is one shard of a chunk placed by the cluster map ([`ShardHeader`]): a 128-byte
-//! header, the payload, zero padding to 4 KiB. The header describes the shard completely, so a
-//! disk's index can always be rebuilt from its volumes alone, and a rebuild of the chunk can check
-//! its result against the chunk's own hash:
+//! header, a table with a 4-byte hash of each 64 KiB block of the payload ([`block_hashes`]), the
+//! payload, zero padding to 4 KiB. The header describes the shard completely, so a disk's index
+//! can always be rebuilt from its volumes alone, and a rebuild of the chunk can check its result
+//! against the chunk's own hash. The block table lets a read of a few KiB inside a shard check
+//! just the blocks it reads instead of the whole shard. The header:
 //!
 //! ```text
 //! 0    "AZLN"          4  magic
@@ -249,10 +251,44 @@ impl Cursor {
     }
 }
 
-/// Bytes a shard needle with `len` payload bytes occupies on disk.
+/// A shard's payload is also checked in blocks of this size: the needle keeps a short hash of
+/// each block, so a read of a range inside the shard checks only the blocks it covers.
+pub const BLOCK: u32 = 64 * 1024;
+/// Bytes of one block's entry in the table: the first 4 bytes of the block's BLAKE3. That finds
+/// rot and torn writes; the shard's full BLAKE3 stays the check of whole-shard reads.
+pub const BLOCK_HASH_LEN: usize = 4;
+
+/// Blocks of a payload of `len` bytes; the last one may be shorter.
+pub fn shard_blocks(len: u32) -> u32 {
+    let _ = len;
+    0
+}
+
+/// Bytes of the block table of a payload of `len` bytes.
+pub fn shard_table_len(len: u32) -> u64 {
+    let _ = len;
+    0
+}
+
+/// Where the payload starts inside a shard needle of `len` payload bytes: after the header and
+/// the block table.
+pub fn shard_payload_at(len: u32) -> u64 {
+    let _ = len;
+    SHARD_HEADER_LEN as u64
+}
+
+/// Bytes a shard needle with `len` payload bytes occupies on disk: header, block table, payload,
+/// padded to 4 KiB.
 pub fn shard_needle_size(len: u32) -> u64 {
     let raw = SHARD_HEADER_LEN as u64 + len as u64;
     raw.div_ceil(ALIGN) * ALIGN
+}
+
+/// The block table of `payload`: for each [`BLOCK`] of it, the first [`BLOCK_HASH_LEN`] bytes of
+/// its BLAKE3, one after the other.
+pub fn block_hashes(payload: &[u8]) -> Vec<u8> {
+    let _ = payload;
+    Vec::new()
 }
 
 /// CRC-32C (Castagnoli), table-driven; small and dependency-free.
@@ -412,18 +448,39 @@ mod tests {
     }
 
     #[test]
-    fn a_shard_needle_is_its_header_and_payload_padded_to_4_kib() {
+    fn a_shard_needle_is_its_header_block_table_and_payload_padded_to_4_kib() {
         assert_eq!(shard_needle_size(0), 4096, "a tombstone");
-        assert_eq!(shard_needle_size(4096 - 128), 4096);
-        assert_eq!(shard_needle_size(4096 - 127), 8192);
+        assert_eq!(shard_needle_size(4096 - 128 - 4), 4096, "one block");
+        assert_eq!(shard_needle_size(4096 - 128 - 3), 8192);
         assert_eq!(
             shard_needle_size(1 << 20),
             (1 << 20) + 4096,
-            "a 1 MiB shard"
+            "a 1 MiB shard: 16 blocks, 64 table bytes"
         );
         assert_eq!(
             shard_needle_size(MAX_SHARD_LEN),
-            MAX_SHARD_LEN as u64 + 4096
+            MAX_SHARD_LEN as u64 + 4096,
+            "a 4 MiB shard: 64 blocks, 256 table bytes"
         );
+        assert_eq!(shard_payload_at(1 << 20), 128 + 64);
+        assert_eq!(shard_payload_at(0), 128);
+    }
+
+    #[test]
+    fn a_payload_has_a_4_byte_blake3_per_64_kib_block() {
+        assert_eq!(shard_blocks(0), 0);
+        assert_eq!(shard_blocks(1), 1);
+        assert_eq!(shard_blocks(BLOCK), 1);
+        assert_eq!(shard_blocks(BLOCK + 1), 2);
+        assert_eq!(shard_blocks(MAX_SHARD_LEN), 64);
+        assert_eq!(shard_table_len(BLOCK + 1), 8);
+        let payload: Vec<u8> = (0..BLOCK as usize + 10).map(|i| i as u8).collect();
+        let table = block_hashes(&payload);
+        assert_eq!(table.len(), 8, "two blocks");
+        let first = blake3::hash(&payload[..BLOCK as usize]);
+        let second = blake3::hash(&payload[BLOCK as usize..]);
+        assert_eq!(&table[..4], &first.as_bytes()[..4]);
+        assert_eq!(&table[4..], &second.as_bytes()[..4], "the short last block");
+        assert!(block_hashes(&[]).is_empty());
     }
 }

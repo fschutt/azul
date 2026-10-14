@@ -106,8 +106,8 @@ impl PutReply {
     }
 }
 
-/// Reads a shard. Without a disk, every disk of the server is looked at (a substitute may hold it
-/// on another disk than its home).
+/// Reads a shard, or a range inside it. Without a disk, every disk of the server is looked at (a
+/// substitute may hold it on another disk than its home).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetShard {
     /// The calling server's node id.
@@ -116,6 +116,36 @@ pub struct GetShard {
     pub disk: Option<u32>,
     /// Which shard.
     pub key: ShardKey,
+    /// Only these bytes of the shard: (offset, length). The server reads and checks just the
+    /// 64 KiB blocks they lie in. None reads the whole shard and checks its BLAKE3.
+    pub range: Option<(u32, u32)>,
+}
+
+/// Part of a read inside a chunk: `len` bytes at `offset` of data shard `pos`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShardRange {
+    /// Which data shard, below k.
+    pub pos: u8,
+    /// Where in the shard the bytes start.
+    pub offset: u32,
+    /// How many bytes.
+    pub len: u32,
+}
+
+/// Bytes per shard of a chunk of `chunk_len` bytes coded with `k` data shards: the chunk split
+/// evenly, rounded up to 64 bytes for the Reed-Solomon coder. A k of 0 counts as 1.
+pub fn shard_len(chunk_len: usize, k: usize) -> usize {
+    let _ = (chunk_len, k);
+    0
+}
+
+/// The data shards, and the ranges in them, that hold bytes `offset .. offset + len` of a chunk
+/// of `chunk_len` bytes. The code is systematic: data shard i holds the chunk's bytes from
+/// i x [`shard_len`] on, so while the data shards are healthy a range is read from them alone,
+/// with no decoding; a small range lies in one shard. A range past the chunk's end is cut there.
+pub fn data_ranges(chunk_len: u32, k: u8, offset: u32, len: u32) -> Vec<ShardRange> {
+    let _ = (chunk_len, k, offset, len);
+    Vec::new()
 }
 
 /// What a shard's header says, as a get returns it.
@@ -399,6 +429,59 @@ mod tests {
         assert_eq!(PutReply::Busy("queue".into()).status(), 503);
         let other = PutReply::Conflict { blake3: [0; 32] };
         assert_eq!(other.status(), 412);
+    }
+
+    #[test]
+    fn a_shard_is_the_chunk_split_evenly_and_rounded_up_to_64_bytes() {
+        assert_eq!(shard_len(4 << 20, 4), 1 << 20);
+        assert_eq!(shard_len(4 << 20, 1), 4 << 20);
+        assert_eq!(shard_len(100, 4), 64, "25 bytes, rounded up");
+        assert_eq!(shard_len(0, 4), 64, "an empty chunk still has shards");
+        assert_eq!(shard_len(1000, 0), 1024, "k of 0 counts as 1");
+    }
+
+    #[test]
+    fn a_small_range_inside_one_data_shard_is_read_from_that_shard_alone() {
+        let mib = 1u32 << 20;
+        let one = data_ranges(4 * mib, 4, mib + mib / 2, 10_000);
+        let expect = ShardRange {
+            pos: 1,
+            offset: mib / 2,
+            len: 10_000,
+        };
+        assert_eq!(one, vec![expect]);
+        let across = data_ranges(4 * mib, 4, mib - 100, 300);
+        let first = ShardRange {
+            pos: 0,
+            offset: mib - 100,
+            len: 100,
+        };
+        let second = ShardRange {
+            pos: 1,
+            offset: 0,
+            len: 200,
+        };
+        assert_eq!(across, vec![first, second], "a range across two shards");
+        let whole = data_ranges(4 * mib, 4, 0, 4 * mib);
+        assert_eq!(whole.len(), 4);
+        assert!(whole.iter().all(|r| r.offset == 0 && r.len == mib));
+    }
+
+    #[test]
+    fn a_range_past_the_chunk_s_end_is_cut_there() {
+        // 1000 bytes in 4 shards of 256: bytes 900.. are in shard 3 from 132 on
+        let cut = data_ranges(1000, 4, 900, 500);
+        let expect = ShardRange {
+            pos: 3,
+            offset: 132,
+            len: 100,
+        };
+        assert_eq!(cut, vec![expect]);
+        assert!(data_ranges(1000, 4, 1000, 10).is_empty());
+        assert!(data_ranges(1000, 4, 5000, 10).is_empty());
+        assert!(data_ranges(1000, 4, 10, 0).is_empty());
+        let near_max = data_ranges(1000, 4, u32::MAX - 1, u32::MAX);
+        assert!(near_max.is_empty(), "no overflow");
     }
 
     #[test]
