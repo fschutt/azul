@@ -67,6 +67,7 @@ pub enum Class {
     DcLoss,
     RepairStuck,
     ChunksLost,
+    MapRefused,
     DiskFailed,
     ControlStale,
     TokenServerErrors,
@@ -85,7 +86,7 @@ pub enum Class {
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 30] = [
+    pub const ALL: [Class; 31] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -102,6 +103,7 @@ impl Class {
         Class::DcLoss,
         Class::RepairStuck,
         Class::ChunksLost,
+        Class::MapRefused,
         Class::DiskFailed,
         Class::ControlStale,
         Class::TokenServerErrors,
@@ -226,7 +228,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 28] = [
+pub static RULES: [Rule; 31] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -431,6 +433,19 @@ pub static RULES: [Rule; 28] = [
         cleared: "",
         todo: "Data was lost: a chunk had fewer pieces left than it needs. Read the node's errors (`azctl logs --node {node} --level error`) and follow the data-loss runbook.",
         when: "the node reported a lost piece in the last 24 hours",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
+        class: Class::MapRefused,
+        id: "map-refused",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) refused a cluster map: forged, older than its own, or forked",
+        cleared: "",
+        todo: "Someone published a map the operator's key did not sign, deleted the newest maps, or signed two maps for one epoch. Read the node's errors (`azctl logs --node {node} --level error`), compare `azctl map show` and `azctl map key show`; if you did not do it, rotate the Turso token and the map key.",
+        when: "the node refused a map row as forged, older than the epoch it holds, forked or off the hash chain in the last 24 hours",
         dedup_secs: DAY,
         clear_secs: 0,
         event: true,
@@ -841,6 +856,8 @@ pub struct NodeFacts {
     pub tls_expired_at: Option<i64>,
     /// The node's newest `piece_lost` event.
     pub piece_lost_at: Option<i64>,
+    /// The node's newest `map_refused` event: it refused a forged, older or forked cluster map.
+    pub map_refused_at: Option<i64>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
     /// When the boot's dropped log lines last grew ([`advance_marks`]).
@@ -1169,6 +1186,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     }
     if within(n.piece_lost_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::ChunksLost));
+    }
+    if within(n.map_refused_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::MapRefused));
     }
     if n.token_until
         .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS)

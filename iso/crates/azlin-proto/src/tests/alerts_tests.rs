@@ -1038,3 +1038,16 @@ fn the_canary_pages_when_a_round_found_damage_and_warns_when_it_stopped() {
     assert_eq!(keys(&f), strings(&["canary-stalled"]));
     assert_eq!(Class::CanaryStalled.rule().severity, Severity::Warning);
 }
+
+#[test]
+fn a_node_that_refused_a_forged_older_or_forked_map_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[2].map_refused_at = Some(NOW - 2 * HOUR);
+    assert_eq!(keys(&f), strings(&["map-refused:n3"]));
+    f.nodes[2].map_refused_at = Some(NOW - 25 * HOUR);
+    assert!(
+        keys(&f).is_empty(),
+        "an event: it closes quietly after its window"
+    );
+    assert_eq!(Class::MapRefused.rule().severity, Severity::Critical);
+}

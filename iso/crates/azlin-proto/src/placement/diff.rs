@@ -15,8 +15,11 @@ use super::{PARITY_SHARDS, PG_COUNT, SHARDS};
 /// One shard position that changes disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Move {
+    /// The placement group.
     pub pg: u32,
+    /// The shard position (= the shard index).
     pub pos: u8,
+    /// Where the shard is under the old map, and where it goes under the new one.
     pub from: DiskId,
     pub to: DiskId,
 }
@@ -25,6 +28,7 @@ pub struct Move {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskDelta {
     pub disk: DiskId,
+    /// Shard positions it holds over all groups under the old map, and under the new one.
     pub before: u32,
     pub after: u32,
 }
@@ -33,14 +37,17 @@ pub struct DiskDelta {
 /// whether losing one of each still leaves every group readable (at most 2 shards lost).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Survival {
+    /// The most shards of one group on one disk, server and datacenter, over all groups.
     pub max_per_disk: u8,
     pub max_per_server: u8,
     pub max_per_dc: u8,
+    /// Losing one of each still leaves every group at least 4 shards.
     pub survives_disk: bool,
     pub survives_server: bool,
     pub survives_dc: bool,
     /// Groups placed under a loosened rule (a server or datacenter out).
     pub relaxed_groups: u32,
+    /// Datacenters and servers with disks that take shards.
     pub datacenters: usize,
     pub servers: usize,
 }
@@ -48,6 +55,7 @@ pub struct Survival {
 /// The dry run of a map change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
+    /// The epochs compared (0: no old map).
     pub from_epoch: u64,
     pub to_epoch: u64,
     /// Shard positions whose disk changes.
@@ -56,9 +64,11 @@ pub struct Plan {
     pub optimum: u32,
     /// Groups with at least one move.
     pub groups_touched: u32,
+    /// Every disk's change in shard positions.
     pub disks: Vec<DiskDelta>,
     /// The first moves in group order (at most [`Plan::SAMPLE`]), for a look at what changes.
     pub sample: Vec<Move>,
+    /// What the new layout survives.
     pub survival: Survival,
     /// Plain sentences for the operator: what the new layout no longer survives, a loosened rule.
     pub warnings: Vec<String>,

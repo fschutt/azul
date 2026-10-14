@@ -31,8 +31,10 @@ use crate::{ids, look, model::Body, Act, AzCtl, Seg};
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct RuleBody {
+    /// At most this many shards of a group per datacenter, and per server.
     pub max_per_dc: u8,
     pub max_per_server: u8,
+    /// Datacenters, and servers, take their share whatever their weight.
     pub whole_dc: bool,
     pub whole_server: bool,
 }
@@ -40,6 +42,7 @@ pub struct RuleBody {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DcBody {
+    /// The datacenter, its name and metro.
     pub id: u32,
     pub name: String,
     pub metro: String,
@@ -48,6 +51,7 @@ pub struct DcBody {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct ServerBody {
+    /// The server (its node id), its datacenter, name and cluster address.
     pub id: u32,
     pub dc: u32,
     pub name: String,
@@ -57,12 +61,15 @@ pub struct ServerBody {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DiskBody {
+    /// The disk, its server and its tag (the node names it so; no serial).
     pub id: u32,
     pub server: u32,
     pub tag: String,
+    /// Its size, the base of its weight.
     pub capacity_gb: u32,
     /// new | burn-in | in | draining | out.
     pub state: String,
+    /// 1000 = its full share for its size.
     pub weight_milli: u32,
     /// Fill in permille, when a node reports it.
     pub fill_permille: Option<u32>,
@@ -74,9 +81,12 @@ pub struct DiskBody {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct MapBody {
+    /// The cluster and the epoch.
     pub cluster: String,
     pub epoch: u64,
+    /// The rule the tree card states.
     pub rule: RuleBody,
+    /// The tree: datacenters, servers, disks.
     pub dcs: Vec<DcBody>,
     pub servers: Vec<ServerBody>,
     pub disks: Vec<DiskBody>,
@@ -85,6 +95,7 @@ pub struct MapBody {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct RefusedBody {
+    /// A disk admission refused: its server, tag, device, model and why.
     pub server: u32,
     pub tag: String,
     pub dev: String,
@@ -95,6 +106,7 @@ pub struct RefusedBody {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct PendingBody {
+    /// A server waiting for its first report: id, name, datacenter, when added.
     pub id: u32,
     pub name: String,
     pub dc: u32,
@@ -104,8 +116,11 @@ pub struct PendingBody {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DraftBody {
+    /// The epoch the draft builds on.
     pub base_epoch: u64,
+    /// The draft's map: the tree shows it over the published one.
     pub map: MapBody,
+    /// Waiting servers and refused disks.
     pub pending: Vec<PendingBody>,
     pub refused: Vec<RefusedBody>,
 }
@@ -113,6 +128,7 @@ pub struct DraftBody {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Summary {
+    /// One server of the draft with its disks counted by state.
     pub id: u32,
     pub name: String,
     pub dc: String,
@@ -128,22 +144,28 @@ pub struct Summary {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct MapDoc {
+    /// The cluster.
     pub cluster: String,
+    /// The published epoch, its hash and the map-key generation that signed it.
     pub published: Option<MapBody>,
     pub published_hash: Option<String>,
     pub key_gen: Option<u32>,
+    /// The draft on the operator's machine and what it changes.
     pub draft: Option<DraftBody>,
     pub changes: Vec<String>,
+    /// Per server: disks by state, capacity, waiting.
     pub servers: Vec<Summary>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct SurvivalBody {
+    /// What the layout survives, and the groups placed under a loosened rule.
     pub survives_disk: bool,
     pub survives_server: bool,
     pub survives_dc: bool,
     pub relaxed_groups: u32,
+    /// Datacenters and servers that take shards.
     pub datacenters: usize,
     pub servers: usize,
 }
@@ -151,15 +173,18 @@ pub struct SurvivalBody {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct MovesBody {
+    /// Shard positions that move, the fewest possible, the groups touched.
     pub moved: u32,
     pub optimum: u32,
     pub groups_touched: u32,
+    /// What the new layout survives.
     pub survival: SurvivalBody,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct GateBody {
+    /// A disk that may not become in, its server, and why.
     pub disk: u32,
     pub server: u32,
     pub why: String,
@@ -169,18 +194,24 @@ pub struct GateBody {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct PlanDoc {
+    /// The cluster, the published epoch, the draft's, its rule and what it changes.
     pub cluster: String,
     pub from_epoch: u64,
     pub to_epoch: u64,
     pub rule: String,
     pub changes: Vec<String>,
+    /// The moves and survival; none when it cannot be placed (then `error`).
     pub plan: Option<MovesBody>,
     pub error: Option<String>,
+    /// The burn-in gate's refusals.
     pub gate: Vec<GateBody>,
+    /// What the moves copy, at what speed, and how long it takes.
     pub bytes_to_move: u64,
     pub link_bytes_per_sec: u64,
     pub seconds: u64,
+    /// Disks refused at confirm.
     pub refused_disks: Vec<RefusedBody>,
+    /// Ready to apply, and why not.
     pub ok: bool,
     pub warnings: Vec<String>,
 }
@@ -188,6 +219,7 @@ pub struct PlanDoc {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct NodeEpoch {
+    /// A node and the epoch its heartbeat names.
     pub node_id: i64,
     pub name: String,
     pub epoch: Option<u64>,
@@ -197,16 +229,20 @@ pub struct NodeEpoch {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct ProgressDoc {
+    /// The newest epoch and how many nodes hold it.
     pub cluster: String,
     pub epoch: Option<u64>,
     pub current: usize,
+    /// Every node's epoch.
     pub nodes: Vec<NodeEpoch>,
+    /// Shard moves left, once the nodes report them.
     pub moves_left: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct CheckRow {
+    /// One row of the configuration check: its id, level, what was found, what it means, the fix.
     pub id: String,
     /// green | amber | red.
     pub level: String,
@@ -218,6 +254,7 @@ pub struct CheckRow {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct InvDiskBody {
+    /// A reported disk: tag, device, model, size, role (data, ssd, boot).
     pub tag: String,
     pub dev: String,
     pub model: String,
@@ -228,6 +265,7 @@ pub struct InvDiskBody {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct InventoryBody {
+    /// The node's release, its disks, its RAM.
     pub release: String,
     pub disks: Vec<InvDiskBody>,
     pub ram_bytes: u64,
@@ -238,6 +276,7 @@ pub struct InventoryBody {
 pub struct ConfirmedBody {
     /// `[disk id, tag, weight_milli]` each.
     pub added: Vec<Value>,
+    /// Disks admission refused, and the ones already in the draft.
     pub refused: Vec<RefusedBody>,
     pub known: Vec<String>,
 }
@@ -246,13 +285,17 @@ pub struct ConfirmedBody {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct ServerDoc {
+    /// The server and its name.
     pub server: u32,
     pub name: String,
+    /// No report yet: the wizard waits.
     pub waiting: bool,
+    /// When it reported, what, and its configuration check.
     pub reported_at: Option<i64>,
     pub inventory: Option<InventoryBody>,
     pub check: Vec<CheckRow>,
     pub worst: Option<String>,
+    /// What `server confirm` did.
     pub confirmed: Option<ConfirmedBody>,
 }
 

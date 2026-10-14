@@ -120,3 +120,15 @@ fn a_release_build_without_an_anchored_key_takes_no_map() {
         "the pinned key is not replaced by another root"
     );
 }
+
+#[test]
+fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
+    // forks, forged signatures, older epochs and broken chains page; the rest only warn
+    assert_eq!(event_kind(&Refusal::Older { held: 3 }), "map_refused");
+    assert_eq!(
+        event_kind(&Refusal::BadSignature { key_gen: 0 }),
+        "map_refused"
+    );
+    assert_eq!(event_kind(&Refusal::NoTrustedKey), "map");
+    assert_eq!(event_kind(&Refusal::UntrustedKey { key_gen: 4 }), "map");
+}
