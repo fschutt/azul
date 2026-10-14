@@ -353,15 +353,17 @@ fn a_refused_newest_row_falls_back_to_the_last_good_version() {
 }
 
 #[test]
-fn a_signed_version_that_changes_a_tier_quota_is_refused() {
+fn a_tier_id_is_its_size_so_no_signed_version_can_change_a_quota() {
     let key = MapKey::generate(0);
     let mut v2 = decided(2, T0 + DAY);
     v2.tiers[7].quota_bytes = 40 * TB as i64;
-    let rows = [
-        sign_ladder(&key, &decided(1, T0), T0).expect("signs"),
-        sign_ladder(&key, &v2, T0).expect("signs"),
-    ];
-    let (book, refused) = Book::from_rows(&anchored(&key), &rows, &[], T0 + 2 * DAY);
+    assert!(v2.validate().is_err(), "20TB with 40 TB");
+    assert!(sign_ladder(&key, &v2, T0).is_err(), "never signed");
+    // the operator's signature over other bytes counts nowhere
+    let good = sign_ladder(&key, &decided(1, T0), T0).expect("signs");
+    let mut forged = sign_ladder(&key, &decided(2, T0 + DAY), T0).expect("signs");
+    forged.body = serde_json::to_string(&v2).expect("json");
+    let (book, refused) = Book::from_rows(&anchored(&key), &[good, forged], &[], T0 + 2 * DAY);
     assert_eq!(book.active(T0 + 2 * DAY).map(|l| l.version), Some(1));
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert_eq!(refused[0].id, 2);
@@ -541,4 +543,52 @@ fn the_fill_alert_fires_when_a_big_tier_trends_toward_full() {
     let high = fill_trend(&samples(&[(0, 600), (30, 600)]), now).expect("trend");
     assert!(fill_alert(&l, &high), "past the ladder's fill alert");
     assert!(fill_trend(&[], now).is_none());
+}
+
+#[test]
+fn a_competitor_table_counts_only_as_the_operator_signed_it() {
+    let key = MapKey::generate(0);
+    let table = crate::ladder::seed_competitors();
+    let row = sign_competitors(&key, &table, T0).expect("signs");
+    assert_eq!(
+        verify_competitors(&anchored(&key), &row, T0),
+        Ok(table.clone())
+    );
+    let mut cheaper = table.clone();
+    if let Some(p) = cheaper.plans.first_mut() {
+        p.month_cents = Some(1);
+    }
+    let mut forged = row.clone();
+    forged.body = serde_json::to_string(&cheaper).expect("json");
+    forged.hash = crate::hex(blake3::hash(&competitors_canonical(&cheaper)).as_bytes());
+    assert_eq!(
+        verify_competitors(&anchored(&key), &forged, T0),
+        Err(Refusal::BadSignature { key_gen: 0 })
+    );
+}
+
+#[test]
+fn a_node_reports_its_buckets_by_quota_without_naming_one() {
+    let classes = quota_classes([
+        (TB as i64, 300 * GB),
+        (TB as i64, 500 * GB),
+        (100 * GB as i64, 0),
+    ]);
+    assert_eq!(
+        classes,
+        [
+            QuotaClass {
+                quota_bytes: 100 * GB as i64,
+                buckets: 1,
+                stored_bytes: 0
+            },
+            QuotaClass {
+                quota_bytes: TB as i64,
+                buckets: 2,
+                stored_bytes: 800 * GB
+            },
+        ]
+    );
+    let many = quota_classes((1..=100).map(|i| (i * GB as i64, 0)));
+    assert_eq!(many.len(), MAX_QUOTA_CLASSES);
 }
