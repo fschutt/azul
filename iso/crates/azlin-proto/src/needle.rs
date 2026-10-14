@@ -52,6 +52,10 @@ pub const SHARD_HEADER_LEN: usize = 128;
 /// A shard needle with this flag is a delete record: it has no payload and kills the shard its
 /// header names (same chunk, position and shard hash).
 pub const FLAG_TOMBSTONE: u8 = 1;
+/// A shard needle with this flag holds no shard: after a crash its payload was found torn, so the
+/// disk marked it in place. It keeps its length, so a walk over the volume goes on past it, and a
+/// later rebuild of the index reads the same decision from the disk instead of making its own.
+pub const FLAG_VOID: u8 = 2;
 /// The largest shard payload: a whole chunk, which is what a shard is when k = 1.
 pub const MAX_SHARD_LEN: u32 = crate::raft::CHUNK_SIZE as u32;
 /// k and m share one byte of the header, 4 bits each.
@@ -138,6 +142,10 @@ pub struct ShardHeader {
 impl ShardHeader {
     pub fn is_tombstone(&self) -> bool {
         self.flags & FLAG_TOMBSTONE != 0
+    }
+
+    pub fn is_void(&self) -> bool {
+        false
     }
 
     /// Why this header is not one a writer may store, if it is not: unknown flags, a code outside
@@ -446,6 +454,30 @@ mod tests {
         assert_eq!(tomb.problem(), None);
         assert!(ShardHeader::decode(&tomb.encode()).unwrap().is_tombstone());
         assert_eq!(sample().problem(), None);
+    }
+
+    #[test]
+    fn a_void_needle_keeps_its_length_and_holds_no_shard() {
+        let void = ShardHeader {
+            flags: FLAG_VOID,
+            ..sample()
+        };
+        assert_eq!(
+            void.problem(),
+            None,
+            "a void needle keeps its payload length"
+        );
+        let back = ShardHeader::decode(&void.encode()).unwrap();
+        assert!(back.is_void());
+        assert!(!back.is_tombstone());
+        assert_eq!(back.len, sample().len);
+        assert!(!sample().is_void());
+        let both = ShardHeader {
+            flags: FLAG_VOID | FLAG_TOMBSTONE,
+            len: 0,
+            ..sample()
+        };
+        assert!(both.problem().is_some(), "a delete record is never void");
     }
 
     #[test]

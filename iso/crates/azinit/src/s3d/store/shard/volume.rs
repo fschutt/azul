@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use azlin_proto::needle::{
     shard_needle_size, shard_payload_at, shard_table_len, ShardHeader, ALIGN, BLOCK,
-    BLOCK_HASH_LEN, MAX_SHARD_LEN, SHARD_HEADER_LEN,
+    BLOCK_HASH_LEN, FLAG_VOID, MAX_SHARD_LEN, SHARD_HEADER_LEN,
 };
 
 use crate::s3d::store::volume::{fdatasync, open_with};
@@ -355,6 +355,14 @@ fn header_after(f: &File, end: u64, file_len: u64, block: &mut [u8]) -> io::Resu
         at = at.saturating_add(n as u64);
     }
     Ok(false)
+}
+
+/// Marks the needle at `offset` of the volume at `path` void ([`FLAG_VOID`]): its header is
+/// rewritten with the flag and synced. A scan found its payload broken; the mark makes every later
+/// scan of the volume reach the same decision.
+pub fn void_needle(path: &Path, offset: u64, header: &ShardHeader) -> io::Result<()> {
+    let _ = (path, offset, header);
+    Err(io::Error::other("not built yet"))
 }
 
 /// Opens a volume to read (never following a symlink).
