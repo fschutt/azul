@@ -13,7 +13,11 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use azinit::s3d::health::FAKE_FILE;
 use azinit::s3d::store::shard::volume as shard_volume;
+use azlin_proto::disklife::burnin::MARKER_FILE;
+use azlin_proto::disklife::health::{DiskHealth, Identity, Protocol};
+use azlin_proto::inventory::SmartSummary;
 use azlin_proto::needle::{shard_needle_size, shard_payload_at, ShardHeader};
 use azlin_proto::placement::sign::{MapKey, MapRow};
 use azlin_proto::placement::ClusterMap;
@@ -625,7 +629,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
     },
     StoreScenario {
         name: "drain-on-read-errors",
-        injects: "one disk answers 1 % of reads with EIO, past the weekly read-error threshold",
+        injects: "one disk answers 5 % of reads with EIO, past the weekly I/O-error limit",
         expect: "drained automatically; the failed reads were rebuilt from other shards",
         events: &[k::DISK_DRAINING],
         alert: None,
@@ -2875,17 +2879,91 @@ async fn weight_storm(r: &Run<'_>, suite: &mut Suite) {
     finish(r, suite, load, expect_of(0, 6)).await;
 }
 
-/// A new, empty disk directory on the node with a fault set before the node opens it.
-async fn new_disk(r: &Run<'_>, label: &str, fault: Value) -> Result<String, String> {
+/// A new, empty disk directory on the node, with the health reading it should show written
+/// before the node opens it.
+async fn new_disk(r: &Run<'_>, label: &str, health: &DiskHealth) -> Result<Value, String> {
     let dir = Path::new(&r.node.dir).join(label);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    sv::disk_fault(&r.node, label, fault).await?;
-    r.admin("/admin/disks/rescan", json!({})).await
+    write_health(&dir, health)?;
+    azctl(&["disk", "rescan", &r.node.name]).await
 }
 
 /// A healthy enterprise CMR disk, as admission wants to see one.
-fn good_identity(serial: &str) -> Value {
-    json!({"model": "ST16000NM001G-2KK103", "serial": serial, "zoned": "none", "rotational": true, "trim": false})
+fn good_identity() -> Identity {
+    Identity {
+        model: "ST16000NM001G-2KK103".into(),
+        firmware: "SN03".into(),
+        trim: false,
+        rpm: Some(7200),
+        zoned: "none".into(),
+    }
+}
+
+/// A drive-managed SMR disk: it spins, takes TRIM and admits no zones.
+fn smr_identity() -> Identity {
+    Identity {
+        model: "WDC WD60EFAX-68JH4N1".into(),
+        firmware: "82.00A82".into(),
+        trim: true,
+        rpm: Some(5400),
+        zoned: "none".into(),
+    }
+}
+
+/// Healthy SMART counters, but with the counter of `attr` (5, 187, 188, 197, 198 or 199) at
+/// `value`.
+fn smart_with(attr: u8, value: u64) -> SmartSummary {
+    let mut s = SmartSummary {
+        readable: true,
+        passed: Some(true),
+        reallocated: Some(0),
+        pending: Some(0),
+        uncorrectable: Some(0),
+        offline_uncorrectable: Some(0),
+        command_timeouts: Some(0),
+        crc_errors: Some(0),
+        temp_c: Some(38),
+        power_on_hours: Some(20_000),
+    };
+    let counter = match attr {
+        5 => &mut s.reallocated,
+        187 => &mut s.uncorrectable,
+        188 => &mut s.command_timeouts,
+        197 => &mut s.pending,
+        198 => &mut s.offline_uncorrectable,
+        _ => &mut s.crc_errors,
+    };
+    *counter = Some(value);
+    s
+}
+
+/// A reading as init would leave it for an ATA disk.
+fn health(identity: Identity, smart: SmartSummary) -> DiskHealth {
+    DiskHealth {
+        dev: "fake".into(),
+        at: azinit::util::now(),
+        protocol: Protocol::Ata,
+        smart,
+        identity: Some(identity),
+        ..Default::default()
+    }
+}
+
+/// Puts a disk's fake health reading into its directory, where s3d reads it in process mode
+/// instead of init's. It is written to a temporary name and renamed, so a reader never sees half
+/// of it.
+fn write_health(dir: &Path, h: &DiskHealth) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(h).map_err(|e| e.to_string())?;
+    let tmp = dir.join(format!("{FAKE_FILE}.tmp"));
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let to = dir.join(FAKE_FILE);
+    std::fs::rename(&tmp, &to).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// `azctl disk burnin` on the disk behind `label`; a process-mode disk's serial is its path.
+async fn burnin(r: &Run<'_>, label: &str) -> Result<Value, String> {
+    let serial = r.disk_dir(label).display().to_string();
+    azctl(&["disk", "burnin", &serial, "--confirm", &serial]).await
 }
 
 /// The first array under `key` anywhere in a document (`server confirm`'s `added` and `refused`
@@ -2901,10 +2979,10 @@ fn find_array<'a>(v: &'a Value, key: &str) -> Option<&'a Vec<Value>> {
     }
 }
 
-/// A new disk with a fault set (its identity, its SMART), reported and put to `server confirm`:
-/// the confirm document.
-async fn confirm_new_disk(r: &Run<'_>, label: &str, fault: Value) -> Result<Value, String> {
-    new_disk(r, label, fault).await?;
+/// A new disk with a health reading (its identity, its SMART), reported and put to `server
+/// confirm`: the confirm document.
+async fn confirm_new_disk(r: &Run<'_>, label: &str, h: &DiskHealth) -> Result<Value, String> {
+    new_disk(r, label, h).await?;
     // the hardware report goes out with the node's next heartbeats
     tokio::time::sleep(Duration::from_secs(20)).await;
     azctl(&["server", "confirm", &r.node.id.to_string()]).await
@@ -2930,12 +3008,12 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
     let label = "azlin-data12";
     match r.sc.name {
         "smr-disk-refused" => {
-            let smr = json!({"identify": {"model": "WDC WD60EFAX-68JH4N1", "serial": "WD-SMR0001", "zoned": "none", "rotational": true, "trim": true}});
+            let smr = health(smr_identity(), smart_with(5, 0));
             suite
                 .run(
                     "a drive-managed SMR disk appears; `server confirm` refuses it with the reason",
                     || async {
-                        let doc = confirm_new_disk(r, label, smr.clone()).await?;
+                        let doc = confirm_new_disk(r, label, &smr).await?;
                         let refused = find_array(&doc, "refused").cloned().unwrap_or_default();
                         let ours = refused.iter().find(|d| d["dev"] == label);
                         match ours {
@@ -2954,40 +3032,72 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                 .await;
         }
         "burn-in-fails-on-smart-growth" => {
-            let fault = json!({
-                "identify": good_identity("ZL-BURN0001"),
-                "smart": {"healthy": true, "temp_c": 38, "power_on_hours": 20000, "start": {"5": 0}, "step": {"5": 8}}
-            });
-            let mut disk = String::new();
+            let dir = r.disk_dir(label);
             suite
                 .run(
-                    "a good-looking disk whose SMART 5 climbs passes admission",
+                    "a good-looking disk with clean counters passes admission",
                     || async {
-                        disk = added_disk(&confirm_new_disk(r, label, fault.clone()).await?)?;
-                        Ok(format!("disk {disk} in burn-in"))
+                        let doc =
+                            confirm_new_disk(r, label, &health(good_identity(), smart_with(5, 0)))
+                                .await?;
+                        Ok(format!("disk {} in burn-in", added_disk(&doc)?))
                     },
                 )
                 .await;
             suite
                 .run(
-                    "burn-in fails on the SMART comparison and refuses the disk",
+                    "its reallocated sectors climb while burn-in runs; burn-in fails on SMART",
                     || async {
-                        match azctl(&["disk", "burn-in", &disk, "--quick"]).await {
-                            Ok(d) if d["passed"] == false => Ok(d.to_string()),
+                        // the counter climbs every half second until the run ends, so the reading
+                        // before the run and the one after it differ whatever the run's length
+                        let climbing = dir.clone();
+                        let climber = tokio::spawn(async move {
+                            for n in 1u64..=7200 {
+                                let h = health(good_identity(), smart_with(5, n * 8));
+                                if let Err(e) = write_health(&climbing, &h) {
+                                    say!("  the fake reading: {e}");
+                                }
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                            }
+                        });
+                        let outcome = burnin(r, label).await;
+                        climber.abort();
+                        match outcome {
+                            Ok(d) if d["passed"] == false || d["result"] == "failed" => {
+                                let why = d.to_string();
+                                if why.contains("SMART 5") {
+                                    Ok(why)
+                                } else {
+                                    Err(format!("failed, but not on SMART 5: {why}"))
+                                }
+                            }
                             Ok(d) => Err(format!("burn-in passed: {d}")),
-                            Err(e) if e.contains("SMART") || e.contains("smart") => Ok(e),
-                            Err(e) => Err(format!("failed, but not on SMART: {e}")),
+                            Err(e) if e.contains("SMART 5") => Ok(e),
+                            Err(e) => Err(format!("failed, but not on SMART 5: {e}")),
+                        }
+                    },
+                )
+                .await;
+            suite
+                .run(
+                    "no passed marker lies on it, so it takes no shard",
+                    || async {
+                        let markers = find_files(&dir, MARKER_FILE);
+                        if markers.is_empty() {
+                            Ok("no marker".to_string())
+                        } else {
+                            Err(format!("a marker after a failed run: {markers:?}"))
                         }
                     },
                 )
                 .await;
         }
         "no-burn-in-record-never-in" => {
-            let fault = json!({"identify": good_identity("ZL-NOBURN01")});
+            let fresh = health(good_identity(), smart_with(5, 0));
             let mut disk = String::new();
             suite
                 .run("a disk that never ran burn-in joins the draft", || async {
-                    disk = added_disk(&confirm_new_disk(r, label, fault.clone()).await?)?;
+                    disk = added_disk(&confirm_new_disk(r, label, &fresh).await?)?;
                     Ok(format!("disk {disk}"))
                 })
                 .await;
@@ -3033,46 +3143,72 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
             }
         }
         _ => {
-            // burn-in on a disk that holds data
+            // burn-in on a disk that holds data: refused while the map has it In, and refused
+            // still once the map takes it Out while its shards are on it
             let objs = seed_step(r, suite, 12, 1024 * 1024).await;
-            let busy = r
+            let (busy, id) = r
                 .status()
                 .await
                 .disks
                 .iter()
                 .filter(|d| d.shards > 0)
-                .filter_map(|d| d.id)
+                .filter_map(|d| d.id.map(|id| (d.label.clone(), id.to_string())))
                 .last()
-                .map(|id| id.to_string())
                 .unwrap_or_default();
             suite
                 .run(
-                    &format!("burn-in on disk {busy}, which holds shards, is refused"),
-                    || async {
-                        match azctl(&["disk", "burn-in", &busy, "--quick"]).await {
-                            Err(e)
-                                if e.contains("live")
-                                    || e.contains("shards")
-                                    || e.contains("needles") =>
-                            {
-                                Ok(e)
-                            }
-                            Err(e) => Err(format!("refused, but not for its data: {e}")),
-                            Ok(d) => Err(format!("burn-in started: {d}")),
+                    &format!("burn-in on {busy}, In and holding shards, is refused"),
+                    || async { refused_for(burnin(r, &busy).await, &["drain", "map"]) },
+                )
+                .await;
+            // repair is paused, so the shards stay on the disk after it goes Out
+            suite
+                .run("pause repair", || {
+                    r.admin("/admin/repair-pause", json!({"on": true}))
+                })
+                .await;
+            suite
+                .run(&format!("a published map takes {busy} Out"), || async {
+                    azctl(&["disk", "state", &id, "out"]).await?;
+                    apply().await?;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    match r.status().await.disk(&busy) {
+                        Some(d) if d.shards > 0 => {
+                            Ok(format!("{} with {} shards", d.state, d.shards))
                         }
-                    },
+                        other => Err(format!("its shards are gone already: {other:?}")),
+                    }
+                })
+                .await;
+            suite
+                .run(
+                    &format!("burn-in on {busy}, Out but holding shards, is refused"),
+                    || async { refused_for(burnin(r, &busy).await, &["live", "shards"]) },
                 )
                 .await;
             suite
                 .run("its needles are untouched", || r.reads_back(&objs))
+                .await;
+            suite
+                .run(&format!("{busy} back In; repair resumes"), || async {
+                    azctl(&["disk", "state", &id, "in"]).await?;
+                    apply().await?;
+                    r.admin("/admin/repair-pause", json!({"on": false})).await
+                })
                 .await;
         }
     }
     events(r, suite).await;
 }
 
-/// The local file that says a disk passed burn-in.
-const PASSED_MARKER: &str = "burn-in.passed";
+/// Ok with the reason when `outcome` is a refusal that names one of `words`.
+fn refused_for(outcome: Result<Value, String>, words: &[&str]) -> Result<String, String> {
+    match outcome {
+        Err(e) if words.iter().any(|w| e.contains(w)) => Ok(e),
+        Err(e) => Err(format!("refused, but not for {words:?}: {e}")),
+        Ok(d) => Err(format!("burn-in started: {d}")),
+    }
+}
 
 async fn no_marker(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 12, 1024 * 1024).await;
@@ -3084,10 +3220,10 @@ async fn no_marker(r: &Run<'_>, suite: &mut Suite) {
         .run(
             &format!("{label} loses its burn-in passed marker"),
             || async {
-                let files = find_files(&r.disk_dir(&label), PASSED_MARKER);
+                let files = find_files(&r.disk_dir(&label), MARKER_FILE);
                 let f = files
                     .first()
-                    .ok_or_else(|| format!("no {PASSED_MARKER} on {label}"))?;
+                    .ok_or_else(|| format!("no {MARKER_FILE} on {label}"))?;
                 std::fs::remove_file(f).map_err(|e| format!("{}: {e}", f.display()))?;
                 Ok(format!("{} removed", f.display()))
             },
@@ -3135,20 +3271,26 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
     let objs = seed_step(r, suite, 20, 2 * 1024 * 1024).await;
     let label = r.pick(1).into_iter().next().unwrap_or_default();
     let load = r.cx.load(r.sc.name);
-    let fault = match why {
-        Drain::Smart(attr) => {
-            json!({"smart": {"healthy": true, "temp_c": 40, "power_on_hours": 30000, "start": {attr.to_string(): 0}, "step": {attr.to_string(): 25}}})
-        }
-        Drain::ReadErrors => json!({"read_eio": {"per_million": 10000}, "seed": 5}),
-        Drain::Scrub => json!({}),
-        Drain::Latency => json!({"latency": {"base_ms": 300, "jitter_ms": 500}, "seed": 6}),
-    };
+    let dir = r.disk_dir(&label);
     suite
         .run(&format!("{label}: {why:?}"), || async {
-            sv::disk_fault(&r.node, &label, fault.clone()).await?;
-            if let Drain::Scrub = why {
-                rot_many(&r.disk_dir(&label), 20)?;
-                r.admin("/admin/scrub-now", json!({"deep": true})).await?;
+            match why {
+                Drain::Smart(attr) => {
+                    write_health(&dir, &health(good_identity(), smart_with(attr, 0)))?;
+                    dh::set_fault(&r.node, json!({"smart_report_now": true})).await?;
+                }
+                Drain::ReadErrors => {
+                    let f = json!({"read_eio": {"per_million": 50000}, "seed": 5});
+                    sv::disk_fault(&r.node, &label, f).await?;
+                }
+                Drain::Scrub => {
+                    rot_many(&dir, 20)?;
+                    r.admin("/admin/scrub-now", json!({"deep": true})).await?;
+                }
+                Drain::Latency => {
+                    let f = json!({"latency": {"base_ms": 300, "jitter_ms": 500}, "seed": 6});
+                    sv::disk_fault(&r.node, &label, f).await?;
+                }
             }
             Ok("set".to_string())
         })
@@ -3157,9 +3299,12 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
     suite
         .run(&format!("{label} is drained automatically"), || async {
             let deadline = Instant::now() + Duration::from_secs(600);
+            let mut counter = 0u64;
             loop {
-                if let Drain::Smart(_) = why {
-                    // each report is one more reading of the climbing counter
+                if let Drain::Smart(attr) = why {
+                    // the counter climbs by 25 a reading, past every limit within a few samples
+                    counter += 25;
+                    write_health(&dir, &health(good_identity(), smart_with(attr, counter)))?;
                     dh::set_fault(&r.node, json!({"smart_report_now": true})).await?;
                 }
                 let st = r.status().await;
@@ -4844,6 +4989,129 @@ async fn conn_reset_shards(r: &Run<'_>, suite: &mut Suite) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fake health file the scenarios write is what s3d reads in process mode: the counters,
+    /// the identity, and the directory as the disk's label.
+    #[test]
+    fn a_fake_health_reading_reads_back_through_the_nodes_reader() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("azlin-data12");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_health(&dir, &health(smr_identity(), smart_with(197, 40))).unwrap();
+        let read = azinit::s3d::health::HealthFiles::process()
+            .read(&dir)
+            .unwrap()
+            .expect("a reading");
+        assert_eq!(read.label, "azlin-data12");
+        assert_eq!(read.smart.pending, Some(40));
+        assert_eq!(read.smart.reallocated, Some(0));
+        let id = read.identity.expect("an identity");
+        assert!(id.trim && id.rpm == Some(5400) && id.zoned == "none");
+        assert!(
+            !dir.join(format!("{FAKE_FILE}.tmp")).exists(),
+            "the temporary file was renamed"
+        );
+    }
+
+    /// Each of the five counters the drain scenarios drive crosses its weekly limit with the
+    /// amount the scenario makes it grow, so a scenario that sees no drain found a bug in the
+    /// node, not in its own numbers.
+    #[test]
+    fn every_drain_counter_crosses_its_limit_with_what_the_scenarios_inject() {
+        use azlin_proto::disklife::monitor::{assess, Faults, Level, Limits, Sample};
+        let sample = |at: i64, s: &SmartSummary| Sample {
+            at,
+            reallocated: s.reallocated,
+            pending: s.pending,
+            offline_uncorrectable: s.offline_uncorrectable,
+            ..Default::default()
+        };
+        // a SMART counter climbs by 25 a reading
+        for attr in [5u8, 197, 198] {
+            let history = [
+                sample(1_000, &smart_with(attr, 0)),
+                sample(1_600, &smart_with(attr, 25)),
+            ];
+            let a = assess(&history, &Faults::default(), &Limits::default());
+            assert_eq!(a.level, Level::Drain, "SMART {attr}: {:?}", a.reasons);
+        }
+        // reads at 5 % EIO under load fail far more than the limit; the scrub rots 20 needles
+        let limits = Limits::default();
+        for (name, grown) in [
+            (
+                "I/O errors",
+                Sample {
+                    io_errors: limits.io_errors_week + 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "scrub",
+                Sample {
+                    scrub_bad: 20,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let history = [
+                Sample {
+                    at: 1_000,
+                    ..Default::default()
+                },
+                Sample { at: 1_600, ..grown },
+            ];
+            let a = assess(&history, &Faults::default(), &limits);
+            assert_eq!(a.level, Level::Drain, "{name}: {:?}", a.reasons);
+        }
+    }
+
+    /// A disk whose first samples of the week had no SMART (a read that failed, a fake file
+    /// written after the node started) still drains when its counters then climb: growth counts
+    /// from the oldest sample that reported the counter.
+    #[test]
+    #[ignore = "the monitor measures growth from the week's oldest sample and gives up when that one lacks the counter"]
+    fn a_counter_that_starts_reporting_mid_week_still_drains() {
+        use azlin_proto::disklife::monitor::{assess, Faults, Level, Limits, Sample};
+        let history = [
+            Sample {
+                at: 1_000,
+                ..Default::default()
+            },
+            Sample {
+                at: 1_600,
+                reallocated: Some(0),
+                ..Default::default()
+            },
+            Sample {
+                at: 2_200,
+                reallocated: Some(25),
+                ..Default::default()
+            },
+        ];
+        let a = assess(&history, &Faults::default(), &Limits::default());
+        assert_eq!(a.level, Level::Drain, "{:?}", a.reasons);
+    }
+
+    /// A process-mode disk with a fake reading must fail burn-in when its counters grow, or the
+    /// burn-in gate cannot be shown to work before real hardware.
+    #[test]
+    #[ignore = "the burn-in judge skips SMART for every process-mode disk, even one with a fake reading"]
+    fn a_burn_in_whose_fake_counters_grow_fails_in_process_mode() {
+        use azlin_proto::disklife::burnin::{judge, Facts};
+        let facts = Facts {
+            smart_before: smart_with(5, 0),
+            smart_after: smart_with(5, 40),
+            tests_skipped: true,
+            disk_bytes: 1 << 30,
+            target: 1 << 26,
+            written: 1 << 26,
+            verified: 1 << 26,
+            process_mode: true,
+            ..Default::default()
+        };
+        let why = judge(&facts).expect_err("the counters grew");
+        assert!(why.contains("SMART 5"), "{why}");
+    }
 
     /// The catalogue doc lists every scenario, so a new one cannot be added without saying what
     /// it injects, what must hold and how to run it.

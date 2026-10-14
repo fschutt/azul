@@ -50,8 +50,6 @@ fn with_no_fault_set_every_hook_passes_through() {
     for p in CRASH_POINTS {
         faults.crash_point(p).unwrap();
     }
-    assert!(faults.smart("d0").is_none());
-    assert!(faults.identify("d0").is_none());
     assert!(faults.power_cut(&PowerCut::default()).is_empty());
 }
 
@@ -461,94 +459,6 @@ fn a_vanishing_disk_cuts_the_write_in_flight_and_fails_every_io_after() {
         "the store sees a removed disk"
     );
     assert!(faults.snapshot()["d0"].removed, "and /admin/status says so");
-}
-
-#[test]
-fn fake_smart_counters_climb_with_every_report() {
-    let faults = only(DiskFault {
-        smart: Some(FakeSmart {
-            healthy: true,
-            temp_c: 41,
-            power_on_hours: 30_000,
-            start: [(5, 2), (199, 1)].into_iter().collect(),
-            step: [(5, 3), (197, 3)].into_iter().collect(),
-        }),
-        ..Default::default()
-    });
-    let a = faults.smart("d0").unwrap();
-    let b = faults.smart("d0").unwrap();
-    assert_eq!((a.attr(5), a.attr(197)), (Some(2), Some(0)));
-    assert_eq!(
-        (b.attr(5), b.attr(197)),
-        (Some(5), Some(3)),
-        "+3 per report"
-    );
-    assert_eq!(b.attr(199), Some(1), "an attribute without a step stays");
-    assert_eq!(
-        b.attr(198),
-        None,
-        "an attribute the fake does not name is not reported"
-    );
-    let basic = b.to_basic();
-    assert_eq!(
-        (basic.reallocated, basic.pending, basic.io_errors),
-        (Some(5), Some(3), Some(1))
-    );
-    assert_eq!(
-        (basic.temp_c, basic.power_on_hours),
-        (Some(41), Some(30_000))
-    );
-    assert!(basic.healthy);
-    assert!(
-        faults.smart("d1").is_none(),
-        "other disks read their own SMART"
-    );
-}
-
-/// Each counter the monitoring rules watch can climb alone, so a test can show that every one of
-/// them on its own drains a disk.
-#[test]
-fn every_watched_smart_counter_can_climb_on_its_own() {
-    for id in WATCHED_SMART_ATTRS {
-        let faults = only(DiskFault {
-            smart: Some(FakeSmart {
-                healthy: true,
-                step: [(id, 10)].into_iter().collect(),
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
-        let first = faults.smart("d0").unwrap();
-        let second = faults.smart("d0").unwrap();
-        assert_eq!(second.attr(id), Some(10), "attribute {id} climbs");
-        for other in WATCHED_SMART_ATTRS.iter().filter(|o| **o != id) {
-            assert_eq!(
-                first.attr(*other),
-                second.attr(*other),
-                "attribute {other} stays"
-            );
-        }
-    }
-}
-
-#[test]
-fn a_fake_identity_names_what_admission_would_read_from_the_disk() {
-    let faults = only(DiskFault {
-        identify: Some(FakeIdentify {
-            model: "WDC WD60EFAX-68JH4N1".into(),
-            serial: "WD-FAKE0001".into(),
-            zoned: "none".into(),
-            rotational: true,
-            trim: true,
-        }),
-        ..Default::default()
-    });
-    let id = faults.identify("d0").unwrap();
-    assert!(
-        id.trim && id.rotational,
-        "a drive-managed SMR disk: rotational and TRIM"
-    );
-    assert_eq!(id.zoned, "none", "it reports no zones, like a CMR disk");
 }
 
 #[test]

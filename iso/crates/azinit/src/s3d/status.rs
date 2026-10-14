@@ -702,6 +702,8 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             if let Some(t) = v.get("track_unsynced").and_then(|c| c.as_bool()) {
                 node.store.faults.set_track_unsynced(t);
             }
+            // a test that rewrote a disk's fake health file wants it read now: by the hourly
+            // SMART report and by the disk monitor
             if v.get("smart_report_now")
                 .and_then(|c| c.as_bool())
                 .unwrap_or(false)
@@ -709,6 +711,10 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 node.store
                     .faults
                     .smart_report_due
+                    .store(true, Ordering::Relaxed);
+                node.store
+                    .faults
+                    .disk_sample_due
                     .store(true, Ordering::Relaxed);
             }
             if let Some(n) = v.get("corrupt_parity").and_then(|c| c.as_u64()) {
@@ -913,10 +919,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         if smart_due || t - last_disk >= 3600 {
             last_disk = t;
             for d in node.store.disks() {
-                let smart = match node.store.faults.smart(&d.label) {
-                    Some(fake) => fake.to_basic(),
-                    None => super::repair::smart_snapshot(&d.dir),
-                };
+                let smart = super::repair::smart_snapshot(&d.dir);
                 stmts.push(Stmt::new(
                     "insert or replace into disk_health(node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                     args![

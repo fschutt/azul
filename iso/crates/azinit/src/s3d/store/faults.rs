@@ -1,7 +1,8 @@
 //! Faults the chaos tests inject into the store. Per disk they model what dying disks do: errors on
 //! some sectors or at a rate, latency with a long tail, a disk that gets slower and then dies, a
 //! cache flush that lies, torn, misdirected and bit-flipped writes, a disk that fills up or
-//! vanishes mid-write, climbing SMART counters and a fake identity for admission. For the whole
+//! vanishes mid-write. (A disk's SMART counters and identity are faked through the fake health
+//! file `s3d::health` reads in process mode.) For the whole
 //! node there are named crash points on the write path, power cuts and parity corruption in the
 //! ingest path. They are set through `POST /admin/fault`, which exists only when test hooks are
 //! on. The hooks are always compiled in, so the tests run the code paths production runs; with
@@ -12,7 +13,7 @@
 //! needle format. Rate-based faults draw from a generator seeded by the fault, so the same seed
 //! and the same sequence of I/Os give the same faults.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,11 +27,6 @@ use serde_json::json;
 /// The longest wait a latency fault adds to one I/O. The disk threads sleep for it, so an
 /// unbounded value would hang a disk for good instead of making it slow.
 pub const MAX_DELAY_MS: u64 = 120_000;
-
-/// The SMART attributes the admission and monitoring rules read: 5 reallocated sectors, 187
-/// reported uncorrectable, 188 command timeouts, 197 pending sectors, 198 offline uncorrectable
-/// and 199 interface CRC errors. The fake source can make each of them climb alone.
-pub const WATCHED_SMART_ATTRS: [u8; 6] = [5, 187, 188, 197, 198, 199];
 
 /// The places on the write path where a test can make the node crash, in the order a shard passes
 /// them: before its bytes are appended, after the append, after the batch's fdatasync, after its
@@ -93,10 +89,6 @@ pub struct DiskFault {
     /// The disk vanishes (ENODEV) in the middle of the write after this many: half of that write
     /// lands, then every I/O fails as with `removed`.
     pub vanish_after_writes: Option<u64>,
-    /// SMART readings that replace the disk's own, with counters that climb.
-    pub smart: Option<FakeSmart>,
-    /// What admission reads from the disk (model, zones, TRIM), for disks a test wants refused.
-    pub identify: Option<FakeIdentify>,
     /// Seeds the generator behind the rate-based faults: the same seed and the same I/Os give
     /// the same faults.
     pub seed: u64,
@@ -155,79 +147,6 @@ pub struct Misdirect {
     pub shift_bytes: i64,
 }
 
-/// A SMART source for a disk that has none, or whose counters a test wants to climb. Attribute
-/// values are raw values by attribute id; an attribute named in neither map is not reported.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct FakeSmart {
-    /// The disk's own verdict (SMART RETURN STATUS).
-    pub healthy: bool,
-    pub temp_c: i64,
-    pub power_on_hours: i64,
-    /// The raw values at the first reading.
-    pub start: BTreeMap<u8, i64>,
-    /// Added to an attribute at every reading after the first.
-    pub step: BTreeMap<u8, i64>,
-}
-
-/// One reading of the fake SMART source.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct SmartReading {
-    pub healthy: bool,
-    pub temp_c: Option<i64>,
-    pub power_on_hours: Option<i64>,
-    /// Raw values by attribute id.
-    pub attrs: BTreeMap<u8, i64>,
-}
-
-impl SmartReading {
-    pub fn attr(&self, id: u8) -> Option<i64> {
-        self.attrs.get(&id).copied()
-    }
-
-    /// The reading as the node's hardware report carries it (every watched attribute).
-    pub fn to_summary(&self) -> azlin_proto::inventory::SmartSummary {
-        let raw = |id: u8| self.attr(id).and_then(|v| u64::try_from(v).ok());
-        azlin_proto::inventory::SmartSummary {
-            readable: true,
-            passed: Some(self.healthy),
-            reallocated: raw(5),
-            pending: raw(197),
-            uncorrectable: raw(187),
-            offline_uncorrectable: raw(198),
-            command_timeouts: raw(188),
-            crc_errors: raw(199),
-            temp_c: self.temp_c,
-            power_on_hours: self.power_on_hours.and_then(|v| u64::try_from(v).ok()),
-        }
-    }
-
-    /// The fields the hourly `disk_health` row reports today.
-    pub fn to_basic(&self) -> crate::s3d::repair::Smart {
-        crate::s3d::repair::Smart {
-            healthy: self.healthy,
-            reallocated: self.attr(5),
-            pending: self.attr(197),
-            temp_c: self.temp_c,
-            power_on_hours: self.power_on_hours,
-            io_errors: self.attr(199),
-        }
-    }
-}
-
-/// What a disk tells admission about itself (ATA IDENTIFY and sysfs).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct FakeIdentify {
-    pub model: String,
-    pub serial: String,
-    /// `/sys/block/<d>/queue/zoned`: `none`, `host-aware` or `host-managed`.
-    pub zoned: String,
-    pub rotational: bool,
-    /// IDENTIFY word 169: on a rotational disk almost always drive-managed SMR.
-    pub trim: bool,
-}
-
 /// An armed crash point: the node dies the `after + 1`-th time the write path reaches `point`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -280,8 +199,6 @@ struct Live {
     bytes: u64,
     /// The disk died (`slow_then_dead` ran out, or a crash in a test): every I/O fails with EIO.
     dead: bool,
-    /// Readings of the fake SMART source so far: its counters climb with each.
-    smart_reads: i64,
 }
 
 /// What one write does on a faulty disk.
@@ -482,8 +399,11 @@ pub struct Faults {
     /// write lands after the cut.
     powered_off: AtomicBool,
     /// The next status loop reports SMART now instead of at the hourly mark, so a test sees the
-    /// fake counters climb in seconds ([`Faults::take_smart_report`]).
+    /// counters of a fake health file climb in seconds ([`Faults::take_smart_report`]).
     pub smart_report_due: AtomicBool,
+    /// The disk monitor takes its next sample now instead of in 10 minutes, so a drain rule
+    /// that needs growth between samples fires in seconds ([`Faults::take_disk_sample`]).
+    pub disk_sample_due: AtomicBool,
     /// The ingest path corrupts one parity shard of this many more chunks before hashing it, as
     /// a buggy writer would: the shard is self-consistent and only the chunk's BLAKE3 after a
     /// decode shows the error ([`Faults::take_corrupt_parity`]).
@@ -515,6 +435,7 @@ impl Faults {
         self.powered_off.store(false, Ordering::SeqCst);
         self.abort_on_crash.store(false, Ordering::SeqCst);
         self.smart_report_due.store(false, Ordering::Relaxed);
+        self.disk_sample_due.store(false, Ordering::Relaxed);
         self.corrupt_parity.store(0, Ordering::Relaxed);
         self.any.store(false, Ordering::SeqCst);
     }
@@ -837,39 +758,14 @@ impl Faults {
         io::Error::other(format!("simulated crash: {why}"))
     }
 
-    /// The fake SMART reading of `disk`, if a test set one; each call is one reading.
-    pub fn smart(&self, disk: &str) -> Option<SmartReading> {
-        self.with_disk(disk, |l| {
-            let fake = l.fault.smart.clone()?;
-            let reads = l.smart_reads;
-            l.smart_reads = l.smart_reads.saturating_add(1);
-            let ids: BTreeSet<u8> = fake.start.keys().chain(fake.step.keys()).copied().collect();
-            let attrs = ids
-                .into_iter()
-                .map(|id| {
-                    let base = fake.start.get(&id).copied().unwrap_or(0);
-                    let step = fake.step.get(&id).copied().unwrap_or(0);
-                    (id, base.saturating_add(step.saturating_mul(reads)))
-                })
-                .collect();
-            Some(SmartReading {
-                healthy: fake.healthy,
-                temp_c: Some(fake.temp_c),
-                power_on_hours: Some(fake.power_on_hours),
-                attrs,
-            })
-        })
-        .flatten()
-    }
-
-    /// The fake identity of `disk`, if a test set one.
-    pub fn identify(&self, disk: &str) -> Option<FakeIdentify> {
-        self.with_disk(disk, |l| l.fault.identify.clone()).flatten()
-    }
-
     /// Whether a test asked for a SMART report now; asking clears it.
     pub fn take_smart_report(&self) -> bool {
         self.smart_report_due.swap(false, Ordering::Relaxed)
+    }
+
+    /// Whether a test asked the disk monitor to sample now; asking clears it.
+    pub fn take_disk_sample(&self) -> bool {
+        self.disk_sample_due.swap(false, Ordering::Relaxed)
     }
 
     /// Whether the ingest path corrupts a parity shard of the chunk it is coding now; uses one

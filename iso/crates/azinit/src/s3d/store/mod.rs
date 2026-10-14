@@ -29,8 +29,7 @@ use bytes::Bytes;
 use tokio::sync::Semaphore;
 
 pub use faults::{
-    CrashArm, DiskFault, EioRule, FakeIdentify, FakeSmart, Faults, Latency, Misdirect, PowerCut,
-    SlowThenDead, TornWrite,
+    CrashArm, DiskFault, EioRule, Faults, Latency, Misdirect, PowerCut, SlowThenDead, TornWrite,
 };
 use writer::DiskWriter;
 

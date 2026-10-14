@@ -181,36 +181,44 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
     let mut data_devs: Vec<String> = Vec::new();
     for d in node.store.disks() {
         if process_mode {
-            // a directory stands in for a disk: its path is its serial, unless a chaos test gave
-            // it an identity (an SMR model, a serial) and SMART readings through `/admin/fault`
-            let fake = node.store.faults.identify(&d.label);
-            let serial = fake
-                .as_ref()
-                .map(|f| f.serial.clone())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| d.dir.display().to_string());
+            // a directory stands in for a disk: its path is its serial; a test that wants it to
+            // look like a real disk (an SMR model, climbing counters) leaves a fake health file in
+            // it, which `s3d::health` reads in process mode
+            let fake = match super::health::HealthFiles::detect().read(&d.dir) {
+                Ok(h) => h,
+                Err(e) => {
+                    log::warn!(target: "azlin::inventory", "{e}");
+                    None
+                }
+            };
+            let identity = fake.as_ref().and_then(|h| h.identity.clone());
+            let serial = d.dir.display().to_string();
             let tag = disk_tag(seed, &serial);
             let (_, total) = d.usage();
             serials.insert(tag.clone(), serial);
             disks.push(InvDisk {
                 tag,
                 dev: d.label.clone(),
-                model: fake
+                model: identity
                     .as_ref()
-                    .map(|f| f.model.clone())
+                    .map(|i| i.model.clone())
                     .unwrap_or_else(|| "process-mode directory".into()),
-                firmware: String::new(),
-                size_bytes: total,
-                rotational: fake.as_ref().is_some_and(|f| f.rotational),
-                zoned: fake
+                firmware: identity
                     .as_ref()
-                    .map(|f| f.zoned.clone())
+                    .map(|i| i.firmware.clone())
+                    .unwrap_or_default(),
+                size_bytes: total,
+                // an rpm of 1 is how a disk says it does not rotate
+                rotational: identity.as_ref().and_then(|i| i.rpm).is_some_and(|r| r != 1),
+                zoned: identity
+                    .as_ref()
+                    .map(|i| i.zoned.clone())
                     .filter(|z| !z.is_empty())
                     .unwrap_or_else(|| "none".into()),
                 transport: "dir".into(),
                 raid_virtual: false,
-                trim: fake.as_ref().map(|f| f.trim),
-                smart: node.store.faults.smart(&d.label).map(|s| s.to_summary()),
+                trim: identity.as_ref().map(|i| i.trim),
+                smart: fake.map(|h| h.smart).filter(|s| s.readable),
                 role: DiskRole::Data,
             });
             continue;

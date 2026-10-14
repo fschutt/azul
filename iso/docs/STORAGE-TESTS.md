@@ -24,8 +24,9 @@ words. Every v1 scenario is a test written before its code: red until its phase 
 
 | File | What it shows |
 |---|---|
-| `crates/azinit/src/s3d/store/faults_tests.rs` | every fault of the fault layer on its own: EIO by range and by seeded rate, latency with jitter and spikes under a 120 s cap, slow-then-dead, a lying fsync and the power cut that keeps only what a real sync covered (with a torn, sector-aligned tail), torn writes with and without a crash, misdirected writes, bits flipped on the way to disk, ENOSPC after a byte budget, ENODEV in the middle of a write, SMART attributes climbing one by one, a fake identity for admission, crash points; on the old volume store: a torn needle is cut on reopen, a failed partial write is overwritten by the next needle, a bad sector is an error and never other bytes, a slowly dying disk is marked failed and writes move on. Ignored on purpose: a misdirected write in the middle of a volume must cost only the needles it hit (the old store's recovery truncates everything after a bad header) |
+| `crates/azinit/src/s3d/store/faults_tests.rs` | every fault of the fault layer on its own: EIO by range and by seeded rate, latency with jitter and spikes under a 120 s cap, slow-then-dead, a lying fsync and the power cut that keeps only what a real sync covered (with a torn, sector-aligned tail), torn writes with and without a crash, misdirected writes, bits flipped on the way to disk, ENOSPC after a byte budget, ENODEV in the middle of a write, crash points; on the old volume store: a torn needle is cut on reopen, a failed partial write is overwritten by the next needle, a bad sector is an error and never other bytes, a slowly dying disk is marked failed and writes move on. Ignored on purpose: a misdirected write in the middle of a volume must cost only the needles it hit (the old store's recovery truncates everything after a bad header) |
 | `crates/azinit/src/s3d/store/shard/tests.rs` (the last four) | the shard store under the fault layer: a lying fsync loses receipted shards at a power cut and the disk reopens without them (an index entry past the volume's end reads as missing), a torn shard write fails the put and is never served, a crash after the sync and before the answer costs a retry and never the shard, a bad sector is an error |
+| `crates/azctl/src/ctl/testing/chaos_v1.rs` (its tests) | every scenario is in this document and named once; the disk faults parse; `azctl check`'s findings map to their classes; the fake health file the scenarios write reads back through the node's reader; each of the five drain counters crosses its weekly limit with what the scenarios inject. Ignored on purpose until the disk lifecycle changes: a process-mode burn-in whose fake counters grow must fail (the judge skips SMART in process mode), and a counter that starts reporting in the middle of the week must still drain (growth is measured only from the week's oldest sample) |
 | `crates/azctl/src/ctl/canary_tests.rs` | canary keys, bytes that follow from the key, a round's plan (the new, the previous, a seeded sample, the expired), the verdict |
 | `crates/azlin-proto/src/tests/alerts_tests.rs` | `canary-failed` pages on a damaged round for a day, `canary-stalled` warns after 3 h without a round, a canary that never ran is quiet |
 | `crates/azctl/src/ctl/vm.rs` | drill disks hang off virtio-scsi as `d<i>` / `sd<i>`, with blkdebug when the drill leaves rules |
@@ -144,7 +145,7 @@ azctl test chaos --store --fault-proxy               # with the proxy, for the l
 | `drain-on-smart-5` | one disk's reallocated sectors (SMART 5) climb from report to report | the disk is drained automatically: its shards are copied away (one read each) while it keeps serving, so no PG drops below 6 of 6 because of the drain | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 | yes |
 | `drain-on-smart-197` | one disk's pending sectors (SMART 197) climb | drained automatically, as for SMART 5 | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
 | `drain-on-smart-198` | one disk's offline uncorrectable sectors (SMART 198) climb | drained automatically, as for SMART 5 | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
-| `drain-on-read-errors` | one disk answers 1 % of reads with EIO, past the weekly read-error threshold | drained automatically; the failed reads were rebuilt from other shards | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
+| `drain-on-read-errors` | one disk answers 5 % of reads with EIO, past the weekly I/O-error limit | drained automatically; the failed reads were rebuilt from other shards | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
 | `drain-on-scrub-errors` | bytes rot in many needles of one disk; a deep scrub runs | the scrub's bad needles pass the threshold and the disk is drained; the bad shards are rebuilt | shard_corrupt, disk_draining | - | ingest, repair, scrub, lifecycle (P3, P4, P5) | 0 |  |
 | `drain-on-latency` | one disk's reads take 300-800 ms for long enough to count as persistent outliers | drained automatically; user reads stopped waiting on it (first 4 of 5) | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
 | `stale-disk-returns` | a disk is pulled, its PGs heal elsewhere, objects are deleted; then the disk returns with its old contents | nothing deleted comes back; the returning disk's shards that were rebuilt elsewhere are strays and are deleted once the new holders report them settled; every read is right | disk_failed | - | ingest, repair, gc (P3, P4, P6) | 0 |  |
@@ -198,16 +199,20 @@ The disk faults the scenarios set, as `/admin/fault` takes them (`{"disk": "azli
 | `misdirected` | every `every`-th write lands `shift_bytes` away and the disk says it worked |
 | `bitflip_reads`, `bitflip_writes` | a bit flipped in the next N reads / writes |
 | `vanish_after_writes` | ENODEV in the middle of a write, then gone |
-| `smart` | fake SMART readings: `start` and `step` per attribute id (5, 187, 188, 197, 198, 199), `healthy`, `temp_c`, `power_on_hours`; they reach `disk_health` and the hardware report |
-| `identify` | what admission reads: `model`, `serial`, `zoned`, `rotational`, `trim` |
 | `seed` | the generator of the rate-based faults |
 
 And for the node: `crash_at` (`{"point": "after_fsync", "after": 2}`; points `before_append`,
 `after_append`, `after_fsync`, `after_receipt`, `before_commit`, `after_commit`), `track_unsynced`,
 `power_cut` (`{"torn_tail": true, "seed": 7}`: the unsynced tails are cut and the process ends),
-`smart_report_now`, `corrupt_parity` (the next N chunks the ingest codes get a wrong parity shard),
+`smart_report_now` (the hourly SMART report and the disk monitor read the disks now),
+`corrupt_parity` (the next N chunks the ingest codes get a wrong parity shard),
 `refuse_writes`, `mark_disk_failed`, `clock_offset`, `control_age_secs`, `blackhole_peers`, `clear`.
 `/admin/status` shows them with their counters under `fault_state`.
+
+A disk's SMART counters and identity are not a fault of this layer: in process mode s3d reads them
+from `fake-health.json` in the disk's directory instead of init's reading (the same
+`DiskHealth` document init writes). The admission, burn-in and drain scenarios write it, climbing
+counters by rewriting it (to a temporary name, then renamed), and ask for `smart_report_now`.
 
 ## 4. VM drills: `local/drills/`
 
