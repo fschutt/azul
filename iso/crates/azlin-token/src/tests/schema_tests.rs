@@ -46,6 +46,9 @@ fn every_hot_query_has_an_index() {
         // webhook reversals
         ("payment_events", "checkout_id"),
         ("checkouts", "mandate_ref"),
+        // the price view, every 10 minutes: the sold quota and the fill of the big tiers
+        ("drives", "tier"),
+        ("quota_usage", "at"),
     ];
     for (table, col) in hot {
         let found = have.iter().any(|(t, c)| t == table && c == col);
