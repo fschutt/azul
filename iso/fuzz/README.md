@@ -22,3 +22,7 @@ The S3 front's targets link `azinit` with its `fuzzing` feature (`s3d::s3::stub`
 | `s3_dto_xml` | s3s's `Delete` and `CompletedMultipartUpload` deserializers, and the handlers' batch caps |
 | `s3_range` | `Range` parse / check, `read_range`, `content_range`, `datapath::chunks_for_range` |
 | `s3_rules` | the prefix scope, the presigned-link test of the ban, the digest check, the quota sum, the per-client connection key |
+
+The shard store's formats: `needle` decodes both needle headers (block pieces and map shards) and the
+block table; `shard_rpc` the framed shard RPC bodies between servers, receipts, and the mapping of a
+chunk range to its data shards.
