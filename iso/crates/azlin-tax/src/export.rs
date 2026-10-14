@@ -57,19 +57,86 @@ fn csv(header: &str, rows: impl IntoIterator<Item = Vec<String>>) -> String {
 /// Every booking spelled out into its lines, in the bookings' order.
 #[must_use]
 pub fn bookings_csv(bookings: &[Booking]) -> String {
-    todo!("RED")
+    let rows = bookings.iter().flat_map(|b| {
+        b.lines().into_iter().map(move |l| {
+            vec![
+                b.day.to_string(),
+                b.doc.clone(),
+                b.text.clone(),
+                l.account.clone(),
+                skr04::name(&l.account),
+                amount_or_empty(l.debit),
+                amount_or_empty(l.credit),
+                tax_word(&b.tax).to_string(),
+                b.source.clone(),
+            ]
+        })
+    });
+    csv(
+        "day;voucher;text;account;account_name;debit;credit;vat;source",
+        rows,
+    )
 }
 
 /// The asset register of a year, one line per asset (the expensed parts after them).
 #[must_use]
 pub fn register_csv(r: &Register) -> String {
-    todo!("RED")
+    let rows = r.lines.iter().chain(&r.expensed).map(|l| {
+        vec![
+            l.id.clone(),
+            l.kind.clone(),
+            l.label.clone(),
+            l.supplier.clone(),
+            l.invoice_ref.clone(),
+            l.acquired.to_string(),
+            l.method.as_str().to_string(),
+            l.life_months.to_string(),
+            money::euros(l.cost),
+            money::euros(l.opening),
+            money::euros(l.addition),
+            money::euros(l.depreciation),
+            money::euros(l.disposal),
+            money::euros(l.proceeds),
+            money::euros(l.closing),
+            l.disposed.map(|d| d.to_string()).unwrap_or_default(),
+            l.asset_account.to_string(),
+            l.depreciation_account.to_string(),
+        ]
+    });
+    csv(
+        "id;kind;label;supplier;invoice;acquired;method;life_months;cost;opening;addition;\
+         depreciation;disposal;proceeds;closing;disposed;asset_account;depreciation_account",
+        rows,
+    )
 }
 
 /// The purchase invoices with their UStVA month.
 #[must_use]
 pub fn invoices_csv(invoices: &[Invoice]) -> String {
-    todo!("RED")
+    let day = |d: Option<crate::day::Day>| d.map(|d| d.to_string()).unwrap_or_default();
+    let rows = invoices.iter().map(|i| {
+        vec![
+            i.id.clone(),
+            i.supplier.clone(),
+            i.number.clone(),
+            i.day.to_string(),
+            day(i.service_from),
+            day(i.service_to),
+            money::euros(i.net),
+            money::euros(i.vat),
+            i.treatment.as_str().to_string(),
+            i.category.as_str().to_string(),
+            purchases::tax_month(i).to_string(),
+            day(i.paid),
+            i.asset_id.clone().unwrap_or_default(),
+            i.note.clone(),
+        ]
+    });
+    csv(
+        "id;supplier;invoice;day;service_from;service_to;net;vat;treatment;category;vat_month;\
+         paid;asset;note",
+        rows,
+    )
 }
 
 #[cfg(test)]

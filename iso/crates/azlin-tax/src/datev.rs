@@ -242,7 +242,36 @@ fn tax_key(b: &Booking, s: &DatevSettings) -> String {
 /// the EU the country and rate (OSS) or the buyer's VAT ID.
 #[must_use]
 pub fn booking_row(b: &Booking, s: &DatevSettings) -> String {
-    todo!("RED")
+    let mut f = vec![String::new(); COLUMNS.len()];
+    f[0] = money::euros_comma(b.amount);
+    f[1] = quote(if b.amount < 0 { "H" } else { "S" });
+    f[2] = quote("EUR");
+    f[6].clone_from(&b.debit);
+    f[7].clone_from(&b.credit);
+    f[8] = quote(&tax_key(b, s));
+    let (_, month, day) = b.day.ymd();
+    f[9] = format!("{day:02}{month:02}");
+    f[10] = quote(&beleg1(&b.doc));
+    let text: String = b
+        .text
+        .replace(['\r', '\n', '\t'], " ")
+        .chars()
+        .take(60)
+        .collect();
+    f[13] = quote(&text);
+    match &b.tax {
+        Tax::Oss {
+            country,
+            rate_permille,
+            ..
+        } => {
+            f[39] = quote(&country::oss_code(*country));
+            f[40] = money::rate_text_comma(*rate_permille);
+        }
+        Tax::EuBusiness { vat_id } => f[39] = quote(vat_id),
+        _ => {}
+    }
+    f.join(";")
 }
 
 /// The provider's (or method's) clearing account, else the default.
