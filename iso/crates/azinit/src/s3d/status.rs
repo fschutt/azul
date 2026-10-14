@@ -781,6 +781,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut failing_since: Option<i64> = None;
     let mut token_column_warned = false;
     let mut conditions_column_warned = false;
+    let mut map_column_warned = false;
     let mut last_role = "";
     loop {
         tokio::time::sleep(interval).await;
@@ -909,6 +910,20 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 if !conditions_column_warned {
                     log::warn!(target: "azlin::heartbeat", "node_status.conditions not written: {e} (`azctl schema apply`)");
                     conditions_column_warned = true;
+                }
+            }
+            // the cluster-map epoch this node holds: how `azctl map progress` sees a new epoch
+            // spread
+            if let Some(mem) = node.control.map().and_then(|m| m.memory()) {
+                let set = Stmt::new(
+                    "update node_status set map_epoch = ?1 where node_id = ?2",
+                    args![mem.epoch, node.node_id as i64],
+                );
+                if let Err(e) = client.execute_many(&[set]).await {
+                    if !map_column_warned {
+                        log::warn!(target: "azlin::heartbeat", "node_status.map_epoch not written: {e} (`azctl schema apply`)");
+                        map_column_warned = true;
+                    }
                 }
             }
         }
