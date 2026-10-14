@@ -190,7 +190,8 @@ create table if not exists node_status (       -- the heartbeat, every 30 s
   repair_eta integer, last_scrub_at integer, disk_used integer, disk_total integer,
   started_at integer, ready integer, reported_at integer, failed_disks text,
   token_until integer,                  -- when the node's Turso token in use ends
-  conditions text);                     -- JSON (azlin_proto::alerts::NodeConditions): since when its DNS, firewall, clock and control copy are off
+  conditions text,                      -- JSON (azlin_proto::alerts::NodeConditions): since when its DNS, firewall, clock and control copy are off
+  map_epoch integer);                   -- the cluster-map epoch the node holds (`azctl map progress`)
 create table if not exists node_config (       -- changes that need no reboot (§7.7 rule 8), read on each poll
   key text primary key, value text not null,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)

@@ -1,0 +1,26 @@
+{
+ "contract": 1,
+ "command": "map apply",
+ "env": "dev",
+ "at": 1760500000,
+ "action": "map apply",
+ "dry_run": false,
+ "summary": "sign and publish cluster eu1 epoch 4",
+ "steps": [
+  "check the draft against epoch 3",
+  "sign epoch 4 with the map key",
+  "insert it into cluster_maps; every node takes it on its next poll"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": true,
+ "done": true,
+ "details": {
+  "ok": true
+ },
+ "result": {
+  "epoch": 4,
+  "hash": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+  "key_gen": 0
+ }
+}
