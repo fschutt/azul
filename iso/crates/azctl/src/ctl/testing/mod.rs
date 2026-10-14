@@ -18,6 +18,7 @@ pub mod providers;
 pub mod s3tests;
 #[cfg(feature = "dev")]
 pub mod sim;
+pub mod store_view;
 pub mod warp;
 
 use std::time::Instant;

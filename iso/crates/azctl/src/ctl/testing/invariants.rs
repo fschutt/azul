@@ -22,6 +22,9 @@ pub struct Expect {
     pub allow_integrity: bool,
     /// Error classes the scenario may produce besides the always-allowed ones.
     pub allowed_errors: Vec<String>,
+    /// On a v1 store, I5 waits until no placement group is below this many shards: 6 when the
+    /// store heals completely, 5 when a scenario leaves a disk out on purpose.
+    pub heal_to: u8,
 }
 
 impl Default for Expect {
@@ -33,6 +36,7 @@ impl Default for Expect {
             expect_serving: true,
             allow_integrity: false,
             allowed_errors: vec![],
+            heal_to: 6,
         }
     }
 }
@@ -307,8 +311,21 @@ pub async fn check_all(
         )
         .await;
 
+    // the v1 store heals by placement group, the block store by missing pieces
+    let v1 = super::store_view::is_v1(dev).await;
+    if v1 {
+        let what = format!("I5 it heals: every PG back to {} of 6", exp.heal_to);
+        suite
+            .run(&what, || {
+                super::store_view::wait_pgs(dev, exp.heal_to, Duration::from_secs(300))
+            })
+            .await;
+    }
     suite
         .run("I5 it heals: missing_pieces reaches 0", || async {
+            if v1 {
+                return Ok("the v1 store reports PGs instead (above)".into());
+            }
             let (ok, vals) = wait_repaired(dev, Duration::from_secs(180)).await;
             expect(ok, format!("missing pieces after 180 s: {vals:?}"))?;
             let mut garbage = Vec::new();
@@ -381,6 +398,22 @@ pub async fn check_all(
         .run(
             "I8 paging: one failure no page, a second exactly one",
             || async {
+                if v1 {
+                    // the v1 store pages through the watcher's PG rules, not the block rules
+                    if exp.expect_page {
+                        let open = super::store_view::open_alerts(dev).await?;
+                        let critical = open.iter().any(|id| {
+                            azlin_proto::alerts::Class::from_id(id)
+                                .map(|c| {
+                                    c.rule().severity == azlin_proto::alerts::Severity::Critical
+                                })
+                                .unwrap_or(false)
+                        });
+                        expect(critical, format!("expected a page, open: {open:?}"))?;
+                        return Ok(format!("paged: {open:?}"));
+                    }
+                    return super::store_view::expect_no_page(dev).await;
+                }
                 let pages = pages_from_turso(dev).await?;
                 if exp.expect_page {
                     expect(

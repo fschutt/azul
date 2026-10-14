@@ -3306,6 +3306,7 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
             expect_serving: true,
             allow_integrity: false,
             allowed_errors: vec![],
+            heal_to: 6,
         },
         &cx.res,
         suite,
@@ -3541,7 +3542,7 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
 }
 
 /// The ops view of the dev environment (`azctl status` etc. against the same Turso).
-fn ops_for_dev() -> anyhow::Result<super::super::ops::Ops> {
+pub(super) fn ops_for_dev() -> anyhow::Result<super::super::ops::Ops> {
     let cfg = super::super::config::CtlConfig::load().unwrap_or_default();
     super::super::ops::Ops::new(cfg, dev::DEV_ENV.to_string())
 }
@@ -3665,6 +3666,7 @@ async fn compaction(cx: &Ctx, suite: &mut Suite) {
             expect_serving: true,
             allow_integrity: false,
             allowed_errors: vec!["put-503".into(), "SlowDown".into()],
+            heal_to: 6,
         },
         &cx.res,
         suite,
@@ -3786,6 +3788,7 @@ async fn no_dns(cx: &Ctx, suite: &mut Suite) {
             expect_serving: true,
             allow_integrity: false,
             allowed_errors: vec![],
+            heal_to: 6,
         },
         &cx.res,
         suite,
