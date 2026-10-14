@@ -1,0 +1,751 @@
+//! "I bought a server, here are the details: configure!": the operator flow around the map.
+//!
+//! - `server add` registers the node (its `nodes` row and node.toml with the map-key anchor),
+//!   keeps the IPMI credentials in the secrets repo, the provider details and the costs sealed to
+//!   the operator's inventory key (`operator_inventory`, `assets`), puts the server into the map
+//!   draft as waiting, and writes the provisioning plan and the boot instructions.
+//! - The booted node reports its hardware (`node_inventory`, signed by its node key).
+//! - `server confirm` checks the report (`azlin_proto::hwcheck`) and puts the disks admission
+//!   takes into the draft, straight into burn-in; refused disks are listed with the reason.
+//! - `server drain` / `remove` and `disk replace` / `state` / `weight` / `add` edit the draft;
+//!   `map plan` shows what they move and `map apply` publishes them.
+//!
+//! Nothing here writes a serial, an IPMI address or a price in the clear: the inventory key
+//! (keychain `<env>/inventory-key`) seals them, and its public half is the `inventory_pubkey`
+//! knob the nodes seal their serials to.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use azinit::util::now;
+use azlin_proto::args;
+use azlin_proto::control::Block;
+use azlin_proto::hwcheck::{self, Level};
+use azlin_proto::inventory::{Asset, DiskInfo, Inventory, InventoryRow, ServerInfo};
+use azlin_proto::keys::BoxKey;
+use azlin_proto::node_toml::{Dev, Ports};
+use azlin_proto::placement::map::{DiskState, ServerId};
+use serde::Serialize;
+use serde_json::json;
+
+use super::config::{secret_name, CtlConfig};
+use super::control::Ctl;
+use super::keychain;
+use super::map::{self, Confirmed, Draft, PendingServer};
+use super::out::{self, Action};
+
+/// The operator's inventory key (X25519), made on first use when `create`; its public half goes
+/// to `node_config.inventory_pubkey` then.
+pub fn inventory_key(env: &str, create: bool) -> anyhow::Result<Option<BoxKey>> {
+    let name = secret_name(env, "inventory-key");
+    if let Some(s) = keychain::get(&name) {
+        return Ok(Some(
+            BoxKey::from_b64(&s).map_err(|e| anyhow::anyhow!("{name}: {e}"))?,
+        ));
+    }
+    if !create {
+        return Ok(None);
+    }
+    let key = BoxKey::generate();
+    keychain::set(&name, &key.to_b64()).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+    Ok(Some(key))
+}
+
+/// The inventory key, made and announced to the nodes when new.
+async fn inventory_key_announced(ctl: &Ctl, env: &str) -> anyhow::Result<BoxKey> {
+    let made = inventory_key(env, false)?.is_none();
+    let key = inventory_key(env, true)?.ok_or_else(|| anyhow::anyhow!("no inventory key"))?;
+    if made {
+        ctl.node_config_set("inventory_pubkey", &key.public_b64())
+            .await?;
+    }
+    Ok(key)
+}
+
+fn seal_json<T: Serialize>(key: &BoxKey, v: &T) -> anyhow::Result<String> {
+    let json = serde_json::to_vec(v)?;
+    Ok(azlin_proto::keys::seal_to_b64(&key.public_b64(), &json)?)
+}
+
+async fn put_sealed(
+    ctl: &Ctl,
+    table: &str,
+    id: &str,
+    kind: &str,
+    server: Option<i64>,
+    tag: Option<&str>,
+    sealed: &str,
+) -> anyhow::Result<()> {
+    // `table` is one of two constants of this module, never input
+    let sql = format!(
+        "insert into {table} (id, kind, server_id, disk_tag, sealed, updated_at) values (?, ?, ?, ?, ?, ?) on conflict(id) do update set sealed = excluded.sealed, updated_at = excluded.updated_at"
+    );
+    ctl.client
+        .execute(&sql, args![id, kind, server, tag, sealed, now()])
+        .await?;
+    Ok(())
+}
+
+/// What `server add` is told about the server.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct AddSpec {
+    pub name: String,
+    pub cluster: String,
+    /// The datacenter's name in the map; a new one is added with `metro`.
+    pub dc: String,
+    pub metro: String,
+    pub info: ServerInfo,
+    /// IPMI login, stored in the secrets repo (`<env>/ipmi.<name>_user`, `_password`).
+    #[serde(skip)]
+    pub ipmi_user: Option<String>,
+    #[serde(skip)]
+    pub ipmi_password: Option<String>,
+    pub asset: Asset,
+    /// The block the node joins until the metadata group replaces blocks; none: a one-node
+    /// staging block `stage-<name>` (layout 1+0) so the node can boot and report.
+    pub block: Option<String>,
+    pub slot: Option<u32>,
+    /// `virtual-media` (the ISO plus a small AZLINESP image with node.toml) or `rescue`.
+    pub boot: String,
+    pub out_dir: PathBuf,
+}
+
+/// The boot instructions for `spec`, written next to node.toml.
+pub fn boot_instructions(spec: &AddSpec, node_toml: &Path, iso_url: &str) -> String {
+    let ipmi = if spec.info.ipmi_addr.is_empty() {
+        "the provider's remote console".to_string()
+    } else {
+        format!("the IPMI / iDRAC at {}", spec.info.ipmi_addr)
+    };
+    let toml = node_toml.display();
+    match spec.boot.as_str() {
+        "rescue" => format!(
+            "Boot {name} into the provider's rescue system, then from this machine:\n\
+             \n  azctl node provision ... (or copy image/provision-rescue.sh and {toml} over SSH and run:)\n\
+             \n  BOOT_DISK=/dev/disk/by-id/<boot disk> IMAGE_SHA256=<release sha256> ./provision-rescue.sh <disk image url> node.toml /dev/sdX ...\n\
+             \nThe script writes the image to the boot disk, node.toml to its ESP and XFS to the data disks, then reboots.\n",
+            name = spec.name
+        ),
+        _ => format!(
+            "1. Make the config image (node.toml on a FAT volume labelled AZLINESP):\n\
+             \n   macOS:  hdiutil create -size 8m -fs MS-DOS -volname AZLINESP -layout NONE azlinesp.dmg && hdiutil attach azlinesp.dmg && mkdir -p /Volumes/AZLINESP/azlin && cp {toml} /Volumes/AZLINESP/azlin/node.toml && hdiutil detach /Volumes/AZLINESP && mv azlinesp.dmg azlinesp.img\n\
+             \n   Linux:  mkfs.vfat -C -n AZLINESP azlinesp.img 8192 && mmd -i azlinesp.img ::azlin && mcopy -i azlinesp.img {toml} ::azlin/node.toml\n\
+             \n2. Open {ipmi}: Virtual Media, map the ISO ({iso_url}) as the CD and azlinesp.img as a removable disk.\n\
+             \n3. Boot once from the virtual CD. init reads node.toml from the AZLINESP volume, brings the network up and starts s3d.\n\
+             \n4. Within a few minutes the node reports its hardware: `azctl server status {id}` shows \"12 disks found\"; then `azctl server confirm {id}`.\n",
+            id = spec.name
+        ),
+    }
+}
+
+/// The steps `server add` takes, as its plan shows them.
+fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
+    let mut s = Vec::new();
+    match &spec.block {
+        Some(b) => s.push(format!("register node {} in block {b}", spec.name)),
+        None => s.push(format!(
+            "create the staging block stage-{} (1+0) and register node {} in it",
+            spec.name, spec.name
+        )),
+    }
+    s.push(format!(
+        "write {}/node.toml with the map key anchor and cluster {}",
+        spec.out_dir.display(),
+        spec.cluster
+    ));
+    if spec.ipmi_user.is_some() || spec.ipmi_password.is_some() {
+        s.push(format!(
+            "store the IPMI login in the secrets repo ({env}/ipmi.{}_user, _password)",
+            spec.name
+        ));
+    }
+    s.push(
+        "seal the provider, addresses, IPMI address and notes into operator_inventory".to_string(),
+    );
+    s.push("seal the costs (price, rent, write-off, VAT) into assets".to_string());
+    s.push(format!(
+        "add {} to the map draft in datacenter {} (waiting for its report)",
+        spec.name, spec.dc
+    ));
+    s.push(format!(
+        "write the boot instructions ({}) to {}/boot.txt",
+        spec.boot,
+        spec.out_dir.display()
+    ));
+    s
+}
+
+/// `server add`.
+pub async fn add(
+    cfg: &CtlConfig,
+    ctl: &Ctl,
+    env: &str,
+    spec: AddSpec,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    if spec.name.is_empty() || spec.dc.is_empty() {
+        return Err(out::err(out::USAGE, "server add needs --name and --dc"));
+    }
+    let mut a = Action::new(
+        "server add",
+        dry_run,
+        format!(
+            "add server {} in {} ({})",
+            spec.name, spec.dc, spec.info.provider
+        ),
+    );
+    a.steps = add_steps(&spec, env);
+    a.details = json!({ "spec": spec });
+    if spec.info.link_gbit != 0 && spec.info.link_gbit < 10 {
+        a.warnings.push(format!(
+            "the contract says {} Gbit/s; the design requires 10 Gbit/s",
+            spec.info.link_gbit
+        ));
+    }
+    if dry_run {
+        return Ok(a);
+    }
+    if !super::config::confirm(&format!("register server {}?", spec.name), yes)? {
+        return Err(out::err(out::REFUSED, "cancelled"));
+    }
+    let mut progress = out::Progress::new();
+    let key = inventory_key_announced(ctl, env).await?;
+    let map_key = match map::map_key(env) {
+        Some(k) => k,
+        None if env == "dev" || env == "trial" => map::key_init(ctl, env).await?.0,
+        None => {
+            return Err(out::err(
+                out::NOT_CONFIGURED,
+                "no map key in this keychain: `azctl map key init` first",
+            ))
+        }
+    };
+    let (block, box_key, slot) = progress.check(block_for(ctl, &spec).await)?;
+    let public = spec
+        .info
+        .public_addrs
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "127.0.0.1".into());
+    let private = spec
+        .info
+        .private_addrs
+        .first()
+        .cloned()
+        .unwrap_or_else(|| public.clone());
+    let ports = Ports::default();
+    let (node, mut toml) = progress.check(
+        ctl.node_add(
+            &block,
+            &box_key,
+            slot,
+            &spec.name,
+            &format!("{private}:{}", ports.cluster),
+            &format!("http://{public}:{}", ports.s3),
+            spec.info
+                .public_addrs
+                .iter()
+                .find(|a| !a.contains(':'))
+                .map(String::as_str),
+            spec.info
+                .public_addrs
+                .iter()
+                .find(|a| a.contains(':'))
+                .map(String::as_str),
+            None,
+            ports,
+            Vec::new(),
+            None,
+            Dev::default(),
+        )
+        .await,
+    )?;
+    progress.did(format!(
+        "node {} ({}) registered in block {}",
+        node.name, node.id, block.name
+    ));
+    progress.next(format!("azctl server add --name {} ... again is refused; finish by hand: node.toml, secrets, draft", spec.name));
+    toml.map.keys = vec![map_key.anchor()];
+    toml.map.cluster = spec.cluster.clone();
+    std::fs::create_dir_all(&spec.out_dir)?;
+    let toml_path = spec.out_dir.join("node.toml");
+    write_private(&toml_path, toml.to_toml().as_bytes())?;
+    progress.did(format!("wrote {}", toml_path.display()));
+    if let Some(u) = &spec.ipmi_user {
+        progress.check(super::secrets::set(
+            cfg,
+            &format!("{env}/ipmi.{}_user", spec.name),
+            u,
+        ))?;
+    }
+    if let Some(p) = &spec.ipmi_password {
+        progress.check(super::secrets::set(
+            cfg,
+            &format!("{env}/ipmi.{}_password", spec.name),
+            p,
+        ))?;
+        progress.did("stored the IPMI login in the secrets repo");
+    }
+    let sid = node.id;
+    progress.check(
+        put_sealed(
+            ctl,
+            "operator_inventory",
+            &format!("server:{sid}"),
+            "server",
+            Some(sid),
+            None,
+            &seal_json(&key, &spec.info)?,
+        )
+        .await,
+    )?;
+    let mut asset = spec.asset.clone();
+    asset.kind = "server".into();
+    asset.server_id = u64::try_from(sid).ok();
+    progress.check(
+        put_sealed(
+            ctl,
+            "assets",
+            &format!("server:{sid}"),
+            "server",
+            Some(sid),
+            None,
+            &seal_json(&key, &asset)?,
+        )
+        .await,
+    )?;
+    progress.did("sealed the provider details and the costs");
+    let (mut d, _) = map::draft(ctl, env, &spec.cluster).await?;
+    let dc = map::ensure_dc(&mut d.map, &spec.dc, &spec.metro);
+    map::put_server(&mut d.map, map::server_from_node(&node, dc))?;
+    let id = u32::try_from(sid).unwrap_or(u32::MAX);
+    if !d.pending.iter().any(|p| p.id == id) {
+        d.pending.push(PendingServer {
+            id,
+            name: node.name.clone(),
+            dc,
+            added_at: now(),
+        });
+    }
+    map::save_draft(env, &d)?;
+    progress.did("added to the map draft");
+    let iso = "the azlin ISO of the current release (`azctl release status`)";
+    let boot = boot_instructions(&spec, &toml_path, iso);
+    std::fs::write(spec.out_dir.join("boot.txt"), &boot)?;
+    a.finish(json!({
+        "server": id,
+        "node": node.name,
+        "block": block.name,
+        "node_toml": toml_path,
+        "boot": boot,
+        "map_key_anchor": map_key.anchor(),
+    }));
+    Ok(a)
+}
+
+/// `2499.00`, `2499,5`, `514` in cents.
+pub fn cents(s: &str) -> anyhow::Result<i64> {
+    let t = s.trim().replace(',', ".");
+    let (whole, frac) = t.split_once('.').unwrap_or((t.as_str(), ""));
+    let bad = || out::err(out::USAGE, format!("{s} is not an amount like 2499.00"));
+    if whole.is_empty()
+        || frac.len() > 2
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(bad());
+    }
+    let w: i64 = whole.parse().map_err(|_| bad())?;
+    let f: i64 = if frac.is_empty() {
+        0
+    } else {
+        format!("{frac:0<2}").parse().map_err(|_| bad())?
+    };
+    w.checked_mul(100)
+        .and_then(|c| c.checked_add(f))
+        .ok_or_else(bad)
+}
+
+fn write_private(p: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    std::fs::write(p, bytes)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    Ok(())
+}
+
+/// The block and slot the node joins, and the block's box key.
+async fn block_for(ctl: &Ctl, spec: &AddSpec) -> anyhow::Result<(Block, BoxKey, u32)> {
+    match &spec.block {
+        Some(name) => {
+            let block = ctl.block_by_name(name).await?;
+            let key = ctl.block_key(name)?;
+            let taken: Vec<u32> = ctl
+                .nodes(Some(block.id))
+                .await?
+                .iter()
+                .map(|n| n.slot)
+                .collect();
+            let slot = match spec.slot {
+                Some(s) => s,
+                None => (0..block.slots())
+                    .find(|s| !taken.contains(s))
+                    .ok_or_else(|| {
+                        out::err(out::REFUSED, format!("block {name} has no free slot"))
+                    })?,
+            };
+            Ok((block, key, slot))
+        }
+        None => {
+            let name = format!("stage-{}", spec.name);
+            let public = spec
+                .info
+                .public_addrs
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "127.0.0.1".into());
+            let (block, key) = ctl
+                .block_create(
+                    &name,
+                    &format!("http://{public}:{}", Ports::default().s3),
+                    1,
+                    0,
+                    "local",
+                )
+                .await?;
+            Ok((block, key, 0))
+        }
+    }
+}
+
+/// A server's newest hardware report, verified with its node key, and its serials unsealed.
+pub async fn report(
+    ctl: &Ctl,
+    env: &str,
+    server: ServerId,
+) -> anyhow::Result<Option<(Inventory, BTreeMap<String, String>, i64)>> {
+    let node = ctl
+        .nodes(None)
+        .await?
+        .into_iter()
+        .find(|n| n.id == i64::from(server))
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {server}")))?;
+    let rs = ctl
+        .rows(
+            "select node_id, reported_at, body, serials_sealed, sig from node_inventory where node_id = ?",
+            args![i64::from(server)],
+        )
+        .await?;
+    let Some(r) = rs.first() else {
+        return Ok(None);
+    };
+    let get = |c: &str| r.get(c).cloned().unwrap_or_default();
+    let row = InventoryRow {
+        node_id: u64::from(server),
+        reported_at: get("reported_at").parse().unwrap_or(0),
+        body: get("body"),
+        serials_sealed: Some(get("serials_sealed")).filter(|s| !s.is_empty()),
+        sig: get("sig"),
+    };
+    let inv = row.verify(&node.sign_pubkey).map_err(|e| {
+        out::err(
+            out::REFUSED,
+            format!("node {server}'s hardware report: {e}"),
+        )
+    })?;
+    let serials = match (&row.serials_sealed, inventory_key(env, false)?) {
+        (Some(s), Some(k)) => k
+            .unseal_b64(s)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default(),
+        _ => BTreeMap::new(),
+    };
+    Ok(Some((inv, serials, row.reported_at)))
+}
+
+/// `server status` / `server confirm`: the report, the configuration check, what the draft holds.
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerDoc {
+    pub server: ServerId,
+    pub name: String,
+    /// No report yet: the wizard's "waiting for the node".
+    pub waiting: bool,
+    pub reported_at: Option<i64>,
+    pub inventory: Option<Inventory>,
+    pub check: Vec<hwcheck::Row>,
+    pub worst: Option<Level>,
+    /// The disks `confirm` put into the draft, refused, or found known.
+    pub confirmed: Option<Confirmed>,
+    /// The server's disks in the draft: id, tag, state, weight.
+    pub disks: Vec<serde_json::Value>,
+}
+
+pub fn server_text(d: &ServerDoc) -> String {
+    if d.waiting {
+        return format!(
+            "server {} ({}): waiting for its first hardware report\n",
+            d.name, d.server
+        );
+    }
+    let mut t = String::new();
+    if let Some(inv) = &d.inventory {
+        t.push_str(&format!(
+            "server {} ({}): {} data disks found, {} GB RAM, release {}\n",
+            d.name,
+            d.server,
+            inv.data_disks().count(),
+            inv.ram_bytes / 1_000_000_000,
+            inv.release
+        ));
+    }
+    for r in &d.check {
+        let mark = match r.level {
+            Level::Green => "ok  ",
+            Level::Amber => "WARN",
+            Level::Red => "FAIL",
+        };
+        t.push_str(&format!("  [{mark}] {}\n", r.title));
+        if r.level != Level::Green {
+            t.push_str(&format!("         {}\n         fix: {}\n", r.detail, r.fix));
+        }
+    }
+    if let Some(c) = &d.confirmed {
+        t.push_str(&format!(
+            "{} disks into burn-in, {} refused, {} known\n",
+            c.added.len(),
+            c.refused.len(),
+            c.known.len()
+        ));
+        for r in &c.refused {
+            t.push_str(&format!("  refused {} ({}): {}\n", r.dev, r.model, r.why));
+        }
+    }
+    t
+}
+
+fn disks_json(d: &Draft, server: ServerId) -> Vec<serde_json::Value> {
+    d.map
+        .disks_of(server)
+        .map(|k| json!({ "id": k.id, "tag": k.tag, "state": k.state, "weight_milli": k.weight_milli, "capacity_gb": k.capacity_gb }))
+        .collect()
+}
+
+/// `server status <id>` (and the body of `confirm`): the report and the check.
+pub async fn status(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+    server: ServerId,
+) -> anyhow::Result<ServerDoc> {
+    let (d, _) = map::draft(ctl, env, cluster).await?;
+    let name = d
+        .map
+        .server(server)
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| format!("n{server}"));
+    let Some((inv, _, at)) = report(ctl, env, server).await? else {
+        return Ok(ServerDoc {
+            server,
+            name,
+            waiting: true,
+            reported_at: None,
+            inventory: None,
+            check: Vec::new(),
+            worst: None,
+            confirmed: None,
+            disks: disks_json(&d, server),
+        });
+    };
+    let check = check_rows(&d, server, &inv);
+    Ok(ServerDoc {
+        server,
+        name,
+        waiting: false,
+        reported_at: Some(at),
+        worst: Some(hwcheck::worst(&check)),
+        check,
+        inventory: Some(inv),
+        confirmed: None,
+        disks: disks_json(&d, server),
+    })
+}
+
+/// The check against the map as it will be once the server's admitted disks are in.
+fn check_rows(d: &Draft, server: ServerId, inv: &Inventory) -> Vec<hwcheck::Row> {
+    let mut prospective = d.clone();
+    // a server the draft does not hold yet only lacks its prospective disks: the check still
+    // runs, and its rule row says the server has no disks in the map
+    if let Err(e) = map::confirm_server(&mut prospective, server, inv, &BTreeMap::new()) {
+        say!("server {server}: {e}");
+    }
+    for k in prospective
+        .map
+        .disks
+        .iter_mut()
+        .filter(|k| k.server == server)
+    {
+        if k.state == DiskState::BurnIn || k.state == DiskState::New {
+            k.state = DiskState::In;
+        }
+    }
+    let cx = hwcheck::Context {
+        map: Some(&prospective.map),
+        server: Some(server),
+        fill_permille: None,
+        current_release: None,
+    };
+    hwcheck::check(inv, &cx)
+}
+
+/// `server confirm <id>`.
+pub async fn confirm(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+    server: ServerId,
+    dry_run: bool,
+) -> anyhow::Result<ServerDoc> {
+    let (mut d, _) = map::draft(ctl, env, cluster).await?;
+    let Some((inv, serials, at)) = report(ctl, env, server).await? else {
+        return Err(out::err(out::NOT_FOUND, format!("server {server} has not reported its hardware yet (boot it with the instructions of `server add`)")));
+    };
+    let check = check_rows(&d, server, &inv);
+    let confirmed = map::confirm_server(&mut d, server, &inv, &serials)?;
+    if !dry_run {
+        let key = inventory_key_announced(ctl, env).await?;
+        for (_, tag, _) in &confirmed.added {
+            let model = inv
+                .disks
+                .iter()
+                .find(|x| &x.tag == tag)
+                .map(|x| x.model.clone())
+                .unwrap_or_default();
+            let info = DiskInfo {
+                serial: serials.get(tag).cloned().unwrap_or_default(),
+                model,
+                notes: String::new(),
+            };
+            put_sealed(
+                ctl,
+                "operator_inventory",
+                &format!("disk:{tag}"),
+                "disk",
+                Some(i64::from(server)),
+                Some(tag.as_str()),
+                &seal_json(&key, &info)?,
+            )
+            .await?;
+        }
+        map::save_draft(env, &d)?;
+    }
+    Ok(ServerDoc {
+        server,
+        name: d
+            .map
+            .server(server)
+            .map(|s| s.name.clone())
+            .unwrap_or_default(),
+        waiting: false,
+        reported_at: Some(at),
+        worst: Some(hwcheck::worst(&check)),
+        check,
+        inventory: Some(inv),
+        confirmed: Some(confirmed),
+        disks: disks_json(&d, server),
+    })
+}
+
+/// `server drain` / `server remove` / `disk state` and friends: a draft edit with its plan.
+pub async fn edit(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+    what: &str,
+    dry_run: bool,
+    change: impl FnOnce(
+        &mut Draft,
+        Option<&azlin_proto::placement::ClusterMap>,
+    ) -> anyhow::Result<String>,
+) -> anyhow::Result<Action> {
+    let (mut d, published) = map::draft(ctl, env, cluster).await?;
+    let said = change(&mut d, published.as_ref())?;
+    let ev = map::evidence(ctl, env, &d).await?;
+    let plan = map::plan_doc(
+        published.as_ref(),
+        &d,
+        &ev,
+        map::stored_bytes(ctl).await,
+        map::DEFAULT_LINK_BYTES_PER_SEC,
+    );
+    let mut a = Action::new(what, dry_run, said);
+    a.steps = vec![
+        "change the map draft".to_string(),
+        "`azctl map plan` shows the moves; `azctl map apply` publishes them".to_string(),
+    ];
+    a.warnings = plan.warnings.clone();
+    a.details = serde_json::to_value(&plan)?;
+    if !dry_run {
+        map::save_draft(env, &d)?;
+        a.finish(json!({ "draft_epoch": d.map.epoch }));
+    }
+    Ok(a)
+}
+
+/// `server adopt`: a node that is registered already (a running fleet, the dev stack) joins the
+/// map draft as waiting, with its dialing details from its `nodes` row.
+pub async fn adopt(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+    server: ServerId,
+    dc: &str,
+    metro: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let node = ctl
+        .nodes(None)
+        .await?
+        .into_iter()
+        .find(|n| n.id == i64::from(server))
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {server}")))?;
+    let (mut d, _) = map::draft(ctl, env, cluster).await?;
+    let dc_id = map::ensure_dc(&mut d.map, dc, metro);
+    map::put_server(&mut d.map, map::server_from_node(&node, dc_id))?;
+    if !d.pending.iter().any(|p| p.id == server) && d.map.disks_of(server).next().is_none() {
+        d.pending.push(PendingServer {
+            id: server,
+            name: node.name.clone(),
+            dc: dc_id,
+            added_at: now(),
+        });
+    }
+    map::save_draft(env, &d)?;
+    Ok(json!({ "server": server, "name": node.name, "dc": dc_id, "draft_epoch": d.map.epoch }))
+}
+
+/// `server list`: every server of the draft with its disk counts and whether it reported.
+pub async fn list(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<serde_json::Value> {
+    let (d, published) = map::draft(ctl, env, cluster).await?;
+    let reported = ctl
+        .rows("select node_id, reported_at from node_inventory", vec![])
+        .await
+        .unwrap_or_default();
+    let servers: Vec<serde_json::Value> = map::summaries(&d)
+        .into_iter()
+        .map(|s| {
+            let at = reported
+                .iter()
+                .find(|r| r.get("node_id").map(String::as_str) == Some(s.id.to_string().as_str()))
+                .and_then(|r| r.get("reported_at"))
+                .and_then(|v| v.parse::<i64>().ok());
+            json!({ "server": s, "reported_at": at })
+        })
+        .collect();
+    Ok(json!({
+        "cluster": cluster,
+        "published_epoch": published.map(|m| m.epoch),
+        "draft_epoch": d.map.epoch,
+        "servers": servers,
+        "refused_disks": d.refused,
+    }))
+}

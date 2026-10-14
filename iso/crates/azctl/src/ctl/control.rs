@@ -644,6 +644,7 @@ impl Ctl {
             tls: Default::default(),
             firewall: Default::default(),
             vswitch: None,
+            map: Default::default(),
         };
         Ok((node, toml))
     }

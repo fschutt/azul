@@ -35,6 +35,7 @@ pub mod http;
 pub mod incident;
 pub mod inputs;
 pub mod keychain;
+pub mod map;
 pub mod net;
 pub mod netops;
 pub mod node_admin;
@@ -46,6 +47,7 @@ pub mod payments;
 pub mod providers;
 pub mod release;
 pub mod secrets;
+pub mod servers;
 pub mod sites;
 pub mod speed;
 // the test suites `azctl test ...` runs: a panic there is a failed check of the dev harness
@@ -60,6 +62,8 @@ pub mod voucher;
 mod json_tests;
 #[cfg(test)]
 mod keyrot_tests;
+#[cfg(test)]
+mod map_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
@@ -215,10 +219,23 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: SiteCmd,
     },
-    /// A node's disks at runtime (§7.14): status, evacuate one to pull it, rebalance, pick up a new one.
+    /// A node's disks at runtime (§7.14): status, evacuate one to pull it, rebalance, pick up a new one;
+    /// and the disks of the cluster map: add, state, weight, replace.
     Disk {
         #[command(subcommand)]
         cmd: DiskCmd,
+    },
+    /// The cluster map: show, plan (the dry run), apply (sign and publish), progress, the rule,
+    /// datacenters, the operator's map key.
+    Map {
+        #[command(subcommand)]
+        cmd: MapCmd,
+    },
+    /// Servers of the cluster map: add a new one, its hardware report and check, confirm its
+    /// disks, drain, remove, list.
+    Server {
+        #[command(subcommand)]
+        cmd: ServerCmd,
     },
     /// Repair progress and ETA per node of a block.
     Repair { block: String },
@@ -1316,6 +1333,256 @@ pub enum DiskCmd {
     },
     /// Pick up disks that appeared since boot (`azlin-data*` labels; init mounts them).
     Rescan { node: String },
+    /// Add a disk to a server of the map draft by its tag (`New`; burn-in follows). `server
+    /// confirm` adds the reported disks itself; this is for a disk added by hand.
+    Add {
+        server: u32,
+        #[arg(long)]
+        tag: String,
+        #[arg(long)]
+        capacity_gb: u32,
+        #[arg(long, default_value_t = 1000)]
+        weight_milli: u32,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Set a map disk's state in the draft: new, burn-in, in, draining, out (`in` needs a passed
+    /// burn-in, checked by `map plan`).
+    State {
+        disk: u32,
+        state: String,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Set a map disk's weight in the draft (1000 = its full share for its capacity).
+    Weight {
+        disk: u32,
+        weight_milli: u32,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Replace the disk with this serial: it drains (`--dead`: out at once) and the new disk in
+    /// the server's newest report is enrolled (admission, then burn-in).
+    Replace {
+        serial: String,
+        #[arg(long)]
+        dead: bool,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MapCmd {
+    /// The published epoch, the draft and the servers with their disks by state.
+    Show {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// Start a draft (on top of the published epoch, or the first epoch with `--rule`).
+    Init {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        #[arg(long, default_value = "one-server")]
+        rule: String,
+    },
+    /// Set the draft's rule: one-server, three-servers, three-dcs-one-server,
+    /// three-dcs-two-servers, three-dcs, many-dcs.
+    Rule {
+        name: String,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// Add a datacenter to the draft.
+    DcAdd {
+        name: String,
+        #[arg(long, default_value = "")]
+        metro: String,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// The dry run of the draft: the moves, the bytes and the time, what the layout survives,
+    /// the burn-in gate.
+    Plan {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        /// The link speed to estimate with, Mbit/s (default: 10 Gbit/s at 80 %).
+        #[arg(long)]
+        link_mbps: Option<u64>,
+    },
+    /// Sign the draft with the map key and publish it into cluster_maps.
+    Apply {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        #[arg(long)]
+        link_mbps: Option<u64>,
+        #[arg(long)]
+        dry_run: bool,
+        /// The dev environment's process-mode disks have no burn-in: skip the gate there.
+        #[arg(long)]
+        dev_skip_burnin: bool,
+    },
+    /// How far the newest epoch has spread over the nodes.
+    Progress {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// The draft file: `--discard` throws it away.
+    Draft {
+        #[arg(long)]
+        discard: bool,
+    },
+    /// The operator's map key: init, show (the anchor for node.toml), rotate.
+    Key {
+        #[command(subcommand)]
+        cmd: MapKeyCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MapKeyCmd {
+    /// A first map key in this keychain and its root row in map_keys.
+    Init,
+    /// The current key's generation and its anchor (`[map] keys` in node.toml).
+    Show,
+    /// The next generation, vouched for by the current key; the current map is re-signed with it
+    /// as the next epoch.
+    Rotate {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ServerCmd {
+    /// Register a new server: node.toml, the IPMI login in the secrets repo, the provider details
+    /// and costs sealed, the map draft, the boot instructions.
+    Add {
+        #[arg(long)]
+        name: String,
+        /// The datacenter in the map (a new one is added).
+        #[arg(long)]
+        dc: String,
+        #[arg(long, default_value = "")]
+        metro: String,
+        /// rackrental, leaseweb, hetzner, colo, other.
+        #[arg(long, default_value = "rackrental")]
+        provider: String,
+        #[arg(long, default_value = "")]
+        provider_ref: String,
+        #[arg(long, default_value = "")]
+        site: String,
+        #[arg(long)]
+        public_ip: Vec<String>,
+        #[arg(long)]
+        private_ip: Vec<String>,
+        #[arg(long, default_value = "")]
+        ipmi_addr: String,
+        #[arg(long)]
+        ipmi_user: Option<String>,
+        /// `-` reads it from stdin; else AZLIN_IPMI_PASSWORD (what AzCtl sets).
+        #[arg(long)]
+        ipmi_password: Option<String>,
+        #[arg(long, default_value_t = 10)]
+        link_gbit: u32,
+        #[arg(long, default_value = "")]
+        notes: String,
+        #[arg(long)]
+        block: Option<String>,
+        #[arg(long)]
+        slot: Option<u32>,
+        /// virtual-media or rescue.
+        #[arg(long, default_value = "virtual-media")]
+        boot: String,
+        /// Where node.toml and boot.txt go (default: <config>/<env>/servers/<name>).
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Purchase price, e.g. 2499.00 (in --currency).
+        #[arg(long)]
+        price: Option<String>,
+        #[arg(long, default_value = "EUR")]
+        currency: String,
+        /// YYYY-MM-DD.
+        #[arg(long)]
+        purchase_date: Option<String>,
+        #[arg(long, default_value = "")]
+        invoice: String,
+        #[arg(long, default_value = "")]
+        supplier: String,
+        /// Monthly rent of a rented server, e.g. 514.00.
+        #[arg(long)]
+        rent: Option<String>,
+        #[arg(long, default_value = "")]
+        contract_terms: String,
+        /// straight-line, immediate or none.
+        #[arg(long, default_value = "none")]
+        depreciation: String,
+        #[arg(long)]
+        life_months: Option<u32>,
+        /// reverse-charge, domestic-19, domestic-7, none.
+        #[arg(long, default_value = "reverse-charge")]
+        vat: String,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// A server's hardware report and its configuration check (waiting until it reported).
+    Status {
+        server: u32,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// Put the server's admitted disks into the draft, straight into burn-in.
+    Confirm {
+        server: u32,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Every disk of the server drains: its shards move away while it still serves reads.
+    Drain {
+        server: u32,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The server's disks go out (after a published drain; `--force` for a dead server).
+    Remove {
+        server: u32,
+        #[arg(long)]
+        force: bool,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Every server of the draft: disks by state, the last report.
+    List {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// A node that is registered already (a running fleet, the dev stack) joins the map draft;
+    /// `server confirm` then takes its disks.
+    Adopt {
+        server: u32,
+        #[arg(long)]
+        dc: String,
+        #[arg(long, default_value = "")]
+        metro: String,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -4284,6 +4551,440 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 DiskCmd::Rescan { node } => {
                     let a = sites::disk_rescan(&ops, &node).await?;
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
+                DiskCmd::Add {
+                    server,
+                    tag,
+                    capacity_gb,
+                    weight_milli,
+                    cluster,
+                    dry_run,
+                } => {
+                    let a = servers::edit(&ops.ctl, &e, &cluster, "disk add", dry_run, |d, _| {
+                        let id =
+                            map::add_disk(&mut d.map, server, &tag, capacity_gb, weight_milli)?;
+                        Ok(format!("disk {id} ({tag}) joins server {server} as new"))
+                    })
+                    .await?;
+                    out::emit(&a, |a| a.text())?;
+                }
+                DiskCmd::State {
+                    disk,
+                    state,
+                    cluster,
+                    dry_run,
+                } => {
+                    let st = azlin_proto::placement::DiskState::parse(&state).ok_or_else(|| {
+                        out::err(
+                            out::USAGE,
+                            "a disk state is new, burn-in, in, draining or out",
+                        )
+                    })?;
+                    let a = servers::edit(&ops.ctl, &e, &cluster, "disk state", dry_run, |d, _| {
+                        map::set_disk_state(&mut d.map, disk, st)?;
+                        Ok(format!("disk {disk} becomes {}", st.as_str()))
+                    })
+                    .await?;
+                    out::emit(&a, |a| a.text())?;
+                }
+                DiskCmd::Weight {
+                    disk,
+                    weight_milli,
+                    cluster,
+                    dry_run,
+                } => {
+                    let a =
+                        servers::edit(&ops.ctl, &e, &cluster, "disk weight", dry_run, |d, _| {
+                            map::set_disk_weight(&mut d.map, disk, weight_milli)?;
+                            Ok(format!("disk {disk} gets weight {weight_milli}"))
+                        })
+                        .await?;
+                    out::emit(&a, |a| a.text())?;
+                }
+                DiskCmd::Replace {
+                    serial,
+                    dead,
+                    cluster,
+                    dry_run,
+                } => {
+                    let (d0, _) = map::draft(&ops.ctl, &e, &cluster).await?;
+                    let old = map::disk_by_serial(&d0, &serial).ok_or_else(|| {
+                        out::err(
+                            out::NOT_FOUND,
+                            format!("no disk with serial {serial} in the draft"),
+                        )
+                    })?;
+                    let server = d0.map.disk(old).map(|k| k.server).unwrap_or(0);
+                    let report = servers::report(&ops.ctl, &e, server).await?;
+                    let a = servers::edit(&ops.ctl, &e, &cluster, "disk replace", dry_run, |d, _| {
+                        let Some((inv, serials, _)) = &report else {
+                            map::set_disk_state(&mut d.map, old, if dead { azlin_proto::placement::DiskState::Out } else { azlin_proto::placement::DiskState::Draining })?;
+                            return Ok(format!("disk {old} ({serial}) leaves; server {server} has not reported the new disk yet (`azctl server confirm {server}` later)"));
+                        };
+                        let c = map::replace_disk(d, old, dead, inv, serials)?;
+                        Ok(format!(
+                            "disk {old} ({serial}) leaves; {} new disk(s) into burn-in, {} refused",
+                            c.added.len(),
+                            c.refused.len()
+                        ))
+                    })
+                    .await?;
+                    out::emit(&a, |a| a.text())?;
+                }
+            }
+        }
+        Cmd::Map { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = ctl_for(&cfg, &e)?;
+            let link = |mbps: Option<u64>| {
+                mbps.map(|m| m.saturating_mul(125_000))
+                    .unwrap_or(map::DEFAULT_LINK_BYTES_PER_SEC)
+            };
+            match cmd {
+                MapCmd::Show { cluster } => {
+                    let d = map::show(&ctl, &e, &cluster).await?;
+                    out::emit(&d, map::show_text)?;
+                }
+                MapCmd::Init { cluster, rule } => {
+                    let (mut d, _) = map::draft(&ctl, &e, &cluster).await?;
+                    if d.base_epoch == 0 && d.map.servers.is_empty() {
+                        map::set_rule(&mut d.map, &rule)?;
+                    }
+                    map::save_draft(&e, &d)?;
+                    out::emit(&serde_json::json!({ "draft": d }), |_| {
+                        format!("draft of epoch {} for cluster {cluster}\n", d.map.epoch)
+                    })?;
+                }
+                MapCmd::Rule { name, cluster } => {
+                    let (mut d, _) = map::draft(&ctl, &e, &cluster).await?;
+                    map::set_rule(&mut d.map, &name)?;
+                    map::save_draft(&e, &d)?;
+                    out::emit(
+                        &serde_json::json!({ "rule": name, "draft_epoch": d.map.epoch }),
+                        |_| format!("draft rule: {name}; `azctl map plan` shows what it moves\n"),
+                    )?;
+                }
+                MapCmd::DcAdd {
+                    name,
+                    metro,
+                    cluster,
+                } => {
+                    let (mut d, _) = map::draft(&ctl, &e, &cluster).await?;
+                    let id = map::ensure_dc(&mut d.map, &name, &metro);
+                    map::save_draft(&e, &d)?;
+                    out::emit(&serde_json::json!({ "dc": id, "name": name }), |_| {
+                        format!("datacenter {name} is {id} in the draft\n")
+                    })?;
+                }
+                MapCmd::Plan { cluster, link_mbps } => {
+                    let (mut d, published) = map::draft(&ctl, &e, &cluster).await?;
+                    let ev = map::evidence(&ctl, &e, &d).await?;
+                    map::promote_burned_in(&mut d, &ev);
+                    let p = map::plan_doc(
+                        published.as_ref(),
+                        &d,
+                        &ev,
+                        map::stored_bytes(&ctl).await,
+                        link(link_mbps),
+                    );
+                    let ok = p.ok;
+                    out::emit(&p, map::plan_text)?;
+                    return Ok(finding(ok));
+                }
+                MapCmd::Apply {
+                    cluster,
+                    link_mbps,
+                    dry_run,
+                    dev_skip_burnin,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = map::apply(
+                        &ctl,
+                        &e,
+                        &cluster,
+                        link(link_mbps),
+                        yes,
+                        dry_run,
+                        dev_skip_burnin,
+                    )
+                    .await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!(
+                                "published epoch {} (hash {})\n`azctl map progress` shows how far it spread\n",
+                                a.result["epoch"],
+                                a.result["hash"].as_str().and_then(|h| h.get(..12)).unwrap_or("-")
+                            )
+                        })
+                    })?;
+                }
+                MapCmd::Progress { cluster } => {
+                    let p = map::progress(&ctl, &e, &cluster).await?;
+                    out::emit(&p, map::progress_text)?;
+                }
+                MapCmd::Draft { discard } => {
+                    if discard {
+                        map::discard_draft(&e)?;
+                    }
+                    let d = map::load_draft(&e)?;
+                    out::emit(
+                        &serde_json::json!({ "draft": d, "path": map::draft_path(&e) }),
+                        |_| match &d {
+                            Some(d) => format!(
+                                "draft of epoch {} at {}\n",
+                                d.map.epoch,
+                                map::draft_path(&e).display()
+                            ),
+                            None => "no draft\n".to_string(),
+                        },
+                    )?;
+                }
+                MapCmd::Key { cmd } => match cmd {
+                    MapKeyCmd::Init => {
+                        let (k, made) = map::key_init(&ctl, &e).await?;
+                        out::emit(
+                            &serde_json::json!({ "gen": k.gen, "anchor": k.anchor(), "made": made }),
+                            |_| {
+                                format!(
+                                    "map key g{} ({})\nnode.toml: [map] keys = [\"{}\"]\n",
+                                    k.gen,
+                                    if made { "new" } else { "already there" },
+                                    k.anchor()
+                                )
+                            },
+                        )?;
+                    }
+                    MapKeyCmd::Show => {
+                        let k = map::map_key(&e).ok_or_else(|| {
+                            out::err(
+                                out::NOT_CONFIGURED,
+                                "no map key in this keychain: `azctl map key init`",
+                            )
+                        })?;
+                        let rows = map::key_rows(&ctl).await?;
+                        out::emit(
+                            &serde_json::json!({ "gen": k.gen, "anchor": k.anchor(), "generations": rows }),
+                            |_| {
+                                format!(
+                                    "map key g{}: {}\n{} generation(s) in map_keys\n",
+                                    k.gen,
+                                    k.anchor(),
+                                    rows.len()
+                                )
+                            },
+                        )?;
+                    }
+                    MapKeyCmd::Rotate { cluster } => {
+                        live_guard(&e, yes)?;
+                        if !config::confirm(
+                            "rotate the map key and re-sign the current map with it?",
+                            yes,
+                        )? {
+                            return Ok(1);
+                        }
+                        let published = map::published(&ctl, &e, &cluster).await?;
+                        let k = map::key_rotate(&ctl, &e).await?;
+                        let epoch = match published {
+                            Some((_, m)) => {
+                                let next = m.successor(azinit::util::now());
+                                let row = k
+                                    .sign(&next)
+                                    .map_err(|err| out::err(out::REFUSED, err.to_string()))?;
+                                map::publish(&ctl, &row).await?;
+                                Some(row.epoch)
+                            }
+                            None => None,
+                        };
+                        out::emit(
+                            &serde_json::json!({ "gen": k.gen, "anchor": k.anchor(), "resigned_epoch": epoch }),
+                            |_| {
+                                format!(
+                                    "map key g{} active; epoch {:?} re-signed with it\n",
+                                    k.gen, epoch
+                                )
+                            },
+                        )?;
+                    }
+                },
+            }
+        }
+        Cmd::Server { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ctl = ctl_for(&cfg, &e)?;
+            match cmd {
+                ServerCmd::Add {
+                    name,
+                    dc,
+                    metro,
+                    provider,
+                    provider_ref,
+                    site,
+                    public_ip,
+                    private_ip,
+                    ipmi_addr,
+                    ipmi_user,
+                    ipmi_password,
+                    link_gbit,
+                    notes,
+                    block,
+                    slot,
+                    boot,
+                    out: out_dir,
+                    price,
+                    currency,
+                    purchase_date,
+                    invoice,
+                    supplier,
+                    rent,
+                    contract_terms,
+                    depreciation,
+                    life_months,
+                    vat,
+                    cluster,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let ipmi_password = match ipmi_password {
+                        Some(v) => Some(config::secret_arg(&v, "the IPMI password")?),
+                        None => std::env::var("AZLIN_IPMI_PASSWORD")
+                            .ok()
+                            .filter(|v| !v.is_empty()),
+                    };
+                    let spec = servers::AddSpec {
+                        out_dir: out_dir.unwrap_or_else(|| {
+                            config::config_dir().join(&e).join("servers").join(&name)
+                        }),
+                        name,
+                        cluster,
+                        dc,
+                        metro,
+                        info: azlin_proto::inventory::ServerInfo {
+                            provider,
+                            provider_ref,
+                            site,
+                            public_addrs: public_ip,
+                            private_addrs: private_ip,
+                            ipmi_addr,
+                            link_gbit,
+                            notes,
+                        },
+                        ipmi_user,
+                        ipmi_password,
+                        asset: azlin_proto::inventory::Asset {
+                            kind: "server".into(),
+                            purchase_price_cents: price
+                                .as_deref()
+                                .map(servers::cents)
+                                .transpose()?,
+                            currency,
+                            purchase_date,
+                            invoice_ref: invoice,
+                            supplier,
+                            monthly_rent_cents: rent.as_deref().map(servers::cents).transpose()?,
+                            contract_terms,
+                            depreciation_method: depreciation,
+                            useful_life_months: life_months,
+                            vat_treatment: vat,
+                            ..Default::default()
+                        },
+                        block,
+                        slot,
+                        boot,
+                    };
+                    let a = servers::add(&cfg, &ctl, &e, spec, yes, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!(
+                                "server {} registered\nnode.toml: {}\n\n{}",
+                                a.result["server"],
+                                a.result["node_toml"].as_str().unwrap_or("-"),
+                                a.result["boot"].as_str().unwrap_or("")
+                            )
+                        })
+                    })?;
+                }
+                ServerCmd::Status { server, cluster } => {
+                    let d = servers::status(&ctl, &e, &cluster, server).await?;
+                    out::emit(&d, servers::server_text)?;
+                }
+                ServerCmd::Confirm {
+                    server,
+                    cluster,
+                    dry_run,
+                } => {
+                    let d = servers::confirm(&ctl, &e, &cluster, server, dry_run).await?;
+                    out::emit(&d, servers::server_text)?;
+                }
+                ServerCmd::Drain {
+                    server,
+                    cluster,
+                    dry_run,
+                } => {
+                    let a = servers::edit(&ctl, &e, &cluster, "server drain", dry_run, |d, _| {
+                        let n = map::drain_server(&mut d.map, server)?;
+                        Ok(format!("server {server}: {n} disks start draining"))
+                    })
+                    .await?;
+                    out::emit(&a, |a| a.text())?;
+                }
+                ServerCmd::Remove {
+                    server,
+                    force,
+                    cluster,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = servers::edit(
+                        &ctl,
+                        &e,
+                        &cluster,
+                        "server remove",
+                        dry_run,
+                        |d, published| {
+                            let n = map::remove_server(published, &mut d.map, server, force)?;
+                            Ok(format!("server {server}: {n} disks go out"))
+                        },
+                    )
+                    .await?;
+                    out::emit(&a, |a| a.text())?;
+                }
+                ServerCmd::Adopt {
+                    server,
+                    dc,
+                    metro,
+                    cluster,
+                } => {
+                    let v = servers::adopt(&ctl, &e, &cluster, server, &dc, &metro).await?;
+                    out::emit(&v, |v| {
+                        format!(
+                            "{} joins the map draft in {dc}; `azctl server confirm {server}` once it reported\n",
+                            v["name"].as_str().unwrap_or("?")
+                        )
+                    })?;
+                }
+                ServerCmd::List { cluster } => {
+                    let v = servers::list(&ctl, &e, &cluster).await?;
+                    out::emit(&v, |v| {
+                        let mut t = String::new();
+                        for s in v["servers"].as_array().into_iter().flatten() {
+                            t.push_str(&format!(
+                                "{:<12} {:>2} disks, {} in, {} in burn-in{}\n",
+                                s["server"]["name"].as_str().unwrap_or("?"),
+                                s["server"]["disks"],
+                                s["server"]["in_disks"],
+                                s["server"]["burn_in"],
+                                if s["server"]["pending"].as_bool().unwrap_or(false) {
+                                    " (waiting for its report)"
+                                } else {
+                                    ""
+                                }
+                            ));
+                        }
+                        if t.is_empty() {
+                            t.push_str("no servers in the map draft\n");
+                        }
+                        t
+                    })?;
                 }
             }
         }

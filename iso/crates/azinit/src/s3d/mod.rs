@@ -9,11 +9,13 @@ pub mod control;
 pub mod datapath;
 pub mod disks;
 pub mod ec;
+pub mod inventory;
 pub mod meta;
 pub mod netops;
 pub mod node_token;
 pub mod raft;
 pub mod release_floor;
+pub mod map;
 pub mod remote;
 pub mod repair;
 pub mod s3;
@@ -1084,7 +1086,13 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         max_age,
     )
     .with_trust(anchors, pins, overlap)
-    .allow_tofu(dev_build());
+    .allow_tofu(dev_build())
+    .with_map(Arc::new(map::MapState::load(
+        &cfg.map.cluster,
+        map::anchors(&cfg.map.keys),
+        dev_build(),
+        Some(dirs[0].clone()),
+    )));
     let control = Arc::new(control);
     control.start().await;
     // the admin port answers 503 "waiting for the control plane" meanwhile, so a booted node is visible
@@ -1242,6 +1250,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(repair::run(node.clone()));
     tokio::spawn(repair::audit_loop(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));
+    tokio::spawn(inventory::report_loop(node.clone()));
     tokio::spawn(repair::retention_loop(node.clone()));
     tokio::spawn(compaction::compaction_loop(node.clone()));
     tokio::spawn(coldexport::export_loop(node.clone()));

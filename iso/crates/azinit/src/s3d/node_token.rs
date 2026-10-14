@@ -233,6 +233,7 @@ mod tests {
             tls: Default::default(),
             firewall: Default::default(),
             vswitch: None,
+            map: Default::default(),
         };
         let req = persist_request("eyJnew");
         assert!(!req.id.is_empty());

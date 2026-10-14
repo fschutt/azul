@@ -1,0 +1,331 @@
+//! The placement's promises: the rule holds for every group, positions find their disks again,
+//! substitutes are where readers look, and broken maps are refused.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::vectors::{even, grid, maps};
+use crate::placement::liveness::{self, Liveness, OutSet, Subject};
+use crate::placement::map::{DiskState, Rule};
+use crate::placement::place::{PlaceError, Placer};
+use crate::placement::{pg_of, PG_COUNT, SHARDS};
+
+#[test]
+fn every_rules_limits_hold_for_all_16384_groups() {
+    for (name, map) in maps() {
+        let placer = Placer::new(&map);
+        let relax = placer.relax().expect("placeable");
+        let (dl, sl) = map.rule.limits(relax);
+        for pg in 0..PG_COUNT {
+            let p = placer.place(pg).expect("placeable");
+            assert_eq!(p.relax, relax, "{name}");
+            let distinct: BTreeSet<u32> = p.disks.iter().copied().collect();
+            assert_eq!(
+                distinct.len(),
+                SHARDS,
+                "{name}, group {pg}: a disk holds two shards"
+            );
+            let (disk, srv, dc) = placer.spread(&p);
+            assert_eq!(disk, 1);
+            assert!(
+                srv <= sl && dc <= dl,
+                "{name}, group {pg}: {srv} per server, {dc} per dc"
+            );
+            for d in p.disks {
+                let k = map.disk(d).expect("a disk of the map");
+                assert!(
+                    k.weight() > 0,
+                    "{name}, group {pg}: disk {d} takes no shards"
+                );
+            }
+            if relax == 0 {
+                assert!(placer.keeps_rule(&p), "{name}, group {pg}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_whole_datacenter_out_puts_three_and_three_into_the_other_two() {
+    let maps = maps();
+    let (_, map) = maps
+        .iter()
+        .find(|(n, _)| *n == "dc_three_out")
+        .expect("map");
+    let placer = Placer::new(map);
+    for pg in (0..PG_COUNT).step_by(7) {
+        let p = placer.place(pg).expect("placeable");
+        let mut per_dc: BTreeMap<u32, usize> = BTreeMap::new();
+        for d in p.disks {
+            *per_dc.entry(map.dc_of_disk(d).expect("dc")).or_default() += 1;
+        }
+        assert_eq!(per_dc.get(&1), Some(&3), "group {pg}: {per_dc:?}");
+        assert_eq!(per_dc.get(&2), Some(&3), "group {pg}: {per_dc:?}");
+        assert!(
+            !placer.keeps_rule(&p),
+            "a loosened placement is reported as such"
+        );
+    }
+}
+
+#[test]
+fn a_positions_placed_disk_is_the_first_of_its_candidates() {
+    for (name, map) in maps() {
+        let placer = Placer::new(&map);
+        for pg in (0..PG_COUNT).step_by(97) {
+            let p = placer.place(pg).expect("placeable");
+            for pos in 0..SHARDS as u8 {
+                let c = placer.candidates(pg, &p, pos, 4);
+                assert_eq!(
+                    c.first(),
+                    Some(&p.disks[pos as usize]),
+                    "{name}, group {pg}"
+                );
+                let mut seen = BTreeSet::new();
+                for d in &c {
+                    assert!(seen.insert(*d), "{name}: a candidate listed twice");
+                    let others: Vec<u32> = p
+                        .disks
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != pos as usize)
+                        .map(|(_, d)| *d)
+                        .collect();
+                    assert!(
+                        !others.contains(d),
+                        "{name}: another position's disk is a candidate"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_writers_substitute_is_among_the_readers_candidates() {
+    for (name, map) in maps() {
+        let placer = Placer::new(&map);
+        for pg in (0..PG_COUNT).step_by(211) {
+            let p = placer.place(pg).expect("placeable");
+            // the server of position 0 does not answer
+            let (srv, _) = placer.location(p.disks[0]).expect("located");
+            let mut dead = OutSet::default();
+            dead.servers.insert(srv);
+            let subs = placer.substitutes(pg, &p, &dead);
+            for (pos, sub) in subs.iter().enumerate() {
+                let Some(sub) = sub else {
+                    // one server holds everything at stage 0: nothing is left to write to
+                    assert_eq!(map.servers.len(), 1, "{name}, group {pg}");
+                    continue;
+                };
+                let (s, _) = placer.location(*sub).expect("located");
+                assert_ne!(s, srv, "{name}: a substitute on the dead server");
+                let all = placer.candidates(pg, &p, pos as u8, map.disks.len());
+                assert!(all.contains(sub), "{name}, group {pg}, position {pos}");
+            }
+            let live: BTreeSet<u32> = subs.iter().flatten().copied().collect();
+            assert_eq!(
+                live.len(),
+                subs.iter().flatten().count(),
+                "{name}: two positions on one disk"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_datacenter_down_sends_its_writes_three_and_three_to_the_others() {
+    let map = grid(3, 2, 12, Rule::THREE_DCS_TWO_SERVERS, even);
+    let placer = Placer::new(&map);
+    let mut dead = OutSet::default();
+    dead.dcs.insert(3);
+    for pg in (0..PG_COUNT).step_by(13) {
+        let p = placer.place(pg).expect("placeable");
+        let subs = placer.substitutes(pg, &p, &dead);
+        let mut per_dc: BTreeMap<u32, usize> = BTreeMap::new();
+        for d in subs.iter().flatten() {
+            *per_dc.entry(map.dc_of_disk(*d).expect("dc")).or_default() += 1;
+        }
+        assert_eq!(
+            subs.iter().flatten().count(),
+            SHARDS,
+            "group {pg}: all six written"
+        );
+        assert_eq!(per_dc.get(&3), None);
+        assert!(per_dc.values().all(|n| *n == 3), "group {pg}: {per_dc:?}");
+    }
+}
+
+#[test]
+fn the_overlays_out_set_places_like_a_map_that_signs_the_disk_out() {
+    let map = grid(1, 1, 12, Rule::ONE_SERVER, even);
+    let mut out = OutSet::default();
+    out.disks.insert(4);
+    let overlay = Placer::with_out(&map, &out);
+    let mut signed = map.clone();
+    signed.disk_mut(4).expect("disk 4").state = DiskState::Out;
+    let signed = Placer::new(&signed);
+    for pg in (0..PG_COUNT).step_by(5) {
+        assert_eq!(
+            overlay.place(pg),
+            signed.place(pg),
+            "group {pg}: nothing moves twice"
+        );
+    }
+}
+
+#[test]
+fn fewer_than_six_live_disks_cannot_be_placed() {
+    let map = grid(1, 1, 12, Rule::ONE_SERVER, |k| {
+        let state = if k <= 5 {
+            DiskState::In
+        } else {
+            DiskState::BurnIn
+        };
+        (16_000, state, 1000)
+    });
+    assert_eq!(
+        Placer::new(&map).place(0),
+        Err(PlaceError::NotEnoughDisks(5))
+    );
+    let six = grid(1, 1, 6, Rule::ONE_SERVER, even);
+    assert_eq!(
+        Placer::new(&six).place(PG_COUNT),
+        Err(PlaceError::BadPg(PG_COUNT))
+    );
+}
+
+#[test]
+fn a_disk_with_twice_the_capacity_holds_about_twice_the_shards() {
+    let map = grid(1, 1, 12, Rule::ONE_SERVER, |k| {
+        (if k == 1 { 16_000 } else { 8_000 }, DiskState::In, 1000)
+    });
+    let placer = Placer::new(&map);
+    let mut count: BTreeMap<u32, u32> = BTreeMap::new();
+    for pg in 0..PG_COUNT {
+        for d in placer.place(pg).expect("placeable").disks {
+            *count.entry(d).or_default() += 1;
+        }
+    }
+    let big = f64::from(count[&1]);
+    let small: f64 = (2..=12).map(|d| f64::from(count[&d])).sum::<f64>() / 11.0;
+    // picking 6 of 12 distinct disks caps the big one well below its full weight share (it
+    // would need 92 % of all groups; Ceph's multi-pick anomaly): about 1.53x the small ones
+    assert!(
+        big / small > 1.4 && big / small < 1.7,
+        "big {big}, small {small}"
+    );
+}
+
+#[test]
+fn chunk_ids_spread_over_the_placement_groups() {
+    let mut seen = BTreeSet::new();
+    for i in 0u32..8192 {
+        let mut id = [0u8; 16];
+        id[..4].copy_from_slice(&i.to_le_bytes());
+        let pg = pg_of(&id);
+        assert!(pg < PG_COUNT);
+        seen.insert(pg);
+    }
+    // 8192 random draws over 16384 groups hit about 6,450 distinct ones
+    assert!(seen.len() > 6000, "{}", seen.len());
+}
+
+#[test]
+fn broken_maps_are_refused() {
+    let good = grid(1, 2, 3, Rule::ONE_SERVER, even);
+    assert_eq!(good.validate(), Ok(()));
+    let mut m = good.clone();
+    m.disks[1].id = m.disks[0].id;
+    assert!(m.validate().is_err(), "a disk id twice");
+    let mut m = good.clone();
+    m.disks[0].server = 99;
+    assert!(m.validate().is_err(), "a disk on no server");
+    let mut m = good.clone();
+    m.servers[0].dc = 99;
+    assert!(m.validate().is_err(), "a server in no datacenter");
+    let mut m = good.clone();
+    m.rule.max_per_server = 3;
+    m.rule.max_per_dc = 2;
+    assert!(m.validate().is_err(), "more per server than per datacenter");
+    let mut m = good.clone();
+    m.servers[0].name = "x".repeat(300);
+    assert!(m.validate().is_err(), "a name too long");
+    let mut m = good.clone();
+    m.cluster = "EU 1".into();
+    assert!(m.validate().is_err(), "a bad cluster name");
+    let mut m = good.clone();
+    m.epoch = 0;
+    assert!(m.validate().is_err(), "epoch 0");
+    let mut m = good.clone();
+    m.disks[1].tag = m.disks[0].tag.clone();
+    m.disks[1].server = m.disks[0].server;
+    assert!(
+        m.validate().is_err(),
+        "two disks of one server with one tag"
+    );
+    let mut m = good;
+    m.meta_voters = vec![42];
+    assert!(m.validate().is_err(), "a voter that is no server");
+}
+
+#[test]
+fn a_disk_never_comes_back_from_out() {
+    use DiskState::*;
+    assert!(New.may_become(BurnIn));
+    assert!(BurnIn.may_become(In));
+    assert!(In.may_become(Draining));
+    assert!(Draining.may_become(Out));
+    assert!(In.may_become(Out), "a disk can die at any time");
+    assert!(!Out.may_become(In));
+    assert!(!Out.may_become(New));
+    assert!(!New.may_become(In), "no data before burn-in");
+}
+
+#[test]
+fn the_loosening_goes_server_first_then_datacenter() {
+    let r = Rule::THREE_DCS_TWO_SERVERS;
+    assert_eq!(r.limits(0), (2, 1));
+    assert_eq!(r.limits(1), (2, 2));
+    assert_eq!(r.limits(2), (3, 2));
+    assert_eq!(r.limits(3), (3, 3));
+    assert_eq!(r.limits(10), (6, 6));
+    assert_eq!(Rule::named("one-server"), Some(Rule::ONE_SERVER));
+    assert_eq!(Rule::THREE_DCS.name(), "three-dcs");
+}
+
+#[test]
+fn liveness_counts_a_disk_out_after_ten_minutes_and_a_server_after_an_hour() {
+    let t = 1_000_000;
+    let down = Liveness::Down {
+        since: t,
+        io_errors: false,
+    };
+    assert!(!liveness::is_out(Subject::Disk(1), down, t + 599));
+    assert!(liveness::is_out(Subject::Disk(1), down, t + 600));
+    let broken = Liveness::Down {
+        since: t,
+        io_errors: true,
+    };
+    assert!(
+        liveness::is_out(Subject::Disk(1), broken, t),
+        "I/O errors: out at once"
+    );
+    assert!(!liveness::is_out(Subject::Server(1), down, t + 3599));
+    assert!(liveness::is_out(Subject::Server(1), down, t + 3600));
+    assert!(
+        !liveness::is_out(Subject::Dc(1), down, t + 86_400 * 30),
+        "never automatically"
+    );
+    let maint = Liveness::Maintenance { until: t + 1800 };
+    assert!(!liveness::is_out(Subject::Server(1), maint, t + 100));
+    assert!(liveness::writes_skip(Subject::Server(1), maint, t + 100));
+    assert!(
+        !liveness::writes_skip(Subject::Server(1), maint, t + 1800),
+        "the flag ends on its own"
+    );
+    assert!(!liveness::writes_skip(Subject::Dc(1), down, t + 299));
+    assert!(liveness::writes_skip(Subject::Dc(1), down, t + 300));
+    let entries = [(Subject::Disk(3), down), (Subject::Server(2), down)];
+    let out = liveness::out_set(&entries, t + 700);
+    assert!(out.disks.contains(&3) && out.servers.is_empty());
+}
