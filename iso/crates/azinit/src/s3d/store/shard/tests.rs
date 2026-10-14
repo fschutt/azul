@@ -497,6 +497,112 @@ async fn the_index_may_live_on_another_device_than_its_disk() {
     assert!(!on_disk.exists());
 }
 
+fn on_ssd(root: &Path, ssd: &Path) -> Vec<DiskSpec> {
+    vec![DiskSpec {
+        id: 1,
+        dir: root.join("azlin-data1"),
+        index: Some(ssd.join("disk1.db")),
+    }]
+}
+
+fn lose_ssd(ssd: &Path) {
+    for name in ["disk1.db", "disk1.db-wal", "disk1.db-shm"] {
+        let _ = std::fs::remove_file(ssd.join(name));
+    }
+}
+
+/// The indexes live on the server's one SSD. When it dies, every disk's index comes back from its
+/// copy on the disk itself and the volumes written since: minutes, where a scan of a full 16 TB
+/// disk takes about a day.
+#[tokio::test]
+async fn an_index_lost_with_the_ssd_comes_back_from_its_copy_and_the_volumes_written_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssd = tempfile::tempdir().unwrap();
+    let open_ssd = || {
+        ShardStore::open(
+            on_ssd(dir.path(), ssd.path()),
+            key(),
+            Arc::new(Faults::default()),
+            cfg(),
+        )
+        .unwrap()
+    };
+    let before = {
+        let store = open_ssd();
+        assert_eq!(store.stats()[0].opened, Opened::Rebuilt, "a new disk");
+        for i in 0..20u32 {
+            put(&store, 1, chunk(400 + i), 0, 9000 + i as usize * 1000).await;
+        }
+        let copied = store.copy_index(1).await.unwrap();
+        assert!(copied > 0);
+        for i in 20..40u32 {
+            put(&store, 1, chunk(400 + i), 0, 9000 + i as usize * 1000).await;
+        }
+        for i in [2u32, 25] {
+            assert!(store.delete(1, &skey(chunk(400 + i), 0)).await.unwrap());
+        }
+        store.index_dump(1).await.unwrap()
+    };
+    {
+        let store = open_ssd();
+        assert_eq!(
+            store.stats()[0].opened,
+            Opened::Kept,
+            "a clean restart keeps it"
+        );
+    }
+    lose_ssd(ssd.path());
+    let store = open_ssd();
+    assert_eq!(store.stats()[0].opened, Opened::FromCopy);
+    let after = store.index_dump(1).await.unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&after),
+        String::from_utf8_lossy(&before)
+    );
+    let (_, got) = store
+        .get(Some(1), &skey(chunk(439), 0), None)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 9000 + 39 * 1000, "written after the copy");
+}
+
+#[tokio::test]
+async fn a_broken_index_copy_is_not_used_and_the_index_is_rebuilt_from_the_volumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssd = tempfile::tempdir().unwrap();
+    let open_ssd = || {
+        ShardStore::open(
+            on_ssd(dir.path(), ssd.path()),
+            key(),
+            Arc::new(Faults::default()),
+            cfg(),
+        )
+        .unwrap()
+    };
+    let before = {
+        let store = open_ssd();
+        for i in 0..10u32 {
+            put(&store, 1, chunk(500 + i), 1, 7000).await;
+        }
+        store.copy_index(1).await.unwrap();
+        store.index_dump(1).await.unwrap()
+    };
+    let copy = dir
+        .path()
+        .join("azlin-data1")
+        .join(volume::SHARD_DIR)
+        .join(INDEX_COPY);
+    std::fs::write(&copy, vec![0x77; 20_000]).unwrap();
+    lose_ssd(ssd.path());
+    let store = open_ssd();
+    assert_eq!(store.stats()[0].opened, Opened::Rebuilt);
+    let after = store.index_dump(1).await.unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&after),
+        String::from_utf8_lossy(&before)
+    );
+}
+
 // ---- kill -9 during group commits ----------------------------------------------------------------
 
 const CRASH_DIR: &str = "AZLIN_SHARD_CRASH_DIR";

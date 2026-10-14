@@ -44,6 +44,20 @@ use crate::s3d::store::faults::Faults;
 
 /// The file in a disk's shard directory that holds the disk's map id.
 pub const DISK_ID_FILE: &str = "DISK";
+/// The copy of the disk's index in its shard directory ([`ShardStore::copy_index`]).
+pub const INDEX_COPY: &str = "index.copy.db";
+
+/// Where a disk's index came from when the disk opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Opened {
+    /// The index was there and intact; it caught up with the volumes if a crash left needles.
+    Kept,
+    /// The index was lost or broken and came back from its copy on the disk, then caught up.
+    FromCopy,
+    /// The index was built from the volumes (a new disk, or no usable copy).
+    Rebuilt,
+}
 /// A put's share of the write budget is counted in 4 KiB pages, the unit needles are made of.
 const BUDGET_UNIT: u64 = ALIGN;
 /// Jobs that may wait for a disk's writer. The byte budget is what bounds a disk's queue; this
@@ -155,6 +169,8 @@ pub struct DiskStats {
     /// The index lies on a rotating disk (no SSD) and is kept in RAM; none where that cannot be
     /// told (not Linux).
     pub index_on_hdd: Option<bool>,
+    /// Where the index came from when the disk opened.
+    pub opened: Opened,
     /// The read side.
     pub read: ReadStats,
 }
@@ -183,6 +199,8 @@ pub struct ShardDisk {
     status: Arc<DiskStatus>,
     /// The index lies on a rotating disk; none where that cannot be told.
     index_on_hdd: Option<bool>,
+    /// Where the index came from when the disk opened.
+    opened: Opened,
 }
 
 impl ShardDisk {
@@ -256,6 +274,11 @@ impl ShardDisk {
             lookup: Arc::new(tokio::sync::Mutex::new(lookup)),
             status,
             index_on_hdd,
+            opened: if rebuild {
+                Opened::Rebuilt
+            } else {
+                Opened::Kept
+            },
         })
     }
 
@@ -319,6 +342,7 @@ impl ShardDisk {
             written_bytes: s.bytes.load(Ordering::Relaxed),
             batches: s.batches.load(Ordering::Relaxed),
             index_on_hdd: self.index_on_hdd,
+            opened: self.opened,
             read: self.reader.stats(),
         }
     }
@@ -687,6 +711,12 @@ impl ShardStore {
             Ok(None) => {}
             Err(e) => log::debug!(target: "azlin::disk", "{}: prefetch: {e}", d.label),
         }
+    }
+
+    /// Writes a copy of disk `disk`'s index into the disk's shard directory and returns its size.
+    pub async fn copy_index(&self, disk: u32) -> io::Result<u64> {
+        let _ = disk;
+        Err(io::Error::other("not built yet"))
     }
 
     /// Every disk's numbers.
