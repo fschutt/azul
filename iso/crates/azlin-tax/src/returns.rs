@@ -14,6 +14,7 @@ use crate::country::{self, Country};
 use crate::day::{Day, Month, Period, Quarter};
 use crate::journal::{Entry, Kind, Scheme};
 use crate::money::{self, Cents};
+use crate::purchases::PurchaseVat;
 use crate::threshold::YearTotals;
 
 /// The UStVA of a period (the 2026 form, BMF letter of 2025-12-29).
@@ -30,8 +31,24 @@ pub struct Ustva {
     pub kz45_euros: i64,
     /// Kz 21: services to EU businesses by reverse charge.
     pub kz21_euros: i64,
-    /// Kz 66: input VAT (given; from the cost invoices).
+    /// Kz 46: services of EU businesses where we owe the VAT (§ 13b (1) UStG), net, whole euros.
+    pub kz46_euros: i64,
+    /// Kz 47: the VAT on Kz 46.
+    pub kz47_cents: Cents,
+    /// Kz 84: the other § 13b cases (services of businesses outside the EU), net, whole euros.
+    pub kz84_euros: i64,
+    /// Kz 85: the VAT on Kz 84.
+    pub kz85_cents: Cents,
+    /// Kz 89: goods bought from EU businesses at 19 % (§ 1a UStG), net, whole euros.
+    pub kz89_euros: i64,
+    /// The VAT the form computes on Kz 89.
+    pub kz89_tax_cents: Cents,
+    /// Kz 61: the input VAT on the goods of Kz 89.
+    pub kz61_cents: Cents,
+    /// Kz 66: input VAT from German invoices (from the purchase invoices, or given).
     pub kz66_cents: Cents,
+    /// Kz 67: the input VAT on the § 13b services (Kz 47 and Kz 85).
+    pub kz67_cents: Cents,
     /// Kz 39: the special prepayment credited (given; in the year's last return).
     pub kz39_cents: Cents,
     /// Kz 83: what remains to pay (negative: a refund).
@@ -94,12 +111,31 @@ pub fn ustva(
         other_rates,
         kz45_euros: money::whole_euros(kz45_net),
         kz21_euros: money::whole_euros(kz21_net),
+        kz46_euros: 0,
+        kz47_cents: 0,
+        kz84_euros: 0,
+        kz85_cents: 0,
+        kz89_euros: 0,
+        kz89_tax_cents: 0,
+        kz61_cents: 0,
         kz66_cents: input_vat,
+        kz67_cents: 0,
         kz39_cents: special_prepayment,
         kz83_cents: kz81_tax + other_tax - input_vat - special_prepayment,
         booked_vat_cents: booked,
         entries: mine.len(),
     }
+}
+
+/// The UStVA of `period` with the purchase side from the purchase invoices.
+#[must_use]
+pub fn ustva_with(
+    entries: &[Entry],
+    period: Period,
+    purchases: &PurchaseVat,
+    special_prepayment: Cents,
+) -> Ustva {
+    ustva(entries, period, purchases.kz66_cents, special_prepayment)
 }
 
 /// The rate of Kz 81 (19 %).

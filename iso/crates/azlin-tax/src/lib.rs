@@ -22,6 +22,7 @@ pub mod foreign;
 pub mod journal;
 pub mod money;
 pub mod project;
+pub mod purchases;
 pub mod rates;
 pub mod returns;
 pub mod skr04;
