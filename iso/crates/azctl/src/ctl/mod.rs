@@ -17,6 +17,7 @@ pub mod acme;
 pub mod alerts;
 pub mod audit;
 pub mod authority;
+pub mod bookkeeping;
 pub mod build;
 pub mod cash;
 pub mod cert;
@@ -1072,6 +1073,67 @@ pub enum CashCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum InvoiceCmd {
+    /// Record a purchase invoice; a known supplier fills the VAT treatment and category.
+    Add {
+        #[arg(long)]
+        supplier: String,
+        /// The supplier's invoice number.
+        #[arg(long)]
+        number: String,
+        /// The invoice's date (YYYY-MM-DD).
+        #[arg(long)]
+        day: String,
+        /// The net amount in EUR (negative for a credit note).
+        #[arg(long)]
+        net: String,
+        /// The VAT the invoice states, in EUR (default: 19 % or 7 % for a German one, else 0).
+        #[arg(long)]
+        vat: Option<String>,
+        /// domestic-19 | domestic-7 | reverse-charge-eu | reverse-charge-foreign | eu-goods |
+        /// exempt | none | foreign-vat
+        #[arg(long)]
+        treatment: Option<String>,
+        /// hosting | software | domain | bank | payment-fees | insurance | dues | fees | legal |
+        /// accounting | office | advertising | repair | asset | other
+        #[arg(long)]
+        category: Option<String>,
+        /// The period the service covers (YYYY-MM-DD).
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        /// The asset of the register it bought (`server:12`, `disk:<tag>`).
+        #[arg(long)]
+        asset: Option<String>,
+        /// The day it was paid (default: open).
+        #[arg(long)]
+        paid: Option<String>,
+        /// What was bought, never a person's name.
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Cancel an invoice record (then record the right one).
+    Storno {
+        seq: i64,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// An open invoice was paid.
+    Paid {
+        seq: i64,
+        #[arg(long)]
+        day: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum FinanceCmd {
     /// Revenue, net and VAT by month and country; the thresholds; the next deadlines.
     Summary {
@@ -1087,6 +1149,12 @@ pub enum FinanceCmd {
         /// Kz 39, the special prepayment credited (the year's last return), in EUR.
         #[arg(long)]
         special_prepayment: Option<String>,
+        /// Write ELSTER's XML (Anmeldungssteuern) to this file, for Mein ELSTER's upload or ERiC.
+        #[arg(long)]
+        xml: Option<String>,
+        /// A corrected return of a period filed already (Kz 10).
+        #[arg(long)]
+        corrected: bool,
     },
     /// The OSS return of a quarter (YYYY-Qn) and the BZSt portal's CSV.
     Oss {
@@ -1124,8 +1192,113 @@ pub enum FinanceCmd {
     },
     /// The filing calendar with the amounts to pay.
     Deadlines,
-    /// The monthly costs: the Hetzner servers from Robot and Cloud, the rest from finance.toml.
-    Costs,
+    /// The monthly costs: the Hetzner servers, finance.toml's items, the month's actual costs from
+    /// the books per stored TB and per customer; with --model the cost model's break-even and runway.
+    Costs {
+        /// The month (YYYY-MM; default: this one).
+        #[arg(long)]
+        month: Option<String>,
+        /// Run the cost model (finance.toml [model]): one-time, yearly, monthly fixed, per
+        /// server, per TB and per customer costs.
+        #[arg(long)]
+        model: bool,
+        /// Paying customers for the model (default: counted in Turso).
+        #[arg(long)]
+        customers: Option<u64>,
+        /// Cash at hand for the runway, in EUR.
+        #[arg(long)]
+        cash: Option<String>,
+        /// How much of the one-time costs is paid already, in EUR.
+        #[arg(long)]
+        one_time_paid: Option<String>,
+    },
+    /// The asset register (Anlagenverzeichnis) of a year: cost, write-off, book values, disposals.
+    Assets {
+        #[arg(long)]
+        year: Option<i64>,
+    },
+    /// Purchase invoices in the books journal (append-only).
+    Invoice {
+        #[command(subcommand)]
+        cmd: InvoiceCmd,
+    },
+    /// A manual booking (capital paid in, a payout reaching the bank, a tax prepayment).
+    Book {
+        #[arg(long)]
+        day: String,
+        /// The SKR 04 account debited.
+        #[arg(long)]
+        debit: String,
+        /// The SKR 04 account credited.
+        #[arg(long)]
+        credit: String,
+        /// EUR (gross when --tax names a VAT).
+        #[arg(long)]
+        amount: String,
+        /// The voucher (Belegfeld).
+        #[arg(long)]
+        doc: String,
+        #[arg(long)]
+        text: String,
+        /// none | input-19 | input-7 | output-19 | output-7
+        #[arg(long)]
+        tax: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The SKR 04 trial balance of a year and the books journal's chain check.
+    Ledger {
+        #[arg(long)]
+        year: Option<i64>,
+    },
+    /// The year-end: balance sheet, income statement, corporate and trade tax, the UG reserve;
+    /// --post books the provisions and freezes the year.
+    Yearend {
+        /// The year (default: last year).
+        #[arg(long)]
+        year: Option<i64>,
+        #[arg(long)]
+        post: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The E-Bilanz as XBRL (taxonomy 6.9), with the dry run's checks.
+    Ebilanz {
+        #[arg(long)]
+        year: Option<i64>,
+        /// Where the XBRL instance goes.
+        #[arg(long)]
+        out: String,
+        /// Also write ELSTER's transfer around it (for ERiC).
+        #[arg(long)]
+        elster: Option<String>,
+    },
+    /// The annual returns' figures: VAT (USt 2 A), corporate tax (KSt 1), trade tax (GewSt 1 A).
+    Annual {
+        #[arg(long)]
+        year: Option<i64>,
+    },
+    /// The balance sheet to deposit with the Unternehmensregister (micro company).
+    Deposit {
+        #[arg(long)]
+        year: Option<i64>,
+        #[arg(long)]
+        out: String,
+    },
+    /// The year's books as files: bookings, asset register, invoices (CSV) and the DATEV batch.
+    Export {
+        #[arg(long)]
+        year: Option<i64>,
+        /// The directory the files go into.
+        #[arg(long)]
+        out: String,
+    },
+    /// The ZM of a quarter (YYYY-Qn) and ELSTER's CSV import.
+    Zm {
+        quarter: String,
+        #[arg(long)]
+        csv: Option<String>,
+    },
     /// The revenue-vs-cost projection, and the same months through a merchant of record.
     Project {
         #[arg(long)]
@@ -1157,7 +1330,8 @@ pub enum FinanceCmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Record a return as filed, with its figures (ustva | oss | zm | ust_annual).
+    /// Record a filing as done, with its figures (ustva | oss | zm | ust_annual | kst | gewst |
+    /// ebilanz | statements | adoption | deposit | transparency).
     Filed {
         kind: String,
         period: String,
@@ -5231,10 +5405,27 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     period,
                     input_vat,
                     special_prepayment,
+                    xml,
+                    corrected,
                 } => {
                     let (input, special) = (input_vat.as_deref(), special_prepayment.as_deref());
-                    let d = finance::ustva(&ctl, &period, input, special).await?;
+                    let d = finance::ustva(
+                        &ctl,
+                        &e,
+                        &period,
+                        input,
+                        special,
+                        xml.as_deref(),
+                        corrected,
+                    )
+                    .await?;
                     out::emit(&d, finance::ustva_text)?;
+                    // an error of the dry run is a finding
+                    let blocked = d
+                        .checks
+                        .iter()
+                        .any(|c| c.level == azlin_tax::elster::Level::Error);
+                    return Ok(finding(!blocked));
                 }
                 FinanceCmd::Oss { quarter, csv } => {
                     let d = finance::oss(&ctl, &quarter, csv.as_deref()).await?;
@@ -5268,10 +5459,153 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let d = finance::deadlines_cmd(&ctl).await?;
                     out::emit(&d, finance::deadlines_text)?;
                 }
-                FinanceCmd::Costs => {
+                FinanceCmd::Costs {
+                    month,
+                    model,
+                    customers,
+                    cash,
+                    one_time_paid,
+                } => {
                     let api = providers::Api::new(cfg.clone(), e.clone(), false);
-                    let d = finance::costs(&api).await?;
+                    let args = bookkeeping::CostsArgs {
+                        month,
+                        model,
+                        customers,
+                        cash,
+                        one_time_paid,
+                    };
+                    let d = finance::costs_with_books(&api, &ctl, &e, &args).await?;
                     out::emit(&d, finance::costs_text)?;
+                }
+                FinanceCmd::Assets { year } => {
+                    let d = bookkeeping::assets_cmd(&ctl, &e, year).await?;
+                    out::emit(&d, bookkeeping::assets_text)?;
+                    return Ok(finding(d.closable));
+                }
+                FinanceCmd::Invoice { cmd } => {
+                    let a = match cmd {
+                        InvoiceCmd::Add {
+                            supplier,
+                            number,
+                            day,
+                            net,
+                            vat,
+                            treatment,
+                            category,
+                            from,
+                            to,
+                            asset,
+                            paid,
+                            note,
+                            dry_run,
+                        } => {
+                            live_guard_unless(dry_run, &e, yes)?;
+                            let args = bookkeeping::InvoiceArgs {
+                                supplier,
+                                number,
+                                day,
+                                net,
+                                vat,
+                                treatment,
+                                category,
+                                from,
+                                to,
+                                asset,
+                                paid,
+                                note,
+                            };
+                            bookkeeping::invoice_add(&ctl, &args, yes, dry_run).await?
+                        }
+                        InvoiceCmd::Storno {
+                            seq,
+                            reason,
+                            dry_run,
+                        } => {
+                            live_guard_unless(dry_run, &e, yes)?;
+                            bookkeeping::invoice_storno(&ctl, seq, &reason, yes, dry_run).await?
+                        }
+                        InvoiceCmd::Paid { seq, day, dry_run } => {
+                            live_guard_unless(dry_run, &e, yes)?;
+                            bookkeeping::invoice_paid(&ctl, seq, &day, yes, dry_run).await?
+                        }
+                    };
+                    out::emit(&a, done)?;
+                }
+                FinanceCmd::Book {
+                    day,
+                    debit,
+                    credit,
+                    amount,
+                    doc,
+                    text,
+                    tax,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let args = bookkeeping::BookArgs {
+                        day,
+                        debit,
+                        credit,
+                        amount,
+                        doc,
+                        text,
+                        tax,
+                    };
+                    let a = bookkeeping::book(&ctl, &args, yes, dry_run).await?;
+                    out::emit(&a, done)?;
+                }
+                FinanceCmd::Ledger { year } => {
+                    let d = bookkeeping::ledger_cmd(&ctl, &e, year).await?;
+                    out::emit(&d, bookkeeping::ledger_text)?;
+                    return Ok(finding(d.verified && d.findings.is_empty()));
+                }
+                FinanceCmd::Yearend {
+                    year,
+                    post,
+                    dry_run,
+                } => {
+                    if post {
+                        live_guard_unless(dry_run, &e, yes)?;
+                        let a = bookkeeping::yearend_post(&ctl, &e, year, yes, dry_run).await?;
+                        out::emit(&a, done)?;
+                    } else {
+                        let d = bookkeeping::yearend_cmd(&ctl, &e, year).await?;
+                        out::emit(&d, bookkeeping::yearend_text)?;
+                        return Ok(finding(d.yearend.findings.is_empty()));
+                    }
+                }
+                FinanceCmd::Ebilanz {
+                    year,
+                    out: file,
+                    elster,
+                } => {
+                    let d =
+                        bookkeeping::ebilanz_cmd(&ctl, &e, year, &file, elster.as_deref()).await?;
+                    out::emit(&d, bookkeeping::files_text)?;
+                    let blocked = d
+                        .checks
+                        .iter()
+                        .any(|c| c.level == azlin_tax::elster::Level::Error);
+                    return Ok(finding(!blocked));
+                }
+                FinanceCmd::Annual { year } => {
+                    let d = bookkeeping::annual_cmd(&ctl, &e, year).await?;
+                    out::emit(&d, bookkeeping::annual_text)?;
+                }
+                FinanceCmd::Deposit { year, out: file } => {
+                    let d = bookkeeping::deposit_cmd(&ctl, &e, year, &file).await?;
+                    out::emit(&d, bookkeeping::files_text)?;
+                    return Ok(finding(d.checks.is_empty()));
+                }
+                FinanceCmd::Export { year, out: dir } => {
+                    let d = bookkeeping::export_cmd(&ctl, &e, year, &dir).await?;
+                    out::emit(&d, bookkeeping::files_text)?;
+                    return Ok(finding(d.checks.is_empty()));
+                }
+                FinanceCmd::Zm { quarter, csv } => {
+                    let d = bookkeeping::zm_cmd(&ctl, &quarter, csv.as_deref()).await?;
+                    out::emit(&d, bookkeeping::zm_text)?;
+                    return Ok(finding(d.csv_error.is_none()));
                 }
                 FinanceCmd::Project {
                     months,
@@ -5323,7 +5657,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         input_vat,
                         special_prepayment,
                     };
-                    let a = finance::filed(&ctl, &args, yes, dry_run).await?;
+                    let a = finance::filed(&ctl, &e, &args, yes, dry_run).await?;
                     out::emit(&a, done)?;
                 }
                 FinanceCmd::Settings {

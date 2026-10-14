@@ -44,6 +44,11 @@ pub struct FinanceConfig {
     pub datev: DatevSettings,
     pub costs: CostConfig,
     pub project: ProjectConfig,
+    /// The company the books are of (`[company]`): name, address, tax numbers, register.
+    pub company: super::bookkeeping::CompanyConfig,
+    /// The cost model (`[model]`): one-time, yearly, monthly fixed, per server, per TB and per
+    /// customer costs, for break-even and runway.
+    pub model: azlin_tax::costmodel::Model,
 }
 
 /// How the returns are filed (TAX-PLAN.md §9).
@@ -296,7 +301,7 @@ pub fn filing_settings(cfg: &FinanceConfig, settings: &BTreeMap<String, String>)
         oss: oss_since(settings).is_some(),
         zm: cfg.filing.zm,
         company: true,
-        founded: None,
+        founded: cfg.company.founded_day(),
     }
 }
 
@@ -507,9 +512,15 @@ pub struct UstvaDoc {
     pub moved: bool,
     pub filed: Option<FiledRow>,
     pub notes: Vec<String>,
+    /// The dry run: what stops the return, what deserves a look (against the last period too).
+    pub checks: Vec<azlin_tax::elster::Check>,
+    /// Where `--xml` wrote ELSTER's XML.
+    pub xml_path: Option<String>,
+    /// Purchase invoices of the period whose record looks wrong.
+    pub purchase_findings: Vec<String>,
 }
 
-/// The UStVA of `period` (TAX-PLAN.md §9).
+/// The UStVA of `period` (TAX-PLAN.md §9) with only Kz 66 given for the purchase side.
 pub fn ustva_doc(
     entries: &[Entry],
     period: Period,
@@ -518,16 +529,33 @@ pub fn ustva_doc(
     cfg: &FinanceConfig,
     filed: Option<FiledRow>,
 ) -> UstvaDoc {
-    let figures = returns::ustva(entries, period, input_vat, special_prepayment);
+    let purchases = azlin_tax::purchases::PurchaseVat {
+        kz66_cents: input_vat,
+        ..Default::default()
+    };
+    ustva_doc_with(entries, period, &purchases, special_prepayment, cfg, filed)
+}
+
+/// The UStVA of `period` with the purchase side of the books' invoices.
+pub fn ustva_doc_with(
+    entries: &[Entry],
+    period: Period,
+    purchases: &azlin_tax::purchases::PurchaseVat,
+    special_prepayment: Cents,
+    cfg: &FinanceConfig,
+    filed: Option<FiledRow>,
+) -> UstvaDoc {
+    let figures = returns::ustva_with(entries, period, purchases, special_prepayment);
     let (due, moved) = deadlines::ustva_due(period, cfg.filing.extension);
     let year = period.first_day().year();
     let mut notes = vec![
         format!(
-            "Mein ELSTER, Formulare: Umsatzsteuer-Voranmeldung {year}, period {period}: type the \
-             values below and submit; azctl never submits (TAX-PLAN.md §10)."
+            "Mein ELSTER, Umsatzsteuer-Voranmeldung {year}, period {period}: upload the XML of \
+             `--xml` or type the values below; the ERiC path sends it directly once enabled."
         ),
-        "Kz 66 (input VAT) comes from the cost invoices: give it with --input-vat, or the \
-         advisor enters it. Kz 39 only in the year's last return with the extension."
+        "The purchase side (Kz 46/47, 84/85, 89/61, 66, 67) comes from the purchase invoices \
+         of the books (`finance invoice add`); --input-vat overrides Kz 66. Kz 39 only in the \
+         year's last return with the extension."
             .to_string(),
         format!("Pay Kz 83 to the Finanzamt by {due}."),
     ];
@@ -542,6 +570,9 @@ pub fn ustva_doc(
         due: due.to_string(),
         moved,
         filed,
+        checks: Vec::new(),
+        xml_path: None,
+        purchase_findings: Vec::new(),
         notes,
     }
 }
@@ -556,7 +587,7 @@ fn ustva_lines(u: &Ustva) -> Vec<KzLine> {
     };
     let whole = |kz: &str, label: &str, e: i64| line(kz, label, e.to_string(), e * 100);
     let cents = |kz: &str, label: &str, c: Cents| line(kz, label, money::euros(c), c);
-    vec![
+    let mut lines = vec![
         whole("81", KZ81, u.kz81_euros),
         cents("81 tax", KZ81_TAX, u.kz81_tax_cents),
         whole("45", KZ45, u.kz45_euros),
@@ -564,8 +595,33 @@ fn ustva_lines(u: &Ustva) -> Vec<KzLine> {
         cents("66", KZ66, u.kz66_cents),
         cents("39", KZ39, u.kz39_cents),
         cents("83", KZ83, u.kz83_cents),
-    ]
+    ];
+    // the purchase side, when the period has any, before Kz 66
+    let purchases = [
+        whole("46", KZ46, u.kz46_euros),
+        cents("47", KZ47, u.kz47_cents),
+        whole("84", KZ84, u.kz84_euros),
+        cents("85", KZ85, u.kz85_cents),
+        whole("89", KZ89, u.kz89_euros),
+        cents("89 tax", KZ89_TAX, u.kz89_tax_cents),
+        cents("61", KZ61, u.kz61_cents),
+        cents("67", KZ67, u.kz67_cents),
+    ];
+    let at = lines.len().saturating_sub(3);
+    let extra: Vec<KzLine> = purchases.into_iter().filter(|l| l.cents != 0).collect();
+    lines.splice(at..at, extra);
+    lines
 }
+
+const KZ46: &str =
+    "Sonstige Leistungen eines im übrigen Gemeinschaftsgebiet ansässigen Unternehmers (§ 13b Abs. 1 UStG), volle EUR";
+const KZ47: &str = "Steuer darauf";
+const KZ84: &str = "Andere Leistungen (§ 13b Abs. 2 Nr. 1, 2, 4 bis 12 UStG), volle EUR";
+const KZ85: &str = "Steuer darauf";
+const KZ89: &str = "Innergemeinschaftliche Erwerbe zu 19 %, volle EUR";
+const KZ89_TAX: &str = "Steuer darauf";
+const KZ61: &str = "Vorsteuer aus innergemeinschaftlichem Erwerb";
+const KZ67: &str = "Vorsteuer aus Leistungen im Sinne des § 13b UStG";
 
 const KZ81: &str = "Steuerpflichtige Umsätze zu 19 % (Bemessungsgrundlage, volle EUR)";
 const KZ81_TAX: &str = "Steuer darauf";
@@ -909,6 +965,15 @@ pub struct CostsDoc {
     pub compliance_yearly_cents: Cents,
     pub hetzner_error: Option<String>,
     pub config_path: String,
+    /// The month's actual costs from the books (invoices, write-offs), per stored TB and per
+    /// paying customer.
+    pub month: Option<super::bookkeeping::MonthCosts>,
+    /// The month's purchase side of the UStVA.
+    pub purchase_vat: Option<azlin_tax::purchases::PurchaseVat>,
+    /// `--model`: the cost model and its break-even and runway.
+    pub model: Option<super::bookkeeping::ModelDoc>,
+    /// Records the books could not read.
+    pub findings: Vec<String>,
 }
 
 /// The Hetzner servers as costs: each Robot server at its product's monthly net price, each Cloud
@@ -1003,6 +1068,7 @@ pub fn costs_doc(cfg: &FinanceConfig, hetzner: Result<Vec<CostLine>, String>) ->
         compliance_yearly_cents: cfg.costs.compliance_yearly_cents,
         hetzner_error,
         config_path: config_path().display().to_string(),
+        ..CostsDoc::default()
     }
 }
 
@@ -1299,24 +1365,70 @@ pub async fn summary(ctl: &Ctl, year: Option<i64>) -> anyhow::Result<SummaryDoc>
 /// `finance ustva <period> [--input-vat EUR] [--special-prepayment EUR]`.
 pub async fn ustva(
     ctl: &Ctl,
+    env: &str,
     period: &str,
     input_vat: Option<&str>,
     special_prepayment: Option<&str>,
+    xml: Option<&str>,
+    corrected: bool,
 ) -> anyhow::Result<UstvaDoc> {
     let period = period_arg(period)?;
     if let Period::Year(_) = period {
         return Err(out::err(out::USAGE, "the UStVA is a month or a quarter"));
     }
-    let input_vat = input_vat.map(euros_arg).transpose()?.unwrap_or(0);
+    let input_vat = input_vat.map(euros_arg).transpose()?;
     let special = special_prepayment.map(euros_arg).transpose()?.unwrap_or(0);
     let b = books(ctl).await?;
-    let name = period.to_string();
-    let filed = b
-        .filings
-        .iter()
-        .find(|f| f.return_kind == "ustva" && f.period == name)
-        .cloned();
-    let doc = ustva_doc(&b.entries, period, input_vat, special, &b.cfg, filed);
+    let filed_of = |p: Period| {
+        let name = p.to_string();
+        b.filings
+            .iter()
+            .find(|f| f.return_kind == "ustva" && f.period == name)
+            .cloned()
+    };
+    let filed = filed_of(period);
+    let (mut purchases, purchase_findings) =
+        super::bookkeeping::purchase_vat(ctl, env, period).await?;
+    if let Some(v) = input_vat {
+        purchases.kz66_cents = v;
+    }
+    let mut doc = ustva_doc_with(
+        &b.entries,
+        period,
+        &purchases,
+        special,
+        &b.cfg,
+        filed.clone(),
+    );
+    let previous = match period {
+        Period::Month(m) => Some(Period::Month(m.prev())),
+        Period::Quarter(q) => Some(Period::Quarter(q.prev())),
+        Period::Year(_) => None,
+    };
+    let prev = match previous {
+        Some(p) => {
+            let (pp, _) = super::bookkeeping::purchase_vat(ctl, env, p).await?;
+            Some(returns::ustva_with(&b.entries, p, &pp, 0))
+        }
+        None => None,
+    };
+    let company = super::bookkeeping::company(&b.cfg);
+    doc.checks = azlin_tax::elster::ustva_checks(
+        &doc.figures,
+        prev.as_ref(),
+        filed.is_some() && !corrected,
+        b.today,
+        &company,
+    );
+    doc.purchase_findings = purchase_findings;
+    if let Some(path) = xml {
+        let manufacturer = &b.cfg.company.manufacturer_id;
+        let text =
+            azlin_tax::elster::ustva_xml(&doc.figures, &company, manufacturer, b.today, corrected)
+                .map_err(|e| out::err(out::REFUSED, e))?;
+        std::fs::write(path, text)?;
+        doc.xml_path = Some(path.to_string());
+    }
     Ok(doc)
 }
 
@@ -1457,6 +1569,23 @@ pub async fn costs(api: &Api) -> anyhow::Result<CostsDoc> {
     Ok(costs_doc(&cfg, hetzner))
 }
 
+/// `finance costs [--month M] [--model ...]`: the configured costs, the month's actual costs from
+/// the books, and with `--model` the cost model's break-even and runway.
+pub async fn costs_with_books(
+    api: &Api,
+    ctl: &Ctl,
+    env: &str,
+    a: &super::bookkeeping::CostsArgs,
+) -> anyhow::Result<CostsDoc> {
+    let mut doc = costs(api).await?;
+    let (month, vat, model, findings) = super::bookkeeping::costs_extra(ctl, env, a).await?;
+    doc.month = Some(month);
+    doc.purchase_vat = Some(vat);
+    doc.model = model;
+    doc.findings = findings;
+    Ok(doc)
+}
+
 /// `finance project [...]`.
 pub async fn project_cmd(ctl: &Ctl, api: &Api, o: &ProjectOverrides) -> anyhow::Result<ProjectDoc> {
     let costs = costs(api).await?;
@@ -1518,7 +1647,12 @@ pub struct FiledArgs {
 }
 
 /// The figures of a return as they are filed now.
-fn figures_of(b: &Books, a: &FiledArgs, period: Period) -> anyhow::Result<Value> {
+fn figures_of(
+    b: &Books,
+    a: &FiledArgs,
+    period: Period,
+    purchases: Option<&azlin_tax::purchases::PurchaseVat>,
+) -> anyhow::Result<Value> {
     let (kind, given) = (&a.kind, &a.period);
     let wrong = || out::err(out::USAGE, format!("{kind} takes no period {given}"));
     Ok(match (a.kind.as_str(), period) {
@@ -1530,7 +1664,11 @@ fn figures_of(b: &Books, a: &FiledArgs, period: Period) -> anyhow::Result<Value>
                 .transpose()?
                 .unwrap_or(0);
             let special = a.special_prepayment.as_deref().map(euros_arg).transpose()?;
-            let u = returns::ustva(&b.entries, period, input, special.unwrap_or(0));
+            let mut p = purchases.cloned().unwrap_or_default();
+            if a.input_vat.is_some() || purchases.is_none() {
+                p.kz66_cents = input;
+            }
+            let u = returns::ustva_with(&b.entries, period, &p, special.unwrap_or(0));
             serde_json::to_value(u)?
         }
         ("oss", Period::Quarter(q)) => {
@@ -1542,20 +1680,47 @@ fn figures_of(b: &Books, a: &FiledArgs, period: Period) -> anyhow::Result<Value>
             let (from, to) = (Day::from_ymd(y, 1, 1), Day::from_ymd(y, 12, 31));
             serde_json::to_value(returns::summary(&b.entries, from, to))?
         }
-        ("ustva" | "oss" | "zm" | "ust_annual", _) => return Err(wrong()),
+        // the company's yearly filings and the one-time register entry: what matters is that
+        // and when they were done, with their reference
+        ("kst" | "gewst" | "ebilanz" | "statements" | "adoption" | "deposit", Period::Year(y)) => {
+            json!({ "kind": a.kind, "year": y })
+        }
+        ("transparency", _) => json!({ "kind": a.kind }),
+        (
+            "ustva" | "oss" | "zm" | "ust_annual" | "kst" | "gewst" | "ebilanz" | "statements"
+            | "adoption" | "deposit",
+            _,
+        ) => return Err(wrong()),
         _ => {
-            let why = format!("{:?}: ustva, oss, zm or ust_annual", a.kind);
+            let why = format!(
+                "{:?}: ustva, oss, zm, ust_annual, kst, gewst, ebilanz, statements, adoption, \
+                 deposit or transparency",
+                a.kind
+            );
             return Err(out::err(out::USAGE, why));
         }
     })
 }
 
 /// `finance filed <kind> <period> --reference R [--paid D] [--note ..]`: the return as filed.
-pub async fn filed(ctl: &Ctl, a: &FiledArgs, yes: bool, dry_run: bool) -> anyhow::Result<Action> {
+pub async fn filed(
+    ctl: &Ctl,
+    env: &str,
+    a: &FiledArgs,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let period = period_arg(&a.period)?;
     let paid = a.paid.as_deref().map(day_arg).transpose()?;
     let b = books(ctl).await?;
-    let figures = figures_of(&b, a, period)?;
+    // a UStVA is filed with the purchase side of the books' invoices
+    let purchases = match (a.kind.as_str(), period) {
+        ("ustva", Period::Month(_) | Period::Quarter(_)) => {
+            Some(super::bookkeeping::purchase_vat(ctl, env, period).await?.0)
+        }
+        _ => None,
+    };
+    let figures = figures_of(&b, a, period, purchases.as_ref())?;
     let seq_to = b.entries.last().map_or(0, |e| e.seq);
     let summary = format!(
         "Record the {} return for {} as filed{}",
@@ -1790,6 +1955,15 @@ pub fn ustva_text(d: &UstvaDoc) -> String {
         let (day, reference) = (&f.filed_day, f.reference.as_deref().unwrap_or("-"));
         out.push_str(&format!("filed on {day} ({reference})\n"));
     }
+    for c in &d.checks {
+        out.push_str(&format!("{:?}: {}\n", c.level, c.text));
+    }
+    for f in &d.purchase_findings {
+        out.push_str(&format!("invoice: {f}\n"));
+    }
+    if let Some(p) = &d.xml_path {
+        out.push_str(&format!("ELSTER XML written to {p}\n"));
+    }
     for n in &d.notes {
         out.push_str(&format!("note: {n}\n"));
     }
@@ -1943,6 +2117,15 @@ pub fn costs_text(d: &CostsDoc) -> String {
     ));
     if let Some(e) = &d.hetzner_error {
         out.push_str(&format!("Hetzner not read: {e}\n"));
+    }
+    if let Some(m) = &d.month {
+        out.push_str(&super::bookkeeping::month_text(m));
+    }
+    if let Some(model) = &d.model {
+        out.push_str(&super::bookkeeping::model_text(model));
+    }
+    for f in &d.findings {
+        out.push_str(&format!("finding: {f}\n"));
     }
     out
 }
