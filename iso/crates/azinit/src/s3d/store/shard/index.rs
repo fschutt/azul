@@ -402,6 +402,18 @@ impl Index {
         Ok(out)
     }
 
+    /// Writes a consistent copy of the index to `target`, which must not exist yet: SQLite's
+    /// `VACUUM INTO` reads one snapshot of the index while the writer goes on (WAL).
+    pub fn copy_to(&self, target: &Path) -> io::Result<()> {
+        let name = target.to_str().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "the copy's path is not UTF-8")
+        })?;
+        self.conn
+            .execute("vacuum into ?1", params![name])
+            .map_err(db)?;
+        Ok(())
+    }
+
     /// SQLite's page cache in KiB, as configured.
     pub fn cache_kib(&self) -> io::Result<i64> {
         let pages: i64 = self
@@ -594,14 +606,33 @@ fn move_aside(path: &Path) -> io::Result<()> {
         path,
         path.with_file_name(format!("{prefix}{}", crate::util::now())),
     )?;
+    remove_wal(path)
+}
+
+/// Removes the index at `path` with its WAL files; files that are not there are fine.
+pub fn remove(path: &Path) -> io::Result<()> {
+    remove_file(path)?;
+    remove_wal(path)
+}
+
+/// Removes the WAL files of the index at `path`, which belong to that file alone.
+fn remove_wal(path: &Path) -> io::Result<()> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
     for ext in ["-wal", "-shm"] {
-        match std::fs::remove_file(path.with_file_name(format!("{name}{ext}"))) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+        remove_file(&path.with_file_name(format!("{name}{ext}")))?;
     }
     Ok(())
+}
+
+fn remove_file(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Whether `path` lies on a rotating disk (Linux, from sysfs); none where that cannot be told.

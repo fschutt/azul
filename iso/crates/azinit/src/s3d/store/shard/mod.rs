@@ -201,6 +201,8 @@ pub struct ShardDisk {
     index_on_hdd: Option<bool>,
     /// Where the index came from when the disk opened.
     opened: Opened,
+    /// Where the index file is (on the SSD when the server has one).
+    index_path: PathBuf,
 }
 
 impl ShardDisk {
@@ -235,7 +237,21 @@ impl ShardDisk {
                 spec.id
             );
         }
-        let (mut ix, rebuild) = Index::open(&index_path, icfg)?;
+        let (mut ix, mut rebuild) = Index::open(&index_path, icfg)?;
+        let mut opened = if rebuild {
+            Opened::Rebuilt
+        } else {
+            Opened::Kept
+        };
+        let copy_path = shard_dir.join(INDEX_COPY);
+        if rebuild && copy_path != index_path && copy_path.is_file() {
+            let (restored, usable) = from_copy(ix, &copy_path, &index_path, icfg, &label)?;
+            ix = restored;
+            if usable {
+                rebuild = false;
+                opened = Opened::FromCopy;
+            }
+        }
         let found = recover::recover(&mut ix, &shard_dir, rebuild, true, cfg.volume_bytes, &label)?;
         if rebuild {
             log::info!(target: "azlin::shard_index", "{label}: index rebuilt from {} needles ({} marked void)", found.needles, found.voided);
@@ -274,11 +290,8 @@ impl ShardDisk {
             lookup: Arc::new(tokio::sync::Mutex::new(lookup)),
             status,
             index_on_hdd,
-            opened: if rebuild {
-                Opened::Rebuilt
-            } else {
-                Opened::Kept
-            },
+            opened,
+            index_path,
         })
     }
 
@@ -374,6 +387,51 @@ fn needle_units(len: u32, total: u32) -> u32 {
     u32::try_from(units)
         .unwrap_or(u32::MAX)
         .clamp(1, total.max(1))
+}
+
+/// Writes the copy of the index at `from` to `to`: into a new file through a connection of its
+/// own, synced, then renamed over the old copy, so a crash leaves the old copy or the new one.
+fn copy_index_file(from: &Path, to: &Path, cfg: IndexConfig) -> io::Result<u64> {
+    let tmp = to.with_file_name(format!("{INDEX_COPY}.new"));
+    index::remove(&tmp)?;
+    let ix = Index::open_reader(from, cfg)?;
+    ix.copy_to(&tmp)?;
+    drop(ix);
+    std::fs::File::open(&tmp)?.sync_all()?;
+    std::fs::rename(&tmp, to)?;
+    Ok(std::fs::metadata(to)?.len())
+}
+
+/// Puts the disk's index copy at `copy` in place of the lost or broken index at `path` (which
+/// [`Index::open`] has just replaced with an empty one, `fresh`). Returns the index and whether
+/// the copy was usable; when it was not, the index is empty and is rebuilt from the volumes.
+fn from_copy(
+    fresh: Index,
+    copy: &Path,
+    path: &Path,
+    cfg: IndexConfig,
+    label: &str,
+) -> io::Result<(Index, bool)> {
+    drop(fresh);
+    index::remove(path)?;
+    std::fs::copy(copy, path)?;
+    let (ix, rebuild) = Index::open(path, cfg)?;
+    if rebuild {
+        crate::event!(
+            log::Level::Error,
+            "shard_index",
+            "{label}: the index copy {} is broken too; rebuilding the index from the volumes",
+            copy.display()
+        );
+        return Ok((ix, false));
+    }
+    crate::event!(
+        log::Level::Warn,
+        "shard_index",
+        "{label}: the index was lost or broken; restored from its copy, catching up with the \
+         volumes written since"
+    );
+    Ok((ix, true))
 }
 
 /// Checks that the disk in `shard_dir` is map disk `id`, or makes it so on first use.
@@ -714,9 +772,38 @@ impl ShardStore {
     }
 
     /// Writes a copy of disk `disk`'s index into the disk's shard directory and returns its size.
+    ///
+    /// The indexes of a server's disks share its one SSD. When it fails, each index comes back
+    /// from this copy and the volumes written since, in minutes, instead of from a walk over every
+    /// needle of the disk (about a day for a full 16 TB disk). The node takes a copy every hour;
+    /// it costs a sequential write of the index (about 2 GB for a full disk).
     pub async fn copy_index(&self, disk: u32) -> io::Result<u64> {
-        let _ = disk;
-        Err(io::Error::other("not built yet"))
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        let from = d.index_path.clone();
+        let to = d.shard_dir.join(INDEX_COPY);
+        let cfg = IndexConfig {
+            ram_cached: false,
+            ..self.cfg.index
+        };
+        tokio::task::spawn_blocking(move || copy_index_file(&from, &to, cfg))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    /// [`ShardStore::copy_index`] for every disk, one after the other; a failure is an event and
+    /// the next disk goes on.
+    pub async fn copy_indexes(&self) {
+        for id in self.disk_ids() {
+            if let Err(e) = self.copy_index(id).await {
+                crate::event!(
+                    log::Level::Error,
+                    "shard_index",
+                    "map disk {id}: the index copy failed: {e}"
+                );
+            }
+        }
     }
 
     /// Every disk's numbers.
