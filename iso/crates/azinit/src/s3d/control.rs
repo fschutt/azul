@@ -1194,8 +1194,14 @@ mod tests {
         let asked = std::time::Instant::now();
         c.refresh_now().await;
         let second = (*c.last_forced.lock().await).unwrap();
-        assert!(second > first && second >= asked, "the second caller got a poll of its own");
-        assert!(asked.elapsed() < Duration::from_secs(3), "within the spacing");
+        assert!(
+            second > first && second >= asked,
+            "the second caller got a poll of its own"
+        );
+        assert!(
+            asked.elapsed() < Duration::from_secs(3),
+            "within the spacing"
+        );
     }
 
     #[tokio::test]
