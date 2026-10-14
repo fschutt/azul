@@ -32,6 +32,7 @@ use serde_json::json;
 
 use crate::util::http::ControlClient;
 use crate::util::now;
+use crate::util::safe_fs;
 
 /// The snapshot plus everything unsealed from it. Replaced whole on every successful poll.
 pub struct Unsealed {
@@ -175,11 +176,9 @@ fn load_remembered(p: &Path) -> Vec<GenerationRow> {
 }
 
 fn save_remembered(p: &Path, rows: &[GenerationRow]) {
-    let tmp = p.with_extension("json.tmp");
     let res = serde_json::to_vec_pretty(rows)
         .map_err(std::io::Error::other)
-        .and_then(|b| std::fs::write(&tmp, b))
-        .and_then(|_| std::fs::rename(&tmp, p));
+        .and_then(|b| safe_fs::write_atomic(p, &b));
     if let Err(e) = res {
         log::error!(target: "azlin::master_trust", "{}: {e}", p.display());
     }
@@ -200,11 +199,9 @@ fn load_sticky(p: &Path) -> Sticky {
 }
 
 fn save_sticky(p: &Path, sticky: &Sticky) {
-    let tmp = p.with_extension("json.tmp");
     let res = serde_json::to_vec(sticky)
         .map_err(std::io::Error::other)
-        .and_then(|bytes| std::fs::write(&tmp, bytes))
-        .and_then(|_| std::fs::rename(&tmp, p));
+        .and_then(|bytes| safe_fs::write_atomic(p, &bytes));
     if let Err(e) = res {
         log::warn!(target: "azlin::control_cache", "{}: {e}", p.display());
     }
@@ -237,11 +234,9 @@ fn save_pins(p: &Path, pins: &[Pin]) {
         v: 1,
         pins: pins.to_vec(),
     };
-    let tmp = p.with_extension("json.tmp");
     let res = serde_json::to_vec_pretty(&file)
         .map_err(std::io::Error::other)
-        .and_then(|bytes| std::fs::write(&tmp, bytes))
-        .and_then(|_| std::fs::rename(&tmp, p));
+        .and_then(|bytes| safe_fs::write_atomic(p, &bytes));
     if let Err(e) = res {
         log::warn!(target: "azlin::master_trust", "{}: {e}", p.display());
     }
@@ -576,11 +571,9 @@ impl Control {
 
     fn save_cache(&self, snap: &ControlSnapshot) {
         let Some(p) = &self.cache_path else { return };
-        let tmp = p.with_extension("json.tmp");
         let res = serde_json::to_vec(snap)
             .map_err(std::io::Error::other)
-            .and_then(|bytes| std::fs::write(&tmp, bytes))
-            .and_then(|_| std::fs::rename(&tmp, p));
+            .and_then(|bytes| safe_fs::write_atomic(p, &bytes));
         if let Err(e) = res {
             log::warn!(target: "azlin::control_cache", "control: cache write failed: {e}");
         }

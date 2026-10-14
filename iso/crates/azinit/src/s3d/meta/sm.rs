@@ -164,11 +164,12 @@ impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
                 snapshot_id,
             };
             let file = snapshot_file(&meta);
+            std::fs::File::open(&building)?.sync_all()?;
             std::fs::rename(&building, me.snap_dir.join(&file))?;
             let info = SnapInfo { meta, file };
-            std::fs::write(
-                me.snap_dir.join("current.json"),
-                serde_json::to_vec(&info).map_err(io_err)?,
+            crate::util::safe_fs::write_atomic(
+                &me.snap_dir.join("current.json"),
+                &serde_json::to_vec(&info).map_err(io_err)?,
             )?;
             // keep only the current snapshot file
             for e in std::fs::read_dir(&me.snap_dir)?.flatten() {
@@ -288,6 +289,9 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         let meta = meta.clone();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             let incoming = me.snap_dir.join("incoming.db");
+            // the received bytes on disk before the rename below, or a power cut can leave an
+            // empty meta.db under the new name
+            std::fs::File::open(&incoming)?.sync_all()?;
             let file = snapshot_file(&meta);
             let kept = me.snap_dir.join(&file);
             std::fs::copy(&incoming, &kept)?;
@@ -317,9 +321,9 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                 meta: meta.clone(),
                 file,
             };
-            std::fs::write(
-                me.snap_dir.join("current.json"),
-                serde_json::to_vec(&info).map_err(io_err)?,
+            crate::util::safe_fs::write_atomic(
+                &me.snap_dir.join("current.json"),
+                &serde_json::to_vec(&info).map_err(io_err)?,
             )?;
             log::info!(
                 "installed snapshot {} ({})",

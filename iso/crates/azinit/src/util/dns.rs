@@ -589,9 +589,7 @@ fn save(
         forgotten: forgotten.clone(),
     };
     let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    super::safe_fs::write_atomic(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 impl NodeResolver {

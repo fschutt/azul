@@ -137,7 +137,10 @@ mod tests {
         // release floor. A node then boots without what it trusted.
         let sources = [
             ("s3d/control.rs", include_str!("../s3d/control.rs")),
-            ("s3d/release_floor.rs", include_str!("../s3d/release_floor.rs")),
+            (
+                "s3d/release_floor.rs",
+                include_str!("../s3d/release_floor.rs"),
+            ),
             ("s3d/repair.rs", include_str!("../s3d/repair.rs")),
             ("util/dns.rs", include_str!("dns.rs")),
         ];

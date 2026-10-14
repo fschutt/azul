@@ -36,9 +36,8 @@ impl Floor {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).expect("json"))?;
-        std::fs::rename(&tmp, path)
+        let body = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        crate::util::safe_fs::write_atomic(path, &body)
     }
 
     /// The node runs `release`: the floor rises to it; an allowed downgrade that now runs becomes
