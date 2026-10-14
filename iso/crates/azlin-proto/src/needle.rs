@@ -225,15 +225,15 @@ const CRC_AT: usize = SHARD_HEADER_LEN - 4;
 // the fields of the layout above fill the header exactly
 const _: () = assert!(4 + 4 + 4 + 8 + 16 + 4 + 8 + 4 + 8 + 32 + 32 + 4 == SHARD_HEADER_LEN);
 
-/// A position in a fixed-size header, for writing and reading its fields one after the other
-/// without indexing that could panic.
-struct Cursor {
+/// A position in a fixed-size record, for writing and reading its fields one after the other
+/// without indexing that could panic. The shard header and the receipt use it.
+pub(crate) struct Cursor {
     /// The next byte to write or read.
-    at: usize,
+    pub(crate) at: usize,
 }
 
 impl Cursor {
-    fn put(&mut self, buf: &mut [u8], bytes: &[u8]) {
+    pub(crate) fn put(&mut self, buf: &mut [u8], bytes: &[u8]) {
         let end = self.at.saturating_add(bytes.len());
         if let Some(dst) = buf.get_mut(self.at..end) {
             dst.copy_from_slice(bytes);
@@ -241,7 +241,7 @@ impl Cursor {
         self.at = end;
     }
 
-    fn take<const N: usize>(&mut self, buf: &[u8]) -> Option<[u8; N]> {
+    pub(crate) fn take<const N: usize>(&mut self, buf: &[u8]) -> Option<[u8; N]> {
         let end = self.at.checked_add(N)?;
         let bytes = buf.get(self.at..end)?;
         self.at = end;

@@ -36,6 +36,7 @@ pub mod netops;
 pub mod node_toml;
 pub mod paging;
 pub mod raft;
+pub mod receipt;
 pub mod release;
 pub mod retry;
 pub mod rowsig;
