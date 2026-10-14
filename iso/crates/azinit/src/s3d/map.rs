@@ -117,6 +117,17 @@ fn write_json<T: Serialize>(p: &Path, v: &T) {
     }
 }
 
+/// The `node_events` kind of a refusal: `map_refused` for the ones the watcher pages on
+/// (forged signatures, older epochs, forks, broken chains), `map` for the rest (no anchor yet,
+/// a key not trusted yet, a body that does not parse).
+pub fn event_kind(r: &azlin_proto::placement::sign::Refusal) -> &'static str {
+    if r.alerts() {
+        "map_refused"
+    } else {
+        "map"
+    }
+}
+
 /// node.toml's `[map] keys` as pins; an entry that does not parse is an event and is left out.
 pub fn anchors(keys: &[String]) -> Vec<Pin> {
     keys.iter()
@@ -303,10 +314,10 @@ impl MapState {
                 return;
             }
         }
-        if r.refusal.alerts() {
+        if event_kind(&r.refusal) == "map_refused" {
             crate::event!(
                 log::Level::Error,
-                "map",
+                "map_refused",
                 "cluster map {} epoch {} refused: {}",
                 self.cluster,
                 r.epoch,
