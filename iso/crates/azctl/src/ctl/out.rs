@@ -335,7 +335,8 @@ impl Progress {
         self.done.next = Some(command.into());
     }
 
-    /// The steps done so far.
+    /// The steps done so far (the tests read them; `fail` reads the field itself).
+    #[cfg(test)]
     pub fn completed(&self) -> &[String] {
         &self.done.completed
     }

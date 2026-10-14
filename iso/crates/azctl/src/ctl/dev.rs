@@ -771,10 +771,13 @@ pub async fn register_node(
         } else {
             relay
         };
-        toml.iroh = azlin_proto::node_toml::Iroh {
-            relays: vec![relay],
-            address_lookup: Some("none".into()),
-        };
+        toml.iroh.relays = vec![relay];
+        toml.iroh.address_lookup = Some("none".into());
+    }
+    // Host processes share one host, so a fixed iroh port would let only the first node bind it;
+    // each VM is its own host and keeps the fleet's fixed port.
+    if !spec.vm {
+        toml.iroh.port = Some(0);
     }
     std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
     Ok(DevNode {

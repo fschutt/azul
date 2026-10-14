@@ -43,7 +43,8 @@ pub struct RecordSet {
 /// A zone at Hetzner DNS, whichever API holds it.
 #[async_trait::async_trait]
 pub trait Zone: Send + Sync {
-    /// Which API this is.
+    /// Which API this is: the tests check that the configured API picks the right zone type.
+    #[cfg(test)]
     fn api(&self) -> HetznerDnsApi;
     /// Every name and type of the zone.
     async fn record_sets(&self) -> anyhow::Result<Vec<RecordSet>>;
@@ -123,6 +124,7 @@ pub struct Legacy<'a> {
 
 #[async_trait::async_trait]
 impl Zone for Legacy<'_> {
+    #[cfg(test)]
     fn api(&self) -> HetznerDnsApi {
         HetznerDnsApi::Legacy
     }
@@ -241,6 +243,7 @@ impl Cloud<'_> {
 
 #[async_trait::async_trait]
 impl Zone for Cloud<'_> {
+    #[cfg(test)]
     fn api(&self) -> HetznerDnsApi {
         HetznerDnsApi::Cloud
     }
