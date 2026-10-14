@@ -915,6 +915,8 @@ def real_body(args, logs, out):
             ("capacity", ["LOADED capacity", "LOADED hetzner", "LOADED buckets"]),
             ("logs", ["LOADED logs", "LOADED audit"]),
             ("disks", ["LOADED disks"]),
+            # the cluster map: an empty draft has nothing to place, so its plan is a finding
+            ("servers", ["LOADED map-show", "LOADED map-progress"]),
             ("keys", ["LOADED secrets-status", "LOADED cert-status"]),
             ("customers", ["LOADED reports"]),
             ("releases", ["LOADED rollout"]),
