@@ -176,20 +176,37 @@ pub struct YearEnd {
 /// The corporate tax rate of `year`, per mille.
 #[must_use]
 pub fn corporate_tax_permille(year: i64) -> u32 {
-    todo!("RED")
+    match year {
+        ..=2027 => 150,
+        2028 => 140,
+        2029 => 130,
+        2030 => 120,
+        2031 => 110,
+        _ => 100,
+    }
 }
 
 /// The part of `carried` (a loss, positive) that offsets `income` this year: everything up to
 /// EUR 1 million, then `share_permille` of the income above it.
 #[must_use]
 pub fn loss_offset(income: Cents, carried: Cents, share_permille: u32) -> Cents {
-    todo!("RED")
+    if income <= 0 || carried <= 0 {
+        return 0;
+    }
+    let above = (income - LOSS_IN_FULL_CENTS).max(0);
+    let cap = income.min(LOSS_IN_FULL_CENTS) + above * i64::from(share_permille) / 1000;
+    carried.min(cap)
 }
 
 /// Whether the figures stay within two of the three micro thresholds.
 #[must_use]
 pub fn micro_company(total_assets: Cents, revenue: Cents, staff: u32) -> bool {
-    todo!("RED")
+    let over = [
+        total_assets > MICRO_TOTAL_ASSETS_CENTS,
+        revenue > MICRO_REVENUE_CENTS,
+        staff > MICRO_STAFF,
+    ];
+    over.iter().filter(|o| **o).count() < 2
 }
 
 /// Corporate tax on `income_euros` in `year`, in cents.
@@ -246,7 +263,28 @@ fn financing_parts(pl: &BTreeMap<String, Cents>) -> Cents {
 /// The year-end of `year` from every booking of the books (`bookings` of all years).
 #[must_use]
 pub fn close(bookings: &[Booking], year: i64, s: &Settings) -> YearEnd {
-    todo!("RED")
+    let first = bookings
+        .iter()
+        .map(|b| b.day.year())
+        .min()
+        .unwrap_or(year)
+        .min(year);
+    let mut carry = Carry::default();
+    let mut extra: Vec<Booking> = Vec::new();
+    let mut out = None;
+    for y in first..=year {
+        let (ye, next, closing) = close_one(bookings, &extra, y, s, &carry);
+        carry = next;
+        if !ye.posted {
+            extra.extend(closing);
+        }
+        out = Some(ye);
+    }
+    match out {
+        Some(ye) => ye,
+        // first..=year is never empty (first <= year); a year of nothing all the same
+        None => close_one(bookings, &[], year, s, &Carry::default()).0,
+    }
 }
 
 /// One year, given the years before it (`carry`) and the closings computed for them (`extra`).
