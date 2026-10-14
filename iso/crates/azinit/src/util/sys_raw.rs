@@ -434,7 +434,7 @@ struct SgIoHdr {
     interface_id: i32,
     /// [`SG_DXFER_FROM_DEV`] when data comes back, else [`SG_DXFER_NONE`].
     dxfer_direction: i32,
-    /// The command's length (16).
+    /// The command's length (6 to 16 bytes).
     cmd_len: u8,
     /// The sense buffer's size.
     mx_sb_len: u8,
@@ -458,7 +458,7 @@ struct SgIoHdr {
     usr_ptr: *mut core::ffi::c_void,
     /// The SCSI status (out).
     status: u8,
-    /// Out, unused here.
+    /// Out, unused here (`status` holds the whole status byte).
     masked_status: u8,
     /// Out, unused here.
     msg_status: u8,
@@ -466,9 +466,10 @@ struct SgIoHdr {
     sb_len_wr: u8,
     /// Non-zero when the host adapter failed the command (out).
     host_status: u16,
-    /// Out, unused here.
+    /// Non-zero when the driver failed the command; `DRIVER_SENSE` (8) only says sense came back
+    /// (out).
     driver_status: u16,
-    /// Out, unused here.
+    /// The bytes of `dxfer_len` the device did not transfer (out).
     resid: i32,
     /// Out, unused here.
     duration: u32,
@@ -476,17 +477,58 @@ struct SgIoHdr {
     info: u32,
 }
 
-/// Sends the 16-byte SCSI command `cdb` to the disk `dev` (`/dev/sda`) over `SG_IO`, waiting at
-/// most `timeout_ms`. `data` (if any) is the buffer the device fills; `sense` gets the sense data.
-/// Returns the ioctl's return value and the host adapter's status; the command went through when
-/// both are 0.
+/// What came back from one `SG_IO` command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SgResult {
+    /// The ioctl's return value (0).
+    pub rc: i32,
+    /// The SCSI status byte: 0 GOOD, 2 CHECK CONDITION (the sense buffer says why).
+    pub status: u8,
+    /// Non-zero when the host adapter failed the command.
+    pub host_status: u16,
+    /// The driver's status; `DRIVER_SENSE` (8) alone only says sense data came back.
+    pub driver_status: u16,
+    /// How many bytes of the data buffer were not filled.
+    pub resid: i32,
+}
+
+impl SgResult {
+    /// The command reached the device and the host adapter and driver report no failure (the
+    /// device's own status is the caller's to read).
+    pub fn delivered(&self) -> bool {
+        self.rc == 0 && self.host_status == 0 && self.driver_status & !0x08 == 0
+    }
+
+    /// Delivered and answered GOOD.
+    pub fn good(&self) -> bool {
+        self.delivered() && self.status == 0
+    }
+
+    /// How many bytes of a 512-byte data buffer the device filled.
+    pub fn filled(&self) -> usize {
+        usize::try_from(512i32.saturating_sub(self.resid.max(0))).unwrap_or(0)
+    }
+}
+
+/// Sends the SCSI command `cdb` (6 to 16 bytes) to the disk `dev` (`/dev/sda`) over `SG_IO`,
+/// waiting at most `timeout_ms`. `data` (if any) is the 512-byte buffer the device fills; `sense`
+/// gets the sense data. A CDB of another length is refused before the kernel sees it.
 pub fn sg_io(
     dev: &std::fs::File,
-    cdb: &[u8; 16],
+    cdb: &[u8],
     data: Option<&mut [u8; 512]>,
     sense: &mut [u8; 32],
     timeout_ms: u32,
-) -> io::Result<(i32, u16)> {
+) -> io::Result<SgResult> {
+    let cmd_len = match u8::try_from(cdb.len()) {
+        Ok(n @ 6..=16) => n,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a SCSI command is 6 to 16 bytes",
+            ))
+        }
+    };
     let has_data = data.is_some();
     let (dxferp, dxfer_len) = match data {
         Some(d) => (d.as_mut_ptr().cast::<core::ffi::c_void>(), 512u32),
@@ -499,7 +541,7 @@ pub fn sg_io(
         } else {
             SG_DXFER_NONE
         },
-        cmd_len: 16,
+        cmd_len,
         mx_sb_len: 32,
         iovec_count: 0,
         dxfer_len,
@@ -525,11 +567,18 @@ pub fn sg_io(
         arg: &mut hdr,
     };
     // SAFETY: SG_IO reads and writes back one `sg_io_hdr_t` of 88 bytes, which `SgIoHdr` is
-    // (tested below). The kernel reads `cmd_len` (16) bytes of `cdb`, writes at most `dxfer_len`
-    // bytes into `data` (512, or none with a null pointer) and at most `mx_sb_len` (32) into
-    // `sense`. All three are borrowed until this function returns.
+    // (tested below). The kernel reads `cmd_len` bytes of `cdb` (its length, checked above to be
+    // 6 to 16), writes at most `dxfer_len` bytes into `data` (512, or none with a null pointer)
+    // and at most `mx_sb_len` (32) into `sense`. All three are borrowed until this function
+    // returns.
     let rc = unsafe { rustix::ioctl::ioctl(dev, arg) }?;
-    Ok((rc, hdr.host_status))
+    Ok(SgResult {
+        rc,
+        status: hdr.status,
+        host_status: hdr.host_status,
+        driver_status: hdr.driver_status,
+        resid: hdr.resid,
+    })
 }
 
 // ---- signals ----------------------------------------------------------------------------------------

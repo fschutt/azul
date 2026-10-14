@@ -854,8 +854,8 @@ pub async fn cold_move(node: &Node) {
     }
 }
 
-/// SMART values of the disk behind a data directory (ATA PASS-THROUGH over `SG_IO`, Linux only),
-/// for the hourly `disk_health` report. None means the disk did not say.
+/// SMART values of the disk behind a data directory (init's reading, `s3d::health`), for the
+/// hourly `disk_health` report. None means the disk did not say.
 #[derive(Debug, Clone, Default)]
 pub struct Smart {
     /// The disk's own verdict (SMART RETURN STATUS). True when it gave none.
@@ -873,16 +873,13 @@ pub struct Smart {
 }
 
 pub fn smart_snapshot(dir: &std::path::Path) -> Smart {
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(s) = super::smart::read_for_mount(dir) {
-            return s;
+    // init reads the disk (s3d may not talk to its firmware) and leaves the reading for us
+    match super::health::HealthFiles::detect().read(dir) {
+        Ok(h) => super::health::to_smart(h.as_ref()),
+        Err(e) => {
+            log::warn!(target: "azlin::disk_health", "{e}");
+            super::health::to_smart(None)
         }
-    }
-    let _ = dir;
-    Smart {
-        healthy: true,
-        ..Default::default()
     }
 }
 

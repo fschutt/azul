@@ -67,41 +67,33 @@ fn serial_of(name: &str) -> Option<String> {
 }
 
 /// Model strings of RAID controllers' virtual disks.
-fn is_raid_volume(model: &str) -> bool {
+pub(crate) fn is_raid_volume(model: &str) -> bool {
     let m = model.to_ascii_uppercase();
     ["PERC", "VIRTUAL DISK", "MEGARAID", "LOGICAL VOLUME", "RAID"]
         .iter()
         .any(|p| m.contains(p))
 }
 
-fn smart_of(dev: &Path) -> Option<SmartSummary> {
-    #[cfg(target_os = "linux")]
-    {
-        let s = super::smart::read_device(dev)?;
-        let u = |v: Option<i64>| v.and_then(|v| u64::try_from(v).ok());
-        Some(SmartSummary {
-            readable: true,
-            passed: Some(s.healthy),
-            reallocated: u(s.reallocated),
-            pending: u(s.pending),
-            crc_errors: u(s.io_errors),
-            temp_c: s.temp_c,
-            power_on_hours: u(s.power_on_hours),
-            ..SmartSummary::default()
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = dev;
-        None
+/// The SMART counters of a data disk, from init's reading (`s3d::health`): s3d itself may not
+/// talk to the disk's firmware. Other disks (the SSD, the boot device) have none.
+fn smart_of(data_dir: Option<&Path>) -> Option<SmartSummary> {
+    let dir = data_dir?;
+    match super::health::HealthFiles::detect().read(dir) {
+        Ok(h) => h.map(|h| h.smart).filter(|s| s.readable),
+        Err(e) => {
+            log::warn!(target: "azlin::inventory", "{e}");
+            None
+        }
     }
 }
 
-/// One whole block device (`sda`, `nvme0n1`) as an inventory disk, and its serial.
+/// One whole block device (`sda`, `nvme0n1`) as an inventory disk, and its serial. `data_dir`
+/// is the data directory mounted from it, when it is a data disk.
 fn block_disk(
     seed: &azlin_proto::keys::Seed,
     name: &str,
     role: DiskRole,
+    data_dir: Option<&Path>,
 ) -> (InvDisk, Option<String>) {
     let base = format!("/sys/block/{name}");
     let model = sysfs(&format!("{base}/device/model")).unwrap_or_default();
@@ -140,7 +132,7 @@ fn block_disk(
         zoned: sysfs(&format!("{base}/queue/zoned")).unwrap_or_else(|| "none".into()),
         transport: transport.to_string(),
         trim: Some(discard > 0),
-        smart: smart_of(Path::new(&format!("/dev/{name}"))),
+        smart: smart_of(data_dir),
         role,
     };
     (disk, serial)
@@ -232,7 +224,7 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
             log::warn!(target: "azlin::inventory", "{}: no block device found behind it", d.dir.display());
             continue;
         };
-        let (disk, serial) = block_disk(seed, &name, DiskRole::Data);
+        let (disk, serial) = block_disk(seed, &name, DiskRole::Data, Some(&d.dir));
         if let Some(s) = serial {
             serials.insert(disk.tag.clone(), s);
         }
@@ -261,7 +253,7 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
                 } else {
                     DiskRole::Boot
                 };
-                let (disk, serial) = block_disk(seed, &name, role);
+                let (disk, serial) = block_disk(seed, &name, role, None);
                 if let Some(s) = serial {
                     serials.insert(disk.tag.clone(), s);
                 }

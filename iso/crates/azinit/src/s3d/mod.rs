@@ -9,6 +9,7 @@ pub mod control;
 pub mod datapath;
 pub mod disks;
 pub mod ec;
+pub mod health;
 pub mod inventory;
 pub mod meta;
 pub mod netops;

@@ -41,6 +41,7 @@ pub mod parse;
 pub mod power;
 pub mod ring;
 pub mod scrub;
+pub mod smartd;
 pub mod sntp;
 pub mod status;
 pub mod supervisor;
@@ -102,6 +103,10 @@ pub fn make_dir(path: &str, uid: u32, mode: u32) -> std::io::Result<()> {
 fn prepare_run_dirs() {
     if let Err(e) = make_dir(RUN_DIR, 0, 0o755) {
         initwarn!("{RUN_DIR}: {e}");
+    }
+    // root's, so s3d reads the disks' readings but cannot forge them
+    if let Err(e) = make_dir(crate::s3d::health::HEALTH_DIR, 0, 0o755) {
+        initwarn!("{}: {e}", crate::s3d::health::HEALTH_DIR);
     }
     for d in S3D_DIRS {
         if let Err(e) = make_dir(d, supervisor::S3D_UID, 0o700) {
@@ -510,6 +515,8 @@ pub fn main(args: &[String]) {
         initwarn!("no azlin-data* filesystem found; s3d will run without disks");
     }
     status::set_phase(status::DISKS);
+    // the data disks' SMART, for s3d (which may not talk to a disk's firmware)
+    smartd::start();
 
     let mut s3d: Option<supervisor::Supervisor> = None;
     if let Some(n) = node {

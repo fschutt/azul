@@ -27,6 +27,7 @@ pub mod alerts;
 pub mod claim;
 pub mod control;
 pub mod creds;
+pub mod disklife;
 pub mod errors;
 pub mod hrana;
 pub mod hwcheck;

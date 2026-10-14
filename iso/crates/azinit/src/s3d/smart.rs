@@ -1,99 +1,316 @@
-//! Reads a disk's SMART data with an ATA PASS-THROUGH (16) command over `SG_IO`, because the image
-//! has no smartctl. Linux only. The ioctl itself is in `util::sys_raw`. On anything that is not a
-//! SATA disk (virtio in VMs) it returns None, which the caller treats as "no data".
+//! Talks to a data disk's firmware over `SG_IO`, because the image has no smartctl: SMART through
+//! ATA PASS-THROUGH on SATA disks, log pages on SAS disks, and both kinds' self-tests. The
+//! command blocks are built in `azlin_proto::disklife::cdb` and the answers parsed in
+//! `azlin_proto::disklife::parse`; this file only sends them and collects what came back.
+//!
+//! Only a process with `CAP_SYS_RAWIO` and access to `/dev/sd*` may send these commands: init
+//! does (`init::smartd`), s3d reads what init wrote (`s3d::health`). Linux only. A disk behind a
+//! RAID controller's volume, a VM's virtio disk and an NVMe device have no reachable SMART here
+//! and read as "nothing said" with the reason.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use std::fs::File;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use azlin_proto::disklife::cdb::{self, Command};
+use azlin_proto::disklife::health::{DiskHealth, Protocol, SelfTests, TestKind, TestOutcome};
+use azlin_proto::disklife::parse::{self, ScsiPages};
 use rustix::fs::OFlags;
 
-use super::repair::Smart;
 use crate::util::safe_fs::open_flags;
-use crate::util::sys_raw;
+use crate::util::sys_raw::{self, SgResult};
 
-const ATA_PASS_THROUGH_16: u8 = 0x85;
-const ATA_SMART: u8 = 0xB0;
-const SMART_READ_DATA: u8 = 0xD0;
-const SMART_RETURN_STATUS: u8 = 0xDA;
+/// How long one reading command may take; a self-test start returns at once but gets longer.
+const READ_MS: u32 = 5_000;
+const START_MS: u32 = 10_000;
 
-/// Issues one SMART command; `data` receives 512 bytes for READ DATA. Returns the sense buffer.
-fn ata_smart(dev: &File, feature: u8, data: Option<&mut [u8; 512]>) -> Option<[u8; 32]> {
-    let mut cdb = [0u8; 16];
-    cdb[0] = ATA_PASS_THROUGH_16;
-    let has_data = data.is_some();
-    // protocol: PIO data-in (4) with data, non-data (3) without; byte 2: CK_COND | T_DIR | BYT_BLOK | T_LENGTH
-    cdb[1] = if has_data { 4 << 1 } else { 3 << 1 };
-    cdb[2] = if has_data {
-        0x20 | 0x10 | 0x08 | 0x02
-    } else {
-        0x20
-    };
-    cdb[4] = feature;
-    // Every SMART command carries 0x4F and 0xC2 in LBA mid and LBA high.
-    cdb[6] = if has_data { 1 } else { 0 };
-    cdb[10] = 0x4F;
-    cdb[12] = 0xC2;
-    cdb[14] = ATA_SMART;
-    let mut sense = [0u8; 32];
-    // The command went through when the ioctl returned 0 and the host adapter reports no error.
-    match sys_raw::sg_io(dev, &cdb, data, &mut sense, 5000) {
-        Ok((0, 0)) => Some(sense),
-        _ => None,
+fn sysfs(path: &str) -> Option<String> {
+    let s = std::fs::read_to_string(path).ok()?;
+    let t = s.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+/// How the disk `dev` (`sdc`) is reached: ATA SMART when the SCSI layer names it an ATA disk
+/// (a SATA disk on an HBA), SCSI log pages for other SCSI disks, nothing for virtio, NVMe and a
+/// RAID controller's volumes.
+pub fn protocol_of(dev: &str) -> Protocol {
+    if dev.starts_with("vd") || dev.starts_with("xvd") || dev.starts_with("nvme") {
+        return Protocol::None;
+    }
+    let vendor = sysfs(&format!("/sys/block/{dev}/device/vendor")).unwrap_or_default();
+    let model = sysfs(&format!("/sys/block/{dev}/device/model")).unwrap_or_default();
+    if super::inventory::is_raid_volume(&model) || super::inventory::is_raid_volume(&vendor) {
+        return Protocol::None;
+    }
+    match vendor.as_str() {
+        "ATA" => Protocol::Ata,
+        "" => Protocol::None,
+        _ => Protocol::Scsi,
     }
 }
 
-/// The raw value of SMART attribute `id`. The table holds 30 entries of 12 bytes from offset 2,
-/// with the raw value little-endian in bytes 5..11.
-fn attr_raw(data: &[u8; 512], id: u8) -> Option<i64> {
-    (0..30)
-        .map(|i| &data[2 + i * 12..2 + i * 12 + 12])
-        .find(|a| a[0] == id)
-        .map(|a| {
-            a[5..11]
-                .iter()
-                .rev()
-                .fold(0i64, |acc, b| (acc << 8) | *b as i64)
-        })
-}
-
-/// Reads SMART from a raw disk device (`/dev/sda`).
-pub fn read_device(path: &Path) -> Option<Smart> {
-    let dev = std::fs::OpenOptions::new()
+/// Opens `/dev/<dev>` for commands. `dev` is a kernel name, never a path.
+fn open(dev: &str) -> Result<File, String> {
+    if dev.is_empty() || dev.contains('/') || dev.contains("..") {
+        return Err(format!("{dev:?} is not a disk's name"));
+    }
+    std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(open_flags(OFlags::NONBLOCK))
-        .open(path)
-        .ok()?;
-    let mut data = [0u8; 512];
-    ata_smart(&dev, SMART_READ_DATA, Some(&mut data))?;
-    let sense = ata_smart(&dev, SMART_RETURN_STATUS, None);
-    // The ATA return descriptor (type 0x09) in descriptor-format sense: LBA mid at +9, LBA high at
-    // +11. A disk past its failure threshold answers 0xF4 and 0x2C there instead of 0x4F and 0xC2.
-    let healthy = match sense {
-        Some(s) if s[0] & 0x7f == 0x72 && s[8] == 0x09 => !(s[17] == 0xF4 && s[19] == 0x2C),
-        _ => true,
+        .open(format!("/dev/{dev}"))
+        .map_err(|e| format!("/dev/{dev}: {e}"))
+}
+
+/// Sends one command. `data` receives up to 512 bytes when the command reads data.
+fn send(
+    f: &File,
+    c: &Command,
+    data: &mut [u8; 512],
+    sense: &mut [u8; 32],
+    timeout_ms: u32,
+) -> Result<SgResult, String> {
+    *sense = [0; 32];
+    let buf = if c.data_in {
+        *data = [0; 512];
+        Some(data)
+    } else {
+        None
     };
-    Some(Smart {
-        healthy,
-        reallocated: attr_raw(&data, 5),
-        pending: attr_raw(&data, 197),
-        temp_c: attr_raw(&data, 194).map(|v| v & 0xff),
-        power_on_hours: attr_raw(&data, 9).map(|v| v & 0xffff_ffff),
-        io_errors: attr_raw(&data, 199),
-    })
+    sys_raw::sg_io(f, &c.cdb, buf, sense, timeout_ms).map_err(|e| e.to_string())
+}
+
+/// The bytes a command put into `data`.
+fn filled<'a>(data: &'a [u8; 512], r: &SgResult) -> &'a [u8] {
+    data.get(..r.filled()).unwrap_or(&[])
+}
+
+/// A data-in command's answer when the device said GOOD, as owned bytes.
+fn read_bytes(f: &File, c: &Command) -> Result<Vec<u8>, String> {
+    let mut data = [0u8; 512];
+    let mut sense = [0u8; 32];
+    let r = send(f, c, &mut data, &mut sense, READ_MS)?;
+    if !r.good() {
+        return Err(failure(&r, &sense));
+    }
+    Ok(filled(&data, &r).to_vec())
+}
+
+/// A failed command in a sentence: the statuses and, when there is one, the sense key.
+fn failure(r: &SgResult, sense: &[u8]) -> String {
+    let key = parse::sense_key(sense)
+        .map(|(k, asc, ascq)| format!(", sense {k:x}/{asc:02x}/{ascq:02x}"))
+        .unwrap_or_default();
+    format!(
+        "status {:#04x}, host {:#06x}, driver {:#06x}{key}",
+        r.status, r.host_status, r.driver_status
+    )
+}
+
+/// Reads one data disk: its identity, its counters, its self-tests. What fails is named in
+/// `error`; what was read stays.
+pub fn read_health(label: &str, dev: &str, now: i64) -> DiskHealth {
+    let mut h = DiskHealth {
+        label: label.to_string(),
+        dev: dev.to_string(),
+        at: now,
+        protocol: protocol_of(dev),
+        ..DiskHealth::default()
+    };
+    if h.protocol == Protocol::None {
+        h.error = Some(format!(
+            "{dev} has no SMART the node can reach (a RAID volume, virtio or NVMe); a controller must be in HBA mode"
+        ));
+        return h;
+    }
+    let f = match open(dev) {
+        Ok(f) => f,
+        Err(e) => {
+            h.error = Some(e);
+            return h;
+        }
+    };
+    let mut errors = Vec::new();
+    match h.protocol {
+        Protocol::Ata => read_ata(&f, &mut h, &mut errors),
+        Protocol::Scsi => read_scsi(&f, &mut h, &mut errors),
+        Protocol::None => {}
+    }
+    if !errors.is_empty() {
+        h.error = Some(errors.join("; "));
+    }
+    h
+}
+
+fn read_ata(f: &File, h: &mut DiskHealth, errors: &mut Vec<String>) {
+    match read_bytes(f, &cdb::identify()) {
+        Ok(b) => h.identity = parse::ata_identity(&b),
+        Err(e) => errors.push(format!("IDENTIFY: {e}")),
+    }
+    // the verdict comes back in the ATA registers of the sense data
+    let mut data = [0u8; 512];
+    let mut sense = [0u8; 32];
+    let passed = match send(
+        f,
+        &cdb::smart_return_status(),
+        &mut data,
+        &mut sense,
+        READ_MS,
+    ) {
+        Ok(r) if r.delivered() => parse::ata_return_status(&sense),
+        Ok(r) => {
+            errors.push(format!("SMART RETURN STATUS: {}", failure(&r, &sense)));
+            None
+        }
+        Err(e) => {
+            errors.push(format!("SMART RETURN STATUS: {e}"));
+            None
+        }
+    };
+    match read_bytes(f, &cdb::smart_read_data()) {
+        Ok(b) => {
+            h.smart = parse::ata_smart_summary(&b, passed);
+            let (running, remaining) = parse::ata_test_now(&b);
+            h.tests.running = running;
+            h.tests.remaining_pct = remaining;
+        }
+        Err(e) => errors.push(format!("SMART READ DATA: {e}")),
+    }
+    match read_bytes(f, &cdb::smart_read_log(cdb::SELFTEST_LOG)) {
+        Ok(b) => h.tests.log = parse::ata_selftest_log(&b),
+        Err(e) => errors.push(format!("the self-test log: {e}")),
+    }
+}
+
+fn read_scsi(f: &File, h: &mut DiskHealth, errors: &mut Vec<String>) {
+    let inquiry = read_bytes(f, &cdb::inquiry(None));
+    let b1 = read_bytes(f, &cdb::inquiry(Some(0xB1))).ok();
+    let b2 = read_bytes(f, &cdb::inquiry(Some(0xB2))).ok();
+    match inquiry {
+        Ok(b) => h.identity = parse::scsi_identity(&b, b1.as_deref(), b2.as_deref()),
+        Err(e) => errors.push(format!("INQUIRY: {e}")),
+    }
+    // a page the disk does not keep is answered ILLEGAL REQUEST: left out, not an error
+    let page = |code: u8, sub: u8| read_bytes(f, &cdb::log_sense(code, sub)).ok();
+    let write = page(0x02, 0);
+    let read = page(0x03, 0);
+    let verify = page(0x05, 0);
+    let non_medium = page(0x06, 0);
+    let temperature = page(0x0D, 0);
+    let self_tests = page(0x10, 0);
+    let scan = page(0x15, 0);
+    let pending = page(0x15, 0x01);
+    let ie = page(0x2F, 0);
+    let defects = read_defects(f);
+    h.smart = parse::scsi_summary(&ScsiPages {
+        write_errors: write.as_deref(),
+        read_errors: read.as_deref(),
+        verify_errors: verify.as_deref(),
+        non_medium: non_medium.as_deref(),
+        temperature: temperature.as_deref(),
+        background_scan: scan.as_deref(),
+        pending_defects: pending.as_deref(),
+        info_exceptions: ie.as_deref(),
+        grown_defects: defects.as_deref(),
+    });
+    if !h.smart.readable {
+        errors.push("no log page answered".to_string());
+    }
+    let log = self_tests
+        .as_deref()
+        .map(parse::scsi_selftest_log)
+        .unwrap_or_default();
+    h.tests = SelfTests {
+        running: log
+            .first()
+            .is_some_and(|e| e.outcome == TestOutcome::Running),
+        remaining_pct: None,
+        log,
+    };
+    h.predicts_failure = ie.as_deref().and_then(parse::scsi_predicts_failure) == Some(true);
+}
+
+/// The grown defect list's header. A disk that keeps another format answers in it with
+/// RECOVERED ERROR; the header then still says how long the list is.
+fn read_defects(f: &File) -> Option<Vec<u8>> {
+    let mut data = [0u8; 512];
+    let mut sense = [0u8; 32];
+    let r = send(
+        f,
+        &cdb::read_grown_defects(),
+        &mut data,
+        &mut sense,
+        READ_MS,
+    )
+    .ok()?;
+    let recovered = parse::sense_key(&sense).is_some_and(|(k, _, _)| k == 1);
+    (r.good() || (r.delivered() && recovered)).then(|| filled(&data, &r).to_vec())
+}
+
+/// Starts a background self-test of `kind` on `dev`, or aborts the running one (`None`).
+pub fn self_test(dev: &str, kind: Option<TestKind>) -> Result<(), String> {
+    let protocol = protocol_of(dev);
+    let f = open(dev)?;
+    let mut data = [0u8; 512];
+    let mut sense = [0u8; 32];
+    match protocol {
+        Protocol::Ata => {
+            let r = send(
+                &f,
+                &cdb::ata_self_test(kind),
+                &mut data,
+                &mut sense,
+                START_MS,
+            )?;
+            if !r.delivered() || parse::ata_status_error(&sense) == Some(true) {
+                return Err(format!(
+                    "the disk refused the self-test command ({})",
+                    failure(&r, &sense)
+                ));
+            }
+            Ok(())
+        }
+        Protocol::Scsi => {
+            let r = send(
+                &f,
+                &cdb::scsi_self_test(kind),
+                &mut data,
+                &mut sense,
+                START_MS,
+            )?;
+            if !r.good() {
+                return Err(format!(
+                    "the disk refused SEND DIAGNOSTIC ({})",
+                    failure(&r, &sense)
+                ));
+            }
+            Ok(())
+        }
+        Protocol::None => Err(format!("{dev} has no self-tests the node can reach")),
+    }
 }
 
 /// The disk behind a mounted data directory, from `/proc/self/mountinfo` (partition -> whole disk).
-pub fn device_for_mount(dir: &Path) -> Option<std::path::PathBuf> {
+pub fn device_for_mount(dir: &Path) -> Option<PathBuf> {
     let info = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
     let want = dir.canonicalize().ok()?;
     let mut best: Option<(usize, String)> = None;
     for line in info.lines() {
         let f: Vec<&str> = line.split(' ').collect();
-        if f.len() < 10 {
+        let Some(mount_point) = f.get(4).copied() else {
             continue;
-        }
-        let mount_point = f[4];
+        };
         let Some(sep) = f.iter().position(|x| *x == "-") else {
             continue;
         };
@@ -113,9 +330,5 @@ pub fn device_for_mount(dir: &Path) -> Option<std::path::PathBuf> {
         name.trim_end_matches(|c: char| c.is_ascii_digit())
             .to_string()
     };
-    Some(std::path::PathBuf::from(format!("/dev/{whole}")))
-}
-
-pub fn read_for_mount(dir: &Path) -> Option<Smart> {
-    read_device(&device_for_mount(dir)?)
+    Some(PathBuf::from(format!("/dev/{whole}")))
 }
