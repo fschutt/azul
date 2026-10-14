@@ -76,9 +76,11 @@ pub fn sysctl(key: &str, value: &str) -> io::Result<()> {
     sysctl_at(std::path::Path::new("/proc/sys"), key, value)
 }
 
-/// [`sysctl`] under `root` (the tests use a temporary directory).
+/// [`sysctl`] under `root` (the tests use a temporary directory). The value goes in as one line,
+/// newline included: most keys accept it either way, but some (kernel.printk_devkmsg) count the
+/// newline and refuse a value without it.
 fn sysctl_at(root: &std::path::Path, key: &str, value: &str) -> io::Result<()> {
-    std::fs::write(root.join(key.replace('.', "/")), value)
+    std::fs::write(root.join(key.replace('.', "/")), format!("{value}\n"))
 }
 
 pub fn write_file(path: &str, value: &str) -> io::Result<()> {
