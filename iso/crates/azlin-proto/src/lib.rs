@@ -57,6 +57,9 @@ pub use errors::AzlinError;
 #[path = "tests/inventory_tests.rs"]
 mod inventory_tests;
 #[cfg(test)]
+#[path = "tests/ladder_tests.rs"]
+mod ladder_tests;
+#[cfg(test)]
 #[path = "tests/md5_tests.rs"]
 mod md5_tests;
 #[cfg(test)]

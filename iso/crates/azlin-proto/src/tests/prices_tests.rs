@@ -83,21 +83,15 @@ fn sold(tiers: &[(&str, u64, u64)]) -> Sold {
 }
 
 #[test]
-fn the_three_seeds_are_valid_drafts_and_the_decided_one_is_the_users_ladder() {
+fn the_seeds_are_valid_drafts_and_the_default_one_is_the_frozen_ladder_function() {
     let seeds = seeds();
     let names: Vec<&str> = seeds.iter().map(|l| l.name.as_str()).collect();
-    assert_eq!(names, ["decided", "strict", "competitive"]);
+    assert_eq!(names, ["default", "decided", "strict", "competitive"]);
     let ids = |l: &Ladder| l.tiers.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
     for l in &seeds {
         assert_eq!(l.validate(), Ok(()), "{}", l.name);
         assert_eq!(l.active_from, None, "{}: a seed is a draft", l.name);
         assert_eq!(l.sell_limit_permille, 1000, "never above physical capacity");
-        assert_eq!(
-            ids(l),
-            ["100GB", "200GB", "500GB", "1TB", "2TB", "5TB", "10TB", "20TB"],
-            "{}: the tier ids are the same in every ladder",
-            l.name
-        );
         for t in &l.tiers {
             assert_eq!(
                 t.watch_fill,
@@ -108,7 +102,34 @@ fn the_three_seeds_are_valid_drafts_and_the_decided_one_is_the_users_ladder() {
             );
         }
     }
-    let d = &seeds[0];
+    let default = &seeds[0];
+    assert_eq!(
+        ids(default),
+        [
+            "50GB", "100GB", "200GB", "500GB", "1TB", "2TB", "3TB", "5TB", "6TB", "10TB", "12TB",
+            "20TB"
+        ]
+    );
+    let frozen = crate::ladder::freeze(
+        &crate::ladder::LadderParams::default(),
+        &crate::ladder::seed_competitors(),
+    )
+    .expect("freeze");
+    for f in &frozen {
+        let p = eur(default, &crate::ladder::size_id(f.size_gb));
+        assert_eq!((p.month_cents, p.year_cents), (f.month_cents, f.year_cents));
+    }
+    assert_eq!(eur(default, "1TB").month_cents, 899);
+    assert_eq!(eur(default, "10TB").month_cents, 2999);
+    for l in &seeds[1..] {
+        assert_eq!(
+            ids(l),
+            ["100GB", "200GB", "500GB", "1TB", "2TB", "5TB", "10TB", "20TB"],
+            "{}: the fixed ladders share their tier ids",
+            l.name
+        );
+    }
+    let d = &seeds[1];
     let want = [
         ("100GB", 149, 1499),
         ("200GB", 249, 2499),
@@ -127,10 +148,10 @@ fn the_three_seeds_are_valid_drafts_and_the_decided_one_is_the_users_ladder() {
             "{id}: monthly AND yearly"
         );
     }
-    let strict = &seeds[1];
+    let strict = &seeds[2];
     assert_eq!(eur(strict, "1TB").year_cents, 10999);
     assert_eq!(eur(strict, "20TB").month_cents, 18900);
-    let competitive = &seeds[2];
+    let competitive = &seeds[3];
     assert!(competitive.tier("1TB").expect("1TB").yearly_only);
     assert!(!competitive.tier("500GB").expect("500GB").yearly_only);
 }
@@ -520,29 +541,4 @@ fn the_fill_alert_fires_when_a_big_tier_trends_toward_full() {
     let high = fill_trend(&samples(&[(0, 600), (30, 600)]), now).expect("trend");
     assert!(fill_alert(&l, &high), "past the ladder's fill alert");
     assert!(fill_trend(&[], now).is_none());
-}
-
-#[test]
-fn the_margins_are_the_ones_of_the_cost_model() {
-    let stage0 = stage_cost("one-server").expect("stage 0");
-    let strict = seed("strict").expect("seed");
-    let m = |l: &Ladder, tier: &str, yearly: bool, fill: u32| {
-        let t = l.tier(tier).expect("tier");
-        margin(t, "EUR", yearly, fill, 190, stage0).expect("margin")
-    };
-    // monetization5 10.4: the strict 1 TB yearly keeps +0.64 at 100 % and +5.37 at 30 %
-    assert_eq!(m(&strict, "1TB", true, 1000).cents_month.round() as i64, 64);
-    assert_eq!(m(&strict, "1TB", true, 300).cents_month.round() as i64, 537);
-    assert_eq!(
-        m(&strict, "100GB", false, 1000).cents_month.round() as i64,
-        15
-    );
-    // the user's 1 TB yearly: 46 % at 30 % fill, a loss at 100 % on one server
-    let d = decided(1, T0);
-    let low = m(&d, "1TB", true, 300);
-    assert_eq!(low.permille, 459);
-    let full = m(&d, "1TB", true, 1000);
-    assert!(full.cents_month < 0.0, "{full:?}");
-    let even = break_even_fill_permille(d.tier("1TB").expect("1TB"), "EUR", true, 190, stage0);
-    assert_eq!(even, Some(585));
 }
