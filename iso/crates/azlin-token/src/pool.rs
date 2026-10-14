@@ -346,6 +346,7 @@ async fn retire<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response>
     ];
     let rows = svc.db.execute_many(&stmts).await.map_err(db_err)?;
     let at = azlin_proto::time::day_start(now);
+    let masters = svc.verifying_masters(now).await?;
     for s in slots_of(rows.get(1)) {
         let sql = "delete from drive_pool where slot = ?";
         let gone = svc
@@ -353,7 +354,7 @@ async fn retire<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response>
             .execute(sql, args![s.slot.clone()])
             .await
             .map_err(db_err)?;
-        let key = key_of(svc, s.gen);
+        let key = key_of(&masters, s.gen);
         let opened = key.and_then(|k| open_slot(&k, &s.slot, &s.sealed).ok());
         let (1, Some((id, _))) = (gone, opened) else {
             continue; // taken meanwhile, or its master is gone: the drive stays unused
