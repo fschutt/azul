@@ -30,6 +30,7 @@ create table if not exists meta(key text primary key, value integer not null);
 create table if not exists shards(
   pg integer not null, chunk blob not null, pos integer not null,
   bucket integer not null, volume integer not null, offset integer not null, len integer not null,
+  k integer not null, m integer not null,
   blake3 blob not null, blocks blob not null, epoch integer not null, written_at integer not null,
   dead integer not null default 0,
   primary key (pg, chunk, pos)) without rowid;
@@ -75,6 +76,10 @@ pub struct Entry {
     pub offset: u64,
     /// Its payload's length.
     pub len: u32,
+    /// Data shards of its chunk's code.
+    pub k: u8,
+    /// Parity shards of its chunk's code.
+    pub m: u8,
     /// BLAKE3 of its payload.
     pub blake3: [u8; 32],
     /// The needle's block table, so a range read checks its blocks without reading the needle's
@@ -128,7 +133,7 @@ pub enum Applied {
     Killed,
     /// A tombstone found no live shard with its hash.
     Nothing,
-    /// The payload did not match its hashes: not indexed.
+    /// The payload did not match its hashes, or the needle was marked void: not indexed.
     Broken,
 }
 
@@ -175,6 +180,12 @@ impl Index {
             )
             .map_err(db)?;
         Ok((ix, true))
+    }
+
+    /// A second connection to an index [`Index::open`] has opened and checked, for lookups while
+    /// the writer has the first. WAL lets it read the last commit while a new one is written.
+    pub fn open_reader(path: &Path, cfg: IndexConfig) -> io::Result<Index> {
+        Index::connect(path, cfg)
     }
 
     fn open_checked(path: &Path, cfg: IndexConfig) -> Result<Index, String> {
@@ -241,7 +252,7 @@ impl Index {
     pub fn get(&self, key: &ShardKey) -> io::Result<Option<Entry>> {
         self.conn
             .prepare_cached(
-                "select pg, chunk, pos, bucket, volume, offset, len, blake3, blocks, epoch, \
+                "select pg, chunk, pos, bucket, volume, offset, len, k, m, blake3, blocks, epoch, \
                  written_at, dead from shards where pg = ?1 and chunk = ?2 and pos = ?3",
             )
             .and_then(|mut st| {
@@ -273,7 +284,7 @@ impl Index {
         let mut st = self
             .conn
             .prepare_cached(
-                "select pg, chunk, pos, bucket, volume, offset, len, blake3, blocks, epoch, \
+                "select pg, chunk, pos, bucket, volume, offset, len, k, m, blake3, blocks, epoch, \
                  written_at, dead from shards where pg = ?1 and dead = 0 \
                  and (chunk > ?2 or (chunk = ?2 and pos > ?3)) order by chunk, pos limit ?4",
             )
@@ -335,7 +346,7 @@ impl Index {
         let mut st = self
             .conn
             .prepare(
-                "select pg, chunk, pos, bucket, volume, offset, len, blake3, blocks, epoch, \
+                "select pg, chunk, pos, bucket, volume, offset, len, k, m, blake3, blocks, epoch, \
                  written_at, dead from shards order by pg, chunk, pos",
             )
             .map_err(db)?;
@@ -343,7 +354,7 @@ impl Index {
             let e = e.map_err(db)?;
             writeln!(
                 out,
-                "shard {} {} {} {} {} {} {} {} {} {} {} {}",
+                "shard {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                 e.key.pg,
                 azlin_proto::hex(&e.key.chunk),
                 e.key.pos,
@@ -351,6 +362,8 @@ impl Index {
                 e.volume,
                 e.offset,
                 e.len,
+                e.k,
+                e.m,
                 azlin_proto::hex(&e.blake3),
                 azlin_proto::hex(&e.blocks),
                 e.epoch,
@@ -427,11 +440,13 @@ fn entry(r: &Row) -> rusqlite::Result<Entry> {
         volume: r.get(4)?,
         offset: unsigned(r.get(5)?),
         len: r.get(6)?,
-        blake3: r.get(7)?,
-        blocks: r.get(8)?,
-        epoch: r.get::<_, i64>(9)? as u64,
-        written_at: r.get(10)?,
-        dead: r.get::<_, i64>(11)? != 0,
+        k: r.get(7)?,
+        m: r.get(8)?,
+        blake3: r.get(9)?,
+        blocks: r.get(10)?,
+        epoch: r.get::<_, i64>(11)? as u64,
+        written_at: r.get(12)?,
+        dead: r.get::<_, i64>(13)? != 0,
     })
 }
 
@@ -519,7 +534,7 @@ fn apply_needle(c: &Connection, volume: u32, f: &Found) -> rusqlite::Result<Appl
             _ => Ok(Applied::Nothing),
         };
     }
-    if !f.intact {
+    if h.is_void() || !f.intact {
         count(c, volume, 0, size)?;
         return Ok(Applied::Broken);
     }
@@ -535,8 +550,8 @@ fn apply_needle(c: &Connection, volume: u32, f: &Found) -> rusqlite::Result<Appl
         _ => {
             c.execute(
                 "insert or replace into shards(pg, chunk, pos, bucket, volume, offset, len, \
-                 blake3, blocks, epoch, written_at, dead) \
-                 values(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0)",
+                 k, m, blake3, blocks, epoch, written_at, dead) \
+                 values(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0)",
                 params![
                     h.pg,
                     h.chunk,
@@ -545,6 +560,8 @@ fn apply_needle(c: &Connection, volume: u32, f: &Found) -> rusqlite::Result<Appl
                     volume,
                     signed(f.offset),
                     h.len,
+                    h.k,
+                    h.m,
                     h.blake3,
                     f.table,
                     signed(h.epoch),

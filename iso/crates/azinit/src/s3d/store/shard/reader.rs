@@ -98,6 +98,15 @@ pub enum ReadError {
     Stopped,
 }
 
+/// What a read returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Read {
+    /// The bytes asked for: a whole shard's payload, or the kept part of a range.
+    pub bytes: Bytes,
+    /// The needle's header, for a whole-shard read (a range read does not read it).
+    pub header: Option<ShardHeader>,
+}
+
 /// What a disk's reader did since it started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
 pub struct ReadStats {
@@ -137,7 +146,7 @@ struct Pending {
     /// What to check.
     check: Check,
     /// Gets the bytes or the error.
-    reply: oneshot::Sender<Result<Bytes, ReadError>>,
+    reply: oneshot::Sender<Result<Read, ReadError>>,
 }
 
 /// The waiting reads, keyed by (volume, offset, arrival) so they come out in disk order.
@@ -224,8 +233,8 @@ impl Reader {
         Ok(reader)
     }
 
-    /// Reads `len` bytes at `offset` of volume `volume` and checks them. Waits in the disk's
-    /// queue; answers [`ReadError::Busy`] at once when the queue is full.
+    /// Reads `len` bytes at `offset` of volume `volume`, checks them and returns what `check`
+    /// keeps. Waits in the disk's queue; answers [`ReadError::Busy`] at once when it is full.
     pub async fn read(
         &self,
         volume: u32,
@@ -233,6 +242,17 @@ impl Reader {
         len: u64,
         check: Check,
     ) -> Result<Bytes, ReadError> {
+        Ok(self.read_full(volume, offset, len, check).await?.bytes)
+    }
+
+    /// [`Reader::read`], with the needle's header of a whole-shard read.
+    pub async fn read_full(
+        &self,
+        volume: u32,
+        offset: u64,
+        len: u64,
+        check: Check,
+    ) -> Result<Read, ReadError> {
         if len > MAX_RUN {
             return Err(ReadError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -550,7 +570,7 @@ fn cut(bytes: &Bytes, base: u64, offset: u64, len: u64) -> Result<Bytes, ReadErr
 }
 
 /// Checks the bytes of one read and returns what the reader asked for.
-fn check(bytes: Bytes, check: &Check) -> Result<Bytes, ReadError> {
+fn check(bytes: Bytes, check: &Check) -> Result<Read, ReadError> {
     match check {
         Check::Whole {
             chunk,
@@ -583,7 +603,10 @@ fn check(bytes: Bytes, check: &Check) -> Result<Bytes, ReadError> {
             if blake3::hash(&payload).as_bytes() != blake3 {
                 return Err(ReadError::Corrupt("the shard does not match its BLAKE3"));
             }
-            Ok(payload)
+            Ok(Read {
+                bytes: payload,
+                header: Some(header),
+            })
         }
         Check::Blocks { hashes, keep } => {
             let blocks = bytes.len().div_ceil(BLOCK as usize);
@@ -598,7 +621,10 @@ fn check(bytes: Bytes, check: &Check) -> Result<Bytes, ReadError> {
                     return Err(ReadError::Corrupt("a block does not match its hash"));
                 }
             }
-            cut(&bytes, 0, keep.0, keep.1)
+            Ok(Read {
+                bytes: cut(&bytes, 0, keep.0, keep.1)?,
+                header: None,
+            })
         }
     }
 }

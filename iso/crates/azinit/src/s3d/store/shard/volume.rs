@@ -251,7 +251,9 @@ pub fn scan(
         else {
             break;
         };
-        let intact = at < verify_from || payload_intact(path, &f, at, &header, &table, &mut block);
+        // a void needle was found broken before and holds no shard: nothing to check
+        let intact = !header.is_void()
+            && (at < verify_from || payload_intact(path, &f, at, &header, &table, &mut block));
         if !intact {
             out.broken += 1;
         }
@@ -361,8 +363,13 @@ fn header_after(f: &File, end: u64, file_len: u64, block: &mut [u8]) -> io::Resu
 /// rewritten with the flag and synced. A scan found its payload broken; the mark makes every later
 /// scan of the volume reach the same decision.
 pub fn void_needle(path: &Path, offset: u64, header: &ShardHeader) -> io::Result<()> {
-    let _ = (path, offset, header);
-    Err(io::Error::other("not built yet"))
+    let file = open_with(path, OpenOptions::new().write(true))?;
+    let void = ShardHeader {
+        flags: header.flags | FLAG_VOID,
+        ..header.clone()
+    };
+    write_at(&file, &void.encode(), offset)?;
+    fdatasync(&file)
 }
 
 /// Opens a volume to read (never following a symlink).
@@ -385,6 +392,20 @@ pub fn read_at(f: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     let mut r = f;
     r.seek(SeekFrom::Start(offset))?;
     r.read_exact(buf)
+}
+
+/// Writes all of `buf` at `offset` without moving a file position (`pwrite`).
+#[cfg(unix)]
+fn write_at(f: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    f.write_all_at(buf, offset)
+}
+
+#[cfg(not(unix))]
+fn write_at(f: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    let mut w = f;
+    w.seek(SeekFrom::Start(offset))?;
+    w.write_all(buf)
 }
 
 /// How a file is about to be read, for [`advise`].

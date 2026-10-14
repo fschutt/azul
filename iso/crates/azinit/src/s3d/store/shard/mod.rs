@@ -1,156 +1,732 @@
-//! The shard store: the shards the cluster map places on this server's disks. Each disk keeps its
-//! shards as needles in append-only, preallocated volume files ([`volume`]), an index of them
-//! ([`index`]), one writer thread that syncs every batch before its receipts go out, and a read
-//! queue in disk order ([`reader`]).
+//! The shard store: the shards the cluster map places on this server's disks.
+//!
+//! Each disk keeps its shards as needles in append-only, preallocated volume files ([`volume`]).
+//! One writer thread per disk appends them in batches and syncs every batch before a receipt is
+//! signed for any shard in it ([`writer`]). An index per disk, on the SSD when the server has one,
+//! says where each shard is ([`index`]); it is a cache of the needle headers and is rebuilt from
+//! the volumes when it is lost ([`recover`]). Reads go through a queue per disk that serves them
+//! in disk order and reads exactly the bytes asked for ([`reader`]).
+//!
+//! A disk is named by its id in the cluster map. The id is written into the disk itself on first
+//! use, so a disk that moved to another bay or another server's slot is never served under
+//! another disk's id. Memory per disk is bounded: the write queue holds at most
+//! [`ShardConfig::queue_bytes`], the read queue a fixed number of waiting reads and one buffer per
+//! reader thread, the index a fixed page cache.
 
 pub mod index;
 pub mod reader;
+pub mod recover;
 pub mod volume;
+mod writer;
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
+use azlin_proto::needle::{
+    block_hashes, shard_needle_size, shard_payload_at, ShardHeader, ALIGN, MAX_SHARD_LEN,
+};
 use azlin_proto::receipt::Receipt;
 use azlin_proto::shard::{ListEntry, ListReply, PgDigest, PutShard, ShardInfo, ShardKey};
 use bytes::Bytes;
 use ed25519_dalek::SigningKey;
+use tokio::sync::{oneshot, Semaphore};
 
-use self::index::IndexConfig;
-use self::reader::{ReadConfig, ReadStats};
+use self::index::{Entry, Index, IndexConfig};
+use self::reader::{range_plan, Check, ReadConfig, ReadError, ReadStats, Reader};
+use self::writer::{DiskStatus, Job, WriterState};
 use crate::s3d::store::faults::Faults;
+
+/// The file in a disk's shard directory that holds the disk's map id.
+pub const DISK_ID_FILE: &str = "DISK";
+/// A put's share of the write budget is counted in 4 KiB pages, the unit needles are made of.
+const BUDGET_UNIT: u64 = ALIGN;
+/// Jobs that may wait for a disk's writer. The byte budget is what bounds a disk's queue; this
+/// bounds the count of tiny ones, and past it a put is answered busy.
+const JOB_QUEUE: usize = 1024;
 
 /// One data disk as the map knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskSpec {
     /// The map's id of the disk.
     pub id: u32,
-    /// The disk's mount point.
+    /// The disk's mount point (`/data/azlin-data3`; a plain directory in process mode). Its
+    /// shards are in `shards/` under it.
     pub dir: PathBuf,
-    /// Where the disk's index lives.
+    /// Where the disk's index lives: a file on the SSD when the server has one; none for
+    /// `shards/index.db` on the disk itself.
     pub index: Option<PathBuf>,
 }
 
 /// How the shard store keeps its disks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShardConfig {
+    /// The size of a volume, preallocated when it is created.
     pub volume_bytes: u64,
+    /// Preallocate new volumes (fallocate). Off only where the "disks" are directories on a
+    /// developer's machine.
     pub preallocate: bool,
+    /// Bytes of puts one disk takes at once (waiting and being written); past it a put waits
+    /// [`ShardConfig::queue_wait`] and is then answered busy.
     pub queue_bytes: u64,
+    /// How long a put waits for room in a disk's queue.
     pub queue_wait: Duration,
+    /// How each disk reads.
     pub read: ReadConfig,
+    /// How each disk's index is kept.
     pub index: IndexConfig,
+}
+
+impl Default for ShardConfig {
+    fn default() -> ShardConfig {
+        ShardConfig {
+            volume_bytes: crate::s3d::store::DEFAULT_MAX_VOLUME,
+            preallocate: true,
+            queue_bytes: 64 << 20,
+            queue_wait: Duration::from_secs(2),
+            read: ReadConfig::default(),
+            index: IndexConfig::default(),
+        }
+    }
 }
 
 /// Why a put was not stored.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PutError {
+    /// The server has no disk with that map id.
     #[error("no such disk on this server")]
     UnknownDisk,
+    /// The request does not hold together: its bytes against its hash, its code, its position.
     #[error("bad shard: {0}")]
     Bad(String),
+    /// Not now: the disk's queue is full, the disk failed, its index is behind. Retry later or
+    /// use the next candidate.
     #[error("busy: {0}")]
     Busy(String),
+    /// The disk has no room for a new volume.
     #[error("the disk is full")]
     Full,
+    /// The disk holds the chunk and position with other bytes (this hash).
     #[error("the disk holds other bytes under this chunk and position")]
     Conflict([u8; 32]),
 }
 
-/// Why a get found no shard.
+/// Why a get returned no shard.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GetError {
+    /// No disk asked about holds it.
     #[error("missing")]
     Missing,
+    /// A disk holds it, but its bytes fail their check: count it as missing.
     #[error("corrupt")]
     Corrupt,
+    /// Not now: retry, or read another position.
     #[error("busy: {0}")]
     Busy(String),
+    /// The request does not fit the shard (a range past its end).
+    #[error("bad request: {0}")]
+    Bad(String),
 }
 
-/// What one disk did and how it is.
+/// What one disk did and how it is, for `/admin/status` and the tests.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DiskStats {
+    /// The map's id of the disk.
     pub disk: u32,
+    /// Its directory's name.
     pub label: String,
+    /// A write or sync failed: it takes no more shards.
     pub failed: bool,
+    /// The last new volume found no room.
     pub full: bool,
+    /// Bytes of puts in its queue or being written right now.
     pub queued_bytes: u64,
+    /// Shards appended since start.
+    pub puts: u64,
+    /// Payload bytes appended since start.
+    pub written_bytes: u64,
+    /// Batches synced since start.
+    pub batches: u64,
+    /// The index lies on a rotating disk (no SSD) and is kept in RAM; none where that cannot be
+    /// told (not Linux).
+    pub index_on_hdd: Option<bool>,
+    /// The read side.
     pub read: ReadStats,
+}
+
+/// One open shard disk.
+pub struct ShardDisk {
+    /// The map's id of the disk.
+    pub id: u32,
+    /// The directory's name (`azlin-data3`): its faults and log lines go by it.
+    pub label: String,
+    /// The disk's shard directory.
+    shard_dir: PathBuf,
+    /// Hands jobs to the writer thread. Taken on drop, which ends the thread.
+    jobs: Mutex<Option<SyncSender<Job>>>,
+    /// The writer thread, joined on drop.
+    writer: Mutex<Option<JoinHandle<()>>>,
+    /// The disk's write budget in 4 KiB units; a put holds its needle's units until answered.
+    budget: Arc<Semaphore>,
+    /// All the units of the budget.
+    budget_total: u32,
+    /// The read queue.
+    reader: Reader,
+    /// A second connection to the index, for lookups; one at a time, on the blocking pool.
+    lookup: Arc<tokio::sync::Mutex<Index>>,
+    /// Shared with the writer thread.
+    status: Arc<DiskStatus>,
+    /// The index lies on a rotating disk; none where that cannot be told.
+    index_on_hdd: Option<bool>,
+}
+
+impl ShardDisk {
+    fn open(spec: &DiskSpec, cfg: &ShardConfig, faults: Arc<Faults>) -> io::Result<ShardDisk> {
+        let label = spec
+            .dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("disk{}", spec.id));
+        let shard_dir = volume::shard_dir(&spec.dir);
+        std::fs::create_dir_all(&shard_dir)?;
+        check_identity(&shard_dir, spec.id)?;
+        let index_path = spec
+            .index
+            .clone()
+            .unwrap_or_else(|| shard_dir.join("index.db"));
+        let index_dir = index_path
+            .parent()
+            .unwrap_or(shard_dir.as_path())
+            .to_path_buf();
+        std::fs::create_dir_all(&index_dir)?;
+        let index_on_hdd = index::on_rotational(&index_dir);
+        let mut icfg = cfg.index;
+        if index_on_hdd == Some(true) {
+            icfg.ram_cached = true;
+            crate::event!(
+                log::Level::Warn,
+                "shard_index_on_hdd",
+                "{label}: the index of map disk {} lies on a rotating disk (the server has no \
+                 SSD for it); it is kept in RAM through the page cache, and a lookup that misses \
+                 it costs a seek",
+                spec.id
+            );
+        }
+        let (mut ix, rebuild) = Index::open(&index_path, icfg)?;
+        let found = recover::recover(&mut ix, &shard_dir, rebuild, true, cfg.volume_bytes, &label)?;
+        if rebuild {
+            log::info!(target: "azlin::shard_index", "{label}: index rebuilt from {} needles ({} marked void)", found.needles, found.voided);
+        }
+        let current = match found.append {
+            Some((n, end)) => Some(volume::Volume::open(&shard_dir, n, end, cfg.volume_bytes)?),
+            None => None,
+        };
+        let lookup = Index::open_reader(&index_path, icfg)?;
+        let status = Arc::new(DiskStatus::default());
+        let budget_total = budget_units(cfg.queue_bytes);
+        let state = WriterState {
+            label: label.clone(),
+            dir: shard_dir.clone(),
+            index: ix,
+            current,
+            next: found.next,
+            capacity: cfg.volume_bytes,
+            preallocate: cfg.preallocate,
+            faults: faults.clone(),
+            status: status.clone(),
+            behind: false,
+        };
+        let queue = JOB_QUEUE.min(budget_total as usize);
+        let (jobs, handle) = writer::spawn(state, queue)?;
+        let reader = Reader::spawn(shard_dir.clone(), label.clone(), cfg.read, faults)?;
+        Ok(ShardDisk {
+            id: spec.id,
+            label,
+            shard_dir,
+            jobs: Mutex::new(Some(jobs)),
+            writer: Mutex::new(Some(handle)),
+            budget: Arc::new(Semaphore::new(budget_total as usize)),
+            budget_total,
+            reader,
+            lookup: Arc::new(tokio::sync::Mutex::new(lookup)),
+            status,
+            index_on_hdd,
+        })
+    }
+
+    /// Hands a job to the writer thread.
+    fn send(&self, job: Job) -> Result<(), &'static str> {
+        let jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(tx) = jobs.as_ref() else {
+            return Err("the disk is closing");
+        };
+        match tx.try_send(job) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err("the disk's write queue is full"),
+            Err(TrySendError::Disconnected(_)) => Err("the disk's writer stopped"),
+        }
+    }
+
+    /// Takes `units` of the write budget, waiting at most `wait`.
+    async fn take_budget(
+        &self,
+        units: u32,
+        wait: Duration,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+        let take = self.budget.clone().acquire_many_owned(units);
+        match tokio::time::timeout(wait, take).await {
+            Ok(Ok(p)) => Ok(p),
+            Ok(Err(_)) => Err("the disk is closing".into()),
+            Err(_) => Err("the disk's write queue is full".into()),
+        }
+    }
+
+    /// The live shard under `key`, from the index.
+    async fn lookup(&self, key: &ShardKey) -> io::Result<Option<Entry>> {
+        let ix = self.lookup.clone().lock_owned().await;
+        let key = *key;
+        tokio::task::spawn_blocking(move || ix.live(&key))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    async fn on_index<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Index) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        let ix = self.lookup.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move || f(&*ix))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    fn stats(&self) -> DiskStats {
+        let s = &self.status;
+        let free = self.budget.available_permits() as u64;
+        let used = u64::from(self.budget_total).saturating_sub(free);
+        DiskStats {
+            disk: self.id,
+            label: self.label.clone(),
+            failed: s.failed.load(Ordering::Relaxed),
+            full: s.full.load(Ordering::Relaxed),
+            queued_bytes: used.saturating_mul(BUDGET_UNIT),
+            puts: s.puts.load(Ordering::Relaxed),
+            written_bytes: s.bytes.load(Ordering::Relaxed),
+            batches: s.batches.load(Ordering::Relaxed),
+            index_on_hdd: self.index_on_hdd,
+            read: self.reader.stats(),
+        }
+    }
+}
+
+impl Drop for ShardDisk {
+    fn drop(&mut self) {
+        // without a sender the writer thread ends after the batch it is on
+        drop(self.jobs.lock().unwrap_or_else(|p| p.into_inner()).take());
+        let handle = self.writer.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(h) = handle {
+            if h.join().is_err() {
+                log::error!(target: "azlin::disk", "{}: the writer thread panicked", self.label);
+            }
+        }
+    }
+}
+
+/// The disk's budget in units: at least one, at most what a semaphore holds.
+fn budget_units(queue_bytes: u64) -> u32 {
+    let units = (queue_bytes / BUDGET_UNIT).max(1);
+    u32::try_from(units).unwrap_or(u32::MAX >> 4)
+}
+
+/// A needle's units of the budget, at most all of them (a budget smaller than one needle still
+/// lets one through at a time).
+fn needle_units(len: u32, total: u32) -> u32 {
+    let units = shard_needle_size(len).div_ceil(BUDGET_UNIT);
+    u32::try_from(units)
+        .unwrap_or(u32::MAX)
+        .clamp(1, total.max(1))
+}
+
+/// Checks that the disk in `shard_dir` is map disk `id`, or makes it so on first use.
+fn check_identity(shard_dir: &Path, id: u32) -> io::Result<()> {
+    let path = shard_dir.join(DISK_ID_FILE);
+    match crate::util::safe_fs::read_regular_string(&path, 64) {
+        Ok(text) => {
+            let held: u32 = text.trim().parse().map_err(|_| {
+                io::Error::other(format!("{}: {text:?} is not a disk id", path.display()))
+            })?;
+            if held != id {
+                return Err(io::Error::other(format!(
+                    "{} holds the shards of map disk {held}, not of disk {id}",
+                    shard_dir.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            crate::util::safe_fs::write_atomic(&path, id.to_string().as_bytes())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// The node's shard disks.
 pub struct ShardStore {
+    /// The open disks by map id.
+    disks: RwLock<BTreeMap<u32, Arc<ShardDisk>>>,
+    /// The node key: it signs the receipts. The map lists its public half for this server.
+    key: SigningKey,
+    /// The chaos test hooks, shared with every disk's writer and reader.
     faults: Arc<Faults>,
+    /// How the disks are kept.
+    cfg: ShardConfig,
 }
 
 impl ShardStore {
+    /// Opens every disk of `specs`. A disk that cannot be opened (another map id, a broken file
+    /// system) is left out with a `shard_disk` event; when none of several opens, that is an
+    /// error. No disks at all is fine: the map lists none for this server yet.
     pub fn open(
-        _specs: Vec<DiskSpec>,
-        _key: SigningKey,
+        specs: Vec<DiskSpec>,
+        key: SigningKey,
         faults: Arc<Faults>,
-        _cfg: ShardConfig,
+        cfg: ShardConfig,
     ) -> io::Result<ShardStore> {
-        Ok(ShardStore { faults })
+        let mut disks = BTreeMap::new();
+        let mut errors = Vec::new();
+        for spec in &specs {
+            match ShardDisk::open(spec, &cfg, faults.clone()) {
+                Ok(d) => {
+                    disks.insert(spec.id, Arc::new(d));
+                }
+                Err(e) => {
+                    crate::event!(
+                        log::Level::Error,
+                        "shard_disk",
+                        "map disk {} at {}: {e}; left out",
+                        spec.id,
+                        spec.dir.display()
+                    );
+                    errors.push(format!("disk {}: {e}", spec.id));
+                }
+            }
+        }
+        if disks.is_empty() && !specs.is_empty() {
+            return Err(io::Error::other(format!(
+                "no shard disk could be opened: {}",
+                errors.join("; ")
+            )));
+        }
+        Ok(ShardStore {
+            disks: RwLock::new(disks),
+            key,
+            faults,
+            cfg,
+        })
     }
 
     pub fn faults(&self) -> &Arc<Faults> {
         &self.faults
     }
 
+    /// The map ids of the open disks.
     pub fn disk_ids(&self) -> Vec<u32> {
-        Vec::new()
+        self.disks
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .keys()
+            .copied()
+            .collect()
     }
 
-    pub async fn put(&self, _req: &PutShard, _payload: Bytes) -> Result<Receipt, PutError> {
-        Err(PutError::Busy("not built yet".into()))
+    fn disk(&self, id: u32) -> Option<Arc<ShardDisk>> {
+        self.disks
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&id)
+            .cloned()
     }
 
+    /// The disk `id`, or every disk when none is named.
+    fn disks_for(&self, id: Option<u32>) -> Vec<Arc<ShardDisk>> {
+        let disks = self.disks.read().unwrap_or_else(|p| p.into_inner());
+        match id {
+            Some(id) => disks.get(&id).cloned().into_iter().collect(),
+            None => disks.values().cloned().collect(),
+        }
+    }
+
+    /// Stores one shard on the disk the request names and returns its receipt, signed after the
+    /// shard is synced. A repeat of a stored shard with the same bytes gets the receipt again.
+    pub async fn put(&self, req: &PutShard, payload: Bytes) -> Result<Receipt, PutError> {
+        let disk = self.disk(req.disk).ok_or(PutError::UnknownDisk)?;
+        if let Some(e) = self.faults.refused_write() {
+            return Err(PutError::Busy(e.to_string()));
+        }
+        let len = u32::try_from(payload.len())
+            .ok()
+            .filter(|l| *l <= MAX_SHARD_LEN)
+            .ok_or_else(|| PutError::Bad("the shard is longer than a chunk".into()))?;
+        let header = ShardHeader {
+            flags: 0,
+            pos: req.key.pos,
+            k: req.k,
+            m: req.m,
+            len,
+            bucket: req.bucket,
+            chunk: req.key.chunk,
+            chunk_len: req.chunk_len,
+            epoch: req.epoch,
+            pg: req.key.pg,
+            written_at: crate::util::now(),
+            blake3: req.blake3,
+            chunk_blake3: req.chunk_blake3,
+        };
+        if let Some(why) = header.problem() {
+            return Err(PutError::Bad(why.into()));
+        }
+        if disk.status.failed.load(Ordering::Relaxed) {
+            return Err(PutError::Busy("the disk failed".into()));
+        }
+        // hashing a shard takes a while; it runs on the blocking pool, off the async runtime
+        let bytes = payload.clone();
+        let (hash, table) = tokio::task::spawn_blocking(move || {
+            (*blake3::hash(&bytes).as_bytes(), block_hashes(&bytes))
+        })
+        .await
+        .map_err(|e| PutError::Busy(e.to_string()))?;
+        if hash != req.blake3 {
+            return Err(PutError::Bad("the bytes do not match their BLAKE3".into()));
+        }
+        let units = needle_units(len, disk.budget_total);
+        let permit = disk
+            .take_budget(units, self.cfg.queue_wait)
+            .await
+            .map_err(PutError::Busy)?;
+        let (reply, answer) = oneshot::channel();
+        let job = Job::Put {
+            header,
+            table,
+            payload,
+            permit,
+            reply,
+        };
+        disk.send(job).map_err(|e| PutError::Busy(e.into()))?;
+        let entry = answer
+            .await
+            .map_err(|_| PutError::Busy("the disk's writer stopped".into()))??;
+        Ok(self.receipt(disk.id, &entry))
+    }
+
+    /// The receipt for a stored shard, signed now.
+    fn receipt(&self, disk: u32, e: &Entry) -> Receipt {
+        Receipt {
+            epoch: e.epoch,
+            bucket: e.bucket,
+            chunk: e.key.chunk,
+            pos: e.key.pos,
+            disk,
+            len: e.len,
+            blake3: e.blake3,
+            sig: [0; 64],
+        }
+        .signed(&self.key)
+    }
+
+    /// Reads a shard, or `range` (offset, length) of it, from disk `disk` or from any disk.
     pub async fn get(
         &self,
-        _disk: Option<u32>,
-        _key: &ShardKey,
-        _range: Option<(u32, u32)>,
+        disk: Option<u32>,
+        key: &ShardKey,
+        range: Option<(u32, u32)>,
     ) -> Result<(ShardInfo, Bytes), GetError> {
-        Err(GetError::Busy("not built yet".into()))
+        let mut busy = None;
+        let mut corrupt = false;
+        for d in self.disks_for(disk) {
+            let entry = match d.lookup(key).await {
+                Ok(Some(e)) => e,
+                Ok(None) => continue,
+                Err(e) => {
+                    busy = Some(format!("the index of disk {}: {e}", d.id));
+                    continue;
+                }
+            };
+            let read = match range {
+                None => {
+                    let len = shard_payload_at(entry.len) + u64::from(entry.len);
+                    let check = Check::Whole {
+                        chunk: key.chunk,
+                        pos: key.pos,
+                        len: entry.len,
+                        blake3: entry.blake3,
+                    };
+                    d.reader
+                        .read_full(entry.volume, entry.offset, len, check)
+                        .await
+                }
+                Some((off, 0)) if off <= entry.len => {
+                    return Ok((info(d.id, &entry, None), Bytes::new()));
+                }
+                Some((off, n)) => {
+                    let Some((at, len, check)) =
+                        range_plan(entry.offset, entry.len, &entry.blocks, off, n)
+                    else {
+                        return Err(GetError::Bad(format!(
+                            "{n} bytes at {off} of a shard of {}",
+                            entry.len
+                        )));
+                    };
+                    d.reader.read_full(entry.volume, at, len, check).await
+                }
+            };
+            match read {
+                Ok(r) => return Ok((info(d.id, &entry, r.header.as_ref()), r.bytes)),
+                Err(ReadError::Corrupt(_)) => corrupt = true,
+                Err(e) => busy = Some(format!("disk {}: {e}", d.id)),
+            }
+        }
+        if corrupt {
+            Err(GetError::Corrupt)
+        } else if let Some(why) = busy {
+            Err(GetError::Busy(why))
+        } else {
+            Err(GetError::Missing)
+        }
     }
 
-    pub async fn has(&self, _disk: Option<u32>, _key: &ShardKey) -> io::Result<Option<Receipt>> {
-        Err(io::Error::other("not built yet"))
+    /// A fresh receipt for the shard under `key` if disk `disk` (or any disk) holds it.
+    pub async fn has(&self, disk: Option<u32>, key: &ShardKey) -> io::Result<Option<Receipt>> {
+        for d in self.disks_for(disk) {
+            if let Some(e) = d.lookup(key).await? {
+                return Ok(Some(self.receipt(d.id, &e)));
+            }
+        }
+        Ok(None)
     }
 
+    /// A page of the live shards of `pg` on disk `disk`, in (chunk, position) order.
     pub async fn list_pg(
         &self,
-        _disk: u32,
-        _pg: u32,
-        _after: Option<([u8; 16], u8)>,
-        _limit: u32,
+        disk: u32,
+        pg: u32,
+        after: Option<([u8; 16], u8)>,
+        limit: u32,
     ) -> io::Result<ListReply> {
-        let _: Vec<ListEntry> = Vec::new();
-        Err(io::Error::other("not built yet"))
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        let (entries, more) = d.on_index(move |ix| ix.list_pg(pg, after, limit)).await?;
+        let entries = entries
+            .into_iter()
+            .map(|e| ListEntry {
+                chunk: e.key.chunk,
+                pos: e.key.pos,
+                bucket: e.bucket,
+                len: e.len,
+                blake3: e.blake3,
+                epoch: e.epoch,
+            })
+            .collect();
+        Ok(ListReply { entries, more })
     }
 
-    pub async fn digest(&self, _disk: u32, _pg: u32) -> io::Result<PgDigest> {
-        Err(io::Error::other("not built yet"))
+    /// The digest of `pg`'s live shards on disk `disk`.
+    pub async fn digest(&self, disk: u32, pg: u32) -> io::Result<PgDigest> {
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        d.on_index(move |ix| ix.digest(pg)).await
     }
 
-    pub async fn delete(&self, _disk: u32, _key: &ShardKey) -> io::Result<bool> {
-        Err(io::Error::other("not built yet"))
+    /// Deletes the live shard under `key` on disk `disk` (a tombstone, synced); false when there
+    /// was none.
+    pub async fn delete(&self, disk: u32, key: &ShardKey) -> io::Result<bool> {
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        let permit = d
+            .take_budget(1, self.cfg.queue_wait)
+            .await
+            .map_err(io::Error::other)?;
+        let (reply, answer) = oneshot::channel();
+        d.send(Job::Delete {
+            key: *key,
+            permit,
+            reply,
+        })
+        .map_err(io::Error::other)?;
+        answer
+            .await
+            .map_err(|_| io::Error::other("the disk's writer stopped"))?
     }
 
+    /// Asks the kernel to read the shard under `key` into the page cache now: an object read
+    /// that streams calls it for the chunks after the one it reads.
+    pub async fn prefetch(&self, disk: u32, key: &ShardKey) {
+        let Some(d) = self.disk(disk) else {
+            return;
+        };
+        match d.lookup(key).await {
+            Ok(Some(e)) => {
+                let len = shard_payload_at(e.len) + u64::from(e.len);
+                d.reader.prefetch(e.volume, e.offset, len);
+            }
+            Ok(None) => {}
+            Err(e) => log::debug!(target: "azlin::disk", "{}: prefetch: {e}", d.label),
+        }
+    }
+
+    /// Every disk's numbers.
     pub fn stats(&self) -> Vec<DiskStats> {
-        Vec::new()
+        self.disks
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .map(|d| d.stats())
+            .collect()
     }
 
-    pub async fn index_dump(&self, _disk: u32) -> io::Result<Vec<u8>> {
-        Err(io::Error::other("not built yet"))
+    /// Disk `disk`'s index as text, row by row ([`Index::dump`]): a rebuild is checked against it.
+    pub async fn index_dump(&self, disk: u32) -> io::Result<Vec<u8>> {
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        d.on_index(|ix| ix.dump()).await
     }
 
+    /// Where the shard under `key` is on disk `disk`: its volume file, offset and length.
     #[cfg(test)]
-    pub async fn locate(&self, _disk: u32, _key: &ShardKey) -> io::Result<(PathBuf, u64, u32)> {
-        let _ = Path::new("");
-        Err(io::Error::other("not built yet"))
+    pub async fn locate(&self, disk: u32, key: &ShardKey) -> io::Result<(PathBuf, u64, u32)> {
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::other("no such disk"))?;
+        let e = d
+            .lookup(key)
+            .await?
+            .ok_or_else(|| io::Error::other("no such shard"))?;
+        Ok((volume::volume_path(&d.shard_dir, e.volume), e.offset, e.len))
+    }
+}
+
+/// What a get tells about the shard it read; the chunk's length and hash come from the header,
+/// which only a whole-shard read reads.
+fn info(disk: u32, e: &Entry, header: Option<&ShardHeader>) -> ShardInfo {
+    ShardInfo {
+        disk,
+        bucket: e.bucket,
+        epoch: e.epoch,
+        k: e.k,
+        m: e.m,
+        len: e.len,
+        blake3: e.blake3,
+        chunk_len: header.map(|h| h.chunk_len),
+        chunk_blake3: header.map(|h| h.chunk_blake3),
+        written_at: e.written_at,
     }
 }
 

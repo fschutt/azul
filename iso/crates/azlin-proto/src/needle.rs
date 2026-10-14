@@ -110,7 +110,8 @@ pub fn needle_size(len: u32) -> u64 {
 /// disk's index is a cache of these headers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShardHeader {
-    /// [`FLAG_TOMBSTONE`] or nothing; other bits are refused, so a later format cannot be misread.
+    /// [`FLAG_TOMBSTONE`], [`FLAG_VOID`] or nothing; other bits are refused, so a later format
+    /// cannot be misread.
     pub flags: u8,
     /// Which shard of the chunk this is, below `k + m`.
     pub pos: u8,
@@ -145,15 +146,18 @@ impl ShardHeader {
     }
 
     pub fn is_void(&self) -> bool {
-        false
+        self.flags & FLAG_VOID != 0
     }
 
     /// Why this header is not one a writer may store, if it is not: unknown flags, a code outside
     /// 1..=15 data and 0..=15 parity shards, a position outside the code, a payload or chunk that
     /// is too long, or a tombstone with a payload.
     pub fn problem(&self) -> Option<&'static str> {
-        if self.flags & !FLAG_TOMBSTONE != 0 {
+        if self.flags & !(FLAG_TOMBSTONE | FLAG_VOID) != 0 {
             return Some("unknown flags");
+        }
+        if self.is_tombstone() && self.is_void() {
+            return Some("a delete record is never void");
         }
         if self.k == 0 || self.k > MAX_CODE_PART || self.m > MAX_CODE_PART {
             return Some("the code needs 1 to 15 data shards and at most 15 parity shards");
