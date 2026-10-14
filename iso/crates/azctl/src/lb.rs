@@ -1,6 +1,7 @@
 //! `azctl lb`: the local load balancer (§10), a small TCP proxy that polls `/health` every 2 s and
 //! round-robins over healthy nodes, mimicking the Cloudflare load balancer. An admin endpoint has the
-//! test switches of §16.4 (send traffic to a draining node, take a backend out).
+//! test switches of §16.4 (send traffic to a draining node, take a backend out) and takes a new pool
+//! (`PUT /backends`), as Cloudflare's pool changes when a node is replaced.
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -14,29 +15,108 @@ use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
 use tokio::net::{TcpListener, TcpStream};
 
+/// The most backends a pool takes (a dev environment has a few blocks of up to 6 nodes).
+const MAX_BACKENDS: usize = 64;
+
+/// The largest admin request body (a pool as a JSON list).
+const ADMIN_BODY_MAX: usize = 16 * 1024;
+
 struct State {
-    backends: Vec<String>,
+    /// The pool, `host:port` of each node's S3 port, in the order of `azctl dev`'s node list (the
+    /// test switches and `/status` name backends by position).
+    backends: RwLock<Vec<String>>,
+    /// Positions in `backends` whose last `/health` answered 2xx.
     healthy: RwLock<HashSet<usize>>,
     /// Test switches: backends forced out, and "ignore health" (send to every backend).
     forced_down: RwLock<HashSet<usize>>,
     ignore_health: std::sync::atomic::AtomicBool,
+    /// The round-robin counter.
     next: AtomicUsize,
+    /// Open client connections, for `/status`.
     connections: AtomicUsize,
 }
 
 impl State {
+    fn new(backends: Vec<String>) -> State {
+        State {
+            backends: RwLock::new(backends),
+            healthy: RwLock::new(HashSet::new()),
+            forced_down: RwLock::new(HashSet::new()),
+            ignore_health: std::sync::atomic::AtomicBool::new(false),
+            next: AtomicUsize::new(0),
+            connections: AtomicUsize::new(0),
+        }
+    }
+
+    fn backends(&self) -> Vec<String> {
+        self.backends
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
     fn pick(&self) -> Option<String> {
+        let backends = self.backends.read().unwrap_or_else(|p| p.into_inner());
         let healthy = self.healthy.read().unwrap_or_else(|p| p.into_inner());
         let forced = self.forced_down.read().unwrap_or_else(|p| p.into_inner());
         let ignore = self.ignore_health.load(Ordering::Relaxed);
-        let candidates: Vec<usize> = (0..self.backends.len())
+        let candidates: Vec<usize> = (0..backends.len())
             .filter(|i| !forced.contains(i) && (ignore || healthy.contains(i)))
             .collect();
         if candidates.is_empty() {
             return None;
         }
         let i = self.next.fetch_add(1, Ordering::Relaxed) % candidates.len();
-        Some(self.backends[candidates[i]].clone())
+        candidates.get(i).and_then(|c| backends.get(*c)).cloned()
+    }
+
+    /// A new pool. The health and the forced-out switches name positions of the old one, so they
+    /// start over: nothing is healthy until the next health pass (at most 2 s).
+    fn set_backends(&self, list: Vec<String>) -> Result<(), String> {
+        if list.is_empty() || list.len() > MAX_BACKENDS {
+            return Err(format!("1 to {MAX_BACKENDS} backends, not {}", list.len()));
+        }
+        if let Some(bad) = list.iter().find(|b| b.parse::<SocketAddr>().is_err()) {
+            return Err(format!("{bad}: not an address with a port"));
+        }
+        let mut backends = self.backends.write().unwrap_or_else(|p| p.into_inner());
+        self.healthy
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.forced_down
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        *backends = list;
+        Ok(())
+    }
+
+    /// What `GET /status` answers.
+    fn status(&self) -> serde_json::Value {
+        let mut healthy: Vec<usize> = self
+            .healthy
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .copied()
+            .collect();
+        healthy.sort_unstable();
+        let mut forced: Vec<usize> = self
+            .forced_down
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .copied()
+            .collect();
+        forced.sort_unstable();
+        serde_json::json!({
+            "backends": self.backends(),
+            "healthy": healthy,
+            "forced_down": forced,
+            "ignore_health": self.ignore_health.load(Ordering::Relaxed),
+            "connections": self.connections.load(Ordering::Relaxed),
+        })
     }
 }
 
@@ -75,20 +155,13 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     }
     anyhow::ensure!(!backends.is_empty(), "at least one --backend");
     azinit::util::logging::init("[lb] ", azinit::util::logging::level_from_env(), true);
-    let state = Arc::new(State {
-        backends,
-        healthy: RwLock::new(HashSet::new()),
-        forced_down: RwLock::new(HashSet::new()),
-        ignore_health: std::sync::atomic::AtomicBool::new(false),
-        next: AtomicUsize::new(0),
-        connections: AtomicUsize::new(0),
-    });
+    let state = Arc::new(State::new(backends));
     // One health pass before accepting, so the first connections never meet an empty backend set.
     health_pass(&state).await;
     tokio::spawn(health_loop(state.clone()));
     tokio::spawn(admin_server(state.clone(), admin.parse()?));
     let listener = TcpListener::bind(&listen).await?;
-    log::info!("listening on {listen}, backends {:?}", state.backends);
+    log::info!("listening on {listen}, backends {:?}", state.backends());
     loop {
         let (client, _) = listener.accept().await?;
         let state = state.clone();
@@ -110,8 +183,9 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
 
 async fn health_pass(state: &State) {
     let client = crate::ctl::http::shared();
+    let backends = state.backends();
     let mut healthy = HashSet::new();
-    for (i, b) in state.backends.iter().enumerate() {
+    for (i, b) in backends.iter().enumerate() {
         let probe = client
             .get(format!("http://{b}/health"))
             .timeout(Duration::from_secs(2));
@@ -121,13 +195,18 @@ async fn health_pass(state: &State) {
             }
         }
     }
+    // a pool replaced during the pass: these positions name the old one, the next pass judges
+    let current = state.backends.read().unwrap_or_else(|p| p.into_inner());
+    if *current != backends {
+        return;
+    }
     let mut h = state.healthy.write().unwrap_or_else(|p| p.into_inner());
     if *h != healthy {
         log::info!(
             "healthy backends: {:?}",
             healthy
                 .iter()
-                .map(|i| &state.backends[*i])
+                .filter_map(|i| backends.get(*i))
                 .collect::<Vec<_>>()
         );
     }
@@ -156,29 +235,46 @@ async fn admin_server(state: Arc<State>, addr: SocketAddr) {
                 async move {
                     let path = req.uri().path().to_string();
                     let method = req.method().clone();
-                    let _ = req.into_body().collect().await;
+                    let body = http_body_util::Limited::new(req.into_body(), ADMIN_BODY_MAX)
+                        .collect()
+                        .await
+                        .map(|c| c.to_bytes());
                     let (status, body) = match (method.as_str(), path.as_str()) {
-                        ("GET", "/status") => (
-                            StatusCode::OK,
-                            serde_json::json!({
-                                "backends": state.backends,
-                                "healthy": state.healthy.read().unwrap_or_else(|p| p.into_inner()).iter().copied().collect::<Vec<_>>(),
-                                "forced_down": state.forced_down.read().unwrap_or_else(|p| p.into_inner()).iter().copied().collect::<Vec<_>>(),
-                                "ignore_health": state.ignore_health.load(Ordering::Relaxed),
-                                "connections": state.connections.load(Ordering::Relaxed),
-                            })
-                            .to_string(),
-                        ),
+                        ("GET", "/status") => (StatusCode::OK, state.status().to_string()),
+                        ("PUT", "/backends") => {
+                            let list = body
+                                .map_err(|e| e.to_string())
+                                .and_then(|b| {
+                                    serde_json::from_slice::<Vec<String>>(&b)
+                                        .map_err(|e| e.to_string())
+                                })
+                                .and_then(|l| state.set_backends(l.clone()).map(|()| l));
+                            match list {
+                                Ok(l) => {
+                                    log::info!("backends now {l:?}");
+                                    (StatusCode::OK, "ok".into())
+                                }
+                                Err(e) => (StatusCode::BAD_REQUEST, e),
+                            }
+                        }
                         ("POST", p) if p.starts_with("/down/") => match p[6..].parse::<usize>() {
                             Ok(i) => {
-                                state.forced_down.write().unwrap_or_else(|p| p.into_inner()).insert(i);
+                                state
+                                    .forced_down
+                                    .write()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .insert(i);
                                 (StatusCode::OK, "ok".into())
                             }
                             Err(_) => (StatusCode::BAD_REQUEST, "index".into()),
                         },
                         ("POST", p) if p.starts_with("/up/") => match p[4..].parse::<usize>() {
                             Ok(i) => {
-                                state.forced_down.write().unwrap_or_else(|p| p.into_inner()).remove(&i);
+                                state
+                                    .forced_down
+                                    .write()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .remove(&i);
                                 (StatusCode::OK, "ok".into())
                             }
                             Err(_) => (StatusCode::BAD_REQUEST, "index".into()),
@@ -222,10 +318,17 @@ mod tests {
             .unwrap();
         assert_eq!(state.status()["backends"][1], "127.0.0.1:9004");
         assert!(state.forced_down.read().unwrap().is_empty());
-        assert_eq!(state.pick(), None, "nothing is healthy before the next health pass");
+        assert_eq!(
+            state.pick(),
+            None,
+            "nothing is healthy before the next health pass"
+        );
         state.healthy.write().unwrap().extend([0, 1]);
         let picked: HashSet<String> = (0..4).filter_map(|_| state.pick()).collect();
         assert!(picked.contains("127.0.0.1:9004") && !picked.contains("127.0.0.1:9003"));
-        assert!(state.set_backends(vec![]).is_err(), "a pool keeps a backend");
+        assert!(
+            state.set_backends(vec![]).is_err(),
+            "a pool keeps a backend"
+        );
     }
 }

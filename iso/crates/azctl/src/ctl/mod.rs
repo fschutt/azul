@@ -2834,7 +2834,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 // ready only after its slot audit (RC1); a VM boots first
                 let ok = dev::wait_http(&url, std::time::Duration::from_secs(900)).await;
                 if keep_old {
-                    dev::retire_node(&name)?;
+                    dev::retire_node(&name).await?;
                     say!("{name}: stopped and forgotten (it had left the block)");
                 }
                 let a = done(

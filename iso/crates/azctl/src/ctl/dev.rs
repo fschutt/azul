@@ -923,18 +923,48 @@ pub async fn replace_node(old_name: &str, keep_old: bool) -> anyhow::Result<DevN
     dev.nodes.push(nd.clone());
     dev.nodes.sort_by_key(|n| n.slot);
     std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
+    lb_follow(&dev).await;
     Ok(nd)
 }
 
 /// After a `replace_node(.., keep_old: true)`: stops the old node and forgets it.
-pub fn retire_node(old_name: &str) -> anyhow::Result<()> {
+pub async fn retire_node(old_name: &str) -> anyhow::Result<()> {
     let mut dev = load_dev()?;
     if let Some(old) = dev.nodes.iter().find(|n| n.name == old_name) {
         stop(Path::new(&old.dir), "s3d");
     }
     dev.nodes.retain(|n| n.name != old_name);
     std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
+    lb_follow(&dev).await;
     Ok(())
+}
+
+/// The load balancer's pool after the node list changed: every node's S3 port, in the list's
+/// order (what `up` started it with). Without it the balancer keeps a replaced node's address and
+/// never sends to its successor. A balancer that does not take it is said, not fatal: the nodes
+/// changed already.
+async fn lb_follow(dev: &DevJson) {
+    let pool: Vec<String> = dev
+        .nodes
+        .iter()
+        .map(|n| format!("127.0.0.1:{}", n.s3))
+        .collect();
+    let url = format!("http://127.0.0.1:{LB_ADMIN_PORT}/backends");
+    let sent = super::http::shared()
+        .put(&url)
+        .timeout(std::time::Duration::from_secs(5))
+        .json(&pool)
+        .send()
+        .await;
+    match sent {
+        Ok(r) if r.status().is_success() => {}
+        Ok(r) => say!(
+            "warning: the load balancer kept its pool: {} {}",
+            r.status(),
+            r.text().await.unwrap_or_default()
+        ),
+        Err(e) => say!("warning: the load balancer kept its pool: {e}"),
+    }
 }
 
 fn spawn_sqld_at(dir: &Path, sqld: &Path) -> anyhow::Result<()> {
