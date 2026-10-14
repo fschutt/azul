@@ -30,6 +30,7 @@ pub mod creds;
 pub mod errors;
 pub mod hrana;
 pub mod hwcheck;
+pub mod ingest;
 pub mod inventory;
 pub mod keys;
 pub mod master;
@@ -55,6 +56,9 @@ pub mod watcher;
 
 pub use errors::AzlinError;
 
+#[cfg(test)]
+#[path = "tests/ingest_tests.rs"]
+mod ingest_tests;
 #[cfg(test)]
 #[path = "tests/inventory_tests.rs"]
 mod inventory_tests;

@@ -98,6 +98,8 @@ pub async fn put_chunk(node: &Node, id: [u8; 16], data: Bytes) -> Result<ChunkRe
             len,
             blake3: hash,
         })],
+        blake3: [0; 32],
+        epoch: 0,
     })
 }
 

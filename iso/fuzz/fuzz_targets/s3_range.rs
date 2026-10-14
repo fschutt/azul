@@ -34,6 +34,8 @@ fuzz_target!(|input: Input| {
             piece_len: 0,
             rot: 0,
             pieces: Vec::new(),
+            blake3: [0; 32],
+            epoch: 0,
         })
         .collect();
     let total: u64 = chunks.iter().map(|c| u64::from(c.len)).sum();

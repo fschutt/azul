@@ -1,11 +1,18 @@
-//! What goes through the block's Raft log: metadata only, never file bytes (§4.4).
+//! What goes through the metadata group's Raft log: metadata only, never file bytes.
 //!
 //! The leader stamps `created_at` / `at` into every entry before appending it, so every node applies the
-//! same `LastModified` (§10.2). Conditional writes are checked at apply time, in log order. Anything the
+//! same `LastModified`. Conditional writes are checked at apply time, in log order. Anything the
 //! apply step depends on (quota, retention windows) travels inside the entry, so applying is
 //! deterministic on every node.
+//!
+//! Two kinds of chunks exist side by side until the block code goes: block chunks name a locator
+//! per slot, placed chunks (`epoch > 0`) name no disk at all, because the cluster map's placement
+//! says where their shards are. A placed write commits with a [`Proof`]: the receipts of its
+//! shards, which the leader checks and drops before the entry is logged.
 
 use serde::{Deserialize, Serialize};
+
+use crate::receipt::Receipt;
 
 /// Where one piece lives: `(disk label, volume, offset, length, BLAKE3)` (§4.5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,8 +24,10 @@ pub struct Locator {
     pub blake3: [u8; 32],
 }
 
-/// One 4 MiB chunk: `pieces[slot]` is the locator on the node in that slot (None = missing). Piece `j`
-/// sits in slot `(j + rot) mod n`, so `rot` makes the chunk self-describing for repair.
+/// One 4 MiB chunk. A block chunk has `pieces[slot]`, the locator on the node in that slot (None =
+/// missing); piece `j` sits in slot `(j + rot) mod n`, so `rot` makes the chunk self-describing for
+/// repair. A placed chunk has no pieces: its id names its placement group, and the map names the
+/// group's disks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChunkRef {
     pub id: [u8; 16],
@@ -26,11 +35,40 @@ pub struct ChunkRef {
     pub len: u32,
     /// Bytes per piece (the padded shard size).
     pub piece_len: u32,
+    /// Block chunks only: how far the pieces are rotated over the slots.
     pub rot: u8,
+    /// Block chunks only: where each piece is; empty for a placed chunk.
     pub pieces: Vec<Option<Locator>>,
+    /// BLAKE3 of the chunk's bytes, for placed chunks: every rebuild and every decoded read checks
+    /// its result against it, so a wrong parity shard shows up instead of spreading. Zero for
+    /// block chunks (their pieces carry their own hashes).
+    pub blake3: [u8; 32],
+    /// The map epoch the chunk was placed under, a hint for readers whose map is newer; 0 marks a
+    /// block chunk.
+    pub epoch: u64,
 }
 
 impl ChunkRef {
+    /// A placed chunk of `len` bytes: no locators, the shard length its 4+2 code gives.
+    pub fn placed(id: [u8; 16], len: u32, blake3: [u8; 32], epoch: u64) -> ChunkRef {
+        let shard = crate::shard::shard_len(len as usize, crate::placement::DATA_SHARDS);
+        ChunkRef {
+            id,
+            len,
+            // a shard is at most a quarter of a 4 MiB chunk plus padding, far below u32::MAX
+            piece_len: u32::try_from(shard).unwrap_or(u32::MAX),
+            rot: 0,
+            pieces: Vec::new(),
+            blake3,
+            epoch: epoch.max(1),
+        }
+    }
+
+    /// Whether the map places this chunk (no locators); block chunks have epoch 0.
+    pub fn is_placed(&self) -> bool {
+        self.epoch > 0
+    }
+
     pub fn missing_slots(&self) -> impl Iterator<Item = usize> + '_ {
         self.pieces
             .iter()
@@ -76,6 +114,25 @@ pub struct PartMeta {
     pub etag: String,
     pub chunks: Vec<ChunkRef>,
     pub at: i64,
+}
+
+/// What a placed write brings to its commit: the session its chunk ids come from and the
+/// receipts of its shards. The leader checks the receipts against the map (five per chunk on
+/// candidate disks, the datacenter limit), records which positions had none, then empties
+/// `receipts` and sets `checked` before the entry is logged, so the log stays small and every
+/// voter applies the same thing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Proof {
+    /// The upload session the chunk ids come from; the commit ends it and frees its reservation.
+    pub session: [u8; 16],
+    /// The shards' receipts as the writer collected them; empty once the leader checked them.
+    pub receipts: Vec<Receipt>,
+    /// Chunks saved with a position missing: (chunk id, bitmap of the positions without a
+    /// receipt). Filled by the leader; the repair takes them from the `degraded` table.
+    pub missing: Vec<([u8; 16], u8)>,
+    /// Set by the leader after the check. Apply refuses a placed commit without it, so no path
+    /// around the check can commit unproven chunks.
+    pub checked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +215,44 @@ pub enum RaftRequest {
     },
     /// No-op entry (leadership, linearizable reads in tests).
     Noop,
+    /// Opens an upload session for a placed write: the nonce its chunk ids come from, bytes held
+    /// against the quota until it commits, aborts or expires, and how many chunk ids it may use
+    /// (so an expired session's possible chunks can be found again for cleanup).
+    SessionOpen {
+        bucket: String,
+        session: [u8; 16],
+        nonce: [u8; 32],
+        reserved: u64,
+        chunk_limit: u32,
+        /// How long it stays open after `at`.
+        ttl_secs: i64,
+        at: i64,
+        /// Hard ceiling on stored bytes (0 = unlimited), filled in by the leader.
+        quota_bytes: u64,
+    },
+    /// Ends a session without a commit (the body broke off, too few shards were saved): its chunk
+    /// ids become orphans for the garbage collection.
+    SessionAbort {
+        session: [u8; 16],
+        at: i64,
+    },
+    /// An object written in placed storage: what `Put` carries, plus the proof.
+    Commit {
+        bucket: String,
+        key: String,
+        meta: ObjectMeta,
+        if_match: Option<String>,
+        if_none_match_any: bool,
+        quota_bytes: u64,
+        proof: Proof,
+    },
+    /// One part of a multipart upload written in placed storage.
+    PartCommit {
+        bucket: String,
+        upload_id: String,
+        part: PartMeta,
+        proof: Proof,
+    },
 }
 
 impl RaftRequest {
@@ -170,7 +265,10 @@ impl RaftRequest {
             | RaftRequest::MultipartComplete { bucket, .. }
             | RaftRequest::MultipartAbort { bucket, .. }
             | RaftRequest::BucketPurge { bucket, .. }
-            | RaftRequest::Restore { bucket, .. } => Some(bucket),
+            | RaftRequest::Restore { bucket, .. }
+            | RaftRequest::SessionOpen { bucket, .. }
+            | RaftRequest::Commit { bucket, .. }
+            | RaftRequest::PartCommit { bucket, .. } => Some(bucket),
             _ => None,
         }
     }
@@ -178,14 +276,20 @@ impl RaftRequest {
     /// Entries whose time the leader stamps before proposing.
     pub fn stamp(&mut self, now: i64) {
         match self {
-            RaftRequest::Put { meta, .. } => meta.created_at = now,
+            RaftRequest::Put { meta, .. } | RaftRequest::Commit { meta, .. } => {
+                meta.created_at = now
+            }
             RaftRequest::Delete { at, .. }
             | RaftRequest::MultipartCreate { at, .. }
             | RaftRequest::MultipartComplete { at, .. }
             | RaftRequest::MultipartAbort { at, .. }
             | RaftRequest::BucketPurge { at, .. }
-            | RaftRequest::Restore { at, .. } => *at = now,
-            RaftRequest::PartPut { part, .. } => part.at = now,
+            | RaftRequest::Restore { at, .. }
+            | RaftRequest::SessionOpen { at, .. }
+            | RaftRequest::SessionAbort { at, .. } => *at = now,
+            RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
+                part.at = now
+            }
             _ => {}
         }
     }
@@ -200,7 +304,29 @@ impl RaftRequest {
                 | RaftRequest::PartPut { .. }
                 | RaftRequest::MultipartComplete { .. }
                 | RaftRequest::MultipartAbort { .. }
+                | RaftRequest::SessionOpen { .. }
+                | RaftRequest::Commit { .. }
+                | RaftRequest::PartCommit { .. }
         )
+    }
+
+    /// The proof of a placed write, for the leader's check.
+    pub fn proof_mut(&mut self) -> Option<(&str, &[ChunkRef], &mut Proof)> {
+        match self {
+            RaftRequest::Commit {
+                bucket,
+                meta,
+                proof,
+                ..
+            } => Some((bucket.as_str(), meta.chunks.as_slice(), proof)),
+            RaftRequest::PartCommit {
+                bucket,
+                part,
+                proof,
+                ..
+            } => Some((bucket.as_str(), part.chunks.as_slice(), proof)),
+            _ => None,
+        }
     }
 }
 
@@ -230,6 +356,8 @@ pub enum RaftResponse {
         bytes: u64,
     },
     Error(String),
+    /// A placed commit or abort named a session that is not open (expired, aborted, unknown).
+    NoSuchSession,
 }
 
 /// A row of `missing`: what a node still has to repair.
@@ -269,3 +397,6 @@ pub const UPLOAD_EXPIRY_SECS: i64 = 7 * 86_400;
 pub const DELETE_FLAG_SECS: i64 = 72 * 3600;
 /// Buckets of cancelled drives are purged after 30 days (§18.1).
 pub const CANCELLED_BUCKET_SECS: i64 = 30 * 86_400;
+/// An upload session stays open this long, as an unfinished multipart upload does; after it the
+/// retention tick ends it and its chunk ids become orphans.
+pub const SESSION_SECS: i64 = UPLOAD_EXPIRY_SECS;

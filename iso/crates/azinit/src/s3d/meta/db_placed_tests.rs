@@ -1,0 +1,441 @@
+//! meta.db for placed writes: sessions hold quota until they commit, a commit is answered once and
+//! repeated with its first answer, and whatever a write leaves behind (an expired or failed
+//! session's chunk ids, a chunk nobody references, a position missing at the ack) is recorded
+//! for the garbage collection and the repair.
+
+use super::*;
+use azlin_proto::ingest::chunk_id;
+use azlin_proto::placement::pg_of;
+
+const B: &str = "drive-a";
+
+fn apply(db: &mut MetaDb, index: u64, req: RaftRequest) -> RaftResponse {
+    let tx = db.conn.transaction().unwrap();
+    let r = MetaDb::apply(&tx, index, &req).unwrap();
+    tx.commit().unwrap();
+    r
+}
+
+fn nonce(seed: u8) -> [u8; 32] {
+    [seed; 32]
+}
+
+fn open_session(sid: u8, reserved: u64, at: i64, quota: u64) -> RaftRequest {
+    RaftRequest::SessionOpen {
+        bucket: B.into(),
+        session: [sid; 16],
+        nonce: nonce(sid),
+        reserved,
+        chunk_limit: 4,
+        ttl_secs: 3600,
+        at,
+        quota_bytes: quota,
+    }
+}
+
+/// The chunks of a session's first object: ids from its nonce, as the ingest makes them.
+fn chunks(sid: u8, n: u32, len: u32) -> Vec<ChunkRef> {
+    (0..n)
+        .map(|i| ChunkRef::placed(chunk_id(&nonce(sid), 0, i), len, [sid; 32], 7))
+        .collect()
+}
+
+fn proof(sid: u8) -> Proof {
+    Proof {
+        session: [sid; 16],
+        receipts: Vec::new(),
+        missing: Vec::new(),
+        checked: true,
+        object: 0,
+    }
+}
+
+fn commit(sid: u8, key: &str, size: u64, at: i64) -> RaftRequest {
+    RaftRequest::Commit {
+        bucket: B.into(),
+        key: key.into(),
+        meta: ObjectMeta {
+            size,
+            etag: format!("etag-{sid}"),
+            created_at: at,
+            chunks: chunks(sid, 1, size as u32),
+            ..Default::default()
+        },
+        if_match: None,
+        if_none_match_any: false,
+        quota_bytes: 0,
+        proof: proof(sid),
+    }
+}
+
+#[test]
+fn a_placed_chunk_keeps_its_hash_and_epoch_through_meta_db() {
+    let mut db = MetaDb::open_memory().unwrap();
+    assert_eq!(
+        apply(&mut db, 1, open_session(1, 100, 10, 0)),
+        RaftResponse::Ok
+    );
+    let r = apply(&mut db, 2, commit(1, "k", 100, 11));
+    assert!(
+        matches!(r, RaftResponse::Written { version: 2, .. }),
+        "{r:?}"
+    );
+    let m = db.object(B, "k", false).unwrap().expect("committed");
+    assert_eq!(m.chunks, chunks(1, 1, 100));
+    assert!(m.chunks[0].is_placed());
+    assert_eq!(m.chunks[0].epoch, 7);
+    assert_eq!(m.chunks[0].blake3, [1; 32]);
+    assert!(m.chunks[0].pieces.is_empty());
+    let c = db.chunk(&m.chunks[0].id).unwrap().expect("the chunk row");
+    assert_eq!(c, m.chunks[0]);
+}
+
+#[test]
+fn a_commit_whose_proof_the_leader_did_not_check_is_refused() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    let mut req = commit(1, "k", 100, 11);
+    if let RaftRequest::Commit { proof, .. } = &mut req {
+        proof.checked = false;
+    }
+    assert!(matches!(apply(&mut db, 2, req), RaftResponse::Error(_)));
+    assert!(db.object(B, "k", false).unwrap().is_none());
+}
+
+#[test]
+fn a_commit_whose_chunk_ids_do_not_come_from_its_session_is_refused() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    let mut req = commit(1, "k", 100, 11);
+    if let RaftRequest::Commit { meta, .. } = &mut req {
+        // ids from another nonce: chosen by the writer, unknown to the cleanup
+        meta.chunks = chunks(9, 1, 100);
+    }
+    assert!(matches!(apply(&mut db, 2, req), RaftResponse::Error(_)));
+}
+
+#[test]
+fn an_open_session_holds_its_bytes_against_the_quota_until_it_commits() {
+    let mut db = MetaDb::open_memory().unwrap();
+    assert_eq!(
+        apply(&mut db, 1, open_session(1, 60, 10, 100)),
+        RaftResponse::Ok
+    );
+    assert_eq!(db.reserved(B).unwrap(), 60);
+    assert_eq!(
+        apply(&mut db, 2, open_session(2, 50, 10, 100)),
+        RaftResponse::QuotaExceeded,
+        "60 held + 50 > 100"
+    );
+    assert!(matches!(
+        apply(&mut db, 3, commit(1, "a", 60, 11)),
+        RaftResponse::Written { .. }
+    ));
+    assert_eq!(db.reserved(B).unwrap(), 0, "the commit ends the hold");
+    assert_eq!(db.usage(B).unwrap(), (60, 1));
+    assert_eq!(
+        apply(&mut db, 4, open_session(3, 40, 12, 100)),
+        RaftResponse::Ok
+    );
+    assert_eq!(
+        apply(&mut db, 5, open_session(4, 1, 12, 100)),
+        RaftResponse::QuotaExceeded
+    );
+}
+
+#[test]
+fn a_commit_repeated_with_the_same_session_gets_the_first_answer_and_no_new_version() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    let first = apply(&mut db, 2, commit(1, "k", 100, 11));
+    let again = apply(&mut db, 3, commit(1, "k", 100, 12));
+    assert_eq!(first, again);
+    assert_eq!(db.versions(B, "k").unwrap().len(), 1);
+    assert_eq!(db.usage(B).unwrap(), (100, 1));
+}
+
+#[test]
+fn a_commit_or_abort_of_an_unknown_session_is_refused() {
+    let mut db = MetaDb::open_memory().unwrap();
+    assert_eq!(
+        apply(&mut db, 1, commit(5, "k", 100, 11)),
+        RaftResponse::NoSuchSession
+    );
+    assert_eq!(
+        apply(
+            &mut db,
+            2,
+            RaftRequest::SessionAbort {
+                session: [5; 16],
+                at: 12
+            }
+        ),
+        RaftResponse::NoSuchSession
+    );
+}
+
+#[test]
+fn an_aborted_session_leaves_its_nonce_for_the_garbage_collection_and_frees_its_hold() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    let r = apply(
+        &mut db,
+        2,
+        RaftRequest::SessionAbort {
+            session: [1; 16],
+            at: 20,
+        },
+    );
+    assert_eq!(r, RaftResponse::Ok);
+    assert_eq!(db.reserved(B).unwrap(), 0);
+    let o = db.orphans(10).unwrap();
+    assert_eq!(o.len(), 1);
+    assert_eq!(
+        (o[0].session, o[0].nonce, o[0].chunk_limit, o[0].at),
+        ([1; 16], nonce(1), 4, 20)
+    );
+    assert_eq!(
+        apply(&mut db, 3, commit(1, "k", 100, 21)),
+        RaftResponse::NoSuchSession,
+        "an aborted session never commits"
+    );
+}
+
+#[test]
+fn a_commit_that_fails_its_condition_ends_the_session_and_leaves_an_orphan() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 2, commit(1, "k", 100, 11));
+    apply(&mut db, 3, open_session(2, 100, 12, 0));
+    let mut req = commit(2, "k", 100, 13);
+    if let RaftRequest::Commit {
+        if_none_match_any, ..
+    } = &mut req
+    {
+        *if_none_match_any = true;
+    }
+    assert_eq!(apply(&mut db, 4, req), RaftResponse::PreconditionFailed);
+    assert_eq!(db.reserved(B).unwrap(), 0);
+    assert!(db.orphans(10).unwrap().iter().any(|o| o.session == [2; 16]));
+    assert!(db.chunk(&chunks(2, 1, 100)[0].id).unwrap().is_none());
+}
+
+#[test]
+fn an_expired_session_becomes_an_orphan_at_the_retention_tick() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 2, open_session(2, 100, 10, 0));
+    apply(&mut db, 3, commit(2, "k", 100, 11));
+    let tick = |at: i64| RaftRequest::Retention {
+        at,
+        uploads_before: 0,
+        cold_before: 0,
+        purge: vec![],
+    };
+    apply(&mut db, 4, tick(10 + 3599));
+    assert!(db.orphans(10).unwrap().is_empty(), "not expired yet");
+    apply(&mut db, 5, tick(10 + 3601));
+    let o = db.orphans(10).unwrap();
+    assert_eq!(o.len(), 1, "only the uncommitted one: {o:?}");
+    assert_eq!(o[0].session, [1; 16]);
+    assert!(db.session(&[1; 16]).unwrap().is_none());
+    assert!(
+        db.session(&[2; 16]).unwrap().is_none(),
+        "a committed session's answer is kept only until it expires"
+    );
+    assert_eq!(db.reserved(B).unwrap(), 0);
+}
+
+#[test]
+fn a_placed_chunk_whose_last_reference_goes_is_queued_for_its_placement_group() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 2, commit(1, "k", 100, 11));
+    let id = chunks(1, 1, 100)[0].id;
+    apply(
+        &mut db,
+        3,
+        RaftRequest::Delete {
+            bucket: B.into(),
+            key: "k".into(),
+            at: 20,
+            if_match: None,
+        },
+    );
+    assert!(
+        db.deletes(None, 10).unwrap().is_empty(),
+        "a tombstone keeps it"
+    );
+    apply(
+        &mut db,
+        4,
+        RaftRequest::Retention {
+            at: 100,
+            uploads_before: 0,
+            cold_before: 0,
+            purge: vec![(B.into(), 50)],
+        },
+    );
+    let d = db.deletes(None, 10).unwrap();
+    assert_eq!(d.len(), 1);
+    assert_eq!((d[0].pg, d[0].chunk, d[0].at), (pg_of(&id), id, 100));
+    assert!(db.chunk(&id).unwrap().is_none());
+    let p = db.purges_after(0, 10).unwrap();
+    assert_eq!(p.len(), 1, "the purge is logged for the off-site copy");
+    assert_eq!((p[0].key.as_str(), p[0].version), ("k", 2));
+}
+
+#[test]
+fn a_copy_of_a_placed_object_shares_its_chunks_and_needs_no_receipts() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 2, commit(1, "a", 100, 11));
+    let src = db.object(B, "a", false).unwrap().unwrap();
+    let copy = RaftRequest::Put {
+        bucket: B.into(),
+        key: "b".into(),
+        meta: ObjectMeta {
+            created_at: 12,
+            ..src.clone()
+        },
+        if_match: None,
+        if_none_match_any: false,
+        quota_bytes: 0,
+    };
+    assert!(matches!(
+        apply(&mut db, 3, copy),
+        RaftResponse::Written { .. }
+    ));
+    let purge_all = RaftRequest::BucketPurge {
+        bucket: B.into(),
+        at: 30,
+    };
+    apply(&mut db, 4, purge_all);
+    assert_eq!(db.deletes(None, 10).unwrap().len(), 1, "one chunk, once");
+}
+
+#[test]
+fn a_put_of_a_placed_chunk_that_no_commit_proved_is_refused() {
+    let mut db = MetaDb::open_memory().unwrap();
+    let put = RaftRequest::Put {
+        bucket: B.into(),
+        key: "k".into(),
+        meta: ObjectMeta {
+            size: 100,
+            etag: "e".into(),
+            chunks: chunks(1, 1, 100),
+            ..Default::default()
+        },
+        if_match: None,
+        if_none_match_any: false,
+        quota_bytes: 0,
+    };
+    assert!(matches!(apply(&mut db, 1, put), RaftResponse::Error(_)));
+    assert!(db.object(B, "k", false).unwrap().is_none());
+}
+
+#[test]
+fn a_chunk_saved_with_a_position_missing_is_recorded_for_the_repair() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    let id = chunks(1, 1, 100)[0].id;
+    let mut req = commit(1, "k", 100, 11);
+    if let RaftRequest::Commit { proof, .. } = &mut req {
+        proof.missing = vec![(id, 0b10_0000)];
+    }
+    apply(&mut db, 2, req);
+    let d = db.degraded(None, 10).unwrap();
+    assert_eq!(d.len(), 1);
+    assert_eq!(
+        (d[0].pg, d[0].chunk, d[0].missing),
+        (pg_of(&id), id, 0b10_0000)
+    );
+}
+
+#[test]
+fn a_placed_part_commits_with_its_own_session_and_completes_like_any_part() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(
+        &mut db,
+        1,
+        RaftRequest::MultipartCreate {
+            bucket: B.into(),
+            key: "big".into(),
+            upload_id: "u1".into(),
+            content_type: None,
+            user_meta: vec![],
+            at: 10,
+        },
+    );
+    apply(&mut db, 2, open_session(1, 100, 10, 0));
+    let part = RaftRequest::PartCommit {
+        bucket: B.into(),
+        upload_id: "u1".into(),
+        part: PartMeta {
+            number: 1,
+            size: 100,
+            etag: "00112233445566778899aabbccddeeff".into(),
+            chunks: chunks(1, 1, 100),
+            at: 11,
+        },
+        proof: proof(1),
+    };
+    assert!(matches!(
+        apply(&mut db, 3, part),
+        RaftResponse::Written { .. }
+    ));
+    assert_eq!(db.reserved(B).unwrap(), 0);
+    let done = RaftRequest::MultipartComplete {
+        bucket: B.into(),
+        key: "big".into(),
+        upload_id: "u1".into(),
+        parts: vec![(1, "00112233445566778899aabbccddeeff".into())],
+        at: 12,
+        if_match: None,
+        if_none_match_any: false,
+        quota_bytes: 0,
+    };
+    assert!(matches!(
+        apply(&mut db, 4, done),
+        RaftResponse::Written { .. }
+    ));
+    let m = db.object(B, "big", false).unwrap().unwrap();
+    assert_eq!(m.chunks, chunks(1, 1, 100));
+}
+
+#[test]
+fn the_versions_after_a_cursor_come_in_log_order_for_the_off_site_copy() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 2, commit(1, "b", 100, 11));
+    apply(&mut db, 3, open_session(2, 100, 10, 0));
+    apply(&mut db, 4, commit(2, "a", 100, 12));
+    let all = db.versions_after(None, 10).unwrap();
+    let keys: Vec<(u64, &str)> = all.iter().map(|v| (v.version, v.key.as_str())).collect();
+    assert_eq!(keys, vec![(2, "b"), (4, "a")]);
+    let after = db.versions_after(Some(&all[0].cursor()), 10).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].key, "a");
+}
+
+#[test]
+fn a_meta_db_from_before_placed_chunks_gains_their_columns_when_it_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta.db");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "create table chunks(id blob primary key, len integer not null, piece_len integer not null,
+              rot integer not null, pieces blob not null, refs integer not null);",
+        )
+        .unwrap();
+    }
+    let mut db = MetaDb::open(&path).unwrap();
+    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    assert!(matches!(
+        apply(&mut db, 2, commit(1, "k", 100, 11)),
+        RaftResponse::Written { .. }
+    ));
+    let m = db.object(B, "k", false).unwrap().unwrap();
+    assert_eq!(m.chunks[0].epoch, 7);
+}

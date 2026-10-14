@@ -487,6 +487,12 @@ impl MetaDb {
                 }
                 RaftResponse::Purged { objects, bytes }
             }
+            RaftRequest::SessionOpen { .. }
+            | RaftRequest::SessionAbort { .. }
+            | RaftRequest::Commit { .. }
+            | RaftRequest::PartCommit { .. } => {
+                RaftResponse::Error("placed writes are not kept by this meta.db yet".into())
+            }
             RaftRequest::ColdMoved { slot, moves } => {
                 for (id, loc) in moves {
                     let row: Option<Vec<u8>> = tx
@@ -687,6 +693,8 @@ impl MetaDb {
                 piece_len: piece_len as u32,
                 rot: rot as u8,
                 pieces: dec(&pieces)?,
+                blake3: [0; 32],
+                epoch: 0,
             }),
             None => None,
         })
@@ -734,6 +742,8 @@ impl MetaDb {
                     piece_len: piece_len as u32,
                     rot: rot as u8,
                     pieces,
+                    blake3: [0; 32],
+                    epoch: 0,
                 },
                 loc,
             ));
@@ -1021,6 +1031,8 @@ impl MetaDb {
                 piece_len: piece_len as u32,
                 rot: rot as u8,
                 pieces: dec(&pieces)?,
+                blake3: [0; 32],
+                epoch: 0,
             });
         }
         Ok(out)
@@ -1082,6 +1094,8 @@ fn load_version(
             piece_len: piece_len as u32,
             rot: rot as u8,
             pieces: dec(&pieces)?,
+            blake3: [0; 32],
+            epoch: 0,
         });
     }
     Ok(Some(ObjectMeta {
@@ -1297,6 +1311,8 @@ fn load_upload(tx: &Transaction<'_>, bucket: &str, upload_id: &str) -> Result<Op
                 piece_len: piece_len as u32,
                 rot: rot as u8,
                 pieces: dec(&pieces)?,
+                blake3: [0; 32],
+                epoch: 0,
             });
         }
         parts.push(PartMeta {
@@ -1373,6 +1389,10 @@ fn purge_rows(tx: &Transaction<'_>, select: &str, p: impl rusqlite::Params) -> R
 }
 
 #[cfg(test)]
+#[path = "db_placed_tests.rs"]
+mod placed_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1392,6 +1412,8 @@ mod tests {
             piece_len: 64,
             rot: 0,
             pieces: vec![loc("d0"), loc("d1"), None],
+            blake3: [0; 32],
+            epoch: 0,
         }
     }
 

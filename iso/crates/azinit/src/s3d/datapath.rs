@@ -118,6 +118,8 @@ pub async fn write_chunk(
         piece_len,
         rot,
         pieces: locators,
+        blake3: [0; 32],
+        epoch: 0,
     })
 }
 
@@ -473,6 +475,8 @@ mod tests {
             piece_len: 0,
             rot: 0,
             pieces: vec![],
+            blake3: [0; 32],
+            epoch: 0,
         }
     }
 
