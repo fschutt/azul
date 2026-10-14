@@ -145,21 +145,18 @@ pub fn url_host(url: &str) -> Option<String> {
 pub const MAX_PEERS: usize = 256;
 
 /// The addresses the node `me`'s firewall opens the cluster port to (`/run/azlin/firewall/peers.json`):
-/// every other node of the block, its public IPv4 (`ipv4`, else the host of
-/// `cluster_addr` when that is an IPv4 address) and its vSwitch address; sorted, no repeats, at
-/// most [`MAX_PEERS`].
+/// every other node of the block at every IPv4 address it is known by: its public IPv4 (`ipv4`),
+/// the host of its `cluster_addr` (when that is an IPv4 address) and its vSwitch address. The
+/// first two differ when a node is dialed at an address that is not its public one (a VM behind
+/// its host's NAT connects from the host's address). Sorted, no repeats, at most [`MAX_PEERS`].
 pub fn peers_of(snap: &ControlSnapshot, me: i64) -> Vec<String> {
     let mut out: Vec<std::net::Ipv4Addr> = Vec::new();
     for n in snap.nodes.iter().filter(|n| n.id != me) {
-        let public = n
-            .ipv4
-            .as_deref()
-            .and_then(|ip| ip.trim().parse().ok())
-            .or_else(|| {
-                let host = n.cluster_addr.rsplit_once(':').map(|(h, _)| h)?;
-                host.trim().parse().ok()
-            });
-        if let Some(ip) = public {
+        if let Some(ip) = n.ipv4.as_deref().and_then(|ip| ip.trim().parse().ok()) {
+            out.push(ip);
+        }
+        let host = n.cluster_addr.rsplit_once(':').map(|(h, _)| h);
+        if let Some(ip) = host.and_then(|h| h.trim().parse().ok()) {
             out.push(ip);
         }
         if let Some(ip) = private_addr(&snap.node_config, n.id) {
@@ -603,7 +600,12 @@ mod tests {
         );
         assert_eq!(
             peers_of(&snap, 1),
-            vec!["10.42.0.12".to_string(), "203.0.113.12".to_string()]
+            vec![
+                "10.42.0.12".to_string(),
+                "203.0.113.2".to_string(),
+                "203.0.113.12".to_string()
+            ],
+            "its vSwitch address, its IPv4 and the address it is dialed at"
         );
     }
 
