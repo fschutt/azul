@@ -273,6 +273,171 @@ impl RaftLogStorage<TypeConfig> for LogStore {
 mod tests {
     use super::*;
 
+    fn rows(from: u64, to: u64) -> Vec<(u64, Vec<u8>)> {
+        (from..to)
+            .map(|i| (i, format!("entry {i}").into_bytes()))
+            .collect()
+    }
+
+    fn raw(path: &Path) -> Connection {
+        Connection::open(path).unwrap()
+    }
+
+    fn files(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        (dir.join("ssd/raft.db"), dir.join("hdd/raft.db"))
+    }
+
+    #[test]
+    fn a_mirrored_log_writes_every_entry_and_the_vote_to_both_devices_with_their_sums() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, m) = files(dir.path());
+        let log = LogStore::open_mirrored(&p, Some(&m)).unwrap();
+        log.append_rows(rows(1, 6)).unwrap();
+        log.set_kv("vote", b"v1").unwrap();
+        for f in [&p, &m] {
+            let c = raw(f);
+            let n: i64 = c
+                .query_row("select count(*) from log where sum is not null", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(n, 5, "{}", f.display());
+            let vote: Vec<u8> = c
+                .query_row("select value from kv where key='vote'", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(vote, b"v1");
+        }
+        assert_eq!(log.read_rows(1, 6).unwrap(), rows(1, 6));
+    }
+
+    #[test]
+    fn an_entry_corrupted_on_the_ssd_is_read_from_the_mirror_and_repaired() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, m) = files(dir.path());
+        let log = LogStore::open_mirrored(&p, Some(&m)).unwrap();
+        log.append_rows(rows(1, 6)).unwrap();
+        raw(&p)
+            .execute("update log set data = x'00ff' where idx = 3", [])
+            .unwrap();
+        assert_eq!(log.read_rows(1, 6).unwrap(), rows(1, 6));
+        let fixed: Vec<u8> = raw(&p)
+            .query_row("select data from log where idx = 3", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            fixed, b"entry 3",
+            "the bad row was written back from the mirror"
+        );
+    }
+
+    #[test]
+    fn an_entry_corrupted_on_both_devices_is_an_error_never_a_wrong_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, m) = files(dir.path());
+        let log = LogStore::open_mirrored(&p, Some(&m)).unwrap();
+        log.append_rows(rows(1, 4)).unwrap();
+        for f in [&p, &m] {
+            raw(f)
+                .execute("update log set data = x'00' where idx = 2", [])
+                .unwrap();
+        }
+        let e = log.read_rows(1, 4).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_vote_corrupted_on_the_ssd_comes_from_the_mirror() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, m) = files(dir.path());
+        let log = LogStore::open_mirrored(&p, Some(&m)).unwrap();
+        log.set_kv("vote", b"term 7").unwrap();
+        raw(&p)
+            .execute("update kv set value = x'01' where key = 'vote'", [])
+            .unwrap();
+        assert_eq!(log.get_kv("vote").unwrap(), Some(b"term 7".to_vec()));
+    }
+
+    #[test]
+    fn a_copy_that_missed_writes_is_rebuilt_from_the_newer_one_when_the_log_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, m) = files(dir.path());
+        {
+            let log = LogStore::open_mirrored(&p, Some(&m)).unwrap();
+            log.append_rows(rows(1, 9)).unwrap();
+        }
+        // the mirror as it was before the last writes: fewer rows, an older write count
+        {
+            let c = raw(&m);
+            c.execute("delete from log where idx > 4", []).unwrap();
+            c.execute("update kv set value = x'01' where key = 'gen'", [])
+                .unwrap();
+            c.execute("update kv set sum = null where key = 'gen'", [])
+                .unwrap();
+        }
+        let log = LogStore::open_mirrored(&p, Some(&m)).unwrap();
+        assert_eq!(log.read_rows(1, 9).unwrap(), rows(1, 9));
+        let n: i64 = raw(&m)
+            .query_row("select count(*) from log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 8, "the mirror holds every entry again");
+    }
+
+    #[test]
+    fn losing_the_ssd_loses_no_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, m) = files(dir.path());
+        {
+            let log = LogStore::open_mirrored(&p, Some(&m)).unwrap();
+            log.append_rows(rows(1, 7)).unwrap();
+            log.set_kv("vote", b"v").unwrap();
+        }
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+        let log = LogStore::open_mirrored(&p, Some(&m)).unwrap();
+        assert_eq!(log.read_rows(1, 7).unwrap(), rows(1, 7));
+        assert_eq!(log.get_kv("vote").unwrap(), Some(b"v".to_vec()));
+        assert!(p.exists(), "the SSD's copy is rebuilt from the mirror");
+    }
+
+    #[test]
+    fn a_copy_that_fails_a_write_is_left_out_and_the_log_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, m) = files(dir.path());
+        let log = LogStore::open_mirrored(&p, Some(&m)).unwrap();
+        log.append_rows(rows(1, 3)).unwrap();
+        // the mirror's device goes bad under the running log
+        raw(&m).execute_batch("drop table log").unwrap();
+        log.append_rows(rows(3, 5)).unwrap();
+        assert_eq!(log.read_rows(1, 5).unwrap(), rows(1, 5));
+        let st = log.status();
+        assert_eq!(st["copies"][1]["failed"], true, "{st}");
+        assert_eq!(st["copies"][0]["failed"], false, "{st}");
+    }
+
+    #[test]
+    fn a_raft_db_from_before_the_sums_gets_them_when_it_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raft.db");
+        {
+            let c = raw(&path);
+            c.execute_batch(
+                "create table kv(key text primary key, value blob not null);
+                 create table log(idx integer primary key, data blob not null);
+                 insert into log(idx, data) values(1, x'61'), (2, x'62');",
+            )
+            .unwrap();
+        }
+        let log = LogStore::open(&path).unwrap();
+        assert_eq!(
+            log.read_rows(1, 3).unwrap(),
+            vec![(1, b"a".to_vec()), (2, b"b".to_vec())]
+        );
+        let n: i64 = raw(&path)
+            .query_row("select count(*) from log where sum is not null", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(n, 2);
+    }
+
     #[test]
     fn an_open_ended_log_range_reads_to_the_end_not_nothing() {
         // `u64::MAX as i64` is -1, and `idx < -1` would match no entry.
