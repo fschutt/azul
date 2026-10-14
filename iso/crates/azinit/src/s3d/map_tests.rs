@@ -1,0 +1,122 @@
+//! The node keeps the newest map it took, refuses forged and older ones, and trusts a map key
+//! only when node.toml anchors it (or, in a dev build, on first use).
+use super::*;
+use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
+use azlin_proto::placement::sign::{MapKey, Refusal};
+
+const T0: i64 = 1_760_000_000;
+
+fn map(epoch_count: u64, key: &MapKey) -> Vec<(ClusterMap, MapRow)> {
+    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, T0);
+    m.dcs.push(Dc {
+        id: 1,
+        name: "ams1".into(),
+        metro: "ams".into(),
+    });
+    m.servers.push(Server {
+        id: 1,
+        dc: 1,
+        name: "s1".into(),
+        sign_pubkey: String::new(),
+        cluster_addr: "10.0.0.1:9001".into(),
+        public_url: String::new(),
+    });
+    for i in 1..=12 {
+        m.disks.push(Disk {
+            id: i,
+            server: 1,
+            tag: format!("t{i}"),
+            capacity_gb: 16_000,
+            state: DiskState::In,
+            weight_milli: 1000,
+        });
+    }
+    let mut out = Vec::new();
+    for _ in 0..epoch_count {
+        out.push((m.clone(), key.sign(&m).unwrap()));
+        m = m.successor(T0);
+    }
+    out
+}
+
+#[test]
+fn a_node_keeps_its_epoch_across_a_restart_when_turso_loses_the_newest_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = MapKey::generate(0);
+    let maps = map(3, &key);
+    let keys = vec![key.root_row(T0)];
+    let rows: Vec<MapRow> = maps.iter().map(|(_, r)| r.clone()).collect();
+    let s = MapState::load(
+        "eu1",
+        vec![key.pin(0)],
+        false,
+        Some(dir.path().to_path_buf()),
+    );
+    assert_eq!(s.judge(&keys, &rows, T0).took, Some(3));
+    drop(s);
+    // restarted; Turso lost epoch 3
+    let s = MapState::load(
+        "eu1",
+        vec![key.pin(0)],
+        false,
+        Some(dir.path().to_path_buf()),
+    );
+    assert_eq!(
+        s.current().map(|c| c.map.epoch),
+        Some(3),
+        "the cached map is in use"
+    );
+    let report = s.judge(&keys, &rows[..2], T0);
+    assert_eq!(report.took, None);
+    assert_eq!(report.refused[0].refusal, Refusal::Older { held: 3 });
+    assert_eq!(s.current().map(|c| c.map.epoch), Some(3));
+}
+
+#[test]
+fn a_forged_map_is_refused_and_the_node_keeps_the_one_it_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = MapKey::generate(0);
+    let maps = map(2, &key);
+    let keys = vec![key.root_row(T0)];
+    let s = MapState::load(
+        "eu1",
+        vec![key.pin(0)],
+        false,
+        Some(dir.path().to_path_buf()),
+    );
+    s.judge(&keys, &[maps[0].1.clone()], T0);
+    let thief = MapKey::generate(0);
+    let forged = thief.sign(&maps[1].0).unwrap();
+    let report = s.judge(&keys, &[forged], T0);
+    assert_eq!(report.took, None);
+    assert!(report.refused[0].refusal.alerts());
+    assert_eq!(s.current().map(|c| c.map.epoch), Some(1));
+}
+
+#[test]
+fn a_release_build_without_an_anchored_key_takes_no_map() {
+    let key = MapKey::generate(0);
+    let maps = map(1, &key);
+    let s = MapState::load("eu1", Vec::new(), false, None);
+    let report = s.judge(&[key.root_row(T0)], &[maps[0].1.clone()], T0);
+    assert_eq!(report.took, None);
+    assert_eq!(report.refused[0].refusal, Refusal::NoTrustedKey);
+    // a dev build pins the first key it sees and keeps it
+    let dir = tempfile::tempdir().unwrap();
+    let s = MapState::load("eu1", Vec::new(), true, Some(dir.path().to_path_buf()));
+    assert_eq!(
+        s.judge(&[key.root_row(T0)], &[maps[0].1.clone()], T0).took,
+        Some(1)
+    );
+    let other = MapKey::generate(0);
+    let s = MapState::load("eu1", Vec::new(), true, Some(dir.path().to_path_buf()));
+    let r = s.judge(
+        &[other.root_row(T0)],
+        &[other.sign(&maps[0].0).unwrap()],
+        T0,
+    );
+    assert_eq!(
+        r.took, None,
+        "the pinned key is not replaced by another root"
+    );
+}
