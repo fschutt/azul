@@ -1386,8 +1386,8 @@ pub enum NodeCmd {
         /// Keep printing new lines (JSON lines under --json), following the node across reboots.
         #[arg(long)]
         follow: bool,
-        /// Only lines of the last <secs> seconds.
-        #[arg(long)]
+        /// Only lines of the last <since>: `30m`, `24h`, `7d` or plain seconds.
+        #[arg(long, value_parser = duration_secs)]
         since: Option<i64>,
         /// Only lines at this level or worse: error, warn, info, debug.
         #[arg(long)]
@@ -1964,6 +1964,12 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
 }
 
 /// The subcommand path of a parse (`rollout status`), for the envelope.
+/// A `--since` value: `30m`, `24h`, `7d`, `90s` or plain seconds.
+fn duration_secs(s: &str) -> Result<i64, String> {
+    azlin_proto::time::parse_duration_secs(s)
+        .ok_or_else(|| format!("{s}: a duration like 30m, 24h, 7d or seconds"))
+}
+
 fn command_path(m: &clap::ArgMatches) -> String {
     let mut parts = Vec::new();
     let mut cur = m;
