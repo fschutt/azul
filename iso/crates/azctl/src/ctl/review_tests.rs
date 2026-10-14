@@ -295,7 +295,7 @@ fn a_node_move_plan_is_a_document_with_every_step_in_order() {
     let row = a
         .steps
         .iter()
-        .position(|s| s.contains("nodes row"))
+        .position(|s| s.starts_with("update") && s.contains("nodes row"))
         .unwrap();
     assert!(
         flash < row,
@@ -814,7 +814,7 @@ fn every_mutating_command_asks_once_more_in_live() {
         ("BucketCmd::Set {", 400),
         ("SiteCmd::Set {", 400),
         ("SiteCmd::Undrain { name } =>", 200),
-        ("NodeCmd::SetSite { node, site, target } =>", 200),
+        ("NodeCmd::SetSite {", 300),
     ] {
         assert!(arm(start, len).contains("live_guard"), "{start}");
     }
@@ -859,16 +859,21 @@ fn the_follow_the_watcher_and_the_verify_loop_keep_going_through_a_turso_blip() 
     let ops = flat(include_str!("ops.rs"));
     let follow = &ops[ops.find("pub async fn logs_follow(").unwrap()..];
     let follow = &follow[..follow.find("async fn rollups(").unwrap()];
-    assert!(follow.contains("loop_wait("), "{follow}");
+    // the loops share out::loop_failed: the bounded wait and the JSON `gap` line
+    assert!(follow.contains("out::loop_failed("), "{follow}");
+    let out_rs = flat(include_str!("out.rs"));
+    let failed = &out_rs[out_rs.find("pub fn loop_failed(").unwrap()..];
+    let failed = &failed[..failed.find("\n// ----").unwrap_or(failed.len().min(1200))];
+    assert!(failed.contains("loop_wait("), "{failed}");
     assert!(
-        follow.contains("\"gap\""),
+        failed.contains("\"gap\""),
         "a JSON line says the follow is retrying"
     );
     let m = flat(include_str!("mod.rs"));
     let watch = &m[m.find("Cmd::Watch { dry_run, interval } =>").unwrap()..];
-    assert!(watch[..2000].contains("loop_wait("), "watch --interval");
+    assert!(watch[..2000].contains("loop_failed("), "watch --interval");
     let verify = &m[m.find("Cmd::Verify {").unwrap()..];
-    assert!(verify[..1500].contains("loop_wait("), "verify --loop");
+    assert!(verify[..1500].contains("loop_failed("), "verify --loop");
 }
 
 // ---- L4: a new recipient changes the secrets repo only when every file opens -----------------------------

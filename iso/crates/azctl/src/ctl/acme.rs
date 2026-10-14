@@ -695,6 +695,10 @@ mod tests {
         identifiers: Vec<String>,
         /// authorization number -> (identifier without `*.`, wildcard, token, answered)
         authz: BTreeMap<usize, (String, bool, String, bool)>,
+        /// authorization number -> whether its TXT record was there when the challenge was
+        /// answered. A CA looks once and the verdict stays (RFC 8555 7.1.6), so the client may
+        /// remove the records before it finalizes.
+        verdicts: BTreeMap<usize, bool>,
         finalized: bool,
         order_polls: u32,
         cert_pem: String,
@@ -828,14 +832,23 @@ mod tests {
             Ok((protected, b("payload")))
         }
 
+        /// Whether authorization `n`'s TXT record is in the zone right now.
+        fn txt_present(&self, n: usize, st: &State) -> bool {
+            let (value, _, token, _) = &st.authz[&n];
+            let ka = key_authorization(token, &thumbprint(st.account_jwk.as_ref().unwrap()));
+            self.dns
+                .alive(&challenge_name(value))
+                .contains(&dns_txt_value(&ka))
+        }
+
         fn authz_doc(&self, n: usize, st: &State) -> Value {
             let (value, wildcard, token, answered) = st.authz[&n].clone();
-            let valid = answered && {
-                let ka = key_authorization(&token, &thumbprint(st.account_jwk.as_ref().unwrap()));
-                self.dns
-                    .alive(&challenge_name(&value))
-                    .contains(&dns_txt_value(&ka))
-            };
+            let valid = answered
+                && st
+                    .verdicts
+                    .get(&n)
+                    .copied()
+                    .unwrap_or_else(|| self.txt_present(n, st));
             let status = match (answered, valid) {
                 (false, _) => "pending",
                 (true, true) => "valid",
@@ -951,6 +964,8 @@ mod tests {
                     assert_eq!(kind, "dns-01");
                     let n: usize = n.parse()?;
                     st.authz.get_mut(&n).unwrap().3 = true;
+                    let present = self.txt_present(n, &st);
+                    st.verdicts.insert(n, present);
                     let doc = self.authz_doc(n, &st);
                     let chall = doc["challenges"]
                         .as_array()
