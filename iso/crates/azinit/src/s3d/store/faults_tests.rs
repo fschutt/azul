@@ -1,0 +1,801 @@
+//! The fault layer on its own, against real files, and against the volume and the store that call
+//! it. Each test injects one kind of fault the way a dying disk shows it and checks what lands on
+//! disk and what the caller is told.
+
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use bytes::Bytes;
+
+use super::*;
+use crate::s3d::store::volume::{self, Volume};
+use crate::s3d::store::{Store, StoreError};
+
+fn file_in(dir: &Path, name: &str) -> (PathBuf, File) {
+    let path = dir.join(name);
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .unwrap();
+    (path, f)
+}
+
+fn read_all(path: &Path) -> Vec<u8> {
+    std::fs::read(path).unwrap()
+}
+
+fn only(fault: DiskFault) -> Faults {
+    let faults = Faults::default();
+    faults.set("d0", fault);
+    faults
+}
+
+#[test]
+fn with_no_fault_set_every_hook_passes_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v00000001.dat");
+    let faults = Faults::default();
+    faults.write_at("d0", &path, &f, 0, b"hello").unwrap();
+    faults.write_at("d0", &path, &f, 5, b" world").unwrap();
+    faults.sync("d0", &path, &f).unwrap();
+    assert_eq!(read_all(&path), b"hello world");
+    assert!(faults.read_fault("d0", &path, 0, 11).is_none());
+    assert!(faults.io_delay("d0").is_none());
+    assert!(faults.write_error("d0").is_none() && faults.read_error("d0").is_none());
+    for p in CRASH_POINTS {
+        faults.crash_point(p).unwrap();
+    }
+    assert!(faults.smart("d0").is_none());
+    assert!(faults.identify("d0").is_none());
+    assert!(faults.power_cut(&PowerCut::default()).is_empty());
+}
+
+#[test]
+fn an_eio_range_fails_only_the_ios_that_touch_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v00000001.dat");
+    let (other, f2) = file_in(dir.path(), "v00000002.dat");
+    let bad = EioRule {
+        ranges: vec![(4096, 8192)],
+        ..Default::default()
+    };
+    let faults = only(DiskFault {
+        read_eio: Some(bad.clone()),
+        write_eio: Some(EioRule {
+            volume: Some("v00000001.dat".into()),
+            ..bad
+        }),
+        ..Default::default()
+    });
+    assert!(
+        faults.read_fault("d0", &path, 0, 4096).is_none(),
+        "the sector before"
+    );
+    let e = faults
+        .read_fault("d0", &path, 4000, 200)
+        .expect("a read that overlaps the bad range");
+    assert_eq!(
+        e.raw_os_error(),
+        Some(5),
+        "EIO, as a real bad sector answers"
+    );
+    assert!(
+        faults.read_fault("d0", &path, 8192, 4096).is_none(),
+        "the sector after"
+    );
+    assert!(
+        faults.read_fault("d1", &path, 4096, 1).is_none(),
+        "another disk"
+    );
+    faults.write_at("d0", &path, &f, 0, &[1u8; 4096]).unwrap();
+    let w = faults
+        .write_at("d0", &path, &f, 4096, &[1u8; 10])
+        .unwrap_err();
+    assert_eq!(w.raw_os_error(), Some(5));
+    assert_eq!(
+        read_all(&path).len(),
+        4096,
+        "nothing of the failed write landed"
+    );
+    faults
+        .write_at("d0", &other, &f2, 4096, &[1u8; 10])
+        .expect("the write rule names one volume only");
+}
+
+#[test]
+fn a_rate_of_eio_is_the_same_for_the_same_seed() {
+    let pattern = |seed: u64| -> Vec<bool> {
+        let faults = only(DiskFault {
+            read_eio: Some(EioRule {
+                per_million: 200_000,
+                ..Default::default()
+            }),
+            seed,
+            ..Default::default()
+        });
+        (0..200u64)
+            .map(|i| {
+                faults
+                    .read_fault("d0", Path::new("v00000001.dat"), i * 4096, 4096)
+                    .is_some()
+            })
+            .collect()
+    };
+    let a = pattern(7);
+    assert_eq!(a, pattern(7), "the same seed fails the same reads");
+    assert_ne!(a, pattern(8), "another seed fails others");
+    let n = a.iter().filter(|x| **x).count();
+    assert!(
+        (20..=70).contains(&n),
+        "about a fifth of 200 reads fail: {n}"
+    );
+}
+
+#[test]
+fn latency_has_its_base_jitter_and_spikes_and_stays_under_the_cap() {
+    let faults = only(DiskFault {
+        latency: Some(Latency {
+            base_ms: 10,
+            jitter_ms: 5,
+            spike_per_million: 100_000,
+            spike_ms: 500,
+        }),
+        seed: 3,
+        ..Default::default()
+    });
+    let ds: Vec<u64> = (0..500)
+        .map(|_| faults.io_delay("d0").unwrap().as_millis() as u64)
+        .collect();
+    assert!(ds.iter().all(|d| *d >= 10), "never below the base");
+    let plain = ds.iter().filter(|d| **d <= 15).count();
+    assert!(plain > 300, "most I/Os within base + jitter: {plain}");
+    let spikes = ds.iter().filter(|d| **d >= 510).count();
+    assert!(
+        (20..=90).contains(&spikes),
+        "about a tenth are spikes: {spikes}"
+    );
+    faults.set(
+        "d0",
+        DiskFault {
+            latency: Some(Latency {
+                base_ms: u64::MAX,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        faults.io_delay("d0"),
+        Some(Duration::from_millis(MAX_DELAY_MS)),
+        "a delay never blocks a disk thread for longer than the cap"
+    );
+}
+
+#[test]
+fn a_slow_then_dead_disk_gets_slower_and_then_fails_every_io() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v00000001.dat");
+    let faults = only(DiskFault {
+        slow_then_dead: Some(SlowThenDead {
+            start_ms: 1,
+            step_ms: 10,
+            every: 2,
+            dead_after: 6,
+        }),
+        ..Default::default()
+    });
+    let ms: Vec<u64> = (0..6)
+        .map(|_| {
+            faults
+                .io_delay("d0")
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0)
+        })
+        .collect();
+    assert_eq!(ms, vec![1, 11, 11, 21, 21, 31], "slower every second I/O");
+    assert!(
+        faults.io_delay("d0").is_none(),
+        "the seventh I/O finds it dead"
+    );
+    assert!(faults.read_fault("d0", &path, 0, 1).is_some(), "reads fail");
+    assert!(
+        faults.write_at("d0", &path, &f, 0, b"x").is_err(),
+        "writes fail"
+    );
+    assert!(
+        faults.write_error("d0").is_some(),
+        "the store's own checks see it"
+    );
+    assert!(faults.read_error("d0").is_some());
+}
+
+#[test]
+fn a_lying_fsync_loses_everything_after_the_last_real_sync_at_the_power_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v00000001.dat");
+    let faults = Faults::default();
+    faults.write_at("d0", &path, &f, 0, &[1u8; 4096]).unwrap();
+    faults.sync("d0", &path, &f).unwrap();
+    faults.set(
+        "d0",
+        DiskFault {
+            lying_fsync: true,
+            ..Default::default()
+        },
+    );
+    faults
+        .write_at("d0", &path, &f, 4096, &[2u8; 4096])
+        .unwrap();
+    faults
+        .sync("d0", &path, &f)
+        .expect("the lying disk says the sync worked");
+    faults
+        .write_at("d0", &path, &f, 8192, &[3u8; 4096])
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().len(),
+        12288,
+        "all in the page cache"
+    );
+    let cuts = faults.power_cut(&PowerCut::default());
+    assert_eq!(cuts.len(), 1, "{cuts:?}");
+    let c = &cuts[0];
+    assert_eq!((c.synced, c.was, c.now), (4096, 12288, 4096));
+    assert!(c.error.is_none());
+    assert_eq!(
+        read_all(&path),
+        vec![1u8; 4096],
+        "only what a real sync covered"
+    );
+}
+
+#[test]
+fn a_power_cut_takes_only_the_writes_no_sync_covered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (synced, f1) = file_in(dir.path(), "v00000001.dat");
+    let (open, f2) = file_in(dir.path(), "v00000002.dat");
+    let faults = Faults::default();
+    faults.set_track_unsynced(true);
+    faults
+        .write_at("d0", &synced, &f1, 0, &[1u8; 4096])
+        .unwrap();
+    faults.sync("d0", &synced, &f1).unwrap();
+    faults.write_at("d0", &open, &f2, 0, &[1u8; 4096]).unwrap();
+    faults.sync("d0", &open, &f2).unwrap();
+    faults
+        .write_at("d0", &open, &f2, 4096, &[2u8; 4096])
+        .unwrap();
+    let cuts = faults.power_cut(&PowerCut::default());
+    assert_eq!(cuts.len(), 1, "the synced file is not touched: {cuts:?}");
+    assert_eq!(read_all(&synced), vec![1u8; 4096]);
+    assert_eq!(
+        read_all(&open),
+        vec![1u8; 4096],
+        "the write after the sync is gone"
+    );
+}
+
+#[test]
+fn a_torn_power_cut_keeps_a_sector_aligned_part_of_the_tail_with_garbage_at_its_end() {
+    let cut = |seed: u64| {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, f) = file_in(dir.path(), "v00000001.dat");
+        let faults = Faults::default();
+        faults.write_at("d0", &path, &f, 0, &[1u8; 4096]).unwrap();
+        faults.sync("d0", &path, &f).unwrap();
+        faults.set(
+            "d0",
+            DiskFault {
+                lying_fsync: true,
+                ..Default::default()
+            },
+        );
+        faults
+            .write_at("d0", &path, &f, 4096, &vec![2u8; 65536])
+            .unwrap();
+        let cuts = faults.power_cut(&PowerCut {
+            torn_tail: true,
+            seed,
+        });
+        (cuts[0].now, read_all(&path))
+    };
+    let (now, bytes) = cut(5);
+    assert!(
+        (4096..=4096 + 65536).contains(&now) && now % 512 == 0,
+        "a sector boundary inside the unsynced tail: {now}"
+    );
+    assert_eq!(bytes.len() as u64, now);
+    assert_eq!(
+        &bytes[..4096],
+        &[1u8; 4096][..],
+        "the synced part is intact"
+    );
+    if now > 4096 {
+        let last = &bytes[now as usize - 512..];
+        assert_ne!(last, &[2u8; 512][..], "the last sector is torn");
+    }
+    assert_eq!(cut(5), (now, bytes), "the same seed tears the same way");
+}
+
+#[test]
+fn a_torn_write_leaves_a_prefix_on_disk_and_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v00000001.dat");
+    let faults = only(DiskFault {
+        torn_write: Some(TornWrite {
+            after_writes: 1,
+            keep_bytes: Some(100),
+            crash: false,
+        }),
+        ..Default::default()
+    });
+    faults.write_at("d0", &path, &f, 0, &[1u8; 4096]).unwrap();
+    let e = faults
+        .write_at("d0", &path, &f, 4096, &[2u8; 4096])
+        .unwrap_err();
+    assert_eq!(e.raw_os_error(), Some(5), "{e}");
+    assert_eq!(
+        read_all(&path).len(),
+        4096 + 100,
+        "the second write is torn"
+    );
+    faults
+        .write_at("d0", &path, &f, 8192, &[3u8; 10])
+        .expect("one torn write, then whole ones again");
+}
+
+#[test]
+fn a_torn_write_with_a_crash_stops_the_disk_in_a_test() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v00000001.dat");
+    let faults = only(DiskFault {
+        torn_write: Some(TornWrite {
+            after_writes: 0,
+            keep_bytes: Some(100),
+            crash: true,
+        }),
+        ..Default::default()
+    });
+    let e = faults
+        .write_at("d0", &path, &f, 0, &[1u8; 4096])
+        .unwrap_err();
+    assert!(e.to_string().contains("simulated crash"), "{e}");
+    assert_eq!(read_all(&path).len(), 100);
+    assert!(
+        faults.write_at("d0", &path, &f, 100, b"x").is_err(),
+        "nothing more reaches a crashed disk"
+    );
+}
+
+#[test]
+fn a_misdirected_write_lands_elsewhere_and_reports_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v00000001.dat");
+    let faults = only(DiskFault {
+        misdirected: Some(Misdirect {
+            every: 2,
+            shift_bytes: -4096,
+        }),
+        ..Default::default()
+    });
+    faults.write_at("d0", &path, &f, 0, &[1u8; 4096]).unwrap();
+    faults
+        .write_at("d0", &path, &f, 4096, &[2u8; 4096])
+        .expect("the disk acknowledges the write");
+    assert_eq!(
+        read_all(&path),
+        vec![2u8; 4096],
+        "the second write clobbered the first and never reached its own place"
+    );
+}
+
+#[test]
+fn a_flipped_write_puts_other_bytes_on_disk_than_it_was_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v00000001.dat");
+    let faults = only(DiskFault {
+        bitflip_writes: 1,
+        ..Default::default()
+    });
+    faults.write_at("d0", &path, &f, 0, &[0u8; 4096]).unwrap();
+    let ones: u32 = read_all(&path).iter().map(|b| b.count_ones()).sum();
+    assert_eq!(ones, 1, "exactly one bit differs");
+    faults
+        .write_at("d0", &path, &f, 4096, &[0u8; 4096])
+        .unwrap();
+    let ones: u32 = read_all(&path).iter().map(|b| b.count_ones()).sum();
+    assert_eq!(ones, 1, "the count is used up: the second write is whole");
+    assert_eq!(faults.snapshot()["d0"].bitflip_writes, 0);
+}
+
+#[test]
+fn the_disk_fills_after_its_byte_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v00000001.dat");
+    let faults = only(DiskFault {
+        enospc_after_bytes: Some(10_000),
+        ..Default::default()
+    });
+    faults.write_at("d0", &path, &f, 0, &[1u8; 4096]).unwrap();
+    faults
+        .write_at("d0", &path, &f, 4096, &[1u8; 4096])
+        .unwrap();
+    let e = faults
+        .write_at("d0", &path, &f, 8192, &[1u8; 4096])
+        .unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::StorageFull, "{e}");
+    faults
+        .write_at("d0", &path, &f, 8192, &[1u8; 1000])
+        .expect("a smaller write still fits the budget");
+}
+
+#[test]
+fn a_vanishing_disk_cuts_the_write_in_flight_and_fails_every_io_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v00000001.dat");
+    let faults = only(DiskFault {
+        vanish_after_writes: Some(1),
+        ..Default::default()
+    });
+    faults.write_at("d0", &path, &f, 0, &[1u8; 4096]).unwrap();
+    let e = faults
+        .write_at("d0", &path, &f, 4096, &[2u8; 4096])
+        .unwrap_err();
+    assert_eq!(e.raw_os_error(), Some(19), "ENODEV: {e}");
+    assert_eq!(
+        read_all(&path).len(),
+        4096 + 2048,
+        "half of the write in flight landed"
+    );
+    assert!(faults.read_fault("d0", &path, 0, 10).is_some());
+    assert!(faults.sync("d0", &path, &f).is_err());
+    let e = faults.write_error("d0").unwrap();
+    assert_eq!(
+        e.kind(),
+        io::ErrorKind::NotFound,
+        "the store sees a removed disk"
+    );
+    assert!(faults.snapshot()["d0"].removed, "and /admin/status says so");
+}
+
+#[test]
+fn fake_smart_counters_climb_with_every_report() {
+    let faults = only(DiskFault {
+        smart: Some(FakeSmart {
+            healthy: true,
+            temp_c: 41,
+            power_on_hours: 30_000,
+            start: [(5, 2), (199, 1)].into_iter().collect(),
+            step: [(5, 3), (197, 3)].into_iter().collect(),
+        }),
+        ..Default::default()
+    });
+    let a = faults.smart("d0").unwrap();
+    let b = faults.smart("d0").unwrap();
+    assert_eq!((a.attr(5), a.attr(197)), (Some(2), Some(0)));
+    assert_eq!(
+        (b.attr(5), b.attr(197)),
+        (Some(5), Some(3)),
+        "+3 per report"
+    );
+    assert_eq!(b.attr(199), Some(1), "an attribute without a step stays");
+    assert_eq!(
+        b.attr(198),
+        None,
+        "an attribute the fake does not name is not reported"
+    );
+    let basic = b.to_basic();
+    assert_eq!(
+        (basic.reallocated, basic.pending, basic.io_errors),
+        (Some(5), Some(3), Some(1))
+    );
+    assert_eq!(
+        (basic.temp_c, basic.power_on_hours),
+        (Some(41), Some(30_000))
+    );
+    assert!(basic.healthy);
+    assert!(
+        faults.smart("d1").is_none(),
+        "other disks read their own SMART"
+    );
+}
+
+/// Each counter the monitoring rules watch can climb alone, so a test can show that every one of
+/// them on its own drains a disk.
+#[test]
+fn every_watched_smart_counter_can_climb_on_its_own() {
+    for id in WATCHED_SMART_ATTRS {
+        let faults = only(DiskFault {
+            smart: Some(FakeSmart {
+                healthy: true,
+                step: [(id, 10)].into_iter().collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let first = faults.smart("d0").unwrap();
+        let second = faults.smart("d0").unwrap();
+        assert_eq!(second.attr(id), Some(10), "attribute {id} climbs");
+        for other in WATCHED_SMART_ATTRS.iter().filter(|o| **o != id) {
+            assert_eq!(
+                first.attr(*other),
+                second.attr(*other),
+                "attribute {other} stays"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fake_identity_names_what_admission_would_read_from_the_disk() {
+    let faults = only(DiskFault {
+        identify: Some(FakeIdentify {
+            model: "WDC WD60EFAX-68JH4N1".into(),
+            serial: "WD-FAKE0001".into(),
+            zoned: "none".into(),
+            rotational: true,
+            trim: true,
+        }),
+        ..Default::default()
+    });
+    let id = faults.identify("d0").unwrap();
+    assert!(
+        id.trim && id.rotational,
+        "a drive-managed SMR disk: rotational and TRIM"
+    );
+    assert_eq!(id.zoned, "none", "it reports no zones, like a CMR disk");
+}
+
+#[test]
+fn a_crash_point_fires_after_its_count_and_only_once() {
+    let faults = Faults::default();
+    let unknown = faults.arm_crash(CrashArm {
+        point: "no_such_point".into(),
+        after: 0,
+    });
+    assert!(unknown.is_err(), "unknown points are refused");
+    faults
+        .arm_crash(CrashArm {
+            point: "after_fsync".into(),
+            after: 2,
+        })
+        .unwrap();
+    assert!(faults.crash_point("after_append").is_ok(), "another point");
+    assert!(faults.crash_point("after_fsync").is_ok());
+    assert!(faults.crash_point("after_fsync").is_ok());
+    let e = faults.crash_point("after_fsync").unwrap_err();
+    assert!(e.to_string().contains("after_fsync"), "{e}");
+    assert!(
+        faults.crash_point("after_fsync").is_ok(),
+        "disarmed once fired"
+    );
+}
+
+#[test]
+fn clear_heals_every_disk_and_disarms_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v00000001.dat");
+    let faults = only(DiskFault {
+        removed: true,
+        lying_fsync: true,
+        ..Default::default()
+    });
+    faults.set_track_unsynced(true);
+    faults
+        .arm_crash(CrashArm {
+            point: "before_append".into(),
+            after: 0,
+        })
+        .unwrap();
+    faults.clear();
+    faults.write_at("d0", &path, &f, 0, b"ok").unwrap();
+    faults.crash_point("before_append").unwrap();
+    assert!(faults.snapshot().is_empty());
+    assert!(
+        faults.power_cut(&PowerCut::default()).is_empty(),
+        "nothing tracked"
+    );
+}
+
+#[test]
+fn a_volume_written_through_a_torn_write_reopens_at_its_last_whole_needle() {
+    let dir = tempfile::tempdir().unwrap();
+    let faults = Faults::default();
+    let mut v = Volume::open_or_create(dir.path(), false, 1).unwrap();
+    let o1 = v.append_via([1; 16], b"first", 0, &faults, "d0").unwrap();
+    v.sync_via(&faults, "d0").unwrap();
+    faults.set(
+        "d0",
+        DiskFault {
+            torn_write: Some(TornWrite {
+                after_writes: 0,
+                keep_bytes: Some(70),
+                crash: false,
+            }),
+            ..Default::default()
+        },
+    );
+    assert!(v
+        .append_via([2; 16], &[7u8; 9000], 0, &faults, "d0")
+        .is_err());
+    drop(v);
+    faults.clear();
+    let v = Volume::open_or_create(dir.path(), false, 1).unwrap();
+    assert_eq!(v.len, volume::needle_size(5), "the torn needle is cut off");
+    let path = volume::volume_path(dir.path(), false, 1);
+    let first = volume::read_needle(&path, o1, 5, blake3::hash(b"first").as_bytes()).unwrap();
+    assert_eq!(first, b"first");
+}
+
+#[test]
+fn after_a_failed_partial_write_the_next_needle_takes_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let faults = only(DiskFault {
+        torn_write: Some(TornWrite {
+            after_writes: 1,
+            keep_bytes: Some(100),
+            crash: false,
+        }),
+        ..Default::default()
+    });
+    let mut v = Volume::open_or_create(dir.path(), false, 1).unwrap();
+    v.append_via([1; 16], b"first", 0, &faults, "d0").unwrap();
+    assert!(v.append_via([2; 16], b"torn", 0, &faults, "d0").is_err());
+    let o3 = v.append_via([3; 16], b"third", 0, &faults, "d0").unwrap();
+    assert_eq!(
+        o3,
+        volume::needle_size(5),
+        "the torn bytes are overwritten, not skipped"
+    );
+    v.sync_via(&faults, "d0").unwrap();
+    drop(v);
+    let v = Volume::open_or_create(dir.path(), false, 1).unwrap();
+    assert_eq!(
+        v.len,
+        2 * volume::needle_size(5),
+        "both whole needles survive a reopen"
+    );
+}
+
+/// A misdirected write puts a whole, valid needle where another one was and leaves a hole where
+/// it should have gone. Recovery may cut a torn tail, but it must never drop the intact needles
+/// that follow a damaged one in the middle of a volume: their receipts were signed.
+#[test]
+#[ignore = "needs the store v2 recovery (STOREP2): a bad header in the middle of a volume cuts off every later needle today"]
+fn a_misdirected_write_in_the_middle_of_a_volume_costs_only_the_needles_it_hit() {
+    let dir = tempfile::tempdir().unwrap();
+    let size = volume::needle_size(5000);
+    let faults = only(DiskFault {
+        misdirected: Some(Misdirect {
+            every: 5,
+            shift_bytes: -(3 * size as i64),
+        }),
+        ..Default::default()
+    });
+    let mut v = Volume::open_or_create(dir.path(), false, 1).unwrap();
+    let mut offsets = Vec::new();
+    for i in 0..6u8 {
+        offsets.push(v.append_via([i; 16], &[i; 5000], 0, &faults, "d0").unwrap());
+    }
+    v.sync_via(&faults, "d0").unwrap();
+    drop(v);
+    faults.clear();
+    let v = Volume::open_or_create(dir.path(), false, 1).unwrap();
+    assert_eq!(v.len, 6 * size, "the volume keeps its length");
+    let path = volume::volume_path(dir.path(), false, 1);
+    let read = |i: usize| {
+        let b = [i as u8; 5000];
+        volume::read_needle(&path, offsets[i], 5000, blake3::hash(&b).as_bytes())
+    };
+    for i in [0usize, 2, 3, 5] {
+        assert!(read(i).is_ok(), "needle {i} was not hit");
+    }
+    assert!(
+        read(1).is_err(),
+        "needle 1 was overwritten: a checksum error, never other bytes"
+    );
+    assert!(read(4).is_err(), "needle 4 never reached its place");
+}
+
+#[tokio::test]
+async fn the_store_answers_a_bad_sector_with_an_io_error_never_with_other_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&[dir.path().join("azlin-data0")], 1 << 20).unwrap();
+    let data = Bytes::from(vec![9u8; 6000]);
+    let loc = store.put_piece([4; 16], data.clone(), false).await.unwrap();
+    store.faults.set(
+        "azlin-data0",
+        DiskFault {
+            read_eio: Some(EioRule {
+                ranges: vec![(loc.offset + 100, loc.offset + 101)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    match store.get_piece(&loc).await {
+        Err(StoreError::Io(e)) => assert_eq!(e.raw_os_error(), Some(5), "{e}"),
+        other => panic!("expected EIO, got {other:?}"),
+    }
+    store.faults.clear();
+    assert_eq!(
+        store.get_piece(&loc).await.unwrap(),
+        data,
+        "the sector reads again"
+    );
+}
+
+#[tokio::test]
+async fn a_disk_that_dies_slowly_is_marked_failed_and_writes_go_to_the_next_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let disks = [
+        dir.path().join("azlin-data0"),
+        dir.path().join("azlin-data1"),
+    ];
+    let store = Store::open(&disks, 1 << 20).unwrap();
+    store.faults.set(
+        "azlin-data0",
+        DiskFault {
+            slow_then_dead: Some(SlowThenDead {
+                start_ms: 1,
+                step_ms: 1,
+                every: 1,
+                dead_after: 2,
+            }),
+            ..Default::default()
+        },
+    );
+    let data = Bytes::from(vec![1u8; 1000]);
+    let mut on = Vec::new();
+    for i in 0..6u8 {
+        on.push(
+            store
+                .put_piece([i; 16], data.clone(), false)
+                .await
+                .unwrap()
+                .disk,
+        );
+    }
+    let failed = store.failed_disks();
+    assert_eq!(failed, vec!["azlin-data0".to_string()], "{on:?}");
+    assert!(
+        on.iter().rev().take(3).all(|d| d == "azlin-data1"),
+        "{on:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_torn_write_fails_the_piece_and_the_store_writes_it_on_another_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let disks = [
+        dir.path().join("azlin-data0"),
+        dir.path().join("azlin-data1"),
+    ];
+    let store = Store::open(&disks, 1 << 20).unwrap();
+    for label in ["azlin-data0", "azlin-data1"] {
+        store.faults.set(
+            label,
+            DiskFault {
+                torn_write: Some(TornWrite {
+                    after_writes: 0,
+                    keep_bytes: Some(10),
+                    crash: false,
+                }),
+                ..Default::default()
+            },
+        );
+    }
+    let data = Bytes::from(vec![2u8; 3000]);
+    let r = store.put_piece([1; 16], data.clone(), false).await;
+    assert!(r.is_err(), "both disks tore their first write: {r:?}");
+    assert_eq!(
+        store.failed_disks().len(),
+        2,
+        "a torn write marks its disk failed"
+    );
+}

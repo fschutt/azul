@@ -122,3 +122,7 @@ impl Faults {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "faults_tests.rs"]
+mod tests;
