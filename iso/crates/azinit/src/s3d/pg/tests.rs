@@ -1,0 +1,475 @@
+//! The engine on one server with 12 disks (stage 0): what it repairs, in which order, what it
+//! leaves alone, and what it reports.
+
+use std::path::Path;
+use std::time::Duration;
+
+use super::*;
+use crate::s3d::ec::{self, Layout};
+use crate::s3d::store::faults::Faults;
+use crate::s3d::store::shard::index::IndexConfig;
+use crate::s3d::store::shard::reader::ReadConfig;
+use crate::s3d::store::shard::{DiskSpec, ShardConfig, ShardStore};
+use azlin_proto::pghealth::DiskSpeed;
+use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
+use azlin_proto::placement::{pg_of, Placement, Placer, PG_COUNT};
+use azlin_proto::shard::{Held, PutShard, ShardKey};
+use bytes::Bytes;
+
+/// Later than any shard the tests write, so none counts as young.
+const NOW: i64 = 4_000_000_000;
+/// Small chunks keep the tests fast: shards of 2,560 bytes.
+const CHUNK: usize = 10_240;
+
+pub(crate) fn map12() -> ClusterMap {
+    let mut m = ClusterMap::first("t", Rule::ONE_SERVER, 0);
+    m.dcs.push(Dc {
+        id: 1,
+        name: "dc1".into(),
+        metro: String::new(),
+    });
+    m.servers.push(Server {
+        id: 1,
+        dc: 1,
+        name: "s1".into(),
+        sign_pubkey: String::new(),
+        cluster_addr: String::new(),
+        public_url: String::new(),
+    });
+    for id in 1..=12 {
+        m.disks.push(Disk {
+            id,
+            server: 1,
+            tag: format!("t{id}"),
+            capacity_gb: 16_000,
+            state: DiskState::In,
+            weight_milli: 1000,
+        });
+    }
+    m
+}
+
+pub(crate) fn store12(dir: &Path) -> Arc<ShardStore> {
+    let cfg = ShardConfig {
+        volume_bytes: 4 << 20,
+        preallocate: false,
+        queue_bytes: 16 << 20,
+        queue_wait: Duration::from_secs(2),
+        read: ReadConfig {
+            threads: 1,
+            queue: 64,
+            direct: false,
+        },
+        index: IndexConfig {
+            cache_kib: 512,
+            ram_cached: false,
+        },
+    };
+    let specs = (1..=12)
+        .map(|id| DiskSpec {
+            id,
+            dir: dir.join(format!("azlin-data{id}")),
+            index: None,
+        })
+        .collect();
+    let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+    Arc::new(ShardStore::open(specs, key, Arc::new(Faults::default()), cfg).unwrap())
+}
+
+pub(crate) struct Stage0 {
+    pub _dir: tempfile::TempDir,
+    pub store: Arc<ShardStore>,
+    pub map: Arc<ClusterMap>,
+    pub engine: PgEngine,
+}
+
+impl Stage0 {
+    pub fn new() -> Stage0 {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store12(dir.path());
+        Stage0 {
+            _dir: dir,
+            store,
+            map: Arc::new(map12()),
+            engine: PgEngine::for_tests(),
+        }
+    }
+
+    pub fn members(&self) -> Members {
+        Members::new(self.store.clone(), None, &self.map, 1)
+    }
+
+    pub async fn pass(&self, now: i64) -> PassReport {
+        self.engine
+            .pass(&self.members(), self.map.clone(), now)
+            .await
+    }
+
+    pub fn placement(&self, pg: u32) -> Placement {
+        Placer::new(&self.map).place(pg).unwrap()
+    }
+}
+
+/// A chunk: its id, its group, its bytes and its 6 shards.
+pub(crate) struct Chunk {
+    pub id: [u8; 16],
+    pub pg: u32,
+    pub data: Vec<u8>,
+    pub shards: Vec<Vec<u8>>,
+}
+
+pub(crate) fn chunk(n: u32) -> Chunk {
+    let h = blake3::hash(&n.to_le_bytes());
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&h.as_bytes()[..16]);
+    let mut data = vec![0u8; CHUNK];
+    let mut x = blake3::Hasher::new();
+    x.update(b"data");
+    x.update(&id);
+    x.finalize_xof().fill(&mut data);
+    let shards = ec::encode(Layout::new(4, 2), &data).unwrap();
+    Chunk {
+        id,
+        pg: pg_of(&id),
+        data,
+        shards,
+    }
+}
+
+/// Chunks of different groups.
+pub(crate) fn chunks(n: usize) -> Vec<Chunk> {
+    let mut out: Vec<Chunk> = Vec::new();
+    let mut i = 0u32;
+    while out.len() < n {
+        let c = chunk(i);
+        if out.iter().all(|o| o.pg != c.pg) {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
+pub(crate) fn skey(c: &Chunk, pos: u8) -> ShardKey {
+    ShardKey {
+        pg: c.pg,
+        chunk: c.id,
+        pos,
+    }
+}
+
+/// Writes shard `pos` of `c` (or `bytes` instead of it) to `disk`.
+pub(crate) async fn put_on(s: &Stage0, c: &Chunk, pos: u8, disk: u32, bytes: &[u8]) {
+    let req = PutShard {
+        from: 1,
+        disk,
+        key: skey(c, pos),
+        bucket: 7,
+        epoch: 1,
+        k: 4,
+        m: 2,
+        blake3: *blake3::hash(bytes).as_bytes(),
+        chunk_len: CHUNK as u32,
+        chunk_blake3: *blake3::hash(&c.data).as_bytes(),
+    };
+    s.store
+        .put(&req, Bytes::copy_from_slice(bytes))
+        .await
+        .unwrap();
+}
+
+/// Writes `c` to its homes, leaving out the positions in `skip`.
+pub(crate) async fn write(s: &Stage0, c: &Chunk, skip: &[u8]) {
+    let p = s.placement(c.pg);
+    for pos in 0..6u8 {
+        if !skip.contains(&pos) {
+            put_on(s, c, pos, p.disks[pos as usize], &c.shards[pos as usize]).await;
+        }
+    }
+}
+
+pub(crate) async fn read(s: &Stage0, disk: u32, c: &Chunk, pos: u8) -> Option<Vec<u8>> {
+    s.store
+        .get(Some(disk), &skey(c, pos), None)
+        .await
+        .ok()
+        .map(|(_, b)| b.to_vec())
+}
+
+fn healed(r: &PassReport, pg: u32) -> Healed {
+    r.healed
+        .iter()
+        .find(|(p, _)| *p == pg)
+        .map(|(_, h)| h.clone())
+        .unwrap_or_else(|| panic!("group {pg} was not healed: {:?}", r.tasks))
+}
+
+#[tokio::test]
+async fn a_whole_server_surveys_every_group_at_six_of_six_and_does_nothing() {
+    let s = Stage0::new();
+    for c in chunks(3) {
+        write(&s, &c, &[]).await;
+    }
+    let r = s.pass(NOW).await;
+    assert_eq!(
+        r.histogram.total(),
+        u64::from(PG_COUNT),
+        "one server acts for every group"
+    );
+    assert!(r.histogram.complete());
+    assert!(r.tasks.is_empty(), "{:?}", r.tasks);
+    assert!(r.healed.is_empty());
+    let h = s.engine.health();
+    assert!(h.settled);
+    assert_eq!(h.acting_pgs, PG_COUNT);
+    assert_eq!(h.disks.len(), 12);
+    assert_eq!(h.bytes_left, 0);
+}
+
+#[tokio::test]
+async fn a_missing_shard_is_rebuilt_on_its_home_with_the_bytes_it_had() {
+    let s = Stage0::new();
+    let c = chunk(1);
+    write(&s, &c, &[2]).await;
+    let r = s.pass(NOW).await;
+    assert_eq!(r.tasks.len(), 1);
+    assert_eq!(r.tasks[0].priority, Priority::Degraded);
+    assert_eq!(r.histogram.pgs[5], 1);
+    let h = healed(&r, c.pg);
+    assert_eq!((h.rebuilt, h.lost, h.worst), (1, 0, 5));
+    let home = s.placement(c.pg).disks[2];
+    assert_eq!(
+        read(&s, home, &c, 2).await.as_deref(),
+        Some(&c.shards[2][..])
+    );
+    let again = s.pass(NOW).await;
+    assert!(again.tasks.is_empty(), "whole again: {:?}", again.tasks);
+}
+
+#[tokio::test]
+async fn the_group_at_four_of_six_goes_before_the_one_at_five_and_any_four_rebuild_it() {
+    let s = Stage0::new();
+    let cs = chunks(2);
+    write(&s, &cs[1], &[0]).await;
+    write(&s, &cs[0], &[1, 4]).await;
+    let r = s.pass(NOW).await;
+    let order: Vec<(u32, Priority)> = r.tasks.iter().map(|t| (t.pg, t.priority)).collect();
+    assert_eq!(
+        order,
+        vec![
+            (cs[0].pg, Priority::Critical),
+            (cs[1].pg, Priority::Degraded)
+        ]
+    );
+    assert_eq!(healed(&r, cs[0].pg).rebuilt, 2);
+    assert_eq!(healed(&r, cs[1].pg).rebuilt, 1);
+    let p = s.placement(cs[0].pg);
+    for pos in [1u8, 4] {
+        let got = read(&s, p.disks[pos as usize], &cs[0], pos).await;
+        assert_eq!(got.as_deref(), Some(&cs[0].shards[pos as usize][..]));
+    }
+}
+
+#[tokio::test]
+async fn a_dead_disk_waits_ten_minutes_then_its_shards_are_rebuilt_on_the_next_candidates() {
+    let s = Stage0::new();
+    let c = chunk(7);
+    write(&s, &c, &[]).await;
+    let p = s.placement(c.pg);
+    let dead = p.disks[3];
+    drop(s.store.detach(dead));
+    let r = s.pass(NOW).await;
+    assert!(
+        r.healed.iter().all(|(_, h)| h.rebuilt == 0),
+        "a disk gone a moment ago may come back"
+    );
+    let h = s.engine.health();
+    let line = h.disks.iter().find(|d| d.disk == dead).unwrap();
+    assert_eq!(line.condition, DiskCondition::Missing);
+    let later = s.pass(NOW + 601).await;
+    assert_eq!(healed(&later, c.pg).rebuilt, 1);
+    let mut out = azlin_proto::placement::liveness::OutSet::default();
+    out.disks.insert(dead);
+    let moved = Placer::with_out(&s.map, &out).place(c.pg).unwrap();
+    assert_ne!(moved.disks[3], dead);
+    assert_eq!(
+        &moved.disks[..3],
+        &p.disks[..3],
+        "only the dead disk's position moves"
+    );
+    let got = read(&s, moved.disks[3], &c, 3).await;
+    assert_eq!(got.as_deref(), Some(&c.shards[3][..]));
+}
+
+#[tokio::test]
+async fn a_chunk_short_of_four_shards_is_counted_lost_and_nothing_is_guessed() {
+    let s = Stage0::new();
+    let c = chunk(3);
+    write(&s, &c, &[0, 1, 2]).await;
+    let r = s.pass(NOW).await;
+    let h = healed(&r, c.pg);
+    assert_eq!((h.lost, h.rebuilt, h.worst), (1, 0, 3));
+    assert_eq!(r.tasks[0].priority, Priority::Lost);
+    assert_eq!(s.engine.health().lost_chunks, 1);
+    assert_eq!(s.engine.health().histogram.worst(), Some(3));
+}
+
+#[tokio::test]
+async fn a_deleted_shard_does_not_come_back() {
+    let s = Stage0::new();
+    let c = chunk(4);
+    write(&s, &c, &[]).await;
+    let home = s.placement(c.pg).disks[1];
+    assert!(s.store.delete(home, &skey(&c, 1)).await.unwrap());
+    let r = s.pass(NOW).await;
+    let h = healed(&r, c.pg);
+    assert_eq!((h.deleted, h.rebuilt), (1, 0));
+    let held = s.store.peek(home, vec![skey(&c, 1)]).await.unwrap();
+    assert!(matches!(held[0], Held::Dead { .. }));
+}
+
+#[tokio::test]
+async fn a_chunk_written_a_moment_ago_is_left_to_its_writer() {
+    let s = Stage0::new();
+    let c = chunk(5);
+    write(&s, &c, &[5]).await;
+    let t = crate::util::now();
+    let r = s.pass(t).await;
+    let h = healed(&r, c.pg);
+    assert_eq!(h.rebuilt, 0);
+    assert!(h.waiting >= 1);
+    let later = s.pass(t + heal::YOUNG_SECS + 10).await;
+    assert_eq!(healed(&later, c.pg).rebuilt, 1);
+}
+
+#[tokio::test]
+async fn a_substitute_s_shard_goes_home_and_its_copy_is_deleted_after() {
+    let s = Stage0::new();
+    let c = chunk(6);
+    write(&s, &c, &[5]).await;
+    let p = s.placement(c.pg);
+    let sub = Placer::new(&s.map).candidates(c.pg, &p, 5, 2)[1];
+    put_on(&s, &c, 5, sub, &c.shards[5]).await;
+    let r = s.pass(NOW).await;
+    let h = healed(&r, c.pg);
+    assert_eq!(h.rebuilt, 0, "one read home beats four: no rebuild");
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!((pushed.copied, pushed.deleted), (1, 1));
+    let home = p.disks[5];
+    assert_eq!(
+        read(&s, home, &c, 5).await.as_deref(),
+        Some(&c.shards[5][..])
+    );
+    let held = s.store.peek(sub, vec![skey(&c, 5)]).await.unwrap();
+    assert!(matches!(held[0], Held::Dead { .. }), "the copy is gone");
+}
+
+#[tokio::test]
+async fn a_stray_whose_home_holds_it_already_is_only_deleted() {
+    let s = Stage0::new();
+    let c = chunk(8);
+    write(&s, &c, &[]).await;
+    let p = s.placement(c.pg);
+    let sub = Placer::new(&s.map).candidates(c.pg, &p, 2, 2)[1];
+    put_on(&s, &c, 2, sub, &c.shards[2]).await;
+    let r = s.pass(NOW).await;
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!((pushed.copied, pushed.deleted), (0, 1));
+}
+
+#[tokio::test]
+async fn a_wrong_parity_shard_from_a_buggy_writer_is_found_and_replaced() {
+    let s = Stage0::new();
+    let c = chunk(9);
+    let p = s.placement(c.pg);
+    for pos in [1u8, 2, 3, 5] {
+        put_on(&s, &c, pos, p.disks[pos as usize], &c.shards[pos as usize]).await;
+    }
+    let mut wrong = c.shards[4].clone();
+    wrong[17] ^= 0x5a;
+    put_on(&s, &c, 4, p.disks[4], &wrong).await;
+    let r = s.pass(NOW).await;
+    let h = healed(&r, c.pg);
+    assert_eq!(h.wrong, 1);
+    assert_eq!(
+        h.rebuilt, 2,
+        "the missing data shard and the wrong parity shard"
+    );
+    for pos in [0u8, 4] {
+        let got = read(&s, p.disks[pos as usize], &c, pos).await;
+        assert_eq!(got.as_deref(), Some(&c.shards[pos as usize][..]));
+    }
+}
+
+#[tokio::test]
+async fn a_paused_engine_still_surveys_but_repairs_nothing_until_resumed() {
+    let s = Stage0::new();
+    let c = chunk(10);
+    write(&s, &c, &[2]).await;
+    s.engine.pause(NOW + 3600);
+    let r = s.pass(NOW).await;
+    assert!(r.healed.is_empty());
+    assert_eq!(r.histogram.pgs[5], 1);
+    assert!(s.engine.health().paused);
+    assert!(!s.engine.paused(NOW + 3601), "a pause ends by itself");
+    s.engine.resume();
+    let r = s.pass(NOW).await;
+    assert_eq!(healed(&r, c.pg).rebuilt, 1);
+}
+
+#[tokio::test]
+async fn a_group_at_four_of_six_is_at_risk_from_when_it_dropped() {
+    let s = Stage0::new();
+    let c = chunk(11);
+    write(&s, &c, &[1, 4]).await;
+    s.engine.pause(NOW + 7200);
+    s.pass(NOW).await;
+    assert_eq!(s.engine.health().at_risk_since, Some(NOW));
+    s.pass(NOW + 3700).await;
+    assert_eq!(
+        s.engine.health().at_risk_since,
+        Some(NOW),
+        "still the time it dropped"
+    );
+    s.engine.resume();
+    s.pass(NOW + 3800).await;
+    s.pass(NOW + 3900).await;
+    assert_eq!(s.engine.health().at_risk_since, None, "repaired");
+}
+
+#[test]
+fn background_work_waits_for_its_share_of_the_disk() {
+    let b = Budgets::new(DiskSpeed::HDD, budget::LINK_BYTES_PER_SEC);
+    b.set_active(true);
+    let second = DiskSpeed::HDD.seq_bytes_per_sec;
+    assert_eq!(
+        b.disk_wait(1, second, 0),
+        Duration::ZERO,
+        "a full bucket starts the first second at once"
+    );
+    let wait = b.disk_wait(1, second, 0);
+    assert!(
+        wait >= Duration::from_millis(1900),
+        "the next second of disk time waits two: {wait:?}"
+    );
+    assert_eq!(
+        b.disk_wait(2, second, 0),
+        Duration::ZERO,
+        "another disk has its own bucket"
+    );
+    assert_eq!(
+        Budgets::unlimited().disk_wait(1, u64::MAX, 9),
+        Duration::ZERO
+    );
+}
+
+#[tokio::test]
+async fn the_pause_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = PgEngine::new(Some(dir.path()));
+    e.pause(NOW + 60);
+    let again = PgEngine::new(Some(dir.path()));
+    assert!(again.paused(NOW));
+    again.resume();
+    assert!(!PgEngine::new(Some(dir.path())).paused(NOW));
+}
