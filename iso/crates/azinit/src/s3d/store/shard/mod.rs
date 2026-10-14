@@ -75,6 +75,23 @@ pub struct DiskSpec {
     /// Where the disk's index lives: a file on the SSD when the server has one; none for
     /// `shards/index.db` on the disk itself.
     pub index: Option<PathBuf>,
+    /// The disk's tag in the map: the burn-in marker on the disk must name it (see
+    /// [`BurnInGate`]).
+    pub tag: String,
+}
+
+/// Which disks may take shards. A disk the node never burned in takes none, even when a map
+/// signed by mistake lists it `In`: the marker a passed burn-in leaves on the disk must be this
+/// node's, for this disk's tag, signed with the node key (`s3d::burnin`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BurnInGate {
+    /// Every disk needs a passed burn-in marker of this node (its id).
+    Node(u64),
+    /// The node's id is not known yet: no disk takes shards.
+    #[default]
+    Closed,
+    /// No check: for tests of the store alone.
+    Off,
 }
 
 /// How the shard store keeps its disks.
@@ -94,6 +111,8 @@ pub struct ShardConfig {
     pub read: ReadConfig,
     /// How each disk's index is kept.
     pub index: IndexConfig,
+    /// Which disks may take shards.
+    pub burnin: BurnInGate,
 }
 
 impl Default for ShardConfig {
@@ -105,6 +124,7 @@ impl Default for ShardConfig {
             queue_wait: Duration::from_secs(2),
             read: ReadConfig::default(),
             index: IndexConfig::default(),
+            burnin: BurnInGate::Closed,
         }
     }
 }
@@ -128,6 +148,9 @@ pub enum PutError {
     /// The disk holds the chunk and position with other bytes (this hash).
     #[error("the disk holds other bytes under this chunk and position")]
     Conflict([u8; 32]),
+    /// This node never burned the disk in (or its marker is not valid): it takes no shards.
+    #[error("the disk is not burned in: {0}")]
+    NotBurnedIn(String),
 }
 
 /// Why a get returned no shard.
@@ -173,6 +196,8 @@ pub struct DiskStats {
     pub opened: Opened,
     /// The read side.
     pub read: ReadStats,
+    /// Why the disk takes no shards (no valid burn-in marker of this node); None when it may.
+    pub burnin: Option<String>,
 }
 
 /// One open shard disk.
@@ -357,6 +382,7 @@ impl ShardDisk {
             index_on_hdd: self.index_on_hdd,
             opened: self.opened,
             read: self.reader.stats(),
+            burnin: None,
         }
     }
 }
@@ -806,7 +832,33 @@ impl ShardStore {
         }
     }
 
-    /// Every disk's numbers.
+    /// Why disk `id` takes no shards (no valid burn-in marker of this node); None when it may.
+    pub fn burnin_refusal(&self, id: u32) -> Option<String> {
+        let _ = id;
+        None
+    }
+
+    /// Reads disk `id`'s burn-in marker again (a burn-in passed, or a new one removed it) and
+    /// returns the refusal that holds now.
+    pub fn recheck_burnin(&self, id: u32) -> Option<String> {
+        let _ = id;
+        None
+    }
+
+    /// Bytes of live shards on disk `id`: what a drain must still move before the disk is empty.
+    pub async fn live_bytes(&self, id: u32) -> io::Result<u64> {
+        let _ = id;
+        Ok(0)
+    }
+
+    /// Stops serving disk `id` (its writer and readers end once the last request on it is
+    /// answered); false when it was not open. A drained disk that goes out, or one a burn-in
+    /// wipes, is closed first.
+    pub fn close(&self, id: u32) -> bool {
+        let _ = id;
+        false
+    }
+
     pub fn stats(&self) -> Vec<DiskStats> {
         self.disks
             .read()

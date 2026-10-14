@@ -51,12 +51,14 @@ fn service(dir: &std::path::Path, map: Arc<TestMap>) -> ShardService {
             cache_kib: 1024,
             ram_cached: false,
         },
+        burnin: crate::s3d::store::shard::BurnInGate::Off,
     };
     let specs = (1..=2)
         .map(|id| DiskSpec {
             id,
             dir: dir.join(format!("azlin-data{id}")),
             index: None,
+            tag: String::new(),
         })
         .collect();
     let store = ShardStore::open(specs, node_key(), Arc::new(Faults::default()), cfg).unwrap();
