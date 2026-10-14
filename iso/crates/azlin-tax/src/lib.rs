@@ -31,6 +31,7 @@ pub mod returns;
 pub mod skr04;
 pub mod tedb;
 pub mod threshold;
+pub mod yearend;
 
 pub use country::Country;
 pub use day::{Day, Month, Period, Quarter};
