@@ -109,6 +109,7 @@ pub fn init(prefix: &str, level: LevelFilter, to_stderr: bool) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn push_ring(line: String) {
     let Some(l) = LOGGER.get() else { return };
     if let Ok(mut ring) = l.ring.lock() {

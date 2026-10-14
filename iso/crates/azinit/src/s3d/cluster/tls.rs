@@ -67,7 +67,7 @@ pub fn ed25519_pubkey_of(cert: &[u8]) -> Option<[u8; 32]> {
 /// Parses one TLV: returns `(total length including header, contents)`.
 pub(crate) fn tlv(b: &[u8]) -> Option<(usize, &[u8])> {
     let (len, hdr) = match *b.get(1)? {
-        n if n < 0x80 => (n as usize, 2),
+        n if n < 0x80 => (n as usize, 2usize),
         0x81 => (*b.get(2)? as usize, 3),
         0x82 => (u16::from_be_bytes([*b.get(2)?, *b.get(3)?]) as usize, 4),
         _ => return None,

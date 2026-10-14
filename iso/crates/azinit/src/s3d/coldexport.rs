@@ -297,7 +297,7 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
     }
     let (endpoint, target_bucket, s3, http) =
         target(node).ok_or("no export target and no epoch secret")?;
-    drain_staged(node, &s3, &mut out).await?;
+    drain_staged(node, &s3, &http, &mut out).await?;
     let cursor = client
         .query(
             "select max(exported_until) as t from cold_bundles where block_id = ?",

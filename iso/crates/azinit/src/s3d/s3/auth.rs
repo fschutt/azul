@@ -197,18 +197,24 @@ pub fn ban_refusal(
 /// What a request that names a key or prefix outside its credential's prefix is told.
 pub const OUTSIDE_PREFIX: &str = "key outside the granted prefix";
 
+/// A query's decoded `(name, value)` pairs, parsed the way s3s parses the query it verifies
+/// (serde_urlencoded into pairs), so the names and values checked here are the ones s3s signed.
+/// `None` for a query s3s cannot parse either.
+fn query_pairs(q: &str) -> Option<Vec<(String, String)>> {
+    serde_urlencoded::from_str::<Vec<(String, String)>>(q).ok()
+}
+
 /// Whether a request is query auth (a presigned URL): its query names `X-Amz-Signature` (SigV4) or
-/// `Signature` (SigV2), in any case. The names are decoded as s3s decodes them ([`s3s::OrderedQs`]),
+/// `Signature` (SigV2), in any case. The names are decoded as s3s decodes them ([`query_pairs`]),
 /// so an encoded name (`X-Amz-%53ignature`) that s3s verifies as a presigned URL counts here too; a
 /// query s3s cannot parse counts as presigned (s3s refuses it anyway).
 pub fn is_presigned(query: Option<&str>) -> bool {
     let Some(q) = query else {
         return false;
     };
-    let Ok(qs) = s3s::OrderedQs::parse(q) else {
+    let Some(pairs) = query_pairs(q) else {
         return true;
     };
-    let pairs: &[(String, String)] = qs.as_ref();
     pairs.iter().any(|(k, _)| {
         k.eq_ignore_ascii_case("X-Amz-Signature") || k.eq_ignore_ascii_case("Signature")
     })
@@ -251,8 +257,11 @@ fn session_token(cx: &S3AccessContext<'_>) -> Option<String> {
         return Some(v.to_string());
     }
     // Presigned URLs carry it in the query, decoded as s3s decoded (and verified) it.
-    let qs = s3s::OrderedQs::parse(cx.uri().query()?).ok()?;
-    qs.get_unique("X-Amz-Security-Token").map(String::from)
+    // A name given twice has no single signed value, as for s3s's own lookup.
+    let pairs = query_pairs(cx.uri().query()?)?;
+    let mut tokens = pairs.into_iter().filter(|(k, _)| k == "X-Amz-Security-Token");
+    let (_, token) = tokens.next()?;
+    tokens.next().is_none().then_some(token)
 }
 
 #[async_trait::async_trait]

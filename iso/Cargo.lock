@@ -350,6 +350,7 @@ dependencies = [
  "aws-lc-rs",
  "azinit",
  "azlin-proto",
+ "azlin-tax",
  "azlin-token",
  "base64 0.22.1",
  "blake3",
@@ -373,7 +374,6 @@ dependencies = [
  "jsonwebtoken",
  "libc",
  "log",
- "md-5",
  "mimalloc",
  "openraft",
  "postcard",
@@ -430,7 +430,6 @@ dependencies = [
  "jsonwebtoken",
  "libc",
  "log",
- "md-5",
  "mimalloc",
  "n0-dns-resolver",
  "n0-error",
@@ -448,6 +447,7 @@ dependencies = [
  "s3s",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sha2 0.11.0",
  "subtle",
  "tempfile",
@@ -496,6 +496,7 @@ dependencies = [
  "hex",
  "hkdf",
  "hmac 0.13.0",
+ "md-5",
  "postcard",
  "serde",
  "serde_json",
@@ -509,10 +510,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-tax"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+]
+
+[[package]]
 name = "azlin-token"
 version = "0.1.0"
 dependencies = [
  "azlin-proto",
+ "azlin-tax",
  "base64 0.22.1",
  "blake3",
  "blind-rsa-signatures",

@@ -44,6 +44,9 @@ n0-dns-resolver = { version = "=0.1.0", default-features = false, features = ["t
 # iroh's resolver errors (util/dns.rs `for_iroh`), the version iroh 1.3.0 uses
 n0-error = { version = "=1.0.1", optional = true }
 s3s = { workspace = true }
+# The query parser s3s verifies presigned URLs with (s3s/http/ordered_qs.rs), so the auth checks read
+# the query exactly as s3s does; already in the lock through s3s
+serde_urlencoded = "=0.7.1"
 openraft = { workspace = true }
 reed-solomon-simd = { workspace = true }
 rustls = { workspace = true }

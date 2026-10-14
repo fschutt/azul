@@ -22,7 +22,7 @@ use azlin_proto::args;
 use azlin_proto::hrana::Stmt;
 use azlin_proto::master::Pin;
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
 use serde_json::json;
