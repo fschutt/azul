@@ -415,7 +415,7 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
             let day = azlin_proto::time::day_start(now);
             svc.db
                 .execute_many(&[azlin_proto::stmts::payment_without_money(
-                    day, &*id, "declined", &*reason,
+                    day, id, "declined", reason,
                 )])
                 .await
                 .map_err(db_err)?;
@@ -523,7 +523,7 @@ pub async fn approve_paid<H: HttpPost>(
                     "update checkouts set status = 'declined' where id = ? and status = 'pending'",
                     args![id],
                 ),
-                azlin_proto::stmts::payment_without_money(day, &*id, "declined", "mandate stopped"),
+                azlin_proto::stmts::payment_without_money(day, id, "declined", "mandate stopped"),
             ];
             svc.db.transaction(&declined).await.map_err(db_err)?;
             return Err(Response::error(

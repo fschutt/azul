@@ -76,7 +76,7 @@ pub fn rows() -> Vec<RateRow> {
                 country: Country::parse(code)?,
                 from: Day::parse(from)?,
                 permille: *permille,
-                source: *source,
+                source,
             })
         })
         .collect()

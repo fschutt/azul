@@ -217,7 +217,7 @@ pub async fn list_doc(ctl: &Ctl, all: bool) -> anyhow::Result<ListDoc> {
         every.into_iter().partition(|r| r.responded_at.is_none());
     let mut requests = open;
     if all {
-        answered.sort_by(|a, b| b.responded_at.cmp(&a.responded_at));
+        answered.sort_by_key(|r| std::cmp::Reverse(r.responded_at));
         requests.extend(answered);
     }
     Ok(ListDoc {

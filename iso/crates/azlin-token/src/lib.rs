@@ -319,7 +319,7 @@ fn default_year() -> i64 {
 /// (a database before generations, or a generation this server was not given) its newest master.
 pub fn pick_master(held: &[MasterKey], rows: &[(u32, String)]) -> Option<MasterKey> {
     let mut newest_first: Vec<&(u32, String)> = rows.iter().collect();
-    newest_first.sort_by(|a, b| b.0.cmp(&a.0));
+    newest_first.sort_by_key(|r| std::cmp::Reverse(r.0));
     for (gen, pubkey) in newest_first {
         let ours = held
             .iter()
@@ -629,7 +629,7 @@ impl<H: HttpPost> Service<H> {
             .map(|p| {
                 log_err(&p.message);
                 let message: String = p.message.chars().take(500).collect();
-                azlin_proto::stmts::node_event(0, now, "error", &*p.kind, &message, 1)
+                azlin_proto::stmts::node_event(0, now, "error", p.kind, &message, 1)
             })
             .collect();
         if let Err(e) = self.db.execute_many(&stmts).await {

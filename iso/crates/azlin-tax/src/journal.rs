@@ -228,9 +228,8 @@ pub fn verify_from(
     first_seq: i64,
     prev_hash: &str,
 ) -> Result<usize, ChainError> {
-    let mut expected = first_seq;
     let mut prev = prev_hash.to_string();
-    for e in entries {
+    for (expected, e) in (first_seq..).zip(entries) {
         if e.seq != expected {
             return Err(ChainError::Gap {
                 expected,
@@ -244,7 +243,6 @@ pub fn verify_from(
             return Err(ChainError::BadHash { seq: e.seq });
         }
         prev.clone_from(&e.hash);
-        expected += 1;
     }
     Ok(entries.len())
 }

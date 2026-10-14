@@ -251,7 +251,7 @@ pub async fn rebuild_piece(node: &Node, chunk: &ChunkRef, slot: u32) -> Result<B
     let want = chunk.piece_for_slot(slot as usize);
     let mut have: Vec<(usize, Vec<u8>)> = Vec::new();
     for s in 0..layout.n() {
-        if s == slot as usize || chunk.pieces.get(s).map_or(true, |p| p.is_none()) {
+        if s == slot as usize || chunk.pieces.get(s).is_none_or(|p| p.is_none()) {
             continue;
         }
         match fetch_piece(node, chunk, s).await {

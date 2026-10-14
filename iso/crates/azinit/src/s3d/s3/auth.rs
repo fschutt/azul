@@ -46,13 +46,13 @@ impl Caller {
 
 /// Whether `key` is inside the granted prefix (`None`: the whole bucket).
 pub fn key_in_scope(granted: Option<&str>, key: &str) -> bool {
-    granted.map_or(true, |p| key.starts_with(p))
+    granted.is_none_or(|p| key.starts_with(p))
 }
 
 /// Whether a listing of `prefix` stays inside the granted prefix: it names the granted prefix or one
 /// under it (a shorter one would list the neighbours' names).
 pub fn prefix_in_scope(granted: Option<&str>, prefix: &str) -> bool {
-    granted.map_or(true, |p| prefix.starts_with(p))
+    granted.is_none_or(|p| prefix.starts_with(p))
 }
 
 /// Whether the upload made for `upload_key` may be used through `key`: an upload id names one key,

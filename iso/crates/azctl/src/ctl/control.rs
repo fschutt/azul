@@ -790,9 +790,9 @@ impl Ctl {
 
     /// Signs again, with `master`, the rows the nodes trust and MACs the token server's rows: those
     /// one of `held` signed or MAC'd (AZLINSEC17 fix 5, F25, F33). A row without a signature or a
-    /// MAC (from before them) is adopted by the first signing after the upgrade only - the root's
-    /// (`first`), or the rollout's once the token server that signs and MACs its rows is deployed
-    /// - and never again: one after that is a Turso writer's, left as it is and refused.
+    /// MAC (from before them) is adopted by the first signing after the upgrade only (the root's,
+    /// `first`, or the rollout's once the token server that signs and MACs its rows is deployed)
+    /// and never again: one after that is a Turso writer's, left as it is and refused.
     /// `AZLIN_ADOPT_ROWS=1` adopts again (an upgrade done out of order); dev always adopts.
     pub async fn sign_rows(
         &self,

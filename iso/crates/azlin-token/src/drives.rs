@@ -328,11 +328,11 @@ async fn authenticate_as<H: HttpPost>(
                 rowsig::family_revoke("family = ?", this.clone(), now, "reuse"),
                 revocation(&master, drive, Some(row.str("member")), now),
                 azlin_proto::stmts::lockdown_log(
-                    &*drive,
+                    drive,
                     now,
                     "token_reuse",
                     &row.str("member"),
-                    Some(&*family),
+                    Some(family),
                 ),
             ])
             .await
@@ -582,7 +582,7 @@ pub async fn node_list<H: HttpPost>(
                 "iroh_addrs": iroh_addrs,
             });
             // D36: the node's name on the failover domain, when it is on
-            if let Some(u) = failover_of(*n) {
+            if let Some(u) = failover_of(n) {
                 entry["failover_url"] = json!(u);
             }
             entry
@@ -591,7 +591,7 @@ pub async fn node_list<H: HttpPost>(
     // the primary names first, then the failover domain's (D36): a client that cannot resolve
     // the first ones tries the others
     let mut urls: Vec<String> = ordered.iter().map(|n| n.public_url.clone()).collect();
-    urls.extend(ordered.iter().filter_map(|n| failover_of(*n)));
+    urls.extend(ordered.iter().filter_map(|n| failover_of(n)));
     let _ = semver_key("0");
     Ok((list, urls))
 }
@@ -1031,7 +1031,7 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
     let detail = format!("pick-up {n} of {}", pool::CLAIMS_MAX);
     svc.db
         .execute_many(&[azlin_proto::stmts::lockdown_log(
-            &*id,
+            id,
             now,
             "claim",
             "ticket",
@@ -1168,10 +1168,10 @@ pub async fn lockdown<H: HttpPost>(
         "lockdown"
     };
     let mut stmts = vec![azlin_proto::stmts::lockdown_log(
-        &*id,
+        id,
         now,
         action,
-        &*member,
+        &member,
         Some(&*new_family_id),
     )];
     let master = svc.current_master().await?;
@@ -1300,7 +1300,7 @@ pub async fn lockdown_cancel<H: HttpPost>(
         .execute_many(&[
             rowsig::family_revoke(pending, args![id], now, "lockdown_cancelled"),
             Stmt::new("update drives set lockdown_pending_until = null, lockdown_at = null, lockdown_by = null where id = ?", args![id]),
-            azlin_proto::stmts::lockdown_log(&*id, now, "lockdown_cancelled", &*member, None),
+            azlin_proto::stmts::lockdown_log(id, now, "lockdown_cancelled", &member, None),
         ])
         .await
         .map_err(db_err)?;
@@ -1370,7 +1370,7 @@ async fn finish_lockdown<H: HttpPost>(
             "update drives set lockdown_pending_until = null where id = ?",
             args![id],
         ),
-        azlin_proto::stmts::lockdown_log(&*id, now, "lockdown_completed", "recovery", None),
+        azlin_proto::stmts::lockdown_log(id, now, "lockdown_completed", "recovery", None),
     ]);
     svc.db.execute_many(&stmts).await.map_err(db_err)?;
     rowsig::mac_revoked_families(&svc.db, &master, "drive = ?", args![id], now)
@@ -1453,7 +1453,7 @@ pub async fn restore<H: HttpPost>(
         .await
         .map_err(db_err)?;
     let log =
-        azlin_proto::stmts::lockdown_log(&*id, now, "restore_requested", "device", Some(&*rid));
+        azlin_proto::stmts::lockdown_log(id, now, "restore_requested", "device", Some(&*rid));
     svc.db.execute_many(&[log]).await.map_err(db_err)?;
     Ok(Response::json(
         202,

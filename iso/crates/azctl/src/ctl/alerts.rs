@@ -260,7 +260,7 @@ pub fn alerts_doc(
         }
     }
     open.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.opened_at.cmp(&b.1.opened_at)));
-    history.sort_by(|a, b| b.resolved_at.cmp(&a.resolved_at));
+    history.sort_by_key(|p| std::cmp::Reverse(p.resolved_at));
     history.truncate(HISTORY_ROWS);
     AlertsDoc {
         open: open.into_iter().map(|(_, r)| r).collect(),

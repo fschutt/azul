@@ -1380,7 +1380,7 @@ pub fn due_notices(rows: &[PageRow], mutes: &[Mute], now: i64, last_more_at: Opt
         }
     }
     // the most severe first, an opening before an all-clear, the oldest first
-    due.sort_by(|a, b| a.0.cmp(&b.0));
+    due.sort_by_key(|a| a.0);
     let hour_ago = now.saturating_sub(3600);
     let sent_last_hour: usize = rows
         .iter()

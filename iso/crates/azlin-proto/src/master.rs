@@ -84,7 +84,7 @@ impl MasterKey {
         if keys.is_empty() {
             return Err("no token master".into());
         }
-        keys.sort_by(|a, b| b.gen.cmp(&a.gen));
+        keys.sort_by_key(|k| std::cmp::Reverse(k.gen));
         Ok(keys)
     }
 
@@ -96,7 +96,7 @@ impl MasterKey {
     /// The entries of `keys`, newest first, comma-separated (what the token server's secret holds).
     pub fn list_string(keys: &[MasterKey]) -> String {
         let mut sorted: Vec<&MasterKey> = keys.iter().collect();
-        sorted.sort_by(|a, b| b.gen.cmp(&a.gen));
+        sorted.sort_by_key(|k| std::cmp::Reverse(k.gen));
         let entries: Vec<String> = sorted.iter().map(|k| k.entry()).collect();
         entries.join(",")
     }

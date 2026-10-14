@@ -1044,7 +1044,7 @@ fn find_by(doc: &Value, list: &str, key: &str, want: &str) -> Option<Value> {
     let items = doc[list].as_array()?;
     let hit = items.iter().find(|x| match &x[key] {
         Value::String(s) => s == want,
-        other => other.to_string() == want,
+        other => other == want,
     });
     hit.cloned()
 }

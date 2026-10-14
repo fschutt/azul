@@ -377,8 +377,8 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
     for ev in events.iter() {
         let day = Day::from_unix(ev.i64("at"));
         let year = day.year();
-        if !totals.contains_key(&year) {
-            totals.insert(year, year_totals(db, year).await?);
+        if let std::collections::btree_map::Entry::Vacant(e) = totals.entry(year) {
+            e.insert(year_totals(db, year).await?);
         }
         let ctx = Context {
             oss_since,

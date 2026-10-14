@@ -4274,7 +4274,7 @@ fn follow_bucket(
             };
             let c = S3Client::new(&block.endpoint, &bucket, &creds);
             let now = azinit::util::now();
-            if i % 5 == 0 {
+            if i.is_multiple_of(5) {
                 if let Ok(r) = send(&http, c.delete_object(now, &key)).await {
                     if r.0 == 204 || r.0 == 200 {
                         state.insert(key, None);

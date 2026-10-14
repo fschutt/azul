@@ -101,7 +101,7 @@ pub fn default_data_disks(server: &Server, boot: &BootDisk) -> Vec<String> {
 
 /// The boot disk must not be a data disk too (the script would format what it just wrote).
 pub fn check_disks(boot: &BootDisk, data: &[String]) -> anyhow::Result<()> {
-    if data.iter().any(|d| *d == boot.device) {
+    if data.contains(&boot.device) {
         return Err(out::err(
             out::REFUSED,
             format!(

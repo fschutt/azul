@@ -151,7 +151,7 @@ pub async fn ban_drive<H: HttpPost>(
             "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
             args![now, bucket],
         ),
-        azlin_proto::stmts::lockdown_log(&*drive, now, "ban", &*by, Some(&*detail)),
+        azlin_proto::stmts::lockdown_log(drive, now, "ban", by, Some(&*detail)),
     ])
     .await?;
     rowsig::revoke_keys(db, master, "bucket = ?", args![bucket], now).await?;
@@ -177,7 +177,7 @@ pub async fn unban_drive<H: HttpPost>(
             "update drives set ban_reason = null, ban_until = null, ban_mac = null where id = ?",
             args![drive],
         ),
-        azlin_proto::stmts::lockdown_log(&*drive, now, "unban", &*by, None),
+        azlin_proto::stmts::lockdown_log(drive, now, "unban", by, None),
     ])
     .await?;
     let made = format!("bucket = ? and reason like '{LINK_BLOCK_PREFIX}%'");
