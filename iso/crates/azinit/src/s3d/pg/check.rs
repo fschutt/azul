@@ -221,9 +221,126 @@ pub async fn check_chunk(
     chunk: [u8; 16],
     epoch: u64,
 ) -> ChunkCheck {
-        let _ = (members, view, catalog, pg, chunk, epoch);
-    ChunkCheck { pg, chunk: String::new(), shards: Vec::new(), parity_ok: None, chunk_hash_ok: None, catalog_ok: None, receipts_ok: None, fixed: Vec::new() }
+    let mut reads = Vec::with_capacity(SHARDS);
+    for pos in 0..SHARDS as u8 {
+        reads.push(read_pos(members, view, ShardKey { pg, chunk, pos }).await);
     }
+    // the header the most shards agree on; the others do not belong to this chunk's codeword
+    let mut codes: Vec<(Code, usize)> = Vec::new();
+    for (c, _) in reads.iter().filter_map(|r| r.got.as_ref()) {
+        match codes.iter_mut().find(|(x, _)| x == c) {
+            Some((_, n)) => *n += 1,
+            None => codes.push((*c, 1)),
+        }
+    }
+    let code = codes.iter().max_by_key(|(_, n)| *n).map(|(c, _)| *c);
+    for r in reads.iter_mut() {
+        if let (Some(c), Some((x, _))) = (code, &r.got) {
+            if *x != c {
+                r.state = ShardState::Mismatch;
+            }
+        }
+    }
+    let have: Vec<(u8, Bytes)> = reads
+        .iter()
+        .filter(|r| r.state == ShardState::Ok)
+        .filter_map(|r| r.got.as_ref().map(|(_, b)| (r.pos, b.clone())))
+        .collect();
+    let mut out = ChunkCheck {
+        pg,
+        chunk: azlin_proto::hex(&chunk),
+        shards: reads
+            .iter()
+            .map(|r| ShardSeen {
+                pos: r.pos,
+                disk: r.disk,
+                state: r.state,
+            })
+            .collect(),
+        parity_ok: None,
+        chunk_hash_ok: None,
+        catalog_ok: None,
+        receipts_ok: None,
+        fixed: Vec::new(),
+    };
+    let Some(c) = code else {
+        return out;
+    };
+    if let Some(cat) = catalog {
+        out.catalog_ok = cat
+            .chunk(&chunk)
+            .map(|(len, hash)| len == c.chunk_len && hash == c.chunk_blake3);
+        out.receipts_ok = cat.receipts(&chunk).map(|rs| {
+            rs.iter().all(|r| {
+                have.iter()
+                    .any(|(p, b)| *p == r.pos && blake3::hash(b).as_bytes() == &r.blake3)
+            })
+        });
+    }
+    if have.len() < DATA_SHARDS {
+        return out;
+    }
+    let layout = Layout::new(u32::from(c.k), u32::from(c.m));
+    let solved = match solve(layout, c.chunk_len as usize, &c.chunk_blake3, &have) {
+        Ok(s) => s,
+        Err(_) => {
+            out.chunk_hash_ok = Some(false);
+            return out;
+        }
+    };
+    out.chunk_hash_ok = Some(true);
+    let mismatched = reads.iter().any(|r| r.state == ShardState::Mismatch);
+    out.parity_ok = Some(solved.wrong.is_empty() && !mismatched);
+    // replace the wrong, corrupt and mismatched shards this server holds on their homes
+    for r in &reads {
+        let wrong = solved.wrong.contains(&r.pos)
+            || matches!(r.state, ShardState::Corrupt | ShardState::Mismatch);
+        let Some(d) = r.disk else {
+            continue;
+        };
+        if !wrong || !members.is_mine(d) || view.home(pg, usize::from(r.pos)) != Some(d) {
+            continue;
+        }
+        let key = ShardKey {
+            pg,
+            chunk,
+            pos: r.pos,
+        };
+        let Some(bytes) = solved.shards.get(usize::from(r.pos)) else {
+            continue;
+        };
+        if members.forget_local(d, &key, None).await.is_err() {
+            continue;
+        }
+        let req = PutShard {
+            from: u64::from(members.me),
+            disk: d,
+            key,
+            bucket: c.bucket,
+            epoch,
+            k: c.k,
+            m: c.m,
+            blake3: *blake3::hash(bytes).as_bytes(),
+            chunk_len: c.chunk_len,
+            chunk_blake3: c.chunk_blake3,
+        };
+        if members
+            .put(req, Bytes::copy_from_slice(bytes))
+            .await
+            .is_ok()
+        {
+            out.fixed.push(r.pos);
+            crate::event!(
+                log::Level::Warn,
+                "shard_wrong",
+                "the check replaced shard {} of chunk {} in group {pg} on disk {d}",
+                r.pos,
+                out.chunk
+            );
+        }
+    }
+    out
+}
 
 /// The check of this server's sample: the chunks picked, each checked.
 pub async fn check(
