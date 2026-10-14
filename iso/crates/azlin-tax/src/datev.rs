@@ -47,8 +47,9 @@ pub struct DatevSettings {
 }
 
 impl Default for DatevSettings {
+    /// SKR 04: the chart the books are kept in (`crate::skr04`).
     fn default() -> Self {
-        DatevSettings::skr03()
+        DatevSettings::skr04()
     }
 }
 
@@ -213,7 +214,7 @@ fn row(e: &Entry, s: &DatevSettings) -> String {
 }
 
 /// The provider's (or method's) clearing account, else the default.
-fn clearing_account(e: &Entry, s: &DatevSettings) -> String {
+pub(crate) fn clearing_account(e: &Entry, s: &DatevSettings) -> String {
     let names = [e.provider.as_deref(), e.method.as_deref()];
     s.clearing_by_provider
         .iter()
@@ -223,7 +224,7 @@ fn clearing_account(e: &Entry, s: &DatevSettings) -> String {
 }
 
 /// `Azlin Storage 1TB, 12 months FR J42`, `Storno ...` for a reversal; at most 60 characters.
-fn booking_text(e: &Entry) -> String {
+pub(crate) fn booking_text(e: &Entry) -> String {
     let storno = match e.kind {
         Kind::Reversal => "Storno ",
         Kind::Sale | Kind::VoucherSale => "",

@@ -164,11 +164,46 @@ impl Entry {
     /// SHA-256 over `prev_hash`, a record separator and [`Entry::canonical`], lowercase hex.
     #[must_use]
     pub fn compute_hash(&self) -> String {
-        let mut data = self.prev_hash.clone().into_bytes();
-        data.push(0x1e);
-        data.extend_from_slice(self.canonical().as_bytes());
-        let digest: [u8; 32] = Sha256::digest(&data).into();
-        hex(&digest)
+        chain_hash(&self.prev_hash, &self.canonical())
+    }
+}
+
+/// The link of every hash chain in the books: SHA-256 over the previous record's hash, a record
+/// separator and the record's canonical text, lowercase hex.
+#[must_use]
+pub fn chain_hash(prev_hash: &str, canonical: &str) -> String {
+    let mut data = prev_hash.as_bytes().to_vec();
+    data.push(0x1e);
+    data.extend_from_slice(canonical.as_bytes());
+    let digest: [u8; 32] = Sha256::digest(&data).into();
+    hex(&digest)
+}
+
+/// A record of a hash chain: the sales journal's entries and the books journal's records.
+pub trait Chained {
+    /// 1, 2, 3 ... without gaps.
+    fn seq(&self) -> i64;
+    fn prev_hash(&self) -> &str;
+    fn hash(&self) -> &str;
+    /// The hash the record's content gives now.
+    fn compute_hash(&self) -> String;
+}
+
+impl Chained for Entry {
+    fn seq(&self) -> i64 {
+        self.seq
+    }
+
+    fn prev_hash(&self) -> &str {
+        &self.prev_hash
+    }
+
+    fn hash(&self) -> &str {
+        &self.hash
+    }
+
+    fn compute_hash(&self) -> String {
+        Entry::compute_hash(self)
     }
 }
 
@@ -228,23 +263,33 @@ pub fn verify_from(
     first_seq: i64,
     prev_hash: &str,
 ) -> Result<usize, ChainError> {
+    verify_chain(entries, first_seq, prev_hash)
+}
+
+/// Verifies any chain: `records` must start at `first_seq` after the record whose hash is
+/// `prev_hash`, each pointing to its predecessor and matching its own content.
+pub fn verify_chain<T: Chained>(
+    records: &[T],
+    first_seq: i64,
+    prev_hash: &str,
+) -> Result<usize, ChainError> {
     let mut prev = prev_hash.to_string();
-    for (expected, e) in (first_seq..).zip(entries) {
-        if e.seq != expected {
+    for (expected, r) in (first_seq..).zip(records) {
+        if r.seq() != expected {
             return Err(ChainError::Gap {
                 expected,
-                found: e.seq,
+                found: r.seq(),
             });
         }
-        if e.prev_hash != prev {
-            return Err(ChainError::BadLink { seq: e.seq });
+        if r.prev_hash() != prev {
+            return Err(ChainError::BadLink { seq: r.seq() });
         }
-        if e.compute_hash() != e.hash {
-            return Err(ChainError::BadHash { seq: e.seq });
+        if r.compute_hash() != r.hash() {
+            return Err(ChainError::BadHash { seq: r.seq() });
         }
-        prev.clone_from(&e.hash);
+        prev = r.hash().to_string();
     }
-    Ok(entries.len())
+    Ok(records.len())
 }
 
 #[cfg(test)]

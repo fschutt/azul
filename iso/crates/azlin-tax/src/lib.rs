@@ -12,6 +12,7 @@
 
 pub mod assets;
 pub mod booking;
+pub mod books;
 pub mod costmodel;
 pub mod country;
 pub mod datev;
@@ -21,6 +22,7 @@ pub mod evidence;
 pub mod fees;
 pub mod foreign;
 pub mod journal;
+pub mod ledger;
 pub mod money;
 pub mod project;
 pub mod purchases;
