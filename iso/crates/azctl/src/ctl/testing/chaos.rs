@@ -2411,11 +2411,11 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             true,
                         )
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| format!("{e:#}"))?;
                         let ops = ops_for_dev().map_err(|e| e.to_string())?;
                         super::super::fleet::bucket_move_finish(&ops, &cx.target.bucket, true)
                             .await
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| format!("{e:#}"))?;
                         Ok("moved".into())
                     },
                 )
@@ -2578,7 +2578,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             .ok_or("one block only")?;
                         super::super::fleet::bucket_move(&ctl, bucket, &to.name, false, true)
                             .await
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| format!("{bucket} on {before} -> {}: {e:#}", to.name))?;
                         let r: serde_json::Value = http
                             .post(format!("{url}/v1/drives/{id}/credentials"))
                             .bearer_auth(token)
@@ -4088,6 +4088,16 @@ async fn datacenter_loss(cx: &Ctx, suite: &mut Suite) {
             || async {
                 let mut bad = Vec::new();
                 for (key, h) in before.iter().take(200) {
+                    // the load goes on: a key it deleted after the snapshot answers 404 rightly
+                    let deleted_since = load
+                        .ledger
+                        .deleted
+                        .lock()
+                        .map(|d| d.contains(key))
+                        .unwrap_or(false);
+                    if deleted_since {
+                        continue;
+                    }
                     let now_h = load
                         .ledger
                         .writes
