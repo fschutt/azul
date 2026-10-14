@@ -51,33 +51,40 @@ pub struct Histogram {
 impl Histogram {
     /// Counts one group whose worst chunk has `shards` shards (more than 6 counts as 6).
     pub fn add(&mut self, shards: u8) {
-        let _ = shards;
+        let i = usize::from(shards).min(SHARDS);
+        if let Some(c) = self.pgs.get_mut(i) {
+            *c = c.saturating_add(1);
+        }
     }
 
     /// Adds another node's groups.
     pub fn merge(&mut self, other: &Histogram) {
-        let _ = other;
+        for (a, b) in self.pgs.iter_mut().zip(other.pgs.iter()) {
+            *a = a.saturating_add(*b);
+        }
     }
 
     /// Groups counted.
     pub fn total(&self) -> u64 {
-        0
+        self.pgs.iter().fold(0u64, |a, b| a.saturating_add(*b))
     }
 
     /// Groups whose worst chunk has fewer than `shards` shards.
     pub fn below(&self, shards: u8) -> u64 {
-        let _ = shards;
-        0
+        self.pgs
+            .iter()
+            .take(usize::from(shards))
+            .fold(0u64, |a, b| a.saturating_add(*b))
     }
 
     /// The fewest shards of any group counted; none when nothing was counted.
     pub fn worst(&self) -> Option<u8> {
-        None
+        self.pgs.iter().position(|c| *c > 0).map(|i| i as u8)
     }
 
     /// Every group counted has all 6 shards of every chunk.
     pub fn complete(&self) -> bool {
-        true
+        self.below(SHARDS as u8) == 0
     }
 }
 
@@ -107,8 +114,12 @@ impl Priority {
     /// The priority of repairing a group whose worst chunk has `present` shards; a whole group
     /// that still needs work (its shards are in the wrong place) is backfill.
     pub fn of_shards(present: u8) -> Priority {
-        let _ = present;
-        Priority::Scrub
+        match present {
+            0..=3 => Priority::Lost,
+            4 => Priority::Critical,
+            5 => Priority::Degraded,
+            _ => Priority::Backfill,
+        }
     }
 
     pub fn as_str(self) -> &'static str {
@@ -136,8 +147,13 @@ pub struct Task {
 /// Sorts `tasks` into the order they run: priority, then bytes at risk (most first), then the
 /// group number, so every node orders the same tasks the same way.
 pub fn order(tasks: &mut [Task]) {
-        let _ = tasks;
-    }
+    tasks.sort_by(|a, b| {
+        a.priority
+            .cmp(&b.priority)
+            .then(b.bytes_at_risk.cmp(&a.bytes_at_risk))
+            .then(a.pg.cmp(&b.pg))
+    });
+}
 
 /// What a disk (or a link) can do: its sequential rate and its random operations per second,
 /// measured at burn-in. Background work is charged in this disk's time, not in a guessed number
@@ -167,8 +183,13 @@ impl DiskSpeed {
     /// A zero rate counts as 1 byte (or 1 seek) per second, so a broken measurement throttles
     /// hard instead of dividing by zero.
     pub fn cost_us(&self, bytes: u64, seeks: u32) -> u64 {
-        let _ = (bytes, seeks);
-        0
+        let seek_us = if seeks == 0 {
+            0
+        } else {
+            u64::from(seeks).saturating_mul(1_000_000) / u64::from(self.iops.max(1))
+        };
+        let transfer_us = u128::from(bytes) * 1_000_000 / u128::from(self.seq_bytes_per_sec.max(1));
+        seek_us.saturating_add(u64::try_from(transfer_us).unwrap_or(u64::MAX))
     }
 }
 
@@ -200,16 +221,34 @@ impl TimeBucket {
     /// and returns the microseconds to wait first (at most [`MAX_WAIT_US`]; 0 to start now). A
     /// clock that goes back refills nothing.
     pub fn take(&mut self, now_us: u64, cost_us: u64, share_permille: u32) -> u64 {
-        let _ = (now_us, cost_us, share_permille);
-        0
+        let share = u64::from(share_permille.clamp(1, 1000));
+        let elapsed = now_us.saturating_sub(self.last_us);
+        if now_us > self.last_us {
+            self.last_us = now_us;
+        }
+        let refill = i64::try_from(elapsed.saturating_mul(share) / 1000).unwrap_or(i64::MAX);
+        let burst = i64::try_from(self.burst_us).unwrap_or(i64::MAX);
+        self.tokens_us = self.tokens_us.saturating_add(refill).min(burst);
+        let cost = i64::try_from(cost_us).unwrap_or(i64::MAX);
+        self.tokens_us = self.tokens_us.saturating_sub(cost);
+        if self.tokens_us >= 0 {
+            return 0;
+        }
+        let owed = self.tokens_us.unsigned_abs();
+        (owed.saturating_mul(1000) / share).min(MAX_WAIT_US)
     }
 }
 
 /// Seconds until `bytes_left` are done at `bytes_per_sec`, rounded up; none without a rate.
 pub fn eta_secs(bytes_left: u64, bytes_per_sec: u64) -> Option<u64> {
-        let _ = (bytes_left, bytes_per_sec);
-    None
+    if bytes_left == 0 {
+        return Some(0);
     }
+    if bytes_per_sec == 0 {
+        return None;
+    }
+    Some(bytes_left.div_ceil(bytes_per_sec))
+}
 
 /// Whether `disk` may leave service for maintenance now. Its groups are then read from their
 /// other shards (any 4) and their writes go to substitutes, so every one of them must be whole
@@ -223,16 +262,53 @@ pub fn may_start_maintenance(
     histogram: &Histogram,
     survey_age_secs: Option<i64>,
 ) -> Result<(), String> {
-        let _ = (disk, placements, unavailable, histogram, survey_age_secs);
-    Ok(())
+    match survey_age_secs {
+        None => return Err("no survey of the placement groups has finished yet".into()),
+        Some(age) if age > SURVEY_FRESH_SECS => {
+            return Err(format!(
+                "the last survey of the placement groups is {} minutes old",
+                age / 60
+            ))
+        }
+        Some(_) => {}
     }
+    let below = histogram.below(SHARDS as u8);
+    if below > 0 {
+        return Err(format!(
+            "{below} placement groups are below 6 of 6 shards: they are repaired first"
+        ));
+    }
+    for (pg, p) in placements.iter().enumerate() {
+        if !p.disks.contains(&disk) {
+            continue;
+        }
+        if let Some(other) = p
+            .disks
+            .iter()
+            .find(|d| **d != disk && unavailable.contains(d))
+        {
+            return Err(format!(
+                "disk {other} is away and shares placement group {pg} with disk {disk}"
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Whether `now` (unix seconds, UTC) lies in the hours `from` .. `to` (the end hour excluded);
 /// the window may wrap around midnight, and equal hours mean the whole day.
 pub fn in_window(now: i64, from: u8, to: u8) -> bool {
-        let _ = (now, from, to);
-    false
+    let hour = now.rem_euclid(86_400) / 3600;
+    let (from, to) = (i64::from(from % 24), i64::from(to % 24));
+    if from == to {
+        return true;
     }
+    if from < to {
+        hour >= from && hour < to
+    } else {
+        hour >= from || hour < to
+    }
+}
 
 /// What a check found for one shard of a sampled chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,13 +364,32 @@ pub struct ChunkCheck {
 impl ChunkCheck {
     /// Shards read whole and intact.
     pub fn present(&self) -> u8 {
-        0
+        let n = self
+            .shards
+            .iter()
+            .filter(|s| s.state == ShardState::Ok)
+            .count();
+        u8::try_from(n).unwrap_or(u8::MAX)
     }
 
     /// Red when the chunk is short of 4 shards or anything disagrees, amber when a shard is
     /// missing, green when all 6 are there and agree.
     pub fn level(&self) -> Level {
-        Level::Green
+        let wrong = [
+            self.parity_ok,
+            self.chunk_hash_ok,
+            self.catalog_ok,
+            self.receipts_ok,
+        ]
+        .contains(&Some(false));
+        let present = usize::from(self.present());
+        if wrong || present < DATA_SHARDS {
+            Level::Red
+        } else if present < SHARDS {
+            Level::Amber
+        } else {
+            Level::Green
+        }
     }
 }
 
@@ -451,9 +546,373 @@ fn some(items: &[String]) -> String {
 
 /// The verdict of `azctl check`: one row per thing looked at, the worst row decides.
 pub fn assess(input: &CheckInput) -> Assessment {
-        let _ = input;
-    Assessment { verdict: Level::Green, rows: Vec::new(), histogram: Histogram::default() }
+    let mut rows = Vec::new();
+    let mut hist = Histogram::default();
+    for n in &input.nodes {
+        hist.merge(&n.health.histogram);
     }
+
+    // the nodes that answered
+    if input.unreachable.is_empty() {
+        rows.push(row(
+            "nodes",
+            Level::Green,
+            format!("{} nodes answered", input.nodes.len()),
+            "Every server of the map took part in the check.",
+            "",
+        ));
+    } else {
+        rows.push(row(
+            "nodes",
+            Level::Red,
+            format!("No answer from {}", some(&input.unreachable)),
+            "Their disks could not be checked and their shards count as unreachable.",
+            "Look at the node (`azctl status`, `azctl logs --node <name>`); a node down for an hour is rebuilt elsewhere.",
+        ));
+    }
+
+    // the sampled chunks
+    let chunks: Vec<&ChunkCheck> = input.nodes.iter().flat_map(|n| n.chunks.iter()).collect();
+    let red: Vec<String> = chunks
+        .iter()
+        .filter(|c| c.level() == Level::Red)
+        .map(|c| format!("{} (PG {})", c.chunk, c.pg))
+        .collect();
+    let amber = chunks.iter().filter(|c| c.level() == Level::Amber).count();
+    let fixed: usize = chunks.iter().map(|c| c.fixed.len()).sum();
+    if !red.is_empty() {
+        rows.push(row(
+            "chunks",
+            Level::Red,
+            format!("{} of {} sampled chunks failed their check", red.len(), chunks.len()),
+            &format!("Short of 4 shards, or parity or hashes that do not match: {}.", some(&red)),
+            "The node replaced the shards it could rebuild; run the check again. A chunk short of 4 shards comes back from the off-site copy.",
+        ));
+    } else if amber > 0 || fixed > 0 {
+        rows.push(row(
+            "chunks",
+            Level::Amber,
+            format!(
+                "{} sampled chunks verified, {amber} with a shard missing, {fixed} shards replaced",
+                chunks.len()
+            ),
+            "Every chunk could be read and matched its hashes; the missing shards are being rebuilt.",
+            "Nothing to do unless it stays: `azctl repair status` shows the backlog.",
+        ));
+    } else {
+        rows.push(row(
+            "chunks",
+            Level::Green,
+            format!(
+                "{} sampled chunks verified: all 6 shards, parity and hashes match",
+                chunks.len()
+            ),
+            "Each node read every shard of its samples, recomputed the parity and checked the chunk's hash.",
+            "",
+        ));
+    }
+
+    // redundancy per placement group
+    let lost: u64 = input.nodes.iter().map(|n| n.health.lost_chunks).sum();
+    let at_risk = input
+        .nodes
+        .iter()
+        .filter_map(|n| n.health.at_risk_since)
+        .min();
+    let gap = u64::from(PG_COUNT).saturating_sub(hist.total());
+    let low4 = hist.below(5);
+    let low5 = hist.below(6).saturating_sub(low4);
+    let counts = format!(
+        "6/6: {}, 5/6: {}, 4/6: {}, below: {}",
+        hist.pgs[6],
+        hist.pgs[5],
+        hist.pgs[4],
+        hist.below(4)
+    );
+    if lost > 0 || hist.below(4) > 0 {
+        rows.push(row(
+            "redundancy",
+            Level::Red,
+            format!("{lost} chunks have fewer than 4 shards ({counts})"),
+            "These chunks cannot be rebuilt from the cluster.",
+            "Restore them from the off-site copy (`azctl offsite repair`); check the disks that failed together.",
+        ));
+    } else if low4 > 0 {
+        let since = at_risk.map(|t| input.now.saturating_sub(t)).unwrap_or(0);
+        let level = if since > AT_RISK_PAGE_SECS {
+            Level::Red
+        } else {
+            Level::Amber
+        };
+        rows.push(row(
+            "redundancy",
+            level,
+            format!("{low4} placement groups at 4 of 6 for {} ({counts})", minutes(since)),
+            "Readable, with no margin left: one more failure in them loses data. They are rebuilt first.",
+            "Find the failed disks (`azctl disks`); keep the server running; after an hour the operator is paged.",
+        ));
+    } else if low5 > 0 {
+        rows.push(row(
+            "redundancy",
+            Level::Amber,
+            format!("{low5} placement groups at 5 of 6 ({counts})"),
+            "Each can still lose one more shard; they are being rebuilt.",
+            "Nothing to do unless it stays: `azctl repair status` shows the backlog.",
+        ));
+    } else if gap > 0 {
+        rows.push(row(
+            "redundancy",
+            Level::Amber,
+            format!("{gap} placement groups were not surveyed ({counts})"),
+            "No node reported them yet: a node is starting, or the map changed a moment ago.",
+            "Run the check again in a few minutes.",
+        ));
+    } else {
+        rows.push(row(
+            "redundancy",
+            Level::Green,
+            format!("Every placement group at 6 of 6 ({counts})"),
+            "Every chunk has all 6 shards on the disks the map assigns.",
+            "",
+        ));
+    }
+
+    // map epochs
+    let behind: Vec<String> = input
+        .nodes
+        .iter()
+        .filter(|n| input.published_epoch.is_some() && n.epoch != input.published_epoch)
+        .map(|n| {
+            format!(
+                "{} ({})",
+                n.name,
+                n.epoch
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "none".into())
+            )
+        })
+        .collect();
+    if behind.is_empty() {
+        rows.push(row(
+            "epochs",
+            Level::Green,
+            match input.published_epoch {
+                Some(e) => format!("Every node holds map epoch {e}"),
+                None => "No map is published yet".to_string(),
+            },
+            "All nodes place shards by the same map.",
+            "",
+        ));
+    } else {
+        rows.push(row(
+            "epochs",
+            Level::Amber,
+            format!("Nodes on another map epoch: {}", some(&behind)),
+            "A new epoch spreads with the next control poll (30 s); a node that stays behind cannot read Turso or refuses the map.",
+            "`azctl map progress`; `azctl logs --node <name>` for map refusals.",
+        ));
+    }
+
+    // receipts, only where a node could compare them
+    let receipts: Vec<&ChunkCheck> = chunks
+        .iter()
+        .copied()
+        .filter(|c| c.receipts_ok.is_some())
+        .collect();
+    if !receipts.is_empty() {
+        let bad = receipts
+            .iter()
+            .filter(|c| c.receipts_ok == Some(false))
+            .count();
+        rows.push(row(
+            "receipts",
+            if bad > 0 { Level::Red } else { Level::Green },
+            format!("{bad} of {} sampled chunks have receipts for shards that are gone", receipts.len()),
+            "The metadata holds a receipt for every shard of an object; each must still be on a disk.",
+            "Run `azctl repair now --pg <pg>` for the groups named in the details.",
+        ));
+    }
+
+    // repair
+    let paused: Vec<String> = input
+        .nodes
+        .iter()
+        .filter(|n| n.health.paused)
+        .map(|n| n.name.clone())
+        .collect();
+    let left: u64 = input.nodes.iter().map(|n| n.health.bytes_left).sum();
+    let rate: u64 = input.nodes.iter().map(|n| n.health.rate).sum();
+    if !paused.is_empty() {
+        rows.push(row(
+            "repair",
+            Level::Amber,
+            format!("Repair is paused on {}", some(&paused)),
+            "Missing shards are not rebuilt while it is paused.",
+            "`azctl repair resume`",
+        ));
+    } else if left > 0 {
+        let eta = eta_secs(left, rate)
+            .map(|s| minutes(i64::try_from(s).unwrap_or(i64::MAX)))
+            .unwrap_or_else(|| "unknown".into());
+        rows.push(row(
+            "repair",
+            Level::Amber,
+            format!("{} MB to copy or rebuild, done in {eta}", left / 1_000_000),
+            "Repair and backfill run in the background within the disks' budgets.",
+            "Nothing to do; `azctl repair status` shows the progress.",
+        ));
+    } else {
+        rows.push(row(
+            "repair",
+            Level::Green,
+            "Nothing to repair".to_string(),
+            "No missing shards and no backfill waiting.",
+            "",
+        ));
+    }
+
+    // scrub coverage and findings
+    let mut late = Vec::new();
+    let mut findings = 0u64;
+    for n in &input.nodes {
+        for d in &n.health.disks {
+            findings = findings.saturating_add(d.findings);
+            let old = match d.deep_scrub_at {
+                Some(t) => input.now.saturating_sub(t) > DEEP_SCRUB_LATE_SECS,
+                None => true,
+            };
+            if old && d.condition == DiskCondition::In {
+                late.push(format!("{}/{}", n.name, d.label));
+            }
+        }
+    }
+    if !late.is_empty() || findings > 0 {
+        rows.push(row(
+            "scrub",
+            Level::Amber,
+            format!(
+                "{} disks without a deep scrub in 5 weeks, {findings} bad shards found and repaired",
+                late.len()
+            ),
+            &format!(
+                "Every disk is read end to end every 4 weeks.{}",
+                if late.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Late or never: {}.", some(&late))
+                }
+            ),
+            "`azctl scrub start --disk <id> --deep`; many findings on one disk: look at its SMART values.",
+        ));
+    } else {
+        rows.push(row(
+            "scrub",
+            Level::Green,
+            "Every disk deep-scrubbed within 5 weeks, no findings".to_string(),
+            "Each disk reads every shard against its hash every 4 weeks.",
+            "",
+        ));
+    }
+
+    // maintenance
+    let compacting: Vec<String> = input
+        .nodes
+        .iter()
+        .flat_map(|n| {
+            n.health
+                .disks
+                .iter()
+                .filter(|d| d.condition == DiskCondition::Compacting)
+                .map(move |d| {
+                    let pct = d.compaction.as_ref().map(|c| c.permille / 10).unwrap_or(0);
+                    format!(
+                        "{}/{} compacting: {pct} % - temporarily read via parity",
+                        n.name, d.label
+                    )
+                })
+        })
+        .collect();
+    if !compacting.is_empty() {
+        rows.push(row(
+            "maintenance",
+            Level::Amber,
+            some(&compacting),
+            "A disk under compaction is out of service on purpose: its groups are read from their other shards and new shards go to substitutes until it is back.",
+            "Nothing to do; `azctl disk compact <disk> --abort` returns it at once.",
+        ));
+    }
+
+    // off-site copy (the one-server stage)
+    if input.servers <= 1 {
+        match input.offsite_lag_secs {
+            Some(lag) if lag > OFFSITE_LAG_SECS => rows.push(row(
+                "offsite",
+                Level::Red,
+                format!("The off-site copy is {} behind", minutes(lag)),
+                "On one server the off-site copy is what survives a lost server; a disaster now loses that much.",
+                "`azctl offsite status`; check the target's reachability and space.",
+            )),
+            Some(lag) => rows.push(row(
+                "offsite",
+                Level::Green,
+                format!("The off-site copy is {} behind", minutes(lag)),
+                "The copy follows the commits within minutes.",
+                "",
+            )),
+            None => rows.push(row(
+                "offsite",
+                Level::Amber,
+                "The off-site copy reports nothing".to_string(),
+                "On one server the off-site copy is required; nothing reported its lag.",
+                "`azctl offsite status`",
+            )),
+        }
+    }
+
+    // SMART
+    let flagged: Vec<String> = input
+        .smart
+        .iter()
+        .map(|f| format!("{}/{}: {}", f.node, f.disk, f.what))
+        .collect();
+    let smart_level = input
+        .smart
+        .iter()
+        .map(|f| f.level)
+        .max()
+        .unwrap_or(Level::Green);
+    rows.push(row(
+        "smart",
+        smart_level,
+        if flagged.is_empty() {
+            "No SMART warnings".to_string()
+        } else {
+            format!("{} disks with SMART warnings", flagged.len())
+        },
+        &if flagged.is_empty() {
+            "The hourly SMART snapshots show no growing defects.".to_string()
+        } else {
+            format!("{}.", some(&flagged))
+        },
+        "`azctl disks`; a disk whose defects grow is drained (`azctl disk state <id> draining`).",
+    ));
+
+    // the configuration of each server
+    for (server, check) in &input.config {
+        for r in check {
+            rows.push(Row {
+                id: format!("{server}/{}", r.id),
+                ..r.clone()
+            });
+        }
+    }
+
+    Assessment {
+        verdict: worst(&rows),
+        rows,
+        histogram: hist,
+    }
+}
 
 #[cfg(test)]
 #[path = "tests/pghealth_tests.rs"]
