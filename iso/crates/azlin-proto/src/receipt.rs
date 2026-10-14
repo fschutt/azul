@@ -59,33 +59,78 @@ pub enum ReceiptError {
 impl Receipt {
     /// The bytes the signature covers.
     pub fn message(&self) -> [u8; MESSAGE_LEN] {
-        [0u8; MESSAGE_LEN]
+        let mut m = [0u8; MESSAGE_LEN];
+        let mut w = Cursor { at: 0 };
+        w.put(&mut m, DOMAIN);
+        w.put(&mut m, &self.fields());
+        m
+    }
+
+    /// The fields in their fixed order, big-endian.
+    fn fields(&self) -> [u8; FIELDS_LEN] {
+        let mut f = [0u8; FIELDS_LEN];
+        let mut w = Cursor { at: 0 };
+        w.put(&mut f, &self.epoch.to_be_bytes());
+        w.put(&mut f, &self.bucket.to_be_bytes());
+        w.put(&mut f, &self.chunk);
+        w.put(&mut f, &[self.pos]);
+        w.put(&mut f, &self.disk.to_be_bytes());
+        w.put(&mut f, &self.len.to_be_bytes());
+        w.put(&mut f, &self.blake3);
+        f
     }
 
     /// This receipt signed by `key` (the node key of the disk's server).
-    pub fn signed(self, _key: &SigningKey) -> Receipt {
-        self
+    pub fn signed(self, key: &SigningKey) -> Receipt {
+        Receipt {
+            sig: key.sign(&self.message()).to_bytes(),
+            ..self
+        }
     }
 
     /// Whether `node_key` signed this receipt. Strict verification: a signature that only a weak
     /// key or a malleated encoding would accept is refused.
-    pub fn verify(&self, _node_key: &VerifyingKey) -> Result<(), ReceiptError> {
-        Err(ReceiptError::Signature)
+    pub fn verify(&self, node_key: &VerifyingKey) -> Result<(), ReceiptError> {
+        let sig = Signature::from_bytes(&self.sig);
+        node_key
+            .verify_strict(&self.message(), &sig)
+            .map_err(|_| ReceiptError::Signature)
     }
 
     /// Whether two receipts state the same shard on the same disk, whatever their signatures.
     pub fn same_shard(&self, other: &Receipt) -> bool {
-        let _ = other;
-        false
+        self.fields() == other.fields()
     }
 
     pub fn encode(&self) -> [u8; RECEIPT_LEN] {
-        [0u8; RECEIPT_LEN]
+        let mut b = [0u8; RECEIPT_LEN];
+        let mut w = Cursor { at: 0 };
+        w.put(&mut b, &self.fields());
+        w.put(&mut b, &self.sig);
+        b
     }
 
     /// The receipt in `b`, which must be exactly [`RECEIPT_LEN`] bytes. It is not verified.
     pub fn decode(b: &[u8]) -> Result<Receipt, ReceiptError> {
-        Err(ReceiptError::Length(b.len()))
+        let short = ReceiptError::Length(b.len());
+        if b.len() != RECEIPT_LEN {
+            return Err(short);
+        }
+        let mut r = Cursor { at: 0 };
+        // the fields are read in the order they are written in, which is their order in `b`
+        let decoded = (|| {
+            Some(Receipt {
+                epoch: u64::from_be_bytes(r.take(b)?),
+                bucket: u64::from_be_bytes(r.take(b)?),
+                chunk: r.take(b)?,
+                pos: u8::from_be_bytes(r.take(b)?),
+                disk: u32::from_be_bytes(r.take(b)?),
+                len: u32::from_be_bytes(r.take(b)?),
+                blake3: r.take(b)?,
+                sig: r.take(b)?,
+            })
+        })();
+        decoded.ok_or(short)
     }
 }
 
