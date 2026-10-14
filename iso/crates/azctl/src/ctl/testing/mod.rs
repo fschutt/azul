@@ -2,6 +2,7 @@
 //! and the exit code is non-zero on any failure. CI and the Mac run the same commands.
 
 pub mod chaos;
+pub mod chaos_v1;
 pub mod cli;
 pub mod cli_dev;
 pub mod dev_helpers;

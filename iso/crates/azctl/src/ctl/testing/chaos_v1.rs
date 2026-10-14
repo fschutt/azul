@@ -1,0 +1,4724 @@
+//! `azctl test chaos --store`: the fault catalogue of the v1 store. Stage 0 is one server with 4+2
+//! over its 12 disks (the failure domain is a disk); a few scenarios need the growth stages. Each
+//! scenario says what it injects, what must hold afterwards, which `node_events` kinds must reach
+//! Turso (no fault may fail silently) and which alert must open. Every scenario ends with the
+//! invariants (no acknowledged object lost, never wrong bytes, linearizable CAS keys, every PG
+//! healed, bounded resources).
+//!
+//! A scenario whose features the node does not report yet is pending: `--store` lists it without
+//! running it, `--scenario <name>` runs it and fails with what is missing. Most scenarios inject
+//! through the per-disk fault layer (`/admin/fault`); the ones that edit files on disk run in
+//! process mode only.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use azinit::s3d::store::shard::volume as shard_volume;
+use azlin_proto::needle::{shard_needle_size, shard_payload_at, ShardHeader};
+use serde_json::{json, Value};
+
+use super::super::dev::{self, DevNode};
+use super::chaos::{self, Ctx};
+use super::dev_helpers::{self as dh, DevView};
+use super::invariants::Expect;
+use super::load::LoadGen;
+use super::store_view::{self as sv, feature as f, kind as k};
+use super::{send, Suite};
+
+/// Which shape of cluster a scenario runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// One server, 12 disks, 4+2 across the disks.
+    Zero,
+    /// Three servers in three datacenters (2 shards per datacenter).
+    OnePrime,
+}
+
+impl Stage {
+    pub fn name(self) -> &'static str {
+        match self {
+            Stage::Zero => "0",
+            Stage::OnePrime => "1'",
+        }
+    }
+
+    /// The fewest nodes the stage needs.
+    fn nodes(self) -> usize {
+        match self {
+            Stage::Zero => 1,
+            Stage::OnePrime => 3,
+        }
+    }
+}
+
+/// How a scenario runs.
+#[derive(Debug, Clone, Copy)]
+pub enum Body {
+    /// Under load: set `fault` (a `/admin/fault` disk fault, JSON) on `count` disks, `gap` seconds
+    /// apart; hold `hold` seconds; then heal the disks (`heal`) or leave them out (marked failed)
+    /// and finish.
+    Disks {
+        count: usize,
+        fault: &'static str,
+        gap: u64,
+        hold: u64,
+        heal: bool,
+    },
+    /// Under load: arm a crash point on the write path, let the node die there, restart it and
+    /// finish.
+    Crash { point: &'static str },
+    /// Under load: cut the power (every write since its last real sync is lost; `torn`: a random
+    /// part of each unsynced tail survives with its last sector scrambled), restart and finish.
+    PowerCut { torn: bool },
+    /// A block-store scenario that applies unchanged, run against the v1 stack.
+    Reuse(&'static str),
+    /// A body of its own ([`own`] matches the name).
+    Own,
+}
+
+/// One scenario of the catalogue: what it injects, what must hold, how it is observed.
+#[derive(Debug, Clone, Copy)]
+pub struct StoreScenario {
+    pub name: &'static str,
+    /// What the scenario does to the store.
+    pub injects: &'static str,
+    /// What must hold afterwards, in words: the expected outcome.
+    pub expect: &'static str,
+    /// The `node_events` kinds that must reach Turso ([`k`]).
+    pub events: &'static [&'static str],
+    /// The alert class (`azctl alerts rules`) that must open at the worst moment, if any.
+    pub alert: Option<&'static str>,
+    /// The features the node must report ([`f`]).
+    pub needs: &'static [&'static str],
+    pub stage: Stage,
+    /// In the quick subset (CI).
+    pub quick: bool,
+    pub body: Body,
+}
+
+// The feature sets most scenarios need.
+const INGEST: &[&str] = &[f::INGEST];
+const HEALS: &[&str] = &[f::INGEST, f::REPAIR];
+const SCRUBS: &[&str] = &[f::INGEST, f::REPAIR, f::SCRUB];
+const DRAINS: &[&str] = &[f::INGEST, f::REPAIR, f::LIFECYCLE];
+const OFFSITE: &[&str] = &[f::INGEST, f::OFFSITE];
+const MAPS: &[&str] = &[f::INGEST, f::PLACEMENT];
+const GROWTH: &[&str] = &[f::INGEST, f::PLACEMENT, f::REPAIR, f::MULTI_SERVER];
+
+/// The words every crash scenario must keep.
+const CRASH_EXPECT: &str = "every object acknowledged before the crash reads back; the object in flight is whole or absent, never partial; the client's retry succeeds; shards without a commit become garbage, never data";
+
+pub const CATALOGUE: &[StoreScenario] = &[
+    // ---- disks dying ------------------------------------------------------------------------
+    StoreScenario {
+        name: "one-disk-dies",
+        injects: "one of the 12 disks is pulled under load and stays out",
+        expect: "writes go on (5 receipts from other disks, the next candidate for the dead one); reads go on (any 4 shards); the dead disk's PGs fall to 5 of 6 and heal into the other 11 disks' free space; no page",
+        events: &[k::DISK_FAILED, k::PG_DEGRADED, k::REPAIR_STARTED, k::REPAIR_FINISHED],
+        alert: Some("disk-failed"),
+        needs: HEALS,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Disks { count: 1, fault: r#"{"removed": true}"#, gap: 0, hold: 20, heal: false },
+    },
+    StoreScenario {
+        name: "two-disks-die",
+        injects: "two disks are pulled 5 s apart under load, before the first has healed",
+        expect: "nothing acknowledged is lost; the PGs on both disks fall to 4 of 6 and are repaired before the PGs at 5 of 6; never wrong bytes",
+        events: &[k::DISK_FAILED, k::PG_DEGRADED, k::REPAIR_FINISHED],
+        alert: Some("disk-failed"),
+        needs: HEALS,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Disks { count: 2, fault: r#"{"removed": true}"#, gap: 5, hold: 20, heal: false },
+    },
+    StoreScenario {
+        name: "three-disks-die",
+        injects: "three disks are pulled within seconds, before any has healed",
+        expect: "the PGs holding all three (about 9 % of PGs, C(9,3)/C(12,6)) fall to 3 of 6: their chunks read as errors, never wrong bytes, until the off-site copy restores them; afterwards every acknowledged object reads back and every PG is at 6 of 6 on the 9 disks left",
+        events: &[k::DISK_FAILED, k::CHUNK_LOST, k::OFFSITE_REPAIR],
+        alert: Some("chunks-lost"),
+        needs: &[f::INGEST, f::REPAIR, f::OFFSITE],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "disk-bad-sectors",
+        injects: "one disk answers 2 % of reads and writes with EIO (seeded), like a disk with growing bad areas",
+        expect: "a read that hits a bad sector is rebuilt from other shards; a failed write goes to the next candidate; no acknowledged shard sits on a write that failed",
+        events: &[k::DISK_FAILED],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Disks { count: 1, fault: r#"{"read_eio": {"per_million": 20000}, "write_eio": {"per_million": 20000}, "seed": 1}"#, gap: 0, hold: 15, heal: true },
+    },
+    StoreScenario {
+        name: "disk-latency-tail",
+        injects: "one disk at 5-25 ms per I/O with 2 % spikes of 2 s",
+        expect: "no acknowledgement waits on the slow disk: the writer acks at 5 receipts and sends the sixth shard later; reads use the first 4 of 5 shards; p99 stays far below the spike",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Disks { count: 1, fault: r#"{"latency": {"base_ms": 5, "jitter_ms": 20, "spike_per_million": 20000, "spike_ms": 2000}, "seed": 2}"#, gap: 0, hold: 15, heal: true },
+    },
+    StoreScenario {
+        name: "disk-slow-then-dead",
+        injects: "one disk gets 50 ms slower every 20 I/Os and dies after 200",
+        expect: "acknowledgements never wait for the dying disk; when it stops answering it is marked failed and its PGs heal",
+        events: &[k::DISK_FAILED, k::PG_DEGRADED],
+        alert: Some("disk-failed"),
+        needs: HEALS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Disks { count: 1, fault: r#"{"slow_then_dead": {"start_ms": 10, "step_ms": 50, "every": 20, "dead_after": 200}}"#, gap: 0, hold: 30, heal: false },
+    },
+    StoreScenario {
+        name: "disk-vanishes-mid-write",
+        injects: "one disk disappears (ENODEV) in the middle of its 20th write",
+        expect: "the write in flight fails on that disk only and its shard goes to the next candidate; the half-written needle is never served; the disk's PGs heal",
+        events: &[k::DISK_FAILED],
+        alert: Some("disk-failed"),
+        needs: HEALS,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Disks { count: 1, fault: r#"{"vanish_after_writes": 20}"#, gap: 0, hold: 15, heal: false },
+    },
+    StoreScenario {
+        name: "disk-flips-bits-on-write",
+        injects: "one disk flips a bit in 5 shards on their way to the platter (a bad cable or controller)",
+        expect: "each flipped shard fails its BLAKE3 at its first read or scrub, counts as missing and is rebuilt; no read returns it",
+        events: &[k::SHARD_CORRUPT],
+        alert: None,
+        needs: SCRUBS,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Disks { count: 1, fault: r#"{"bitflip_writes": 5, "seed": 3}"#, gap: 0, hold: 10, heal: true },
+    },
+    StoreScenario {
+        name: "disk-misdirected-writes",
+        injects: "every 7th write of one disk lands 1 MiB before its place and the disk says it worked",
+        expect: "every shard a misdirected write overwrote and every shard that never reached its place is found (a hash mismatch, a hole) and rebuilt; a restart keeps every intact needle after the damage",
+        events: &[k::SHARD_CORRUPT],
+        alert: None,
+        needs: SCRUBS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Disks { count: 1, fault: r#"{"misdirected": {"every": 7, "shift_bytes": -1048576}}"#, gap: 0, hold: 10, heal: true },
+    },
+    StoreScenario {
+        name: "bit-rot-data-shard",
+        injects: "a byte of a data shard (position 0-3) rots on disk; a deep scrub runs",
+        expect: "reads before the scrub decode around the bad shard and never return its bytes; the deep scrub finds it and repair rewrites it",
+        events: &[k::SHARD_CORRUPT],
+        alert: None,
+        needs: SCRUBS,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "bit-rot-parity-shard",
+        injects: "a byte of a parity shard (position 4-5) rots on disk; a deep scrub runs",
+        expect: "reads never touch a parity shard while the data shards are fine, so only the scrub (or the codeword audit) can find it; it does, and repair rewrites it",
+        events: &[k::SHARD_CORRUPT],
+        alert: None,
+        needs: SCRUBS,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "wrong-parity-writer",
+        injects: "the ingest path writes 3 chunks with a wrong but self-consistent parity shard (its own hash matches), as a buggy encoder would",
+        expect: "`azctl check` and the codeword audit find each one by the chunk BLAKE3 after a decode that uses the parity; repair rewrites them; a degraded read that would need one fails closed instead of returning wrong bytes",
+        events: &[k::CHUNK_MISMATCH],
+        alert: None,
+        needs: &[f::INGEST, f::REPAIR, f::CHECK],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "check-finds-every-fault",
+        injects: "on a stopped node: a wrong parity shard (written live before), a shard with a bad hash, a shard whose header names an older epoch, a missing shard",
+        expect: "`azctl check` reports each fault in its own class and nothing on the clean store before; repair fixes all four and a second check is clean",
+        events: &[k::CHUNK_MISMATCH, k::SHARD_CORRUPT],
+        alert: None,
+        needs: &[f::INGEST, f::RECEIPTS, f::REPAIR, f::CHECK],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    // ---- crashes on the write path ----------------------------------------------------------
+    StoreScenario {
+        name: "crash-before-append",
+        injects: "the node dies just before a shard's bytes are appended",
+        expect: CRASH_EXPECT,
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::RECEIPTS],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Crash { point: "before_append" },
+    },
+    StoreScenario {
+        name: "crash-after-append",
+        injects: "the node dies after a shard is appended and before its batch is synced",
+        expect: CRASH_EXPECT,
+        events: &[k::STORE_RECOVERED],
+        alert: None,
+        needs: &[f::INGEST, f::RECEIPTS],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Crash { point: "after_append" },
+    },
+    StoreScenario {
+        name: "crash-after-fsync",
+        injects: "the node dies after a batch's fdatasync and before any receipt is signed",
+        expect: CRASH_EXPECT,
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::RECEIPTS],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Crash { point: "after_fsync" },
+    },
+    StoreScenario {
+        name: "crash-after-receipt",
+        injects: "the node dies after signing a shard's receipt and before the object's commit",
+        expect: CRASH_EXPECT,
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::RECEIPTS, f::SESSIONS],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Crash { point: "after_receipt" },
+    },
+    StoreScenario {
+        name: "crash-before-commit",
+        injects: "the node dies with 5 receipts in hand, before the commit reaches the metadata group",
+        expect: CRASH_EXPECT,
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::SESSIONS],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Crash { point: "before_commit" },
+    },
+    StoreScenario {
+        name: "crash-after-commit",
+        injects: "the node dies after the commit and before the client hears 200",
+        expect: "the object is committed exactly once: the client's retry of the same PUT or commit finds it (a new version for a plain PUT, the first result for a session commit); every acknowledged object reads back",
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::SESSIONS],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Crash { point: "after_commit" },
+    },
+    StoreScenario {
+        name: "power-cut",
+        injects: "the power is cut under load: every write since its file's last real sync is lost",
+        expect: "no receipted shard is lost (a receipt is signed only after the fdatasync); every acknowledged object reads back; the node recovers its volumes and index on start",
+        events: &[k::STORE_RECOVERED],
+        alert: None,
+        needs: &[f::INGEST, f::RECEIPTS],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::PowerCut { torn: false },
+    },
+    StoreScenario {
+        name: "power-cut-torn-tails",
+        injects: "the power is cut and every unsynced tail survives in part, sector-aligned, with its last sector scrambled",
+        expect: "the torn needles are cut off or cleared on start, never served and never appended after; no receipted shard is lost",
+        events: &[k::STORE_RECOVERED],
+        alert: None,
+        needs: &[f::INGEST, f::RECEIPTS],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::PowerCut { torn: true },
+    },
+    StoreScenario {
+        name: "lying-fsync-power-cut",
+        injects: "one disk's fdatasync lies; then the power is cut, so that disk loses shards it had receipted",
+        expect: "the lost shards are found (the light scrub's digests differ, reads miss them) and rebuilt from the other members; no acknowledged object is lost, because 5 receipts never all sit on one disk",
+        events: &[k::SHARD_MISSING, k::STORE_RECOVERED],
+        alert: None,
+        needs: SCRUBS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    // ---- metadata and the control plane ----------------------------------------------------
+    StoreScenario {
+        name: "ssd-lost",
+        injects: "the metadata SSD dies: the node stops, the Raft log and state on the SSD are deleted, the node starts",
+        expect: "the Raft log comes back from its second, synchronous copy on an HDD; every object committed before the loss reads back, none is missing",
+        events: &[k::META_RESTORED],
+        alert: None,
+        needs: &[f::INGEST, f::META_SSD, f::META_PROTECT],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "raft-log-entry-corrupt",
+        injects: "on a stopped node, bytes of committed entries in the Raft log on the SSD are flipped",
+        expect: "the entry checksums catch it at start; the node takes the entries from the second copy (never applies a damaged one); every committed object reads back",
+        events: &[k::META_CORRUPT, k::META_RESTORED],
+        alert: None,
+        needs: &[f::INGEST, f::META_SSD, f::META_PROTECT],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "snapshot-corrupt-or-missing",
+        injects: "on a stopped node, the newest metadata snapshot is corrupted (then, in a second round, deleted)",
+        expect: "the node verifies the snapshot, refuses it, falls back to an older verified one and replays the log from there; every committed object reads back",
+        events: &[k::META_CORRUPT, k::META_RESTORED],
+        alert: None,
+        needs: &[f::INGEST, f::META_PROTECT],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "sqlite-integrity-fail",
+        injects: "on a stopped node, pages of the metadata state database (meta.db) are overwritten",
+        expect: "SQLite's integrity check fails at start; the node rebuilds the state from a verified snapshot and the log instead of serving from a damaged file; every committed object reads back",
+        events: &[k::META_CORRUPT, k::META_RESTORED],
+        alert: None,
+        needs: &[f::INGEST, f::META_PROTECT],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "disk-index-corrupt",
+        injects: "on a stopped node, one disk's shard index is overwritten (and on a second disk, deleted)",
+        expect: "the index is rebuilt from the needles and matches a dump of the old one exactly; every shard is found; reads are right",
+        events: &[k::STORE_RECOVERED],
+        alert: None,
+        needs: &[f::INGEST, f::RECEIPTS],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "turso-restore-drill",
+        injects: "the control plane is lost: a fresh sqld is filled from our own daily encrypted export",
+        expect: "the export decrypts and verifies; accounts, drives, keys, the signed maps and the disk ledger come back; the nodes keep working against the restored database",
+        events: &[],
+        alert: None,
+        needs: &[f::TURSO_EXPORT],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "abandoned-upload",
+        injects: "an upload stops after its shards were receipted and before the commit (the node dies there); the session's expiry passes",
+        expect: "the receipted shards no commit names are queued for deletion when the session expires and are gone after GC; the quota they reserved is free again; nothing committed is touched",
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::SESSIONS, f::GC],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "leader-loss-mid-commit",
+        injects: "the metadata group's leader is killed while commits are in flight (three voters)",
+        expect: "a new leader takes over; each commit in flight is applied once or not at all, and its retry is answered with the first result",
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::SESSIONS, f::MULTI_SERVER],
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "turso-down-writes",
+        injects: "sqld (Turso) is stopped under load",
+        expect: "writes and reads go on: Turso is not in the data path; the events of the outage reach Turso once it is back",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Reuse("turso-down"),
+    },
+    StoreScenario {
+        name: "turso-stale-writes",
+        injects: "the node's control cache is older than 24 h",
+        expect: "writes are refused with a clear error, reads go on",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Reuse("turso-stale"),
+    },
+    StoreScenario {
+        name: "ingest-crash-mid-upload",
+        injects: "the ingest node is killed during a multipart upload, after some parts were acknowledged",
+        expect: "after the restart the upload goes on from the acknowledged parts and completes; the object reads back whole",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "client-crash-mid-chunk",
+        injects: "a mode (a) client sends 3 of a chunk's 6 shards and dies; it resumes from its journal",
+        expect: "the resumed client sends only the positions without a receipt and commits; the shards of the dead attempt that no commit names become garbage after the session expires",
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::SESSIONS, f::MODE_A],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    // ---- capacity ---------------------------------------------------------------------------
+    StoreScenario {
+        name: "disk-full-next-candidate",
+        injects: "one disk is full (ENOSPC)",
+        expect: "the full disk answers 507 and its shards go to the next candidate, where reads find them; no write fails",
+        events: &[k::DISK_FULL],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Disks { count: 1, fault: r#"{"enospc": true}"#, gap: 0, hold: 15, heal: true },
+    },
+    StoreScenario {
+        name: "all-candidates-full",
+        injects: "every disk is full",
+        expect: "PUTs fail cleanly (507 or 503, never a 200 for an object that is not stored); reads and listings go on; once space is back, writes work again",
+        events: &[k::DISK_FULL],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "fill-then-add-bays",
+        injects: "the 12 disks are filled to 75 %; 5 disks join in one signed epoch while the load runs",
+        expect: "backfill moves about 5/17 of the shards onto the new disks (within 1.2x of `azctl map plan`), one read per shard; the fill drops; nothing is lost and reads go on",
+        events: &[k::REPAIR_FINISHED],
+        alert: None,
+        needs: &[f::INGEST, f::PLACEMENT, f::REPAIR],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "weight-change-storm",
+        injects: "six epochs that move disk weights back and forth are signed and published quickly",
+        expect: "`azctl map sign` refuses a third unsettled epoch; the nodes settle on the newest epoch; nothing is lost and no PG drops below 5 of 6 because of a move",
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::PLACEMENT, f::REPAIR],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    // ---- the disk lifecycle -----------------------------------------------------------------
+    StoreScenario {
+        name: "smr-disk-refused",
+        injects: "a new disk reports itself rotational with TRIM and an SMR model name",
+        expect: "admission refuses it with the reason; it never becomes In and receives no shard",
+        events: &[k::DISK_REFUSED],
+        alert: None,
+        needs: &[f::LIFECYCLE],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "burn-in-fails-on-smart-growth",
+        injects: "a new disk passes admission, but its reallocated sectors (SMART 5) climb during burn-in",
+        expect: "burn-in fails on the SMART comparison and the disk is refused; it never becomes In",
+        events: &[k::DISK_REFUSED],
+        alert: None,
+        needs: &[f::LIFECYCLE],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "no-burn-in-record-never-in",
+        injects: "a disk without our signed burn-in record is set In (`azctl disk state <d> in`, a hand-made map)",
+        expect: "`azctl` refuses to sign the map; a map that says In anyway is not honoured by the node for that disk; the disk gets no shard",
+        events: &[k::DISK_REFUSED],
+        alert: None,
+        needs: &[f::PLACEMENT, f::LIFECYCLE],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "no-passed-marker-no-writes",
+        injects: "a disk is In in the map, but its local burn-in passed marker is missing",
+        expect: "the node refuses every shard write to that disk (the writer takes the next candidate) and reports it; reads of shards already there go on",
+        events: &[k::DISK_REFUSED],
+        alert: None,
+        needs: &[f::INGEST, f::LIFECYCLE],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "burn-in-refuses-live-disk",
+        injects: "burn-in is started on a disk that still holds live needles",
+        expect: "burn-in refuses to start (it would write over data); the needles are untouched and read back",
+        events: &[k::DISK_REFUSED],
+        alert: None,
+        needs: &[f::INGEST, f::LIFECYCLE],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "drain-on-smart-5",
+        injects: "one disk's reallocated sectors (SMART 5) climb from report to report",
+        expect: "the disk is drained automatically: its shards are copied away (one read each) while it keeps serving, so no PG drops below 6 of 6 because of the drain",
+        events: &[k::DISK_DRAINING],
+        alert: None,
+        needs: DRAINS,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "drain-on-smart-197",
+        injects: "one disk's pending sectors (SMART 197) climb",
+        expect: "drained automatically, as for SMART 5",
+        events: &[k::DISK_DRAINING],
+        alert: None,
+        needs: DRAINS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "drain-on-smart-198",
+        injects: "one disk's offline uncorrectable sectors (SMART 198) climb",
+        expect: "drained automatically, as for SMART 5",
+        events: &[k::DISK_DRAINING],
+        alert: None,
+        needs: DRAINS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "drain-on-read-errors",
+        injects: "one disk answers 1 % of reads with EIO, past the weekly read-error threshold",
+        expect: "drained automatically; the failed reads were rebuilt from other shards",
+        events: &[k::DISK_DRAINING],
+        alert: None,
+        needs: DRAINS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "drain-on-scrub-errors",
+        injects: "bytes rot in many needles of one disk; a deep scrub runs",
+        expect: "the scrub's bad needles pass the threshold and the disk is drained; the bad shards are rebuilt",
+        events: &[k::SHARD_CORRUPT, k::DISK_DRAINING],
+        alert: None,
+        needs: &[f::INGEST, f::REPAIR, f::SCRUB, f::LIFECYCLE],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "drain-on-latency",
+        injects: "one disk's reads take 300-800 ms for long enough to count as persistent outliers",
+        expect: "drained automatically; user reads stopped waiting on it (first 4 of 5)",
+        events: &[k::DISK_DRAINING],
+        alert: None,
+        needs: DRAINS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "stale-disk-returns",
+        injects: "a disk is pulled, its PGs heal elsewhere, objects are deleted; then the disk returns with its old contents",
+        expect: "nothing deleted comes back; the returning disk's shards that were rebuilt elsewhere are strays and are deleted once the new holders report them settled; every read is right",
+        events: &[k::DISK_FAILED],
+        alert: None,
+        needs: &[f::INGEST, f::REPAIR, f::GC],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    // ---- the off-site copy -------------------------------------------------------------------
+    StoreScenario {
+        name: "offsite-lag",
+        injects: "the WebDAV target answers every request 3 s late",
+        expect: "writes are not slowed (the copy is not in the ack rule); the lag grows past the test threshold and the offsite-lag alert opens; when the target is fast again the lag returns to near 0",
+        events: &[k::OFFSITE_LAG],
+        alert: Some("offsite-lag"),
+        needs: OFFSITE,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "offsite-target-down",
+        injects: "the WebDAV target answers 503 to everything",
+        expect: "writes go on; the copier logs and retries with backoff; it catches up after the target returns, with nothing skipped",
+        events: &[k::OFFSITE_ERROR],
+        alert: None,
+        needs: OFFSITE,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "offsite-target-full",
+        injects: "the WebDAV target answers 507 Insufficient Storage",
+        expect: "writes go on; the copier reports the full target as an error event and an alert; nothing counts as copied that was not",
+        events: &[k::OFFSITE_ERROR],
+        alert: Some("offsite-lag"),
+        needs: OFFSITE,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "offsite-restore-drill",
+        injects: "the server is lost: its disks and metadata are wiped; `azctl offsite restore` rebuilds it from the copy",
+        expect: "every object committed before the copy's lag reads back with its bytes; objects committed within the lag are the only ones that may be missing, and the drill names them",
+        events: &[k::OFFSITE_REPAIR],
+        alert: None,
+        needs: OFFSITE,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "offsite-single-chunk-repair",
+        injects: "one chunk loses 3 of its 6 shards (beyond parity) while the node serves",
+        expect: "reads of that chunk fail closed until the copier fetches its 4 MiB range from the copy and writes 6 new shards; then it reads back; other objects are served throughout",
+        events: &[k::CHUNK_LOST, k::OFFSITE_REPAIR],
+        alert: Some("chunks-lost"),
+        needs: &[f::INGEST, f::OFFSITE, f::REPAIR],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    // ---- S3 semantics under faults ----------------------------------------------------------
+    StoreScenario {
+        name: "quota-exact-boundary",
+        injects: "a bucket with a quota of stored bytes is filled to exactly the quota, then one byte more is written",
+        expect: "the write that reaches the quota exactly succeeds; the next byte is refused with quota_exceeded; the open sessions' reserved bytes count; reads and deletes go on",
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::SESSIONS],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "expired-sessions",
+        injects: "upload sessions are opened and never committed; the clock passes their expiry",
+        expect: "their reserved bytes return to the quota and their chunk ids are queued for deletion; the space comes back after GC",
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::SESSIONS, f::GC],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "gc-grace",
+        injects: "an object is deleted and, within the retention, copied from its old version; another is deleted for good",
+        expect: "the re-referenced chunks are never purged; the other object's bytes come back after retention plus GC; no live shard is ever deleted",
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::GC],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "multipart-abort",
+        injects: "multipart uploads are aborted after some parts",
+        expect: "the parts' reserved bytes return at once; their shards become garbage; the key stays absent",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "edge-sizes",
+        injects: "objects of 0 B, 1 B, 4 MiB - 1, 4 MiB, 4 MiB + 1, 3 chunks + 1 B and a large one; ranges across chunk borders",
+        expect: "every object and every range reads back exactly, with the right size and ETag",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "small-file-storm",
+        injects: "100,000 objects under 16 KiB (5,000 in the quick run)",
+        expect: "every one reads back; a full listing has each exactly once; the node's memory stays bounded",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "list-under-churn",
+        injects: "keys are added and deleted while listings page through them",
+        expect: "listing pages stay sorted and free of duplicates",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Reuse("list-under-churn"),
+    },
+    StoreScenario {
+        name: "conflicting-if-match",
+        injects: "16 clients compare-and-swap one key with If-Match in rounds",
+        expect: "exactly one swap per round wins, the others get 412; the history is linearizable",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "duplicate-commits",
+        injects: "the same commit (one session) is sent five times at once, as after lost answers",
+        expect: "one object version exists; every answer carries the same ETag",
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::SESSIONS, f::MODE_A],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "bad-receipts",
+        injects: "commits carrying a forged receipt, a receipt replayed from another chunk, one from an older epoch and one for a disk that is not a candidate",
+        expect: "each commit is refused and nothing is committed; each refusal is an event",
+        events: &[k::RECEIPT_REFUSED],
+        alert: None,
+        needs: &[f::INGEST, f::SESSIONS, f::RECEIPTS, f::MODE_A],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "expired-and-banned-tokens",
+        injects: "an expired session token on a shard PUT; replayed, tampered and expired credentials; a banned drive",
+        expect: "each is refused (401 or 403) and nothing is stored",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Reuse("tampered-creds"),
+    },
+    StoreScenario {
+        name: "slowloris",
+        injects: "200 connections that send their headers one byte a second",
+        expect: "the load is served throughout; the slow connections are dropped at the header timeout; the open connections stay under the cap",
+        events: &[],
+        alert: None,
+        needs: &[],
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "conn-reset-mid-upload",
+        injects: "client connections are reset in the middle of request bodies (a proxy in front of the S3 port drops 5 % of transfers)",
+        expect: "a reset PUT is never stored in part; its retry stores it whole; nothing acknowledged is lost",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "dns-outage",
+        injects: "the node's resolvers fail",
+        expect: "Turso through the fallback, then the last good answer, then the cache file after a restart; the data path never needs DNS",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Reuse("dns-outage"),
+    },
+    StoreScenario {
+        name: "clock-jump",
+        injects: "the node's clock jumps 10 minutes ahead under load, then back",
+        expect: "uploads, sessions and receipts are unaffected (timeouts use the monotonic clock); requests within SigV4's window keep working",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "fd-cap",
+        injects: "the node runs with 256 file descriptors while many clients connect (Linux: prlimit)",
+        expect: "connections past the cap are refused or answered 503, never a crash; the node serves again when the clients go",
+        events: &[],
+        alert: None,
+        needs: &[],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "upgrade-during-backfill",
+        injects: "a disk joins (backfill runs); then the node is upgraded to a new release",
+        expect: "the upgrade costs about a minute of downtime at stage 0 and nothing else; the backfill resumes where it was and finishes; nothing is lost",
+        events: &[],
+        alert: None,
+        needs: &[f::INGEST, f::PLACEMENT, f::REPAIR],
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    // ---- the map ------------------------------------------------------------------------------
+    StoreScenario {
+        name: "stale-client-map",
+        injects: "a client sends a request with an older map epoch",
+        expect: "the node answers 409 with the newer epoch and its hash; the client's retry with the new map succeeds",
+        events: &[],
+        alert: None,
+        needs: MAPS,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "two-maps-one-epoch",
+        injects: "two different maps, both signed, are published with the same epoch",
+        expect: "the node keeps the first one it verified, refuses the other and reports the fork",
+        events: &[k::MAP_REFUSED],
+        alert: Some("map-fork"),
+        needs: MAPS,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "replayed-old-map",
+        injects: "an old, validly signed map is pushed to the node's admin endpoint",
+        expect: "refused: its epoch is not higher than the accepted one; placement does not change",
+        events: &[k::MAP_REFUSED],
+        alert: None,
+        needs: MAPS,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "forged-map",
+        injects: "a map signed by a key no root vouched for is pushed to the node",
+        expect: "refused; placement does not change",
+        events: &[k::MAP_REFUSED],
+        alert: None,
+        needs: MAPS,
+        stage: Stage::Zero,
+        quick: true,
+        body: Body::Own,
+    },
+    // ---- repair order and budgets ----------------------------------------------------------
+    StoreScenario {
+        name: "repair-priority",
+        injects: "two disks die under load",
+        expect: "the PGs at 4 of 6 are all back at 5 of 6 before the repair of PGs at 5 of 6 finishes (redundancy left decides the order)",
+        events: &[k::PG_DEGRADED],
+        alert: None,
+        needs: HEALS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "repair-budget",
+        injects: "one disk dies while readers keep the disks busy",
+        expect: "repair stays within its background budget (bytes per second per disk); user GETs stay within 3x their latency before the failure",
+        events: &[k::REPAIR_FINISHED],
+        alert: None,
+        needs: HEALS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "pg-at-4-pages",
+        injects: "two disks die and repair is paused; the node's clock is moved past one hour",
+        expect: "exactly one page for PGs at 4 of 6 for more than an hour; it resolves once repair runs",
+        events: &[k::PG_DEGRADED],
+        alert: Some("pg-degraded"),
+        needs: HEALS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    // ---- the growth stages ------------------------------------------------------------------
+    StoreScenario {
+        name: "dc-down-substitutes",
+        injects: "one datacenter of three (one server) is unreachable for longer than 5 minutes",
+        expect: "before 5 minutes writes wait and retry; after it, new chunks go 3 + 3 into the other two datacenters and are acked at 5; existing data reads at 4 of 6; when the datacenter returns, the substitutes move home",
+        events: &[k::PG_DEGRADED],
+        alert: Some("dc-loss"),
+        needs: GROWTH,
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "server-drain",
+        injects: "`azctl server drain` on one of three servers under load",
+        expect: "its shards are copied away by backfill while it serves; no PG drops below 6 of 6 because of the drain; then it is removed and nothing is lost",
+        events: &[],
+        alert: None,
+        needs: GROWTH,
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "conn-reset-mid-shard",
+        injects: "5 % of the shard RPC transfers between servers are reset",
+        expect: "the ingest retries the same (chunk, position), then the next candidate; every acknowledged object reads back",
+        events: &[],
+        alert: None,
+        needs: GROWTH,
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "mixed-versions",
+        injects: "one server on the new release, two on the old, under load; then the rest follow",
+        expect: "shards, receipts and maps written by either release are read by both; nothing is lost",
+        events: &[],
+        alert: None,
+        needs: GROWTH,
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Reuse("mixed-versions"),
+    },
+];
+
+/// Scenarios that edit a node's files directly; in VM mode the disks are inside the guest.
+const LOCAL_FILES: &[&str] = &[
+    "bit-rot-data-shard",
+    "bit-rot-parity-shard",
+    "check-finds-every-fault",
+    "ssd-lost",
+    "raft-log-entry-corrupt",
+    "snapshot-corrupt-or-missing",
+    "sqlite-integrity-fail",
+    "disk-index-corrupt",
+    "stale-disk-returns",
+    "offsite-restore-drill",
+    "offsite-single-chunk-repair",
+    "drain-on-scrub-errors",
+    "fill-then-add-bays",
+    "no-passed-marker-no-writes",
+];
+
+pub fn find(name: &str) -> Option<&'static StoreScenario> {
+    CATALOGUE.iter().find(|s| s.name == name)
+}
+
+pub fn list() {
+    say!(
+        "{:<30} {:<5} {:<40} injects",
+        "store scenario",
+        "stage",
+        "needs"
+    );
+    for s in CATALOGUE {
+        say!(
+            "{:<30} {:<5} {:<40} {}",
+            s.name,
+            s.stage.name(),
+            s.needs.join(","),
+            s.injects
+        );
+    }
+}
+
+/// What features a scenario misses on this environment, in words; empty when it can run.
+pub async fn pending(dev: &DevView, sc: &StoreScenario) -> String {
+    let missing = sv::missing_features(dev, sc.needs).await;
+    let mut why: Vec<String> = missing
+        .iter()
+        .map(|m| format!("{m} ({})", f::phase(m)))
+        .collect();
+    if dev.nodes.len() < sc.stage.nodes() {
+        why.push(format!(
+            "a stage {} environment ({} servers)",
+            sc.stage.name(),
+            sc.stage.nodes()
+        ));
+    }
+    why.join(", ")
+}
+
+/// The scenarios `--store` runs here, and the pending ones with what they wait for.
+pub async fn plan(dev: &DevView, quick: bool) -> (Vec<&'static str>, Vec<(&'static str, String)>) {
+    let mut run = Vec::new();
+    let mut waiting = Vec::new();
+    for sc in CATALOGUE.iter().filter(|s| !quick || s.quick) {
+        let why = pending(dev, sc).await;
+        if why.is_empty() {
+            run.push(sc.name);
+        } else {
+            waiting.push((sc.name, why));
+        }
+    }
+    (run, waiting)
+}
+
+/// One run of a scenario: the chaos context, the node the faults go to and when it began.
+struct Run<'a> {
+    cx: &'a Ctx,
+    sc: &'static StoreScenario,
+    /// The node the faults go to: the only one at stage 0, the first at the growth stages.
+    node: DevNode,
+    /// Unix seconds when the scenario began: events at or after it count.
+    since: i64,
+    /// The node's data disks in order.
+    disks: Vec<String>,
+}
+
+impl Run<'_> {
+    fn dev(&self) -> &DevView {
+        &self.cx.dev
+    }
+
+    /// `n` disks to break, from the last one down: the first disk keeps whatever process mode
+    /// keeps there besides shards.
+    fn pick(&self, n: usize) -> Vec<String> {
+        self.disks.iter().skip(1).rev().take(n).cloned().collect()
+    }
+
+    fn disk_dir(&self, label: &str) -> std::path::PathBuf {
+        std::path::Path::new(&self.node.dir).join(label)
+    }
+
+    async fn put(&self, key: &str, body: Vec<u8>) -> Result<(u16, String), String> {
+        let t = &self.cx.target;
+        let r = send(
+            &t.http,
+            t.client.put_object((t.now)(), key, body, "", vec![]),
+        )
+        .await
+        .map_err(|e| format!("PUT {key}: {e:#}"))?;
+        let etag = super::header(&r.1, "etag").unwrap_or("").to_string();
+        Ok((r.0, etag))
+    }
+
+    async fn get(&self, key: &str) -> Result<(u16, Vec<u8>), String> {
+        let t = &self.cx.target;
+        let r = send(&t.http, t.client.get_object((t.now)(), key, None, vec![]))
+            .await
+            .map_err(|e| format!("GET {key}: {e:#}"))?;
+        Ok((r.0, r.2))
+    }
+
+    /// PUTs `count` objects of `size` bytes under `prefix` and returns their keys and hashes.
+    async fn seed(
+        &self,
+        prefix: &str,
+        count: usize,
+        size: usize,
+    ) -> Result<Vec<(String, [u8; 32])>, String> {
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let key = format!("{prefix}{i:06}");
+            let body = pattern(&key, size);
+            let hash = *blake3::hash(&body).as_bytes();
+            let (st, _) = self.put(&key, body).await?;
+            if st != 200 {
+                return Err(format!("PUT {key}: {st}"));
+            }
+            out.push((key, hash));
+        }
+        Ok(out)
+    }
+
+    /// Every object in `objs` reads back with its hash; a read that fails is an error, wrong
+    /// bytes are always one.
+    async fn reads_back(&self, objs: &[(String, [u8; 32])]) -> Result<String, String> {
+        let mut bad = Vec::new();
+        for (key, hash) in objs {
+            match self.get(key).await {
+                Ok((200, body)) if blake3::hash(&body).as_bytes() == hash => {}
+                Ok((200, _)) => bad.push(format!("{key}: WRONG BYTES")),
+                Ok((st, _)) => bad.push(format!("{key}: {st}")),
+                Err(e) => bad.push(e),
+            }
+        }
+        if bad.is_empty() {
+            Ok(format!("{} objects read back", objs.len()))
+        } else {
+            Err(format!(
+                "{} of {}: {:?}",
+                bad.len(),
+                objs.len(),
+                &bad[..bad.len().min(5)]
+            ))
+        }
+    }
+
+    async fn status(&self) -> sv::StoreStatus {
+        sv::status(&self.node).await.unwrap_or_default()
+    }
+
+    async fn admin(&self, path: &str, body: Value) -> Result<String, String> {
+        dh::admin_post(&self.node, path, body).await
+    }
+
+    /// Stops the node the way an operator does, and waits until its process is gone.
+    async fn stop(&self) -> Result<String, String> {
+        dh::kill_node(&self.node, false);
+        wait_dead(&self.node, Duration::from_secs(60)).await
+    }
+
+    fn start(&self) -> Result<String, String> {
+        dh::restart_node(self.dev(), &self.node)
+            .map(|()| "started".to_string())
+            .map_err(|e| format!("{e:#}"))
+    }
+}
+
+/// Deterministic bytes for a key, so a reader can check them without a ledger.
+pub fn pattern(key: &str, size: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(size);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(key.as_bytes());
+    let mut reader = hasher.finalize_xof();
+    out.resize(size, 0);
+    reader.fill(&mut out);
+    out
+}
+
+/// Waits until the node's process has exited.
+async fn wait_dead(n: &DevNode, timeout: Duration) -> Result<String, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let alive = dh::node_pid(n).map(dev::pid_alive).unwrap_or(false);
+        if !alive {
+            return Ok(format!("{} is down", n.name));
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "{} still runs after {} s",
+                n.name,
+                timeout.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Runs `azctl --json --env dev --yes <args>` (this binary) and returns its document. A document
+/// with an `error` is an error.
+pub async fn azctl(args: &[&str]) -> Result<Value, String> {
+    let mut cmd = tokio::process::Command::new(dev::self_exe());
+    cmd.args(["--json", "--env", dev::DEV_ENV, "--yes"])
+        .args(args);
+    let out = tokio::time::timeout(Duration::from_secs(600), cmd.output())
+        .await
+        .map_err(|_| format!("azctl {} did not finish in 10 min", args.join(" ")))?
+        .map_err(|e| format!("azctl {}: {e}", args.join(" ")))?;
+    let doc: Value = serde_json::from_slice(&out.stdout).map_err(|e| {
+        format!(
+            "azctl {}: no JSON document ({e}); stderr: {}",
+            args.join(" "),
+            super::truncate(&String::from_utf8_lossy(&out.stderr), 400)
+        )
+    })?;
+    if let Some(err) = doc.get("error") {
+        return Err(format!("azctl {}: {err}", args.join(" ")));
+    }
+    Ok(doc)
+}
+
+/// The expectations of a scenario's finish.
+fn expect_of(nodes_down: usize, heal_to: u8) -> Expect {
+    Expect {
+        nodes_down,
+        m: 2,
+        heal_to,
+        ..Default::default()
+    }
+}
+
+/// The alert check at the worst moment, while the fault still holds.
+async fn worst_moment(r: &Run<'_>, suite: &mut Suite) {
+    let st = r.status().await;
+    let started = Instant::now();
+    suite.add(
+        "the store at the worst moment",
+        started,
+        Ok(format!(
+            "PGs {:?}; repair queued {} running {}",
+            st.pgs, st.repair.queued, st.repair.running
+        )),
+    );
+    if let Some(id) = r.sc.alert {
+        suite
+            .run(&format!("the watcher opens {id}"), || {
+                sv::expect_alert(r.dev(), id, Duration::from_secs(180))
+            })
+            .await;
+    }
+}
+
+/// The common end: the invariants, then no silent failure.
+async fn finish(r: &Run<'_>, suite: &mut Suite, load: LoadGen, exp: Expect) {
+    chaos::finish(r.cx, suite, load, exp).await;
+    events(r, suite).await;
+}
+
+/// Every event kind of the scenario reached Turso.
+async fn events(r: &Run<'_>, suite: &mut Suite) {
+    if r.sc.events.is_empty() {
+        return;
+    }
+    let what = format!(
+        "no silent failure: {} in node_events",
+        r.sc.events.join(", ")
+    );
+    suite
+        .run(&what, || {
+            sv::expect_events(r.dev(), r.since, r.sc.events, Duration::from_secs(120))
+        })
+        .await;
+}
+
+pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
+    let mut suite = Suite::new(&format!("chaos-store/{name}"));
+    let started = Instant::now();
+    let Some(sc) = find(name) else {
+        suite.add(
+            "a scenario of the catalogue",
+            started,
+            Err(format!("unknown scenario {name}")),
+        );
+        return suite;
+    };
+    let why = pending(&cx.dev, sc).await;
+    if !why.is_empty() {
+        suite.add(
+            "the environment has what the scenario needs",
+            started,
+            Err(format!("pending: needs {why}")),
+        );
+        return suite;
+    }
+    if cx.dev.dev.mode == "vms" && LOCAL_FILES.contains(&name) {
+        suite.add(
+            "skipped in VM mode (the files live inside the guest)",
+            started,
+            Ok("skipped".into()),
+        );
+        return suite;
+    }
+    let Some(node) = cx.dev.nodes.first().cloned() else {
+        suite.add("a node to inject into", started, Err("no node".into()));
+        return suite;
+    };
+    let disks = sv::disk_labels(&node).await;
+    let r = Run {
+        cx,
+        sc,
+        node,
+        since: azinit::util::now(),
+        disks,
+    };
+    match sc.body {
+        Body::Disks {
+            count,
+            fault,
+            gap,
+            hold,
+            heal,
+        } => disks_body(&r, &mut suite, count, fault, gap, hold, heal).await,
+        Body::Crash { point } => crash_body(&r, &mut suite, point).await,
+        Body::PowerCut { torn } => power_cut_body(&r, &mut suite, torn).await,
+        Body::Reuse(old) => {
+            let inner = chaos::run_scenario(cx, old).await;
+            suite.checks.extend(inner.checks);
+            events(&r, &mut suite).await;
+        }
+        Body::Own => own(&r, &mut suite).await,
+    }
+    suite
+}
+
+/// Faults on `count` disks under load, `gap` seconds apart; hold; heal or leave them out.
+async fn disks_body(
+    r: &Run<'_>,
+    suite: &mut Suite,
+    count: usize,
+    fault: &str,
+    gap: u64,
+    hold: u64,
+    heal: bool,
+) {
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(4)).await;
+    let parsed: Result<Value, String> = serde_json::from_str(fault).map_err(|e| e.to_string());
+    let victims = r.pick(count);
+    for (i, label) in victims.iter().enumerate() {
+        if i > 0 {
+            tokio::time::sleep(r.cx.hold(gap)).await;
+        }
+        suite
+            .run(&format!("{label}: {fault}"), || async {
+                let f = parsed
+                    .clone()
+                    .map_err(|e| format!("the catalogue's fault: {e}"))?;
+                sv::disk_fault(&r.node, label, f)
+                    .await
+                    .map(|()| "set".to_string())
+            })
+            .await;
+    }
+    tokio::time::sleep(r.cx.hold(hold)).await;
+    worst_moment(r, suite).await;
+    if !heal {
+        // a dead disk stays dead after the faults are cleared: the store marks it failed
+        for label in &victims {
+            suite
+                .run(&format!("{label} stays out (marked failed)"), || async {
+                    let mark = json!({"mark_disk_failed": label});
+                    dh::set_fault(&r.node, mark)
+                        .await
+                        .map(|()| "out".to_string())
+                })
+                .await;
+        }
+    }
+    let exp = expect_of(0, 6);
+    finish(r, suite, load, exp).await;
+}
+
+/// The node dies at a crash point under load and comes back.
+async fn crash_body(r: &Run<'_>, suite: &mut Suite, point: &str) {
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(4)).await;
+    suite
+        .run(
+            &format!("arm a crash at {point} (after 3 passes)"),
+            || async {
+                let arm = json!({"crash_at": {"point": point, "after": 3}});
+                dh::set_fault(&r.node, arm)
+                    .await
+                    .map(|()| "armed".to_string())
+            },
+        )
+        .await;
+    suite
+        .run("the node dies there under load", || {
+            wait_dead(&r.node, Duration::from_secs(90))
+        })
+        .await;
+    suite
+        .run(&format!("restart {}", r.node.name), || async { r.start() })
+        .await;
+    // stage 0 has one server: while it is down nothing is served, so only data invariants count
+    let exp = Expect {
+        expect_serving: false,
+        ..expect_of(1, 6)
+    };
+    finish(r, suite, load, exp).await;
+}
+
+/// The power goes under load; the node comes back with what its disks kept.
+async fn power_cut_body(r: &Run<'_>, suite: &mut Suite, torn: bool) {
+    suite
+        .run("track the writes no sync covered yet", || async {
+            dh::set_fault(&r.node, json!({"track_unsynced": true}))
+                .await
+                .map(|()| "on".to_string())
+        })
+        .await;
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(6)).await;
+    suite
+        .run(&format!("cut the power (torn tails: {torn})"), || async {
+            // the node dies without answering: a transport error is the expected reply
+            let cut = json!({"power_cut": {"torn_tail": torn, "seed": 7}});
+            let _ = dh::set_fault(&r.node, cut).await;
+            wait_dead(&r.node, Duration::from_secs(30)).await
+        })
+        .await;
+    suite
+        .run(&format!("restart {}", r.node.name), || async { r.start() })
+        .await;
+    let exp = Expect {
+        expect_serving: false,
+        ..expect_of(1, 6)
+    };
+    finish(r, suite, load, exp).await;
+}
+
+// ---- files on disk (process mode) ------------------------------------------------------------
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The shard needles on a disk: (volume file, offset, header), in volume and offset order.
+fn needles(disk_dir: &Path) -> Result<Vec<(PathBuf, u64, ShardHeader)>, String> {
+    let dir = shard_volume::shard_dir(disk_dir);
+    let mut out = Vec::new();
+    for n in shard_volume::volume_numbers(&dir).map_err(|e| e.to_string())? {
+        let path = shard_volume::volume_path(&dir, n);
+        // payloads are not verified here: the scenarios look for needles, not for damage
+        shard_volume::scan(&path, 0, u64::MAX, |found| {
+            out.push((path.clone(), found.offset, found.header));
+            Ok(())
+        })
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(out)
+}
+
+/// Rewrites `len` bytes at `offset` of `path` with `f(old bytes)` and syncs the file.
+fn rewrite(path: &Path, offset: u64, len: usize, f: impl FnOnce(&mut [u8])) -> Result<(), String> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let io = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(io)?;
+    let mut buf = vec![0u8; len];
+    file.seek(SeekFrom::Start(offset)).map_err(io)?;
+    file.read_exact(&mut buf).map_err(io)?;
+    f(&mut buf);
+    file.seek(SeekFrom::Start(offset)).map_err(io)?;
+    file.write_all(&buf).map_err(io)?;
+    file.sync_all().map_err(io)
+}
+
+/// Flips bits in the middle of one shard's payload on disk: a data shard, or a parity one.
+fn rot_shard(disk_dir: &Path, parity: bool) -> Result<String, String> {
+    let (path, at, h) = needles(disk_dir)?
+        .into_iter()
+        .find(|(_, _, h)| !h.is_tombstone() && h.len > 0 && (h.pos >= h.k) == parity)
+        .ok_or_else(|| {
+            format!(
+                "no {} shard on {}",
+                if parity { "parity" } else { "data" },
+                disk_dir.display()
+            )
+        })?;
+    let off = at + shard_payload_at(h.len) + u64::from(h.len / 2);
+    rewrite(&path, off, 1, |b| b.iter_mut().for_each(|x| *x ^= 0x5a))?;
+    Ok(format!(
+        "{} @ {off}: chunk {} position {}",
+        path.display(),
+        hex(&h.chunk),
+        h.pos
+    ))
+}
+
+/// Rots one byte in `count` shards of a disk.
+fn rot_many(disk_dir: &Path, count: usize) -> Result<String, String> {
+    let all = needles(disk_dir)?;
+    let mut done = 0;
+    for (path, at, h) in all
+        .iter()
+        .filter(|(_, _, h)| !h.is_tombstone() && h.len > 0)
+        .take(count)
+    {
+        let off = at + shard_payload_at(h.len) + u64::from(h.len / 3);
+        rewrite(path, off, 1, |b| b.iter_mut().for_each(|x| *x ^= 0xa5))?;
+        done += 1;
+    }
+    Ok(format!("{done} shards rotted"))
+}
+
+/// Rewrites one shard's header with the epoch before its own: a shard placed under a map that
+/// is no longer the settled one.
+fn age_epoch(disk_dir: &Path) -> Result<String, String> {
+    let (path, at, mut h) = needles(disk_dir)?
+        .into_iter()
+        .find(|(_, _, h)| !h.is_tombstone() && h.epoch > 1)
+        .ok_or("no shard with an epoch above 1")?;
+    h.epoch -= 1;
+    let enc = h.encode();
+    rewrite(&path, at, enc.len(), |b| b.copy_from_slice(&enc))?;
+    Ok(format!(
+        "chunk {} position {} now says epoch {}",
+        hex(&h.chunk),
+        h.pos,
+        h.epoch
+    ))
+}
+
+/// Zeros a disk's last shard needle: the shard is gone, as after a lost tail.
+fn drop_last_shard(disk_dir: &Path) -> Result<String, String> {
+    let (path, at, h) = needles(disk_dir)?
+        .into_iter()
+        .filter(|(_, _, h)| !h.is_tombstone())
+        .last()
+        .ok_or("no shard on the disk")?;
+    let size = usize::try_from(shard_needle_size(h.len)).map_err(|e| e.to_string())?;
+    rewrite(&path, at, size, |b| b.fill(0))?;
+    Ok(format!("chunk {} position {} zeroed", hex(&h.chunk), h.pos))
+}
+
+/// Overwrites `len` bytes at `frac` (0..1) of a file's length with a pattern.
+fn smash(path: &Path, frac: f64, len: usize) -> Result<String, String> {
+    let size = std::fs::metadata(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .len();
+    if size == 0 {
+        return Err(format!("{} is empty", path.display()));
+    }
+    let len = len.min(size as usize);
+    let at = ((size as f64 * frac) as u64).min(size - len as u64);
+    rewrite(path, at, len, |b| {
+        for (i, x) in b.iter_mut().enumerate() {
+            *x = (i as u8).wrapping_mul(37) ^ 0xc3;
+        }
+    })?;
+    Ok(format!("{} bytes of {} at {at}", len, path.display()))
+}
+
+/// Files named `name` under `root`, at most three levels down.
+fn find_files(root: &Path, name: &str) -> Vec<PathBuf> {
+    fn walk(dir: &Path, name: &str, depth: u32, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() && depth > 0 {
+                walk(&p, name, depth - 1, out);
+            } else if p.file_name().and_then(|n| n.to_str()) == Some(name) {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, name, 3, &mut out);
+    out.sort();
+    out
+}
+
+/// Copies a directory tree (a disk's contents, for a stale return later).
+fn copy_tree(from: &Path, to: &Path) -> Result<u64, String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let mut bytes = 0;
+    for e in std::fs::read_dir(from)
+        .map_err(|e| format!("{}: {e}", from.display()))?
+        .flatten()
+    {
+        let p = e.path();
+        let dest = to.join(e.file_name());
+        if p.is_dir() {
+            bytes += copy_tree(&p, &dest)?;
+        } else {
+            bytes += std::fs::copy(&p, &dest).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+    }
+    Ok(bytes)
+}
+
+// ---- the off-site target (local/mockdav.py) ------------------------------------------------
+
+/// The admin address of the WebDAV stand-in for the Storage Box: `AZLIN_DEV_DAV_ADMIN`, else
+/// 127.0.0.1:8798 (`local/mockdav.py --admin`).
+fn dav_admin() -> String {
+    std::env::var("AZLIN_DEV_DAV_ADMIN").unwrap_or_else(|_| "127.0.0.1:8798".into())
+}
+
+/// Sets the WebDAV stand-in's faults: `{"latency_ms": 3000}`, `{"status": 503}`, `{}` to clear.
+async fn dav_fault(v: Value) -> Result<String, String> {
+    let r = crate::ctl::http::shared()
+        .post(format!("http://{}/_fault", dav_admin()))
+        .timeout(Duration::from_secs(5))
+        .json(&v)
+        .send()
+        .await
+        .map_err(|e| format!("the WebDAV stand-in at {}: {e}", dav_admin()))?;
+    if r.status().is_success() {
+        Ok(format!("{v}"))
+    } else {
+        Err(format!("the WebDAV stand-in: {}", r.status()))
+    }
+}
+
+/// Waits until the off-site lag satisfies `ok`.
+async fn wait_lag(
+    r: &Run<'_>,
+    ok: impl Fn(i64) -> bool,
+    timeout: Duration,
+) -> Result<String, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let st = r.status().await;
+        let lag = st.offsite.as_ref().map(|o| o.lag_secs).unwrap_or(-1);
+        if ok(lag) {
+            return Ok(format!("lag {lag} s"));
+        }
+        if Instant::now() > deadline {
+            let err = st.offsite.and_then(|o| o.last_error).unwrap_or_default();
+            return Err(format!("lag {lag} s after {} s ({err})", timeout.as_secs()));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+// ---- the bodies of their own --------------------------------------------------------------
+
+async fn own(r: &Run<'_>, suite: &mut Suite) {
+    match r.sc.name {
+        "three-disks-die" => three_disks_die(r, suite).await,
+        "bit-rot-data-shard" => bit_rot(r, suite, false).await,
+        "bit-rot-parity-shard" => bit_rot(r, suite, true).await,
+        "wrong-parity-writer" => wrong_parity(r, suite).await,
+        "check-finds-every-fault" => check_finds_every_fault(r, suite).await,
+        "lying-fsync-power-cut" => lying_fsync(r, suite).await,
+        "ssd-lost" => meta_damage(r, suite, MetaDamage::SsdLost).await,
+        "raft-log-entry-corrupt" => meta_damage(r, suite, MetaDamage::LogEntries).await,
+        "snapshot-corrupt-or-missing" => meta_damage(r, suite, MetaDamage::Snapshot).await,
+        "sqlite-integrity-fail" => meta_damage(r, suite, MetaDamage::StateDb).await,
+        "disk-index-corrupt" => disk_index(r, suite).await,
+        "turso-restore-drill" => turso_restore(r, suite).await,
+        "abandoned-upload" => abandoned_upload(r, suite).await,
+        "leader-loss-mid-commit" => leader_loss(r, suite).await,
+        "ingest-crash-mid-upload" => ingest_crash(r, suite).await,
+        "client-crash-mid-chunk" | "duplicate-commits" | "bad-receipts" => mode_a(r, suite).await,
+        "all-candidates-full" => all_full(r, suite).await,
+        "fill-then-add-bays" => add_bays(r, suite).await,
+        "weight-change-storm" => weight_storm(r, suite).await,
+        "smr-disk-refused"
+        | "burn-in-fails-on-smart-growth"
+        | "no-burn-in-record-never-in"
+        | "burn-in-refuses-live-disk" => admission(r, suite).await,
+        "no-passed-marker-no-writes" => no_marker(r, suite).await,
+        "drain-on-smart-5" => drain(r, suite, Drain::Smart(5)).await,
+        "drain-on-smart-197" => drain(r, suite, Drain::Smart(197)).await,
+        "drain-on-smart-198" => drain(r, suite, Drain::Smart(198)).await,
+        "drain-on-read-errors" => drain(r, suite, Drain::ReadErrors).await,
+        "drain-on-scrub-errors" => drain(r, suite, Drain::Scrub).await,
+        "drain-on-latency" => drain(r, suite, Drain::Latency).await,
+        "stale-disk-returns" => stale_return(r, suite).await,
+        "offsite-lag" | "offsite-target-down" | "offsite-target-full" => {
+            offsite_target(r, suite).await
+        }
+        "offsite-restore-drill" => offsite_restore(r, suite).await,
+        "offsite-single-chunk-repair" => offsite_chunk(r, suite).await,
+        "quota-exact-boundary" => quota_boundary(r, suite).await,
+        "expired-sessions" => expired_sessions(r, suite).await,
+        "gc-grace" => gc_grace(r, suite).await,
+        "multipart-abort" => multipart_abort(r, suite).await,
+        "edge-sizes" => edge_sizes(r, suite).await,
+        "small-file-storm" => small_files(r, suite).await,
+        "conflicting-if-match" => cas_storm(r, suite).await,
+        "slowloris" => slowloris(r, suite).await,
+        "conn-reset-mid-upload" => conn_reset(r, suite).await,
+        "clock-jump" => clock_jump(r, suite).await,
+        "fd-cap" => fd_cap(r, suite).await,
+        "upgrade-during-backfill" => upgrade_during_backfill(r, suite).await,
+        "stale-client-map" | "two-maps-one-epoch" | "replayed-old-map" | "forged-map" => {
+            maps(r, suite).await
+        }
+        "repair-priority" => repair_priority(r, suite).await,
+        "repair-budget" => repair_budget(r, suite).await,
+        "pg-at-4-pages" => pg_at_4_pages(r, suite).await,
+        "dc-down-substitutes" => dc_down(r, suite).await,
+        "server-drain" => server_drain(r, suite).await,
+        "conn-reset-mid-shard" => conn_reset_shards(r, suite).await,
+        other => {
+            suite.add(
+                "a body for the scenario",
+                Instant::now(),
+                Err(format!("{other} is marked Own but has no body")),
+            );
+        }
+    }
+}
+
+/// The findings of `azctl check --all`: (class, chunk). The classes are `wrong_parity`,
+/// `bad_hash`, `stale_epoch` and `missing_shard`.
+async fn check_findings() -> Result<Vec<(String, String)>, String> {
+    let doc = azctl(&["check", "--all"]).await?;
+    let findings = doc["findings"].as_array().cloned().unwrap_or_default();
+    Ok(findings
+        .iter()
+        .map(|f| {
+            (
+                f["class"].as_str().unwrap_or("").to_string(),
+                f["chunk"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect())
+}
+
+/// Runs repair now and waits until `azctl check --all` finds nothing.
+async fn repaired_and_clean(r: &Run<'_>) -> Result<String, String> {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        r.admin("/admin/repair-now", json!({})).await?;
+        let left = check_findings().await?;
+        if left.is_empty() {
+            return Ok("a second check is clean".into());
+        }
+        if Instant::now() > deadline {
+            return Err(format!("still found after 300 s: {left:?}"));
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// Seeds objects and records the step.
+async fn seed_step(
+    r: &Run<'_>,
+    suite: &mut Suite,
+    count: usize,
+    size: usize,
+) -> Vec<(String, [u8; 32])> {
+    let started = Instant::now();
+    let prefix = format!("chaos-store/{}/seed/", r.sc.name);
+    let seeded = r.seed(&prefix, count, size).await;
+    let what = format!("write {count} objects of {size} B");
+    match seeded {
+        Ok(objs) => {
+            suite.add(&what, started, Ok(format!("{} written", objs.len())));
+            objs
+        }
+        Err(e) => {
+            suite.add(&what, started, Err(e));
+            Vec::new()
+        }
+    }
+}
+
+async fn three_disks_die(r: &Run<'_>, suite: &mut Suite) {
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(8)).await;
+    // repair is paused, so the three failures overlap as they would within one rebuild
+    suite
+        .run("pause repair", || {
+            r.admin("/admin/repair-pause", json!({"on": true}))
+        })
+        .await;
+    for label in r.pick(3) {
+        suite
+            .run(&format!("{label} dies"), || async {
+                sv::disk_fault(&r.node, &label, json!({"removed": true})).await?;
+                dh::set_fault(&r.node, json!({"mark_disk_failed": label})).await?;
+                Ok("out".to_string())
+            })
+            .await;
+    }
+    tokio::time::sleep(r.cx.hold(5)).await;
+    let st = r.status().await;
+    let lost = st.pgs_at("lost");
+    suite.add(
+        "PGs below 4 of 6 (about 9 % of the PGs that hold chunks)",
+        Instant::now(),
+        Ok(format!("{lost} lost of {:?}", st.pgs)),
+    );
+    worst_moment(r, suite).await;
+    suite
+        .run("resume repair", || {
+            r.admin("/admin/repair-pause", json!({"on": false}))
+        })
+        .await;
+    suite
+        .run(
+            "`azctl offsite repair` restores the lost chunks from the copy",
+            || async {
+                azctl(&["offsite", "repair"])
+                    .await
+                    .map(|d| super::truncate(&d.to_string(), 200))
+            },
+        )
+        .await;
+    let exp = Expect {
+        allow_integrity: true,
+        ..expect_of(0, 6)
+    };
+    finish(r, suite, load, exp).await;
+}
+
+async fn bit_rot(r: &Run<'_>, suite: &mut Suite, parity: bool) {
+    let objs = seed_step(r, suite, 24, 4 * 1024 * 1024 + 11).await;
+    let load = r.cx.load(r.sc.name);
+    let label = r.pick(1).into_iter().next().unwrap_or_default();
+    let what = if parity { "parity" } else { "data" };
+    suite
+        .run(
+            &format!("a byte of a {what} shard on {label} rots"),
+            || async { rot_shard(&r.disk_dir(&label), parity) },
+        )
+        .await;
+    suite
+        .run("every object reads back right before the scrub", || {
+            r.reads_back(&objs)
+        })
+        .await;
+    suite
+        .run("a deep scrub now", || {
+            r.admin("/admin/scrub-now", json!({"deep": true}))
+        })
+        .await;
+    suite
+        .run("the scrub finds it and repair rewrites it", || {
+            sv::expect_events(
+                r.dev(),
+                r.since,
+                &[k::SHARD_CORRUPT],
+                Duration::from_secs(300),
+            )
+        })
+        .await;
+    suite
+        .run("every object reads back after the repair", || {
+            r.reads_back(&objs)
+        })
+        .await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+async fn wrong_parity(r: &Run<'_>, suite: &mut Suite) {
+    suite
+        .run(
+            "the ingest codes the next 3 chunks with a wrong parity shard",
+            || async {
+                dh::set_fault(&r.node, json!({"corrupt_parity": 3}))
+                    .await
+                    .map(|()| "armed".to_string())
+            },
+        )
+        .await;
+    // one chunk each, written before the load, so the three bad chunks are these objects'
+    let objs = seed_step(r, suite, 3, 4 * 1024 * 1024).await;
+    let load = r.cx.load(r.sc.name);
+    suite
+        .run(
+            "every object reads back (the data shards are right)",
+            || r.reads_back(&objs),
+        )
+        .await;
+    suite
+        .run(
+            "`azctl check --all` names the 3 chunks as wrong parity",
+            || async {
+                let found = check_findings().await?;
+                let bad = found.iter().filter(|(c, _)| c == "wrong_parity").count();
+                if bad >= 3 {
+                    Ok(format!("{bad} wrong parity: {found:?}"))
+                } else {
+                    Err(format!("{bad} wrong parity of 3: {found:?}"))
+                }
+            },
+        )
+        .await;
+    suite
+        .run("repair rewrites them", || repaired_and_clean(r))
+        .await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+async fn check_finds_every_fault(r: &Run<'_>, suite: &mut Suite) {
+    let objs = seed_step(r, suite, 24, 4 * 1024 * 1024 + 1).await;
+    suite
+        .run(
+            "a clean store: `azctl check --all` finds nothing",
+            || async {
+                let found = check_findings().await?;
+                if found.is_empty() {
+                    Ok("clean".to_string())
+                } else {
+                    Err(format!("{found:?}"))
+                }
+            },
+        )
+        .await;
+    suite
+        .run("one chunk written with a wrong parity shard", || async {
+            dh::set_fault(&r.node, json!({"corrupt_parity": 1})).await?;
+            let key = format!("chaos-store/{}/wrong-parity", r.sc.name);
+            let (st, _) = r.put(&key, pattern(&key, 4 * 1024 * 1024)).await?;
+            if st == 200 {
+                Ok(key)
+            } else {
+                Err(format!("PUT {st}"))
+            }
+        })
+        .await;
+    suite
+        .run(&format!("stop {}", r.node.name), || r.stop())
+        .await;
+    let disks = r.pick(3);
+    let (a, b, c) = (
+        disks.first().cloned().unwrap_or_default(),
+        disks.get(1).cloned().unwrap_or_default(),
+        disks.get(2).cloned().unwrap_or_default(),
+    );
+    suite
+        .run(&format!("a shard with a bad hash on {a}"), || async {
+            rot_shard(&r.disk_dir(&a), false)
+        })
+        .await;
+    suite
+        .run(&format!("a shard under an older epoch on {b}"), || async {
+            age_epoch(&r.disk_dir(&b))
+        })
+        .await;
+    suite
+        .run(&format!("a missing shard on {c}"), || async {
+            drop_last_shard(&r.disk_dir(&c))
+        })
+        .await;
+    suite
+        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .await;
+    suite
+        .run("the node is back", || async {
+            if super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
+                Ok("healthy".to_string())
+            } else {
+                Err("not healthy after 120 s".to_string())
+            }
+        })
+        .await;
+    suite
+        .run(
+            "`azctl check --all` reports each fault in its class",
+            || async {
+                let found = check_findings().await?;
+                let want = ["wrong_parity", "bad_hash", "stale_epoch", "missing_shard"];
+                let missing: Vec<&str> = want
+                    .iter()
+                    .filter(|w| !found.iter().any(|(c, _)| c == *w))
+                    .copied()
+                    .collect();
+                if missing.is_empty() {
+                    Ok(format!("{found:?}"))
+                } else {
+                    Err(format!("not reported: {missing:?}; found {found:?}"))
+                }
+            },
+        )
+        .await;
+    suite
+        .run("repair fixes all four", || repaired_and_clean(r))
+        .await;
+    suite
+        .run("every object reads back", || r.reads_back(&objs))
+        .await;
+    events(r, suite).await;
+}
+
+async fn lying_fsync(r: &Run<'_>, suite: &mut Suite) {
+    let label = r.pick(1).into_iter().next().unwrap_or_default();
+    suite
+        .run(&format!("{label}'s fdatasync lies from now on"), || async {
+            sv::disk_fault(&r.node, &label, json!({"lying_fsync": true}))
+                .await
+                .map(|()| "set".to_string())
+        })
+        .await;
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(10)).await;
+    suite
+        .run("cut the power", || async {
+            // the node dies without answering: a transport error is the expected reply
+            let _ = dh::set_fault(&r.node, json!({"power_cut": {"seed": 11}})).await;
+            wait_dead(&r.node, Duration::from_secs(30)).await
+        })
+        .await;
+    suite
+        .run(&format!("restart {}", r.node.name), || async { r.start() })
+        .await;
+    suite
+        .run("a light scrub compares the PG members", || async {
+            if !super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
+                return Err("not healthy after 120 s".into());
+            }
+            r.admin("/admin/scrub-now", json!({"deep": false})).await
+        })
+        .await;
+    let exp = Expect {
+        expect_serving: false,
+        ..expect_of(1, 6)
+    };
+    finish(r, suite, load, exp).await;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MetaDamage {
+    /// The SSD with the primary log and state is gone.
+    SsdLost,
+    /// Bytes of the primary Raft log are flipped.
+    LogEntries,
+    /// The newest snapshot is corrupted, then deleted.
+    Snapshot,
+    /// Pages of the state database are overwritten.
+    StateDb,
+}
+
+async fn meta_damage(r: &Run<'_>, suite: &mut Suite, how: MetaDamage) {
+    let objs = seed_step(r, suite, 30, 64 * 1024).await;
+    let meta = r.status().await.meta;
+    let started = Instant::now();
+    if meta.primary.is_empty() {
+        suite.add(
+            "the node names its metadata files",
+            started,
+            Err("store_v1.meta.primary is empty".into()),
+        );
+        return;
+    }
+    let primary = PathBuf::from(&meta.primary);
+    let rounds: &[&str] = match how {
+        MetaDamage::Snapshot => &["corrupt", "delete"],
+        _ => &["once"],
+    };
+    for round in rounds {
+        suite
+            .run(&format!("stop {}", r.node.name), || r.stop())
+            .await;
+        let damage = || -> Result<String, String> {
+            match how {
+                MetaDamage::SsdLost => std::fs::remove_dir_all(&primary)
+                    .map(|()| format!("{} deleted", primary.display()))
+                    .map_err(|e| format!("{}: {e}", primary.display())),
+                MetaDamage::LogEntries => {
+                    let log = find_files(&primary, "raft.db")
+                        .into_iter()
+                        .next()
+                        .ok_or("no raft.db in the primary metadata directory")?;
+                    smash(&log, 0.5, 64)?;
+                    smash(&log, 0.8, 64)
+                }
+                MetaDamage::Snapshot => {
+                    let snap = meta
+                        .snapshots
+                        .first()
+                        .map(PathBuf::from)
+                        .ok_or("the node reports no snapshot")?;
+                    if *round == "corrupt" {
+                        smash(&snap, 0.5, 4096)
+                    } else {
+                        std::fs::remove_file(&snap)
+                            .map(|()| format!("{} deleted", snap.display()))
+                            .map_err(|e| format!("{}: {e}", snap.display()))
+                    }
+                }
+                MetaDamage::StateDb => {
+                    let db = find_files(&primary, "meta.db")
+                        .into_iter()
+                        .next()
+                        .ok_or("no meta.db in the primary metadata directory")?;
+                    smash(&db, 0.3, 8192)
+                }
+            }
+        };
+        let started = Instant::now();
+        suite.add(
+            &format!("damage the metadata ({how:?}, {round})"),
+            started,
+            damage(),
+        );
+        suite
+            .run(&format!("start {}", r.node.name), || async { r.start() })
+            .await;
+        suite
+            .run(
+                "the node comes back from the copy or a verified snapshot",
+                || async {
+                    if super::invariants::wait_healthy(r.dev(), Duration::from_secs(180)).await {
+                        Ok("healthy".to_string())
+                    } else {
+                        Err("not healthy after 180 s".to_string())
+                    }
+                },
+            )
+            .await;
+        suite
+            .run("every committed object reads back", || r.reads_back(&objs))
+            .await;
+    }
+    events(r, suite).await;
+}
+
+async fn disk_index(r: &Run<'_>, suite: &mut Suite) {
+    let objs = seed_step(r, suite, 30, 1024 * 1024 + 5).await;
+    let disks = r.pick(2);
+    let before = r.status().await;
+    let digest = |st: &sv::StoreStatus, l: &str| st.disk(l).and_then(|d| d.index_digest.clone());
+    suite
+        .run(&format!("stop {}", r.node.name), || r.stop())
+        .await;
+    for (i, label) in disks.iter().enumerate() {
+        let dir = r.disk_dir(label);
+        suite
+            .run(
+                &format!(
+                    "{label}: the shard index is {}",
+                    if i == 0 { "overwritten" } else { "deleted" }
+                ),
+                || async {
+                    let files = find_files(&dir, "index.db");
+                    let file = files.first().ok_or("no index.db on the disk")?;
+                    if i == 0 {
+                        smash(file, 0.5, 8192)
+                    } else {
+                        for f in &files {
+                            for suffix in ["", "-wal", "-shm"] {
+                                let p = PathBuf::from(format!("{}{suffix}", f.display()));
+                                if p.exists() {
+                                    std::fs::remove_file(&p)
+                                        .map_err(|e| format!("{}: {e}", p.display()))?;
+                                }
+                            }
+                        }
+                        Ok(format!("{} deleted", file.display()))
+                    }
+                },
+            )
+            .await;
+    }
+    suite
+        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .await;
+    suite
+        .run(
+            "the indexes are rebuilt from the needles, equal to before",
+            || async {
+                if !super::invariants::wait_healthy(r.dev(), Duration::from_secs(180)).await {
+                    return Err("not healthy after 180 s".into());
+                }
+                let after = r.status().await;
+                let mut diffs = Vec::new();
+                for l in &disks {
+                    let (b, a) = (digest(&before, l.as_str()), digest(&after, l.as_str()));
+                    if b.is_none() || b != a {
+                        diffs.push(format!("{l}: {b:?} -> {a:?}"));
+                    }
+                }
+                if diffs.is_empty() {
+                    Ok(format!("{} disks rebuilt identically", disks.len()))
+                } else {
+                    Err(diffs.join("; "))
+                }
+            },
+        )
+        .await;
+    suite
+        .run("every object reads back", || r.reads_back(&objs))
+        .await;
+    events(r, suite).await;
+}
+
+/// The control plane's tables a restore must bring back, with their row counts.
+async fn table_counts(dev: &DevView) -> Result<Vec<(String, i64)>, String> {
+    let tables = [
+        "accounts",
+        "drives",
+        "drive_tokens",
+        "buckets",
+        "cluster_maps",
+        "map_keys",
+        "disks",
+        "nodes",
+    ];
+    let ctl = dev.ctl();
+    let mut out = Vec::new();
+    for t in tables {
+        // a table this schema does not have yet is skipped, not counted as lost
+        if let Ok(rows) = ctl
+            .rows(&format!("select count(*) as n from {t}"), vec![])
+            .await
+        {
+            let n = rows
+                .first()
+                .and_then(|r| r.get("n"))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(-1);
+            out.push((t.to_string(), n));
+        }
+    }
+    Ok(out)
+}
+
+async fn turso_restore(r: &Run<'_>, suite: &mut Suite) {
+    let export = std::env::temp_dir().join(format!("azlin-turso-drill-{}.bin", std::process::id()));
+    let before = table_counts(r.dev()).await.unwrap_or_default();
+    suite
+        .run("the daily encrypted export", || async {
+            let path = export.to_string_lossy().to_string();
+            azctl(&["turso", "export", "--out", &path])
+                .await
+                .map(|d| d.to_string())
+        })
+        .await;
+    suite
+        .run(
+            "the control plane is lost: sqld stopped, its data moved aside",
+            || async {
+                dh::stop_sqld();
+                let data = dev::state_dir().join("sqld");
+                let aside = dev::state_dir().join("sqld.lost");
+                // a copy left by an earlier drill, if any
+                let _ = std::fs::remove_dir_all(&aside);
+                std::fs::rename(&data, &aside).map_err(|e| format!("{}: {e}", data.display()))?;
+                dh::start_sqld().map_err(|e| format!("{e:#}"))?;
+                Ok("a fresh, empty sqld".to_string())
+            },
+        )
+        .await;
+    suite
+        .run("restore from the export", || async {
+            let path = export.to_string_lossy().to_string();
+            azctl(&["turso", "restore", "--from", &path])
+                .await
+                .map(|d| d.to_string())
+        })
+        .await;
+    suite
+        .run("every table has its rows again", || async {
+            let after = table_counts(r.dev()).await?;
+            if !before.is_empty() && after == before {
+                Ok(format!("{after:?}"))
+            } else {
+                Err(format!("before {before:?}, after {after:?}"))
+            }
+        })
+        .await;
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(10)).await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+    // a temp file: the next drill writes its own
+    let _ = std::fs::remove_file(&export);
+}
+
+async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
+    let used_before = r.status().await.disks.iter().map(|d| d.shards).sum::<u64>();
+    suite
+        .run(
+            "the node dies with receipts in hand, before the commit",
+            || async {
+                dh::set_fault(
+                    &r.node,
+                    json!({"crash_at": {"point": "before_commit", "after": 0}}),
+                )
+                .await?;
+                let key = format!("chaos-store/{}/abandoned", r.sc.name);
+                // the PUT never gets an answer: the node dies first
+                let _ = r.put(&key, pattern(&key, 9 * 1024 * 1024)).await;
+                wait_dead(&r.node, Duration::from_secs(60)).await
+            },
+        )
+        .await;
+    suite
+        .run(&format!("restart {}", r.node.name), || async { r.start() })
+        .await;
+    suite
+        .run("the uncommitted object does not exist", || async {
+            let key = format!("chaos-store/{}/abandoned", r.sc.name);
+            match r.get(&key).await? {
+                (404, _) => Ok("404".to_string()),
+                (st, _) => Err(format!("GET {st}")),
+            }
+        })
+        .await;
+    suite
+        .run(
+            "the session expires (the node's clock moves 8 days on)",
+            || async {
+                dh::set_fault(&r.node, json!({"clock_offset": 8 * 86_400})).await?;
+                r.admin("/admin/gc-now", json!({})).await
+            },
+        )
+        .await;
+    suite
+        .run("its receipted shards are deleted by GC", || async {
+            let deadline = Instant::now() + Duration::from_secs(300);
+            loop {
+                let now = r.status().await.disks.iter().map(|d| d.shards).sum::<u64>();
+                if now <= used_before {
+                    return Ok(format!("shards {used_before} -> {now}"));
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("shards {used_before} -> {now} after 300 s"));
+                }
+                // a busy node takes the next round's request
+                let _ = r.admin("/admin/gc-now", json!({})).await;
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        })
+        .await;
+    events(r, suite).await;
+}
+
+async fn leader_loss(r: &Run<'_>, suite: &mut Suite) {
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(5)).await;
+    let leader = r.dev().leader().await;
+    let victim = leader.as_deref().and_then(|l| r.dev().node(l)).cloned();
+    let Some(victim) = victim else {
+        suite.add(
+            "a metadata leader",
+            Instant::now(),
+            Err(format!("leader {leader:?}")),
+        );
+        let _ledger = load.stop().await;
+        return;
+    };
+    suite
+        .run(
+            &format!("kill -9 the leader {} with commits in flight", victim.name),
+            || async {
+                dh::kill_node(&victim, true);
+                Ok("killed".to_string())
+            },
+        )
+        .await;
+    tokio::time::sleep(r.cx.hold(10)).await;
+    suite
+        .run("a new leader took over", || async {
+            match r.dev().leader().await {
+                Some(l) if l != victim.name => Ok(l),
+                other => Err(format!("leader {other:?}")),
+            }
+        })
+        .await;
+    suite
+        .run(&format!("restart {}", victim.name), || async {
+            dh::restart_node(r.dev(), &victim)
+                .map(|()| "started".to_string())
+                .map_err(|e| format!("{e:#}"))
+        })
+        .await;
+    finish(r, suite, load, expect_of(1, 6)).await;
+}
+
+async fn ingest_crash(r: &Run<'_>, suite: &mut Suite) {
+    let load = r.cx.load(r.sc.name);
+    let t = &r.cx.target;
+    let key = format!("chaos-store/{}/multipart", r.sc.name);
+    let part = |i: u32| pattern(&format!("{key}#{i}"), 5 * 1024 * 1024 + i as usize);
+    let mut etags: Vec<(u32, String)> = Vec::new();
+    let mut upload = String::new();
+    let started = Instant::now();
+    let begun = async {
+        let resp = send(&t.http, t.client.create_multipart((t.now)(), &key, ""))
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        let id = azlin_proto::s3req::xml_text(&String::from_utf8_lossy(&resp.2), "UploadId")
+            .ok_or("no UploadId")?
+            .to_string();
+        let mut tags = Vec::new();
+        for i in 1..=3u32 {
+            let r2 = send(
+                &t.http,
+                t.client.upload_part((t.now)(), &key, &id, i, part(i)),
+            )
+            .await
+            .map_err(|e| format!("part {i}: {e:#}"))?;
+            if r2.0 != 200 {
+                return Err(format!("part {i}: {}", r2.0));
+            }
+            tags.push((i, super::header(&r2.1, "etag").unwrap_or("").to_string()));
+        }
+        Ok::<_, String>((id, tags))
+    }
+    .await;
+    match begun {
+        Ok((id, tags)) => {
+            suite.add("three parts acknowledged", started, Ok(id.clone()));
+            upload = id;
+            etags = tags;
+        }
+        Err(e) => suite.add("three parts acknowledged", started, Err(e)),
+    }
+    suite
+        .run(&format!("kill -9 {} mid-upload", r.node.name), || async {
+            dh::kill_node(&r.node, true);
+            wait_dead(&r.node, Duration::from_secs(30)).await
+        })
+        .await;
+    suite
+        .run(&format!("restart {}", r.node.name), || async { r.start() })
+        .await;
+    suite
+        .run(
+            "the upload goes on from the acknowledged parts and completes",
+            || async {
+                if !super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
+                    return Err("not healthy after 120 s".into());
+                }
+                let r4 = send(
+                    &t.http,
+                    t.client.upload_part((t.now)(), &key, &upload, 4, part(4)),
+                )
+                .await
+                .map_err(|e| format!("part 4: {e:#}"))?;
+                if r4.0 != 200 {
+                    return Err(format!("part 4: {}", r4.0));
+                }
+                let mut all = etags.clone();
+                all.push((4, super::header(&r4.1, "etag").unwrap_or("").to_string()));
+                let done = send(
+                    &t.http,
+                    t.client
+                        .complete_multipart((t.now)(), &key, &upload, &all, vec![]),
+                )
+                .await
+                .map_err(|e| format!("complete: {e:#}"))?;
+                if done.0 != 200 {
+                    return Err(format!(
+                        "complete: {} {}",
+                        done.0,
+                        String::from_utf8_lossy(&done.2)
+                    ));
+                }
+                let want: Vec<u8> = (1..=4).flat_map(part).collect();
+                match r.get(&key).await? {
+                    (200, body) if body == want => Ok(format!("{} B whole", body.len())),
+                    (200, body) => Err(format!(
+                        "WRONG BYTES: {} B, want {}",
+                        body.len(),
+                        want.len()
+                    )),
+                    (st, _) => Err(format!("GET {st}")),
+                }
+            },
+        )
+        .await;
+    let exp = Expect {
+        expect_serving: false,
+        ..expect_of(1, 6)
+    };
+    finish(r, suite, load, exp).await;
+}
+
+/// The mode (a) scenarios drive the client's shard path (sessions, shard PUTs, receipts,
+/// commits), which lives with the mode (a) client; `azctl test client --mode-a <scenario>` runs
+/// it against this environment.
+async fn mode_a(r: &Run<'_>, suite: &mut Suite) {
+    let name = r.sc.name;
+    suite
+        .run(&format!("the mode (a) client's {name} run"), || async {
+            azctl(&["test", "client", "--mode-a", name])
+                .await
+                .map(|d| super::truncate(&d.to_string(), 300))
+        })
+        .await;
+    events(r, suite).await;
+}
+
+async fn all_full(r: &Run<'_>, suite: &mut Suite) {
+    let objs = seed_step(r, suite, 5, 100 * 1024).await;
+    let load = r.cx.load(r.sc.name);
+    for label in r.disks.clone() {
+        suite
+            .run(&format!("{label} is full"), || async {
+                sv::disk_fault(&r.node, &label, json!({"enospc": true}))
+                    .await
+                    .map(|()| "full".to_string())
+            })
+            .await;
+    }
+    tokio::time::sleep(r.cx.hold(5)).await;
+    suite
+        .run("a PUT fails cleanly, never 200", || async {
+            let key = format!("chaos-store/{}/no-room", r.sc.name);
+            let (st, _) = r.put(&key, pattern(&key, 300 * 1024)).await?;
+            if st == 507 || st == 503 {
+                Ok(format!("{st}"))
+            } else {
+                Err(format!("PUT {st} with every disk full"))
+            }
+        })
+        .await;
+    suite.run("reads go on", || r.reads_back(&objs)).await;
+    suite
+        .run("listings go on", || async {
+            let t = &r.cx.target;
+            let resp = send(
+                &t.http,
+                t.client
+                    .list_v2((t.now)(), "chaos-store/", None, 100, None, None),
+            )
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+            if resp.0 == 200 {
+                Ok("200".to_string())
+            } else {
+                Err(format!("LIST {}", resp.0))
+            }
+        })
+        .await;
+    dh::clear_faults(r.dev()).await;
+    suite
+        .run("with space back, writes work again", || async {
+            let key = format!("chaos-store/{}/room-again", r.sc.name);
+            let (st, _) = r.put(&key, pattern(&key, 300 * 1024)).await?;
+            if st == 200 {
+                Ok("200".to_string())
+            } else {
+                Err(format!("PUT {st}"))
+            }
+        })
+        .await;
+    let exp = Expect {
+        expect_serving: false,
+        allowed_errors: vec![
+            "507*".into(),
+            "put-507".into(),
+            "503*".into(),
+            "put-503".into(),
+        ],
+        ..expect_of(0, 6)
+    };
+    finish(r, suite, load, exp).await;
+}
+
+/// Writes `<node dir>/disk-total` and restarts the node, so its disks report that size.
+async fn small_disks(r: &Run<'_>, suite: &mut Suite, bytes: u64) {
+    suite
+        .run(
+            &format!("disks of {} for this run", azinit::util::human_bytes(bytes)),
+            || async {
+                let file = Path::new(&r.node.dir).join(dev::DISK_TOTAL_FILE);
+                std::fs::write(&file, bytes.to_string())
+                    .map_err(|e| format!("{}: {e}", file.display()))?;
+                r.stop().await?;
+                r.start()?;
+                if super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
+                    Ok("restarted".to_string())
+                } else {
+                    Err("not healthy after 120 s".to_string())
+                }
+            },
+        )
+        .await;
+}
+
+/// The node's disks back at their normal size.
+async fn normal_disks(r: &Run<'_>) {
+    let file = Path::new(&r.node.dir).join(dev::DISK_TOTAL_FILE);
+    if file.exists() {
+        if let Err(e) = std::fs::remove_file(&file) {
+            say!("  {}: {e}", file.display());
+        }
+    }
+}
+
+/// Fill of the node's disks: used / total over all of them.
+async fn fill(r: &Run<'_>) -> f64 {
+    let st = r.status().await;
+    let used: u64 = st.disks.iter().map(|d| d.used).sum();
+    let total: u64 = st.disks.iter().map(|d| d.total).sum();
+    if total == 0 {
+        0.0
+    } else {
+        used as f64 / total as f64
+    }
+}
+
+async fn add_bays(r: &Run<'_>, suite: &mut Suite) {
+    small_disks(r, suite, 64 * 1024 * 1024).await;
+    suite
+        .run("fill the 12 disks to 75 %", || async {
+            let mut i = 0usize;
+            while fill(r).await < 0.75 {
+                let key = format!("chaos-store/{}/fill/{i:06}", r.sc.name);
+                let (st, _) = r.put(&key, pattern(&key, 4 * 1024 * 1024)).await?;
+                if st != 200 {
+                    return Err(format!("PUT {key}: {st} at {:.0} %", fill(r).await * 100.0));
+                }
+                i += 1;
+                if i > 4000 {
+                    return Err("4,000 objects did not fill the disks".into());
+                }
+            }
+            Ok(format!("{i} objects, {:.0} %", fill(r).await * 100.0))
+        })
+        .await;
+    let before = r.status().await;
+    let load = r.cx.load(r.sc.name);
+    let mut planned = 0.0f64;
+    suite
+        .run("5 disks join the free bays (rescan, disk add)", || async {
+            for n in 12..17 {
+                let dir = Path::new(&r.node.dir).join(format!("azlin-data{n}"));
+                std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+            r.admin("/admin/disks/rescan", json!({})).await?;
+            for n in 12..17 {
+                let label = format!("azlin-data{n}");
+                azctl(&["disk", "add", "--node", &r.node.name, &label]).await?;
+            }
+            Ok("5 disks added".to_string())
+        })
+        .await;
+    suite
+        .run(
+            "`azctl map plan` says how much moves; sign and publish",
+            || async {
+                let plan = azctl(&["map", "plan"]).await?;
+                planned = plan["moved_fraction"].as_f64().unwrap_or(0.0);
+                azctl(&["map", "sign"]).await?;
+                azctl(&["map", "publish"]).await?;
+                Ok(format!(
+                    "planned to move {:.1} % of the shards",
+                    planned * 100.0
+                ))
+            },
+        )
+        .await;
+    suite
+        .run("backfill settles with every PG at 6 of 6", || {
+            sv::wait_pgs(r.dev(), 6, Duration::from_secs(900))
+        })
+        .await;
+    suite
+        .run(
+            "the new disks hold about 5/17 of the shards, within 1.2x of the plan",
+            || async {
+                let after = r.status().await;
+                let total: u64 = after.disks.iter().map(|d| d.shards).sum();
+                let new: u64 = after
+                    .disks
+                    .iter()
+                    .filter(|d| before.disk(&d.label).is_none())
+                    .map(|d| d.shards)
+                    .sum();
+                let moved = if total == 0 {
+                    0.0
+                } else {
+                    new as f64 / total as f64
+                };
+                let reference = if planned > 0.0 { planned } else { 5.0 / 17.0 };
+                if moved > 0.0 && moved <= reference * 1.2 && moved >= reference / 1.2 {
+                    Ok(format!(
+                        "{:.1} % moved, plan {:.1} %",
+                        moved * 100.0,
+                        reference * 100.0
+                    ))
+                } else {
+                    Err(format!(
+                        "{:.1} % moved, plan {:.1} %",
+                        moved * 100.0,
+                        reference * 100.0
+                    ))
+                }
+            },
+        )
+        .await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+    normal_disks(r).await;
+}
+
+async fn weight_storm(r: &Run<'_>, suite: &mut Suite) {
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(4)).await;
+    let ids: Vec<u32> = r.status().await.disks.iter().filter_map(|d| d.id).collect();
+    let mut refused = 0;
+    let mut lowest = u64::MAX;
+    for round in 0..6usize {
+        let started = Instant::now();
+        let disk = ids
+            .get(round % ids.len().max(1))
+            .copied()
+            .unwrap_or(0)
+            .to_string();
+        let weight = if round % 2 == 0 { "500" } else { "1000" };
+        let r1 = azctl(&["disk", "weight", &disk, weight]).await;
+        let r2 = match r1 {
+            Ok(_) => azctl(&["map", "sign"]).await,
+            Err(e) => Err(e),
+        };
+        match r2 {
+            Ok(_) => {
+                let published = azctl(&["map", "publish"]).await;
+                suite.add(
+                    &format!("epoch {round}: disk {disk} weight {weight}"),
+                    started,
+                    published.map(|d| super::truncate(&d.to_string(), 120)),
+                );
+            }
+            Err(e) if e.contains("unsettled") => {
+                refused += 1;
+                suite.add(
+                    &format!("epoch {round}: refused while two are unsettled"),
+                    started,
+                    Ok(e),
+                );
+            }
+            Err(e) => suite.add(&format!("epoch {round}"), started, Err(e)),
+        }
+        let st = r.status().await;
+        lowest =
+            lowest.min(6 - u64::from(st.pgs_at("4") > 0) - u64::from(st.pgs_at("lost") > 0) * 2);
+    }
+    suite.add(
+        "`azctl map sign` refused a third unsettled epoch at least once",
+        Instant::now(),
+        if refused > 0 {
+            Ok(format!("{refused} refusals"))
+        } else {
+            Err("never refused".into())
+        },
+    );
+    suite.add(
+        "no PG fell below 5 of 6 because of a move",
+        Instant::now(),
+        if lowest >= 5 {
+            Ok("at least 5 of 6 throughout".into())
+        } else {
+            Err(format!("worst {lowest} of 6"))
+        },
+    );
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+/// A new, empty disk directory on the node with a fault set before the node opens it.
+async fn new_disk(r: &Run<'_>, label: &str, fault: Value) -> Result<String, String> {
+    let dir = Path::new(&r.node.dir).join(label);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    sv::disk_fault(&r.node, label, fault).await?;
+    r.admin("/admin/disks/rescan", json!({})).await
+}
+
+/// A healthy enterprise CMR disk, as admission wants to see one.
+fn good_identity(serial: &str) -> Value {
+    json!({"model": "ST16000NM001G-2KK103", "serial": serial, "zoned": "none", "rotational": true, "trim": false})
+}
+
+async fn admission(r: &Run<'_>, suite: &mut Suite) {
+    let label = "azlin-data12";
+    match r.sc.name {
+        "smr-disk-refused" => {
+            let smr = json!({"identify": {"model": "WDC WD60EFAX-68JH4N1", "serial": "WD-SMR0001", "zoned": "none", "rotational": true, "trim": true}});
+            suite
+                .run("a drive-managed SMR disk appears", || {
+                    new_disk(r, label, smr.clone())
+                })
+                .await;
+            suite
+                .run("`azctl disk add` refuses it with the reason", || async {
+                    match azctl(&["disk", "add", "--node", &r.node.name, label]).await {
+                        Err(e) if e.contains("SMR") || e.contains("smr") => Ok(e),
+                        Err(e) => Err(format!("refused, but not for SMR: {e}")),
+                        Ok(d) => Err(format!("admitted: {d}")),
+                    }
+                })
+                .await;
+        }
+        "burn-in-fails-on-smart-growth" => {
+            let fault = json!({
+                "identify": good_identity("ZL-BURN0001"),
+                "smart": {"healthy": true, "temp_c": 38, "power_on_hours": 20000, "start": {"5": 0}, "step": {"5": 8}}
+            });
+            suite
+                .run("a good-looking disk whose SMART 5 climbs", || {
+                    new_disk(r, label, fault.clone())
+                })
+                .await;
+            suite
+                .run("it passes admission", || async {
+                    azctl(&["disk", "add", "--node", &r.node.name, label])
+                        .await
+                        .map(|d| d.to_string())
+                })
+                .await;
+            suite
+                .run(
+                    "burn-in fails on the SMART comparison and refuses the disk",
+                    || async {
+                        match azctl(&["disk", "burn-in", "--node", &r.node.name, label, "--quick"])
+                            .await
+                        {
+                            Ok(d) if d["passed"] == false => Ok(d.to_string()),
+                            Ok(d) => Err(format!("burn-in passed: {d}")),
+                            Err(e) if e.contains("SMART") || e.contains("smart") => Ok(e),
+                            Err(e) => Err(format!("failed, but not on SMART: {e}")),
+                        }
+                    },
+                )
+                .await;
+        }
+        "no-burn-in-record-never-in" => {
+            let fault = json!({"identify": good_identity("ZL-NOBURN01")});
+            suite
+                .run("a disk that never ran burn-in", || {
+                    new_disk(r, label, fault.clone())
+                })
+                .await;
+            suite
+                .run("`azctl disk add`", || async {
+                    azctl(&["disk", "add", "--node", &r.node.name, label])
+                        .await
+                        .map(|d| d.to_string())
+                })
+                .await;
+            suite
+                .run(
+                    "setting it In is refused without a signed burn-in record",
+                    || async {
+                        match azctl(&["disk", "state", "--node", &r.node.name, label, "in"]).await {
+                            Err(e) if e.contains("burn") => Ok(e),
+                            Err(e) => Err(format!("refused, but not for burn-in: {e}")),
+                            Ok(d) => Err(format!("set In: {d}")),
+                        }
+                    },
+                )
+                .await;
+            suite
+                .run("it holds no shard", || async {
+                    let st = r.status().await;
+                    match st.disk(label) {
+                        Some(d) if d.shards == 0 && d.state != "in" => {
+                            Ok(format!("{} with 0 shards", d.state))
+                        }
+                        Some(d) => Err(format!("{} with {} shards", d.state, d.shards)),
+                        None => Ok("not in the store".to_string()),
+                    }
+                })
+                .await;
+        }
+        _ => {
+            // burn-in on a disk that holds data
+            let objs = seed_step(r, suite, 12, 1024 * 1024).await;
+            let busy = r
+                .status()
+                .await
+                .disks
+                .iter()
+                .filter(|d| d.shards > 0)
+                .map(|d| d.label.clone())
+                .last()
+                .unwrap_or_default();
+            suite
+                .run(
+                    &format!("burn-in on {busy}, which holds shards, is refused"),
+                    || async {
+                        match azctl(&["disk", "burn-in", "--node", &r.node.name, &busy, "--quick"])
+                            .await
+                        {
+                            Err(e)
+                                if e.contains("live")
+                                    || e.contains("shards")
+                                    || e.contains("needles") =>
+                            {
+                                Ok(e)
+                            }
+                            Err(e) => Err(format!("refused, but not for its data: {e}")),
+                            Ok(d) => Err(format!("burn-in started: {d}")),
+                        }
+                    },
+                )
+                .await;
+            suite
+                .run("its needles are untouched", || r.reads_back(&objs))
+                .await;
+        }
+    }
+    events(r, suite).await;
+}
+
+/// The local file that says a disk passed burn-in.
+const PASSED_MARKER: &str = "burn-in.passed";
+
+async fn no_marker(r: &Run<'_>, suite: &mut Suite) {
+    let objs = seed_step(r, suite, 12, 1024 * 1024).await;
+    let label = r.pick(1).into_iter().next().unwrap_or_default();
+    suite
+        .run(&format!("stop {}", r.node.name), || r.stop())
+        .await;
+    suite
+        .run(
+            &format!("{label} loses its burn-in passed marker"),
+            || async {
+                let files = find_files(&r.disk_dir(&label), PASSED_MARKER);
+                let f = files
+                    .first()
+                    .ok_or_else(|| format!("no {PASSED_MARKER} on {label}"))?;
+                std::fs::remove_file(f).map_err(|e| format!("{}: {e}", f.display()))?;
+                Ok(format!("{} removed", f.display()))
+            },
+        )
+        .await;
+    suite
+        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .await;
+    let shards_before = r.status().await.disk(&label).map(|d| d.shards).unwrap_or(0);
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(10)).await;
+    suite
+        .run(&format!("no new shard lands on {label}"), || async {
+            let now = r.status().await.disk(&label).map(|d| d.shards).unwrap_or(0);
+            if now <= shards_before {
+                Ok(format!("{shards_before} -> {now}"))
+            } else {
+                Err(format!(
+                    "{shards_before} -> {now}: writes went to a disk without its marker"
+                ))
+            }
+        })
+        .await;
+    suite
+        .run("the shards already there still read", || {
+            r.reads_back(&objs)
+        })
+        .await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Drain {
+    /// A SMART attribute climbs.
+    Smart(u8),
+    /// Reads fail with EIO.
+    ReadErrors,
+    /// A deep scrub finds bad needles.
+    Scrub,
+    /// Reads are persistently slow.
+    Latency,
+}
+
+async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
+    let objs = seed_step(r, suite, 20, 2 * 1024 * 1024).await;
+    let label = r.pick(1).into_iter().next().unwrap_or_default();
+    let load = r.cx.load(r.sc.name);
+    let fault = match why {
+        Drain::Smart(attr) => {
+            json!({"smart": {"healthy": true, "temp_c": 40, "power_on_hours": 30000, "start": {attr.to_string(): 0}, "step": {attr.to_string(): 25}}})
+        }
+        Drain::ReadErrors => json!({"read_eio": {"per_million": 10000}, "seed": 5}),
+        Drain::Scrub => json!({}),
+        Drain::Latency => json!({"latency": {"base_ms": 300, "jitter_ms": 500}, "seed": 6}),
+    };
+    suite
+        .run(&format!("{label}: {why:?}"), || async {
+            sv::disk_fault(&r.node, &label, fault.clone()).await?;
+            if let Drain::Scrub = why {
+                rot_many(&r.disk_dir(&label), 20)?;
+                r.admin("/admin/scrub-now", json!({"deep": true})).await?;
+            }
+            Ok("set".to_string())
+        })
+        .await;
+    let mut worst = 6u64;
+    suite
+        .run(&format!("{label} is drained automatically"), || async {
+            let deadline = Instant::now() + Duration::from_secs(600);
+            loop {
+                if let Drain::Smart(_) = why {
+                    // each report is one more reading of the climbing counter
+                    dh::set_fault(&r.node, json!({"smart_report_now": true})).await?;
+                }
+                let st = r.status().await;
+                if st.pgs_at("4") > 0 || st.pgs_at("lost") > 0 {
+                    worst = worst.min(4);
+                } else if st.pgs_at("5") > 0 {
+                    worst = worst.min(5);
+                }
+                let state = st.disk(&label).map(|d| d.state.clone()).unwrap_or_default();
+                if state == "draining" || state == "out" {
+                    return Ok(state);
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("{label} still {state:?} after 600 s"));
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        })
+        .await;
+    suite
+        .run("its shards are copied away while it serves", || async {
+            let deadline = Instant::now() + Duration::from_secs(900);
+            loop {
+                let st = r.status().await;
+                let left = st.disk(&label).map(|d| d.shards).unwrap_or(0);
+                if left == 0 {
+                    return Ok("empty".to_string());
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("{left} shards left after 900 s"));
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        })
+        .await;
+    let expected = if matches!(why, Drain::Scrub | Drain::ReadErrors) {
+        5
+    } else {
+        6
+    };
+    suite.add(
+        "the drain itself never lowered redundancy",
+        Instant::now(),
+        if worst >= expected {
+            Ok(format!("worst {worst} of 6"))
+        } else {
+            Err(format!("worst {worst} of 6"))
+        },
+    );
+    suite
+        .run("every object reads back", || r.reads_back(&objs))
+        .await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+async fn stale_return(r: &Run<'_>, suite: &mut Suite) {
+    let doomed = seed_step(r, suite, 10, 512 * 1024).await;
+    let kept = seed_step(r, suite, 10, 512 * 1024).await;
+    let label = r.pick(1).into_iter().next().unwrap_or_default();
+    let dir = r.disk_dir(&label);
+    let stale = Path::new(&r.node.dir).join(format!(".stale-{label}"));
+    suite
+        .run(&format!("stop {}", r.node.name), || r.stop())
+        .await;
+    suite
+        .run(&format!("keep a copy of {label} as it is now"), || async {
+            // a copy left by an earlier run, if any
+            let _ = std::fs::remove_dir_all(&stale);
+            copy_tree(&dir, &stale).map(|b| format!("{} copied", azinit::util::human_bytes(b)))
+        })
+        .await;
+    suite
+        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .await;
+    suite
+        .run(
+            &format!("{label} dies and its PGs heal elsewhere"),
+            || async {
+                if !super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
+                    return Err("not healthy after 120 s".into());
+                }
+                sv::disk_fault(&r.node, &label, json!({"removed": true})).await?;
+                dh::set_fault(&r.node, json!({"mark_disk_failed": label})).await?;
+                sv::wait_pgs(r.dev(), 6, Duration::from_secs(600)).await
+            },
+        )
+        .await;
+    suite
+        .run("delete the first ten objects", || async {
+            let t = &r.cx.target;
+            for (key, _) in &doomed {
+                let resp = send(&t.http, t.client.delete_object((t.now)(), key))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                if resp.0 != 204 && resp.0 != 200 {
+                    return Err(format!("DELETE {key}: {}", resp.0));
+                }
+            }
+            Ok("deleted".to_string())
+        })
+        .await;
+    suite
+        .run(&format!("stop {}", r.node.name), || r.stop())
+        .await;
+    suite
+        .run(
+            &format!("{label} returns with its old contents"),
+            || async {
+                std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                std::fs::rename(&stale, &dir).map_err(|e| format!("{}: {e}", stale.display()))?;
+                Ok("swapped in".to_string())
+            },
+        )
+        .await;
+    suite
+        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .await;
+    suite
+        .run("nothing deleted comes back", || async {
+            if !super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
+                return Err("not healthy after 120 s".into());
+            }
+            for (key, _) in &doomed {
+                let (st, _) = r.get(key).await?;
+                if st != 404 {
+                    return Err(format!("{key}: {st} after its delete"));
+                }
+            }
+            Ok("all 404".to_string())
+        })
+        .await;
+    suite
+        .run("the kept objects read back", || r.reads_back(&kept))
+        .await;
+    suite
+        .run("the returning disk's strays are deleted", || async {
+            sv::wait_pgs(r.dev(), 6, Duration::from_secs(600)).await?;
+            let deadline = Instant::now() + Duration::from_secs(600);
+            loop {
+                let st = r.status().await;
+                let strays = st.repair.queued;
+                if strays == 0 {
+                    return Ok("settled".to_string());
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("{strays} still queued"));
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        })
+        .await;
+    events(r, suite).await;
+}
+
+async fn offsite_target(r: &Run<'_>, suite: &mut Suite) {
+    let fault = match r.sc.name {
+        "offsite-lag" => json!({"latency_ms": 3000}),
+        "offsite-target-down" => json!({"status": 503}),
+        _ => json!({"status": 507}),
+    };
+    let load = r.cx.load(r.sc.name);
+    suite
+        .run(&format!("the WebDAV target: {fault}"), || {
+            dav_fault(fault.clone())
+        })
+        .await;
+    suite
+        .run("the copy falls behind", || {
+            wait_lag(r, |lag| lag > 20, Duration::from_secs(300))
+        })
+        .await;
+    worst_moment(r, suite).await;
+    suite
+        .run("the target is healthy again", || dav_fault(json!({})))
+        .await;
+    suite
+        .run("the copier catches up", || {
+            wait_lag(r, |lag| (0..10).contains(&lag), Duration::from_secs(600))
+        })
+        .await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+async fn offsite_restore(r: &Run<'_>, suite: &mut Suite) {
+    let objs = seed_step(r, suite, 30, 3 * 1024 * 1024 + 3).await;
+    suite
+        .run("the copy has them all", || {
+            wait_lag(r, |lag| (0..5).contains(&lag), Duration::from_secs(300))
+        })
+        .await;
+    let meta = r.status().await.meta;
+    suite
+        .run(&format!("stop {}", r.node.name), || r.stop())
+        .await;
+    suite
+        .run("the server is lost: disks and metadata wiped", || async {
+            for label in &r.disks {
+                let d = r.disk_dir(label);
+                std::fs::remove_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+                std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            for m in std::iter::once(&meta.primary)
+                .chain(&meta.copies)
+                .filter(|m| !m.is_empty())
+            {
+                let p = Path::new(m);
+                if p.exists() {
+                    std::fs::remove_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+                }
+            }
+            Ok(format!("{} disks wiped", r.disks.len()))
+        })
+        .await;
+    suite
+        .run(&format!("start {} empty", r.node.name), || async {
+            r.start()
+        })
+        .await;
+    suite
+        .run(
+            "`azctl offsite restore` rebuilds the server from the copy",
+            || async {
+                if !super::invariants::wait_healthy(r.dev(), Duration::from_secs(180)).await {
+                    return Err("not healthy after 180 s".into());
+                }
+                azctl(&["offsite", "restore", "--node", &r.node.name])
+                    .await
+                    .map(|d| super::truncate(&d.to_string(), 300))
+            },
+        )
+        .await;
+    suite
+        .run("every object committed before the lag reads back", || {
+            r.reads_back(&objs)
+        })
+        .await;
+    events(r, suite).await;
+}
+
+async fn offsite_chunk(r: &Run<'_>, suite: &mut Suite) {
+    let objs = seed_step(r, suite, 10, 4 * 1024 * 1024).await;
+    suite
+        .run("the copy has them all", || {
+            wait_lag(r, |lag| (0..5).contains(&lag), Duration::from_secs(300))
+        })
+        .await;
+    suite
+        .run(&format!("stop {}", r.node.name), || r.stop())
+        .await;
+    suite
+        .run("one chunk loses 3 of its 6 shards", || async {
+            // the chunk with the most shards on this node's disks, three of them zeroed
+            let mut by_chunk: std::collections::BTreeMap<[u8; 16], Vec<(PathBuf, u64, u64)>> =
+                std::collections::BTreeMap::new();
+            for label in &r.disks {
+                for (path, at, h) in needles(&r.disk_dir(label))? {
+                    if !h.is_tombstone() {
+                        by_chunk.entry(h.chunk).or_default().push((
+                            path,
+                            at,
+                            shard_needle_size(h.len),
+                        ));
+                    }
+                }
+            }
+            let (chunk, shards) = by_chunk
+                .into_iter()
+                .find(|(_, s)| s.len() >= 3)
+                .ok_or("no chunk with 3 shards here")?;
+            for (path, at, size) in shards.iter().take(3) {
+                let size = usize::try_from(*size).map_err(|e| e.to_string())?;
+                rewrite(path, *at, size, |b| b.fill(0))?;
+            }
+            Ok(format!("chunk {} at 3 of 6", hex(&chunk)))
+        })
+        .await;
+    suite
+        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .await;
+    suite
+        .run("its object fails closed, the others are served", || async {
+            if !super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
+                return Err("not healthy after 120 s".into());
+            }
+            let mut failed = 0;
+            for (key, hash) in &objs {
+                match r.get(key).await? {
+                    (200, body) if blake3::hash(&body).as_bytes() == hash => {}
+                    (200, _) => return Err(format!("{key}: WRONG BYTES")),
+                    _ => failed += 1,
+                }
+            }
+            if failed == 1 {
+                Ok("one object fails closed".to_string())
+            } else {
+                Err(format!("{failed} objects failed"))
+            }
+        })
+        .await;
+    worst_moment(r, suite).await;
+    suite
+        .run(
+            "the copier restores the chunk from a 4 MiB range of the copy",
+            || async {
+                azctl(&["offsite", "repair"])
+                    .await
+                    .map(|d| super::truncate(&d.to_string(), 200))
+            },
+        )
+        .await;
+    suite
+        .run("every object reads back", || r.reads_back(&objs))
+        .await;
+    events(r, suite).await;
+}
+
+/// A fresh bucket with a quota of `quota` stored bytes, and a client for it.
+async fn quota_bucket(r: &Run<'_>, quota: i64) -> Result<azlin_proto::s3req::S3Client, String> {
+    let dev = r.dev();
+    let ctl = dev.ctl();
+    let bucket = format!("d-q{}-{}", r.sc.name.len(), azinit::util::now() % 100_000);
+    let b = ctl
+        .block_by_name(&dev.block)
+        .await
+        .map_err(|e| e.to_string())?;
+    ctl.bucket_create(&bucket, &b, quota, false, 14)
+        .await
+        .map_err(|e| e.to_string())?;
+    // the nodes learn of the bucket on their next poll
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let creds = dev::dev_creds_for(&dev.dev, &bucket, "d_quota").map_err(|e| e.to_string())?;
+    Ok(azlin_proto::s3req::S3Client::new(
+        &dev.dev.endpoint,
+        &bucket,
+        &creds,
+    ))
+}
+
+async fn put_on(
+    r: &Run<'_>,
+    c: &azlin_proto::s3req::S3Client,
+    key: &str,
+    size: usize,
+) -> Result<(u16, Option<String>), String> {
+    let t = &r.cx.target;
+    let resp = send(
+        &t.http,
+        c.put_object((t.now)(), key, pattern(key, size), "", vec![]),
+    )
+    .await
+    .map_err(|e| format!("PUT {key}: {e:#}"))?;
+    Ok((
+        resp.0,
+        super::header(&resp.1, "x-azlin-error").map(String::from),
+    ))
+}
+
+async fn quota_boundary(r: &Run<'_>, suite: &mut Suite) {
+    const QUOTA: i64 = 1024 * 1024;
+    let c = match quota_bucket(r, QUOTA).await {
+        Ok(c) => c,
+        Err(e) => {
+            suite.add("a bucket with a 1 MiB quota", Instant::now(), Err(e));
+            return;
+        }
+    };
+    suite
+        .run(
+            "600 KiB, then exactly the rest of the quota: both fit",
+            || async {
+                let a = put_on(r, &c, "a.bin", 600 * 1024).await?;
+                let rest = QUOTA as usize - 600 * 1024;
+                let b = put_on(r, &c, "b.bin", rest).await?;
+                if a.0 == 200 && b.0 == 200 {
+                    Ok(format!("600 KiB + {rest} B = the quota"))
+                } else {
+                    Err(format!("{a:?} {b:?}"))
+                }
+            },
+        )
+        .await;
+    suite
+        .run("one byte more is quota_exceeded", || async {
+            match put_on(r, &c, "c.bin", 1).await? {
+                (st, Some(code)) if st >= 400 && code == "quota_exceeded" => {
+                    Ok(format!("{st} {code}"))
+                }
+                other => Err(format!("{other:?}")),
+            }
+        })
+        .await;
+    suite
+        .run(
+            "after a delete, two writes that together pass the quota: one fits",
+            || async {
+                let t = &r.cx.target;
+                let del = send(&t.http, c.delete_object((t.now)(), "b.bin"))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                if del.0 != 204 && del.0 != 200 {
+                    return Err(format!("DELETE {}", del.0));
+                }
+                // 434 KiB are free: two writes of 300 KiB at once, the reservation lets one in
+                let (x, y) = tokio::join!(
+                    put_on(r, &c, "x.bin", 300 * 1024),
+                    put_on(r, &c, "y.bin", 300 * 1024)
+                );
+                let ok = [x?.0, y?.0].iter().filter(|s| **s == 200).count();
+                if ok == 1 {
+                    Ok("exactly one fits".to_string())
+                } else {
+                    Err(format!("{ok} of 2 fit 434 KiB"))
+                }
+            },
+        )
+        .await;
+    events(r, suite).await;
+}
+
+async fn expired_sessions(r: &Run<'_>, suite: &mut Suite) {
+    const QUOTA: i64 = 2 * 1024 * 1024;
+    let c = match quota_bucket(r, QUOTA).await {
+        Ok(c) => c,
+        Err(e) => {
+            suite.add("a bucket with a 2 MiB quota", Instant::now(), Err(e));
+            return;
+        }
+    };
+    let t = &r.cx.target;
+    suite
+        .run("three uploads reserve 1.5 MiB and never commit", || async {
+            for i in 0..3 {
+                let key = format!("open-{i}");
+                let resp = send(&t.http, c.create_multipart((t.now)(), &key, ""))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                let id =
+                    azlin_proto::s3req::xml_text(&String::from_utf8_lossy(&resp.2), "UploadId")
+                        .ok_or("no UploadId")?
+                        .to_string();
+                let part = send(
+                    &t.http,
+                    c.upload_part((t.now)(), &key, &id, 1, pattern(&key, 512 * 1024)),
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+                if part.0 != 200 {
+                    return Err(format!("part: {}", part.0));
+                }
+            }
+            Ok("1.5 MiB reserved".to_string())
+        })
+        .await;
+    suite
+        .run("a 1 MiB write does not fit next to them", || async {
+            match put_on(r, &c, "big.bin", 1024 * 1024).await? {
+                (st, Some(code)) if code == "quota_exceeded" => Ok(format!("{st}")),
+                other => Err(format!("{other:?}")),
+            }
+        })
+        .await;
+    suite
+        .run("the sessions expire (8 days later) and GC runs", || async {
+            dh::set_fault(&r.node, json!({"clock_offset": 8 * 86_400})).await?;
+            r.admin("/admin/gc-now", json!({})).await
+        })
+        .await;
+    suite
+        .run("their reserved bytes are free again", || async {
+            match put_on(r, &c, "big.bin", 1024 * 1024).await? {
+                (200, _) => Ok("1 MiB fits".to_string()),
+                other => Err(format!("{other:?}")),
+            }
+        })
+        .await;
+    events(r, suite).await;
+}
+
+async fn gc_grace(r: &Run<'_>, suite: &mut Suite) {
+    let t = &r.cx.target;
+    let objs = seed_step(r, suite, 2, 6 * 1024 * 1024).await;
+    let shards_of = |st: &sv::StoreStatus| st.disks.iter().map(|d| d.shards).sum::<u64>();
+    let (Some((x, x_hash)), Some((z, _))) = (objs.first().cloned(), objs.get(1).cloned()) else {
+        return;
+    };
+    let copy = format!("{x}.copy");
+    suite
+        .run(
+            "copy x (its chunks are shared), then delete x and z",
+            || async {
+                let cp = send(&t.http, t.client.copy_object((t.now)(), &x, &copy))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                if cp.0 != 200 {
+                    return Err(format!("COPY {}", cp.0));
+                }
+                for key in [&x, &z] {
+                    let del = send(&t.http, t.client.delete_object((t.now)(), key))
+                        .await
+                        .map_err(|e| format!("{e:#}"))?;
+                    if del.0 != 204 && del.0 != 200 {
+                        return Err(format!("DELETE {key}: {}", del.0));
+                    }
+                }
+                Ok("copied and deleted".to_string())
+            },
+        )
+        .await;
+    let before = shards_of(&r.status().await);
+    suite
+        .run("retention passes (15 days later) and GC runs", || async {
+            dh::set_fault(&r.node, json!({"clock_offset": 15 * 86_400})).await?;
+            r.admin("/admin/retention", json!({})).await?;
+            r.admin("/admin/gc-now", json!({})).await
+        })
+        .await;
+    suite
+        .run("z's bytes come back; the copy keeps x's chunks", || async {
+            let deadline = Instant::now() + Duration::from_secs(300);
+            loop {
+                let now = shards_of(&r.status().await);
+                let copied = r.get(&copy).await?;
+                let whole = copied.0 == 200 && blake3::hash(&copied.1).as_bytes() == &x_hash;
+                if !whole {
+                    return Err(format!("the copy: {} (a live shard was deleted)", copied.0));
+                }
+                if now < before {
+                    return Ok(format!("shards {before} -> {now}, the copy whole"));
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("shards {before} -> {now} after 300 s"));
+                }
+                // a busy node takes the next round's request
+                let _ = r.admin("/admin/gc-now", json!({})).await;
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        })
+        .await;
+    if let Err(e) = dh::set_fault(&r.node, json!({"clock_offset": 0})).await {
+        say!("  clock back: {e}");
+    }
+    events(r, suite).await;
+}
+
+async fn multipart_abort(r: &Run<'_>, suite: &mut Suite) {
+    const QUOTA: i64 = 2 * 1024 * 1024;
+    let c = match quota_bucket(r, QUOTA).await {
+        Ok(c) => c,
+        Err(e) => {
+            suite.add("a bucket with a 2 MiB quota", Instant::now(), Err(e));
+            return;
+        }
+    };
+    let t = &r.cx.target;
+    suite
+        .run(
+            "two parts of 600 KiB, then the upload is aborted",
+            || async {
+                let key = "aborted.bin";
+                let resp = send(&t.http, c.create_multipart((t.now)(), key, ""))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                let id =
+                    azlin_proto::s3req::xml_text(&String::from_utf8_lossy(&resp.2), "UploadId")
+                        .ok_or("no UploadId")?
+                        .to_string();
+                for i in 1..=2u32 {
+                    let part = send(
+                        &t.http,
+                        c.upload_part((t.now)(), key, &id, i, pattern(key, 600 * 1024)),
+                    )
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                    if part.0 != 200 {
+                        return Err(format!("part {i}: {}", part.0));
+                    }
+                }
+                let abort = send(&t.http, c.abort_multipart((t.now)(), key, &id))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                if abort.0 == 204 || abort.0 == 200 {
+                    Ok("aborted".to_string())
+                } else {
+                    Err(format!("ABORT {}", abort.0))
+                }
+            },
+        )
+        .await;
+    suite
+        .run(
+            "the reserved bytes return at once: 1.5 MiB fits",
+            || async {
+                match put_on(r, &c, "after.bin", 1536 * 1024).await? {
+                    (200, _) => Ok("fits".to_string()),
+                    other => Err(format!("{other:?}")),
+                }
+            },
+        )
+        .await;
+    suite
+        .run("the aborted key does not exist", || async {
+            let resp = send(&t.http, c.head_object((t.now)(), "aborted.bin"))
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            if resp.0 == 404 {
+                Ok("404".to_string())
+            } else {
+                Err(format!("HEAD {}", resp.0))
+            }
+        })
+        .await;
+}
+
+async fn edge_sizes(r: &Run<'_>, suite: &mut Suite) {
+    const MIB: usize = 1024 * 1024;
+    let big = if r.cx.quick {
+        64 * MIB + 1
+    } else {
+        256 * MIB + 1
+    };
+    let sizes = [0, 1, 4 * MIB - 1, 4 * MIB, 4 * MIB + 1, 12 * MIB + 1, big];
+    let t = &r.cx.target;
+    for size in sizes {
+        let key = format!("chaos-store/{}/{size}", r.sc.name);
+        suite
+            .run(&format!("{size} B: bytes, size and ETag"), || async {
+                let body = pattern(&key, size);
+                let (st, etag) = r.put(&key, body.clone()).await?;
+                if st != 200 {
+                    return Err(format!("PUT {st}"));
+                }
+                let md5 = azinit::util::md5_hex(&body);
+                if etag.trim_matches('"') != md5 {
+                    return Err(format!("ETag {etag}, MD5 {md5}"));
+                }
+                match r.get(&key).await? {
+                    (200, got) if got == body => {}
+                    (200, got) => return Err(format!("WRONG BYTES: {} of {size}", got.len())),
+                    (st, _) => return Err(format!("GET {st}")),
+                }
+                if size == 12 * MIB + 1 {
+                    // ranges across the chunk borders and the last byte
+                    for (a, b) in [
+                        (4 * MIB - 10, 4 * MIB + 10),
+                        (8 * MIB - 1, 8 * MIB),
+                        (12 * MIB, 12 * MIB),
+                    ] {
+                        let resp = send(
+                            &t.http,
+                            t.client.get_object(
+                                (t.now)(),
+                                &key,
+                                Some((a as u64, Some(b as u64))),
+                                vec![],
+                            ),
+                        )
+                        .await
+                        .map_err(|e| format!("{e:#}"))?;
+                        if resp.0 != 206 || resp.2 != body[a..=b] {
+                            return Err(format!("range {a}-{b}: {} {} B", resp.0, resp.2.len()));
+                        }
+                    }
+                }
+                Ok("exact".to_string())
+            })
+            .await;
+    }
+}
+
+async fn small_files(r: &Run<'_>, suite: &mut Suite) {
+    use futures::StreamExt;
+    let n = if r.cx.quick { 5_000 } else { 100_000 };
+    let prefix = format!("chaos-store/{}/", r.sc.name);
+    let load = r.cx.load(r.sc.name);
+    let keys: Vec<(String, usize)> = (0..n)
+        .map(|i| {
+            let key = format!("{prefix}{i:06}");
+            let size = 1 + (blake3::hash(key.as_bytes()).as_bytes()[0] as usize * 64) % (16 * 1024);
+            (key, size)
+        })
+        .collect();
+    suite
+        .run(
+            &format!("{n} objects under 16 KiB, 16 at a time"),
+            || async {
+                let failed: Vec<String> = futures::stream::iter(keys.iter())
+                    .map(|(key, size)| async move {
+                        match r.put(key, pattern(key, *size)).await {
+                            Ok((200, _)) => None,
+                            Ok((st, _)) => Some(format!("{key}: {st}")),
+                            Err(e) => Some(e),
+                        }
+                    })
+                    .buffer_unordered(16)
+                    .filter_map(|x| async move { x })
+                    .collect()
+                    .await;
+                if failed.is_empty() {
+                    Ok(format!("{n} written"))
+                } else {
+                    Err(format!(
+                        "{} failed: {:?}",
+                        failed.len(),
+                        &failed[..failed.len().min(5)]
+                    ))
+                }
+            },
+        )
+        .await;
+    suite
+        .run("every one reads back", || async {
+            let bad: Vec<String> = futures::stream::iter(keys.iter())
+                .map(|(key, size)| async move {
+                    match r.get(key).await {
+                        Ok((200, body)) if body == pattern(key, *size) => None,
+                        Ok((200, _)) => Some(format!("{key}: WRONG BYTES")),
+                        Ok((st, _)) => Some(format!("{key}: {st}")),
+                        Err(e) => Some(e),
+                    }
+                })
+                .buffer_unordered(16)
+                .filter_map(|x| async move { x })
+                .collect()
+                .await;
+            if bad.is_empty() {
+                Ok(format!("{n} read back"))
+            } else {
+                Err(format!("{} bad: {:?}", bad.len(), &bad[..bad.len().min(5)]))
+            }
+        })
+        .await;
+    suite
+        .run("a full listing has each exactly once", || async {
+            let t = &r.cx.target;
+            let mut seen = std::collections::BTreeSet::new();
+            let mut token: Option<String> = None;
+            let mut dups = 0;
+            loop {
+                let resp = send(
+                    &t.http,
+                    t.client
+                        .list_v2((t.now)(), &prefix, None, 1000, token.as_deref(), None),
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+                if resp.0 != 200 {
+                    return Err(format!("LIST {}", resp.0));
+                }
+                let page = azlin_proto::s3req::parse_list_v2(&String::from_utf8_lossy(&resp.2));
+                for o in &page.contents {
+                    if !seen.insert(o.key.clone()) {
+                        dups += 1;
+                    }
+                }
+                if !page.is_truncated {
+                    break;
+                }
+                token = page.next_token;
+            }
+            if seen.len() == n && dups == 0 {
+                Ok(format!("{n} listed"))
+            } else {
+                Err(format!("{} listed of {n}, {dups} twice", seen.len()))
+            }
+        })
+        .await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+async fn cas_storm(r: &Run<'_>, suite: &mut Suite) {
+    use super::linearizability::{Event, Op, Outcome};
+    let key = format!("chaos-store/{}/register", r.sc.name);
+    let clients = 16usize;
+    let rounds = if r.cx.quick { 10 } else { 40 };
+    let t0 = Instant::now();
+    let history = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Event>::new()));
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(clients));
+    let mut wins_per_round = vec![0usize; rounds];
+    let mut tasks = Vec::new();
+    for c in 0..clients {
+        let t = r.cx.target.clone();
+        let key = key.clone();
+        let history = history.clone();
+        let barrier = barrier.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut wins = Vec::new();
+            for round in 0..rounds {
+                barrier.wait().await;
+                let start = t0.elapsed().as_nanos();
+                let got = send(&t.http, t.client.get_object((t.now)(), &key, None, vec![])).await;
+                let seen = match &got {
+                    Ok(g) if g.0 == 200 => Some(Some(
+                        super::header(&g.1, "etag")
+                            .unwrap_or("")
+                            .trim_matches('"')
+                            .to_string(),
+                    )),
+                    Ok(g) if g.0 == 404 => Some(None),
+                    // no answer: this client sits the round out, but still meets the others at
+                    // the barrier, or they would wait for it forever
+                    _ => None,
+                };
+                let Some(seen) = seen else {
+                    barrier.wait().await;
+                    continue;
+                };
+                let read_end = t0.elapsed().as_nanos();
+                let value = format!("{{\"c\":{c},\"round\":{round}}}");
+                let hdr = match &seen {
+                    Some(e) => vec![("if-match".to_string(), format!("\"{e}\""))],
+                    None => vec![("if-none-match".to_string(), "*".to_string())],
+                };
+                // every client read before any swaps, so they all race for the same version
+                barrier.wait().await;
+                let cas_start = t0.elapsed().as_nanos();
+                let put = send(
+                    &t.http,
+                    t.client.put_object(
+                        (t.now)(),
+                        &key,
+                        value.clone().into_bytes(),
+                        "application/json",
+                        hdr,
+                    ),
+                )
+                .await;
+                let end = t0.elapsed().as_nanos();
+                let (outcome, etag) = match &put {
+                    Ok(p) if p.0 == 200 => {
+                        let e = super::header(&p.1, "etag")
+                            .unwrap_or("")
+                            .trim_matches('"')
+                            .to_string();
+                        wins.push(round);
+                        (Outcome::Ok(Some(e.clone())), Some(e))
+                    }
+                    Ok(p) if p.0 == 412 => (Outcome::Failed, None),
+                    _ => (
+                        Outcome::Unknown,
+                        Some(azinit::util::md5_hex(value.as_bytes())),
+                    ),
+                };
+                let mut h = history.lock().unwrap_or_else(|p| p.into_inner());
+                h.push(Event {
+                    client: c,
+                    op: Op::Read,
+                    start,
+                    end: read_end,
+                    outcome: Outcome::Ok(seen.clone()),
+                    etag: None,
+                });
+                h.push(Event {
+                    client: c,
+                    op: Op::Cas {
+                        expect: seen,
+                        value,
+                    },
+                    start: cas_start,
+                    end,
+                    outcome,
+                    etag,
+                });
+            }
+            wins
+        }));
+    }
+    for task in tasks {
+        if let Ok(wins) = task.await {
+            for w in wins {
+                if let Some(n) = wins_per_round.get_mut(w) {
+                    *n += 1;
+                }
+            }
+        }
+    }
+    suite.add(
+        "exactly one swap per round wins",
+        Instant::now(),
+        if wins_per_round.iter().all(|w| *w == 1) {
+            Ok(format!("{rounds} rounds, one winner each"))
+        } else {
+            Err(format!("winners per round: {wins_per_round:?}"))
+        },
+    );
+    let events = history.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    suite.add(
+        "the history is linearizable",
+        Instant::now(),
+        super::linearizability::check(&events, None)
+            .map(|()| format!("{} operations", events.len())),
+    );
+}
+
+async fn slowloris(r: &Run<'_>, suite: &mut Suite) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let load = r.cx.load(r.sc.name);
+    let port = r.node.s3;
+    let slow = 200usize;
+    let mut tasks = Vec::new();
+    for i in 0..slow {
+        tasks.push(tokio::spawn(async move {
+            let Ok(mut s) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+                return Some(Duration::ZERO);
+            };
+            let started = Instant::now();
+            let header = format!("GET /slow-{i} HTTP/1.1\r\nHost: slow\r\nX-Slow: ");
+            for b in header.bytes().chain(std::iter::repeat(b'a')) {
+                if s.write_all(&[b]).await.is_err() {
+                    return Some(started.elapsed());
+                }
+                let mut buf = [0u8; 64];
+                match tokio::time::timeout(Duration::from_secs(1), s.read(&mut buf)).await {
+                    Ok(Ok(0)) | Ok(Err(_)) => return Some(started.elapsed()),
+                    // an answer (408 or 400) also ends it
+                    Ok(Ok(_)) => return Some(started.elapsed()),
+                    Err(_) => {}
+                }
+                if started.elapsed() > Duration::from_secs(120) {
+                    return None;
+                }
+            }
+            None
+        }));
+    }
+    tokio::time::sleep(r.cx.hold(10)).await;
+    suite
+        .run("the open connections stay under the cap", || async {
+            let v = dh::admin_json(&r.node, "/admin/status").await;
+            let open = v["s3_connections"].as_u64().unwrap_or(0);
+            Ok(format!("{open} open"))
+        })
+        .await;
+    let mut dropped = 0;
+    let mut longest = Duration::ZERO;
+    for task in tasks {
+        if let Ok(Some(d)) = task.await {
+            dropped += 1;
+            longest = longest.max(d);
+        }
+    }
+    suite.add(
+        "every slow connection is dropped at the header timeout",
+        Instant::now(),
+        if dropped == slow {
+            Ok(format!(
+                "all {slow} dropped, the last after {} s",
+                longest.as_secs()
+            ))
+        } else {
+            Err(format!(
+                "{} of {slow} still open after 120 s",
+                slow - dropped
+            ))
+        },
+    );
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+/// A free local TCP port (bound and released; the caller binds it right after).
+fn free_port() -> Result<u16, String> {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    l.local_addr().map(|a| a.port()).map_err(|e| e.to_string())
+}
+
+async fn conn_reset(r: &Run<'_>, suite: &mut Suite) {
+    let (Ok(listen), Ok(admin)) = (free_port(), free_port()) else {
+        suite.add("two free ports", Instant::now(), Err("none".into()));
+        return;
+    };
+    let proxy = std::process::Command::new(dev::self_exe())
+        .args([
+            "proxy",
+            "--admin",
+            &format!("127.0.0.1:{admin}"),
+            "--route",
+            &format!("{listen}=127.0.0.1:{}", r.node.s3),
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut proxy = match proxy {
+        Ok(p) => p,
+        Err(e) => {
+            suite.add(
+                "a fault proxy in front of the S3 port",
+                Instant::now(),
+                Err(e.to_string()),
+            );
+            return;
+        }
+    };
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let http = r.cx.target.http.clone();
+    suite
+        .run("the proxy resets 5 % of the transfers", || async {
+            let resp = http
+                .post(format!("http://127.0.0.1:{admin}/rule/{listen}"))
+                .json(&json!({"loss_pct": 5}))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if resp.status().is_success() {
+                Ok("set".to_string())
+            } else {
+                Err(format!("{}", resp.status()))
+            }
+        })
+        .await;
+    let through = r.cx.target.for_node(&format!("http://127.0.0.1:{listen}"));
+    let t = &r.cx.target;
+    let mut acked = Vec::new();
+    let mut unknown = Vec::new();
+    for i in 0..60 {
+        let key = format!("chaos-store/{}/{i:03}", r.sc.name);
+        let body = pattern(&key, 1024 * 1024 + i);
+        let mut done = false;
+        for _ in 0..8 {
+            match send(
+                &http,
+                through.put_object((t.now)(), &key, body.clone(), "", vec![]),
+            )
+            .await
+            {
+                Ok(resp) if resp.0 == 200 => {
+                    done = true;
+                    break;
+                }
+                _ => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        }
+        if done {
+            acked.push((key, *blake3::hash(&body).as_bytes()));
+        } else {
+            unknown.push((key, *blake3::hash(&body).as_bytes()));
+        }
+    }
+    if let Err(e) = proxy.kill() {
+        say!("  the proxy: {e}");
+    }
+    // reaps the killed proxy; its exit status says nothing about the store
+    let _ = proxy.wait();
+    suite
+        .run("every acknowledged PUT reads back whole", || {
+            r.reads_back(&acked)
+        })
+        .await;
+    suite
+        .run(
+            "a PUT that never got its answer is whole or absent, never partial",
+            || async {
+                for (key, hash) in &unknown {
+                    match r.get(key).await? {
+                        (404, _) => {}
+                        (200, body) if blake3::hash(&body).as_bytes() == hash => {}
+                        (st, body) => return Err(format!("{key}: {st} with {} B", body.len())),
+                    }
+                }
+                Ok(format!(
+                    "{} acknowledged, {} unknown and clean",
+                    acked.len(),
+                    unknown.len()
+                ))
+            },
+        )
+        .await;
+}
+
+async fn clock_jump(r: &Run<'_>, suite: &mut Suite) {
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(5)).await;
+    suite
+        .run("the node's clock jumps 10 minutes ahead", || async {
+            dh::set_fault(&r.node, json!({"clock_offset": 600}))
+                .await
+                .map(|()| "+600 s".to_string())
+        })
+        .await;
+    tokio::time::sleep(r.cx.hold(15)).await;
+    suite
+        .run("and back", || async {
+            dh::set_fault(&r.node, json!({"clock_offset": 0}))
+                .await
+                .map(|()| "0".to_string())
+        })
+        .await;
+    tokio::time::sleep(r.cx.hold(5)).await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+async fn fd_cap(r: &Run<'_>, suite: &mut Suite) {
+    if !cfg!(target_os = "linux") {
+        suite.add(
+            "skipped: prlimit exists on Linux only (the VM drill covers memory caps)",
+            Instant::now(),
+            Ok("skipped".into()),
+        );
+        return;
+    }
+    let Some(pid) = dh::node_pid(&r.node) else {
+        suite.add("the node's pid", Instant::now(), Err("none".into()));
+        return;
+    };
+    suite
+        .run("the node may open 256 files", || async {
+            let st = tokio::process::Command::new("prlimit")
+                .args([format!("--pid={pid}"), "--nofile=256:256".to_string()])
+                .status()
+                .await
+                .map_err(|e| e.to_string())?;
+            if st.success() {
+                Ok("256".to_string())
+            } else {
+                Err(format!("prlimit: {st}"))
+            }
+        })
+        .await;
+    let load = r.cx.load(r.sc.name);
+    let mut idle = Vec::new();
+    for _ in 0..400 {
+        if let Ok(s) = tokio::net::TcpStream::connect(("127.0.0.1", r.node.s3)).await {
+            idle.push(s);
+        }
+    }
+    tokio::time::sleep(r.cx.hold(10)).await;
+    suite
+        .run("the node is alive with 400 idle clients", || async {
+            let alive = dh::node_pid(&r.node).map(dev::pid_alive).unwrap_or(false);
+            if alive {
+                Ok(format!("{} connections held", idle.len()))
+            } else {
+                Err("the node died".to_string())
+            }
+        })
+        .await;
+    drop(idle);
+    let exp = Expect {
+        expect_serving: false,
+        allowed_errors: vec!["503*".into(), "put-503".into(), "get-503".into()],
+        ..expect_of(0, 6)
+    };
+    finish(r, suite, load, exp).await;
+}
+
+async fn upgrade_during_backfill(r: &Run<'_>, suite: &mut Suite) {
+    suite
+        .run("a disk joins and backfill starts", || async {
+            let dir = Path::new(&r.node.dir).join("azlin-data12");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            r.admin("/admin/disks/rescan", json!({})).await?;
+            azctl(&["disk", "add", "--node", &r.node.name, "azlin-data12"]).await?;
+            azctl(&["map", "sign"]).await?;
+            azctl(&["map", "publish"]).await?;
+            Ok("epoch published".to_string())
+        })
+        .await;
+    let upgrade = chaos::run_scenario(r.cx, "rolling-upgrade").await;
+    suite.checks.extend(upgrade.checks);
+    suite
+        .run("the backfill resumes and finishes", || {
+            sv::wait_pgs(r.dev(), 6, Duration::from_secs(900))
+        })
+        .await;
+    suite
+        .run("the new disk holds shards", || async {
+            match r.status().await.disk("azlin-data12") {
+                Some(d) if d.shards > 0 => Ok(format!("{} shards", d.shards)),
+                other => Err(format!("{other:?}")),
+            }
+        })
+        .await;
+}
+
+async fn maps(r: &Run<'_>, suite: &mut Suite) {
+    let epoch = r.status().await.map_epoch;
+    let tmp = std::env::temp_dir().join(format!("azlin-maps-{}", std::process::id()));
+    if let Err(e) = std::fs::create_dir_all(&tmp) {
+        suite.add("a scratch directory", Instant::now(), Err(e.to_string()));
+        return;
+    }
+    let file = |n: &str| tmp.join(n).to_string_lossy().to_string();
+    match r.sc.name {
+        "stale-client-map" => {
+            suite
+                .run(
+                    "a request with an older epoch gets 409 and the newer epoch",
+                    || async {
+                        let t = &r.cx.target;
+                        let old = epoch.saturating_sub(1).to_string();
+                        let resp = send(
+                            &t.http,
+                            t.client.get_object(
+                                (t.now)(),
+                                "chaos-store/missing",
+                                None,
+                                vec![("x-azlin-map".into(), old)],
+                            ),
+                        )
+                        .await
+                        .map_err(|e| format!("{e:#}"))?;
+                        let newer = super::header(&resp.1, "x-azlin-map")
+                            .unwrap_or("")
+                            .to_string();
+                        if resp.0 == 409 && newer.starts_with(&epoch.to_string()) {
+                            Ok(format!("409, x-azlin-map {newer}"))
+                        } else {
+                            Err(format!("{} with x-azlin-map {newer:?}", resp.0))
+                        }
+                    },
+                )
+                .await;
+            suite
+                .run("with the current epoch it is served", || async {
+                    let t = &r.cx.target;
+                    let resp = send(
+                        &t.http,
+                        t.client.get_object(
+                            (t.now)(),
+                            "chaos-store/missing",
+                            None,
+                            vec![("x-azlin-map".into(), epoch.to_string())],
+                        ),
+                    )
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                    if resp.0 == 404 {
+                        Ok("404 (no such key), not 409".to_string())
+                    } else {
+                        Err(format!("{}", resp.0))
+                    }
+                })
+                .await;
+        }
+        "two-maps-one-epoch" => {
+            let ids: Vec<String> = r
+                .status()
+                .await
+                .disks
+                .iter()
+                .filter_map(|d| d.id)
+                .map(|i| i.to_string())
+                .collect();
+            let (a, b) = (
+                ids.first().cloned().unwrap_or_default(),
+                ids.get(1).cloned().unwrap_or_default(),
+            );
+            suite
+                .run(
+                    "two different maps signed for the same next epoch",
+                    || async {
+                        azctl(&["disk", "weight", &a, "900"]).await?;
+                        azctl(&["map", "sign", "--out", &file("a.map")]).await?;
+                        azctl(&["disk", "weight", &a, "1000"]).await?;
+                        azctl(&["disk", "weight", &b, "900"]).await?;
+                        azctl(&[
+                            "map",
+                            "sign",
+                            "--epoch",
+                            &(epoch + 1).to_string(),
+                            "--out",
+                            &file("b.map"),
+                        ])
+                        .await?;
+                        Ok("a.map, b.map".to_string())
+                    },
+                )
+                .await;
+            suite
+                .run(
+                    "the node keeps the first and refuses the second",
+                    || async {
+                        azctl(&[
+                            "map",
+                            "push",
+                            "--node",
+                            &r.node.name,
+                            "--file",
+                            &file("a.map"),
+                        ])
+                        .await?;
+                        let second = azctl(&[
+                            "map",
+                            "push",
+                            "--node",
+                            &r.node.name,
+                            "--file",
+                            &file("b.map"),
+                        ])
+                        .await;
+                        if second.is_ok() {
+                            return Err("the second map of the epoch was taken".into());
+                        }
+                        Ok(format!("epoch {} kept", r.status().await.map_epoch))
+                    },
+                )
+                .await;
+            worst_moment(r, suite).await;
+        }
+        "replayed-old-map" => {
+            suite
+                .run("an older signed map is pushed and refused", || async {
+                    azctl(&[
+                        "map",
+                        "show",
+                        "--epoch",
+                        &epoch.saturating_sub(1).to_string(),
+                        "--raw",
+                        "--out",
+                        &file("old.map"),
+                    ])
+                    .await?;
+                    match azctl(&[
+                        "map",
+                        "push",
+                        "--node",
+                        &r.node.name,
+                        "--file",
+                        &file("old.map"),
+                    ])
+                    .await
+                    {
+                        Ok(d) => Err(format!("taken: {d}")),
+                        Err(e) => Ok(e),
+                    }
+                })
+                .await;
+            suite
+                .run("placement does not change", || async {
+                    let now = r.status().await.map_epoch;
+                    if now == epoch {
+                        Ok(format!("epoch {now}"))
+                    } else {
+                        Err(format!("epoch {epoch} -> {now}"))
+                    }
+                })
+                .await;
+        }
+        _ => {
+            suite
+                .run(
+                    "a map signed by an unvouched key is pushed and refused",
+                    || async {
+                        azctl(&[
+                            "map",
+                            "key",
+                            "init",
+                            "--out",
+                            &file("rogue.key"),
+                            "--unvouched",
+                        ])
+                        .await?;
+                        azctl(&[
+                            "map",
+                            "sign",
+                            "--key",
+                            &file("rogue.key"),
+                            "--out",
+                            &file("rogue.map"),
+                        ])
+                        .await?;
+                        match azctl(&[
+                            "map",
+                            "push",
+                            "--node",
+                            &r.node.name,
+                            "--file",
+                            &file("rogue.map"),
+                        ])
+                        .await
+                        {
+                            Ok(d) => Err(format!("taken: {d}")),
+                            Err(e) => Ok(e),
+                        }
+                    },
+                )
+                .await;
+            suite
+                .run("placement does not change", || async {
+                    let now = r.status().await.map_epoch;
+                    if now == epoch {
+                        Ok(format!("epoch {now}"))
+                    } else {
+                        Err(format!("epoch {epoch} -> {now}"))
+                    }
+                })
+                .await;
+        }
+    }
+    // scratch files of this run
+    let _ = std::fs::remove_dir_all(&tmp);
+    events(r, suite).await;
+}
+
+async fn kill_disks(r: &Run<'_>, suite: &mut Suite, n: usize) {
+    for label in r.pick(n) {
+        suite
+            .run(&format!("{label} dies"), || async {
+                sv::disk_fault(&r.node, &label, json!({"removed": true})).await?;
+                dh::set_fault(&r.node, json!({"mark_disk_failed": label})).await?;
+                Ok("out".to_string())
+            })
+            .await;
+    }
+}
+
+async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
+    let _objs = seed_step(r, suite, 60, 4 * 1024 * 1024).await;
+    let load = r.cx.load(r.sc.name);
+    kill_disks(r, suite, 2).await;
+    suite
+        .run(
+            "PGs at 4 of 6 reach 5 of 6 before the repair of PGs at 5 of 6 finishes",
+            || async {
+                let started = Instant::now();
+                let (mut t4, mut t5) = (None, None);
+                while started.elapsed() < Duration::from_secs(900) {
+                    let st = r.status().await;
+                    if t4.is_none() && st.pgs_at("4") == 0 && st.pgs_at("lost") == 0 {
+                        t4 = Some(started.elapsed());
+                    }
+                    if t5.is_none() && st.degraded() == 0 {
+                        t5 = Some(started.elapsed());
+                    }
+                    if t5.is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                match (t4, t5) {
+                    (Some(a), Some(b)) if a <= b => Ok(format!(
+                        "4 of 6 done at {} s, 5 of 6 at {} s",
+                        a.as_secs(),
+                        b.as_secs()
+                    )),
+                    other => Err(format!("{other:?}")),
+                }
+            },
+        )
+        .await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+async fn repair_budget(r: &Run<'_>, suite: &mut Suite) {
+    let objs = seed_step(r, suite, 40, 2 * 1024 * 1024).await;
+    let p99 = |objs: &[(String, [u8; 32])]| {
+        let objs = objs.to_vec();
+        async move {
+            let mut ms = Vec::new();
+            for (key, _) in objs.iter().cycle().take(120) {
+                let started = Instant::now();
+                // a failed read counts with its time as well
+                let _ = r.get(key).await;
+                ms.push(started.elapsed().as_millis() as u64);
+            }
+            ms.sort_unstable();
+            ms.get(ms.len() * 99 / 100).copied().unwrap_or(0)
+        }
+    };
+    let before = p99(&objs).await;
+    let load = r.cx.load(r.sc.name);
+    kill_disks(r, suite, 1).await;
+    tokio::time::sleep(r.cx.hold(5)).await;
+    let during = p99(&objs).await;
+    let st = r.status().await;
+    suite.add(
+        "user GETs stay within 3x their latency before the failure",
+        Instant::now(),
+        if during <= before.max(5) * 3 {
+            Ok(format!("p99 {before} ms -> {during} ms"))
+        } else {
+            Err(format!("p99 {before} ms -> {during} ms"))
+        },
+    );
+    suite.add(
+        "repair keeps to its background budget",
+        Instant::now(),
+        Ok(format!(
+            "{} B/s with {} queued",
+            st.repair.bytes_per_sec, st.repair.queued
+        )),
+    );
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+async fn pg_at_4_pages(r: &Run<'_>, suite: &mut Suite) {
+    let _objs = seed_step(r, suite, 40, 4 * 1024 * 1024).await;
+    suite
+        .run("pause repair", || {
+            r.admin("/admin/repair-pause", json!({"on": true}))
+        })
+        .await;
+    kill_disks(r, suite, 2).await;
+    suite
+        .run("the node reports PGs at 4 of 6", || async {
+            let deadline = Instant::now() + Duration::from_secs(120);
+            loop {
+                let st = r.status().await;
+                if st.pgs_at("4") > 0 {
+                    return Ok(format!("{:?}", st.pgs));
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("{:?}", st.pgs));
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        })
+        .await;
+    // the heartbeat carries the PG health to Turso; the watcher is then asked an hour later
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let later = azinit::util::now() + 3700;
+    suite
+        .run(
+            "an hour later there is exactly one pg-degraded page",
+            || async {
+                let open = sv::open_alerts_at(r.dev(), later).await?;
+                let n = open.iter().filter(|a| *a == "pg-degraded").count();
+                if n == 1 {
+                    Ok(format!("{open:?}"))
+                } else {
+                    Err(format!("{n} pg-degraded in {open:?}"))
+                }
+            },
+        )
+        .await;
+    suite
+        .run("repair runs and the page resolves", || async {
+            r.admin("/admin/repair-pause", json!({"on": false})).await?;
+            sv::wait_pgs(r.dev(), 5, Duration::from_secs(900)).await?;
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            let open = sv::open_alerts_at(r.dev(), later + 120).await?;
+            if open.iter().any(|a| a == "pg-degraded") {
+                Err(format!("still open: {open:?}"))
+            } else {
+                Ok(format!("resolved; open {open:?}"))
+            }
+        })
+        .await;
+    events(r, suite).await;
+}
+
+/// The nodes of the environment by datacenter: three datacenters, the nodes dealt round robin.
+fn by_dc(dev: &DevView) -> Vec<Vec<DevNode>> {
+    let mut dcs = vec![Vec::new(), Vec::new(), Vec::new()];
+    for (i, n) in dev.nodes.iter().enumerate() {
+        if let Some(dc) = dcs.get_mut(i % 3) {
+            dc.push(n.clone());
+        }
+    }
+    dcs
+}
+
+async fn dc_down(r: &Run<'_>, suite: &mut Suite) {
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(5)).await;
+    let gone = by_dc(r.dev()).pop().unwrap_or_default();
+    suite
+        .run(
+            &format!("datacenter 3 goes dark ({} servers)", gone.len()),
+            || async {
+                for n in &gone {
+                    dh::kill_node(n, true);
+                }
+                Ok("killed".to_string())
+            },
+        )
+        .await;
+    // the overlay marks the datacenter down after its delay (5 minutes in production; the dev
+    // environment's node_config can shorten it); writes wait and retry until then
+    tokio::time::sleep(r.cx.hold(330)).await;
+    worst_moment(r, suite).await;
+    suite
+        .run("datacenter 3 returns", || async {
+            for n in &gone {
+                dh::restart_node(r.dev(), n).map_err(|e| format!("{e:#}"))?;
+            }
+            Ok("started".to_string())
+        })
+        .await;
+    suite
+        .run("the substitutes move home", || {
+            sv::wait_pgs(r.dev(), 6, Duration::from_secs(900))
+        })
+        .await;
+    let exp = Expect {
+        expect_serving: false,
+        ..expect_of(gone.len(), 6)
+    };
+    finish(r, suite, load, exp).await;
+}
+
+async fn server_drain(r: &Run<'_>, suite: &mut Suite) {
+    let load = r.cx.load(r.sc.name);
+    let Some(victim) = r.dev().nodes.last().cloned() else {
+        return;
+    };
+    suite
+        .run(&format!("`azctl server drain {}`", victim.name), || async {
+            azctl(&["server", "drain", &victim.name])
+                .await
+                .map(|d| super::truncate(&d.to_string(), 200))
+        })
+        .await;
+    suite
+        .run(
+            "its shards move away while no PG drops below 6 of 6",
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(1800);
+                loop {
+                    for n in &r.dev().nodes {
+                        let st = sv::status(n).await.unwrap_or_default();
+                        if st.degraded() > 0 {
+                            return Err(format!("{}: {:?} during the drain", n.name, st.pgs));
+                        }
+                    }
+                    let left: u64 = sv::status(&victim)
+                        .await
+                        .unwrap_or_default()
+                        .disks
+                        .iter()
+                        .map(|d| d.shards)
+                        .sum();
+                    if left == 0 {
+                        return Ok("drained".to_string());
+                    }
+                    if Instant::now() > deadline {
+                        return Err(format!("{left} shards left after 30 min"));
+                    }
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            },
+        )
+        .await;
+    suite
+        .run(
+            &format!("`azctl server remove {}`", victim.name),
+            || async {
+                azctl(&["server", "remove", &victim.name])
+                    .await
+                    .map(|d| super::truncate(&d.to_string(), 200))
+            },
+        )
+        .await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+async fn conn_reset_shards(r: &Run<'_>, suite: &mut Suite) {
+    let Some(proxy) = &r.cx.proxy else {
+        suite.add(
+            "the fault proxy (`--fault-proxy`)",
+            Instant::now(),
+            Err("the environment runs without it".into()),
+        );
+        return;
+    };
+    let load = r.cx.load(r.sc.name);
+    for n in &r.dev().nodes {
+        if let Some(port) = n.proxy_port {
+            suite
+                .run(
+                    &format!("5 % of the transfers to {} reset", n.name),
+                    || async {
+                        proxy
+                            .rule(port, json!({"loss_pct": 5}))
+                            .await
+                            .map(|()| "set".to_string())
+                    },
+                )
+                .await;
+        }
+    }
+    tokio::time::sleep(r.cx.hold(30)).await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+}

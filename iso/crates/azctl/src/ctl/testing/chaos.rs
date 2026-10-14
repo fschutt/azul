@@ -22,10 +22,10 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    fn hold(&self, secs: u64) -> Duration {
+    pub(super) fn hold(&self, secs: u64) -> Duration {
         Duration::from_secs(if self.quick { secs.clamp(3, 8) } else { secs })
     }
-    fn load(&self, name: &str) -> LoadGen {
+    pub(super) fn load(&self, name: &str) -> LoadGen {
         LoadGen::start(
             self.target.clone(),
             LoadOpts::default(),
@@ -364,7 +364,7 @@ fn expect(cond: bool, msg: String) -> Result<(), String> {
     }
 }
 
-async fn finish(cx: &Ctx, suite: &mut Suite, load: LoadGen, exp: Expect) {
+pub(super) async fn finish(cx: &Ctx, suite: &mut Suite, load: LoadGen, exp: Expect) {
     let ledger = load.stop().await;
     dh::clear_faults(&cx.dev).await;
     if let Some(p) = &cx.proxy {

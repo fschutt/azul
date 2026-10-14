@@ -381,9 +381,14 @@ pub async fn check_all(
                 allowed.push("500/integrity".into());
                 allowed.push("get-500".into());
             }
+            // an allowed class ending in `*` takes every class it starts (`put-50*`)
+            let fits = |k: &str, a: &str| match a.strip_suffix('*') {
+                Some(prefix) => k.starts_with(prefix),
+                None => k == a,
+            };
             let unexpected: Vec<String> = errs
                 .iter()
-                .filter(|(k, _)| !allowed.iter().any(|a| a == *k))
+                .filter(|(k, _)| !allowed.iter().any(|a| fits(k, a)))
                 .map(|(k, v)| format!("{k}:{v}"))
                 .collect();
             expect(

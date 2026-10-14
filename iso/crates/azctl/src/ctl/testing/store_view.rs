@@ -44,13 +44,20 @@ pub mod feature {
     pub const MODE_A: &str = "mode_a";
     /// More than one server: the growth stages, datacenters, the liveness overlay (P8).
     pub const MULTI_SERVER: &str = "multi_server";
+    /// The metadata group's protections: a second synchronous copy of the Raft log, checksummed
+    /// log entries, verified snapshots with fallback, SQLite integrity checks at start (P3).
+    pub const META_PROTECT: &str = "meta_protect";
+    /// The daily encrypted export of Turso and its restore (P3, metadata protection).
+    pub const TURSO_EXPORT: &str = "turso_export";
 
     /// The phase that builds a feature, for the "pending" line of a scenario.
     pub fn phase(f: &str) -> &'static str {
         match f {
             PLACEMENT => "P1 placement",
             RECEIPTS => "P2 store v2",
-            INGEST | SESSIONS | OFFSITE | META_SSD => "P3 metadata group + mode (b)",
+            INGEST | SESSIONS | OFFSITE | META_SSD | META_PROTECT | TURSO_EXPORT => {
+                "P3 metadata group + mode (b)"
+            }
             REPAIR | SCRUB | CHECK => "P4 PG engine",
             LIFECYCLE => "P5 disk lifecycle",
             GC => "P6 garbage",
@@ -98,6 +105,8 @@ pub mod kind {
     pub const DISK_DRAINING: &str = "disk_draining";
     /// The metadata group restored its log or state from the second copy or a snapshot.
     pub const META_RESTORED: &str = "meta_restored";
+    /// A checksum, a snapshot's verification or SQLite's integrity check found metadata damage.
+    pub const META_CORRUPT: &str = "meta_corrupt";
     /// A write was refused because the quota (stored bytes) would be exceeded.
     pub const QUOTA_REFUSED: &str = "quota_refused";
 }
@@ -115,6 +124,19 @@ pub struct StoreStatus {
     pub disks: Vec<DiskStatus>,
     pub repair: RepairStatus,
     pub offsite: Option<OffsiteStatus>,
+    pub meta: MetaStatus,
+}
+
+/// Where the metadata group keeps its files on this node.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct MetaStatus {
+    /// The directory of the Raft log and state on the SSD (the primary copy).
+    pub primary: String,
+    /// The synchronous second copy of the log (on an HDD at stage 0).
+    pub copies: Vec<String>,
+    /// The verified snapshots, newest first.
+    pub snapshots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -129,6 +151,11 @@ pub struct DiskStatus {
     pub used: u64,
     pub total: u64,
     pub failed: bool,
+    /// BLAKE3 (hex) of the canonical dump of the disk's shard index: equal before a loss and
+    /// after the rebuild from the needles.
+    pub index_digest: Option<String>,
+    /// Shards on the disk.
+    pub shards: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -171,6 +198,10 @@ impl StoreStatus {
 
     pub fn labels(&self) -> Vec<String> {
         self.disks.iter().map(|d| d.label.clone()).collect()
+    }
+
+    pub fn disk(&self, label: &str) -> Option<&DiskStatus> {
+        self.disks.iter().find(|d| d.label == label)
     }
 }
 
@@ -324,10 +355,18 @@ pub async fn expect_events(
 }
 
 /// The ids of the alerts the watcher has open now (one run, nothing sent).
-/// The watcher reads the environment's Turso, the one `azctl` is configured for.
-pub async fn open_alerts(_dev: &DevView) -> Result<Vec<String>, String> {
+pub async fn open_alerts(dev: &DevView) -> Result<Vec<String>, String> {
+    open_alerts_at(dev, azinit::util::now()).await
+}
+
+/// The ids of the alerts the watcher would have open at `now` (one run, nothing sent): a later
+/// `now` shows what pages after a condition has held for an hour without waiting the hour. The
+/// watcher reads the environment's Turso, the one `azctl` is configured for.
+pub async fn open_alerts_at(_dev: &DevView, now: i64) -> Result<Vec<String>, String> {
     let ops = super::chaos::ops_for_dev().map_err(|e| e.to_string())?;
-    let w = ops.watch_once(true).await.map_err(|e| e.to_string())?;
+    let w = azlin_proto::watcher::run_once(&ops.ctl.client, now, Some(ops.down_secs))
+        .await
+        .map_err(|e| e.to_string())?;
     let mut ids: Vec<String> = w
         .opened
         .iter()

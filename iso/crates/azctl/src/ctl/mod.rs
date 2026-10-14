@@ -1768,6 +1768,10 @@ pub enum TestCmd {
         /// The quick subset with short holds (CI).
         #[arg(long)]
         quick: bool,
+        /// The v1 store's catalogue (stage 0: one server, 4+2 over 12 disks) instead of the
+        /// block store's; scenarios whose features the node lacks are listed as pending.
+        #[arg(long)]
+        store: bool,
         #[arg(long, default_value = "2+1")]
         layout: String,
         /// VM mode without DNS (M1).
@@ -2944,6 +2948,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 seed,
                 replay,
                 quick,
+                store,
                 layout,
                 no_dns,
                 fault_proxy,
@@ -2952,6 +2957,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             } => {
                 if list {
                     testing::chaos::list();
+                    say!();
+                    testing::chaos_v1::list();
                     return Ok(0);
                 }
                 anyhow::ensure!(!no_dns, "--no-dns needs the VM mode (M1)");
@@ -2971,6 +2978,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     minutes,
                     seed: replay.unwrap_or(seed),
                     quick,
+                    store,
                     layout,
                     fault_proxy,
                     no_up,
@@ -4910,6 +4918,8 @@ struct ChaosOpts {
     minutes: u64,
     seed: u64,
     quick: bool,
+    /// The v1 store's catalogue ([`testing::chaos_v1`]).
+    store: bool,
     layout: String,
     fault_proxy: bool,
     no_up: bool,
@@ -4919,14 +4929,20 @@ struct ChaosOpts {
 async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
     use testing::chaos;
     let started_here = !o.no_up && !dev::dev_json_path().exists();
+    // the v1 store starts at stage 0: one server, 4+2 over its 12 disks
+    let v1_scenario = o
+        .scenario
+        .as_deref()
+        .is_some_and(|n| testing::chaos_v1::find(n).is_some());
+    let v1 = o.store || v1_scenario;
     if started_here {
         dev::up(dev::UpOpts {
             processes: o.processes,
-            nodes: 0,
-            layout: o.layout.clone(),
+            nodes: if v1 { 1 } else { 0 },
+            layout: if v1 { "4+2".into() } else { o.layout.clone() },
             no_token: false,
             fast_raft: true,
-            disks_per_node: 2,
+            disks_per_node: if v1 { 12 } else { 2 },
             extra_node_args: vec![],
             fault_proxy: o.fault_proxy,
             canary_release: None,
@@ -4948,6 +4964,37 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
         quick: o.quick,
         proxy,
     };
+    if v1 {
+        let names: Vec<&'static str> = match &o.scenario {
+            Some(name) => testing::chaos_v1::find(name)
+                .map(|s| vec![s.name])
+                .ok_or_else(|| anyhow::anyhow!("unknown scenario {name}; see --list"))?,
+            None => {
+                let (run, pending) = testing::chaos_v1::plan(&cx.dev, o.quick).await;
+                for (name, why) in &pending {
+                    say!("pending: {name:<30} needs {why}");
+                }
+                run
+            }
+        };
+        say!(
+            "== store chaos against {} ({} nodes, {} scenarios)",
+            cx.target.endpoint,
+            cx.dev.nodes.len(),
+            names.len()
+        );
+        let mut suites = Vec::new();
+        for name in names {
+            cx.target = dev_target(&d, "d_chaos")?;
+            suites.push(testing::chaos_v1::run_scenario(&cx, name).await);
+        }
+        sampler.abort();
+        let code = testing::summary(&suites);
+        if started_here && !o.keep {
+            dev::down(true).await?;
+        }
+        return Ok(code);
+    }
     let names: Vec<&'static str> = match (&o.scenario, o.random) {
         (Some(name), _) => {
             let s = chaos::CATALOGUE

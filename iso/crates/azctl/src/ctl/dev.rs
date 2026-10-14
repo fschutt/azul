@@ -990,6 +990,10 @@ pub fn spawn_sqld(dir: &Path) -> anyhow::Result<()> {
     spawn_sqld_at(dir, &sqld)
 }
 
+/// A process-mode node's disk size in bytes, when a test wants small disks to fill
+/// (`<node dir>/disk-total`, read at every start).
+pub const DISK_TOTAL_FILE: &str = "disk-total";
+
 /// Starts one node's `s3d` process with the arguments `up` used.
 pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     let ndir = PathBuf::from(&nd.dir);
@@ -1007,8 +1011,13 @@ pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     }
     cmd.args(&dev.extra_node_args);
     cmd.env("AZLIN_TEST_HOOKS", "1");
-    // process-mode "disks" have no size; report 64 GiB each so capacity and placement see free space
-    cmd.env("AZLIN_DISK_TOTAL", (64u64 * 1024 * 1024 * 1024).to_string());
+    // process-mode "disks" have no size; report 64 GiB each so capacity and placement see free
+    // space, or the bytes in `<node dir>/disk-total`, which the tests that fill disks write
+    let total = std::fs::read_to_string(ndir.join(DISK_TOTAL_FILE))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(64u64 * 1024 * 1024 * 1024);
+    cmd.env("AZLIN_DISK_TOTAL", total.to_string());
     spawn(&ndir, "s3d", cmd).map(|_| ())
 }
 
