@@ -73,7 +73,12 @@ pub fn reboot(what: Power) -> io::Result<()> {
 
 /// `echo value > /proc/sys/<key with dots as slashes>`.
 pub fn sysctl(key: &str, value: &str) -> io::Result<()> {
-    std::fs::write(format!("/proc/sys/{}", key.replace('.', "/")), value)
+    sysctl_at(std::path::Path::new("/proc/sys"), key, value)
+}
+
+/// [`sysctl`] under `root` (the tests use a temporary directory).
+fn sysctl_at(root: &std::path::Path, key: &str, value: &str) -> io::Result<()> {
+    std::fs::write(root.join(key.replace('.', "/")), value)
 }
 
 pub fn write_file(path: &str, value: &str) -> io::Result<()> {
@@ -188,5 +193,21 @@ pub fn wait_writable(f: &std::fs::File, ms: i32) -> bool {
 pub fn sleep_forever() -> ! {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sysctl_is_written_as_echo_writes_it_with_its_newline() {
+        // kernel.printk_devkmsg takes only a whole line ("on\n"): the kernel compares the written
+        // length with the word plus its newline and answers EINVAL to a bare "on"
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("kernel")).unwrap();
+        sysctl_at(dir.path(), "kernel.printk_devkmsg", "on").unwrap();
+        let written = std::fs::read_to_string(dir.path().join("kernel/printk_devkmsg")).unwrap();
+        assert_eq!(written, "on\n");
     }
 }
