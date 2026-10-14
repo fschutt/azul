@@ -89,24 +89,29 @@ async fn put_sealed(
 /// What `server add` is told about the server.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct AddSpec {
+    /// The node's name (`nodes.name`) and the cluster whose map it joins.
     pub name: String,
     pub cluster: String,
     /// The datacenter's name in the map; a new one is added with `metro`.
     pub dc: String,
     pub metro: String,
+    /// What goes sealed into operator_inventory.
     pub info: ServerInfo,
     /// IPMI login, stored in the secrets repo (`<env>/ipmi.<name>_user`, `_password`).
     #[serde(skip)]
     pub ipmi_user: Option<String>,
     #[serde(skip)]
     pub ipmi_password: Option<String>,
+    /// What goes sealed into assets.
     pub asset: Asset,
     /// The block the node joins until the metadata group replaces blocks; none: a one-node
     /// staging block `stage-<name>` (layout 1+0) so the node can boot and report.
     pub block: Option<String>,
+    /// The slot in `block` (default: the first free one).
     pub slot: Option<u32>,
     /// `virtual-media` (the ISO plus a small AZLINESP image with node.toml) or `rescue`.
     pub boot: String,
+    /// Where node.toml and boot.txt go.
     pub out_dir: PathBuf,
 }
 
@@ -467,12 +472,15 @@ pub async fn report(
 /// `server status` / `server confirm`: the report, the configuration check, what the draft holds.
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerDoc {
+    /// The server and its name.
     pub server: ServerId,
     pub name: String,
     /// No report yet: the wizard's "waiting for the node".
     pub waiting: bool,
+    /// When it reported, and what (verified with its node key).
     pub reported_at: Option<i64>,
     pub inventory: Option<Inventory>,
+    /// The configuration check and its worst level.
     pub check: Vec<hwcheck::Row>,
     pub worst: Option<Level>,
     /// The disks `confirm` put into the draft, refused, or found known.

@@ -49,8 +49,11 @@ const MAX_LOGGED: usize = 256;
 /// The map in use.
 #[derive(Debug, Clone)]
 pub struct Current {
+    /// The signed row as Turso had it (what the cache file keeps).
     pub row: MapRow,
+    /// Its map, parsed and checked.
     pub map: ClusterMap,
+    /// Its epoch and hash: what nothing older or forked may replace.
     pub memory: MapMemory,
 }
 
@@ -58,22 +61,28 @@ pub struct Current {
 struct MapFile {
     /// The file's format version.
     v: u32,
+    /// The epoch and hash taken last; kept even when the row no longer checks out.
     memory: MapMemory,
+    /// The row itself, so a restart without Turso serves the same map.
     row: MapRow,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PinsFile {
+    /// The file's format version.
     v: u32,
+    /// The map keys trusted on first use and after.
     pins: Vec<Pin>,
 }
 
 /// What the last poll found, for `/admin/status` and the heartbeat.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PollReport {
+    /// When the poll ran.
     pub at: i64,
     /// The epoch taken by this poll, if any.
     pub took: Option<u64>,
+    /// The rows refused, and why.
     pub refused: Vec<MapRefusal>,
     /// The poll could not read Turso.
     pub error: Option<String>,
@@ -89,11 +98,13 @@ pub struct MapState {
     allow_tofu: bool,
     /// The first data disk, where the files live; None in tests that keep nothing.
     dir: Option<PathBuf>,
+    /// The map in use (or only the memory of it, after a cache that no longer checks out).
     current: RwLock<Option<Arc<Current>>>,
     /// The map-key rows trusted before ([`MAP_KEYS_FILE`]).
     remembered: RwLock<Vec<GenerationRow>>,
     /// Refusals already logged, so a bad row in Turso is one event, not one per poll.
     logged: Mutex<HashSet<String>>,
+    /// The last poll, for `/admin/status`.
     last: RwLock<PollReport>,
 }
 
