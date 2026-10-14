@@ -83,10 +83,13 @@ pub fn writes_skip(subject: Subject, state: Liveness, now: i64) -> bool {
 /// Disks, servers and datacenters a placement leaves out (weight 0).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutSet {
+    /// Whole datacenters left out.
     #[serde(default)]
     pub dcs: BTreeSet<DcId>,
+    /// Whole servers left out.
     #[serde(default)]
     pub servers: BTreeSet<ServerId>,
+    /// Single disks left out.
     #[serde(default)]
     pub disks: BTreeSet<DiskId>,
 }
