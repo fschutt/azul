@@ -80,8 +80,13 @@ impl Phase {
     /// The phase's share of a whole run in permille, by its time on a 16 TB disk: the write
     /// pass, the read pass and the long self-test take about a day each. They sum to 1000.
     pub fn share_permille(self) -> u32 {
-        let _ = self;
-        0
+        match self {
+            Phase::Prepare | Phase::ShortTest => 5,
+            Phase::Write | Phase::Read => 330,
+            Phase::LongTest => 320,
+            Phase::Compare => 10,
+            Phase::Done => 0,
+        }
     }
 
     pub fn next(self) -> Phase {
@@ -186,14 +191,68 @@ impl Progress {
     /// The whole run's progress in permille: the finished phases' shares, plus the current
     /// phase's share times its own progress. 1000 once done.
     pub fn total_permille(&self) -> u32 {
-        0
+        if self.phase == Phase::Done {
+            return 1000;
+        }
+        let done: u32 = Phase::ALL
+            .iter()
+            .filter(|p| **p < self.phase)
+            .map(|p| p.share_permille())
+            .sum();
+        let current = self.phase.share_permille() * self.phase_permille.min(1000) / 1000;
+        (done + current).min(1000)
     }
 }
 
 /// The pattern's seed for a run: the first 8 bytes of BLAKE3 over the run id.
 pub fn seed_of(run_id: &str) -> u64 {
-    let _ = run_id;
-    0
+    let [a, b, c, d, e, f, g, h, ..] = *blake3::hash(run_id.as_bytes()).as_bytes();
+    u64::from_le_bytes([a, b, c, d, e, f, g, h])
+}
+
+/// The odd constant of splitmix64 (the golden ratio in 64 bits).
+const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// splitmix64: a fast stream that differs completely for neighbouring states.
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(GOLDEN);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// The words of the sector at position `at`: its position, the seed, then the stream.
+struct SectorWords {
+    seed: u64,
+    at: u64,
+    state: u64,
+    i: usize,
+}
+
+impl SectorWords {
+    fn new(seed: u64, at: u64) -> SectorWords {
+        SectorWords {
+            seed,
+            at,
+            state: seed ^ at.wrapping_mul(GOLDEN),
+            i: 0,
+        }
+    }
+}
+
+impl Iterator for SectorWords {
+    type Item = [u8; 8];
+
+    fn next(&mut self) -> Option<[u8; 8]> {
+        let w = match self.i {
+            0 => self.at,
+            1 => self.seed,
+            _ => splitmix(&mut self.state),
+        };
+        self.i += 1;
+        Some(w.to_le_bytes())
+    }
 }
 
 /// Fills `buf` with the pattern of seed `seed` for the bytes that start at position `pos` of the
@@ -201,7 +260,14 @@ pub fn seed_of(run_id: &str) -> u64 {
 /// a pseudo-random stream drawn from both. A buffer that ends inside a sector gets that
 /// sector's first bytes.
 pub fn fill(seed: u64, pos: u64, buf: &mut [u8]) {
-    let _ = (seed, pos, buf);
+    for (n, sector) in buf.chunks_mut(PATTERN_SECTOR).enumerate() {
+        let at = pos.wrapping_add((n as u64).wrapping_mul(PATTERN_SECTOR as u64));
+        for (chunk, word) in sector.chunks_mut(8).zip(SectorWords::new(seed, at)) {
+            for (d, s) in chunk.iter_mut().zip(word.iter()) {
+                *d = *s;
+            }
+        }
+    }
 }
 
 /// What a read-back compare found.
@@ -215,8 +281,19 @@ pub struct Compare {
 
 /// Compares `buf`, read back from position `pos` of the pass, with the pattern of `seed`.
 pub fn compare(seed: u64, pos: u64, buf: &[u8]) -> Compare {
-    let _ = (seed, pos, buf);
-    Compare::default()
+    let mut out = Compare::default();
+    for (n, sector) in buf.chunks(PATTERN_SECTOR).enumerate() {
+        let at = pos.wrapping_add((n as u64).wrapping_mul(PATTERN_SECTOR as u64));
+        let same = sector
+            .chunks(8)
+            .zip(SectorWords::new(seed, at))
+            .all(|(chunk, word)| chunk.iter().zip(word.iter()).all(|(a, b)| a == b));
+        if !same {
+            out.bad_sectors += 1;
+            out.first_bad.get_or_insert(at);
+        }
+    }
+    out
 }
 
 /// What [`judge`] decides from.
@@ -275,14 +352,131 @@ impl Facts {
 
 /// The verdict of a finished run: Ok when it passed, else every reason it failed, joined.
 pub fn judge(f: &Facts) -> Result<(), String> {
-    let _ = f;
-    Ok(())
+    let mut why: Vec<String> = Vec::new();
+    if f.write_errors > 0 {
+        why.push(format!("{} writes failed", f.write_errors));
+    }
+    if f.read_errors > 0 {
+        why.push(format!("{} reads failed", f.read_errors));
+    }
+    if f.mismatches > 0 {
+        why.push(format!(
+            "{} sectors read back other bytes than were written",
+            f.mismatches
+        ));
+    }
+    if f.verified < f.written {
+        why.push(format!(
+            "the read pass verified only {} of the {} bytes written",
+            f.verified, f.written
+        ));
+    }
+    if !f.process_mode {
+        let covered = permille(f.written, f.disk_bytes);
+        if covered < MIN_COVERAGE_PERMILLE {
+            why.push(format!(
+                "the write pass covered only {}.{} % of the disk",
+                covered / 10,
+                covered % 10
+            ));
+        }
+    }
+    if f.slow_reads > MAX_SLOW_READS {
+        why.push(format!(
+            "{} reads were slower than 1 s (weak areas)",
+            f.slow_reads
+        ));
+    }
+    if !f.tests_skipped {
+        for (name, outcome) in [("short", f.short_test), ("long", f.long_test)] {
+            match outcome {
+                Some(TestOutcome::Passed) => {}
+                Some(o) => why.push(format!("the {name} self-test ended {o:?}")),
+                None => why.push(format!("the {name} self-test did not run")),
+            }
+        }
+    }
+    if !f.process_mode {
+        smart_growth(&f.smart_before, &f.smart_after, &mut why);
+    }
+    for (pass, rate, siblings) in [
+        ("writes", f.write_mbps, f.siblings_write_mbps),
+        ("reads", f.read_mbps, f.siblings_read_mbps),
+    ] {
+        if let (Some(r), Some(m)) = (rate, siblings) {
+            if u64::from(r) * 100 < u64::from(m) * MIN_SIBLING_PERCENT {
+                why.push(format!(
+                    "{pass} ran at {r} MB/s against a median of {m} MB/s on its siblings (a much slower disk is suspect)"
+                ));
+            }
+        }
+    }
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("; "))
+    }
+}
+
+/// `part` of `whole` in permille (0 for an empty whole).
+fn permille(part: u64, whole: u64) -> u64 {
+    if whole == 0 {
+        return 0;
+    }
+    u64::try_from(u128::from(part) * 1000 / u128::from(whole)).unwrap_or(u64::MAX)
+}
+
+/// The SMART checks of a run: unreadable after, a failed verdict, any growth of the counters
+/// that predict failures.
+fn smart_growth(before: &SmartSummary, after: &SmartSummary, why: &mut Vec<String>) {
+    if before.readable && !after.readable {
+        why.push("SMART could not be read after the run".to_string());
+        return;
+    }
+    if after.passed == Some(false) {
+        why.push("SMART's overall health verdict failed".to_string());
+    }
+    for (name, b, a) in [
+        (
+            "SMART 5 (reallocated sectors)",
+            before.reallocated,
+            after.reallocated,
+        ),
+        ("SMART 197 (pending sectors)", before.pending, after.pending),
+        (
+            "SMART 187 (reported uncorrectable errors)",
+            before.uncorrectable,
+            after.uncorrectable,
+        ),
+        (
+            "SMART 198 (offline uncorrectable sectors)",
+            before.offline_uncorrectable,
+            after.offline_uncorrectable,
+        ),
+    ] {
+        if let Some(a) = a {
+            let b = b.unwrap_or(0);
+            if a > b {
+                why.push(format!("{name} grew from {b} to {a}"));
+            }
+        }
+    }
 }
 
 /// The median of some rates; None with fewer than two.
 pub fn median(rates: &[u32]) -> Option<u32> {
-    let _ = rates;
-    None
+    if rates.len() < 2 {
+        return None;
+    }
+    let mut v = rates.to_vec();
+    v.sort_unstable();
+    let mid = v.len() / 2;
+    if v.len() % 2 == 1 {
+        v.get(mid).copied()
+    } else {
+        let (a, b) = (v.get(mid - 1)?, v.get(mid)?);
+        u32::try_from((u64::from(*a) + u64::from(*b)) / 2).ok()
+    }
 }
 
 /// What [`may_start`] decides from.
@@ -345,7 +539,21 @@ impl std::fmt::Display for StartRefusal {
 /// disk without live data that the map does not use (new, in burn-in, or drained and out) and
 /// the operator's confirmation; a disk admission refuses never gets one.
 pub fn may_start(f: &StartFacts) -> Result<(), StartRefusal> {
-    let _ = f;
+    if f.running {
+        return Err(StartRefusal::Running);
+    }
+    if !f.confirmed {
+        return Err(StartRefusal::NotConfirmed);
+    }
+    if let Some(state @ (DiskState::In | DiskState::Draining)) = f.map_state {
+        return Err(StartRefusal::InUse { state });
+    }
+    if f.live > 0 {
+        return Err(StartRefusal::NotEmpty { live: f.live });
+    }
+    if let Verdict::Refuse { why } = &f.admission {
+        return Err(StartRefusal::NotAdmitted { why: why.clone() });
+    }
     Ok(())
 }
 
@@ -369,15 +577,38 @@ impl Marker {
 
     /// A marker read from its file; refuses one over [`MARKER_MAX_BYTES`] unparsed.
     pub fn parse(bytes: &[u8]) -> Result<Marker, String> {
-        let _ = bytes;
-        Err("not built".into())
+        if bytes.len() > MARKER_MAX_BYTES {
+            return Err(format!(
+                "the marker is longer than {MARKER_MAX_BYTES} bytes"
+            ));
+        }
+        let m: Marker = serde_json::from_slice(bytes).map_err(|e| format!("the marker: {e}"))?;
+        if m.v != 1 {
+            return Err(format!("the marker has format version {}", m.v));
+        }
+        Ok(m)
     }
 
     /// Whether the marker lets this node store shards on the disk it lies on: a passed run of
     /// this node (`node_id`), for this disk (`tag`), signed with this node's key (`sign_pubkey`,
     /// base64).
     pub fn check(&self, node_id: u64, tag: &str, sign_pubkey: &str) -> Result<(), String> {
-        let _ = (node_id, tag, sign_pubkey);
+        let r = &self.record;
+        if r.result != BurnInResult::Passed {
+            return Err(format!("its burn-in run {} did not pass", r.run_id));
+        }
+        if r.node_id != node_id {
+            return Err(format!(
+                "its burn-in ran on node {}, not on this one",
+                r.node_id
+            ));
+        }
+        if r.tag.trim() != tag.trim() {
+            return Err("its burn-in record is for another disk".to_string());
+        }
+        if !r.verifies(sign_pubkey, &self.sig) {
+            return Err("its burn-in record is not signed by this node".to_string());
+        }
         Ok(())
     }
 }

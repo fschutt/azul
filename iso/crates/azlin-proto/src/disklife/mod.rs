@@ -96,8 +96,28 @@ pub struct LifeFacts {
 /// Where a disk stands, from the map's state and what the node knows. The map decides between
 /// the large steps (only `In` disks take shards); the node's facts say how far a step is.
 pub fn lifecycle(f: &LifeFacts) -> Lifecycle {
-    let _ = f;
-    Lifecycle::Untested
+    if f.burnin_running {
+        return Lifecycle::BurnIn;
+    }
+    match f.map_state {
+        Some(DiskState::In) if !f.marker_ok => Lifecycle::Untested,
+        Some(DiskState::In) => match f.level {
+            Some(Level::Suspect) => Lifecycle::Suspect,
+            Some(Level::Drain | Level::OutNow) => Lifecycle::DrainAdvised,
+            Some(Level::Ok) | None => Lifecycle::Serving,
+        },
+        Some(DiskState::Draining) if f.live == Some(0) => Lifecycle::Drained,
+        Some(DiskState::Draining) => Lifecycle::Draining,
+        Some(DiskState::Out) if f.live == Some(0) || f.level == Some(Level::OutNow) => {
+            Lifecycle::SafeToRemove
+        }
+        Some(DiskState::Out) => Lifecycle::Out,
+        Some(DiskState::New | DiskState::BurnIn) | None if f.burnin_failed => {
+            Lifecycle::BurnInFailed
+        }
+        Some(DiskState::New | DiskState::BurnIn) | None if f.marker_ok => Lifecycle::Ready,
+        Some(DiskState::New | DiskState::BurnIn) | None => Lifecycle::Untested,
+    }
 }
 
 /// The node's view of one data disk: one `disk_states` row's body.

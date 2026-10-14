@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::inventory::{InvDisk, SmartSummary, Verdict};
+use crate::inventory::{self, InvDisk, SmartSummary, Verdict};
 
 /// A health file may be at most this long; a reader refuses longer ones unparsed.
 pub const HEALTH_MAX_BYTES: usize = 32 * 1024;
@@ -100,15 +100,18 @@ pub struct SelfTests {
 impl SelfTests {
     /// Any test in the log failed: admission refuses such a disk.
     pub fn any_failed(&self) -> bool {
-        let _ = self;
-        false
+        self.log.iter().any(|e| e.outcome == TestOutcome::Failed)
     }
 
     /// The newest finished test of `kind` that ended at or after `since_hours` of power-on
     /// time: how a burn-in finds the outcome of the test it started.
     pub fn finished_since(&self, kind: TestKind, since_hours: u32) -> Option<&TestEntry> {
-        let _ = (kind, since_hours);
-        None
+        // the log is newest first, so the first match is the newest
+        self.log.iter().find(|e| {
+            e.kind == Some(kind)
+                && e.outcome != TestOutcome::Running
+                && e.power_on_hours >= since_hours
+        })
     }
 }
 
@@ -140,6 +143,63 @@ pub struct DiskHealth {
 /// what only the node reads: a zoned report in IDENTIFY, TRIM in IDENTIFY on a spinning disk, a
 /// failed self-test in the log, a predicted failure. Process-mode directories are admitted.
 pub fn admit_on_node(d: &InvDisk, h: Option<&DiskHealth>, process_mode: bool) -> Verdict {
-    let _ = (d, h, process_mode);
-    Verdict::Admit { weight_milli: 1000 }
+    if process_mode || d.transport == "dir" {
+        return inventory::admit(d, true);
+    }
+    // s3d's own SMART reading fails on the image (it has no CAP_SYS_RAWIO): init's counts
+    let mut disk = d.clone();
+    if let Some(h) = h.filter(|h| h.smart.readable) {
+        disk.smart = Some(h.smart.clone());
+    }
+    let verdict = inventory::admit(&disk, false);
+    if matches!(verdict, Verdict::Refuse { .. }) {
+        return verdict;
+    }
+    let Some(h) = h else {
+        return verdict;
+    };
+    let refuse = |why: String| Verdict::Refuse { why };
+    if let Some(id) = &h.identity {
+        let zoned = id.zoned.trim();
+        if !zoned.is_empty() && zoned != "none" {
+            return refuse(format!(
+                "{} ({}) reports itself zoned ({zoned}) in IDENTIFY: an SMR disk",
+                d.dev, d.model
+            ));
+        }
+        // the identity's rotation rate, else what the kernel says
+        let spins = match id.rpm {
+            Some(1) => false,
+            Some(_) => true,
+            None => d.rotational,
+        };
+        if spins && id.trim {
+            return refuse(format!(
+                "{} ({}) spins and reports TRIM in IDENTIFY: almost always drive-managed SMR",
+                d.dev, d.model
+            ));
+        }
+    }
+    if let Some(e) = h
+        .tests
+        .log
+        .iter()
+        .find(|e| e.outcome == TestOutcome::Failed)
+    {
+        return refuse(format!(
+            "{}: a failed self-test in its log (at {} power-on hours{})",
+            d.dev,
+            e.power_on_hours,
+            e.failing_lba
+                .map(|l| format!(", first bad sector {l}"))
+                .unwrap_or_default()
+        ));
+    }
+    if h.predicts_failure {
+        return refuse(format!(
+            "{}: the disk predicts its own failure (informational exceptions)",
+            d.dev
+        ));
+    }
+    verdict
 }

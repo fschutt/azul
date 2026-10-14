@@ -133,3 +133,9 @@ name = "init_scrub"
 path = "fuzz_targets/init_scrub.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "disk_health"
+path = "fuzz_targets/disk_health.rs"
+test = false
+doc = false

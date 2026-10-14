@@ -12,6 +12,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::inventory;
+
 /// A week, in seconds: the window the counters' growth is measured over.
 pub const WEEK: i64 = 7 * 86_400;
 /// At most this many samples are kept per disk: a week at one every 10 minutes, and some.
@@ -147,24 +149,145 @@ pub struct Assessment {
 
 /// The verdict over `history` (oldest first) and the faults seen now.
 pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits) -> Assessment {
-    let _ = (history, faults, limits);
-    Assessment {
-        level: Level::Ok,
-        reasons: Vec::new(),
-        weight_milli: 1000,
-        hot: false,
+    let mut found: Vec<(Level, String)> = Vec::new();
+    if faults.write_failed {
+        found.push((Level::OutNow, "writes to it failed".to_string()));
     }
+    if faults.vanished {
+        found.push((Level::OutNow, "the disk vanished".to_string()));
+    }
+    if faults.read_timeouts >= limits.read_timeouts_out {
+        found.push((
+            Level::OutNow,
+            format!(
+                "{} reads timed out within the last hour",
+                faults.read_timeouts
+            ),
+        ));
+    }
+    let newest = history.last();
+    if let Some(n) = newest {
+        let since = n.at.saturating_sub(WEEK);
+        let week: Vec<&Sample> = history.iter().filter(|s| s.at >= since).collect();
+        let counters: [(&str, fn(&Sample) -> Option<u64>, u64); 5] = [
+            (
+                "SMART 5 (reallocated sectors)",
+                |s| s.reallocated,
+                limits.reallocated_week,
+            ),
+            (
+                "SMART 197 (pending sectors)",
+                |s| s.pending,
+                limits.pending_week,
+            ),
+            (
+                "SMART 198 (offline uncorrectable sectors)",
+                |s| s.offline_uncorrectable,
+                limits.offline_uncorrectable_week,
+            ),
+            ("I/O errors", |s| Some(s.io_errors), limits.io_errors_week),
+            (
+                "bad needles found by the scrub",
+                |s| Some(s.scrub_bad),
+                limits.scrub_bad_week,
+            ),
+        ];
+        for (name, get, limit) in counters {
+            let Some(grew) = growth(&week, get) else {
+                continue;
+            };
+            if grew > limit {
+                found.push((
+                    Level::Drain,
+                    format!("{name} grew by {grew} within a week (the limit is {limit})"),
+                ));
+            } else if grew > 0 {
+                found.push((
+                    Level::Suspect,
+                    format!("{name} grew by {grew} within a week"),
+                ));
+            }
+        }
+        let run = slow_run(history, limits);
+        if run >= limits.latency_drain_run {
+            found.push((
+                Level::Drain,
+                format!(
+                    "its reads have been much slower than its siblings' for {run} samples in a row"
+                ),
+            ));
+        } else if run >= limits.latency_suspect_run {
+            found.push((
+                Level::Suspect,
+                format!(
+                    "its reads have been much slower than its siblings' for {run} samples in a row"
+                ),
+            ));
+        }
+        if n.smart_failed {
+            found.push((
+                Level::Drain,
+                "the disk reports its SMART health failed or predicts its own failure".to_string(),
+            ));
+        }
+    }
+    // worst first; the order within a level stays as found
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    let level = found.first().map(|f| f.0).unwrap_or(Level::Ok);
+    let age = inventory::age_weight_milli(newest.and_then(|n| n.power_on_hours).unwrap_or(0));
+    let weight_milli = if level >= Level::Suspect {
+        age.min(limits.suspect_weight_milli)
+    } else {
+        age
+    };
+    Assessment {
+        level,
+        reasons: found.into_iter().map(|f| f.1).collect(),
+        weight_milli,
+        hot: newest
+            .and_then(|n| n.temp_c)
+            .is_some_and(|t| t > limits.hot_c),
+    }
+}
+
+/// How much a counter grew over `week` (oldest first): the newest value less the oldest one.
+/// None when either end did not report it.
+fn growth(week: &[&Sample], get: fn(&Sample) -> Option<u64>) -> Option<u64> {
+    let first = get(week.first()?)?;
+    let last = get(week.last()?)?;
+    Some(last.saturating_sub(first))
+}
+
+/// The samples in a row, newest backwards, whose reads were outliers against the siblings.
+fn slow_run(history: &[Sample], limits: &Limits) -> usize {
+    history
+        .iter()
+        .rev()
+        .take_while(|s| match (s.read_ms, s.siblings_read_ms) {
+            (Some(own), Some(siblings)) => {
+                own > limits.latency_floor_ms
+                    && u64::from(own) > u64::from(siblings) * u64::from(limits.latency_factor)
+            }
+            _ => false,
+        })
+        .count()
 }
 
 /// A running total from a counter that restarts at 0 (the kernel's per-boot I/O error count):
 /// the total grows by what the counter grew, or by the counter's whole value when it went down.
 pub fn advance(total: u64, last_raw: u64, raw: u64) -> u64 {
-    let _ = (last_raw, raw);
-    total
+    let grew = if raw >= last_raw { raw - last_raw } else { raw };
+    total.saturating_add(grew)
 }
 
 /// Adds `sample` to `history` (oldest first), dropping samples older than a week and an hour
 /// before it, and the oldest past [`MAX_SAMPLES`].
 pub fn keep(history: &mut Vec<Sample>, sample: Sample) {
+    let oldest = sample.at.saturating_sub(WEEK + 3600);
     history.push(sample);
+    history.retain(|s| s.at >= oldest);
+    if history.len() > MAX_SAMPLES {
+        let extra = history.len() - MAX_SAMPLES;
+        history.drain(..extra);
+    }
 }
