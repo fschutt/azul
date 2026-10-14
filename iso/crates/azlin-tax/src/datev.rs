@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::country;
 use crate::day::Day;
-use crate::journal::{Entry, Kind, Scheme};
+use crate::journal::{Entry, Kind};
+use crate::ledger::{self, Booking, Tax};
 use crate::money;
+use crate::skr04;
 
 /// The advisor's numbers and the account mapping (`finance.toml`, `[datev]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,10 +91,22 @@ impl DatevSettings {
     }
 }
 
-/// The batch of the entries booked between `from` and `to`, created at `created_unix` (UTC);
-/// an error when the range is empty or spans two fiscal years.
+/// The batch of the sales journal's entries booked between `from` and `to`, created at
+/// `created_unix` (UTC); an error when the range runs backwards or spans two fiscal years.
 pub fn batch(
     entries: &[Entry],
+    s: &DatevSettings,
+    from: Day,
+    to: Day,
+    created_unix: i64,
+) -> Result<String, String> {
+    bookings_batch(&ledger::sales(entries, s), s, from, to, created_unix)
+}
+
+/// The batch of any bookings of the ledger dated `from` to `to`: the sales, the purchases, the
+/// write-offs, the closing - the whole books for the advisor's or another program's import.
+pub fn bookings_batch(
+    bookings: &[Booking],
     s: &DatevSettings,
     from: Day,
     to: Day,
@@ -109,8 +123,8 @@ pub fn batch(
     let fiscal_start = Day::from_ymd(year, start, 1);
     let mut lines = vec![header(s, fiscal_start, from, to, created_unix)];
     lines.push(COLUMNS.join(";"));
-    for e in entries.iter().filter(|e| from <= e.day && e.day <= to) {
-        lines.push(row(e, s));
+    for b in bookings.iter().filter(|b| from <= b.day && b.day <= to) {
+        lines.push(booking_row(b, s));
     }
     let mut text = lines.join("\r\n");
     text.push_str("\r\n");
@@ -180,37 +194,55 @@ fn header(s: &DatevSettings, fiscal_start: Day, from: Day, to: Day, created: i64
     fields.join(";")
 }
 
-/// One booking line (125 fields).
-fn row(e: &Entry, s: &DatevSettings) -> String {
-    let mut f = vec![String::new(); COLUMNS.len()];
-    f[0] = money::euros_comma(e.gross);
-    f[1] = quote(if e.gross < 0 { "H" } else { "S" });
-    f[2] = quote("EUR");
-    f[6] = clearing_account(e, s);
-    f[7] = match e.scheme {
-        Scheme::Domestic => s.revenue_domestic.clone(),
-        Scheme::Oss => s.revenue_oss.clone(),
-        Scheme::NonEu => s.revenue_non_eu.clone(),
-        Scheme::ReverseCharge => s.revenue_reverse_charge.clone(),
+/// DATEV's tax key (BU-Schlüssel) of a booking: none on an automatic account, which carries
+/// its VAT itself; 9 / 8 for German input VAT, 3 / 2 for German VAT owed, 94 for a § 13b
+/// purchase and 19 for an intra-EU acquisition on an ordinary account, the OSS key of the
+/// settings for an OSS sale. The keys for § 13b and the intra-EU acquisition are DATEV's
+/// two-digit ones (its three-digit keys name the § 13b case more closely).
+fn tax_key(b: &Booking, s: &DatevSettings) -> String {
+    let automatic = |account: &str| {
+        skr04::automatic(account)
+            || [
+                &s.revenue_domestic,
+                &s.revenue_non_eu,
+                &s.revenue_reverse_charge,
+            ]
+            .iter()
+            .any(|a| a.as_str() == account)
     };
-    let key = match e.scheme {
-        Scheme::Oss => s.bu_oss.as_str(),
-        _ => "",
-    };
-    f[8] = quote(key);
-    let (_, month, day) = e.day.ymd();
-    f[9] = format!("{day:02}{month:02}");
-    f[10] = quote(&beleg1(&e.checkout_id));
-    f[13] = quote(&booking_text(e));
-    match e.scheme {
-        Scheme::Oss => {
-            f[39] = quote(&country::oss_code(e.country));
-            f[40] = money::rate_text_comma(e.rate_permille);
+    let key = match &b.tax {
+        Tax::Oss { .. } => return s.bu_oss.clone(),
+        Tax::None | Tax::EuBusiness { .. } => "",
+        Tax::OutputVat { .. } if automatic(&b.credit) => "",
+        Tax::OutputVat { rate_permille, .. } => {
+            if *rate_permille == 70 {
+                "2"
+            } else {
+                "3"
+            }
         }
-        Scheme::ReverseCharge => f[39] = quote(e.vat_id.as_deref().unwrap_or_default()),
-        Scheme::Domestic | Scheme::NonEu => {}
-    }
-    f.join(";")
+        Tax::InputVat { .. } if automatic(&b.debit) => "",
+        Tax::InputVat { rate_permille, .. } => {
+            if *rate_permille == 70 {
+                "8"
+            } else {
+                "9"
+            }
+        }
+        Tax::ReverseCharge { .. } if automatic(&b.debit) => "",
+        Tax::ReverseCharge { .. } => "94",
+        Tax::EuAcquisition if automatic(&b.debit) => "",
+        Tax::EuAcquisition => "19",
+    };
+    key.to_string()
+}
+
+/// One booking line (125 fields): the amount unsigned with S / H for the debit account (Konto),
+/// the credit account as Gegenkonto, the tax key, the day as DDMM, the voucher, the text, and for
+/// the EU the country and rate (OSS) or the buyer's VAT ID.
+#[must_use]
+pub fn booking_row(b: &Booking, s: &DatevSettings) -> String {
+    todo!("RED")
 }
 
 /// The provider's (or method's) clearing account, else the default.
