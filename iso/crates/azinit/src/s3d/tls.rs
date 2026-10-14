@@ -630,8 +630,10 @@ mod tests {
         assert_eq!(handshake(cfg.clone(), &ca, "n1.s3.test").await, first.der);
         assert_eq!(handshake(cfg.clone(), &ca, "b1.s3.test").await, first.der);
         // the next poll brings the renewed certificate: the same listener serves it at once
+        // (one row: sealing is randomised, and a poll re-reads the stored sealed key as it is)
+        let second_row = row(&block_key, &second);
         let installed = certs.install(
-            &row(&block_key, &second),
+            &second_row,
             &block_key,
             &names(),
             &roots,
@@ -641,7 +643,7 @@ mod tests {
         assert_eq!(handshake(cfg.clone(), &ca, "n1.s3.test").await, second.der);
         // the same row again is not judged again
         let again = certs.install(
-            &row(&block_key, &second),
+            &second_row,
             &block_key,
             &names(),
             &roots,
