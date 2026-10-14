@@ -840,15 +840,48 @@ impl ShardStore {
     /// The digests of many placement groups on disk `disk`, in the order asked (at most
     /// [`MAX_DIGESTS`]).
     pub async fn digests(&self, disk: u32, pgs: Vec<u32>) -> io::Result<Vec<PgDigest>> {
-        let _ = (disk, pgs);
-        Ok(Vec::new())
+        if pgs.len() > MAX_DIGESTS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} placement groups, at most {MAX_DIGESTS}", pgs.len()),
+            ));
+        }
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        d.on_index(move |ix| pgs.iter().map(|pg| ix.digest(*pg)).collect())
+            .await
     }
 
     /// What disk `disk` holds under each key, in the order asked (at most [`MAX_PEEK`]): a live
     /// shard, a deleted one, or nothing.
     pub async fn peek(&self, disk: u32, keys: Vec<ShardKey>) -> io::Result<Vec<Held>> {
-        let _ = (disk, keys);
-        Ok(Vec::new())
+        if keys.len() > MAX_PEEK {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} keys, at most {MAX_PEEK}", keys.len()),
+            ));
+        }
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        d.on_index(move |ix| {
+            keys.iter()
+                .map(|k| {
+                    Ok(match ix.get(k)? {
+                        None => Held::Absent,
+                        Some(e) if e.dead => Held::Dead { blake3: e.blake3 },
+                        Some(e) => Held::Live {
+                            len: e.len,
+                            blake3: e.blake3,
+                            epoch: e.epoch,
+                            written_at: e.written_at,
+                        },
+                    })
+                })
+                .collect()
+        })
+        .await
     }
 
     /// Disk `disk`'s volumes as its index knows them.
@@ -880,20 +913,57 @@ impl ShardStore {
     /// end, and its writer thread stops when the last holder drops it. None when the disk is not
     /// open.
     pub fn detach(&self, disk: u32) -> Option<Arc<ShardDisk>> {
-        let _ = disk;
-        None
+        let d = self
+            .disks
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&disk)?;
+        self.detached
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(disk, Arc::downgrade(&d));
+        Some(d)
     }
 
     /// Whether disk `disk`, taken out of service, is still held by a request or its writer.
     pub fn closing(&self, disk: u32) -> bool {
-        let _ = disk;
-        false
+        self.detached
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&disk)
+            .is_some_and(|w| w.strong_count() > 0)
     }
 
     /// Opens a disk again after [`ShardStore::detach`] (or a new one): it catches up with its
     /// volumes as on start. A disk that is open already is refused.
     pub fn attach(&self, spec: &DiskSpec) -> io::Result<()> {
-        let _ = spec;
+        let _one = self.attaching.lock().unwrap_or_else(|p| p.into_inner());
+        if self.closing(spec.id) {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                format!("map disk {} is still closing", spec.id),
+            ));
+        }
+        if self.has_disk(spec.id) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("map disk {} is open already", spec.id),
+            ));
+        }
+        let d = ShardDisk::open(spec, &self.cfg, self.faults.clone())?;
+        let mut disks = self.disks.write().unwrap_or_else(|p| p.into_inner());
+        if disks.contains_key(&spec.id) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("map disk {} was opened meanwhile", spec.id),
+            ));
+        }
+        disks.insert(spec.id, Arc::new(d));
+        drop(disks);
+        self.detached
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&spec.id);
         Ok(())
     }
 

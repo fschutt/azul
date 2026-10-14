@@ -355,8 +355,62 @@ impl Index {
         lo: u32,
         hi: u32,
     ) -> io::Result<()> {
-        let _ = (moved, bad, fresh, lo, hi);
-        Ok(())
+        let tx = self.conn.transaction().map_err(db)?;
+        for v in fresh {
+            tx.execute(
+                "insert or replace into volumes(id, bytes, live, dead, sealed) \
+                 values(?1, ?2, ?3, ?4, ?5)",
+                params![
+                    v.id,
+                    signed(v.bytes),
+                    signed(v.live),
+                    signed(v.dead),
+                    i64::from(v.sealed)
+                ],
+            )
+            .map_err(db)?;
+        }
+        for m in moved {
+            tx.execute(
+                "update shards set volume = ?4, offset = ?5 \
+                 where pg = ?1 and chunk = ?2 and pos = ?3 and blake3 = ?6 and dead = 0",
+                params![
+                    m.key.pg,
+                    m.key.chunk,
+                    m.key.pos,
+                    m.volume,
+                    signed(m.offset),
+                    m.blake3
+                ],
+            )
+            .map_err(db)?;
+        }
+        for (key, blake3) in bad {
+            let changed = tx
+                .execute(
+                    "update shards set dead = 1 \
+                     where pg = ?1 and chunk = ?2 and pos = ?3 and blake3 = ?4 and dead = 0",
+                    params![key.pg, key.chunk, key.pos, blake3],
+                )
+                .map_err(db)?;
+            if changed > 0 {
+                change_digest(&tx, key.pg, &key.chunk, false).map_err(db)?;
+            }
+        }
+        let left: i64 = tx
+            .query_row(
+                "select count(*) from shards where dead = 0 and volume between ?1 and ?2",
+                params![lo, hi],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        if left > 0 {
+            // dropping the transaction rolls it back
+            return Err(io::Error::other(format!(
+                "{left} live shards would stay in volumes {lo}..={hi}; nothing committed"
+            )));
+        }
+        tx.commit().map_err(db)
     }
 
     /// Forgets the volumes `lo ..= hi` after a compaction deleted their files: their rows and
@@ -365,8 +419,35 @@ impl Index {
     /// needle again) leaves its group's digest too, so the survey sees the shard as missing.
     /// Returns how many live rows went.
     pub fn forget_volumes(&mut self, lo: u32, hi: u32) -> io::Result<u64> {
-        let _ = (lo, hi);
-        Ok(0)
+        let tx = self.conn.transaction().map_err(db)?;
+        let live: Vec<(u32, [u8; 16])> = {
+            let mut st = tx
+                .prepare("select pg, chunk from shards where dead = 0 and volume between ?1 and ?2")
+                .map_err(db)?;
+            let rows = st
+                .query_map(params![lo, hi], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(db)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(db)?);
+            }
+            out
+        };
+        for (pg, chunk) in &live {
+            change_digest(&tx, *pg, chunk, false).map_err(db)?;
+        }
+        tx.execute(
+            "delete from shards where volume between ?1 and ?2",
+            params![lo, hi],
+        )
+        .map_err(db)?;
+        tx.execute(
+            "delete from volumes where id between ?1 and ?2",
+            params![lo, hi],
+        )
+        .map_err(db)?;
+        tx.commit().map_err(db)?;
+        Ok(live.len() as u64)
     }
 
     /// Empties every table, before a rebuild from the volumes.
