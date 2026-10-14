@@ -513,7 +513,7 @@ mod tests {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         for _ in 0..20_000 {
             let mut buf = rng.bytes(700);
-            if buf.len() >= 240 && rng.next_u64() % 2 == 0 {
+            if buf.len() >= 240 && rng.next_u64().is_multiple_of(2) {
                 buf[0] = 2;
                 buf[4..8].copy_from_slice(&5u32.to_be_bytes());
                 buf[236..240].copy_from_slice(&DHCP_MAGIC);
@@ -740,7 +740,7 @@ mod tests {
         let mut rng = Rng(3);
         for _ in 0..5_000 {
             let mut b = rng.bytes(600);
-            if b.len() >= 512 && rng.next_u64() % 2 == 0 {
+            if b.len() >= 512 && rng.next_u64().is_multiple_of(2) {
                 b[510] = 0x55;
                 b[511] = 0xAA;
                 b[0..4].copy_from_slice(b"XFSB");

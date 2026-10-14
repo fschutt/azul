@@ -392,9 +392,7 @@ mod tests {
         };
         let path = fifo.clone();
         let done = within_5s(move || {
-            let Some(mut c) = open_console(&path) else {
-                return None;
-            };
+            let mut c = open_console(&path)?;
             let line = vec![b'x'; 1024];
             let taken = (0..2000).filter(|_| console_write(&mut c, &line)).count();
             Some(taken)

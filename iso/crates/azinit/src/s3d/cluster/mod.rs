@@ -355,14 +355,18 @@ mod tests {
         assert_eq!(collect_capped(small, 100).await.unwrap().len(), 100);
         let big = Full::new(Bytes::from(vec![7u8; 101]));
         assert!(collect_capped(big, 100).await.is_err(), "one byte too many");
-        assert!(
-            RPC_BODY_MAX >= 64 * 1024 * 1024,
-            "a 64-entry append of big parts fits"
-        );
-        assert!(
-            RPC_BODY_MAX <= 128 * 1024 * 1024,
-            "a 768 MB node holds a few at once"
-        );
+        const {
+            assert!(
+                RPC_BODY_MAX >= 64 * 1024 * 1024,
+                "a 64-entry append of big parts fits"
+            )
+        };
+        const {
+            assert!(
+                RPC_BODY_MAX <= 128 * 1024 * 1024,
+                "a 768 MB node holds a few at once"
+            )
+        };
     }
 
     /// Records who each RPC came from.

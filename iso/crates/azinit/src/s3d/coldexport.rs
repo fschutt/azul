@@ -522,10 +522,12 @@ mod tests {
         let b = bundle_key("b1", "2026-10-10", 1_800_000_100, 0);
         assert_ne!(a, b);
         assert_eq!(a, "cold/b1/2026-10-10/1800000000-0000.bundle");
-        assert!(
-            BUNDLE_MAX <= 32 * 1024 * 1024,
-            "a bundle fits a 768 MB node's memory"
-        );
+        const {
+            assert!(
+                BUNDLE_MAX <= 32 * 1024 * 1024,
+                "a bundle fits a 768 MB node's memory"
+            )
+        };
     }
 
     #[test]

@@ -388,9 +388,12 @@ pub fn after_boot() {
         .unwrap_or(600u64);
     super::status::set_upgrade(Some(format!("pending:{version}")));
     initlog!("upgrade: slot {cur} ({version}) is pending promotion after {soak} s of health");
+    // the thread owns its copy; the slot is named again below if the thread cannot start
+    let slot = cur.clone();
     let spawned = std::thread::Builder::new()
         .name("promote".into())
         .spawn(move || {
+            let cur = slot;
             let mut retry = Duration::from_secs(10);
             let mut logs_checked = false;
             loop {

@@ -507,10 +507,12 @@ mod tests {
         for seed in [0u8, 1, 200, 255] {
             assert!(jitter([seed; 8]) <= Duration::from_secs(5));
         }
-        assert!(
-            SUMS_MAX <= 1024 * 1024 && KERNEL_MAX <= 512 * 1024 * 1024,
-            "RC21"
-        );
+        const {
+            assert!(
+                SUMS_MAX <= 1024 * 1024 && KERNEL_MAX <= 512 * 1024 * 1024,
+                "RC21"
+            )
+        };
     }
 
     fn ip(s: &str) -> IpAddr {

@@ -1118,9 +1118,9 @@ impl EventQueue {
 fn iroh_id(node: &Node) -> Option<String> {
     #[cfg(feature = "iroh")]
     {
-        return Some(azlin_proto::hex(
+        Some(azlin_proto::hex(
             node.cfg.seed.identity().verifying_key().as_bytes(),
-        ));
+        ))
     }
     #[cfg(not(feature = "iroh"))]
     {
@@ -1278,7 +1278,7 @@ mod tests {
             panic!("a stalled body ends in time with an error: {answer:?}");
         };
         assert_eq!(status, StatusCode::REQUEST_TIMEOUT, "{why}");
-        assert!(ADMIN_BODY_MAX >= 16 * 1024, "dozens of master keys fit");
+        const { assert!(ADMIN_BODY_MAX >= 16 * 1024, "dozens of master keys fit") };
     }
 
     #[tokio::test]

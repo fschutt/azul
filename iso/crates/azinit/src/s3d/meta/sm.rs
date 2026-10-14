@@ -389,6 +389,8 @@ mod tests {
     }
 
     #[tokio::test]
+    // the test holds the state machine's lock across the build on purpose: the build must not wait
+    #[allow(clippy::await_holding_lock)]
     async fn a_snapshot_is_built_while_the_state_machine_keeps_applying() {
         // The snapshot must not hold the state machine's mutex for the whole copy. On a big
         // meta.db that would stop the apply loop and every metadata read for minutes.

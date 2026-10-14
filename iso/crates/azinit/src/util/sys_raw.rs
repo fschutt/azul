@@ -642,7 +642,7 @@ pub fn drop_privileges_at_exec(cmd: &mut std::process::Command, uid: u32, bind_c
 /// ports below 1024. It always sets no-new-privileges. It must stay async-signal-safe (see
 /// [`drop_privileges_at_exec`]): no allocation, no lock, only rustix's system calls.
 fn drop_privileges(uid: u32, bind_cap: bool) -> io::Result<()> {
-    use rustix::thread::{self, Capability, CapabilitySet, CapabilitySets, Gid, Uid};
+    use rustix::thread::{self, CapabilitySet, CapabilitySets, Gid, Uid};
     // KEEPCAPS keeps the permitted set across setuid, so the bind capability can be raised again
     // below.
     if bind_cap {
@@ -665,7 +665,7 @@ fn drop_privileges(uid: u32, bind_cap: bool) -> io::Result<()> {
         // nothing can be logged between fork and exec. The ambient set is what keeps the
         // capability across the exec (see `man 7 capabilities`).
         if thread::set_capabilities(None, sets).is_ok() {
-            let _ = thread::configure_capability_in_ambient_set(Capability::NetBindService, true);
+            let _ = thread::configure_capability_in_ambient_set(bind, true);
         }
     }
     // Nothing the child executes can gain privileges (setuid binaries, file capabilities).
@@ -779,11 +779,11 @@ mod tests {
             WDIOC_SETTIMEOUT,
             rustix::ioctl::opcode::read_write::<i32>(b'W', 6)
         );
-        assert_eq!(u64::from(SIOCADDRT), libc::SIOCADDRT as u64);
-        assert_eq!(u64::from(SIOCGIFFLAGS), libc::SIOCGIFFLAGS as u64);
-        assert_eq!(u64::from(SIOCSIFFLAGS), libc::SIOCSIFFLAGS as u64);
-        assert_eq!(u64::from(SIOCSIFADDR), libc::SIOCSIFADDR as u64);
-        assert_eq!(u64::from(SIOCSIFNETMASK), libc::SIOCSIFNETMASK as u64);
+        assert_eq!(u64::from(SIOCADDRT), libc::SIOCADDRT);
+        assert_eq!(u64::from(SIOCGIFFLAGS), libc::SIOCGIFFLAGS);
+        assert_eq!(u64::from(SIOCSIFFLAGS), libc::SIOCSIFFLAGS);
+        assert_eq!(u64::from(SIOCSIFADDR), libc::SIOCSIFADDR);
+        assert_eq!(u64::from(SIOCSIFNETMASK), libc::SIOCSIFNETMASK);
         assert_eq!(i32::from(IFF_UP), libc::IFF_UP);
         assert_eq!(i32::from(IFF_RUNNING), libc::IFF_RUNNING);
         assert_eq!(RTF_UP, libc::RTF_UP);
