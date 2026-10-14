@@ -1,0 +1,773 @@
+//! The Servers & disks page: the cluster map as a tree (datacenter > server > disk, with each
+//! disk's state, weight and size), the pending changes of the map draft with their plan (what
+//! moves, how long it takes at the link's speed, what the layout survives, the burn-in gate)
+//! and its Confirm, how far the newest epoch spread over the nodes, the Add-server wizard, and
+//! drain / remove / replace with the same plan and confirm.
+//!
+//! The wizard has four steps: the server's details, its costs (for the books: price, rent,
+//! write-off, VAT), Register (`server add`, planned and confirmed; then the boot instructions
+//! to copy), and Check & confirm: AzCtl waits for the node's first hardware report (`server
+//! status` says "waiting" until then) and shows the configuration check as green, amber or red
+//! rows with the fix, then Confirm puts the admitted disks into burn-in. Everything is azctl
+//! (`map ...`, `server ...`, `disk ...`); AzCtl never sees a secret: the IPMI password goes to
+//! the secrets repo through azctl in a terminal.
+
+use azul::prelude::*;
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::actions::{ActionKind, ActionRequest};
+use crate::forms::{Field, Forms};
+use crate::pages::{Fetch, Filters};
+use crate::ui::{badge, button, card_with, facts, field, form_row, para, primary, quiet, segmented, table, text, vcol, Row, Tone};
+use crate::view::{pending, slot};
+use crate::{ids, look, model::Body, Act, AzCtl, Seg};
+
+// ==== the documents ====
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RuleBody {
+    pub max_per_dc: u8,
+    pub max_per_server: u8,
+    pub whole_dc: bool,
+    pub whole_server: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DcBody {
+    pub id: u32,
+    pub name: String,
+    pub metro: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ServerBody {
+    pub id: u32,
+    pub dc: u32,
+    pub name: String,
+    pub cluster_addr: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DiskBody {
+    pub id: u32,
+    pub server: u32,
+    pub tag: String,
+    pub capacity_gb: u32,
+    /// new | burn-in | in | draining | out.
+    pub state: String,
+    pub weight_milli: u32,
+    /// Fill in permille, when a node reports it.
+    pub fill_permille: Option<u32>,
+    /// Burn-in progress in permille, when the node's burn-in reports it.
+    pub burnin_permille: Option<u32>,
+}
+
+/// A map (the published epoch, or the draft's).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MapBody {
+    pub cluster: String,
+    pub epoch: u64,
+    pub rule: RuleBody,
+    pub dcs: Vec<DcBody>,
+    pub servers: Vec<ServerBody>,
+    pub disks: Vec<DiskBody>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RefusedBody {
+    pub server: u32,
+    pub tag: String,
+    pub dev: String,
+    pub model: String,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PendingBody {
+    pub id: u32,
+    pub name: String,
+    pub dc: u32,
+    pub added_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DraftBody {
+    pub base_epoch: u64,
+    pub map: MapBody,
+    pub pending: Vec<PendingBody>,
+    pub refused: Vec<RefusedBody>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Summary {
+    pub id: u32,
+    pub name: String,
+    pub dc: String,
+    pub disks: usize,
+    pub in_disks: usize,
+    pub burn_in: usize,
+    pub draining: usize,
+    pub capacity_gb: u64,
+    pub pending: bool,
+}
+
+/// `map show`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MapDoc {
+    pub cluster: String,
+    pub published: Option<MapBody>,
+    pub published_hash: Option<String>,
+    pub key_gen: Option<u32>,
+    pub draft: Option<DraftBody>,
+    pub changes: Vec<String>,
+    pub servers: Vec<Summary>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SurvivalBody {
+    pub survives_disk: bool,
+    pub survives_server: bool,
+    pub survives_dc: bool,
+    pub relaxed_groups: u32,
+    pub datacenters: usize,
+    pub servers: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MovesBody {
+    pub moved: u32,
+    pub optimum: u32,
+    pub groups_touched: u32,
+    pub survival: SurvivalBody,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GateBody {
+    pub disk: u32,
+    pub server: u32,
+    pub why: String,
+}
+
+/// `map plan`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PlanDoc {
+    pub cluster: String,
+    pub from_epoch: u64,
+    pub to_epoch: u64,
+    pub rule: String,
+    pub changes: Vec<String>,
+    pub plan: Option<MovesBody>,
+    pub error: Option<String>,
+    pub gate: Vec<GateBody>,
+    pub bytes_to_move: u64,
+    pub link_bytes_per_sec: u64,
+    pub seconds: u64,
+    pub refused_disks: Vec<RefusedBody>,
+    pub ok: bool,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NodeEpoch {
+    pub node_id: i64,
+    pub name: String,
+    pub epoch: Option<u64>,
+}
+
+/// `map progress`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ProgressDoc {
+    pub cluster: String,
+    pub epoch: Option<u64>,
+    pub current: usize,
+    pub nodes: Vec<NodeEpoch>,
+    pub moves_left: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CheckRow {
+    pub id: String,
+    /// green | amber | red.
+    pub level: String,
+    pub title: String,
+    pub detail: String,
+    pub fix: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct InvDiskBody {
+    pub tag: String,
+    pub dev: String,
+    pub model: String,
+    pub size_bytes: u64,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct InventoryBody {
+    pub release: String,
+    pub disks: Vec<InvDiskBody>,
+    pub ram_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ConfirmedBody {
+    /// `[disk id, tag, weight_milli]` each.
+    pub added: Vec<Value>,
+    pub refused: Vec<RefusedBody>,
+    pub known: Vec<String>,
+}
+
+/// `server status` and `server confirm`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ServerDoc {
+    pub server: u32,
+    pub name: String,
+    pub waiting: bool,
+    pub reported_at: Option<i64>,
+    pub inventory: Option<InventoryBody>,
+    pub check: Vec<CheckRow>,
+    pub worst: Option<String>,
+    pub confirmed: Option<ConfirmedBody>,
+}
+
+/// The page's documents.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServersBody {
+    Map(MapDoc),
+    Plan(PlanDoc),
+    Progress(ProgressDoc),
+    Server(ServerDoc),
+}
+
+/// The commands this page reads.
+#[must_use]
+pub fn handles(command: &str) -> bool {
+    matches!(command, "map show" | "map plan" | "map progress" | "server status" | "server confirm")
+}
+
+/// A document of one of [`handles`]' commands.
+///
+/// # Errors
+/// A document that does not read as its command's.
+pub fn read_body(command: &str, v: Value) -> Result<ServersBody, String> {
+    let e = |e: serde_json::Error| e.to_string();
+    Ok(match command {
+        "map show" => ServersBody::Map(serde_json::from_value(v).map_err(e)?),
+        "map plan" => ServersBody::Plan(serde_json::from_value(v).map_err(e)?),
+        "map progress" => ServersBody::Progress(serde_json::from_value(v).map_err(e)?),
+        _ => ServersBody::Server(serde_json::from_value(v).map_err(e)?),
+    })
+}
+
+// ==== the fetches and what the buttons run ====
+
+/// The slot keys of this page.
+pub const MAP_KEY: &str = "map-show";
+pub const PLAN_KEY: &str = "map-plan";
+pub const PROGRESS_KEY: &str = "map-progress";
+pub const SERVER_KEY: &str = "server-status";
+/// Where the run of `server add` is kept (its boot instructions, the new server's id).
+pub const ADDED_KEY: &str = "server-added";
+/// Where the answer of `server confirm` is kept.
+pub const CONFIRMED_KEY: &str = "server-confirmed";
+
+/// The wizard's steps.
+pub const STEPS: [&str; 4] = ["1 Details", "2 Costs", "3 Register & boot", "4 Check & confirm"];
+
+/// What the page fetches: the map, the draft's plan, the spread; the wizard's server once named.
+#[must_use]
+pub fn fetches(f: &Filters) -> Vec<Fetch> {
+    let mut v = vec![
+        Fetch::new(MAP_KEY, &["map", "show"]),
+        Fetch::new(PLAN_KEY, &["map", "plan"]),
+        Fetch::new(PROGRESS_KEY, &["map", "progress"]),
+    ];
+    let id = f.servers_server.trim();
+    if !id.is_empty() {
+        v.push(Fetch::new(SERVER_KEY, &["server", "status", id]));
+    }
+    v
+}
+
+fn push_opt(args: &mut Vec<String>, flag: &str, value: &str) {
+    let v = value.trim();
+    if !v.is_empty() {
+        args.push(flag.to_string());
+        args.push(v.to_string());
+    }
+}
+
+/// `server add` from the wizard's fields (details and costs).
+///
+/// # Errors
+/// A missing name or datacenter, or a public address that is not one.
+pub fn add_request(f: &Forms) -> Result<ActionRequest, String> {
+    let name = f.get(Field::SrvName).trim();
+    let dc = f.get(Field::SrvDc).trim();
+    if name.is_empty() {
+        return Err("the server's name is missing".into());
+    }
+    if dc.is_empty() {
+        return Err("the datacenter is missing".into());
+    }
+    let mut args = vec!["server".to_string(), "add".into(), "--name".into(), name.to_string(), "--dc".into(), dc.to_string()];
+    for (flag, field) in [
+        ("--metro", Field::SrvMetro),
+        ("--provider", Field::SrvProvider),
+        ("--provider-ref", Field::SrvProviderRef),
+        ("--ipmi-addr", Field::SrvIpmiAddr),
+        ("--ipmi-user", Field::SrvIpmiUser),
+        ("--link-gbit", Field::SrvLinkGbit),
+        ("--notes", Field::SrvNotes),
+        ("--boot", Field::SrvBoot),
+        ("--price", Field::CostPrice),
+        ("--currency", Field::CostCurrency),
+        ("--purchase-date", Field::CostDate),
+        ("--invoice", Field::CostInvoice),
+        ("--supplier", Field::CostSupplier),
+        ("--rent", Field::CostRent),
+        ("--contract-terms", Field::CostTerms),
+        ("--depreciation", Field::CostDepreciation),
+        ("--life-months", Field::CostLife),
+        ("--vat", Field::CostVat),
+    ] {
+        push_opt(&mut args, flag, f.get(field));
+    }
+    for (flag, field) in [("--public-ip", Field::SrvPublicIp), ("--private-ip", Field::SrvPrivateIp)] {
+        for a in f.get(field).split([',', ' ']).map(str::trim).filter(|a| !a.is_empty()) {
+            if a.parse::<std::net::IpAddr>().is_err() {
+                return Err(format!("{a} is not an IP address"));
+            }
+            args.push(flag.to_string());
+            args.push(a.to_string());
+        }
+    }
+    Ok(ActionRequest { kind: ActionKind::ServerAdd, args })
+}
+
+/// `server drain <id>`.
+#[must_use]
+pub fn drain_request(server: u32) -> ActionRequest {
+    ActionRequest {
+        kind: ActionKind::ServerDrain,
+        args: vec!["server".into(), "drain".into(), server.to_string()],
+    }
+}
+
+/// `server remove <id>`.
+#[must_use]
+pub fn remove_request(server: u32) -> ActionRequest {
+    ActionRequest {
+        kind: ActionKind::ServerRemove,
+        args: vec!["server".into(), "remove".into(), server.to_string()],
+    }
+}
+
+/// `disk replace <serial> [--dead]` from the Replace field (`--dead` when the serial ends with
+/// ` dead`).
+///
+/// # Errors
+/// No serial.
+pub fn replace_request(f: &Forms) -> Result<ActionRequest, String> {
+    let raw = f.get(Field::DiskSerial).trim();
+    let (serial, dead) = match raw.strip_suffix(" dead") {
+        Some(s) => (s.trim(), true),
+        None => (raw, false),
+    };
+    if serial.is_empty() {
+        return Err("the serial of the disk to replace is missing".into());
+    }
+    let mut args = vec!["disk".to_string(), "replace".into(), serial.to_string()];
+    if dead {
+        args.push("--dead".into());
+    }
+    Ok(ActionRequest { kind: ActionKind::DiskReplace, args })
+}
+
+/// `map apply`.
+#[must_use]
+pub fn apply_request() -> ActionRequest {
+    ActionRequest {
+        kind: ActionKind::MapApply,
+        args: vec!["map".into(), "apply".into()],
+    }
+}
+
+/// `server confirm <id>` (it only edits the draft; `map apply` publishes).
+#[must_use]
+pub fn confirm_args(server: &str) -> Vec<String> {
+    vec!["server".into(), "confirm".into(), server.trim().to_string()]
+}
+
+/// The new server's id and its boot instructions from a `server add` run.
+#[must_use]
+pub fn added(result: &Value) -> Option<(String, String)> {
+    let id = result.get("server")?.as_u64()?.to_string();
+    let boot = result.get("boot").and_then(Value::as_str).unwrap_or_default().to_string();
+    Some((id, boot))
+}
+
+fn level_tone(level: &str) -> Tone {
+    match level {
+        "green" => Tone::Ok,
+        "amber" => Tone::Warn,
+        "red" => Tone::Bad,
+        _ => Tone::Muted,
+    }
+}
+
+fn state_tone(state: &str) -> Tone {
+    match state {
+        "in" => Tone::Ok,
+        "burn-in" | "new" => Tone::Warn,
+        "draining" => Tone::Warn,
+        "out" => Tone::Muted,
+        _ => Tone::Muted,
+    }
+}
+
+// ==== the view ====
+
+/// The element ids of this page (the E2E scripts find them).
+pub mod id {
+    pub const TREE: &str = "servers-tree";
+    pub const PENDING: &str = "servers-pending";
+    pub const APPLY: &str = "servers-apply";
+    pub const PROGRESS: &str = "servers-progress";
+    pub const WIZARD: &str = "servers-wizard";
+    pub const STEPS: &str = "servers-steps";
+    pub const REGISTER: &str = "servers-register";
+    pub const WATCH: &str = "servers-watch";
+    pub const CONFIRM: &str = "servers-confirm";
+    pub const CHECK: &str = "servers-check";
+    pub const REPLACE: &str = "servers-replace";
+}
+
+fn gb(n: u64) -> String {
+    if n >= 1000 {
+        format!("{:.1} TB", n as f64 / 1000.0)
+    } else {
+        format!("{n} GB")
+    }
+}
+
+fn tree_card(col: &mut Dom, d: &MapDoc, app: &RefAny) {
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    let shown = d.draft.as_ref().map(|x| &x.map).or(d.published.as_ref());
+    let head = vec![badge(
+        match (&d.published, &d.draft) {
+            (Some(p), Some(x)) => format!("epoch {}, draft {}", p.epoch, x.map.epoch),
+            (Some(p), None) => format!("epoch {}", p.epoch),
+            (None, Some(x)) => format!("draft {}", x.map.epoch),
+            (None, None) => "no map".to_string(),
+        },
+        Tone::Muted,
+    )];
+    let Some(map) = shown else {
+        body.add_child(quiet("No map yet: add a server (below) or `azctl map init`."));
+        col.add_child(card_with("Servers & disks", head, body).with_id(ids::id(id::TREE)));
+        return;
+    };
+    body.add_child(quiet(format!(
+        "Cluster {}, rule: at most {} shards per datacenter and {} per server; a disk never holds two.",
+        d.cluster, map.rule.max_per_dc, map.rule.max_per_server
+    )));
+    for dc in &map.dcs {
+        body.add_child(para(format!("Datacenter {} ({})", dc.name, if dc.metro.is_empty() { "-" } else { dc.metro.as_str() }), look::FIELD_LABEL));
+        for srv in map.servers.iter().filter(|s| s.dc == dc.id) {
+            let sum = d.servers.iter().find(|x| x.id == srv.id);
+            let waiting = sum.is_some_and(|x| x.pending);
+            let mut line = vec![text(format!("{} ({})", srv.name, srv.id))];
+            if let Some(x) = sum {
+                line.push(badge(format!("{} in, {} burn-in, {} draining, {}", x.in_disks, x.burn_in, x.draining, gb(x.capacity_gb)), Tone::Muted));
+            }
+            if waiting {
+                line.push(badge("waiting for its report", Tone::Warn));
+            }
+            let stem = format!("server-{}", srv.id);
+            line.push(button("Check", &format!("{stem}-check"), app, Act::ServerWatch(srv.id.to_string())));
+            line.push(button("Drain", &format!("{stem}-drain"), app, Act::PlanServerDrain(srv.id)));
+            line.push(button("Remove", &format!("{stem}-remove"), app, Act::PlanServerRemove(srv.id)));
+            body.add_child(crate::ui::hrow("gap: 6px; min-width: 0px;", line));
+            let rows = map
+                .disks
+                .iter()
+                .filter(|k| k.server == srv.id && k.state != "out")
+                .map(|k| {
+                    let progress = match (k.state.as_str(), k.burnin_permille) {
+                        ("burn-in", Some(p)) => format!("burn-in {}.{} %", p / 10, p % 10),
+                        ("burn-in", None) => "burn-in running".to_string(),
+                        _ => k.fill_permille.map(|p| format!("{}.{} % full", p / 10, p % 10)).unwrap_or_default(),
+                    };
+                    Row {
+                        label: format!("disk {} {}", k.id, k.state),
+                        cells: vec![
+                            text(k.id.to_string()),
+                            text(k.tag.clone()),
+                            badge(k.state.clone(), state_tone(&k.state)),
+                            text(k.weight_milli.to_string()),
+                            text(gb(u64::from(k.capacity_gb))),
+                            text(progress),
+                        ],
+                        pick: None,
+                        picked: false,
+                    }
+                })
+                .collect();
+            body.add_child(table(
+                &format!("servers-disks-{}", srv.id),
+                &[("Disk", 8.0), ("Tag", 26.0), ("State", 14.0), ("Weight", 12.0), ("Size", 14.0), ("Fill / burn-in", 26.0)],
+                rows,
+                app,
+            ));
+        }
+    }
+    if let Some(x) = &d.draft {
+        for r in &x.refused {
+            body.add_child(quiet(format!("Refused on server {}: {} ({}): {}", r.server, r.dev, r.model, r.why)));
+        }
+    }
+    let mut replace = form_row(Vec::new());
+    replace.add_child(field("Replace the disk with serial (add \" dead\" if it died)", Field::DiskSerial, app_state(app), app, "servers-replace-serial", "ZL2ABC05", 260.0));
+    body.add_child(replace);
+    body.add_child(button("Plan the replacement", id::REPLACE, app, Act::PlanDiskReplace));
+    col.add_child(card_with("Servers & disks", head, body).with_id(ids::id(id::TREE)));
+}
+
+/// The app's state for the fields (they read the forms through it).
+fn app_state(app: &RefAny) -> &AzCtl {
+    // the view functions get `s` and `app` together; this keeps `field`'s signature
+    crate::view::state_of(app)
+}
+
+fn pending_card(col: &mut Dom, p: &PlanDoc, app: &RefAny) {
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    let head = vec![badge(if p.ok { "ready to apply" } else { "not ready" }, if p.ok { Tone::Ok } else { Tone::Warn })];
+    body.add_child(quiet(format!("Epoch {} -> {} (rule {}).", p.from_epoch, p.to_epoch, p.rule)));
+    for c in p.changes.iter().take(30) {
+        body.add_child(text(format!("- {c}")));
+    }
+    if p.changes.len() > 30 {
+        body.add_child(quiet(format!("... and {} more", p.changes.len() - 30)));
+    }
+    if let Some(m) = &p.plan {
+        let ratio = if m.optimum > 0 { f64::from(m.moved) / f64::from(m.optimum) } else { 1.0 };
+        let sv = &m.survival;
+        let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
+        body.add_child(facts(vec![
+            ("Shard positions that move", format!("{} in {} groups ({ratio:.2}x the fewest possible)", m.moved, m.groups_touched)),
+            ("Bytes to copy", gb(p.bytes_to_move / 1_000_000_000)),
+            ("Time at the link's speed", duration(p.seconds, p.link_bytes_per_sec)),
+            ("Survives a lost disk", yes(sv.survives_disk)),
+            ("Survives a lost server", yes(sv.survives_server)),
+            ("Survives a lost datacenter", if sv.datacenters >= 3 { yes(sv.survives_dc) } else { "needs three datacenters".to_string() }),
+        ]));
+    }
+    if let Some(e) = &p.error {
+        body.add_child(badge(format!("cannot be placed: {e}"), Tone::Bad));
+    }
+    for g in &p.gate {
+        body.add_child(badge(format!("disk {} (server {}) may not come in: {}", g.disk, g.server, g.why), Tone::Bad));
+    }
+    for w in &p.warnings {
+        body.add_child(badge(w.clone(), Tone::Warn));
+    }
+    body.add_child(primary("Confirm: sign and publish", id::APPLY, app, Act::PlanMapApply));
+    body.add_child(quiet("Confirm plans `map apply` first: the plan's steps and warnings show before anything is signed."));
+    col.add_child(card_with("Pending changes", head, body).with_id(ids::id(id::PENDING)));
+}
+
+fn duration(secs: u64, rate: u64) -> String {
+    let (d, h, m) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
+    let t = if d > 0 {
+        format!("{d} d {h} h")
+    } else if h > 0 {
+        format!("{h} h {m} min")
+    } else {
+        format!("{m} min")
+    };
+    format!("{t} at {} MB/s", rate / 1_000_000)
+}
+
+fn progress_card(col: &mut Dom, p: &ProgressDoc, app: &RefAny) {
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    let total = p.nodes.len().max(1);
+    match p.epoch {
+        Some(e) => body.add_child(crate::ui::meter(p.current as f64 / total as f64, &[], Tone::Ok, &format!("{} of {} nodes hold epoch {e}", p.current, p.nodes.len()))),
+        None => body.add_child(quiet("No map published yet.")),
+    }
+    let rows = p
+        .nodes
+        .iter()
+        .map(|n| Row::texts(vec![n.name.clone(), n.epoch.map(|e| format!("epoch {e}")).unwrap_or_else(|| "-".into())]))
+        .collect();
+    body.add_child(table("servers-progress-table", &[("Node", 50.0), ("Holds", 50.0)], rows, app));
+    body.add_child(quiet(match p.moves_left {
+        Some(n) => format!("{n} shard moves left."),
+        None => "The shard moves of a new epoch are reported by the nodes' placement-group engine once it runs.".to_string(),
+    }));
+    col.add_child(card_with("Rebalance", Vec::new(), body).with_id(ids::id(id::PROGRESS)));
+}
+
+fn check_rows(body: &mut Dom, rows: &[CheckRow], app: &RefAny) {
+    let table_rows = rows
+        .iter()
+        .map(|r| Row {
+            label: format!("{} {}", r.level, r.title),
+            cells: vec![
+                badge(r.level.clone(), level_tone(&r.level)),
+                vcol("min-width: 0px;", vec![text(r.title.clone()), quiet(r.detail.clone())]),
+                text(r.fix.clone()),
+            ],
+            pick: None,
+            picked: false,
+        })
+        .collect();
+    body.add_child(table(id::CHECK, &[("", 10.0), ("Found", 55.0), ("Fix", 35.0)], table_rows, app));
+}
+
+fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let step = s.filters.servers_step.min(STEPS.len() - 1);
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    body.add_child(segmented(&STEPS, step, id::STEPS, app, Seg::ServersStep));
+    let f = |label: &str, fl: Field, stem: &str, ph: &str| field(label, fl, s, app, stem, ph, 220.0);
+    match step {
+        0 => {
+            body.add_child(form_row(vec![
+                f("Name", Field::SrvName, "srv-name", "ams1-s2"),
+                f("Datacenter (new or from the map)", Field::SrvDc, "srv-dc", "ams1"),
+                f("Metro", Field::SrvMetro, "srv-metro", "ams"),
+            ]));
+            body.add_child(form_row(vec![
+                f("Provider", Field::SrvProvider, "srv-provider", "rackrental"),
+                f("Order / contract", Field::SrvProviderRef, "srv-provider-ref", "WS-123456"),
+                f("Uplink, Gbit/s", Field::SrvLinkGbit, "srv-link", "10"),
+            ]));
+            body.add_child(form_row(vec![
+                f("Public IPs", Field::SrvPublicIp, "srv-public-ip", "198.51.100.4"),
+                f("Private IPs", Field::SrvPrivateIp, "srv-private-ip", "10.0.0.4"),
+                f("Boot (virtual-media or rescue)", Field::SrvBoot, "srv-boot", "virtual-media"),
+            ]));
+            body.add_child(form_row(vec![
+                f("IPMI / iDRAC address", Field::SrvIpmiAddr, "srv-ipmi-addr", "10.1.2.4"),
+                f("IPMI user", Field::SrvIpmiUser, "srv-ipmi-user", "root"),
+                f("Notes", Field::SrvNotes, "srv-notes", ""),
+            ]));
+            body.add_child(quiet(
+                "The IPMI password never goes through AzCtl: store it in the secrets repo with \
+                 `azctl secrets set <env>/ipmi.<name>_password -` in a terminal.",
+            ));
+        }
+        1 => {
+            body.add_child(form_row(vec![
+                f("Purchase price", Field::CostPrice, "cost-price", "2499.00"),
+                f("Currency", Field::CostCurrency, "cost-currency", "EUR"),
+                f("Purchase date", Field::CostDate, "cost-date", "2026-10-15"),
+            ]));
+            body.add_child(form_row(vec![
+                f("Invoice", Field::CostInvoice, "cost-invoice", "INV-2026-0042"),
+                f("Supplier", Field::CostSupplier, "cost-supplier", "Rack Rental B.V."),
+                f("Monthly rent", Field::CostRent, "cost-rent", "514.00"),
+            ]));
+            body.add_child(form_row(vec![
+                f("Contract terms", Field::CostTerms, "cost-terms", "monthly, 1 month notice"),
+                f("Depreciation (straight-line, immediate, none)", Field::CostDepreciation, "cost-depreciation", "none"),
+                f("Useful life, months", Field::CostLife, "cost-life", "36"),
+            ]));
+            body.add_child(form_row(vec![f("VAT (reverse-charge, domestic-19, domestic-7, none)", Field::CostVat, "cost-vat", "reverse-charge")]));
+            body.add_child(quiet("The costs go sealed into the assets table (the books and the write-off read them); nobody but this keychain opens them."));
+        }
+        2 => {
+            body.add_child(primary("Register the server", id::REGISTER, app, Act::PlanServerAdd));
+            body.add_child(quiet("Register plans `server add` first: its steps show before anything is created."));
+            if let Some(Body::Action(a)) = s.doc(ADDED_KEY).map(|d| &d.body) {
+                if let Some((sid, boot)) = added(&a.result) {
+                    body.add_child(para(format!("Server {sid} is registered. Boot it:"), look::FIELD_LABEL));
+                    body.add_child(crate::view::copyable("the boot instructions", &boot, app));
+                }
+            }
+        }
+        _ => {
+            body.add_child(form_row(vec![f("Server id", Field::SrvWatchId, "srv-watch-id", "4")]));
+            body.add_child(button("Look for its report", id::WATCH, app, Act::ServerWatch(String::new())));
+            match s.doc(SERVER_KEY).map(|d| &d.body) {
+                Some(Body::Servers(b)) => {
+                    if let ServersBody::Server(d) = &**b {
+                        if d.waiting {
+                            body.add_child(badge(format!("waiting for {} ({}): boot it with the instructions of step 3", d.name, d.server), Tone::Warn));
+                        } else {
+                            let n = d.inventory.as_ref().map(|i| i.disks.iter().filter(|x| x.role == "data").count()).unwrap_or(0);
+                            body.add_child(badge(format!("{} reported: {n} disks found", d.name), Tone::Ok));
+                            check_rows(&mut body, &d.check, app);
+                            body.add_child(primary("Confirm: put the admitted disks into burn-in", id::CONFIRM, app, Act::ServerConfirm(d.server.to_string())));
+                        }
+                    }
+                }
+                _ => body.add_child(quiet("Name the server's id (step 3 shows it) and look for its report.")),
+            }
+            if let Some(Body::Servers(b)) = s.doc(CONFIRMED_KEY).map(|d| &d.body) {
+                if let ServersBody::Server(d) = &**b {
+                    if let Some(c) = &d.confirmed {
+                        body.add_child(badge(format!("{} disks into burn-in, {} refused", c.added.len(), c.refused.len()), Tone::Ok));
+                        for r in &c.refused {
+                            body.add_child(quiet(format!("refused {} ({}): {}", r.dev, r.model, r.why)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    col.add_child(card_with("Add a server", Vec::new(), body).with_id(ids::id(id::WIZARD)));
+}
+
+/// The Servers & disks page.
+pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new());
+    match slot(s, MAP_KEY, "the cluster map", &mut col).map(|d| &d.body) {
+        Some(Body::Servers(b)) => {
+            if let ServersBody::Map(d) = &**b {
+                tree_card(&mut col, d, app);
+            }
+        }
+        _ => col.add_child(pending(s, MAP_KEY, "the cluster map")),
+    }
+    if let Some(Body::Servers(b)) = slot(s, PLAN_KEY, "the plan", &mut col).map(|d| &d.body) {
+        if let ServersBody::Plan(p) = &**b {
+            pending_card(&mut col, p, app);
+        }
+    }
+    if let Some(Body::Servers(b)) = slot(s, PROGRESS_KEY, "the spread", &mut col).map(|d| &d.body) {
+        if let ServersBody::Progress(p) = &**b {
+            progress_card(&mut col, p, app);
+        }
+    }
+    wizard_card(&mut col, s, app);
+    col
+}
+
+#[cfg(test)]
+#[path = "tests/servers_tests.rs"]
+mod tests;

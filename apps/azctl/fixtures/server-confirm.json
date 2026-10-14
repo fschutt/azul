@@ -1,0 +1,489 @@
+{
+ "contract": 1,
+ "command": "server confirm",
+ "env": "dev",
+ "at": 1760500000,
+ "server": 4,
+ "name": "ams1-s2",
+ "waiting": false,
+ "reported_at": 1760499940,
+ "inventory": {
+  "node_id": 4,
+  "reported_at": 1760499940,
+  "release": "v1.4.0",
+  "boot_slot": "a",
+  "process_mode": false,
+  "disks": [
+   {
+    "tag": "a1b2c3d4e5f6000d",
+    "dev": "sda",
+    "model": "WDC WUH721816ALE6L4",
+    "firmware": "PCGNW232",
+    "size_bytes": 16000000000000,
+    "rotational": true,
+    "zoned": "none",
+    "transport": "sata",
+    "raid_virtual": false,
+    "trim": false,
+    "smart": {
+     "readable": true,
+     "passed": true,
+     "reallocated": 0,
+     "pending": 0,
+     "power_on_hours": 21000
+    },
+    "role": "data"
+   },
+   {
+    "tag": "a1b2c3d4e5f6000e",
+    "dev": "sdb",
+    "model": "WDC WUH721816ALE6L4",
+    "firmware": "PCGNW232",
+    "size_bytes": 16000000000000,
+    "rotational": true,
+    "zoned": "none",
+    "transport": "sata",
+    "raid_virtual": false,
+    "trim": false,
+    "smart": {
+     "readable": true,
+     "passed": true,
+     "reallocated": 0,
+     "pending": 0,
+     "power_on_hours": 21000
+    },
+    "role": "data"
+   },
+   {
+    "tag": "a1b2c3d4e5f6000f",
+    "dev": "sdc",
+    "model": "WDC WUH721816ALE6L4",
+    "firmware": "PCGNW232",
+    "size_bytes": 16000000000000,
+    "rotational": true,
+    "zoned": "none",
+    "transport": "sata",
+    "raid_virtual": false,
+    "trim": false,
+    "smart": {
+     "readable": true,
+     "passed": true,
+     "reallocated": 0,
+     "pending": 0,
+     "power_on_hours": 21000
+    },
+    "role": "data"
+   },
+   {
+    "tag": "a1b2c3d4e5f60010",
+    "dev": "sdd",
+    "model": "WDC WUH721816ALE6L4",
+    "firmware": "PCGNW232",
+    "size_bytes": 16000000000000,
+    "rotational": true,
+    "zoned": "none",
+    "transport": "sata",
+    "raid_virtual": false,
+    "trim": false,
+    "smart": {
+     "readable": true,
+     "passed": true,
+     "reallocated": 0,
+     "pending": 0,
+     "power_on_hours": 21000
+    },
+    "role": "data"
+   },
+   {
+    "tag": "a1b2c3d4e5f60011",
+    "dev": "sde",
+    "model": "WDC WUH721816ALE6L4",
+    "firmware": "PCGNW232",
+    "size_bytes": 16000000000000,
+    "rotational": true,
+    "zoned": "none",
+    "transport": "sata",
+    "raid_virtual": false,
+    "trim": false,
+    "smart": {
+     "readable": true,
+     "passed": true,
+     "reallocated": 0,
+     "pending": 0,
+     "power_on_hours": 21000
+    },
+    "role": "data"
+   },
+   {
+    "tag": "a1b2c3d4e5f60012",
+    "dev": "sdf",
+    "model": "WDC WUH721816ALE6L4",
+    "firmware": "PCGNW232",
+    "size_bytes": 16000000000000,
+    "rotational": true,
+    "zoned": "none",
+    "transport": "sata",
+    "raid_virtual": false,
+    "trim": false,
+    "smart": {
+     "readable": true,
+     "passed": true,
+     "reallocated": 0,
+     "pending": 0,
+     "power_on_hours": 21000
+    },
+    "role": "data"
+   },
+   {
+    "tag": "a1b2c3d4e5f60013",
+    "dev": "sdg",
+    "model": "WDC WUH721816ALE6L4",
+    "firmware": "PCGNW232",
+    "size_bytes": 16000000000000,
+    "rotational": true,
+    "zoned": "none",
+    "transport": "sata",
+    "raid_virtual": false,
+    "trim": false,
+    "smart": {
+     "readable": true,
+     "passed": true,
+     "reallocated": 0,
+     "pending": 0,
+     "power_on_hours": 21000
+    },
+    "role": "data"
+   },
+   {
+    "tag": "a1b2c3d4e5f60014",
+    "dev": "sdh",
+    "model": "WDC WUH721816ALE6L4",
+    "firmware": "PCGNW232",
+    "size_bytes": 16000000000000,
+    "rotational": true,
+    "zoned": "none",
+    "transport": "sata",
+    "raid_virtual": false,
+    "trim": false,
+    "smart": {
+     "readable": true,
+     "passed": true,
+     "reallocated": 0,
+     "pending": 0,
+     "power_on_hours": 21000
+    },
+    "role": "data"
+   },
+   {
+    "tag": "a1b2c3d4e5f60015",
+    "dev": "sdi",
+    "model": "WDC WUH721816ALE6L4",
+    "firmware": "PCGNW232",
+    "size_bytes": 16000000000000,
+    "rotational": true,
+    "zoned": "none",
+    "transport": "sata",
+    "raid_virtual": false,
+    "trim": false,
+    "smart": {
+     "readable": true,
+     "passed": true,
+     "reallocated": 0,
+     "pending": 0,
+     "power_on_hours": 21000
+    },
+    "role": "data"
+   },
+   {
+    "tag": "a1b2c3d4e5f60016",
+    "dev": "sdj",
+    "model": "WDC WUH721816ALE6L4",
+    "firmware": "PCGNW232",
+    "size_bytes": 16000000000000,
+    "rotational": true,
+    "zoned": "none",
+    "transport": "sata",
+    "raid_virtual": false,
+    "trim": false,
+    "smart": {
+     "readable": true,
+     "passed": true,
+     "reallocated": 0,
+     "pending": 0,
+     "power_on_hours": 21000
+    },
+    "role": "data"
+   },
+   {
+    "tag": "a1b2c3d4e5f60017",
+    "dev": "sdk",
+    "model": "WDC WUH721816ALE6L4",
+    "firmware": "PCGNW232",
+    "size_bytes": 16000000000000,
+    "rotational": true,
+    "zoned": "none",
+    "transport": "sata",
+    "raid_virtual": false,
+    "trim": false,
+    "smart": {
+     "readable": true,
+     "passed": true,
+     "reallocated": 0,
+     "pending": 0,
+     "power_on_hours": 21000
+    },
+    "role": "data"
+   },
+   {
+    "tag": "f00dfeedbeef0001",
+    "dev": "sdl",
+    "model": "WDC WD40EFAX-68JH4N1",
+    "firmware": "",
+    "size_bytes": 4000000000000,
+    "rotational": true,
+    "zoned": "none",
+    "transport": "sata",
+    "raid_virtual": false,
+    "trim": true,
+    "smart": {
+     "readable": true,
+     "passed": true
+    },
+    "role": "data"
+   }
+  ],
+  "nics": [
+   {
+    "name": "eno1",
+    "speed_mbps": 10000,
+    "up": true
+   }
+  ],
+  "ram_bytes": 64000000000,
+  "ecc": true,
+  "cpus": 16,
+  "clock_synced": true,
+  "firewall": null
+ },
+ "check": [
+  {
+   "id": "ssd",
+   "level": "amber",
+   "title": "No SSD found",
+   "detail": "The disk indexes stay on the HDDs, cached in RAM, and the metadata log commits on an HDD: slower commits, slower restarts.",
+   "fix": "Add a small enterprise SSD with power-loss protection (240 GB is plenty)."
+  },
+  {
+   "id": "hba",
+   "level": "green",
+   "title": "12 raw disks, SMART readable on all",
+   "detail": "Every disk is seen directly.",
+   "fix": ""
+  },
+  {
+   "id": "disks",
+   "level": "red",
+   "title": "1 of 12 data disks refused",
+   "detail": "sdl (WDC WD40EFAX-68JH4N1) is a known SMR model",
+   "fix": "Replace the refused disks with enterprise CMR models (Ultrastar, Exos, Toshiba MG) with clean SMART."
+  },
+  {
+   "id": "link",
+   "level": "green",
+   "title": "10 Gbit/s negotiated",
+   "detail": "Uploads and rebuilds get the bandwidth the design counts on.",
+   "fix": ""
+  },
+  {
+   "id": "ram",
+   "level": "green",
+   "title": "64 GB RAM, ECC, for 12 data disks",
+   "detail": "The design wants at least 32 GB (56 GB to be comfortable) for 12 disks, and ECC: a flipped bit in RAM is written to every shard.",
+   "fix": ""
+  },
+  {
+   "id": "clock",
+   "level": "green",
+   "title": "clock synced",
+   "detail": "Credentials and signatures are checked against the right time.",
+   "fix": ""
+  },
+  {
+   "id": "firewall",
+   "level": "amber",
+   "title": "node firewall off",
+   "detail": "The node serves behind mutual TLS and its admin token, but every port is reachable unless the provider's firewall closes them.",
+   "fix": "Turn on the node firewall (`azctl firewall enable`) or configure the provider's (Robot) firewall."
+  },
+  {
+   "id": "rule",
+   "level": "green",
+   "title": "the rule one-server holds with 23 disks taking shards",
+   "detail": "Every placement group finds its disks under the rule as written.",
+   "fix": ""
+  },
+  {
+   "id": "headroom",
+   "level": "green",
+   "title": "new server: empty",
+   "detail": "There is room to heal dead disks locally.",
+   "fix": ""
+  },
+  {
+   "id": "release",
+   "level": "green",
+   "title": "runs v1.4.0, slot a",
+   "detail": "The node runs the current release.",
+   "fix": ""
+  }
+ ],
+ "worst": "red",
+ "confirmed": {
+  "added": [
+   [
+    13,
+    "a1b2c3d4e5f6000d",
+    850
+   ],
+   [
+    14,
+    "a1b2c3d4e5f6000e",
+    850
+   ],
+   [
+    15,
+    "a1b2c3d4e5f6000f",
+    850
+   ],
+   [
+    16,
+    "a1b2c3d4e5f60010",
+    850
+   ],
+   [
+    17,
+    "a1b2c3d4e5f60011",
+    850
+   ],
+   [
+    18,
+    "a1b2c3d4e5f60012",
+    850
+   ],
+   [
+    19,
+    "a1b2c3d4e5f60013",
+    850
+   ],
+   [
+    20,
+    "a1b2c3d4e5f60014",
+    850
+   ],
+   [
+    21,
+    "a1b2c3d4e5f60015",
+    850
+   ],
+   [
+    22,
+    "a1b2c3d4e5f60016",
+    850
+   ],
+   [
+    23,
+    "a1b2c3d4e5f60017",
+    850
+   ]
+  ],
+  "refused": [
+   {
+    "server": 4,
+    "tag": "f00dfeedbeef0001",
+    "dev": "sdl",
+    "model": "WDC WD40EFAX-68JH4N1",
+    "why": "sdl (WDC WD40EFAX-68JH4N1) is a known SMR model"
+   }
+  ],
+  "known": []
+ },
+ "disks": [
+  {
+   "id": 13,
+   "tag": "a1b2c3d4e5f6000d",
+   "state": "burn-in",
+   "weight_milli": 850,
+   "capacity_gb": 16000
+  },
+  {
+   "id": 14,
+   "tag": "a1b2c3d4e5f6000e",
+   "state": "burn-in",
+   "weight_milli": 850,
+   "capacity_gb": 16000
+  },
+  {
+   "id": 15,
+   "tag": "a1b2c3d4e5f6000f",
+   "state": "burn-in",
+   "weight_milli": 850,
+   "capacity_gb": 16000
+  },
+  {
+   "id": 16,
+   "tag": "a1b2c3d4e5f60010",
+   "state": "burn-in",
+   "weight_milli": 850,
+   "capacity_gb": 16000
+  },
+  {
+   "id": 17,
+   "tag": "a1b2c3d4e5f60011",
+   "state": "burn-in",
+   "weight_milli": 850,
+   "capacity_gb": 16000
+  },
+  {
+   "id": 18,
+   "tag": "a1b2c3d4e5f60012",
+   "state": "burn-in",
+   "weight_milli": 850,
+   "capacity_gb": 16000
+  },
+  {
+   "id": 19,
+   "tag": "a1b2c3d4e5f60013",
+   "state": "burn-in",
+   "weight_milli": 850,
+   "capacity_gb": 16000
+  },
+  {
+   "id": 20,
+   "tag": "a1b2c3d4e5f60014",
+   "state": "burn-in",
+   "weight_milli": 850,
+   "capacity_gb": 16000
+  },
+  {
+   "id": 21,
+   "tag": "a1b2c3d4e5f60015",
+   "state": "burn-in",
+   "weight_milli": 850,
+   "capacity_gb": 16000
+  },
+  {
+   "id": 22,
+   "tag": "a1b2c3d4e5f60016",
+   "state": "burn-in",
+   "weight_milli": 850,
+   "capacity_gb": 16000
+  },
+  {
+   "id": 23,
+   "tag": "a1b2c3d4e5f60017",
+   "state": "burn-in",
+   "weight_milli": 850,
+   "capacity_gb": 16000
+  }
+ ]
+}
