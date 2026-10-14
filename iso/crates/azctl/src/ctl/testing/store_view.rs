@@ -92,8 +92,9 @@ pub mod kind {
     pub const STORE_RECOVERED: &str = "store_recovered";
     /// A receipt or a commit with receipts was refused (forged, replayed, wrong epoch or disk).
     pub const RECEIPT_REFUSED: &str = "receipt_refused";
-    /// A map was refused (bad signature, older epoch, a fork) or two maps claim one epoch.
-    pub const MAP_REFUSED: &str = "map_refused";
+    /// A map was refused (bad signature, an older epoch, a fork, a broken chain): the node's map
+    /// poll logs it under `map`.
+    pub const MAP_REFUSED: &str = "map";
     /// The off-site copier failed to copy, or its lag passed the threshold.
     pub const OFFSITE_ERROR: &str = "offsite_error";
     pub const OFFSITE_LAG: &str = "offsite_lag";
@@ -220,13 +221,35 @@ pub async fn is_v1(dev: &DevView) -> bool {
     }
 }
 
-/// The features of `needs` that some node of the environment does not report.
+/// The map a node holds, from `/admin/status` `cluster_map`: its epoch and hash, and whether the
+/// node can use it (a verified map is installed).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct HeldMap {
+    pub cluster: String,
+    pub epoch: Option<u64>,
+    pub hash: Option<String>,
+    pub usable: bool,
+}
+
+pub async fn held_map(n: &DevNode) -> HeldMap {
+    let v = admin_json(n, "/admin/status").await;
+    v.get("cluster_map")
+        .cloned()
+        .and_then(|m| serde_json::from_value(m).ok())
+        .unwrap_or_default()
+}
+
+/// The features of `needs` that some node of the environment does not report. A node that
+/// holds a usable signed map has placement's map side even before it reports `store_v1`.
 pub async fn missing_features(dev: &DevView, needs: &[&str]) -> Vec<String> {
     let mut missing = Vec::new();
     for n in &dev.nodes {
         let st = status(n).await.unwrap_or_default();
+        let map = held_map(n).await;
         for f in needs {
-            if !st.has(f) && !missing.iter().any(|m: &String| m == f) {
+            let has = st.has(f) || (*f == feature::PLACEMENT && map.usable);
+            if !has && !missing.iter().any(|m: &String| m == f) {
                 missing.push(f.to_string());
             }
         }

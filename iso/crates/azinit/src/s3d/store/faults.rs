@@ -185,6 +185,23 @@ impl SmartReading {
         self.attrs.get(&id).copied()
     }
 
+    /// The reading as the node's hardware report carries it (every watched attribute).
+    pub fn to_summary(&self) -> azlin_proto::inventory::SmartSummary {
+        let raw = |id: u8| self.attr(id).and_then(|v| u64::try_from(v).ok());
+        azlin_proto::inventory::SmartSummary {
+            readable: true,
+            passed: Some(self.healthy),
+            reallocated: raw(5),
+            pending: raw(197),
+            uncorrectable: raw(187),
+            offline_uncorrectable: raw(198),
+            command_timeouts: raw(188),
+            crc_errors: raw(199),
+            temp_c: self.temp_c,
+            power_on_hours: self.power_on_hours.and_then(|v| u64::try_from(v).ok()),
+        }
+    }
+
     /// The fields the hourly `disk_health` row reports today.
     pub fn to_basic(&self) -> crate::s3d::repair::Smart {
         crate::s3d::repair::Smart {

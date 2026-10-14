@@ -189,23 +189,36 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
     let mut data_devs: Vec<String> = Vec::new();
     for d in node.store.disks() {
         if process_mode {
-            // a directory stands in for a disk: its path is its serial
-            let serial = d.dir.display().to_string();
+            // a directory stands in for a disk: its path is its serial, unless a chaos test gave
+            // it an identity (an SMR model, a serial) and SMART readings through `/admin/fault`
+            let fake = node.store.faults.identify(&d.label);
+            let serial = fake
+                .as_ref()
+                .map(|f| f.serial.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| d.dir.display().to_string());
             let tag = disk_tag(seed, &serial);
             let (_, total) = d.usage();
             serials.insert(tag.clone(), serial);
             disks.push(InvDisk {
                 tag,
                 dev: d.label.clone(),
-                model: "process-mode directory".into(),
+                model: fake
+                    .as_ref()
+                    .map(|f| f.model.clone())
+                    .unwrap_or_else(|| "process-mode directory".into()),
                 firmware: String::new(),
                 size_bytes: total,
-                rotational: false,
-                zoned: "none".into(),
+                rotational: fake.as_ref().is_some_and(|f| f.rotational),
+                zoned: fake
+                    .as_ref()
+                    .map(|f| f.zoned.clone())
+                    .filter(|z| !z.is_empty())
+                    .unwrap_or_else(|| "none".into()),
                 transport: "dir".into(),
                 raid_virtual: false,
-                trim: None,
-                smart: None,
+                trim: fake.as_ref().map(|f| f.trim),
+                smart: node.store.faults.smart(&d.label).map(|s| s.to_summary()),
                 role: DiskRole::Data,
             });
             continue;

@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 use azinit::s3d::store::shard::volume as shard_volume;
 use azlin_proto::needle::{shard_needle_size, shard_payload_at, ShardHeader};
+use azlin_proto::placement::sign::{MapKey, MapRow};
+use azlin_proto::placement::ClusterMap;
 use serde_json::{json, Value};
 
 use super::super::dev::{self, DevNode};
@@ -922,33 +924,33 @@ pub const CATALOGUE: &[StoreScenario] = &[
     },
     StoreScenario {
         name: "two-maps-one-epoch",
-        injects: "two different maps, both signed, are published with the same epoch",
-        expect: "the node keeps the first one it verified, refuses the other and reports the fork",
-        events: &[k::MAP_REFUSED],
-        alert: Some("map-fork"),
-        needs: MAPS,
+        injects: "two operators publish different maps for the same next epoch at the same moment",
+        expect: "exactly one lands (the epoch is the primary key of cluster_maps), the other is refused with a hint to look at `azctl map show`; every node takes the one that landed and none ever holds the other",
+        events: &[],
+        alert: None,
+        needs: &[f::PLACEMENT],
         stage: Stage::Zero,
         quick: true,
         body: Body::Own,
     },
     StoreScenario {
         name: "replayed-old-map",
-        injects: "an old, validly signed map is pushed to the node's admin endpoint",
-        expect: "refused: its epoch is not higher than the accepted one; placement does not change",
+        injects: "the newest epoch's row vanishes from Turso, so an older signed map is the newest a poll sees (lost rows, or a rollback attempt)",
+        expect: "every node keeps the epoch it holds and refuses the older map as older; placement does not change",
         events: &[k::MAP_REFUSED],
         alert: None,
-        needs: MAPS,
+        needs: &[f::PLACEMENT],
         stage: Stage::Zero,
         quick: true,
         body: Body::Own,
     },
     StoreScenario {
         name: "forged-map",
-        injects: "a map signed by a key no root vouched for is pushed to the node",
-        expect: "refused; placement does not change",
+        injects: "a map signed by a key nobody vouched for is inserted into Turso as the next epoch",
+        expect: "every node refuses it (the signature does not verify) and keeps its epoch; placement does not change",
         events: &[k::MAP_REFUSED],
         alert: None,
-        needs: MAPS,
+        needs: &[f::PLACEMENT],
         stage: Stage::Zero,
         quick: true,
         body: Body::Own,
@@ -2659,6 +2661,32 @@ async fn fill(r: &Run<'_>) -> f64 {
     }
 }
 
+/// New disk directories reach the map's draft the way the operator's flow takes them: the node
+/// opens them (rescan), reports them with its hardware, and `server confirm` takes them into the
+/// draft. `map apply --dev-skip-burnin` then publishes them (process-mode disks have no burn-in).
+async fn disks_confirm(r: &Run<'_>, labels: &[String]) -> Result<Value, String> {
+    for label in labels {
+        let dir = Path::new(&r.node.dir).join(label);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    azctl(&["disk", "rescan", &r.node.name]).await?;
+    // the hardware report goes out with the node's next heartbeats
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let server = r.node.id.to_string();
+    azctl(&["server", "confirm", &server]).await
+}
+
+/// `map apply` for the dev stack's directory disks.
+async fn apply() -> Result<Value, String> {
+    azctl(&["map", "apply", "--dev-skip-burnin"]).await
+}
+
+/// The share of all shard positions `map plan` moves.
+fn planned_share(plan: &Value) -> f64 {
+    let all = f64::from(azlin_proto::placement::PG_COUNT) * azlin_proto::placement::SHARDS as f64;
+    plan["plan"]["moved"].as_f64().unwrap_or(0.0) / all
+}
+
 async fn add_bays(r: &Run<'_>, suite: &mut Suite) {
     small_disks(r, suite, 64 * 1024 * 1024).await;
     suite
@@ -2682,31 +2710,26 @@ async fn add_bays(r: &Run<'_>, suite: &mut Suite) {
     let load = r.cx.load(r.sc.name);
     let mut planned = 0.0f64;
     suite
-        .run("5 disks join the free bays (rescan, disk add)", || async {
-            for n in 12..17 {
-                let dir = Path::new(&r.node.dir).join(format!("azlin-data{n}"));
-                std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            }
-            r.admin("/admin/disks/rescan", json!({})).await?;
-            for n in 12..17 {
-                let label = format!("azlin-data{n}");
-                azctl(&["disk", "add", "--node", &r.node.name, &label]).await?;
-            }
-            Ok("5 disks added".to_string())
-        })
-        .await;
-    suite
         .run(
-            "`azctl map plan` says how much moves; sign and publish",
+            "5 disks join the free bays: rescan, `server confirm`, `map plan`, `map apply`",
             || async {
-                let plan = azctl(&["map", "plan"]).await?;
-                planned = plan["moved_fraction"].as_f64().unwrap_or(0.0);
-                azctl(&["map", "sign"]).await?;
-                azctl(&["map", "publish"]).await?;
+                let labels: Vec<String> = (12..17).map(|n| format!("azlin-data{n}")).collect();
+                disks_confirm(r, &labels).await?;
+                planned = planned_share(&azctl(&["map", "plan"]).await?);
+                apply().await?;
                 Ok(format!(
                     "planned to move {:.1} % of the shards",
                     planned * 100.0
                 ))
+            },
+        )
+        .await;
+    suite
+        .run(
+            "`azctl map progress`: every node holds the new epoch",
+            || async {
+                let progress = azctl(&["map", "progress"]).await?;
+                Ok(super::truncate(&progress.to_string(), 200))
             },
         )
         .await;
@@ -2769,12 +2792,12 @@ async fn weight_storm(r: &Run<'_>, suite: &mut Suite) {
         let weight = if round % 2 == 0 { "500" } else { "1000" };
         let r1 = azctl(&["disk", "weight", &disk, weight]).await;
         let r2 = match r1 {
-            Ok(_) => azctl(&["map", "sign"]).await,
+            Ok(_) => apply().await,
             Err(e) => Err(e),
         };
         match r2 {
             Ok(_) => {
-                let published = azctl(&["map", "publish"]).await;
+                let published = azctl(&["map", "progress"]).await;
                 suite.add(
                     &format!("epoch {round}: disk {disk} weight {weight}"),
                     started,
@@ -2829,24 +2852,69 @@ fn good_identity(serial: &str) -> Value {
     json!({"model": "ST16000NM001G-2KK103", "serial": serial, "zoned": "none", "rotational": true, "trim": false})
 }
 
+/// The first array under `key` anywhere in a document (`server confirm`'s `added` and `refused`
+/// sit wherever its document puts them).
+fn find_array<'a>(v: &'a Value, key: &str) -> Option<&'a Vec<Value>> {
+    match v {
+        Value::Object(m) => m
+            .get(key)
+            .and_then(|x| x.as_array())
+            .or_else(|| m.values().find_map(|x| find_array(x, key))),
+        Value::Array(a) => a.iter().find_map(|x| find_array(x, key)),
+        _ => None,
+    }
+}
+
+/// A new disk with a fault set (its identity, its SMART), reported and put to `server confirm`:
+/// the confirm document.
+async fn confirm_new_disk(r: &Run<'_>, label: &str, fault: Value) -> Result<Value, String> {
+    new_disk(r, label, fault).await?;
+    // the hardware report goes out with the node's next heartbeats
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    azctl(&["server", "confirm", &r.node.id.to_string()]).await
+}
+
+/// The map id of the one disk a confirm document added.
+fn added_disk(doc: &Value) -> Result<String, String> {
+    let added = find_array(doc, "added").ok_or_else(|| format!("no `added` in {doc}"))?;
+    match added.as_slice() {
+        [one] => one
+            .get(0)
+            .and_then(|id| id.as_u64())
+            .map(|id| id.to_string())
+            .ok_or_else(|| format!("an added disk without an id: {one}")),
+        other => Err(format!(
+            "{} disks added, the test added one: {other:?}",
+            other.len()
+        )),
+    }
+}
+
 async fn admission(r: &Run<'_>, suite: &mut Suite) {
     let label = "azlin-data12";
     match r.sc.name {
         "smr-disk-refused" => {
             let smr = json!({"identify": {"model": "WDC WD60EFAX-68JH4N1", "serial": "WD-SMR0001", "zoned": "none", "rotational": true, "trim": true}});
             suite
-                .run("a drive-managed SMR disk appears", || {
-                    new_disk(r, label, smr.clone())
-                })
-                .await;
-            suite
-                .run("`azctl disk add` refuses it with the reason", || async {
-                    match azctl(&["disk", "add", "--node", &r.node.name, label]).await {
-                        Err(e) if e.contains("SMR") || e.contains("smr") => Ok(e),
-                        Err(e) => Err(format!("refused, but not for SMR: {e}")),
-                        Ok(d) => Err(format!("admitted: {d}")),
-                    }
-                })
+                .run(
+                    "a drive-managed SMR disk appears; `server confirm` refuses it with the reason",
+                    || async {
+                        let doc = confirm_new_disk(r, label, smr.clone()).await?;
+                        let refused = find_array(&doc, "refused").cloned().unwrap_or_default();
+                        let ours = refused.iter().find(|d| d["dev"] == label);
+                        match ours {
+                            Some(d)
+                                if d["why"]
+                                    .as_str()
+                                    .is_some_and(|w| w.contains("SMR") || w.contains("smr")) =>
+                            {
+                                Ok(d["why"].to_string())
+                            }
+                            Some(d) => Err(format!("refused, but not for SMR: {d}")),
+                            None => Err(format!("not refused: {doc}")),
+                        }
+                    },
+                )
                 .await;
         }
         "burn-in-fails-on-smart-growth" => {
@@ -2854,25 +2922,21 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                 "identify": good_identity("ZL-BURN0001"),
                 "smart": {"healthy": true, "temp_c": 38, "power_on_hours": 20000, "start": {"5": 0}, "step": {"5": 8}}
             });
+            let mut disk = String::new();
             suite
-                .run("a good-looking disk whose SMART 5 climbs", || {
-                    new_disk(r, label, fault.clone())
-                })
-                .await;
-            suite
-                .run("it passes admission", || async {
-                    azctl(&["disk", "add", "--node", &r.node.name, label])
-                        .await
-                        .map(|d| d.to_string())
-                })
+                .run(
+                    "a good-looking disk whose SMART 5 climbs passes admission",
+                    || async {
+                        disk = added_disk(&confirm_new_disk(r, label, fault.clone()).await?)?;
+                        Ok(format!("disk {disk} in burn-in"))
+                    },
+                )
                 .await;
             suite
                 .run(
                     "burn-in fails on the SMART comparison and refuses the disk",
                     || async {
-                        match azctl(&["disk", "burn-in", "--node", &r.node.name, label, "--quick"])
-                            .await
-                        {
+                        match azctl(&["disk", "burn-in", &disk, "--quick"]).await {
                             Ok(d) if d["passed"] == false => Ok(d.to_string()),
                             Ok(d) => Err(format!("burn-in passed: {d}")),
                             Err(e) if e.contains("SMART") || e.contains("smart") => Ok(e),
@@ -2884,42 +2948,53 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
         }
         "no-burn-in-record-never-in" => {
             let fault = json!({"identify": good_identity("ZL-NOBURN01")});
+            let mut disk = String::new();
             suite
-                .run("a disk that never ran burn-in", || {
-                    new_disk(r, label, fault.clone())
-                })
-                .await;
-            suite
-                .run("`azctl disk add`", || async {
-                    azctl(&["disk", "add", "--node", &r.node.name, label])
-                        .await
-                        .map(|d| d.to_string())
+                .run("a disk that never ran burn-in joins the draft", || async {
+                    disk = added_disk(&confirm_new_disk(r, label, fault.clone()).await?)?;
+                    Ok(format!("disk {disk}"))
                 })
                 .await;
             suite
                 .run(
-                    "setting it In is refused without a signed burn-in record",
+                    "set In by hand, `map plan` names it at the burn-in gate",
                     || async {
-                        match azctl(&["disk", "state", "--node", &r.node.name, label, "in"]).await {
-                            Err(e) if e.contains("burn") => Ok(e),
-                            Err(e) => Err(format!("refused, but not for burn-in: {e}")),
-                            Ok(d) => Err(format!("set In: {d}")),
+                        azctl(&["disk", "state", &disk, "in"]).await?;
+                        let plan = azctl(&["map", "plan"]).await?;
+                        let gate = find_array(&plan, "gate").cloned().unwrap_or_default();
+                        let held = gate.iter().any(|g| {
+                            g["disk"].as_u64().map(|d| d.to_string()) == Some(disk.clone())
+                        });
+                        if held && plan["ok"] == false {
+                            Ok(format!("{gate:?}"))
+                        } else {
+                            Err(format!("the gate let it through: {plan}"))
                         }
                     },
                 )
                 .await;
             suite
+                .run("`map apply` refuses to sign it", || async {
+                    match azctl(&["map", "apply"]).await {
+                        Err(e) => Ok(e),
+                        Ok(d) => Err(format!("signed: {d}")),
+                    }
+                })
+                .await;
+            suite
                 .run("it holds no shard", || async {
                     let st = r.status().await;
                     match st.disk(label) {
-                        Some(d) if d.shards == 0 && d.state != "in" => {
-                            Ok(format!("{} with 0 shards", d.state))
-                        }
+                        Some(d) if d.shards == 0 => Ok(format!("{} with 0 shards", d.state)),
                         Some(d) => Err(format!("{} with {} shards", d.state, d.shards)),
                         None => Ok("not in the store".to_string()),
                     }
                 })
                 .await;
+            // the draft goes back to the published map for the scenarios after this one
+            if let Err(e) = azctl(&["map", "draft", "--discard"]).await {
+                say!("  discarding the draft: {e}");
+            }
         }
         _ => {
             // burn-in on a disk that holds data
@@ -2930,16 +3005,15 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                 .disks
                 .iter()
                 .filter(|d| d.shards > 0)
-                .map(|d| d.label.clone())
+                .filter_map(|d| d.id)
                 .last()
+                .map(|id| id.to_string())
                 .unwrap_or_default();
             suite
                 .run(
-                    &format!("burn-in on {busy}, which holds shards, is refused"),
+                    &format!("burn-in on disk {busy}, which holds shards, is refused"),
                     || async {
-                        match azctl(&["disk", "burn-in", "--node", &r.node.name, &busy, "--quick"])
-                            .await
-                        {
+                        match azctl(&["disk", "burn-in", &busy, "--quick"]).await {
                             Err(e)
                                 if e.contains("live")
                                     || e.contains("shards")
@@ -4196,12 +4270,8 @@ async fn fd_cap(r: &Run<'_>, suite: &mut Suite) {
 async fn upgrade_during_backfill(r: &Run<'_>, suite: &mut Suite) {
     suite
         .run("a disk joins and backfill starts", || async {
-            let dir = Path::new(&r.node.dir).join("azlin-data12");
-            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            r.admin("/admin/disks/rescan", json!({})).await?;
-            azctl(&["disk", "add", "--node", &r.node.name, "azlin-data12"]).await?;
-            azctl(&["map", "sign"]).await?;
-            azctl(&["map", "publish"]).await?;
+            disks_confirm(r, &["azlin-data12".to_string()]).await?;
+            apply().await?;
             Ok("epoch published".to_string())
         })
         .await;
@@ -4222,223 +4292,235 @@ async fn upgrade_during_backfill(r: &Run<'_>, suite: &mut Suite) {
         .await;
 }
 
+/// The published map, its row and the dev environment's map key: what the map scenarios sign
+/// their epochs with.
+async fn published_map(r: &Run<'_>) -> Result<(MapRow, ClusterMap, MapKey), String> {
+    let held = sv::held_map(&r.node).await;
+    let cluster = if held.cluster.is_empty() {
+        super::super::map::DEFAULT_CLUSTER.to_string()
+    } else {
+        held.cluster
+    };
+    let ctl = r.dev().ctl();
+    let (row, map) = super::super::map::published(&ctl, dev::DEV_ENV, &cluster)
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .ok_or("no map is published (`azctl map init`, `server adopt`, `map apply`)")?;
+    let key = super::super::map::map_key(dev::DEV_ENV)
+        .ok_or("no map key in the dev keychain (`azctl map key init`)")?;
+    Ok((row, map, key))
+}
+
+/// Waits until every node holds `epoch` with `hash`; with `hold`, checks that they still do
+/// after that long instead.
+async fn nodes_hold(
+    dev: &DevView,
+    epoch: u64,
+    hash: &str,
+    hold: Option<Duration>,
+) -> Result<String, String> {
+    if let Some(d) = hold {
+        tokio::time::sleep(d).await;
+    }
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let mut off = Vec::new();
+        for n in &dev.nodes {
+            let m = sv::held_map(n).await;
+            if m.epoch != Some(epoch) || m.hash.as_deref() != Some(hash) {
+                off.push(format!("{}: epoch {:?}", n.name, m.epoch));
+            }
+        }
+        if off.is_empty() {
+            return Ok(format!("every node at epoch {epoch}"));
+        }
+        if hold.is_some() || Instant::now() > deadline {
+            return Err(off.join(", "));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+async fn delete_row(r: &Run<'_>, cluster: &str, epoch: u64) -> Result<(), String> {
+    r.dev()
+        .ctl()
+        .client
+        .execute(
+            "delete from cluster_maps where cluster = ? and epoch = ?",
+            azlin_proto::args![cluster, epoch],
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 async fn maps(r: &Run<'_>, suite: &mut Suite) {
-    let epoch = r.status().await.map_epoch;
-    let tmp = std::env::temp_dir().join(format!("azlin-maps-{}", std::process::id()));
-    if let Err(e) = std::fs::create_dir_all(&tmp) {
-        suite.add("a scratch directory", Instant::now(), Err(e.to_string()));
+    if r.sc.name == "stale-client-map" {
+        let epoch = sv::held_map(&r.node).await.epoch.unwrap_or(0);
+        suite
+            .run(
+                "a request with an older epoch gets 409 and the newer epoch",
+                || async {
+                    let t = &r.cx.target;
+                    let old = epoch.saturating_sub(1).to_string();
+                    let req = t.client.get_object(
+                        (t.now)(),
+                        "chaos-store/missing",
+                        None,
+                        vec![("x-azlin-map".into(), old)],
+                    );
+                    let resp = send(&t.http, req).await.map_err(|e| format!("{e:#}"))?;
+                    let newer = super::header(&resp.1, "x-azlin-map")
+                        .unwrap_or("")
+                        .to_string();
+                    if resp.0 == 409 && newer.starts_with(&epoch.to_string()) {
+                        Ok(format!("409, x-azlin-map {newer}"))
+                    } else {
+                        Err(format!("{} with x-azlin-map {newer:?}", resp.0))
+                    }
+                },
+            )
+            .await;
+        suite
+            .run("with the current epoch it is served", || async {
+                let t = &r.cx.target;
+                let req = t.client.get_object(
+                    (t.now)(),
+                    "chaos-store/missing",
+                    None,
+                    vec![("x-azlin-map".into(), epoch.to_string())],
+                );
+                let resp = send(&t.http, req).await.map_err(|e| format!("{e:#}"))?;
+                if resp.0 == 404 {
+                    Ok("404 (no such key), not 409".to_string())
+                } else {
+                    Err(format!("{}", resp.0))
+                }
+            })
+            .await;
         return;
     }
-    let file = |n: &str| tmp.join(n).to_string_lossy().to_string();
+    let started = Instant::now();
+    let (row, map, key) = match published_map(r).await {
+        Ok(x) => x,
+        Err(e) => {
+            suite.add("the published map and the map key", started, Err(e));
+            return;
+        }
+    };
+    let now = azinit::util::now();
     match r.sc.name {
-        "stale-client-map" => {
+        "two-maps-one-epoch" => {
+            // the same next epoch twice; the times differ, so the two maps hash differently
+            let a = map.successor(now);
+            let b = map.successor(now + 1);
+            let ctl = r.dev().ctl();
+            let (ra, rb) = match (key.sign(&a), key.sign(&b)) {
+                (Ok(ra), Ok(rb)) => (ra, rb),
+                (Err(e), _) | (_, Err(e)) => {
+                    suite.add("two maps for the next epoch", started, Err(e.to_string()));
+                    return;
+                }
+            };
+            let mut winner = String::new();
             suite
-                .run(
-                    "a request with an older epoch gets 409 and the newer epoch",
-                    || async {
-                        let t = &r.cx.target;
-                        let old = epoch.saturating_sub(1).to_string();
-                        let resp = send(
-                            &t.http,
-                            t.client.get_object(
-                                (t.now)(),
-                                "chaos-store/missing",
-                                None,
-                                vec![("x-azlin-map".into(), old)],
-                            ),
-                        )
-                        .await
-                        .map_err(|e| format!("{e:#}"))?;
-                        let newer = super::header(&resp.1, "x-azlin-map")
-                            .unwrap_or("")
-                            .to_string();
-                        if resp.0 == 409 && newer.starts_with(&epoch.to_string()) {
-                            Ok(format!("409, x-azlin-map {newer}"))
-                        } else {
-                            Err(format!("{} with x-azlin-map {newer:?}", resp.0))
-                        }
-                    },
-                )
-                .await;
-            suite
-                .run("with the current epoch it is served", || async {
-                    let t = &r.cx.target;
-                    let resp = send(
-                        &t.http,
-                        t.client.get_object(
-                            (t.now)(),
-                            "chaos-store/missing",
-                            None,
-                            vec![("x-azlin-map".into(), epoch.to_string())],
-                        ),
-                    )
-                    .await
-                    .map_err(|e| format!("{e:#}"))?;
-                    if resp.0 == 404 {
-                        Ok("404 (no such key), not 409".to_string())
-                    } else {
-                        Err(format!("{}", resp.0))
+                .run("both are published at once: exactly one lands", || async {
+                    let (x, y) = tokio::join!(
+                        super::super::map::publish(&ctl, &ra),
+                        super::super::map::publish(&ctl, &rb)
+                    );
+                    match (x.is_ok(), y.is_ok()) {
+                        (true, false) => winner = ra.hash.clone(),
+                        (false, true) => winner = rb.hash.clone(),
+                        (true, true) => return Err("both maps of one epoch landed".into()),
+                        (false, false) => return Err(format!("neither landed: {x:?} / {y:?}")),
                     }
+                    Ok(format!(
+                        "epoch {} is {}",
+                        a.epoch,
+                        winner.get(..12).unwrap_or("")
+                    ))
                 })
                 .await;
-        }
-        "two-maps-one-epoch" => {
-            let ids: Vec<String> = r
-                .status()
-                .await
-                .disks
-                .iter()
-                .filter_map(|d| d.id)
-                .map(|i| i.to_string())
-                .collect();
-            let (a, b) = (
-                ids.first().cloned().unwrap_or_default(),
-                ids.get(1).cloned().unwrap_or_default(),
-            );
             suite
-                .run(
-                    "two different maps signed for the same next epoch",
-                    || async {
-                        azctl(&["disk", "weight", &a, "900"]).await?;
-                        azctl(&["map", "sign", "--out", &file("a.map")]).await?;
-                        azctl(&["disk", "weight", &a, "1000"]).await?;
-                        azctl(&["disk", "weight", &b, "900"]).await?;
-                        azctl(&[
-                            "map",
-                            "sign",
-                            "--epoch",
-                            &(epoch + 1).to_string(),
-                            "--out",
-                            &file("b.map"),
-                        ])
-                        .await?;
-                        Ok("a.map, b.map".to_string())
-                    },
-                )
+                .run("every node takes the one that landed", || {
+                    nodes_hold(r.dev(), a.epoch, &winner, None)
+                })
                 .await;
-            suite
-                .run(
-                    "the node keeps the first and refuses the second",
-                    || async {
-                        azctl(&[
-                            "map",
-                            "push",
-                            "--node",
-                            &r.node.name,
-                            "--file",
-                            &file("a.map"),
-                        ])
-                        .await?;
-                        let second = azctl(&[
-                            "map",
-                            "push",
-                            "--node",
-                            &r.node.name,
-                            "--file",
-                            &file("b.map"),
-                        ])
-                        .await;
-                        if second.is_ok() {
-                            return Err("the second map of the epoch was taken".into());
-                        }
-                        Ok(format!("epoch {} kept", r.status().await.map_epoch))
-                    },
-                )
-                .await;
-            worst_moment(r, suite).await;
         }
         "replayed-old-map" => {
+            let next = map.successor(now);
+            let signed = match key.sign(&next) {
+                Ok(s) => s,
+                Err(e) => {
+                    suite.add("the next epoch", started, Err(e.to_string()));
+                    return;
+                }
+            };
             suite
-                .run("an older signed map is pushed and refused", || async {
-                    azctl(&[
-                        "map",
-                        "show",
-                        "--epoch",
-                        &epoch.saturating_sub(1).to_string(),
-                        "--raw",
-                        "--out",
-                        &file("old.map"),
-                    ])
-                    .await?;
-                    match azctl(&[
-                        "map",
-                        "push",
-                        "--node",
-                        &r.node.name,
-                        "--file",
-                        &file("old.map"),
-                    ])
-                    .await
-                    {
-                        Ok(d) => Err(format!("taken: {d}")),
-                        Err(e) => Ok(e),
-                    }
+                .run("a next epoch is published and taken", || async {
+                    super::super::map::publish(&r.dev().ctl(), &signed)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?;
+                    nodes_hold(r.dev(), next.epoch, &signed.hash, None).await
                 })
                 .await;
-            suite
-                .run("placement does not change", || async {
-                    let now = r.status().await.map_epoch;
-                    if now == epoch {
-                        Ok(format!("epoch {now}"))
-                    } else {
-                        Err(format!("epoch {epoch} -> {now}"))
-                    }
-                })
-                .await;
-        }
-        _ => {
             suite
                 .run(
-                    "a map signed by an unvouched key is pushed and refused",
+                    "its row disappears: the older map is the newest Turso has",
                     || async {
-                        azctl(&[
-                            "map",
-                            "key",
-                            "init",
-                            "--out",
-                            &file("rogue.key"),
-                            "--unvouched",
-                        ])
-                        .await?;
-                        azctl(&[
-                            "map",
-                            "sign",
-                            "--key",
-                            &file("rogue.key"),
-                            "--out",
-                            &file("rogue.map"),
-                        ])
-                        .await?;
-                        match azctl(&[
-                            "map",
-                            "push",
-                            "--node",
-                            &r.node.name,
-                            "--file",
-                            &file("rogue.map"),
-                        ])
-                        .await
-                        {
-                            Ok(d) => Err(format!("taken: {d}")),
-                            Err(e) => Ok(e),
-                        }
+                        delete_row(r, &row.cluster, next.epoch)
+                            .await
+                            .map(|()| "deleted".to_string())
                     },
                 )
                 .await;
             suite
-                .run("placement does not change", || async {
-                    let now = r.status().await.map_epoch;
-                    if now == epoch {
-                        Ok(format!("epoch {now}"))
-                    } else {
-                        Err(format!("epoch {epoch} -> {now}"))
-                    }
+                .run("every node keeps the epoch it holds", || {
+                    nodes_hold(
+                        r.dev(),
+                        next.epoch,
+                        &signed.hash,
+                        Some(Duration::from_secs(70)),
+                    )
                 })
                 .await;
+            // the chain in Turso matches the nodes again, for the scenarios after this one
+            if let Err(e) = super::super::map::publish(&r.dev().ctl(), &signed).await {
+                say!("  republishing epoch {}: {e:#}", next.epoch);
+            }
+        }
+        _ => {
+            let rogue = MapKey::generate(key.gen);
+            let forged = map.successor(now);
+            let signed = match rogue.sign(&forged) {
+                Ok(s) => s,
+                Err(e) => {
+                    suite.add("a forged next epoch", started, Err(e.to_string()));
+                    return;
+                }
+            };
+            suite
+                .run(
+                    "a map signed by a key nobody vouched for lands in Turso",
+                    || async {
+                        super::super::map::publish(&r.dev().ctl(), &signed)
+                            .await
+                            .map(|()| "inserted".to_string())
+                            .map_err(|e| format!("{e:#}"))
+                    },
+                )
+                .await;
+            suite
+                .run("every node refuses it and keeps its epoch", || {
+                    nodes_hold(r.dev(), row.epoch, &row.hash, Some(Duration::from_secs(70)))
+                })
+                .await;
+            if let Err(e) = delete_row(r, &row.cluster, forged.epoch).await {
+                say!("  removing the forged row: {e}");
+            }
         }
     }
-    // scratch files of this run
-    let _ = std::fs::remove_dir_all(&tmp);
     events(r, suite).await;
 }
 
@@ -4646,9 +4728,8 @@ async fn server_drain(r: &Run<'_>, suite: &mut Suite) {
     };
     suite
         .run(&format!("`azctl server drain {}`", victim.name), || async {
-            azctl(&["server", "drain", &victim.name])
-                .await
-                .map(|d| super::truncate(&d.to_string(), 200))
+            azctl(&["server", "drain", &victim.id.to_string()]).await?;
+            apply().await.map(|d| super::truncate(&d.to_string(), 200))
         })
         .await;
     suite
@@ -4685,9 +4766,8 @@ async fn server_drain(r: &Run<'_>, suite: &mut Suite) {
         .run(
             &format!("`azctl server remove {}`", victim.name),
             || async {
-                azctl(&["server", "remove", &victim.name])
-                    .await
-                    .map(|d| super::truncate(&d.to_string(), 200))
+                azctl(&["server", "remove", &victim.id.to_string()]).await?;
+                apply().await.map(|d| super::truncate(&d.to_string(), 200))
             },
         )
         .await;
