@@ -536,6 +536,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
                 .flatten(),
             disks: opts.disks_per_node,
             vm: vm_target.is_some(),
+            iroh_relay: dev_iroh_relay(),
         };
         nodes.push(register_node(&ctl, &block, &box_key, spec).await?);
     }
@@ -578,9 +579,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         disks_per_node: opts.disks_per_node.max(1),
         vm_memory_mb: env_u32("AZLIN_VM_MEMORY_MB"),
         vm_cpus: env_u32("AZLIN_VM_CPUS"),
-        iroh_relay: std::env::var("AZLIN_DEV_IROH_RELAY")
-            .ok()
-            .filter(|s| !s.is_empty()),
+        iroh_relay: dev_iroh_relay(),
     };
 
     // 3. the fault proxy, then the nodes
@@ -684,6 +683,11 @@ pub struct NodeSpec {
     pub disks: u32,
     /// A QEMU VM (`dev up --vms`): peers and the control plane at the slirp host address.
     pub vm: bool,
+    /// The iroh relay the node homes on, as the host reaches it (dev.json `iroh_relay`, from
+    /// `AZLIN_DEV_IROH_RELAY` at `up`); none: n0's public relays. Every node of the environment
+    /// takes the same one, also the ones added or replaced after `up`, whose caller may not have
+    /// the variable set.
+    pub iroh_relay: Option<String>,
 }
 
 /// Registers one node (node row, sealed block key, admin token, node.toml in its directory) the
@@ -758,12 +762,9 @@ pub async fn register_node(
     } else {
         toml.bind = Some("127.0.0.1".into());
     }
-    // a local relay (`AZLIN_DEV_IROH_RELAY`, as the host sees it): the nodes register there and
-    // stay out of n0's DNS; VMs reach the host's loopback at the slirp address
-    if let Some(relay) = std::env::var("AZLIN_DEV_IROH_RELAY")
-        .ok()
-        .filter(|s| !s.is_empty())
-    {
+    // a local relay (as the host sees it): the nodes register there and stay out of n0's DNS;
+    // VMs reach the host's loopback at the slirp address
+    if let Some(relay) = spec.iroh_relay.clone().filter(|s| !s.is_empty()) {
         let relay = if spec.vm {
             relay
                 .replace("127.0.0.1", super::vm::SLIRP_HOST)
@@ -839,6 +840,7 @@ pub async fn add_block(
             release_override: None,
             disks: dev.disks_per_node,
             vm,
+            iroh_relay: dev.iroh_relay.clone(),
         };
         let nd = register_node(&ctl, &block, &box_key, spec).await?;
         spawn_node(&dev, &nd)?;
@@ -914,6 +916,7 @@ pub async fn replace_node(old_name: &str, keep_old: bool) -> anyhow::Result<DevN
         release_override: None,
         disks: dev.disks_per_node,
         vm,
+        iroh_relay: dev.iroh_relay.clone(),
     };
     let nd = register_node(&ctl, &block, &box_key, spec).await?;
     spawn_node(&dev, &nd)?;
@@ -1527,6 +1530,14 @@ pub fn node(action: &str, name: &str) -> anyhow::Result<()> {
         other => anyhow::bail!("{other}: stop, kill, start or restart"),
     }
     Ok(())
+}
+
+/// The iroh relay `up` homes the nodes on: `AZLIN_DEV_IROH_RELAY` (local/up.sh sets it); none:
+/// n0's public relays.
+fn dev_iroh_relay() -> Option<String> {
+    std::env::var("AZLIN_DEV_IROH_RELAY")
+        .ok()
+        .filter(|s| !s.is_empty())
 }
 
 pub fn dev_secret_env_public() {

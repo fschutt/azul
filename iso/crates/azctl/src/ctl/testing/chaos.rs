@@ -1984,6 +1984,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             release_override: None,
                             disks: 1,
                             vm: false,
+                            iroh_relay: cx2.dev.dev.iroh_relay.clone(),
                         };
                         match dev::register_node(&ctl, &block, &key, spec).await {
                             Err(e) => Ok(format!("{e:#}")),
