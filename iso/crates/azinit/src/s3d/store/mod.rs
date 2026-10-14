@@ -14,6 +14,7 @@
 )]
 
 pub mod faults;
+pub mod shard;
 pub mod volume;
 pub mod writer;
 
