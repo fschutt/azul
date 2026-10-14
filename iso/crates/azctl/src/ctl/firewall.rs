@@ -901,9 +901,11 @@ pub async fn set(ops: &super::ops::Ops, o: &SetOpts) -> anyhow::Result<Action> {
             "error": fw["error"],
         }));
     }
-    ops.ctl
-        .rollout_log("ctl", "firewall-set", Some(&a.summary))
-        .await?;
+    // the nodes changed already: a log row that fails is a warning, not the command's error
+    let summary = a.summary.clone();
+    if let Some(w) = ops.ctl.log_done("ctl", "firewall-set", Some(&summary)).await {
+        a.warnings.push(w);
+    }
     a.finish(json!({ "done": done, "nodes": states }));
     Ok(a)
 }
