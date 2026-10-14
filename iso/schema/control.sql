@@ -167,6 +167,13 @@ create table if not exists service_status (      -- the control plane's own hear
   service text primary key,                      -- token-server | watcher
   reported_at integer not null,
   token_until integer);                          -- when its Turso token ends
+create table if not exists canary_runs (         -- azctl canary: one row per round; kept 30 days
+  at integer primary key,                        -- when the round finished (unix seconds)
+  bucket text not null,                          -- the canary's bucket
+  ok integer not null,                           -- 1: everything read back as written
+  written integer not null, verified integer not null,
+  lost integer not null, wrong integer not null, unreadable integer not null,
+  detail text);                                  -- the first problems, for whoever reads the page
 create table if not exists authority_requests (   -- law enforcement / court orders (D50)
   id integer primary key, received_at integer not null, authority text not null,
   legal_basis text not null, scope text not null,         -- what was asked for (drive / link / object ids)

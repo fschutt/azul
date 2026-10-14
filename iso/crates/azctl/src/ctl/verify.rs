@@ -36,29 +36,40 @@ pub struct VerifyOpts {
     pub limit: Option<u64>,
 }
 
-pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
+/// An S3 client for `bucket` with credentials the operator's token master issues: read-only for
+/// `verify`, read-write for the canary.
+pub async fn client_for(
+    ctl: &Ctl,
+    bucket: &str,
+    drive: &str,
+    perms: azlin_proto::creds::Perms,
+) -> anyhow::Result<S3Client> {
     let b = ctl
         .buckets(None)
         .await?
         .into_iter()
-        .find(|x| x.name == o.bucket)
-        .ok_or_else(|| super::out::err(super::out::NOT_FOUND, format!("no bucket {}", o.bucket)))?;
+        .find(|x| x.name == bucket)
+        .ok_or_else(|| super::out::err(super::out::NOT_FOUND, format!("no bucket {bucket}")))?;
     let block = ctl
         .blocks()
         .await?
         .into_iter()
         .find(|x| x.id == b.block_id)
-        .ok_or_else(|| anyhow::anyhow!("block of {}", o.bucket))?;
+        .ok_or_else(|| anyhow::anyhow!("block of {bucket}"))?;
     let master = ctl.token_master()?;
     let creds = ctl.issue_creds(
         &master,
         block.id as u32,
-        &o.bucket,
-        "d_verify",
-        azlin_proto::creds::Perms::Ro,
+        bucket,
+        drive,
+        perms,
         Some("ctl".into()),
     );
-    let c = S3Client::new(&block.endpoint, &o.bucket, &creds);
+    Ok(S3Client::new(&block.endpoint, bucket, &creds))
+}
+
+pub async fn run(ctl: &Ctl, o: &VerifyOpts) -> anyhow::Result<Report> {
+    let c = client_for(ctl, &o.bucket, "d_verify", azlin_proto::creds::Perms::Ro).await?;
     let records: BTreeMap<String, String> = match &o.records {
         Some(p) => serde_json::from_slice(&std::fs::read(p)?)?,
         None => BTreeMap::new(),

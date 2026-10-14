@@ -79,11 +79,13 @@ pub enum Class {
     Test,
     More,
     DailyReport,
+    CanaryFailed,
+    CanaryStalled,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 28] = [
+    pub const ALL: [Class; 30] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -112,6 +114,8 @@ impl Class {
         Class::Test,
         Class::More,
         Class::DailyReport,
+        Class::CanaryFailed,
+        Class::CanaryStalled,
     ];
 
     /// The class's entry in the text table.
@@ -199,6 +203,8 @@ pub const CONTROL_STALE_SECS: i64 = 1800;
 pub const SERVER_ERRORS_SECS: i64 = 3600;
 /// The token server ticks hourly; three missed ticks notify.
 pub const TOKEN_SERVER_STALLED_SECS: i64 = 3 * 3600;
+/// A canary without a finished round for this long has stopped (`canary-stalled`).
+pub const CANARY_STALLED_SECS: i64 = 3 * 3600;
 /// A node's Turso token notifies this long before it ends (the upkeep renews 10 days ahead).
 pub const NODE_TOKEN_WARN_SECS: i64 = 5 * 86_400;
 /// The token server's and the watcher's own Turso tokens notify this long before they end.
@@ -585,6 +591,32 @@ pub static RULES: [Rule; 28] = [
         clear_secs: 0,
         event: true,
     },
+    Rule {
+        class: Class::CanaryFailed,
+        id: "canary-failed",
+        severity: Severity::Critical,
+        subject: SubjectKind::None,
+        title: "the storage canary read back lost or wrong bytes",
+        cleared: "",
+        todo: "Customer data may be damaged the same way. Read the round's detail (`azctl canary --report`), then the nodes' events of that time (`azctl incident`), and verify a test drive (`azctl verify`).",
+        when: "a canary round in the last day found an object missing, unreadable or with other bytes than it wrote",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
+        class: Class::CanaryStalled,
+        id: "canary-stalled",
+        severity: Severity::Warning,
+        subject: SubjectKind::None,
+        title: "the storage canary stopped running",
+        cleared: "the storage canary runs again",
+        todo: "Nobody checks the stored bytes around the clock until it runs. Start it again (`azctl canary --loop`) on its host and read why it stopped.",
+        when: "the canary has not finished a round for 3 hours (once it has run at all)",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: false,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -856,6 +888,10 @@ pub struct ServiceFacts {
     pub token_server_token_until: Option<i64>,
     /// When the watcher's own Turso token ends.
     pub watcher_token_until: Option<i64>,
+    /// When the storage canary last finished a round (`canary_runs`); none before its first.
+    pub canary_at: Option<i64>,
+    /// When the newest canary round that found damage ran.
+    pub canary_failed_at: Option<i64>,
 }
 
 impl Facts {
@@ -1167,6 +1203,16 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
     }
     if ending(s.watcher_token_until) {
         out.push(Alert::plain(Class::WatcherTokenEnding));
+    }
+    if s.canary_failed_at
+        .is_some_and(|t| now.saturating_sub(t) < EVENT_WINDOW_SECS)
+    {
+        out.push(Alert::plain(Class::CanaryFailed));
+    }
+    if s.canary_at
+        .is_some_and(|t| now.saturating_sub(t) >= CANARY_STALLED_SECS)
+    {
+        out.push(Alert::plain(Class::CanaryStalled));
     }
     out
 }

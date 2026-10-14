@@ -19,6 +19,7 @@ use azlin_proto::placement::sign::{MapKey, MapRow};
 use azlin_proto::placement::ClusterMap;
 use serde_json::{json, Value};
 
+use super::super::canary::pattern;
 use super::super::dev::{self, DevNode};
 use super::chaos::{self, Ctx};
 use super::dev_helpers::{self as dh, DevView};
@@ -1219,17 +1220,6 @@ impl Run<'_> {
             .map(|()| "started".to_string())
             .map_err(|e| format!("{e:#}"))
     }
-}
-
-/// Deterministic bytes for a key, so a reader can check them without a ledger.
-pub fn pattern(key: &str, size: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(size);
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(key.as_bytes());
-    let mut reader = hasher.finalize_xof();
-    out.resize(size, 0);
-    reader.fill(&mut out);
-    out
 }
 
 /// Waits until the node's process has exited.

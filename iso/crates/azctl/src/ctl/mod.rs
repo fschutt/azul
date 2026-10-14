@@ -406,6 +406,31 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: OverflowCmd,
     },
+    /// The storage canary: writes a few objects into its bucket each round and reads back what it
+    /// and the round before wrote plus a sample of older ones; rounds go into `canary_runs`, which
+    /// the watcher pages on (`canary-failed`) and watches for silence (`canary-stalled`).
+    Canary {
+        #[arg(long, default_value = "azlin-canary")]
+        bucket: String,
+        /// Objects per round (their sizes cycle from empty to past the 4 MiB chunk border).
+        #[arg(long, default_value_t = 5)]
+        objects: usize,
+        /// Older objects read back per round.
+        #[arg(long, default_value_t = 16)]
+        sample: usize,
+        /// Objects older than this are deleted.
+        #[arg(long, default_value = "48h")]
+        retention: String,
+        /// Between rounds with --loop.
+        #[arg(long, default_value = "10m")]
+        interval: String,
+        /// Round after round, for good.
+        #[arg(long = "loop")]
+        repeat: bool,
+        /// The newest rounds from `canary_runs` instead of a round.
+        #[arg(long)]
+        report: bool,
+    },
     /// Read every object of a bucket end to end and compare with recorded hashes (D49).
     Verify {
         #[arg(long)]
@@ -4341,6 +4366,86 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&d, overflow::drill_text)?;
                     return Ok(finding(d.ok));
                 }
+            }
+        }
+        Cmd::Canary {
+            bucket,
+            objects,
+            sample,
+            retention,
+            interval,
+            repeat,
+            report,
+        } => {
+            let e = env_of(&cfg, &env);
+            let ctl = ctl_for(&cfg, &e)?;
+            if report {
+                let rows = canary::recent(&ctl).await?;
+                out::emit(&rows, |rows| {
+                    rows.iter()
+                        .map(|r| {
+                            format!(
+                                "{} {} ok={} written={} read={} lost={} wrong={} unreadable={} {}\n",
+                                r.get("at").map(String::as_str).unwrap_or(""),
+                                r.get("bucket").map(String::as_str).unwrap_or(""),
+                                r.get("ok").map(String::as_str).unwrap_or(""),
+                                r.get("written").map(String::as_str).unwrap_or(""),
+                                r.get("verified").map(String::as_str).unwrap_or(""),
+                                r.get("lost").map(String::as_str).unwrap_or(""),
+                                r.get("wrong").map(String::as_str).unwrap_or(""),
+                                r.get("unreadable").map(String::as_str).unwrap_or(""),
+                                r.get("detail").map(String::as_str).unwrap_or("")
+                            )
+                        })
+                        .collect()
+                })?;
+                return Ok(0);
+            }
+            let o = canary::CanaryOpts {
+                bucket,
+                objects,
+                retention_secs: azlin_proto::time::parse_duration_secs(&retention)
+                    .ok_or_else(|| anyhow::anyhow!("--retention: {retention} is not a duration"))?,
+                sample,
+            };
+            let pause = azlin_proto::time::parse_duration_secs(&interval)
+                .ok_or_else(|| anyhow::anyhow!("--interval: {interval} is not a duration"))?;
+            let mut previous: Vec<String> = Vec::new();
+            let mut failures = 0u32;
+            loop {
+                let round = match canary::run_round(&ctl, &o, &previous).await {
+                    Ok((round, fresh)) => {
+                        failures = 0;
+                        previous = fresh;
+                        round
+                    }
+                    Err(e) if repeat => {
+                        failures += 1;
+                        let wait = out::loop_failed("canary", failures, e)?;
+                        tokio::time::sleep(wait).await;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                // a round that cannot be recorded is still shown; the watcher then sees the
+                // canary as stalled, which is the alert for a canary that cannot report
+                if let Err(e) = canary::record(&ctl, &round).await {
+                    eprintln!("canary: {e:#}");
+                }
+                if repeat {
+                    if out::json() {
+                        out::line(&round)?;
+                    } else {
+                        print!("{}", canary::text(&round));
+                    }
+                } else {
+                    out::emit(&round, canary::text)?;
+                    return Ok(finding(round.ok));
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(
+                    u64::try_from(pause).unwrap_or(600),
+                ))
+                .await;
             }
         }
         Cmd::Verify {

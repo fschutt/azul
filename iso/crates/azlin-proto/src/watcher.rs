@@ -139,6 +139,8 @@ pub struct Tables {
     pub errors: Rows,
     /// `service, reported_at, token_until` of the control plane's services.
     pub service: Rows,
+    /// `at, failed_at`: the storage canary's newest round and its newest round with damage.
+    pub canary: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
     pub missing: Vec<String>,
 }
@@ -195,6 +197,9 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     t.errors = rows_or_none(db, sql, args![now - alerts::SERVER_ERRORS_SECS], m).await?;
     let sql = "select service, reported_at, token_until from service_status";
     t.service = rows_or_none(db, sql, vec![], m).await?;
+    let sql =
+        "select max(at) as at, max(case when ok = 0 then at end) as failed_at from canary_runs";
+    t.canary = rows_or_none(db, sql, vec![], m).await?;
     Ok(t)
 }
 
@@ -340,6 +345,8 @@ pub fn facts_from(
             token_server_tick_at: token_server.and_then(|r| r.opt_i64("reported_at")),
             token_server_token_until: token_server.and_then(|r| r.opt_i64("token_until")),
             watcher_token_until,
+            canary_at: t.canary.first().and_then(|r| r.opt_i64("at")),
+            canary_failed_at: t.canary.first().and_then(|r| r.opt_i64("failed_at")),
         },
     }
 }
