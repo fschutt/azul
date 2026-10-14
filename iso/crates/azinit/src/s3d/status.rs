@@ -548,6 +548,10 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 ),
             }
         }
+        (m, p) if p.starts_with("/admin/pg/") => {
+            let (status, body) = super::pg::admin::handle(&node, m, p, &body).await;
+            reply(status, body, "application/json")
+        }
         ("POST", "/admin/repair-now") => {
             node.repair.kick.notify_one();
             reply(StatusCode::OK, "ok\n".into(), "text/plain")

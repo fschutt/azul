@@ -27,7 +27,9 @@
     )
 )]
 
+pub mod admin;
 pub mod budget;
+pub mod check;
 pub mod heal;
 pub mod members;
 pub mod overlay;
@@ -499,6 +501,27 @@ impl PgEngine {
         };
         report.groups = groups;
         report
+    }
+
+    /// The check of sampled chunks (`azctl check`) under `map` at `now`, with the metadata's
+    /// chunk lists and receipts where `catalog` has them.
+    pub async fn check(
+        &self,
+        members: &Members,
+        map: Arc<ClusterMap>,
+        now: i64,
+        req: &check::CheckRequest,
+        catalog: Option<&dyn check::Catalog>,
+    ) -> (Vec<azlin_proto::pghealth::ChunkCheck>, Vec<String>) {
+        let entries = self.overlay.entries(&map, members.me, &members.store, now);
+        let earlier = self
+            .maps
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .1
+            .clone();
+        let view = View::build(map, members.me, &entries, now, &earlier);
+        check::check(members, &view, catalog, req).await
     }
 
     /// One line per disk the map lists for this server.

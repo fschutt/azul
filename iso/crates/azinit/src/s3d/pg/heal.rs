@@ -369,17 +369,19 @@ pub fn solve(
     Err("no 4 of the shards decode to a chunk with the right hash".into())
 }
 
-/// The header fields every shard of a chunk shares.
+/// The header fields every shard of a chunk shares; shards that disagree on them do not belong
+/// to the same codeword.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Code {
-    k: u8,
-    m: u8,
-    bucket: u64,
-    chunk_len: u32,
-    chunk_blake3: [u8; 32],
+pub(super) struct Code {
+    pub k: u8,
+    pub m: u8,
+    pub bucket: u64,
+    pub chunk_len: u32,
+    pub chunk_blake3: [u8; 32],
 }
 
-fn code_of(info: &ShardInfo) -> Option<Code> {
+/// The code of a shard read whole (only a whole read carries the chunk's length and hash).
+pub(super) fn code_of(info: &ShardInfo) -> Option<Code> {
     Some(Code {
         k: info.k,
         m: info.m,
