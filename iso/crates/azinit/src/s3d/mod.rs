@@ -171,6 +171,9 @@ pub struct Node {
     /// The cluster RPCs refused because they spoke for another node than their caller: turns
     /// them into rate-limited `cluster_identity` events.
     pub refusals: cluster::caller::Refusals,
+    /// The shard disks and the map view the shard RPCs answer with. Set once the cluster map names
+    /// this server's disks; until then the shard RPCs answer 503.
+    pub shards: OnceLock<Arc<cluster::shards::ShardService>>,
 }
 
 impl Node {
@@ -736,14 +739,15 @@ impl Node {
         rpc: &'static str,
         claimed: Option<u64>,
     ) -> Result<(), (StatusCode, String)> {
-        let caller = match peer {
+        cluster::caller::admit(&self.refusals, rpc, self.caller_node(peer), claimed)
+    }
+
+    /// The node of the block a connection proved to be, by its certificate's key.
+    fn caller_node(&self, peer: cluster::Peer) -> Option<u64> {
+        match peer {
             cluster::Peer::Key(key) => self.pins.node_of(&key),
             cluster::Peer::Plain => None,
-        };
-        cluster::caller::check(rpc, caller, claimed).map_err(|m| {
-            self.refusals.report(&m);
-            (StatusCode::FORBIDDEN, m.to_string())
-        })
+        }
     }
 
     async fn dispatch(
@@ -869,6 +873,16 @@ impl Node {
                     draining: self.draining.load(Ordering::Relaxed),
                 };
                 Ok(Bytes::from(rpc::encode(&p)))
+            }
+            (_, p) if p.starts_with(azlin_proto::shard::PREFIX) => {
+                let Some(svc) = self.shards.get() else {
+                    return Err((
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "this server serves no shard disks yet".into(),
+                    ));
+                };
+                let caller = self.caller_node(peer);
+                cluster::shards::handle(svc, caller, &self.refusals, method, p, body).await
             }
             _ => Err((StatusCode::NOT_FOUND, "no such rpc".into())),
         }
@@ -1198,6 +1212,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         floor: Mutex::new(floor),
         floor_path,
         refusals: Default::default(),
+        shards: OnceLock::new(),
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));

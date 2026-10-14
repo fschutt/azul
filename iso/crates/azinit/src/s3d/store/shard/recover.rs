@@ -1,0 +1,144 @@
+//! Bringing a disk's index in line with its volumes when the disk opens: after a clean stop it
+//! is in line already, after a crash the volumes may hold needles the index has not seen, and a
+//! lost or broken index is rebuilt from the volumes.
+//!
+//! Only volumes that still take appends are scanned, from where their row says the index ends;
+//! sealed volumes are complete in the index. A rebuild scans them all. Payloads are checked where
+//! a crash can have torn them: everything past the index's end, and in a rebuild the two newest
+//! volumes (a batch can end one volume and start the next). A needle found torn is marked void on
+//! the disk, so every later scan, a rebuild too, reads the same decision there.
+//!
+//! The newest volume takes the next appends unless an intact needle lies past its end (then a
+//! needle in its middle is broken, and appending would overwrite synced shards). Every other
+//! volume is sealed. What a crash left after the newest volume's end is cleared.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+
+use super::index::{Change, Index};
+use super::volume::{scan, void_needle, volume_numbers, volume_path, Volume};
+
+/// Needles applied to the index per transaction during a scan, so a rebuild of millions of
+/// needles holds only this many in memory.
+const APPLY_BATCH: usize = 4096;
+
+/// What opening a disk found.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Recovered {
+    /// The newest volume and its end, if it takes more appends.
+    pub append: Option<(u32, u64)>,
+    /// The number the next new volume gets.
+    pub next: u32,
+    /// Needles the scans went over.
+    pub needles: u64,
+    /// Torn needles the scans marked void.
+    pub voided: u64,
+    /// Volumes that take no more appends because a needle in their middle is broken.
+    pub dirty: Vec<u32>,
+}
+
+/// Brings `index` in line with the volumes in `dir` (a disk's shard directory). `rebuild` empties
+/// the index first and scans every volume. `clear_tail` clears what lies after the newest
+/// volume's end (when the disk opens; not while its writer runs). `capacity` is the configured
+/// volume size; `label` names the disk in the log.
+pub fn recover(
+    index: &mut Index,
+    dir: &Path,
+    rebuild: bool,
+    clear_tail: bool,
+    capacity: u64,
+    label: &str,
+) -> io::Result<Recovered> {
+    if rebuild {
+        index.clear()?;
+    }
+    let numbers = volume_numbers(dir)?;
+    let known: BTreeMap<u32, _> = index.volumes()?.into_iter().map(|v| (v.id, v)).collect();
+    for id in known.keys() {
+        if numbers.binary_search(id).is_err() {
+            crate::event!(
+                log::Level::Error,
+                "shard_index",
+                "{label}: the index names volume v{id:08x}, which is not on the disk: its shards \
+                 read as missing"
+            );
+        }
+    }
+    let newest = numbers.last().copied();
+    let second = numbers.iter().rev().nth(1).copied();
+    let next = match newest {
+        Some(n) => n
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("no volume numbers left"))?,
+        None => 1,
+    };
+    let mut out = Recovered {
+        next,
+        ..Default::default()
+    };
+    for &n in &numbers {
+        let row = known.get(&n);
+        if !rebuild && row.is_some_and(|r| r.sealed) {
+            continue;
+        }
+        let path = volume_path(dir, n);
+        let from = if rebuild {
+            0
+        } else {
+            row.map_or(0, |r| r.bytes)
+        };
+        let verify_from = match (rebuild, Some(n) == newest || Some(n) == second) {
+            (false, _) => from,
+            (true, true) => 0,
+            (true, false) => u64::MAX,
+        };
+        let mut changes = vec![Change::Volume(n)];
+        let mut voided = 0u64;
+        let end = scan(&path, from, verify_from, |found| {
+            if !found.intact && !found.header.is_void() {
+                void_needle(&path, found.offset, &found.header)?;
+                voided += 1;
+                crate::event!(
+                    log::Level::Warn,
+                    "shard_void",
+                    "{label}: v{n:08x}@{}: a torn or broken shard ({} bytes); marked void",
+                    found.offset,
+                    found.header.len
+                );
+            }
+            changes.push(Change::Needle { volume: n, found });
+            if changes.len() >= APPLY_BATCH {
+                index.apply(&changes)?;
+                changes.clear();
+            }
+            Ok(())
+        })?;
+        out.needles = out.needles.saturating_add(end.needles);
+        out.voided = out.voided.saturating_add(voided);
+        if end.dirty {
+            out.dirty.push(n);
+            crate::event!(
+                log::Level::Error,
+                "shard_volume",
+                "{label}: v{n:08x}: an intact needle lies past {}, so a needle before it is \
+                 broken; the volume takes no more shards and the needles after the break are not \
+                 indexed",
+                end.end
+            );
+        }
+        if end.dirty || Some(n) != newest {
+            changes.push(Change::Seal(n));
+        }
+        index.apply(&changes)?;
+        if Some(n) == newest && !end.dirty {
+            out.append = Some((n, end.end));
+        }
+    }
+    if clear_tail {
+        if let Some((n, end)) = out.append {
+            Volume::open(dir, n, end, capacity)?.clear_tail()?;
+        }
+    }
+    Ok(out)
+}

@@ -39,6 +39,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "shard_rpc"
+path = "fuzz_targets/shard_rpc.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "hrana"
 path = "fuzz_targets/hrana.rs"
 test = false

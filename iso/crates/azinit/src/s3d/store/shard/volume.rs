@@ -1,0 +1,480 @@
+//! The shard volumes of one disk: append-only files of shard needles in `<disk>/shards/`.
+//!
+//! A volume is preallocated to its full size when it is created (`fallocate`), so an append never
+//! fails for space and the file's extents stay contiguous. Its length on disk is therefore its
+//! capacity, not its contents: where the needles end is found by walking their headers from the
+//! start, or from where the disk's index stopped. The first place without an intact header is the
+//! end.
+//!
+//! The writer syncs every batch before it hands out receipts, so only the batch that was being
+//! written when the process or the power went away can be torn. That batch lies right after the
+//! end and was never receipted. When the disk opens, it clears the bytes there ([`TAIL_CLEAR`]),
+//! so a torn needle can never later be taken for a shard. If an intact header turns up past the
+//! end, a needle in the middle has a broken header: then nothing is cleared and the volume takes
+//! no more appends, so no synced shard behind the break is ever overwritten.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use azlin_proto::needle::{
+    shard_needle_size, shard_payload_at, shard_table_len, ShardHeader, ALIGN, BLOCK,
+    BLOCK_HASH_LEN, FLAG_VOID, MAX_SHARD_LEN, SHARD_HEADER_LEN,
+};
+
+use crate::s3d::store::volume::{fdatasync, open_with};
+
+/// The directory of a disk that holds its shard volumes (and its index, unless that lives on an
+/// SSD).
+pub const SHARD_DIR: &str = "shards";
+/// Bytes after a volume's end that are cleared when the disk opens: more than one batch of the
+/// writer (8 MiB plus one shard), which is the most an interrupted batch can have written.
+pub const TAIL_CLEAR: u64 = 16 * 1024 * 1024;
+/// How far past the end a scan looks for an intact header, which would mean the end is not the
+/// real one: the cleared tail and one more needle of the largest size.
+const PROBE: u64 = TAIL_CLEAR + MAX_SHARD_LEN as u64 + 2 * ALIGN;
+/// The most bytes of a header and its block table, read at once by a scan.
+const HEAD_MAX: usize = SHARD_HEADER_LEN + (MAX_SHARD_LEN / BLOCK) as usize * BLOCK_HASH_LEN;
+/// Zeros for the padding of needles and for clearing a tail.
+static ZEROS: [u8; BLOCK as usize] = [0; BLOCK as usize];
+
+pub fn shard_dir(disk_dir: &Path) -> PathBuf {
+    disk_dir.join(SHARD_DIR)
+}
+
+pub fn volume_path(dir: &Path, number: u32) -> PathBuf {
+    dir.join(format!("v{number:08x}.dat"))
+}
+
+/// The numbers of the volumes in `dir`, ascending; none when the directory does not exist yet.
+/// Names that are not volumes (`index.db`, a stray file) are skipped.
+pub fn volume_numbers(dir: &Path) -> io::Result<Vec<u32>> {
+    let mut out = Vec::new();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        let number = name
+            .strip_prefix('v')
+            .and_then(|s| s.strip_suffix(".dat"))
+            .filter(|s| s.len() == 8)
+            .and_then(|s| u32::from_str_radix(s, 16).ok());
+        if let Some(n) = number {
+            out.push(n);
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// One volume, open for appending. Only the disk's writer thread holds one.
+pub struct Volume {
+    /// The volume's number: its file is `v<8 hex digits>.dat`.
+    pub number: u32,
+    /// The file, open for reading and writing.
+    file: File,
+    /// The most bytes the volume may hold: its preallocated length, or the configured volume
+    /// size for a file that grows.
+    pub capacity: u64,
+    /// The append position: the end of the last needle.
+    pub end: u64,
+}
+
+impl Volume {
+    /// Creates volume `number` in `dir`, preallocated to `capacity` bytes, and syncs the file and
+    /// the directory, so the volume and its length survive a power cut before its first needle is
+    /// receipted. A full disk shows as `StorageFull`.
+    pub fn create(dir: &Path, number: u32, capacity: u64, preallocate: bool) -> io::Result<Volume> {
+        std::fs::create_dir_all(dir)?;
+        let path = volume_path(dir, number);
+        let file = open_with(
+            &path,
+            OpenOptions::new().read(true).write(true).create_new(true),
+        )?;
+        if preallocate {
+            if let Err(e) = preallocate_file(&file, capacity) {
+                // a volume without its space is of no use; the next attempt starts clean
+                if let Err(rm) = std::fs::remove_file(&path) {
+                    log::warn!(target: "azlin::disk", "{}: {rm}", path.display());
+                }
+                return Err(e);
+            }
+        }
+        file.sync_all()?;
+        sync_dir(dir)?;
+        Ok(Volume {
+            number,
+            file,
+            capacity,
+            end: 0,
+        })
+    }
+
+    /// Opens an existing volume to append at `end`, which a scan found. The capacity is the
+    /// larger of the file's length (its preallocation) and `capacity`.
+    pub fn open(dir: &Path, number: u32, end: u64, capacity: u64) -> io::Result<Volume> {
+        let path = volume_path(dir, number);
+        let file = open_with(&path, OpenOptions::new().read(true).write(true))?;
+        let len = file.metadata()?.len();
+        Ok(Volume {
+            number,
+            file,
+            capacity: capacity.max(len),
+            end,
+        })
+    }
+
+    /// Whether a needle with `len` payload bytes still fits.
+    pub fn fits(&self, len: u32) -> bool {
+        self.end
+            .checked_add(shard_needle_size(len))
+            .is_some_and(|e| e <= self.capacity)
+    }
+
+    /// Appends one needle (header, block table, payload, padding) and returns its offset. The
+    /// caller syncs once for the whole batch. A failed write leaves the end where it was.
+    pub fn append(
+        &mut self,
+        header: &ShardHeader,
+        table: &[u8],
+        payload: &[u8],
+    ) -> io::Result<u64> {
+        if payload.len() != header.len as usize || table.len() as u64 != shard_table_len(header.len)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the payload or the block table does not match the header",
+            ));
+        }
+        if !self.fits(header.len) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the needle does not fit in the volume",
+            ));
+        }
+        let size = shard_needle_size(header.len);
+        let used = shard_payload_at(header.len) + u64::from(header.len);
+        // less than 4 KiB: the needle is `used` rounded up to 4 KiB
+        let pad = usize::try_from(size.saturating_sub(used)).unwrap_or(0);
+        self.file.seek(SeekFrom::Start(self.end))?;
+        self.file.write_all(&header.encode())?;
+        self.file.write_all(table)?;
+        self.file.write_all(payload)?;
+        self.file.write_all(ZEROS.get(..pad).unwrap_or_default())?;
+        let at = self.end;
+        self.end = self.end.saturating_add(size);
+        Ok(at)
+    }
+
+    /// `fdatasync`: everything appended so far is on the disk.
+    pub fn sync(&self) -> io::Result<()> {
+        fdatasync(&self.file)
+    }
+
+    /// Zeros up to [`TAIL_CLEAR`] bytes after the end (within the file) and syncs them, so what an
+    /// interrupted batch left there is gone before anything is appended.
+    pub fn clear_tail(&mut self) -> io::Result<()> {
+        let len = self.file.metadata()?.len();
+        let stop = self.end.saturating_add(TAIL_CLEAR).min(len);
+        if stop <= self.end {
+            return Ok(());
+        }
+        self.file.seek(SeekFrom::Start(self.end))?;
+        let mut left = stop - self.end;
+        while left > 0 {
+            // at most the 64 KiB of ZEROS, so the cast keeps every bit
+            let n = left.min(ZEROS.len() as u64) as usize;
+            self.file.write_all(ZEROS.get(..n).unwrap_or_default())?;
+            left = left.saturating_sub(n as u64);
+        }
+        self.sync()
+    }
+}
+
+/// One needle as a scan finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// Where the needle starts in its volume.
+    pub offset: u64,
+    /// Its header.
+    pub header: ShardHeader,
+    /// Its block table, which the index keeps for range reads.
+    pub table: Vec<u8>,
+    /// The payload matched its BLAKE3 and every block hash. Only checked from the scan's
+    /// `verify_from` on; before that it counts as intact.
+    pub intact: bool,
+}
+
+/// How a scan of a volume ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScanEnd {
+    /// Where the needles end: the append position of a clean volume.
+    pub end: u64,
+    /// Needles found.
+    pub needles: u64,
+    /// Needles whose payload did not match its hashes (or could not be read).
+    pub broken: u64,
+    /// An intact header lies past `end`: a needle in the middle has a broken header, so `end` is
+    /// not the real end and the volume must take no more appends.
+    pub dirty: bool,
+}
+
+/// Walks the needles of the volume at `path` from `from` (a needle boundary) and hands each to
+/// `visit`. Payloads at or after `verify_from` are read and checked against their hashes; a bad
+/// one is reported as not intact and the walk goes on, since its header still gives its length.
+/// The walk stops at the first place without an intact header, or where a needle would pass the
+/// end of the file.
+pub fn scan(
+    path: &Path,
+    from: u64,
+    verify_from: u64,
+    mut visit: impl FnMut(Found) -> io::Result<()>,
+) -> io::Result<ScanEnd> {
+    let f = open_read(path)?;
+    let file_len = f.metadata()?.len();
+    advise(&f, from, 0, Hint::Sequential);
+    let mut out = ScanEnd {
+        end: from,
+        ..Default::default()
+    };
+    let mut head = [0u8; HEAD_MAX];
+    let mut block = vec![0u8; BLOCK as usize];
+    let mut at = from;
+    while let Some((header, table)) = read_head(&f, at, file_len, &mut head)? {
+        let Some(next) = at
+            .checked_add(shard_needle_size(header.len))
+            .filter(|n| *n <= file_len)
+        else {
+            break;
+        };
+        // a void needle was found broken before and holds no shard: nothing to check
+        let intact = !header.is_void()
+            && (at < verify_from || payload_intact(path, &f, at, &header, &table, &mut block));
+        if !intact {
+            out.broken += 1;
+        }
+        out.needles += 1;
+        visit(Found {
+            offset: at,
+            header,
+            table,
+            intact,
+        })?;
+        at = next;
+    }
+    out.end = at;
+    out.dirty = header_after(&f, at, file_len, &mut block)?;
+    Ok(out)
+}
+
+/// The header and block table of the needle at `at`, if an intact one is there.
+fn read_head(
+    f: &File,
+    at: u64,
+    file_len: u64,
+    buf: &mut [u8; HEAD_MAX],
+) -> io::Result<Option<(ShardHeader, Vec<u8>)>> {
+    let avail = file_len.saturating_sub(at);
+    if avail < SHARD_HEADER_LEN as u64 {
+        return Ok(None);
+    }
+    // at most HEAD_MAX, so the cast keeps every bit
+    let n = avail.min(HEAD_MAX as u64) as usize;
+    let Some(dst) = buf.get_mut(..n) else {
+        return Ok(None);
+    };
+    read_at(f, dst, at)?;
+    let Some(header) = ShardHeader::decode(dst) else {
+        return Ok(None);
+    };
+    let table_end = SHARD_HEADER_LEN.saturating_add(shard_table_len(header.len) as usize);
+    // a table cut off by the end of the file belongs to a torn needle
+    let Some(table) = dst.get(SHARD_HEADER_LEN..table_end) else {
+        return Ok(None);
+    };
+    Ok(Some((header, table.to_vec())))
+}
+
+/// Whether the payload of the needle at `at` matches its BLAKE3 and every block hash. A read
+/// error counts as a mismatch: the shard is unreadable, so it is as good as missing.
+fn payload_intact(
+    path: &Path,
+    f: &File,
+    at: u64,
+    header: &ShardHeader,
+    table: &[u8],
+    block: &mut [u8],
+) -> bool {
+    if header.is_tombstone() {
+        return true;
+    }
+    let mut whole = blake3::Hasher::new();
+    let mut entries = table.chunks(BLOCK_HASH_LEN);
+    let mut pos = at.saturating_add(shard_payload_at(header.len));
+    let mut left = u64::from(header.len);
+    while left > 0 {
+        // at most one 64 KiB block, so the cast keeps every bit
+        let n = left.min(u64::from(BLOCK)) as usize;
+        let Some(dst) = block.get_mut(..n) else {
+            return false;
+        };
+        if let Err(e) = read_at(f, dst, pos) {
+            log::warn!(target: "azlin::disk", "{}: the shard at {at} cannot be read: {e}", path.display());
+            return false;
+        }
+        whole.update(dst);
+        let hash = blake3::hash(dst);
+        if entries.next() != hash.as_bytes().get(..BLOCK_HASH_LEN) {
+            return false;
+        }
+        pos = pos.saturating_add(n as u64);
+        left = left.saturating_sub(n as u64);
+    }
+    whole.finalize().as_bytes() == &header.blake3
+}
+
+/// Whether an intact header starts on a 4 KiB boundary within [`PROBE`] bytes after `end`.
+fn header_after(f: &File, end: u64, file_len: u64, block: &mut [u8]) -> io::Result<bool> {
+    let stop = end.saturating_add(PROBE).min(file_len);
+    // the boundary at `end` itself was already looked at
+    let mut at = (end / ALIGN).saturating_add(1).saturating_mul(ALIGN);
+    while at < stop {
+        // at most one 64 KiB block, so the cast keeps every bit
+        let n = (stop - at).min(block.len() as u64) as usize;
+        let Some(dst) = block.get_mut(..n) else {
+            break;
+        };
+        read_at(f, dst, at)?;
+        for off in (0..n).step_by(ALIGN as usize) {
+            if dst.get(off..).and_then(ShardHeader::decode).is_some() {
+                return Ok(true);
+            }
+        }
+        at = at.saturating_add(n as u64);
+    }
+    Ok(false)
+}
+
+/// Marks the needle at `offset` of the volume at `path` void ([`FLAG_VOID`]): its header is
+/// rewritten with the flag and synced. A scan found its payload broken; the mark makes every later
+/// scan of the volume reach the same decision.
+pub fn void_needle(path: &Path, offset: u64, header: &ShardHeader) -> io::Result<()> {
+    let file = open_with(path, OpenOptions::new().write(true))?;
+    let void = ShardHeader {
+        flags: header.flags | FLAG_VOID,
+        ..header.clone()
+    };
+    write_at(&file, &void.encode(), offset)?;
+    fdatasync(&file)
+}
+
+/// Opens a volume to read (never following a symlink).
+pub fn open_read(path: &Path) -> io::Result<File> {
+    open_with(path, OpenOptions::new().read(true))
+}
+
+/// Reads exactly `buf.len()` bytes at `offset` without moving a file position (`pread`), so the
+/// readers of a disk can share one open file.
+#[cfg(unix)]
+pub fn read_at(f: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    f.read_exact_at(buf, offset)
+}
+
+/// s3d runs on unix only; the tools that link this crate elsewhere get a plain seek and read.
+#[cfg(not(unix))]
+pub fn read_at(f: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    use std::io::Read;
+    let mut r = f;
+    r.seek(SeekFrom::Start(offset))?;
+    r.read_exact(buf)
+}
+
+/// Writes all of `buf` at `offset` without moving a file position (`pwrite`).
+#[cfg(unix)]
+fn write_at(f: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    f.write_all_at(buf, offset)
+}
+
+#[cfg(not(unix))]
+fn write_at(f: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    let mut w = f;
+    w.seek(SeekFrom::Start(offset))?;
+    w.write_all(buf)
+}
+
+/// How a file is about to be read, for [`advise`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hint {
+    /// Shard reads: each reads one needle (or blocks of one), and the needles around it belong to
+    /// other placement groups, so read-ahead would only read what nobody asked for.
+    Random,
+    /// Scans: every byte is read in order.
+    Sequential,
+    /// Read the range into the page cache now: a reader will ask for it soon.
+    WillNeed,
+}
+
+/// Tells the kernel how `len` bytes at `offset` of `f` will be read (0: to the end of the file).
+/// Only a hint: a refusal changes nothing but speed, so it is logged at debug level only. Returns
+/// whether the kernel took it; on other systems than Linux there is nothing to tell.
+#[cfg(target_os = "linux")]
+pub fn advise(f: &File, offset: u64, len: u64, hint: Hint) -> bool {
+    use rustix::fs::Advice;
+    let advice = match hint {
+        Hint::Random => Advice::Random,
+        Hint::Sequential => Advice::Sequential,
+        Hint::WillNeed => Advice::WillNeed,
+    };
+    match rustix::fs::fadvise(f, offset, std::num::NonZeroU64::new(len), advice) {
+        Ok(()) => true,
+        Err(e) => {
+            log::debug!(target: "azlin::disk", "fadvise {hint:?}: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn advise(_f: &File, _offset: u64, _len: u64, _hint: Hint) -> bool {
+    false
+}
+
+/// Gives a new volume its full length: `fallocate` on Linux, so its space is reserved and its
+/// extents contiguous; a sparse file of the same length where that is not possible.
+#[cfg(target_os = "linux")]
+fn preallocate_file(f: &File, capacity: u64) -> io::Result<()> {
+    use rustix::fs::{fallocate, FallocateFlags};
+    match fallocate(f, FallocateFlags::empty(), 0, capacity) {
+        Ok(()) => Ok(()),
+        // a file system without fallocate behaves the same for the store, without the reserve
+        Err(rustix::io::Errno::OPNOTSUPP) => f.set_len(capacity),
+        Err(e) => Err(io::Error::from(e)),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn preallocate_file(f: &File, capacity: u64) -> io::Result<()> {
+    f.set_len(capacity)
+}
+
+/// Syncs a directory, so a file created in it survives a power cut.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let d = File::open(dir)?;
+        rustix::fs::fsync(&d).map_err(io::Error::from)?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "volume_tests.rs"]
+mod tests;

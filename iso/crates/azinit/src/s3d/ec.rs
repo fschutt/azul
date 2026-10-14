@@ -43,9 +43,9 @@ impl Layout {
     pub fn required(&self) -> usize {
         (self.k + self.m).saturating_sub(1).max(self.k)
     }
+    /// Bytes per piece of a chunk of `len` bytes, as the shard store's range reads expect it.
     pub fn shard_size(&self, len: usize) -> usize {
-        let per = len.div_ceil(self.k).max(1);
-        per.div_ceil(64) * 64
+        azlin_proto::shard::shard_len(len, self.k)
     }
     /// Which piece index the node in `slot` holds for chunk number `chunk` (`ChunkRef` carries the
     /// rotation in production; these spell out the rule the tests check).
@@ -169,6 +169,43 @@ mod tests {
 
     fn data(n: usize) -> Vec<u8> {
         (0..n).map(|i| (i * 7 + i / 13) as u8).collect()
+    }
+
+    /// The coder and the shard store's range reads must cut a chunk into the same shards, or a
+    /// range read would return bytes of the wrong part of the chunk.
+    #[test]
+    fn the_coder_cuts_chunks_as_the_shard_range_reads_expect() {
+        for k in 1..=6u32 {
+            let layout = Layout::new(k, 2);
+            for len in [
+                0usize,
+                1,
+                63,
+                64,
+                1000,
+                65_536,
+                1 << 20,
+                (4 << 20) - 1,
+                4 << 20,
+            ] {
+                let want = azlin_proto::shard::shard_len(len, k as usize);
+                assert_eq!(layout.shard_size(len), want, "k {k}, {len} bytes");
+            }
+        }
+        let chunk = data(1_000_000);
+        let layout = Layout::new(4, 2);
+        let pieces = encode(layout, &chunk).unwrap();
+        let ranges = azlin_proto::shard::data_ranges(1_000_000, 4, 300_000, 500_000);
+        let mut got = Vec::new();
+        for r in &ranges {
+            let piece = &pieces[r.pos as usize];
+            got.extend_from_slice(&piece[r.offset as usize..(r.offset + r.len) as usize]);
+        }
+        assert_eq!(
+            got,
+            &chunk[300_000..800_000],
+            "the data shards hold the chunk in order"
+        );
     }
 
     #[test]

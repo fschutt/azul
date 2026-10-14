@@ -35,6 +35,11 @@ fn open_file(path: &Path, write: bool) -> io::Result<File> {
     if write {
         o.write(true).create(true).truncate(false);
     }
+    open_with(path, &mut o)
+}
+
+/// Opens `path` with `o` and `O_NOFOLLOW` (unix), as every volume file of both stores is opened.
+pub(crate) fn open_with(path: &Path, o: &mut OpenOptions) -> io::Result<File> {
     #[cfg(unix)]
     {
         use rustix::fs::OFlags;

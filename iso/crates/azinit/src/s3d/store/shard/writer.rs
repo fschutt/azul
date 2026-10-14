@@ -1,0 +1,505 @@
+//! The write side of one disk: one OS thread (its appends and syncs block) collects puts and
+//! deletes into a batch (5 ms or 8 MiB, whichever comes first), appends them, calls `fdatasync`
+//! once for the volumes the batch touched, writes the batch to the index, and only then answers.
+//! Every receipt is signed for an answer that came after the sync, so a receipted shard is on the
+//! disk whatever happens next.
+//!
+//! The thread is the only writer of the disk's volumes and index, so it is also where a repeat of
+//! a stored shard and a conflict are decided: by the index and the batch so far, never by a check
+//! that could race with another put. A failed write or sync marks the disk failed: nothing more is
+//! appended (on Linux a failed sync may have dropped the dirty pages, so the batch cannot be
+//! retried), the operator replaces the disk, and what it holds is read as long as it can be.
+
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use azlin_proto::needle::{ShardHeader, FLAG_TOMBSTONE};
+use azlin_proto::shard::ShardKey;
+use bytes::Bytes;
+use tokio::sync::{oneshot, OwnedSemaphorePermit};
+
+use super::index::{Applied, Change, Entry, Index};
+use super::recover::recover;
+use super::volume::{Found, Volume};
+use super::PutError;
+use crate::s3d::store::faults::Faults;
+use crate::s3d::store::writer::{COMMIT_BYTES, COMMIT_WINDOW};
+
+/// One request to the writer thread.
+pub(super) enum Job {
+    /// Append a shard. `permit` holds its bytes of the disk's write budget until it is answered.
+    Put {
+        header: ShardHeader,
+        table: Vec<u8>,
+        payload: Bytes,
+        permit: OwnedSemaphorePermit,
+        reply: oneshot::Sender<Result<Entry, PutError>>,
+    },
+    /// Append a tombstone for the live shard under `key`; the answer says whether there was one.
+    Delete {
+        key: ShardKey,
+        permit: OwnedSemaphorePermit,
+        reply: oneshot::Sender<io::Result<bool>>,
+    },
+}
+
+impl Job {
+    fn bytes(&self) -> usize {
+        match self {
+            Job::Put { payload, .. } => payload.len(),
+            Job::Delete { .. } => 0,
+        }
+    }
+}
+
+/// How a disk is doing, shared by the writer thread and the store.
+#[derive(Debug, Default)]
+pub struct DiskStatus {
+    /// A write or sync failed: the disk takes no more shards.
+    pub failed: AtomicBool,
+    /// The last new volume could not be created for lack of space.
+    pub full: AtomicBool,
+    /// Shards appended since start.
+    pub puts: AtomicU64,
+    /// Payload bytes appended since start.
+    pub bytes: AtomicU64,
+    /// Batches synced since start.
+    pub batches: AtomicU64,
+}
+
+/// What the writer thread owns.
+pub(super) struct WriterState {
+    /// The disk's label, for its faults and its log lines.
+    pub label: String,
+    /// The disk's shard directory.
+    pub dir: PathBuf,
+    /// The disk's index; the writer's connection is the only one that writes.
+    pub index: Index,
+    /// The volume appends go to; none until the first one is created.
+    pub current: Option<Volume>,
+    /// The number the next new volume gets.
+    pub next: u32,
+    /// The size of a new volume.
+    pub capacity: u64,
+    /// New volumes are preallocated.
+    pub preallocate: bool,
+    /// The chaos test hooks.
+    pub faults: Arc<Faults>,
+    /// Shared with the store.
+    pub status: Arc<DiskStatus>,
+    /// The last index commit failed: the next batch first brings the index in line with the
+    /// volumes, so its repeat and conflict checks see every shard.
+    pub behind: bool,
+}
+
+/// Starts the writer thread. `queue` bounds the jobs waiting for it, next to the byte budget
+/// every job holds a share of.
+pub(super) fn spawn(
+    st: WriterState,
+    queue: usize,
+) -> io::Result<(SyncSender<Job>, JoinHandle<()>)> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(queue.max(1));
+    let name = format!("shards-{}", st.label);
+    let handle = std::thread::Builder::new()
+        .name(name)
+        .spawn(move || run(st, rx))?;
+    Ok((tx, handle))
+}
+
+fn run(mut st: WriterState, rx: Receiver<Job>) {
+    while let Ok(first) = rx.recv() {
+        let started = Instant::now();
+        let mut bytes = first.bytes();
+        let mut batch = vec![first];
+        while bytes < COMMIT_BYTES {
+            let left = COMMIT_WINDOW.saturating_sub(started.elapsed());
+            match rx.recv_timeout(left) {
+                Ok(job) => {
+                    bytes = bytes.saturating_add(job.bytes());
+                    batch.push(job);
+                }
+                Err(_) => break,
+            }
+        }
+        commit(&mut st, batch);
+    }
+}
+
+/// An answer waiting for the end of the batch, with the budget it holds.
+enum Answer {
+    Put(
+        oneshot::Sender<Result<Entry, PutError>>,
+        Result<Entry, PutError>,
+        OwnedSemaphorePermit,
+    ),
+    Delete(
+        oneshot::Sender<io::Result<bool>>,
+        io::Result<bool>,
+        OwnedSemaphorePermit,
+    ),
+}
+
+impl Answer {
+    /// Turns the answer into a failure: the batch was not synced.
+    fn fail(self, why: &str) -> Answer {
+        match self {
+            Answer::Put(tx, Ok(_), p) => Answer::Put(tx, Err(PutError::Busy(why.into())), p),
+            Answer::Delete(tx, Ok(true), p) => Answer::Delete(tx, Err(io::Error::other(why)), p),
+            other => other,
+        }
+    }
+
+    fn send(self) {
+        // a caller that gave up (its request was cancelled) no longer waits for the answer; the
+        // shard is stored all the same, and a repeat of the put gets its receipt
+        match self {
+            Answer::Put(tx, r, _permit) => {
+                let _ = tx.send(r);
+            }
+            Answer::Delete(tx, r, _permit) => {
+                let _ = tx.send(r);
+            }
+        }
+    }
+}
+
+/// Appends a batch, syncs it, indexes it, answers it.
+fn commit(st: &mut WriterState, batch: Vec<Job>) {
+    if let Some(ms) = st.faults.slow_io_ms(&st.label) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    if st.status.failed.load(Ordering::Relaxed) {
+        for job in batch {
+            refuse(job, "the disk failed");
+        }
+        return;
+    }
+    if st.behind {
+        match recover(&mut st.index, &st.dir, false, false, st.capacity, &st.label) {
+            Ok(_) => st.behind = false,
+            Err(e) => {
+                crate::event!(log::Level::Error, "shard_index", "{}: the index cannot catch up with the volumes: {e}; refusing writes until it does", st.label);
+                for job in batch {
+                    refuse(job, "the disk's index is behind");
+                }
+                return;
+            }
+        }
+    }
+    let mut changes: Vec<Change> = Vec::new();
+    let mut answers: Vec<Answer> = Vec::with_capacity(batch.len());
+    // what this batch made live or killed, ahead of the index
+    let mut live: HashMap<ShardKey, Entry> = HashMap::new();
+    let mut killed: HashSet<ShardKey> = HashSet::new();
+    let mut retired: Vec<Volume> = Vec::new();
+    let mut failure: Option<String> = None;
+    // a needle was appended, so the batch must be synced before any answer goes out
+    let mut wrote = false;
+    for job in batch {
+        if let Some(why) = &failure {
+            refuse(job, why);
+            continue;
+        }
+        match job {
+            Job::Put {
+                header,
+                table,
+                payload,
+                permit,
+                reply,
+            } => {
+                let key = ShardKey {
+                    pg: header.pg,
+                    chunk: header.chunk,
+                    pos: header.pos,
+                };
+                let holding = match held(st, &live, &killed, &key) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        let why = format!("the disk's index: {e}");
+                        answers.push(Answer::Put(reply, Err(PutError::Busy(why)), permit));
+                        continue;
+                    }
+                };
+                match holding {
+                    Some(e) if e.blake3 == header.blake3 => {
+                        answers.push(Answer::Put(reply, Ok(e), permit));
+                        continue;
+                    }
+                    Some(e) => {
+                        let conflict = Err(PutError::Conflict(e.blake3));
+                        answers.push(Answer::Put(reply, conflict, permit));
+                        continue;
+                    }
+                    None => {}
+                }
+                match append(st, &header, &table, &payload, &mut changes, &mut retired) {
+                    Ok((volume, offset)) => {
+                        wrote = true;
+                        let entry = Entry {
+                            key,
+                            bucket: header.bucket,
+                            volume,
+                            offset,
+                            len: header.len,
+                            k: header.k,
+                            m: header.m,
+                            blake3: header.blake3,
+                            blocks: table.clone(),
+                            epoch: header.epoch,
+                            written_at: header.written_at,
+                            dead: false,
+                        };
+                        let found = Found {
+                            offset,
+                            header,
+                            table,
+                            intact: true,
+                        };
+                        changes.push(Change::Needle { volume, found });
+                        killed.remove(&key);
+                        live.insert(key, entry.clone());
+                        answers.push(Answer::Put(reply, Ok(entry), permit));
+                    }
+                    Err(Appended::Full) => {
+                        answers.push(Answer::Put(reply, Err(PutError::Full), permit));
+                    }
+                    Err(Appended::Failed(why)) => {
+                        answers.push(Answer::Put(reply, Err(PutError::Busy(why.clone())), permit));
+                        failure = Some(why);
+                    }
+                }
+            }
+            Job::Delete { key, permit, reply } => {
+                let target = match held(st, &live, &killed, &key) {
+                    Ok(Some(e)) => e,
+                    Ok(None) => {
+                        answers.push(Answer::Delete(reply, Ok(false), permit));
+                        continue;
+                    }
+                    Err(e) => {
+                        answers.push(Answer::Delete(reply, Err(e), permit));
+                        continue;
+                    }
+                };
+                let tomb = ShardHeader {
+                    flags: FLAG_TOMBSTONE,
+                    pos: key.pos,
+                    k: target.k,
+                    m: target.m,
+                    len: 0,
+                    bucket: target.bucket,
+                    chunk: key.chunk,
+                    chunk_len: 0,
+                    epoch: target.epoch,
+                    pg: key.pg,
+                    written_at: crate::util::now(),
+                    blake3: target.blake3,
+                    chunk_blake3: [0; 32],
+                };
+                match append(st, &tomb, &[], &[], &mut changes, &mut retired) {
+                    Ok((volume, offset)) => {
+                        wrote = true;
+                        let found = Found {
+                            offset,
+                            header: tomb,
+                            table: Vec::new(),
+                            intact: true,
+                        };
+                        changes.push(Change::Needle { volume, found });
+                        live.remove(&key);
+                        killed.insert(key);
+                        answers.push(Answer::Delete(reply, Ok(true), permit));
+                    }
+                    Err(Appended::Full) => {
+                        let full = io::Error::new(io::ErrorKind::StorageFull, "the disk is full");
+                        answers.push(Answer::Delete(reply, Err(full), permit));
+                    }
+                    Err(Appended::Failed(why)) => {
+                        answers.push(Answer::Delete(
+                            reply,
+                            Err(io::Error::other(why.clone())),
+                            permit,
+                        ));
+                        failure = Some(why);
+                    }
+                }
+            }
+        }
+    }
+    if failure.is_none() && wrote {
+        let synced = retired
+            .iter()
+            .chain(st.current.iter())
+            .try_for_each(Volume::sync);
+        if let Err(e) = synced {
+            failure = Some(format!("fdatasync: {e}"));
+        }
+    }
+    if let Some(why) = &failure {
+        st.status.failed.store(true, Ordering::Relaxed);
+        crate::event!(
+            log::Level::Error,
+            "disk_failed",
+            "{}: {why}; the disk takes no more shards",
+            st.label
+        );
+        let why = format!("the disk failed: {why}");
+        for a in answers {
+            a.fail(&why).send();
+        }
+        return;
+    }
+    if wrote {
+        st.status.batches.fetch_add(1, Ordering::Relaxed);
+    }
+    if !changes.is_empty() {
+        match st.index.apply(&changes) {
+            Ok(applied) => check_applied(st, &changes, &applied),
+            Err(e) => {
+                // the shards are synced, so the answers stand; the index catches up next batch
+                crate::event!(
+                    log::Level::Error,
+                    "shard_index",
+                    "{}: the index missed a batch: {e}; it catches up from the volumes",
+                    st.label
+                );
+                st.behind = true;
+            }
+        }
+    }
+    for a in answers {
+        a.send();
+    }
+}
+
+/// The live shard under `key`: as this batch left it, else as the index has it.
+fn held(
+    st: &WriterState,
+    live: &HashMap<ShardKey, Entry>,
+    killed: &HashSet<ShardKey>,
+    key: &ShardKey,
+) -> io::Result<Option<Entry>> {
+    if killed.contains(key) {
+        return Ok(None);
+    }
+    if let Some(e) = live.get(key) {
+        return Ok(Some(e.clone()));
+    }
+    st.index.live(key)
+}
+
+/// Why an append did not happen.
+enum Appended {
+    /// No volume had room and no new one could be made: the disk is full.
+    Full,
+    /// A write failed: the disk failed.
+    Failed(String),
+}
+
+/// Appends one needle, starting a new volume when the current one has no room for it. Returns
+/// the volume and offset.
+fn append(
+    st: &mut WriterState,
+    header: &ShardHeader,
+    table: &[u8],
+    payload: &[u8],
+    changes: &mut Vec<Change>,
+    retired: &mut Vec<Volume>,
+) -> Result<(u32, u64), Appended> {
+    if let Some(e) = st.faults.write_error(&st.label) {
+        if e.kind() == io::ErrorKind::StorageFull {
+            st.status.full.store(true, Ordering::Relaxed);
+            return Err(Appended::Full);
+        }
+        return Err(Appended::Failed(format!("write: {e}")));
+    }
+    let fits = st.current.as_ref().is_some_and(|v| v.fits(header.len));
+    if !fits {
+        let number = st.next;
+        let fresh = match Volume::create(&st.dir, number, st.capacity, st.preallocate) {
+            Ok(v) => v,
+            Err(e) if e.kind() == io::ErrorKind::StorageFull => {
+                st.status.full.store(true, Ordering::Relaxed);
+                log::warn!(target: "azlin::disk_full", "{}: no room for volume v{number:08x}: {e}", st.label);
+                return Err(Appended::Full);
+            }
+            Err(e) => return Err(Appended::Failed(format!("new volume v{number:08x}: {e}"))),
+        };
+        if !fresh.fits(header.len) {
+            return Err(Appended::Failed(format!(
+                "a needle of {} bytes does not fit a new volume of {} bytes",
+                header.len, st.capacity
+            )));
+        }
+        st.status.full.store(false, Ordering::Relaxed);
+        st.next = number.saturating_add(1);
+        changes.push(Change::Volume(number));
+        if let Some(old) = st.current.replace(fresh) {
+            changes.push(Change::Seal(old.number));
+            retired.push(old);
+        }
+    }
+    let Some(vol) = st.current.as_mut() else {
+        return Err(Appended::Failed("no volume to append to".into()));
+    };
+    match vol.append(header, table, payload) {
+        Ok(offset) => {
+            st.status
+                .puts
+                .fetch_add(u64::from(!header.is_tombstone()), Ordering::Relaxed);
+            st.status
+                .bytes
+                .fetch_add(u64::from(header.len), Ordering::Relaxed);
+            Ok((vol.number, offset))
+        }
+        Err(e) => Err(Appended::Failed(format!(
+            "append to v{:08x}: {e}",
+            vol.number
+        ))),
+    }
+}
+
+/// The index must agree with what the writer decided: every needle it appended is a new live
+/// shard or a kill. Anything else means the two disagree about which shards are live, which the
+/// next rebuild would settle; it is reported, never ignored.
+fn check_applied(st: &WriterState, changes: &[Change], applied: &[Applied]) {
+    let needles = changes.iter().filter_map(|c| match c {
+        Change::Needle { found, .. } => Some(found),
+        _ => None,
+    });
+    for (found, a) in needles.zip(applied) {
+        let expected = if found.header.is_tombstone() {
+            Applied::Killed
+        } else {
+            Applied::Stored
+        };
+        if *a != expected {
+            crate::event!(
+                log::Level::Error,
+                "shard_index",
+                "{}: the index took a needle at {} as {a:?}, not {expected:?}",
+                st.label,
+                found.offset
+            );
+        }
+    }
+}
+
+/// Answers a job that was never tried.
+fn refuse(job: Job, why: &str) {
+    match job {
+        Job::Put { reply, permit, .. } => {
+            Answer::Put(reply, Err(PutError::Busy(why.into())), permit).send()
+        }
+        Job::Delete { reply, permit, .. } => {
+            Answer::Delete(reply, Err(io::Error::other(why.to_string())), permit).send()
+        }
+    }
+}
