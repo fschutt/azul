@@ -187,9 +187,12 @@ fn fixture_turso_rows_become_the_facts_the_rules_read() {
     assert_eq!(f.service.watcher_token_until, Some(NOW + 3 * DAY));
     let mut keys: Vec<String> = alerts::evaluate(&f).iter().map(Alert::key).collect();
     keys.sort();
+    // node 2's two failed disks: the first uses block 1's margin, the second is the second
+    // problem the block pages for
     assert_eq!(
         keys,
         vec![
+            "block-second-fault:b1",
             "cert-expired:b2",
             "crash-loop-rollback:n5",
             "dc-loss:b2",

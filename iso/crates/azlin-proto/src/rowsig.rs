@@ -1799,6 +1799,9 @@ mod tests {
             moving_in: vec!["d-in".into(), "d-elsewhere".into(), "d-unsigned".into()],
             ..Default::default()
         };
+        // the destination is the block the node verified: an unsigned block row is none at all
+        snap.sigs
+            .insert(block_key(1), sig(&m0, block_msg(&block()), 0));
         let knobs = [
             ("d-in", crate::control::bucket_move_value(3, T0, 1), true),
             (
