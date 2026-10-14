@@ -185,7 +185,7 @@ pub async fn send(svc: &s3s::service::S3Service, req: http::Request<s3s::Body>) 
     match svc.call(req).await {
         Ok(resp) => {
             let status = resp.status().as_u16();
-            let bytes = match resp.into_body().collect().await {
+            let bytes = match BodyExt::collect(resp.into_body()).await {
                 Ok(c) => c.to_bytes(),
                 Err(_) => Bytes::new(),
             };

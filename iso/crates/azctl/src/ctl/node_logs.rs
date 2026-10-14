@@ -391,6 +391,7 @@ mod tests {
             ipv4: None,
             ipv6: None,
             site: None,
+            datacenter: None,
             target: None,
         };
         let nodes = vec![node(1, "n1"), node(12, "n12")];

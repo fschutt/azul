@@ -60,6 +60,9 @@ pub fn build_client_pinned(
 }
 
 fn builder(timeout: Duration, dns: Option<&NodeResolver>) -> reqwest::ClientBuilder {
+    // reqwest's rustls backend panics in `build` when no process-wide provider is installed, so
+    // the builder installs it itself (a no-op once main has) and no caller can forget it.
+    super::install_crypto_provider();
     let mut b = reqwest::Client::builder()
         .use_rustls_tls()
         .timeout(timeout)
@@ -73,7 +76,7 @@ fn builder(timeout: Duration, dns: Option<&NodeResolver>) -> reqwest::ClientBuil
 
 fn finish(b: reqwest::ClientBuilder) -> reqwest::Client {
     // `build` fails only when the TLS backend cannot be set up (rustls, the bundled webpki roots,
-    // and the aws-lc-rs provider that `install_crypto_provider` installs first thing in main). Then
+    // and the aws-lc-rs provider that `builder` installs). Then
     // the error is logged and reqwest's default client stands in, so the caller never panics. s3d
     // uses the `try_` builders instead and fails its start.
     match b.build() {

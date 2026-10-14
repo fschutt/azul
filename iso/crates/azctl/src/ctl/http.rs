@@ -16,6 +16,9 @@ static SHARED: OnceLock<reqwest::Client> = OnceLock::new();
 
 /// A builder with azctl's defaults; callers add their own options (a pinned address).
 pub fn builder(timeout: Duration) -> reqwest::ClientBuilder {
+    // reqwest's rustls backend panics in `build` without a process-wide provider; installing it
+    // here (a no-op once main has) covers the tests and every role that skips main's setup.
+    azinit::util::install_crypto_provider();
     reqwest::Client::builder()
         .use_rustls_tls()
         .timeout(timeout)
